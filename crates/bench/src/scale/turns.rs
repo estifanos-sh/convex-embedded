@@ -94,6 +94,12 @@ fn idle(dir: &Path, n: usize) -> Result<(u64, u64), String> {
     };
     ping(&mut driver);
     driver.effects();
+    if driver.reads() != n + 1 {
+        return Err(format!(
+            "{n} held fields hold {} reads open",
+            driver.reads()
+        ));
+    }
     let before = store.maintenance().counters().operations;
     let (usage, ()) = HEAP.measure(|| ping(&mut driver));
     let operations = store.maintenance().counters().operations - before;

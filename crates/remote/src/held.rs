@@ -355,6 +355,24 @@ pub struct Durable {
     revised: BTreeSet<u64>,
 }
 
+/// What one held field asks the deployment for.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Wants {
+    /// Its chunks, with the device's control version.
+    pub chunks: Option<Option<Version>>,
+    /// The writers whose status of the field it reads.
+    pub status: BTreeSet<Writer>,
+}
+
+/// Notes that the wants of `name` may have moved.
+fn mark(dirty: &mut Option<BTreeSet<String>>, name: &str) {
+    if let Some(dirty) = dirty
+        && !dirty.contains(name)
+    {
+        dirty.insert(name.to_owned());
+    }
+}
+
 /// The subscriptions the driver's state holds open.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Wanted {
@@ -398,6 +416,9 @@ pub struct Held {
     revised: BTreeSet<u64>,
     durable: BTreeSet<u64>,
     seen: u64,
+    /// The fields whose wants may have moved since [`Held::changed`] last answered; none when
+    /// every field's may have.
+    dirty: Option<BTreeSet<String>>,
     pub lines: Lines,
     pub counts: Counts,
     #[cfg(feature = "bench")]
@@ -421,6 +442,7 @@ impl Held {
             revised: BTreeSet::new(),
             durable: BTreeSet::new(),
             seen: 0,
+            dirty: None,
             lines: Lines::default(),
             counts: Counts::default(),
             #[cfg(feature = "bench")]
@@ -466,6 +488,7 @@ impl Held {
         if self.fields.contains_key(name) {
             return;
         }
+        mark(&mut self.dirty, name);
         self.fields.insert(
             name.to_owned(),
             Holding {
@@ -967,6 +990,7 @@ impl Held {
         let at = self.seen;
         let unbound = self.bound_off();
         for (name, chunks) in chunks {
+            mark(&mut self.dirty, &name);
             if let Some(holding) = self.fields.get_mut(&name) {
                 landing(
                     holding,
@@ -1033,6 +1057,7 @@ impl Held {
     }
 
     fn holding(&mut self, name: &str) -> Out<&mut Holding> {
+        mark(&mut self.dirty, name);
         self.fields.get_mut(name).ok_or_else(|| broken("field"))
     }
 
@@ -1053,6 +1078,7 @@ impl Held {
             if !mine.contains(&marker.writer) {
                 continue;
             }
+            mark(&mut self.dirty, &marker.field);
             let Some(holding) = self.fields.get_mut(&marker.field) else {
                 continue;
             };
@@ -1069,6 +1095,7 @@ impl Held {
             self.revised.insert(marker.id);
         }
         for (writer, name, status) in &transition.status {
+            mark(&mut self.dirty, name);
             let Some(holding) = self.fields.get_mut(name) else {
                 continue;
             };
@@ -1086,6 +1113,7 @@ impl Held {
         }
         let by_version = self.by_version_on();
         for (name, page) in &transition.pages {
+            mark(&mut self.dirty, name);
             let Some(holding) = self.fields.get_mut(name) else {
                 continue;
             };
@@ -1098,6 +1126,7 @@ impl Held {
             }
         }
         for (name, chunks) in transition.chunks {
+            mark(&mut self.dirty, &name);
             if let Some(holding) = self.fields.get_mut(&name) {
                 landing(
                     holding,
@@ -1110,7 +1139,11 @@ impl Held {
             }
         }
         for (name, holding) in &mut self.fields {
+            let pending = holding.pending.len();
             settled.extend(forget_folded(name, holding, field(fields, name)?)?);
+            if holding.pending.len() != pending {
+                mark(&mut self.dirty, name);
+            }
         }
         Ok(settled)
     }
@@ -1152,38 +1185,60 @@ impl Held {
     /// of each writer it has pending records of.
     #[must_use]
     pub fn wanted(&self) -> Wanted {
-        let digest = self.digest_only();
         let mut wanted = Wanted::default();
         let mut writers = BTreeSet::new();
-        if !self.fields.is_empty() {
+        if self.occupied() {
             writers.insert(self.writer);
         }
-        for (name, holding) in &self.fields {
-            let behind = holding.answered.is_some() && !Self::agrees(digest, holding);
-            let first = holding.answered.is_none();
-            let waits = holding
-                .pending
-                .values()
-                .any(|pending| pending.folded.is_some() || pending.writer == self.writer);
-            if behind || first || waits || holding.ask {
-                wanted.chunks.push((
-                    name.clone(),
-                    holding.answered.and_then(|(control, _)| control),
-                ));
+        for name in self.fields.keys() {
+            let wants = self.wants(name);
+            if let Some(version) = wants.chunks {
+                wanted.chunks.push((name.clone(), version));
             }
-            let pending: BTreeSet<Writer> = holding
-                .pending
-                .values()
-                .map(|pending| pending.writer)
-                .filter(|writer| *writer != self.writer)
-                .collect();
-            for writer in pending {
+            for writer in wants.status {
                 writers.insert(writer);
                 wanted.status.push((writer, name.clone()));
             }
         }
         wanted.markers = writers.into_iter().collect();
         wanted
+    }
+
+    /// What the field `name` asks for, by the same rule as [`Self::wanted`]; nothing for a field
+    /// this writer does not hold.
+    #[must_use]
+    pub fn wants(&self, name: &str) -> Wants {
+        let Some(holding) = self.fields.get(name) else {
+            return Wants::default();
+        };
+        let behind = holding.answered.is_some() && !Self::agrees(self.digest_only(), holding);
+        let first = holding.answered.is_none();
+        let waits = holding
+            .pending
+            .values()
+            .any(|pending| pending.folded.is_some() || pending.writer == self.writer);
+        let chunks = (behind || first || waits || holding.ask)
+            .then(|| holding.answered.and_then(|(control, _)| control));
+        let status = holding
+            .pending
+            .values()
+            .map(|pending| pending.writer)
+            .filter(|writer| *writer != self.writer)
+            .collect();
+        Wants { chunks, status }
+    }
+
+    /// Whether this writer holds any field, whose markers it then reads.
+    #[must_use]
+    pub fn occupied(&self) -> bool {
+        !self.fields.is_empty()
+    }
+
+    /// The fields whose wants may have moved since this last answered, none when any may have.
+    pub fn changed(&mut self) -> Option<Vec<String>> {
+        self.dirty
+            .replace(BTreeSet::new())
+            .map(|dirty| dirty.into_iter().collect())
     }
 
     /// Rotation (C8, sync/reclaim.yaml, Rotate): where nothing is on the wire, a fresh writer
@@ -1235,6 +1290,7 @@ impl Held {
         self.retired.push(self.writer);
         self.writer = fresh;
         self.successor = None;
+        self.dirty = None;
         Ok(true)
     }
 

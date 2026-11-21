@@ -4,7 +4,7 @@
 //! [`Held::wanted`] stops naming closes; one whose arguments change (a chunk answer's control
 //! version) goes as a fresh subscription.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use sequence::Writer;
 use sequence::chunk::map::Map;
@@ -16,9 +16,9 @@ use crate::{
     RemoteError, RemoteResult,
     codec::Object,
     fields::Fields,
-    held::{Chunks, Code, Held, Marker, Page, Settled, Shape, Status, Transition, Version},
+    held::{Chunks, Code, Held, Marker, Page, Settled, Shape, Status, Transition, Version, Wants},
     protocol,
-    sync::{FunctionResult, SubscriberId, Value},
+    sync::{FunctionResult, QueryId, SubscriberId, Value},
 };
 
 /// What a transition settled, and what its transaction wrote: the commits that showed the views
@@ -65,13 +65,23 @@ enum Want {
 
 struct Open {
     subscriber: SubscriberId,
-    taken: Option<u64>,
 }
 
 /// The reads open for the held fields, and each field's wire reference by its held name.
 #[derive(Default)]
 pub(crate) struct Watch {
     open: BTreeMap<Want, Open>,
+    /// The read each open query is, to find the ones a transition moved.
+    queries: BTreeMap<QueryId, Want>,
+    /// What each held field last asked for, and how many fields read each writer's status.
+    asked: BTreeMap<String, Wants>,
+    reading: BTreeMap<Writer, usize>,
+    /// The fields with a read that could not be named yet, for want of a place or a wire
+    /// reference.
+    deferred: BTreeSet<String>,
+    /// The newest result stamp taken up, and the queries opened with a result already held.
+    seen: u64,
+    unread: BTreeSet<QueryId>,
     wired: BTreeMap<String, String>,
     /// Each marker the deployment named, by the number the held state knows it by.
     marks: BTreeMap<String, u64>,
@@ -81,6 +91,11 @@ pub(crate) struct Watch {
 }
 
 impl Watch {
+    #[cfg(feature = "bench")]
+    pub(crate) fn count(&self) -> usize {
+        self.open.len()
+    }
+
     /// The deployment's ids of the markers the held state knows by `ids`.
     pub(crate) fn marked(&self, ids: &[u64]) -> Vec<String> {
         ids.iter()
@@ -120,14 +135,21 @@ impl Watch {
             ts,
             ..Transition::default()
         };
+        let results = session.base.latest_results();
+        let latest = results.latest();
+        let unread = std::mem::take(&mut self.unread);
+        let answered: BTreeMap<Want, SubscriberId> = results
+            .since(self.seen)
+            .chain(unread)
+            .filter_map(|query| {
+                let want = self.queries.get(&query)?;
+                Some((want.clone(), self.open.get(want)?.subscriber))
+            })
+            .collect();
+        self.seen = latest;
         let mut moved = false;
-        for (want, open) in &mut self.open {
-            let stamp = session.base.latest_results().stamp(&open.subscriber);
-            if stamp.is_none() || stamp == open.taken {
-                continue;
-            }
-            open.taken = stamp;
-            let Some(FunctionResult::Value(value)) = session.base.lift(open.subscriber) else {
+        for (want, subscriber) in &answered {
+            let Some(FunctionResult::Value(value)) = session.base.lift(*subscriber) else {
                 continue;
             };
             moved = true;
@@ -166,69 +188,127 @@ impl Watch {
         })
     }
 
-    fn hold(&mut self, session: &mut Session, held: &Held) -> RemoteResult<()> {
-        let wanted = held.wanted();
-        let mut named: Vec<(Want, Object)> = Vec::new();
-        for (name, version) in &wanted.chunks {
-            let Some(args) = self.chunks_args(session, name, held.writer, *version)? else {
-                continue;
-            };
-            named.push((
-                Want::Chunks(name.clone(), version.map(|v| (v.counter, v.nonce))),
-                args,
-            ));
+    /// Holds open what the fields whose wants moved ask for, and closes what they no longer ask
+    /// for; every field after the held state was replaced or rotated.
+    fn hold(&mut self, session: &mut Session, held: &mut Held) -> RemoteResult<()> {
+        let mut names = std::mem::take(&mut self.deferred);
+        let mut writers = BTreeSet::from([held.writer]);
+        if let Some(changed) = held.changed() {
+            names.extend(changed);
+        } else {
+            names.extend(held.names());
+            names.extend(self.asked.keys().cloned());
+            writers.extend(self.reading.keys().copied());
+            writers.extend(self.open.keys().filter_map(|want| match want {
+                Want::Markers(writer) => Some(Writer(*writer)),
+                _ => None,
+            }));
         }
-        for (writer, name) in &wanted.status {
-            let Some(field) = self.wired.get(name) else {
-                continue;
-            };
-            named.push((
-                Want::Status(writer.0, name.clone()),
-                Object::default()
-                    .text("kind", "status")
-                    .text("writer", &Hex::encode(&writer.0))
-                    .text("field", field),
-            ));
-        }
-        for writer in &wanted.markers {
-            named.push((
-                Want::Markers(writer.0),
-                Object::default()
-                    .text("kind", "markers")
-                    .text("writer", &Hex::encode(&writer.0)),
-            ));
-        }
-        let keep: Vec<&Want> = named.iter().map(|(want, _)| want).collect();
-        let gone: Vec<Want> = self
-            .open
-            .keys()
-            .filter(|want| !keep.contains(want))
-            .cloned()
-            .collect();
-        for want in gone {
-            if let Some(open) = self.open.remove(&want) {
-                session.base.unsubscribe(open.subscriber);
+        for name in names {
+            let next = held.wants(&name);
+            let last = self.asked.remove(&name).unwrap_or_default();
+            let asks = Self::reads(&name, &next);
+            for want in Self::reads(&name, &last) {
+                if !asks.contains(&want) {
+                    self.close(session, &want);
+                }
+            }
+            for writer in last.status.difference(&next.status) {
+                writers.insert(*writer);
+                if let Some(count) = self.reading.get_mut(writer) {
+                    *count -= 1;
+                    if *count == 0 {
+                        self.reading.remove(writer);
+                    }
+                }
+            }
+            for writer in next.status.difference(&last.status) {
+                writers.insert(*writer);
+                *self.reading.entry(*writer).or_default() += 1;
+            }
+            for want in asks {
+                if self.open.contains_key(&want) {
+                    continue;
+                }
+                let args = match &want {
+                    Want::Chunks(..) => match next.chunks {
+                        Some(version) => self.chunks_args(session, &name, held.writer, version)?,
+                        None => None,
+                    },
+                    Want::Status(writer, _) => self.wired.get(&name).map(|field| {
+                        Object::default()
+                            .text("kind", "status")
+                            .text("writer", &Hex::encode(writer))
+                            .text("field", field)
+                    }),
+                    Want::Markers(_) => None,
+                };
+                match args {
+                    Some(args) => self.subscribe(session, want, args)?,
+                    None => {
+                        self.deferred.insert(name.clone());
+                    }
+                }
+            }
+            if next != Wants::default() {
+                self.asked.insert(name, next);
             }
         }
-        for (want, args) in named {
-            if self.open.contains_key(&want) {
-                continue;
+        for writer in writers {
+            let want = Want::Markers(writer.0);
+            let wanted =
+                self.reading.contains_key(&writer) || (writer == held.writer && held.occupied());
+            match (wanted, self.open.contains_key(&want)) {
+                (true, false) => {
+                    let args = Object::default()
+                        .text("kind", "markers")
+                        .text("writer", &Hex::encode(&writer.0));
+                    self.subscribe(session, want, args)?;
+                }
+                (false, true) => self.close(session, &want),
+                _ => {}
             }
-            let request = args
-                .value("runtime", session.config.runtime.value())
-                .finish();
-            let args = ::value::Object::from([("request".to_owned(), request)]);
-            let subscriber = session
-                .base
-                .subscribe(protocol::pull_function()?.into_udf_path(), args);
-            self.open.insert(
-                want,
-                Open {
-                    subscriber,
-                    taken: None,
-                },
-            );
         }
+        Ok(())
+    }
+
+    /// The reads a field's wants name.
+    fn reads(name: &str, wants: &Wants) -> Vec<Want> {
+        let chunks = wants
+            .chunks
+            .map(|version| Want::Chunks(name.to_owned(), version.map(|v| (v.counter, v.nonce))));
+        chunks
+            .into_iter()
+            .chain(
+                wants
+                    .status
+                    .iter()
+                    .map(|writer| Want::Status(writer.0, name.to_owned())),
+            )
+            .collect()
+    }
+
+    fn close(&mut self, session: &mut Session, want: &Want) {
+        if let Some(open) = self.open.remove(want) {
+            self.queries.remove(&open.subscriber.query());
+            session.base.unsubscribe(open.subscriber);
+        }
+    }
+
+    fn subscribe(&mut self, session: &mut Session, want: Want, args: Object) -> RemoteResult<()> {
+        let request = args
+            .value("runtime", session.config.runtime.value())
+            .finish();
+        let args = ::value::Object::from([("request".to_owned(), request)]);
+        let subscriber = session
+            .base
+            .subscribe(protocol::pull_function()?.into_udf_path(), args);
+        let query = subscriber.query();
+        if session.base.latest_results().stamp(&subscriber).is_some() {
+            self.unread.insert(query);
+        }
+        self.queries.insert(query, want.clone());
+        self.open.insert(want, Open { subscriber });
         Ok(())
     }
 

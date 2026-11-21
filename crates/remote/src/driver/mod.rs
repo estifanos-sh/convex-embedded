@@ -497,6 +497,13 @@ impl RemoteDriver {
         self.pushes.walked()
     }
 
+    /// The reads the held fields hold open.
+    #[cfg(feature = "bench")]
+    #[must_use]
+    pub fn reads(&self) -> usize {
+        self.pushes.reads()
+    }
+
     /// Operations outstanding in the driver's table.
     #[cfg(feature = "bench")]
     #[must_use]
