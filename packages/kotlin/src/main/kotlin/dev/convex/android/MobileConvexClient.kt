@@ -12,11 +12,9 @@ import dev.convex.embedded.wire.CoreAnswer
 import dev.convex.embedded.wire.CoreInput
 import dev.convex.embedded.wire.Failure
 import dev.convex.embedded.wire.Value
-import dev.convex.embedded.wire.WatchEdit
 import dev.convex.embedded.wire.WireException
 import dev.convex.embedded.wire.WireFailure
 import dev.convex.embedded.wire.Writer
-import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.coroutines.CancellationException
@@ -278,20 +276,16 @@ class MobileConvexClient(
         private var memo = Memo()
         private var spelled = 16
 
-        override fun publish(answer: CoreAnswer?, edits: List<WatchEdit>?, puts: ByteArray?, unheld: () -> Unit): (() -> Unit)? {
+        override fun publish(publication: Publication, unheld: () -> Unit): (() -> Unit)? {
             val held = tree
             tree = null
-            if (edits != null) {
-                val node = try {
-                    puts?.let {
-                        val landing = Landing()
-                        held?.let { base -> landing.apply(base, edits, tree(Native.jsonWrite(it)) as? JsonArray ?: throw unlanded()) }
-                            ?.also { memo.replay(landing) }
-                    }
-                } catch (_: Exception) {
-                    null
+            val answer = publication.answer
+            if (publication.edits != null) {
+                val node = held?.let(publication::landing)
+                if (node != null) {
+                    memo.replay(node.landing)
+                    return landed(node.tree, null, publication)
                 }
-                if (node != null) return landed(node, null)
                 if (!waiting) unheld()
                 waiting = true
                 return null
@@ -300,9 +294,9 @@ class MobileConvexClient(
             return try {
                 when {
                     answer is CoreAnswer.Returned -> {
-                        val json = Native.jsonWrite(answer.value)
+                        val whole = publication.whole(answer.value)
                         memo = Memo()
-                        landed(tree(json), if (subscriber is TypedSubscriber) null else String(json, Charsets.UTF_8))
+                        landed(whole.tree, if (subscriber is TypedSubscriber) null else String(whole.json, Charsets.UTF_8), publication)
                     }
                     answer is CoreAnswer.Threw -> deliver(failed(answer.failure))
                     answer is CoreAnswer.Failed -> deliver(Held.Error(text(answer.failure), null, answer.failure.code, answer.failure.refusal))
@@ -315,9 +309,9 @@ class MobileConvexClient(
             }
         }
 
-        private fun landed(node: JsonElement, json: String?): () -> Unit {
+        private fun landed(node: JsonElement, json: String?, publication: Publication): () -> Unit {
             tree = node
-            val typed = subscriber as? TypedSubscriber ?: return deliver(Held.Data((json ?: node.json(spelled)).also { spelled = it.length }))
+            val typed = subscriber as? TypedSubscriber ?: return deliver(Held.Data((json ?: publication.json(node, spelled)).also { spelled = it.length }))
             return typed.decoded(node, memo)
         }
 

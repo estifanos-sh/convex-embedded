@@ -8,7 +8,8 @@ import kotlinx.serialization.json.JsonArray
 
 /**
  * The gate rows of how a landing writes (docs/spec/queries/watches.yaml, Shared): references a
- * landing of k edits places in the containers it writes. Counted work, no clock.
+ * landing of k edits places in the containers it writes, and landings a publish runs for S
+ * subscribers. Counted work, no clock.
  */
 class LandingBench {
     private fun list(rows: Int) =
@@ -56,6 +57,22 @@ class LandingBench {
             }
             assertEquals(expected.joinToString(",", "{\"rows\":[", "]}"), landed.json(16))
             assertTrue(report("splice", rows, count, landing) <= 2.0)
+        }
+    }
+
+    @Test
+    fun shared() {
+        for (subscribers in listOf(10, 100, 1_000)) {
+            val held = list(1_000)
+            var reads = 0
+            val publication = Publication(null, listOf(WatchEdit.Set(listOf("rows", "0", "title"))), byteArrayOf(0)) {
+                reads++
+                tree("[\"u\"]".toByteArray())
+            }
+            repeat(subscribers) { publication.landing(held) }
+            println("subscribers=$subscribers landings=${publication.lands} reads=$reads")
+            assertEquals(1, publication.lands)
+            assertEquals(1, reads)
         }
     }
 }

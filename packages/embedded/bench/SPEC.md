@@ -739,6 +739,25 @@ C ABI `cem_give`, the core thread's pass starting (its first allocation after th
 returned), the performer's entry and exit, the caller waking and `cem_frame`; and per turn its
 wall and thread CPU time, instructions retired and cycles.
 
+### The mobile landing gates
+
+The Swift and Kotlin libraries land a watch's edits over the tree they hold
+(docs/spec/queries/watches.yaml, Shared), counted with no platform around them, each row at `R` and
+`10R` rows. `G1`: the references a landing writes into the containers it makes for `R / 100` `set`
+edits on distinct rows' titles, at most twice `R` and what the edits put. `G2`: the same for `R / 100`
+splices that each insert a row, addressed as the core addresses them. Both also compare the landed
+tree with the one the edits mean. `G3`: the landings and reads of one publish to `S` subscribers
+that hold the same tree, one at 10, 100 and 1,000. Swift, on a macOS host, from the root:
+
+    swiftc -O -swift-version 5 -I crates/host/include -parse-as-library -o /tmp/landing \
+      packages/swift/Bench/landing.swift packages/swift/Sources/ConvexMobile/{Tree,Publication,Core,Slot}.swift \
+      packages/swift/Sources/ConvexMobile/Wire/*.swift -Xlinker -undefined -Xlinker dynamic_lookup && /tmp/landing
+
+Kotlin, with `JAVA_HOME` and `ANDROID_HOME` set as for `node tools/build.ts hosts`:
+`gradle -p packages/kotlin testDebugUnitTest --tests '*LandingBench*' -i`
+(`packages/kotlin/src/test/kotlin/dev/convex/android/LandingBench.kt`). Each prints its counts and
+fails a row past its bound.
+
 ### The publish gates
 
 `walker publish` (`bench/walker/publish.ts`, a row of `--race scale`) lands a watch's answers through

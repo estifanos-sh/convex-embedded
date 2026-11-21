@@ -15,6 +15,11 @@ struct LandingBench {
       if Double(sets.references) > 2.0 * Double(rows + setCount) { red = true }
       if Double(inserts.references) > 2.0 * Double(rows + insertCount) { red = true }
     }
+    for subscribers in [10, 100, 1_000] {
+      let (lands, reads) = try shared(subscribers)
+      print("subscribers=\(subscribers) landings=\(lands) reads=\(reads)")
+      if lands != 1 || reads != 1 { red = true }
+    }
     if red { exit(1) }
   }
 
@@ -64,5 +69,17 @@ struct LandingBench {
     }
     try require(landed.json(capacity: 16) == "{\"rows\":[" + expected.joined(separator: ",") + "]}")
     return (landing, count)
+  }
+
+  /// One publish of one edit to `subscribers` subscribers that all hold the same node.
+  static func shared(_ subscribers: Int) throws -> (Int, Int) {
+    let held = try list(1_000)
+    var reads = 0
+    let publication = Publication(nil, [.set(path: ["rows", "0", "title"])], [0]) { _ in
+      reads += 1
+      return try Node.read(json: "[\"u\"]")
+    }
+    for _ in 0..<subscribers { _ = publication.landing(held) }
+    return (publication.lands, reads)
   }
 }

@@ -309,36 +309,29 @@ private final class Watcher: Watching {
     self.subscriber = subscriber
   }
 
-  func publish(
-    _ answer: Wire.CoreAnswer?, _ edits: [Wire.WatchEdit]?, _ puts: [UInt8]?, unheld: () -> Void
-  ) -> (() -> Void)? {
+  func publish(_ publication: Publication, unheld: () -> Void) -> (() -> Void)? {
     let subscriber = self.subscriber
     let held = self.held
     self.held = nil
     do {
-      if let edits {
-        guard let held, let puts,
-          let node = try? { () throws -> Node in
-            var landing = Landing()
-            return try held.landing(edits, try Node.read(puts), in: &landing)
-          }()
-        else {
+      if publication.edits != nil {
+        guard let held, let node = publication.landing(held) else {
           if !waiting { unheld() }
           waiting = true
           return nil
         }
-        return deliver(node)
+        return deliver(node, publication)
       }
       waiting = false
-      switch answer {
+      switch publication.answer {
       case .returned(let value)?:
         if let typed = subscriber as? TypedSubscriber {
-          let node = try Node.read(value)
+          let node = try publication.read(value)
           self.held = node
           return typed.decoded(node: node)
         }
-        let json = try MobileConvexClient.json(value)
-        self.held = try Node.read(json: json)
+        let (json, node) = try publication.spell(value, MobileConvexClient.json)
+        self.held = node
         spelled = json.utf8.count
         return { subscriber.onUpdate(value: json) }
       case .threw(let failure)?:
@@ -365,10 +358,10 @@ private final class Watcher: Watching {
     }
   }
 
-  private func deliver(_ node: Node) -> () -> Void {
+  private func deliver(_ node: Node, _ publication: Publication) -> () -> Void {
     held = node
     if let typed = subscriber as? TypedSubscriber { return typed.decoded(node: node) }
-    let json = node.json(capacity: spelled)
+    let json = publication.json(node, capacity: spelled)
     spelled = json.utf8.count
     return { [subscriber] in subscriber.onUpdate(value: json) }
   }

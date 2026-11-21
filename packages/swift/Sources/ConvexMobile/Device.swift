@@ -17,9 +17,7 @@ protocol Watching: AnyObject {
   /// which runs on the main thread with the rest of its turn's answers; nil hands nothing.
   /// `unheld` tells the core it holds no answer to land edits over
   /// (docs/spec/queries/watches.yaml, Unheld).
-  func publish(
-    _ answer: Wire.CoreAnswer?, _ edits: [Wire.WatchEdit]?, _ puts: [UInt8]?, unheld: () -> Void
-  ) -> (() -> Void)?
+  func publish(_ publication: Publication, unheld: () -> Void) -> (() -> Void)?
 }
 
 /// A token source: the ID token the application's provider holds, fresh when `refresh` asks.
@@ -477,8 +475,9 @@ final class Device: CorePerformer, @unchecked Sendable {
       self.status = status
       onStatus?(status)
     case .publish(_, let subscribers, _, let answer, let edits, let puts):
+      let publication = Publication(answer, edits, puts)
       for subscriber in subscribers {
-        let hand = watches[subscriber]?.publish(answer, edits, puts) { give(.unheld(watch: subscriber)) }
+        let hand = watches[subscriber]?.publish(publication) { give(.unheld(watch: subscriber)) }
         if let hand { turn.landing.append((subscriber, hand)) }
       }
     case .landed(let at):

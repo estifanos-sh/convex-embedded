@@ -20,7 +20,6 @@ import dev.convex.embedded.wire.RemoteOptions
 import dev.convex.embedded.wire.Stand
 import dev.convex.embedded.wire.Status
 import dev.convex.embedded.wire.Transport
-import dev.convex.embedded.wire.WatchEdit
 import dev.convex.embedded.wire.Writer
 import dev.convex.embedded.wire.readEffect
 import dev.convex.embedded.wire.writeInput
@@ -29,6 +28,7 @@ import android.content.Context
 import android.content.res.Configuration
 import android.util.Log
 import dev.convex.android.EmbeddedStore
+import dev.convex.android.Publication
 import java.io.FileNotFoundException
 import java.nio.ByteBuffer
 import java.security.SecureRandom
@@ -83,7 +83,7 @@ internal interface Watching {
    * run on the main thread with the rest of its turn's answers; `null` hands nothing. [unheld]
    * tells the core it holds no answer to land edits over (docs/spec/queries/watches.yaml, Unheld).
    */
-  fun publish(answer: CoreAnswer?, edits: List<WatchEdit>?, puts: ByteArray?, unheld: () -> Unit): (() -> Unit)?
+  fun publish(publication: Publication, unheld: () -> Unit): (() -> Unit)?
 }
 
 /**
@@ -266,7 +266,7 @@ internal class Device private constructor(
       watches[watch] = handler
     } else {
       val failure = (closed.error as? StoreFailure)?.failure ?: ENDED
-      handler.publish(CoreAnswer.Failed(failure), null, null) {}?.let { hand -> main { hand() } }
+      handler.publish(Publication(CoreAnswer.Failed(failure), null, null)) {}?.let { hand -> main { hand() } }
     }
     return watch
   }
@@ -369,10 +369,12 @@ internal class Device private constructor(
         onStatus?.invoke(effect.status)
       }
       is CoreEffect.Publish ->
-        effect.subscribers.forEach { subscriber ->
-          watches[subscriber]
-            ?.publish(effect.answer, effect.edits, effect.puts) { give(CoreInput.Unheld(subscriber)) }
-            ?.let { turn.landing.add(subscriber to it) }
+        Publication(effect.answer, effect.edits, effect.puts).let { publication ->
+          effect.subscribers.forEach { subscriber ->
+            watches[subscriber]
+              ?.publish(publication) { give(CoreInput.Unheld(subscriber)) }
+              ?.let { turn.landing.add(subscriber to it) }
+          }
         }
       is CoreEffect.Fetch -> transfers.fetch(effect.op, effect.request)
       is CoreEffect.Ended -> Log.e("ConvexEmbedded", effect.failure.message)
