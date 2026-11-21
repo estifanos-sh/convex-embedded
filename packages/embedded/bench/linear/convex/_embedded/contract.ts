@@ -563,7 +563,7 @@ const entries = {
 
 export const embeddedManifest = /* @__PURE__ */ stampManifest(entries, analysis);
 
-export const moduleGraphHash = "d832ee5dacd48e13cb8167f91d758291060405bb44bee9e2cf95022eb89d172b";
+export const moduleGraphHash = "1e0c9f0f0b6e4b208a7924e877231ba30eeecd09b0e50c0c68f2e196f29dfa79";
 
 export const schemaHash = "779f5127fbcd258b06ee1524d9767af50ecb0148f0905fb113ac6c6c123e35c5";
 
