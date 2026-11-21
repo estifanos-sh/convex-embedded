@@ -15,10 +15,9 @@ import { EmbeddedDefinitionError, hostedError, redacted } from "../lib/error";
 import type { Usage } from "../lib/limit";
 import { record as recordOf } from "../lib/record";
 import { DocumentSize } from "../lib/size";
-import { Cuts } from "../component/sequenced/cut";
 import { Handed } from "../component/sequenced/handed";
 import type { Tailed } from "../component/sequenced/tail";
-import { fieldValue } from "../schema/field";
+import { Chain } from "./chain";
 import { Marks } from "./marks";
 import { Lineage } from "../component/sequenced/lineage";
 import {
@@ -30,7 +29,6 @@ import {
   runValidator,
   type Wrote,
 } from "./batch";
-import type { Seen } from "./bases";
 import { type Logging, type Logs, Mutation } from "./mutation";
 import { Transport } from "./transport";
 import type { Runs as RunsLaw } from "../../../../docs/spec/mutations/replay.yaml";
@@ -72,7 +70,7 @@ export class Runs {
     });
   }
 
-  async run({ records, tails, rows, ...common }: RunRequest): Promise<Ran> {
+  async run({ records, tails, rows, chain: carried, ...common }: RunRequest): Promise<Ran> {
     const opened: Opened = { count: 1, room: common.room };
     const guarded = Meter.guard(this.ctx, opened);
     const meter = new Meter(this.ctx);
@@ -123,7 +121,7 @@ export class Runs {
       const answer = record === undefined ? undefined : logged[held.length];
       return { handed, ...(answer === undefined ? {} : { logged: answer }) };
     };
-    const chain = new Map<string, Value | undefined>();
+    const chain = new Chain(carried);
     const shown = new Map<string, Value>();
     const marks = new Marks();
     const began = marks.now();
@@ -152,21 +150,7 @@ export class Runs {
       );
       const own = record.pushed.fields.map((field) => read.get(Runs.#key(field)));
       const holds = (record.pushed.held ?? []).map((held) => read.get(Runs.#key(held)));
-      const from = record.seen.flatMap(({ field, view }, j) => {
-        const seen: Seen = view;
-        if (seen.chained !== true) return [];
-        if (!chain.has(field)) {
-          const row: Value | undefined = own[j]?.row;
-          const name = record.pushed.fields[j]?.field;
-          chain.set(
-            field,
-            name === undefined || typeof row !== "object" || row === null
-              ? undefined
-              : fieldValue(row, name),
-          );
-        }
-        return [{ field, value: chain.get(field) }];
-      });
+      const from = chain.bases(record, own);
       const heads = record.heads?.map((head) => {
         const held = `${Runs.#key(head)}\u0000${head.name}`;
         const read = head.read === undefined ? shown.get(held) : head.read;
@@ -218,12 +202,7 @@ export class Runs {
         );
         marks.add("replay", replaying);
         ran += 1;
-        for (const { field, view } of record.seen) {
-          const seen: Seen = view;
-          if (seen.chained !== true) continue;
-          const held = from.find((entry) => entry.field === field)?.value;
-          chain.set(field, Cuts.apply(Cuts.apply(held, seen.cuts), seen.through ?? []));
-        }
+        chain.step(record, from);
         for (const row of replayed.written) written.add(Runs.#key(row));
         for (const { field, job } of "deferred" in replayed
           ? replayed.deferred.woken

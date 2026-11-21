@@ -2,8 +2,14 @@
  * {@link Runs}: the records a push call's `prepare` reads and walks to find its runs, at `n` and
  * `10n` records of one module forced into runs of `k` by a counted model of the call's
  * transaction: `_settle:rows` answers the rows it is asked, `fields/walk` each record it is
- * handed, and the run transport answers its first `k` records, ending the run `rendered`. Counts
- * the rows read and the records walked for each record the call settles.
+ * handed, and the run transport answers its first `k` records, ending the run by one of a run's
+ * end kinds. Counts the rows read and the records walked for each record the call settles.
+ *
+ * {@link Walk}: the walk answers a record's cuts from what the record before it on its field left
+ * (from what is shown, for the field's first), a typed text whose record `i` appends one char, and
+ * the model's run bases each chained field as the run transport does ({@link Chain}). A record's
+ * value is the one a fresh prepare at it would answer when it is every char its field's records
+ * up to it typed, so a view kept past a run's end that bases a record on anything else differs.
  */
 import { componentsGeneric, getFunctionName } from "convex/server";
 import { v } from "convex/values";
@@ -14,23 +20,32 @@ import { EmbeddedInvariantError } from "../../src/lib/error";
 import { Limit } from "../../src/lib/limit";
 import { TableNumber } from "../../src/lib/table";
 import { Meter } from "../../src/component/meter";
+import type { Cut } from "../../src/component/sequenced/cut";
 import { Installation } from "../../src/server/installation";
+import { Chain } from "../../src/server/chain";
 import { Push } from "../../src/server/push";
 import { Transport } from "../../src/server/transport";
 import { Id, Writer } from "../../src/sequence/id";
 import { Frontier, type Op, Row } from "../../src/sequence/fold/row";
 import type { Batch, Ran, Replayed, RunRequest } from "../../src/server/batch";
 import type { Runs } from "../../../../docs/spec/mutations/replay.yaml";
+import type { Walk } from "../../../../docs/spec/fields/log.yaml";
 
 const NUMBER = 10_001;
 const NAME = "notes:edit";
 const REPLICA = "1".repeat(32);
+
+type Why = "line" | "bytes" | "rendered" | "replaced";
+/** `rows`: a row a record; `typed`: one row; `rendering`: one row, the record ending each run
+ * rendering a row of its own, which its render writes. */
+type Layout = "rows" | "typed" | "rendering";
 
 interface Counts {
   rows: number;
   walked: number;
   runs: number;
   settled: number;
+  differ: number;
 }
 
 const nameOf = (reference: object): string => {
@@ -38,10 +53,34 @@ const nameOf = (reference: object): string => {
   return typeof path === "string" ? path : getFunctionName(reference as never);
 };
 
-class Model {
-  readonly counts: Counts = { rows: 0, walked: 0, runs: 0, settled: 0 };
+const char = (at: number): string => String.fromCharCode(97 + (at % 26));
 
-  constructor(private readonly short: number) {}
+const insert = (offset: number, after: string): Cut => ({
+  kind: "text",
+  path: [],
+  rich: false,
+  offset,
+  before: "",
+  after,
+  removed: 0,
+});
+
+class Model {
+  readonly counts: Counts = { rows: 0, walked: 0, runs: 0, settled: 0, differ: 0 };
+
+  constructor(
+    private readonly short: number,
+    private readonly why: Why,
+    private readonly row: (at: number) => number,
+  ) {}
+
+  /** The chars every record of `at`'s row before it typed. */
+  typed(at: number): string {
+    let out = "";
+    for (let before = 0; before < at; before += 1)
+      if (this.row(before) === this.row(at)) out += char(before);
+    return out;
+  }
 
   get ctx(): object {
     const metrics = async () =>
@@ -73,14 +112,28 @@ class Model {
       const { rows } = args as { rows: { table: string; id: string }[] };
       this.counts.rows += rows.length;
       return {
-        rows: rows.map(({ id }) => ({ _id: id, _creationTime: 1, n: 0 })),
+        rows: rows.map(({ id }) => ({ _id: id, _creationTime: 1, n: 0, body: "" })),
         at: 1n,
       };
     }
     if (name.endsWith("walk")) {
-      const { records } = args as { records: { rows: unknown[] }[] };
+      const { records } = args as { records: { seq: number; rows: unknown[] }[] };
       this.counts.walked += records.length;
-      return { records: records.map(({ rows }) => rows.map(() => ({}))), read: {} };
+      const walked = new Set<number>();
+      return {
+        records: records.map(({ seq, rows }) => {
+          const at = seq - 1;
+          const first = !walked.has(this.row(at));
+          walked.add(this.row(at));
+          const typed = this.typed(at);
+          return rows.map(() => ({
+            step: first && typed.length > 0 ? [insert(0, typed)] : [],
+            own: [insert(typed.length, char(at))],
+            chained: true,
+          }));
+        }),
+        read: {},
+      };
     }
     throw new EmbeddedInvariantError(`prepared: a query ${name}`);
   }
@@ -97,23 +150,44 @@ class Model {
     const taken = Math.min(this.short, run.records.length);
     this.counts.runs += 1;
     this.counts.settled += taken;
-    const answer: Replayed = {
-      outcome: "merge",
-      readyThrough: 0,
-      rows: [],
-      written: [],
-      tails: [],
-      woken: [],
-      born: [],
-      named: [],
-      numbers: [],
-      unmetered: Meter.UNREAD,
-      contexts: 0,
-    };
+    const read = new Map(run.rows.map((held) => [`${held.table}\u0000${held.rowId}`, held]));
+    const chain = new Chain(run.chain);
+    const answers: Replayed[] = [];
+    for (const [k, record] of run.records.slice(0, taken).entries()) {
+      const at = record.seq - 1;
+      const from = chain.bases(
+        record,
+        record.pushed.fields.map((field) => read.get(`${field.table}\u0000${field.rowId}`)),
+      );
+      try {
+        chain.step(record, from);
+      } catch {
+        this.counts.differ += 1;
+        continue;
+      }
+      for (const { field } of record.seen)
+        if (chain.left(field) !== this.typed(at) + char(at)) this.counts.differ += 1;
+      const rendering = this.why === "rendered" && k === taken - 1;
+      answers.push({
+        outcome: "merge",
+        readyThrough: 0,
+        rows: [],
+        written: rendering
+          ? record.pushed.fields.map(({ table, rowId }) => ({ table, rowId }))
+          : [],
+        tails: [],
+        woken: [],
+        born: [],
+        named: [],
+        numbers: [],
+        unmetered: Meter.UNREAD,
+        contexts: 0,
+      });
+    }
     return {
-      answers: Array.from({ length: taken }, () => answer),
+      answers,
       contexts: 1,
-      ...(taken < run.records.length ? { ended: { at: taken, why: "rendered" } } : {}),
+      ...(taken < run.records.length ? { ended: { at: taken, why: this.why } } : {}),
     };
   }
 }
@@ -133,13 +207,20 @@ export class PreparedCost {
     };
   }
 
-  static async run(records: number, short: number): Promise<Counts> {
+  static layout(layout: Layout, short: number): (at: number) => number {
+    if (layout === "rows") return (at) => at + 1;
+    if (layout === "typed") return () => 0;
+    return (at) => (at % short === short - 1 ? at + 1 : 0);
+  }
+
+  static async run(records: number, short: number, why: Why, layout: Layout): Promise<Counts> {
     const installation = new Installation({
       component: componentsGeneric().embedded as never,
       schema: defineEmbeddedSchema({ notes: replicatedTable({ n: v.number() }) }),
     });
     const writer = Writer.replica("prepared");
-    const model = new Model(short);
+    const row = PreparedCost.layout(layout, short);
+    const model = new Model(short, why, row);
     const batch: Batch = {
       kind: "batch",
       deployment: "d",
@@ -161,7 +242,7 @@ export class PreparedCost {
         fields: [
           {
             table: "notes",
-            rowId: TableNumber.encode(NUMBER, PreparedCost.bits(at)),
+            rowId: TableNumber.encode(NUMBER, PreparedCost.bits(row(at))),
             field: "body",
             row: new Row(writer, at + 1, at + 1, new Frontier([[writer, at]]), [
               PreparedCost.op(writer, at),
@@ -184,8 +265,7 @@ export class PreparedCost {
     const handler: unknown = Reflect.get(push.mutation, "_handler");
     if (typeof handler !== "function")
       throw new EmbeddedInvariantError("prepared: a registered mutation without its handler");
-    const answered = await Reflect.apply(handler, undefined, [model.ctx, { request: batch }]);
-    if (process.env.PREPARED_DEBUG) console.log(JSON.stringify(answered).slice(0, 1500));
+    await Reflect.apply(handler, undefined, [model.ctx, { request: batch }]);
     if (model.counts.settled !== records)
       throw new EmbeddedInvariantError(`prepared: ${model.counts.settled} of ${records} settled`);
     return model.counts;
@@ -194,18 +274,42 @@ export class PreparedCost {
   static async lines(): Promise<{ lines: string[]; flat: boolean }> {
     const k = 40;
     const n = 40;
-    const [small, large] = [await PreparedCost.run(n, k), await PreparedCost.run(10 * n, k)];
     const lines: string[] = [];
     let flat = true;
-    for (const [unit, at, atM] of [
-      ["rows `_settle:rows` reads", small.rows, large.rows],
-      ["records `fields/walk` walks", small.walked, large.walked],
+    for (const [layout, why] of [
+      ["rows", "rendered"],
+      ["typed", "line"],
     ] as const) {
-      const [each, eachM] = [at / n, atM / (10 * n)];
-      const pass = eachM <= 2 * Math.max(each, 1);
+      const [small, large] = [
+        await PreparedCost.run(n, k, why, layout),
+        await PreparedCost.run(10 * n, k, why, layout),
+      ];
+      for (const [unit, at, atM] of [
+        ["rows `_settle:rows` reads", small.rows, large.rows],
+        ["records `fields/walk` walks", small.walked, large.walked],
+      ] as const) {
+        const [each, eachM] = [at / n, atM / (10 * n)];
+        const pass = eachM <= 2 * Math.max(each, 1);
+        flat &&= pass;
+        lines.push(
+          `gate ${JSON.stringify({ item: "S8", gate: "push prepare (TS)", unit: `${unit} a record settled, in runs of ${k}, ${layout} ending ${why}`, n, m: 10 * n, at: each, atM: eachM, ratio: eachM / Math.max(each, 1), runs: [small.runs, large.runs], bound: "<= 2x", pass })}`,
+        );
+      }
+    }
+    for (const [why, layout] of [
+      ["line", "typed"],
+      ["bytes", "typed"],
+      ["replaced", "typed"],
+      ["rendered", "rendering"],
+    ] as const) {
+      const [kept, whole] = [
+        await PreparedCost.run(10 * n, k, why, layout),
+        await PreparedCost.run(10 * n, 10 * n, why, layout),
+      ];
+      const pass = kept.differ === 0 && whole.differ === 0;
       flat &&= pass;
       lines.push(
-        `gate ${JSON.stringify({ item: "S8", gate: "push prepare (TS)", unit: `${unit} a record settled, in runs of ${k}`, n, m: 10 * n, at: each, atM: eachM, ratio: eachM / Math.max(each, 1), runs: [small.runs, large.runs], bound: "<= 2x", pass })}`,
+        `gate ${JSON.stringify({ item: "S8", gate: "push prepare kept views (TS)", unit: `records whose value differs from a fresh prepare's, ${layout}, runs of ${k} ending ${why}`, records: 10 * n, at: kept.differ, whole: whole.differ, runs: [kept.runs, whole.runs], walked: kept.walked, bound: "0", pass })}`,
       );
     }
     return { lines, flat };

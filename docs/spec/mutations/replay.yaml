@@ -132,7 +132,11 @@ Runs:
     one naming a row an earlier record of the run inserts among them, in its arguments, its fields
     or its held fields, whose id the call binds only
     once that record ran (storage/ids.md, Behind); a record a run ended before runs
-    alone, and the call reads no record twice to find a run (principles.Cost): one `_settle:rows` reads
+    alone, and the call reads no record twice to find a run (principles.Cost): a run that ends
+    short of its walk hands the next run of that walk what each field's last record of it left,
+    the base of the next record on that field (fields/log.yaml, Walk), and only a record naming a
+    row the call wrote, or one whose field's record before it in the walk ran alone, is prepared
+    again; one `_settle:rows` reads
     every row the run names on the snapshot, which the run is handed once and each record its own
     of, one `fields/walk` answers each record what its own
     view would with the run's earlier records logged (fields/log.yaml, Walk), and the module's

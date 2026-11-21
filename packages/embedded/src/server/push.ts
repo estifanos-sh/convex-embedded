@@ -41,7 +41,8 @@ import {
   type RunRequest,
   runtimeRequestValidator,
 } from "./batch";
-import { Bases, type Prepared, type RecordField } from "./bases";
+import { Bases, type Prepared, type RecordField, type Seen } from "./bases";
+import { Chain } from "./chain";
 import { Heads, type Preparing } from "./heads";
 import type { Place } from "./folds";
 import { Lineages } from "./lineage";
@@ -320,11 +321,26 @@ export class Push {
                 (entry) => entry.table === table && entry.rowId === rowId && entry.name === name,
               )?.written,
           );
-    const prepared = new Map<number, Prepared["seen"]>();
+    const prepared = new Map<
+      number,
+      { seen: Prepared["seen"]; names: readonly string[]; prior: ReadonlyMap<string, number> }
+    >();
     const gathered = new Map<string, RunRequest["rows"][number]>();
-    const naming = new Map<number, string[]>();
-    const stale = (index: number): boolean =>
-      naming.get(index)?.some((name) => written.has(name)) === true;
+    const leaves = new Map<string, { value: Value | undefined; at: number }>();
+    const chained = (index: number): string[] =>
+      (prepared.get(index)?.seen ?? []).flatMap(({ field, view }) => {
+        const seen: Seen = view;
+        return seen.chained === true ? [field] : [];
+      });
+    const stale = (index: number, from: number): boolean => {
+      const entry = prepared.get(index);
+      if (entry === undefined) return false;
+      if (entry.names.some((name) => written.has(name))) return true;
+      return chained(index).some((field) => {
+        const prior = entry.prior.get(field);
+        return prior !== undefined && prior < from && leaves.get(field)?.at !== prior;
+      });
+    };
     const carried = new Map<number, NonNullable<Ran["refused"]>>();
     let bound = Number.POSITIVE_INFINITY;
     let formed = 0;
@@ -522,15 +538,22 @@ export class Push {
         scan.barren(from + views.length + 1);
         return;
       }
-      for (const { at, seen } of views) prepared.set(at, seen);
-      for (const { at, fields } of walked.slice(0, views.length)) {
+      prepared.clear();
+      const last = new Map<string, number>();
+      for (const [k, { at, fields }] of walked.slice(0, views.length).entries()) {
         for (const { table, rowId } of [...fields, ...(request.records[at]?.held ?? [])])
           gathered.set(key({ table, rowId }), {
             table,
             rowId,
             row: rows.get(key({ table, rowId })) ?? null,
           });
-        naming.set(at, fields.map(key));
+        const prior = new Map<string, number>();
+        for (const { ref } of fields) {
+          const before = last.get(ref);
+          if (before !== undefined) prior.set(ref, before);
+          last.set(ref, at);
+        }
+        prepared.set(at, { seen: views[k]?.seen ?? [], names: fields.map(key), prior });
       }
     };
     let most: Partial<Usage> = {};
@@ -611,7 +634,7 @@ export class Push {
           );
         if (failed !== undefined) throw new ConvexError({ [Transport.RUN]: failed });
         shared = true;
-        if (prepared.has(at) && stale(at)) prepared.delete(at);
+        if (stale(at, at)) prepared.delete(at);
         if (!prepared.has(at)) await prepare(at, room);
         if (prepared.has(at) && prepared.has(at + 1) && at + 1 < bound) {
           const records: RunRequest["records"] = [];
@@ -627,8 +650,8 @@ export class Push {
           let unheld: Extract<Preparing, { kind: "refused" }> | undefined;
           for (let next = at; next < bound; next += 1) {
             const record = request.records[next];
-            const seen = prepared.get(next);
-            if (record === undefined || seen === undefined || (next > at && stale(next))) break;
+            const seen = prepared.get(next)?.seen;
+            if (record === undefined || seen === undefined || (next > at && stale(next, at))) break;
             const { record: holdingRecord, preparing } = await holding(record);
             if (preparing?.kind === "refused") {
               if (next === at) unheld = preparing;
@@ -686,6 +709,19 @@ export class Push {
             for (const name of names) uses.set(name, (uses.get(name) ?? 0) + 1);
           const named = (): RunRequest["rows"] =>
             [...uses.keys()].flatMap((name) => gathered.get(name) ?? []);
+          const carrying = (): NonNullable<RunRequest["chain"]> => {
+            const met = new Set<string>();
+            return records.flatMap((_, k) =>
+              chained(at + k).flatMap((field) => {
+                if (met.has(field)) return [];
+                met.add(field);
+                const held = leaves.get(field);
+                return held === undefined || prepared.get(at + k)?.prior.get(field) !== held.at
+                  ? []
+                  : [{ field, value: held.value }];
+              }),
+            );
+          };
           const run: RunRequest = {
             ...marked,
             deployment,
@@ -704,6 +740,7 @@ export class Push {
             bytes: LIMITS.functionResultBytes - result.bytes - result.largest,
             rows: named(),
             tails: tailed(),
+            chain: carrying(),
             records: [],
           };
           const sizes = new Map([
@@ -732,6 +769,7 @@ export class Push {
           run.records = records;
           run.rows = named();
           run.tails = tailed();
+          run.chain = carrying();
           formed += 1;
           const running = marks.now();
           const done: Ran = await ctx.runMutation(
@@ -772,6 +810,20 @@ export class Push {
             );
           }
           heads?.unrun();
+          const chain = new Chain(run.chain);
+          for (const [k, record] of records.slice(0, done.answers.length).entries()) {
+            chain.step(
+              record,
+              chain.bases(
+                record,
+                record.pushed.fields.map((field) =>
+                  gathered.get(`${field.table}\u0000${field.rowId}`),
+                ),
+              ),
+            );
+            for (const field of chained(at + k))
+              leaves.set(field, { value: chain.left(field), at: at + k });
+          }
           for (let index = at; index < at + done.answers.length; index += 1) prepared.delete(index);
           if (done.refused !== undefined) prepared.clear();
           if (done.refused !== undefined) carried.set(at + done.refused.at, done.refused);

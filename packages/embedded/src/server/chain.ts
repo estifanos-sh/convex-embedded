@@ -1,0 +1,58 @@
+import type { GenericDocument } from "convex/server";
+import type { Value } from "convex/values";
+
+import { Cuts } from "../component/sequenced/cut";
+import { fieldValue } from "../schema/field";
+import type { Seen } from "./bases";
+import type { RunRequest } from "./batch";
+import type { Walk } from "../../../../docs/spec/fields/log.yaml";
+
+type Entry = RunRequest["records"][number];
+
+/** {@link Walk}: what each chained field's record before it left, which the next record's base is,
+ * carried from a run that ended into the next one the same walk's views form. */
+export class Chain {
+  readonly #left: Map<string, Value | undefined>;
+
+  constructor(carried: RunRequest["chain"] = []) {
+    this.#left = new Map(carried.map(({ field, value }) => [field, value]));
+  }
+
+  /** The base of each chained field `record` names: what the record before it left, else its
+   * row's stored value, `own` the rows its fields name in their order. */
+  bases(
+    record: Entry,
+    own: readonly ({ row: GenericDocument | null } | undefined)[],
+  ): { field: string; value: Value | undefined }[] {
+    return record.seen.flatMap(({ field, view }, j) => {
+      const seen: Seen = view;
+      if (seen.chained !== true) return [];
+      if (!this.#left.has(field)) {
+        const row = own[j]?.row;
+        const name = record.pushed.fields[j]?.field;
+        this.#left.set(
+          field,
+          name === undefined || row === undefined || row === null
+            ? undefined
+            : fieldValue(row, name),
+        );
+      }
+      return [{ field, value: this.#left.get(field) }];
+    });
+  }
+
+  /** What `record` left on each chained field, read from the bases `bases` answered it. */
+  step(record: Entry, bases: readonly { field: string; value: Value | undefined }[]): void {
+    for (const { field, view } of record.seen) {
+      const seen: Seen = view;
+      if (seen.chained !== true) continue;
+      const held = bases.find((entry) => entry.field === field)?.value;
+      this.#left.set(field, Cuts.apply(Cuts.apply(held, seen.cuts), seen.through ?? []));
+    }
+  }
+
+  /** What the last record stepped on `field` left. */
+  left(field: string): Value | undefined {
+    return this.#left.get(field);
+  }
+}

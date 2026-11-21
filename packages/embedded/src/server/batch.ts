@@ -295,6 +295,7 @@ export const runValidator = v.object({
   ...replayValidator.omit("seq", "pushed", "run", "heads").fields,
   bytes: v.number(),
   rows: preparedValidator.fields.rows,
+  chain: preparedValidator.fields.from,
   records: v.array(
     v.object({
       functionName: v.string(),
