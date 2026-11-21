@@ -114,8 +114,9 @@ class Member {
  *    keys it kept wrapped.
  *
  * 5. `outbox`: an offline sealed write left unsent, and a device action's `runMutation` of one,
- *    hold no plaintext in its store, where a plain control write's bytes are found by the same
- *    scan;
+ *    hold no plaintext in any file of its store's directory, a scan that finds a marker planted in
+ *    a scratch file there, in that file alone (the store seals its outbox and rows under its key,
+ *    so no plain write is a control);
  * 6. `unsealed`: a vault's first sealed write before its keyring is rooted refuses
  *    `EMBEDDED_PENDING`, and the deployment never runs it ({@link Pending});
  * 7. `unheld`: the inviter's `add` before it holds its own membership row, which the deployment
@@ -808,7 +809,7 @@ export class SealedCheck {
 
     stage = "outbox";
     const marker = `outbox-${run}-secret`;
-    const control = `outbox-${run}-plain`;
+    const ledgered = `outbox-${run}-plain`;
     const folder = join(stores, `sealed-${run}-a`);
     await a.device.close();
     const offlineWriter = new Replica(join(folder, "store.db"), url);
@@ -825,7 +826,7 @@ export class SealedCheck {
       failures.push(`outbox: the offline sealed write failed: ${code(error)}`);
     }
     await bounded(
-      offlineWriter.mutation(ledger, { vault, n: scale, pay: { owner: control, salary: 1 } }),
+      offlineWriter.mutation(ledger, { vault, n: scale, pay: { owner: ledgered, salary: 1 } }),
     );
     const relayed = `outbox-${run}-relayed`;
     try {
@@ -835,15 +836,25 @@ export class SealedCheck {
     }
     const ahead = await offlineWriter.ahead();
     await offlineWriter.close();
-    const holds = (needle: string): boolean => {
+    const planted = `outbox-${run}-planted`;
+    const scratch = join(folder, "scan-control");
+    writeFileSync(scratch, `before ${planted} after`);
+    const found = (needle: string): string[] => {
       const bytes = Buffer.from(needle);
-      for (const entry of readdirSync(folder, { recursive: true, withFileTypes: true }))
-        if (entry.isFile() && readFileSync(join(entry.parentPath, entry.name)).includes(bytes))
-          return true;
-      return false;
+      const files: string[] = [];
+      for (const entry of readdirSync(folder, { recursive: true, withFileTypes: true })) {
+        const path = join(entry.parentPath, entry.name);
+        if (entry.isFile() && readFileSync(path).includes(bytes)) files.push(path);
+      }
+      return files;
     };
+    const holds = (needle: string): boolean => found(needle).length > 0;
     if (!ahead) failures.push("outbox: the offline writes left nothing unsent");
-    if (!holds(control)) failures.push("outbox: the scan found no plain control in the outbox");
+    const control = found(planted);
+    if (control.length !== 1 || control[0] !== scratch)
+      failures.push(
+        `outbox: the scan found the planted marker in ${control.length} files, not the scratch file alone`,
+      );
     if (holds(marker)) failures.push("outbox: the unsent sealed write holds its plaintext");
     if (holds(relayed))
       failures.push("outbox: the device action's unsent sealed write holds its plaintext");
