@@ -203,8 +203,20 @@ impl Chars {
             return Ok(None);
         }
         let mut record = self.commit(client, mutation);
-        for handle in edit.cells.get(edit.from..edit.to).unwrap_or_default() {
-            self.strike_cell(&mut record, *handle)?;
+        let mut struck = edit.cells.get(edit.from..edit.to).unwrap_or_default();
+        while let Some(&handle) = struck.first() {
+            let (piece, item) = self.view.piece(handle)?;
+            let run = struck
+                .iter()
+                .zip(handle..handle + (piece.len - item))
+                .take_while(|(cell, next)| **cell == *next)
+                .count();
+            self.strike_cells(
+                &mut record,
+                handle,
+                u32::try_from(run).map_err(|_| lost("length"))?,
+            )?;
+            struck = struck.get(run..).unwrap_or_default();
         }
         if !edit.text.is_empty() {
             let after = edit.after();
@@ -229,25 +241,36 @@ impl Chars {
         Ok(Some(counter))
     }
 
-    /// A cell of B the write deletes. One the head no longer holds is hidden all the same, so
-    /// the client's later bases lack it; its row names it not (no work at the deployment).
-    fn strike_cell(&mut self, record: &mut Record, handle: Handle) -> Result<(), StorageError> {
+    /// The `len` cells of B from `handle`, all of one piece, the write deletes. One the head no
+    /// longer holds is hidden all the same, so the client's later bases lack it; its row names it
+    /// not (no work at the deployment).
+    fn strike_cells(
+        &mut self,
+        record: &mut Record,
+        handle: Handle,
+        len: u32,
+    ) -> Result<(), StorageError> {
         let (piece, item) = self.view.piece(handle)?;
         let target = match &piece.cell {
-            Cell::Keyed { run, off } => Target::Key(Run::clone(run), off + i64::from(item), 1),
-            Cell::Local { record, index } => Target::Local(*record, index + item, 1),
+            Cell::Keyed { run, off } => {
+                Target::Key(Run::clone(run), off + i64::from(item), u64::from(len))
+            }
+            Cell::Local { record, index } => Target::Local(*record, index + item, u64::from(len)),
         };
-        self.view
-            .change(handle, 1, &mut |piece| piece.hidden += 1)?;
-        self.work.hidden += 1;
+        self.view.change(
+            handle,
+            usize::try_from(len).map_err(|_| lost("length"))?,
+            &mut |piece| piece.hidden += 1,
+        )?;
+        self.work.hidden += u64::from(len);
         match record.deletes.last_mut() {
             Some(last) if last.handle + last.len == handle && continues(&last.target, &target) => {
-                last.len += 1;
-                grow(&mut last.target);
+                last.len += len;
+                grow(&mut last.target, u64::from(len));
             }
             _ => record.deletes.push(Delete {
                 handle,
-                len: 1,
+                len,
                 target,
             }),
         }
@@ -330,8 +353,8 @@ fn continues(last: &Target, next: &Target) -> bool {
     }
 }
 
-fn grow(target: &mut Target) {
+fn grow(target: &mut Target, by: u64) {
     match target {
-        Target::Key(_, _, len) | Target::Local(_, _, len) => *len += 1,
+        Target::Key(_, _, len) | Target::Local(_, _, len) => *len += by,
     }
 }

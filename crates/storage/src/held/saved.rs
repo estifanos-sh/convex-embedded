@@ -321,36 +321,54 @@ impl Chars {
                     len: usize::try_from(*len).map_err(|_| lost("length"))?,
                 };
                 for piece in self.current_of(&span)? {
-                    for k in 0..piece.len {
+                    let mut k = 0;
+                    while k < piece.len {
                         let off = piece.off + i64::try_from(k).map_err(|_| lost("length"))?;
                         let Some(keyed) = self.view.held(&piece.run, off)? else {
+                            k += 1;
                             continue;
                         };
+                        let rest = usize::try_from(keyed.rest).map_err(|_| lost("length"))?;
+                        let run = (piece.len - k).min(rest + 1);
                         self.view
-                            .change(keyed.handle, 1, &mut |piece| piece.hidden += 1)?;
+                            .change(keyed.handle, run, &mut |piece| piece.hidden += 1)?;
+                        let len = u32::try_from(run).map_err(|_| lost("length"))?;
                         record.deletes.push(Delete {
                             handle: keyed.handle,
-                            len: 1,
-                            target: Target::Key(Run::clone(&piece.run), off, 1),
+                            len,
+                            target: Target::Key(Run::clone(&piece.run), off, u64::from(len)),
                         });
+                        k += run;
                     }
                 }
             }
             Target::Local(of, index, len) => {
-                for k in 0..*len {
-                    let k = u32::try_from(k).map_err(|_| lost("length"))?;
-                    let handle = self
+                let len = u32::try_from(*len).map_err(|_| lost("length"))?;
+                let mut k = 0;
+                while k < len {
+                    let deleted = self
                         .records
                         .get(of)
-                        .and_then(|of| of.handle(index + k))
                         .ok_or_else(|| lost("deleted local char"))?;
-                    self.view
-                        .change(handle, 1, &mut |piece| piece.hidden += 1)?;
+                    let handle = deleted
+                        .handle(index + k)
+                        .ok_or_else(|| lost("deleted local char"))?;
+                    let run = (k..len)
+                        .zip(handle..)
+                        .take_while(|(at, cell)| deleted.handle(index + at) == Some(*cell))
+                        .count();
+                    let run = u32::try_from(run).map_err(|_| lost("length"))?;
+                    self.view.change(
+                        handle,
+                        usize::try_from(run).map_err(|_| lost("length"))?,
+                        &mut |piece| piece.hidden += 1,
+                    )?;
                     record.deletes.push(Delete {
                         handle,
-                        len: 1,
-                        target: Target::Local(*of, index + k, 1),
+                        len: run,
+                        target: Target::Local(*of, index + k, u64::from(run)),
                     });
+                    k += run;
                 }
             }
         }

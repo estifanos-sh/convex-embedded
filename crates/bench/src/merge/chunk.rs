@@ -92,6 +92,7 @@ mod effects;
 mod held;
 #[cfg(not(target_arch = "wasm32"))]
 mod heldkinds;
+mod heldruns;
 mod hostile;
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
 mod kernel;

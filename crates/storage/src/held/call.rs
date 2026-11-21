@@ -198,17 +198,29 @@ impl Chars {
         .map_err(crate::fields::engine)?;
         #[cfg(feature = "bench")]
         let made = self.rooted(made, left.is_none() && right.is_none());
-        for (k, (_, handle)) in cells.iter().enumerate() {
+        let mut k = 0;
+        while let Some(&(_, handle)) = cells.get(k) {
+            let (piece, item) = self.view.piece(handle)?;
+            let run = cells
+                .get(k..)
+                .unwrap_or_default()
+                .iter()
+                .zip(handle..handle + (piece.len - item))
+                .take_while(|((_, cell), next)| *cell == *next)
+                .count();
             let off = made.off + i64::try_from(k).map_err(|_| lost("length"))?;
-            let run = Run::clone(&made.run);
-            self.view.change(*handle, 1, &mut |piece| {
+            let keyed = Run::clone(&made.run);
+            self.view.change(handle, run, &mut |piece| {
                 piece.cell = Cell::Keyed {
-                    run: Run::clone(&run),
-                    off,
+                    run: Run::clone(&keyed),
+                    off: off + i64::from(piece.first - handle),
                 };
                 piece.state = State::Own;
             })?;
-            sweep.keyed.push(*handle);
+            sweep
+                .keyed
+                .extend(handle..handle + u32::try_from(run).map_err(|_| lost("length"))?);
+            k += run;
         }
         Ok(())
     }
@@ -345,15 +357,17 @@ impl Chars {
         self.unsaved
             .records_from(self.records.range(counter..).map(|(counter, _)| *counter));
         for (handle, index, len) in inserts {
-            for k in 0..len {
-                self.view.change(handle + k, 1, &mut |piece| {
+            self.view.change(
+                handle,
+                usize::try_from(len).map_err(|_| lost("length"))?,
+                &mut |piece| {
                     piece.cell = Cell::Local {
                         record: counter,
-                        index: index + k,
+                        index: index + (piece.first - handle),
                     };
                     piece.state = State::Own;
-                })?;
-            }
+                },
+            )?;
         }
         Ok(())
     }

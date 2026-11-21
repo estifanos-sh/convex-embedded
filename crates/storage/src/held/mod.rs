@@ -644,31 +644,53 @@ impl Chars {
             .left(counter, record.inserts.iter().map(|insert| insert.handle));
         let mut landing = Landing::default();
         for insert in &record.inserts {
-            for handle in insert.handle..insert.handle + insert.len {
-                if !self.headed(handle, State::Own, State::Head)? {
+            let end = insert.handle + insert.len;
+            let mut handle = insert.handle;
+            while handle < end {
+                let run = self.run(handle, end)?;
+                if !self.headed(handle, run, State::Own, State::Head)? {
                     return Err(lost("key of a folded char"));
                 }
+                handle += run;
             }
             landing.inserted.push((insert.handle, insert.len));
         }
         for delete in &record.deletes {
-            for handle in delete.handle..delete.handle + delete.len {
-                if self.headed(handle, State::Head, State::Gap)? {
-                    self.dead.insert(handle, vec![(record.sequence, None)]);
+            let end = delete.handle + delete.len;
+            let mut handle = delete.handle;
+            while handle < end {
+                let run = self.run(handle, end)?;
+                if self.headed(handle, run, State::Head, State::Gap)? {
+                    for each in handle..handle + run {
+                        self.dead.insert(each, vec![(record.sequence, None)]);
+                    }
                 } else {
-                    self.view.change(handle, 1, &mut |piece| {
+                    self.view.change(handle, cells(run)?, &mut |piece| {
                         piece.hidden = piece.hidden.saturating_sub(1);
                     })?;
                 }
+                handle += run;
             }
         }
         self.retained.insert(record.sequence, landing);
         self.collect()
     }
 
-    /// Moves the cell `handle` from `from` to `to` when it is keyed and stands in `from`, its
-    /// chunk written again: whether it moved.
-    fn headed(&mut self, handle: Handle, from: State, to: State) -> Result<bool, StorageError> {
+    /// The cells from `handle` before `end` that stand in its piece.
+    fn run(&self, handle: Handle, end: Handle) -> Result<u32, StorageError> {
+        let (piece, item) = self.view.piece(handle)?;
+        Ok((piece.len - item).min(end - handle))
+    }
+
+    /// Moves the `len` cells from `handle`, all of one piece, from `from` to `to` when they are
+    /// keyed and stand in `from`, their chunk written again: whether they moved.
+    fn headed(
+        &mut self,
+        handle: Handle,
+        len: u32,
+        from: State,
+        to: State,
+    ) -> Result<bool, StorageError> {
         let (piece, _) = self.view.piece(handle)?;
         let Cell::Keyed { run, .. } = &piece.cell else {
             return Ok(false);
@@ -677,7 +699,8 @@ impl Chars {
             return Ok(false);
         }
         self.unsaved.changed(inc_of(run)?);
-        self.view.change(handle, 1, &mut |piece| piece.state = to)?;
+        self.view
+            .change(handle, cells(len)?, &mut |piece| piece.state = to)?;
         Ok(true)
     }
 
@@ -701,22 +724,51 @@ impl Chars {
 
     fn unhide(&mut self, record: &Record) -> Result<(), StorageError> {
         for delete in &record.deletes {
-            for k in 0..delete.len {
-                let handle = delete.handle + k;
-                let Ok((piece, _)) = self.view.piece(handle) else {
+            let end = delete.handle + delete.len;
+            let mut handle = delete.handle;
+            while handle < end {
+                let Ok((piece, item)) = self.view.piece(handle) else {
+                    handle += 1;
                     continue;
                 };
                 let (state, hidden) = (piece.state, piece.hidden);
-                if state == State::Gap
-                    && hidden <= 2
-                    && !self.dead.contains_key(&handle)
-                    && !self.view.local_follows(handle)?
-                {
-                    self.view.remove(handle, 1)?;
-                    self.work.removed += 1;
-                    continue;
+                let run = (piece.len - item).min(end - handle);
+                if state == State::Gap {
+                    self.ungap(handle, run, hidden)?;
+                } else {
+                    self.view.change(handle, cells(run)?, &mut |piece| {
+                        piece.hidden = piece.hidden.saturating_sub(1);
+                    })?;
                 }
-                self.view.change(handle, 1, &mut |piece| {
+                handle += run;
+            }
+        }
+        Ok(())
+    }
+
+    /// The `len` gap keys from `handle`, of one piece hidden `hidden` times, one delete no longer
+    /// hides: each gone when nothing else keeps it, else shown one hide less. Only the last can
+    /// have a local after it; the others are followed by the next key of the piece.
+    fn ungap(&mut self, handle: Handle, len: u32, hidden: u32) -> Result<(), StorageError> {
+        let last = handle + len - 1;
+        let follows = self.view.local_follows(last)?;
+        let gone = |each: Handle| {
+            hidden <= 2 && !self.dead.contains_key(&each) && !(each == last && follows)
+        };
+        let mut stretches: Vec<(Handle, u32, bool)> = Vec::new();
+        for each in handle..=last {
+            let goes = gone(each);
+            match stretches.last_mut() {
+                Some((_, n, went)) if *went == goes => *n += 1,
+                _ => stretches.push((each, 1, goes)),
+            }
+        }
+        for (first, n, goes) in stretches {
+            if goes {
+                self.view.remove(first, cells(n)?)?;
+                self.work.removed += u64::from(n);
+            } else {
+                self.view.change(first, cells(n)?, &mut |piece| {
                     piece.hidden = piece.hidden.saturating_sub(1);
                 })?;
             }
@@ -735,20 +787,37 @@ impl Chars {
             .left(counter, record.inserts.iter().map(|insert| insert.handle));
         self.unhide(&record)?;
         for insert in &record.inserts {
-            for k in 0..insert.len {
-                let handle = insert.handle + k;
-                if self.view.piece(handle).is_err() {
+            let end = insert.handle + insert.len;
+            let mut handle = insert.handle;
+            while handle < end {
+                let Ok((piece, item)) = self.view.piece(handle) else {
+                    handle += 1;
                     continue;
+                };
+                let keyed = piece.keyed();
+                let last = handle + (piece.len - item).min(end - handle) - 1;
+                if last > handle {
+                    let inner = cells(last - handle)?;
+                    if keyed {
+                        self.view.remove(handle, inner)?;
+                        self.work.removed += u64::from(last - handle);
+                    } else {
+                        self.view.change(handle, inner, &mut |piece| {
+                            piece.state = State::Gap;
+                            piece.hidden += 1;
+                        })?;
+                    }
                 }
-                if self.view.local_follows(handle)? {
-                    self.view.change(handle, 1, &mut |piece| {
+                if self.view.local_follows(last)? {
+                    self.view.change(last, 1, &mut |piece| {
                         piece.state = State::Gap;
                         piece.hidden += 1;
                     })?;
                 } else {
-                    self.view.remove(handle, 1)?;
+                    self.view.remove(last, 1)?;
                     self.work.removed += 1;
                 }
+                handle = last + 1;
             }
         }
         Ok(Some(record))
@@ -827,4 +896,8 @@ fn unmarked() -> StorageError {
 #[inline(never)]
 fn itemized() -> StorageError {
     StorageError::Invariant("a held text field takes no item ops".to_owned())
+}
+
+fn cells(len: u32) -> Result<usize, StorageError> {
+    usize::try_from(len).map_err(|_| lost("length"))
 }

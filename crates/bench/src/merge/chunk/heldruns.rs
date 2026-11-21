@@ -1,0 +1,108 @@
+//! The held text's runs (`storage::held::Chars`), counted at L and 10L chars: a write, mint,
+//! landing or forget that covers a run of L cells costs what the run holds, never L copies of the
+//! rest of its piece (arch/quadratics/engine.md, item 1). Each row is red when its bytes a char
+//! at 10L pass 3x its bytes a char at L (`docs/spec/fields/cost.yaml`, Grown).
+//!
+//! - `delete`: a seeded text of L chars written empty, then minted, folded, landed and forgotten;
+//! - `paste`: L chars written into a seed of two, then minted, folded, landed and forgotten.
+
+use sequence::chunk::fold::Bound;
+use sequence::chunk::op::Op;
+use serde_json::{Value as Json, json};
+use storage::held::{Chars, Mutation, ROW_BOUND};
+use value::Value;
+
+use super::replica::Deployment;
+use super::world::{Out, ratio, writer};
+use crate::HEAP;
+
+const BOUND: Bound = Bound {
+    bytes: 4096,
+    chars: usize::MAX,
+    runs: Bound::RUNS,
+};
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "a harness: every store error becomes its report"
+)]
+fn held(error: storage::StorageError) -> String {
+    error.to_string()
+}
+
+/// One whole-value write of `written` over a field seeded `seed`, then its mint, the deployment's
+/// fold of its rows, their landing and the record forgotten: the bytes each allocates a char of
+/// the `chars` the write covers.
+fn cycle(name: &str, seed: &str, written: &str, chars: usize) -> Out<Json> {
+    let mut field = Chars::seed(seed).map_err(held)?;
+    let mut deployment = Deployment::new(seed, BOUND);
+    let me = writer(1);
+    let argument = Value::String(written.to_owned());
+    let (write, done) = HEAP.measure(|| field.write(&argument, 0, 0, Mutation::default()));
+    done.map_err(held)?;
+    let (mint, done) = HEAP.measure(|| field.mint(1));
+    done.map_err(held)?;
+    let count = field.size(ROW_BOUND).map_err(held)?;
+    for (counter, ops) in field.send(count) {
+        if !deployment.check(me, &ops)? {
+            return Err("an honest record refused".to_owned());
+        }
+        deployment.queue(me, counter, ops);
+    }
+    let folded = deployment.fold()?;
+    let records: Vec<(u32, Option<i64>, &[Op])> = folded
+        .records
+        .iter()
+        .map(|(own, _, counter, ops)| (*own, Some(*counter), ops.as_slice()))
+        .collect();
+    let own = folded.records.first().map(|(own, _, _, _)| *own);
+    let (apply, done) =
+        HEAP.measure(|| field.apply(&records, folded.made.clone(), folded.router.clone(), own));
+    done.map_err(held)?;
+    let counters: Vec<i64> = folded.records.iter().map(|(_, _, c, _)| *c).collect();
+    let (forget, done) = HEAP.measure(|| -> Result<(), storage::StorageError> {
+        for counter in &counters {
+            field.forget(*counter)?;
+        }
+        Ok(())
+    });
+    done.map_err(held)?;
+    let per = |n: u64| ratio(usize::try_from(n).unwrap_or(usize::MAX), chars);
+    Ok(json!({
+        "held": "runs",
+        "case": name,
+        "chars": chars,
+        "same": field.render() == written,
+        "writeBytes/char": per(write.allocated),
+        "mintBytes/char": per(mint.allocated),
+        "applyBytes/char": per(apply.allocated),
+        "forgetBytes/char": per(forget.allocated),
+    }))
+}
+
+pub(super) fn run(red: &mut Vec<String>) -> Out<()> {
+    let mut rows = Vec::new();
+    for chars in [10_000, 100_000] {
+        let deleted = cycle("delete", &"a".repeat(chars), "", chars)?;
+        let pasted = cycle("paste", "ab", &format!("a{}b", "x".repeat(chars)), chars)?;
+        println!("{deleted}\n{pasted}");
+        rows.push((deleted, pasted));
+    }
+    if let [(d1, p1), (d2, p2)] = rows.as_slice() {
+        for (name, small, large) in [("delete", d1, d2), ("paste", p1, p2)] {
+            super::held::grown(
+                red,
+                &format!("runs {name}"),
+                small,
+                large,
+                &["writeBytes/char", "mintBytes/char", "forgetBytes/char"],
+            );
+            for line in [small, large] {
+                if line.get("same") != Some(&Json::Bool(true)) {
+                    red.push(format!("runs {name}: the field renders other than written"));
+                }
+            }
+        }
+    }
+    Ok(())
+}

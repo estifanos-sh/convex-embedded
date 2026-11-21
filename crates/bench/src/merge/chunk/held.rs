@@ -9,7 +9,9 @@
 //! - `refused`: every tenth of 1,000 and 10,000 sent records refused;
 //! - `feed`: another writer's folds landing as clean jumps on a 10,000 and a 100,000-char head;
 //! - `nest`: 100 and 1,000 offline writes each nested in the one before (build2.md §7);
-//! - `kinds`: every kind's held field, written, jumped and reopened (`heldkinds`).
+//! - `kinds`: every kind's held field, written, jumped and reopened (`heldkinds`);
+//! - `runs`: a write, mint, landing and forget over a run of 10,000 and 100,000 chars
+//!   (`heldruns`).
 //!
 //! Memory is reported, never gated: resident bytes are the counting allocator's live bytes the
 //! held state adds, peak its high-water above them.
@@ -702,6 +704,15 @@ pub(super) fn run(arguments: &[String]) -> Out<()> {
                 Err(format!("chunk held kinds: {}", red.join("; ")))
             };
         }
+        [command] if command == "runs" => {
+            let mut red = Vec::new();
+            super::heldruns::run(&mut red)?;
+            return if red.is_empty() {
+                Ok(())
+            } else {
+                Err(format!("chunk held runs: {}", red.join("; ")))
+            };
+        }
         [command, seeds, rest @ ..] if command == "contract" => {
             let seeds = seeds
                 .parse()
@@ -710,7 +721,7 @@ pub(super) fn run(arguments: &[String]) -> Out<()> {
         }
         _ => {
             return Err(
-                "usage: bench merge chunk held [contract <seeds> [ghost|visible|adopt|root|skip] | base [writer|unacked] | kinds [<kind>]]"
+                "usage: bench merge chunk held [contract <seeds> [ghost|visible|adopt|root|skip] | base [writer|unacked] | kinds [<kind>] | runs]"
                     .to_owned(),
             )
         }
@@ -815,6 +826,7 @@ pub(super) fn run(arguments: &[String]) -> Out<()> {
         red.push("the mint-at-authoring control held its nest flat".to_owned());
     }
     super::heldkinds::run(&mut red, None);
+    super::heldruns::run(&mut red)?;
     let (d1, d2) = (drain(10_000, false)?, drain(10_000, true)?);
     println!("{d1}\n{d2}");
     if super::ratio(&d1, "largestCall") > super::ratio(&d1, "bound") {
