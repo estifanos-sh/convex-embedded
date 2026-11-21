@@ -170,6 +170,11 @@ export const DIGEST_DECLARATION = {
     about:
       "What a device key signs for its directory row: its principal's partition key and the key.",
   },
+  sessionChain: {
+    path: "sync/session-chain",
+    hash: "sha256",
+    about: "An author's running digest through its session frames: the last one's, then the frame.",
+  },
 
   sealKey: {
     path: "seal/key",

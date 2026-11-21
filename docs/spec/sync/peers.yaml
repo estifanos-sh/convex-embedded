@@ -34,7 +34,8 @@ Placed:
     and stays deleted until each is retracted. An insert's row is filed under the id its author
     minted, and the author's verdict frame names the hosted id its record's run gave the row, which
     the member files as a pair (storage/ids.md, Named) so the row's answer lands on the placed row
-    and not beside it.
+    and not beside it; where that answer landed first, under the hosted id, the placed row goes
+    and the answer's stands, so the row shows once in either order.
   from: [Effects, Stamp, fields/ids.Named, principles.Deterministic]
   source:
     - name: Conflict-free replicated data types
@@ -44,12 +45,16 @@ Placed:
 Link:
   rule: >-
     Each end sends its version vector at `hello`, a counter an author, and then streams in its own
-    admission order the frames the far end lacks; frames still queued for it coalesce, one whose every
-    cell a later queued frame supersedes being dropped, and the batch ends at the vector it brings the
-    far end to. An end's vector names each author's last counter it holds, and each stream carries an
-    author's frames in counter order from the far end's vector, so every frame below it is held or
-    was dropped as superseded; one that reaches the end late, over a second path or a reconnect, is
-    still placed (Placed), and none below the vector is asked for again.
+    admission order the frames the far end lacks, a heal's lack in stamp order, which is causal,
+    from the vector the far end answers once the link is in both ends' trees (Tree; its vector from
+    before may lag what reached it by other links), and a frame forwarded to a far end that lacks
+    one of its author's before it is that lack streamed instead; frames still queued for a link that takes no
+    bytes yet coalesce, one that inserts, deletes, needs and holds nothing and whose every cell a
+    later queued frame of its author supersedes being dropped, so the batch ends at the vector it
+    brings the far end to. An end's vector names each author's last counter it holds, and each
+    stream carries an author's frames in counter order from the far end's vector, so every frame
+    below it is held or was dropped as superseded; one that reaches the end late, over a second
+    path or a reconnect, is still placed (Placed), and none below the vector is asked for again.
   from: [Effects, Stamp, principles.Events, principles.Cost]
   source:
     - name: Parker et al., Detection of Mutual Inconsistency in Distributed Systems (1983)
@@ -195,8 +200,16 @@ Tree:
   rule: >-
     A member forwards only along the minimum spanning tree of the session's open links under the weight
     `fnv(min(a, b), max(a, b))`, recomputed on each link's open or close note, so every end of one link
-    set computes one tree with no messages beyond those notes and a forwarded frame reaches each member
-    once.
+    set computes one tree and a forwarded frame reaches each member once. Each end notes its own links'
+    opens and closes, a later generation of its note replacing an earlier, and sends each note it had
+    not held to every link, `hello` carrying all it holds; a link is in the set while both its ends'
+    notes say it is open. Ends whose notes still differ compute different trees, so a frame crosses a
+    link only while it is in both ends' trees: each end says so (`tree`) as the link joins or leaves
+    its tree, a leave answered so frames that crossed before it was heard are known to have, and a
+    frame is forwarded over a link only after its end streamed the lack from the vector the far end
+    sent with the link in both trees (`have`, answered `lacked`). An end asks over one link at a
+    time, each ask carrying the vector the lacks before it brought it to, so two links that join its
+    tree at once never both stream it one lack.
   from: [Link, principles.Cost, principles.Events]
   source:
     - name: Kruskal, On the Shortest Spanning Subtree of a Graph (1956)
@@ -224,9 +237,14 @@ Closed:
 
 Chain:
   rule: >-
-    Each end keeps a digest of every author's frames, `digest(previous chain, frame)`, and `hello`
-    compares the chains both hold up to the lower counter; two different frames at one `(author,
-    counter)` close the link `EMBEDDED_PEER_REFUSED` with reason `identity`.
+    Each end keeps a digest of every author's frames beside each frame, `digest(previous chain,
+    frame)` (8 bytes, domain `sync/session-chain`), and `hello` names each author's chain at its
+    counter, which the far end compares with its own at that counter; a frame is sent with the chain
+    before it only where the far end's vector does not end at the frame before it, so a live stream
+    carries none, and a frame arriving at an `(author, counter)` the end holds is compared too. Two
+    different frames at one `(author, counter)` close the link `EMBEDDED_PEER_REFUSED` with reason
+    `identity`; a chain the end cannot know, its frame reached out of order with none given, is
+    compared with nothing.
   from: [Link, errors/codes.PeerRefused, principles.Authorization]
   source:
     - name: Kleppmann, Making CRDTs Byzantine Fault Tolerant (2022)

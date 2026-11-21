@@ -17,6 +17,7 @@ mod error;
 mod fields;
 pub mod held;
 mod json;
+pub mod link;
 pub mod page;
 mod protocol;
 pub mod pull;

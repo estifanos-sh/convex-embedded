@@ -91,6 +91,8 @@ export class Domain {
   static readonly AUTHOR = new Domain("convex-embedded/identity/author");
   /** What a device key signs for its directory row: its principal's partition key and the key. */
   static readonly DIRECTORY = new Domain("convex-embedded/sync/directory");
+  /** An author's running digest through its session frames: the last one's, then the frame. */
+  static readonly SESSION_CHAIN = new Domain("convex-embedded/sync/session-chain");
   /** A sealing key's id, which commits to its secret. */
   static readonly SEAL_KEY = new Domain("convex-embedded/seal/key");
   /** A keyring's log entry, which the next entry's `prev` names. */
@@ -147,6 +149,7 @@ export class Domain {
     ["BASE_PAGE", Domain.BASE_PAGE],
     ["AUTHOR", Domain.AUTHOR],
     ["DIRECTORY", Domain.DIRECTORY],
+    ["SESSION_CHAIN", Domain.SESSION_CHAIN],
     ["SEAL_KEY", Domain.SEAL_KEY],
     ["SEAL_ENTRY", Domain.SEAL_ENTRY],
     ["SEAL_MEMBERS", Domain.SEAL_MEMBERS],

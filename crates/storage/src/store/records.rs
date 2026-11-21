@@ -31,7 +31,7 @@ use crate::keyspace::ledger::MutationRow;
 use crate::keyspace::marks::Mark;
 use crate::keyspace::remote::Watermark;
 use crate::keyspace::revisions::Base;
-use crate::keyspace::session::{Cell, Did, Head, Rank};
+use crate::keyspace::session::{Cell, Did, Head, Prior, Rank};
 use crate::keyspace::table::{Entry, Table};
 use crate::types::{
     ColValue, ColumnDef, FileMetadata, HostedFile, IdMapping, IdMappingContent, IndexDef, Lease,
@@ -1092,7 +1092,7 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
         Table::FieldHeld | Table::FieldHeldDocs | Table::FieldHeldRecords => held_samples(keys)?,
         Table::Session => keys.session_head_write(IDENTITY, Head { me: 2, stamp: 300 })?,
         Table::SessionFrames => {
-            keys.session_frame_write(IDENTITY, &frame())?;
+            keys.session_frame_write(IDENTITY, &frame(), Some(Prior::First))?;
         }
         Table::SessionCells => {
             let order = Rank {

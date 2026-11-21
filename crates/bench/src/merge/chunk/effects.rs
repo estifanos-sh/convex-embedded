@@ -15,8 +15,8 @@
 //! - `landed`: the deployment's answers land over one member's placed cells: a field it carries
 //!   is released, one it does not stays over it, a row two members deleted stays deleted through
 //!   the answer and the retraction of either delete, a write to a row the member did not hold
-//!   shows over the row's first answer; and the inserts a member placed that land again under
-//!   their hosted ids, counted.
+//!   shows over the row's first answer; and an insert a member placed that its author's verdict
+//!   names the hosted id of shows once, whether the verdict or the row's answer lands first.
 //!
 //! One line a run, then a tally; a run whose view, re-runs or unplaced writes miss fails the gate.
 
@@ -40,69 +40,69 @@ use value::{Object, Value, Writer};
 use super::world::Out;
 use crate::fixture::minted;
 
-const DOCS: &str = "docs";
-const META: &str = "meta";
-const SUMS: &str = "sums";
+pub(super) const DOCS: &str = "docs";
+pub(super) const META: &str = "meta";
+pub(super) const SUMS: &str = "sums";
 const USERS: &str = "users";
 const TITLE: &str = "title";
-const DOCUMENTS: u64 = 64;
+pub(super) const DOCUMENTS: u64 = 64;
 const HOT: u64 = 1;
 const ROUND_MS: f64 = 50.0;
 const SKEW_MS: u64 = 200;
 const POISON_MS: f64 = 3_600_000.0;
 
-fn fail(error: impl std::fmt::Display) -> String {
+pub(super) fn fail(error: impl std::fmt::Display) -> String {
     error.to_string()
 }
 
-struct Random(u64);
+pub(super) struct Random(pub(super) u64);
 
 impl Random {
-    fn next(&mut self) -> u64 {
+    pub(super) fn next(&mut self) -> u64 {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;
         self.0
     }
 
-    fn below(&mut self, n: u64) -> u64 {
+    pub(super) fn below(&mut self, n: u64) -> u64 {
         if n == 0 { 0 } else { self.next() % n }
     }
 
-    fn chance(&mut self, percent: u64) -> bool {
+    pub(super) fn chance(&mut self, percent: u64) -> bool {
         self.below(100) < percent
     }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Workload {
+pub(super) enum Workload {
     Plain,
     Hot,
     Text,
 }
 
 #[derive(Clone, Copy)]
-struct Config {
-    members: usize,
-    records: usize,
-    workload: Workload,
-    links: Links,
-    authz: bool,
-    poison: bool,
-    seed: u64,
+pub(super) struct Config {
+    pub(super) members: usize,
+    pub(super) records: usize,
+    pub(super) workload: Workload,
+    pub(super) links: Links,
+    pub(super) authz: bool,
+    pub(super) poison: bool,
+    pub(super) seed: u64,
 }
 
 /// How a link delivers: in order, in order with the mesh partitioned until the heal, or each
 /// author's frames out of counter order.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Links {
+pub(super) enum Links {
     Ordered,
     Partitioned,
     Reordered,
 }
 
 #[derive(Clone, Copy)]
-enum Call {
+pub(super) enum Call {
     Create { doc: u64, slug: i64 },
     Slug { doc: u64, slug: i64 },
     Touch { doc: u64 },
@@ -148,7 +148,7 @@ fn schema(text: bool) -> StoreSchema {
     }
 }
 
-fn id(table: &str, number: u64) -> String {
+pub(super) fn id(table: &str, number: u64) -> String {
     minted(table, usize::try_from(number).unwrap_or(usize::MAX))
 }
 
@@ -162,27 +162,27 @@ fn object(fields: &[(&str, Value)]) -> Object {
 
 /// What one call did, as the gate counts it.
 #[derive(Default)]
-struct Ran {
+pub(super) struct Ran {
     handlers: u64,
     time: f64,
 }
 
-struct Member {
-    me: u32,
-    store: EmbeddedStore,
-    random: Random,
-    skew: f64,
+pub(super) struct Member {
+    pub(super) me: u32,
+    pub(super) store: EmbeddedStore,
+    pub(super) random: Random,
+    pub(super) skew: f64,
     /// The documents this member last knew of.
-    docs: BTreeSet<u64>,
+    pub(super) docs: BTreeSet<u64>,
     /// The hot document's title as this member last wrote it.
-    title: String,
+    pub(super) title: String,
     /// The greatest order this member has placed or given.
-    seen: (u64, u32, u64),
-    handlers: u64,
+    pub(super) seen: (u64, u32, u64),
+    pub(super) handlers: u64,
 }
 
 impl Member {
-    fn open(dir: &std::path::Path, me: u32, config: &Config) -> Out<Self> {
+    pub(super) fn open(dir: &std::path::Path, me: u32, config: &Config) -> Out<Self> {
         let path = crate::fixture::fresh(dir, &format!("member-{me}"));
         let mut seed = [0_u8; 32];
         seed[..8].copy_from_slice(&(config.seed * 131 + u64::from(me)).to_le_bytes());
@@ -222,11 +222,11 @@ impl Member {
         })
     }
 
-    fn wall(&self, round: usize) -> f64 {
+    pub(super) fn wall(&self, round: usize) -> f64 {
         1_000_000.0 + round as f64 * ROUND_MS + self.skew
     }
 
-    fn time(&self, round: usize) -> Out<()> {
+    pub(super) fn time(&self, round: usize) -> Out<()> {
         self.clock(self.wall(round))
     }
 
@@ -333,7 +333,7 @@ impl Member {
     }
 
     /// The base every member forks from, written before its session opens: no frame of it.
-    fn base(&self, members: usize, authz: bool, text: bool) -> Out<()> {
+    pub(super) fn base(&self, members: usize, authz: bool, text: bool) -> Out<()> {
         self.clock(1_000.0)?;
         self.start(format!("base-{}", self.me))?;
         for doc in 1..=DOCUMENTS {
@@ -368,7 +368,7 @@ impl Member {
         self.finish(BTreeMap::new())
     }
 
-    fn pick(&mut self, workload: Workload, counter: u64) -> Call {
+    pub(super) fn pick(&mut self, workload: Workload, counter: u64) -> Call {
         let random = &mut self.random;
         match workload {
             Workload::Hot => {
@@ -417,7 +417,7 @@ impl Member {
     }
 
     /// Runs `call` once on this member's store: its queuing commit writes the frame.
-    fn call(&mut self, call: Call, round: usize, counter: u64, authz: bool) -> Out<Ran> {
+    pub(super) fn call(&mut self, call: Call, round: usize, counter: u64, authz: bool) -> Out<Ran> {
         self.time(round)?;
         let time = self.start(format!("m{}-{counter}", self.me))?;
         self.handlers += 1;
@@ -559,7 +559,7 @@ impl Member {
     }
 
     /// The member's own counter of the record it last queued.
-    fn queued(&self) -> Out<u64> {
+    pub(super) fn queued(&self) -> Out<u64> {
         let vector = self.store.session().vector().map_err(fail)?;
         vector
             .iter()
@@ -570,7 +570,7 @@ impl Member {
 
     /// The plain rows the member shows, as one digest: every id any member wrote, its creation
     /// time and fields in name order.
-    fn view(&self, ids: &BTreeSet<(&'static str, u64)>) -> Out<u64> {
+    pub(super) fn view(&self, ids: &BTreeSet<(&'static str, u64)>) -> Out<u64> {
         let mut hash = 0xcbf2_9ce4_8422_2325_u64;
         for (table, number) in ids {
             let image = self
@@ -686,7 +686,7 @@ fn session(config: &Config, retract: bool) -> Out<serde_json::Value> {
             let frames: Vec<Frame> = list.iter().map(|(_, frame)| (**frame).clone()).collect();
             let member = members.get_mut(to).ok_or("a member")?;
             member.time(round)?;
-            let placed = member.store.session().place(&frames).map_err(fail)?;
+            let placed = member.store.session().place(&frames, &[]).map_err(fail)?;
             for frame in &frames {
                 member.seen = member.seen.max((frame.stamp, frame.author, frame.counter));
                 for image in &frame.images {
@@ -896,7 +896,7 @@ fn session(config: &Config, retract: bool) -> Out<serde_json::Value> {
     }))
 }
 
-fn number(row_id: &str) -> Option<u64> {
+pub(super) fn number(row_id: &str) -> Option<u64> {
     let digits = row_id.split('|').nth(1)?;
     u128::from_str_radix(digits.get(..32)?, 16)
         .ok()
@@ -1007,9 +1007,10 @@ fn landed() -> Out<serde_json::Value> {
     };
     let member = Member::open(&dir, 0, &config)?;
     let store = &member.store;
-    let ids: Vec<String> = (1..=6).map(hosted).collect();
-    let [d1, d2, d3, d4, d5, d6] = [0, 1, 2, 3, 4, 5].map(|at| ids[at].as_str());
+    let ids: Vec<String> = (1..=7).map(hosted).collect();
+    let [d1, d2, d3, d4, d5, d6, d7] = [0, 1, 2, 3, 4, 5, 6].map(|at| ids[at].as_str());
     let minted = id(DOCS, 6);
+    let first = id(DOCS, 7);
     store
         .remote()
         .page()
@@ -1022,15 +1023,23 @@ fn landed() -> Out<serde_json::Value> {
     store.session().open(0).map_err(fail)?;
     store
         .session()
-        .place(&[
-            authored((1, 1, 1), &[(d1, 1.0)], &[], None),
-            authored((1, 2, 2), &[(d2, 2.0)], &[], None),
-            authored((1, 3, 3), &[], &[d3], None),
-            authored((2, 1, 4), &[], &[d3], None),
-            authored((2, 2, 5), &[(d5, 5.0)], &[], None),
-            authored((1, 4, 6), &[], &[d4], None),
-            authored((2, 3, 7), &[], &[], Some((&minted, 6.0))),
-        ])
+        .place(
+            &[
+                authored((1, 1, 1), &[(d1, 1.0)], &[], None),
+                authored((1, 2, 2), &[(d2, 2.0)], &[], None),
+                authored((1, 3, 3), &[], &[d3], None),
+                authored((2, 1, 4), &[], &[d3], None),
+                authored((2, 2, 5), &[(d5, 5.0)], &[], None),
+                authored((1, 4, 6), &[], &[d4], None),
+                authored((2, 3, 7), &[], &[], Some((&minted, 6.0))),
+                authored((2, 4, 8), &[], &[], Some((&first, 7.0))),
+            ],
+            &[],
+        )
+        .map_err(fail)?;
+    store
+        .session()
+        .adopt(&[(DOCS.to_owned(), first.clone(), d7.to_owned())])
         .map_err(fail)?;
     store
         .remote()
@@ -1045,9 +1054,14 @@ fn landed() -> Out<serde_json::Value> {
                 (d4, 0.0),
                 (d5, 0.0),
                 (d6, 6.0),
+                (d7, 7.0),
             ]
             .map(|(id, slug)| (id.to_owned(), slug)),
         ))
+        .map_err(fail)?;
+    store
+        .session()
+        .adopt(&[(DOCS.to_owned(), minted.clone(), d6.to_owned())])
         .map_err(fail)?;
     let slug = |id: &str| -> Out<Option<f64>> {
         Ok(match store.doc().image(DOCS, id).map_err(fail)? {
@@ -1072,7 +1086,10 @@ fn landed() -> Out<serde_json::Value> {
         "deletedShows": slug(d4)?,
         "author1Cells": store.session().held(1).map_err(fail)?,
     });
-    let twice = u64::from(slug(&minted)?.is_some() && slug(d6)?.is_some());
+    let twice = u64::from(slug(&minted)?.is_some() && slug(d6)?.is_some())
+        + u64::from(slug(&first)?.is_some() && slug(d7)?.is_some());
+    let shown = u64::from(slug(&minted)?.is_some() || slug(d6)?.is_some())
+        + u64::from(slug(&first)?.is_some() || slug(d7)?.is_some());
     store.session().close().map_err(fail)?;
     let left = store.session().vector().map_err(fail)?.len()
         + usize::from(store.session().member().map_err(fail)?.is_some());
@@ -1085,6 +1102,8 @@ fn landed() -> Out<serde_json::Value> {
         && retracted["deletedTwiceShows"].is_null()
         && retracted["deletedShows"] == 0.0
         && retracted["author1Cells"] == 1
+        && twice == 0
+        && shown == 2
         && left == 0;
     Ok(json!({
         "case": "landed",
@@ -1092,6 +1111,7 @@ fn landed() -> Out<serde_json::Value> {
         "answered": answered,
         "retracted": retracted,
         "insertsShownTwice": twice,
+        "insertsShown": shown,
         "sessionKeysAfterClose": left,
     }))
 }

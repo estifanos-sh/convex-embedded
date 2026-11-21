@@ -46,7 +46,7 @@ pub use keyspace::keyrings::{
     KeyringEntry, KeyringRecipient, KeyringSender, KeyringWrap, KeyringsHeld,
 };
 pub use keyspace::schedules::SCHEDULED_FUNCTIONS;
-pub use keyspace::session::Rank;
+pub use keyspace::session::{Chain, Prior, Rank};
 /// Bytes one bounded step of store work moves, which a reader of many rows pages its reads by:
 /// what one maintenance step of the engine does.
 pub use lsm::STEP;
@@ -75,8 +75,8 @@ pub use store::views::file::{CHUNK_ROOM, FileBody};
 pub use store::views::outbox::Replayed;
 pub use store::walk;
 pub use store::{
-    Builds, Built, Documents, EmbeddedStore, FieldAt, HeldPlace, Holds, MaintenanceStep, Moved,
-    Placed, Rejected, Target, Written, reference,
+    Builds, Built, Documents, EmbeddedStore, FieldAt, Given, HeldPlace, Holds, MaintenanceStep,
+    Moved, Placed, Rejected, Target, Written, reference,
 };
 pub use types::push;
 pub use types::{

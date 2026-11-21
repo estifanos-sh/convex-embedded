@@ -5,11 +5,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use rustc_hash::{FxHashMap, FxHashSet};
-use value::{Object, Value};
+use value::{Object, Value, Writer};
 
 use super::{CommitOptions, CommitResult, CommitSource, RowKey, StorageError, Txn};
-use crate::keyspace::session::{Base, Cell, Did, Head, ROW, Rank};
+use crate::keyspace::session::{Base, Cell, Chain, Did, Head, Prior, ROW, Rank};
 use crate::push::{Frame, HeldRow, HeldWrite, Image, Need};
+use crate::types::{IdMapping, IdMappingContent};
 
 /// What one placement did, counted.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -24,6 +25,18 @@ pub struct Placed {
     pub lost: usize,
     /// Writes to a row the member does not hold yet, kept as cells its insert takes.
     pub waiting: usize,
+    /// Frames at an `(author, counter)` the member holds another frame at, by their chains
+    /// (docs/spec/sync/peers.yaml, Chain).
+    pub forked: Vec<(u32, u64)>,
+}
+
+/// What a frame's sender said its author's chain stood at before it, where the member may not
+/// hold the frame before it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Given {
+    pub author: u32,
+    pub counter: u64,
+    pub prior: Prior,
 }
 
 /// What the store knows of the partition's session, kept beside its head.
@@ -225,7 +238,7 @@ impl Txn<'_> {
             counter: frame.counter,
         };
         self.driver.keys(&mut |keys| {
-            let bytes = keys.session_frame_write(&identity, frame)?;
+            let (bytes, _) = keys.session_frame_write(&identity, frame, None)?;
             let (inserts, unsets) = (Inserts::new(frame), Unsets::new(frame));
             for (at, image) in frame.images.iter().enumerate() {
                 match image {
@@ -322,7 +335,14 @@ impl Txn<'_> {
                 head.stamp += 1;
                 frame.stamp = head.stamp;
                 keys.session_head_write(&identity, head)?;
-                keys.session_frame_write(&identity, &frame)?;
+                let prior = match counter.checked_sub(1) {
+                    Some(before) => match keys.session_chained(&identity, head.me, before)? {
+                        Some((_, chain)) => chain.map(Prior::After),
+                        None => Some(Prior::First),
+                    },
+                    None => Some(Prior::First),
+                };
+                keys.session_frame_write(&identity, &frame, prior)?;
                 let (inserts, unsets) = (Inserts::new(&frame), Unsets::new(&frame));
                 let unsent = Rank {
                     stamp: Rank::UNSENT,
@@ -459,14 +479,49 @@ impl Txn<'_> {
         .map(Some)
     }
 
-    /// docs/spec/sync/peers.yaml, Placed: places `frames` in one commit.
-    pub(super) fn session_place(&self, frames: &[Frame]) -> Result<Placed, StorageError> {
+    /// `author`'s frames this member holds past `after`, in counter order, with their chains.
+    pub(super) fn session_frames(
+        &self,
+        author: u32,
+        after: u64,
+    ) -> Result<Vec<(Frame, Option<Chain>)>, StorageError> {
+        let identity = self.identity_key.read();
+        self.driver
+            .keys(&mut |keys| keys.session_frames(&identity, author, after))
+    }
+
+    /// The author's chain through its frame `counter`, where this member holds the frame and
+    /// knows the chain.
+    pub(super) fn session_chain(
+        &self,
+        author: u32,
+        counter: u64,
+    ) -> Result<Option<Chain>, StorageError> {
+        let identity = self.identity_key.read();
+        Ok(self
+            .driver
+            .keys(&mut |keys| keys.session_chained(&identity, author, counter))?
+            .and_then(|(_, chain)| chain))
+    }
+
+    /// docs/spec/sync/peers.yaml, Placed: places `frames` in one commit, each author's chain
+    /// through them taken from the frame before it where held, else from what `given` says.
+    pub(super) fn session_place(
+        &self,
+        frames: &[Frame],
+        given: &[Given],
+    ) -> Result<Placed, StorageError> {
         self.atomic(|| {
             let mut head = self.session_head()?.ok_or_else(closed)?;
             let mut rows = Rows::default();
             let mut placed = Placed::default();
+            let priors: FxHashMap<(u32, u64), Prior> = given
+                .iter()
+                .map(|given| ((given.author, given.counter), given.prior))
+                .collect();
             for frame in frames {
-                self.session_frame_place(&mut head, &mut rows, &mut placed, frame)?;
+                let prior = priors.get(&(frame.author, frame.counter)).copied();
+                self.session_frame_place(&mut head, &mut rows, &mut placed, frame, prior)?;
             }
             self.session_head_write(head)?;
             placed.commit = self.session_commit(rows)?;
@@ -475,28 +530,51 @@ impl Txn<'_> {
     }
 
     /// Skips a frame only where the member holds it, so an author's frames reaching it out of
-    /// counter order each place.
+    /// counter order each place; one held whose chain differs from the arriving one's is forked.
     fn session_frame_place(
         &self,
         head: &mut Head,
         rows: &mut Rows,
         placed: &mut Placed,
         frame: &Frame,
+        given: Option<Prior>,
     ) -> Result<(), StorageError> {
         let identity = self.identity_key.read();
+        let prior = match given {
+            Some(prior) => Some(prior),
+            None => match frame.counter.checked_sub(1) {
+                Some(0) | None => Some(Prior::First),
+                Some(before) => self
+                    .driver
+                    .keys(&mut |keys| keys.session_chained(&identity, frame.author, before))?
+                    .and_then(|(_, chain)| chain)
+                    .map(Prior::After),
+            },
+        };
+        let holds = self
+            .driver
+            .keys(&mut |keys| keys.session_chained(&identity, frame.author, frame.counter))?;
+        if let Some((held, chain)) = holds {
+            placed.skipped += 1;
+            let forked = match (chain, prior) {
+                (Some(chain), Some(prior)) => {
+                    let mut out = Writer::new();
+                    frame.encode(&mut out);
+                    prior.chain(&out.finish()) != chain
+                }
+                _ => held != *frame,
+            };
+            if forked {
+                placed.forked.push((frame.author, frame.counter));
+            }
+            return Ok(());
+        }
         if frame.author == head.me {
             placed.skipped += 1;
             return Ok(());
         }
-        if self
-            .driver
-            .keys(&mut |keys| keys.session_frame_held(&identity, frame.author, frame.counter))?
-        {
-            placed.skipped += 1;
-            return Ok(());
-        }
         self.driver
-            .keys(&mut |keys| keys.session_frame_write(&identity, frame).map(drop))?;
+            .keys(&mut |keys| keys.session_frame_write(&identity, frame, prior).map(drop))?;
         head.stamp = head.stamp.max(frame.stamp);
         placed.frames += 1;
         let order = Rank {
@@ -891,6 +969,58 @@ impl Txn<'_> {
                     self.driver.keys(&mut |keys| {
                         keys.session_cell_delete(&identity, table, row_id, field)
                     })?;
+                }
+            }
+            self.session_commit(rows)
+        })
+    }
+
+    /// docs/spec/sync/peers.yaml, Placed: an author's verdict frame named the hosted id its
+    /// record's run gave each row it inserted, `(table, minted, hosted)`. A row this member placed
+    /// under the minted id is filed as that pair, so the row's answer lands on it; where the answer
+    /// landed first, under the hosted id, the placed row goes and the answer's stands.
+    pub(super) fn session_adopt(
+        &self,
+        inserts: &[(String, String, String)],
+    ) -> Result<Option<CommitResult>, StorageError> {
+        self.atomic(|| {
+            let Some(head) = self.session_head()? else {
+                return Ok(None);
+            };
+            let identity = self.identity_key.read();
+            let now = self.store().clock.lock().reading.now_ms();
+            let mut rows = Rows::default();
+            for (table, minted, hosted) in inserts {
+                let cell = self
+                    .driver
+                    .keys(&mut |keys| keys.session_cell(&identity, table, minted, ROW))?;
+                if !cell
+                    .is_some_and(|cell| cell.did == Did::Inserted && cell.order.author != head.me)
+                {
+                    continue;
+                }
+                match self.id_hosted(table, hosted)? {
+                    Some(mapping) if mapping.local_id == *minted => {}
+                    Some(_) => {
+                        let staged = self.session_staged(&mut rows, table, minted)?;
+                        staged.present = false;
+                        staged.changed = true;
+                        self.driver.keys(&mut |keys| {
+                            for (field, _) in keys.session_row_cells(&identity, table, minted)? {
+                                keys.session_cell_delete(&identity, table, minted, &field)?;
+                            }
+                            Ok(())
+                        })?;
+                    }
+                    None => self.id_write(&IdMapping {
+                        table: table.clone(),
+                        local_id: minted.clone(),
+                        mapping: IdMappingContent::Mapped {
+                            convex_id: hosted.clone(),
+                        },
+                        created_time: now,
+                        updated_time: now,
+                    })?,
                 }
             }
             self.session_commit(rows)

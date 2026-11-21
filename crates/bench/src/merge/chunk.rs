@@ -75,6 +75,11 @@
 //!   harness's cases against the real store (docs/spec/sync/peers.yaml, Effects): one view, no
 //!   re-run, no write unplaced, no stamp inversion and no `Date.now` a peer's clock moved; frame
 //!   and field row bytes a report (`chunk/effects.rs`).
+//! - `chunk link <topology|heal|carry|custody|identity> [seeds]` runs the link machine
+//!   (`remote::link`) over every member's real store and FIFO pipes, the deployment admitting in
+//!   counter order: one view, no causal violation, no record carried with every lane up, every
+//!   record admitted once under custody, a fork and a non-member refused `identity`
+//!   (`chunk/link.rs`).
 //!
 //! Each prints its report line last, the size beside its counted cause
 //! (`docs/engineering/size.yaml`: size is reported, never gated).
@@ -100,6 +105,8 @@ mod keyed;
 mod kinds;
 #[cfg(not(target_arch = "wasm32"))]
 mod laws;
+#[cfg(all(feature = "device", not(target_arch = "wasm32")))]
+mod link;
 mod lists;
 #[cfg(not(target_arch = "wasm32"))]
 mod replica;
@@ -653,6 +660,8 @@ pub(crate) fn run(arguments: &[String]) -> Result<(), String> {
         [command, rest @ ..] if command == "driver" => driver::run(rest),
         #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
         [command, rest @ ..] if command == "effects" => effects::run(rest),
+        #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
+        [command, rest @ ..] if command == "link" => link::run_case(rest),
         _ => Err(
             "usage: chunk search <seeds> [control] | chunk marks <seeds> [untranslated|positional|reverse] | chunk hostile | chunk ahead | chunk markcost | chunk codec | chunk typing | chunk containers | chunk lists <seeds> [key] | chunk listcost | chunk laws | chunk trees <seeds> [cycles] | chunk treecost | chunk keyed <seeds> [unordered] | chunk keyedcost | chunk keyedhostile | chunk kinds <seeds>"
                 .to_owned(),

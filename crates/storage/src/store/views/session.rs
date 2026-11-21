@@ -1,7 +1,8 @@
 use super::scoped;
+use crate::keyspace::session::Chain;
 use crate::push::Frame;
 use crate::store::StorageError;
-use crate::store::session::Placed;
+use crate::store::session::{Given, Placed};
 use crate::types::CommitResult;
 
 scoped! {
@@ -43,14 +44,39 @@ impl Session<'_> {
     }
 
     /// docs/spec/sync/peers.yaml, Placed
-    pub fn place(&self, frames: &[Frame]) -> Result<Placed, StorageError> {
-        self.store.read(|txn| txn.session_place(frames))
+    pub fn place(&self, frames: &[Frame], given: &[Given]) -> Result<Placed, StorageError> {
+        self.store.read(|txn| txn.session_place(frames, given))
+    }
+
+    /// docs/spec/sync/peers.yaml, Link: `author`'s frames this member holds past `after`, in
+    /// counter order, each with the author's chain through it where known.
+    pub fn frames(
+        &self,
+        author: u32,
+        after: u64,
+    ) -> Result<Vec<(Frame, Option<Chain>)>, StorageError> {
+        self.store.read(|txn| txn.session_frames(author, after))
+    }
+
+    /// docs/spec/sync/peers.yaml, Chain: `author`'s chain through its frame `counter`, where
+    /// this member holds the frame and knows the chain.
+    pub fn chain(&self, author: u32, counter: u64) -> Result<Option<Chain>, StorageError> {
+        self.store.read(|txn| txn.session_chain(author, counter))
     }
 
     /// docs/spec/sync/peers.yaml, Released: `author`'s verdict frame named its record `counter`
     /// rejected.
     pub fn retract(&self, author: u32, counter: u64) -> Result<Option<CommitResult>, StorageError> {
         self.store.read(|txn| txn.session_retract(author, counter))
+    }
+
+    /// docs/spec/sync/peers.yaml, Placed: an author's verdict frame named the hosted id its
+    /// record's run gave each row it inserted, `(table, minted, hosted)`.
+    pub fn adopt(
+        &self,
+        inserts: &[(String, String, String)],
+    ) -> Result<Option<CommitResult>, StorageError> {
+        self.store.read(|txn| txn.session_adopt(inserts))
     }
 
     /// The writes the member holds as cells of a row no placement has created.

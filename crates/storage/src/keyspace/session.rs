@@ -3,8 +3,9 @@
 //!
 //! - head: `[Session][identity]` → the member's index and the greatest stamp it has given or
 //!   placed; held while a session is open;
-//! - frames: `[SessionFrames][identity][author][counter]` → the frame, encoded: an author's last
-//!   key is its entry in the member's vector (Link), so no vector is kept beside them;
+//! - frames: `[SessionFrames][identity][author][counter]` → whether the member knows the author's
+//!   chain through the frame (Chain), the chain (8 bytes, zero where unknown) and the frame, encoded: an author's last key is its entry
+//!   in the member's vector (Link), so no vector is kept beside them;
 //! - cells: `[SessionCells][identity][table][row][field]` → the key of the write a field shows and
 //!   what the field held before the session's first write to it; the field `""` is the row's own
 //!   cell, a session's insert or delete of it, a deleted row's naming every delete placed of it.
@@ -33,6 +34,34 @@ pub struct Rank {
 
 impl Rank {
     pub(crate) const UNSENT: u64 = u64::MAX;
+}
+
+/// docs/spec/sync/peers.yaml, Chain: an author's running digest through one of its frames.
+pub type Chain = [u8; 8];
+
+/// What an author's chain stood at before one of its frames, as its sender knows it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Prior {
+    /// The frame is the first of its author's session.
+    First,
+    /// The author's chain through the frame before it.
+    After(Chain),
+}
+
+impl Prior {
+    /// The author's chain through `frame`, encoded, from this prior.
+    #[must_use]
+    pub fn chain(self, frame: &[u8]) -> Chain {
+        let mut hasher = value::Hasher::new(value::Domain::SESSION_CHAIN);
+        if let Self::After(chain) = self {
+            hasher.fixed(&chain);
+        }
+        hasher.bytes(frame);
+        let digest = hasher.finish();
+        let mut chain = [0; 8];
+        chain.copy_from_slice(&digest[..8]);
+        chain
+    }
 }
 
 /// An open session's head.
@@ -161,6 +190,20 @@ impl Cell {
     }
 }
 
+/// A held frame's record: whether its chain is known, the chain, and the frame.
+fn chained(bytes: &[u8]) -> Result<(Frame, Option<Chain>), StorageError> {
+    let mut input = Reader::new(bytes);
+    let known = input.byte().map_err(|_| corrupt("a chain"))?;
+    let chain = input.array::<8>().map_err(|_| corrupt("a chain"))?;
+    let chain = match known {
+        0 => None,
+        1 => Some(chain),
+        _ => return Err(corrupt("a chain")),
+    };
+    let frame = Frame::decode(&mut input).map_err(|_| corrupt("a frame"))?;
+    Ok((frame, chain))
+}
+
 #[cold]
 #[optimize(size)]
 #[inline(never)]
@@ -248,48 +291,84 @@ impl Keys<'_> {
             .ordinal(counter))
     }
 
-    /// Whether the member holds `author`'s frame `counter`.
-    pub(crate) fn session_frame_held(
-        &self,
-        identity: &str,
-        author: u32,
-        counter: u64,
-    ) -> Result<bool, StorageError> {
-        self.read_with(self.frame_key(identity, author, counter)?, &mut |_| {})
-    }
-
     pub(crate) fn session_frame(
         &self,
         identity: &str,
         author: u32,
         counter: u64,
     ) -> Result<Option<Frame>, StorageError> {
+        Ok(self
+            .session_chained(identity, author, counter)?
+            .map(|(frame, _)| frame))
+    }
+
+    /// `author`'s frame `counter` as this member holds it, with the author's chain through it
+    /// where the member knows it.
+    pub(crate) fn session_chained(
+        &self,
+        identity: &str,
+        author: u32,
+        counter: u64,
+    ) -> Result<Option<(Frame, Option<Chain>)>, StorageError> {
         let mut found = Ok(None);
         self.read_with(self.frame_key(identity, author, counter)?, &mut |bytes| {
-            found = Frame::decode(&mut Reader::new(bytes))
-                .map(Some)
-                .map_err(|_| corrupt("a frame"));
+            found = chained(bytes).map(Some);
         })?;
         found
     }
 
-    /// Writes `frame` under its author and counter; answers its encoding's length.
+    /// `author`'s frames this member holds past `after`, in counter order, each with the
+    /// author's chain through it where known: one scan.
+    pub(crate) fn session_frames(
+        &self,
+        identity: &str,
+        author: u32,
+        after: u64,
+    ) -> Result<Vec<(Frame, Option<Chain>)>, StorageError> {
+        let prefix = self
+            .scoped(Table::SessionFrames, identity)?
+            .ordinal(u64::from(author));
+        let past = prefix.clone().ordinal(after).into_bytes();
+        let mut out = Vec::new();
+        self.range(
+            prefix,
+            Some(&past),
+            lsm::Order::Asc,
+            usize::MAX,
+            &mut |_, bytes| {
+                out.push(chained(bytes)?);
+                Ok(true)
+            },
+        )?;
+        Ok(out)
+    }
+
+    /// Writes `frame` under its author and counter with the author's chain through it, from
+    /// `prior` where the member knows it; answers the frame's encoding's length and the chain.
     pub(crate) fn session_frame_write(
         &mut self,
         identity: &str,
         frame: &Frame,
-    ) -> Result<usize, StorageError> {
+        prior: Option<Prior>,
+    ) -> Result<(usize, Option<Chain>), StorageError> {
         let key = self
             .frame_key(identity, frame.author, frame.counter)?
             .into_bytes();
         let mut measured = Writer::measure();
         frame.encode(&mut measured);
-        let mut out = Writer::with_capacity(measured.size());
+        let length = measured.size();
+        let mut out = Writer::with_capacity(length + 9);
+        out.byte(0);
+        out.raw(&[0; 8]);
         frame.encode(&mut out);
-        let bytes = out.finish();
-        let length = bytes.len();
+        let mut bytes = out.finish();
+        let chain = prior.map(|prior| prior.chain(bytes.get(9..).unwrap_or_default()));
+        if let (Some(chain), Some(head)) = (chain, bytes.get_mut(..9)) {
+            head[0] = 1;
+            head[1..].copy_from_slice(&chain);
+        }
         self.write(key, bytes);
-        Ok(length)
+        Ok((length, chain))
     }
 
     fn cell_key(
