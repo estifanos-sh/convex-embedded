@@ -1510,13 +1510,22 @@ fn land_text(
     Ok(())
 }
 
-/// The spans a landing deletes: one for each cell `cells` names.
+/// The spans a landing deletes `cells` by: the cells that follow one another in a run as one.
 #[must_use]
 pub fn cut(cells: impl IntoIterator<Item = (Run, i64)>) -> Vec<Span> {
-    cells
-        .into_iter()
-        .map(|(run, off)| Span { run, off, len: 1 })
-        .collect()
+    let mut spans: Vec<Span> = Vec::new();
+    for (run, off) in cells {
+        match spans.last_mut() {
+            Some(last)
+                if last.run == run
+                    && last.off + i64::try_from(last.len).unwrap_or(i64::MAX) == off =>
+            {
+                last.len += 1;
+            }
+            _ => spans.push(Span { run, off, len: 1 }),
+        }
+    }
+    spans
 }
 
 /// Any other kind's answer lands as a clean jump: each container's router and shelves the
