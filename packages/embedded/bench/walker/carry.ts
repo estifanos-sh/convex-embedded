@@ -744,7 +744,10 @@ class World {
     Object.defineProperty(navigator, "storage", {
       configurable: true,
       value: {
-        getDirectory: async () => ({ removeEntry: async () => this.disk.receipts.clear() }),
+        getDirectory: async () => ({
+          removeEntry: async () => this.disk.receipts.clear(),
+          keys: async function* () {},
+        }),
       },
     });
   }
