@@ -253,6 +253,15 @@ impl PushEnvelope {
         ])
     }
 
+    /// docs/spec/mutations/admission.yaml, Asked: the record by its counter and seed, whose
+    /// answer a carrier's push left on its receipt.
+    pub(crate) fn asked(&self) -> Json<'_> {
+        Json::Object(vec![
+            ("counter", Json::Owned(count(self.counter))),
+            ("seed", Json::Text(&self.mutation_id)),
+        ])
+    }
+
     /// The entry of a record no call can carry: a call carrying it alone measures `bytes`, past
     /// Convex's argument bound. The deployment answers it `limitExceeded` in Convex's words.
     pub(crate) fn oversize(&self, bytes: usize) -> Json<'_> {
@@ -511,8 +520,10 @@ pub(crate) fn epoch(epoch: &Epoch) -> Value {
 /// counter order, `acked`, the newest counter whose answer the device holds, through which the
 /// deployment retires its receipts, `epoch`, the epoch of the deployment's state the store replicated (docs/spec/sync/reset.md, Pushed), and `partition`, the
 /// one the store stands in until an answer of the replica is held
-/// (docs/spec/mutations/admission.yaml, Partitioned).
+/// (docs/spec/mutations/admission.yaml, Partitioned). A `carried` batch pushes another replica's
+/// records (docs/spec/mutations/admission.yaml, Carried).
 pub(crate) struct Batch<'a> {
+    pub carried: bool,
     pub deployment: &'a str,
     pub epoch: &'a Epoch,
     pub partition: Option<&'a str>,
@@ -521,16 +532,23 @@ pub(crate) struct Batch<'a> {
     pub runtime: &'a RuntimeWireIdentity,
     pub acked: Option<u64>,
     pub held: Option<&'a HeldCall>,
+    /// docs/spec/mutations/admission.yaml, Asked: the counters it asks the answers of, if any;
+    /// an empty list measures what a call that asks will carry.
+    pub asked: Option<Vec<Json<'a>>>,
     pub records: Vec<Json<'a>>,
 }
 
 impl<'a> Batch<'a> {
     fn request(self) -> Json<'a> {
         let acked = self.acked.map_or(Value::Float64(-1.0), count);
-        let mut request = vec![
-            ("acked", Json::Owned(acked)),
-            ("deployment", Json::Text(self.deployment)),
-        ];
+        let mut request = vec![("acked", Json::Owned(acked))];
+        if let Some(asked) = self.asked {
+            request.push(("asked", Json::List(asked)));
+        }
+        if self.carried {
+            request.push(("carried", Json::Owned(Value::Boolean(true))));
+        }
+        request.push(("deployment", Json::Text(self.deployment)));
         request.push(("epoch", Json::Owned(epoch(self.epoch))));
         if let Some(held) = self.held {
             request.push(("held", held.json()));

@@ -730,6 +730,10 @@ impl Core {
     }
 
     /// `exchange` for inputs the host already holds decoded.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one turn in its order: each step reads what the one before it wrote"
+    )]
     pub fn run(&mut self, now: Time, decoded: Vec<CoreInput<'_>>) -> Vec<u8> {
         self.slot.sealed = false;
         self.store.clock().write(now);
@@ -760,6 +764,7 @@ impl Core {
             match &mut self.client {
                 ClientState::Idle(operations) => {
                     self.peers.lane(false, &mut self.outbox);
+                    self.peers.dropped(&mut self.outbox);
                     if let Err(error) = Self::settle(&self.store, now, operations, &mut self.posted)
                     {
                         self.failure.get_or_insert_with(|| error.into());
@@ -773,7 +778,7 @@ impl Core {
                     if let Err(error) = self.peers.offer(&self.store, &mut self.outbox) {
                         self.failure.get_or_insert_with(|| error.into());
                     }
-                    client.share(now, self.peers.below());
+                    client.share(now, self.peers.below(), self.peers.asked());
                     let (reads, appends) = self.outbox.sealer.wanted();
                     client.keyrings(now, reads, appends);
                     client.run(now, &mut self.outbox, &mut self.watches, frames);
@@ -803,6 +808,15 @@ impl Core {
                     let lens = dispatch::lens(self.handlers.as_ref(), &self.calls, Some(&*client));
                     self.watches.took(&lens, &mut self.outbox);
                     self.watches.report(&mut self.outbox);
+                    if let Err(error) = self.peers.carry(
+                        now,
+                        &self.store,
+                        client,
+                        &mut self.outbox,
+                        &mut self.watches,
+                    ) {
+                        self.failure.get_or_insert_with(|| error.into());
+                    }
                     let report = client.report();
                     self.reported(report);
                 }

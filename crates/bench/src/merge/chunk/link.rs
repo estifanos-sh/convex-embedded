@@ -1,4 +1,4 @@
-//! `chunk link <topology|heal|carry|lanes|restart|partial|removed|identity|early|adopt|rank|reject|verdicts|stranded|shared> [seeds]`: arch/p2p-h/lanes-records.md §L,
+//! `chunk link <topology|heal|carry|alone|lanes|restart|partial|removed|identity|early|adopt|rank|reject|verdicts|stranded|shared> [seeds]`: arch/p2p-h/lanes-records.md §L,
 //! the link machine (`remote::link::Links`) on every member's real store, its links FIFO pipes
 //! that carry the bytes it writes one round later, and the deployment one more end that admits
 //! each author's records in counter order (docs/spec/sync/peers.yaml, Link, Tree, Chain,
@@ -11,7 +11,9 @@
 //!   frames and bytes, beside the records it lacked, and what coalescing dropped;
 //! - `carry`: text, everyone online, 2, 4 and 8 members: the link's bytes a keystroke beside the
 //!   push, which no carried record joins; and member 0's lane down: its neighbour pushes its
-//!   records, the bytes each carried record costs;
+//!   records, the bytes each carried record costs; then `alone`;
+//! - `alone`: member 0's lane down, its mark on a title standing on member 1's unanswered row is
+//!   never handed, nor the record behind it, a record before it handed;
 //! - `lanes`: a cycle of 8 with member 0's lane down throughout, down until a third of the way
 //!   in (mid-carry), and every lane down until they rise: every record admitted once, none
 //!   pushed twice, in counter order and after the inserts it read;
@@ -336,6 +338,7 @@ fn hop(tree: &BTreeSet<([u8; 32], [u8; 32])>, from: [u8; 32], to: [u8; 32]) -> O
 struct Again {
     own: u64,
     need: u64,
+    custody: u64,
     unhanded: u64,
     /// Pushed in the round its first push was admitted, before any pusher heard the admission.
     same_round: u64,
@@ -346,6 +349,8 @@ struct Tally {
     records: u64,
     keystrokes: u64,
     push_bytes: u64,
+    /// Records queued standing on another member's unanswered field-log row, handed by custody.
+    alone_handed: u64,
     violations: u64,
     /// Violations whose frame the member first placed from a carried record.
     carried_violations: u64,
@@ -444,6 +449,8 @@ fn run(config: &Run) -> Out<serde_json::Value> {
     let mut seen: Vec<BTreeMap<u32, u64>> = vec![BTreeMap::new(); config.members];
     let mut by_carry: Vec<BTreeSet<(u32, u64)>> = vec![BTreeSet::new(); config.members];
     let mut handed: Vec<BTreeSet<(u32, u64)>> = vec![BTreeSet::new(); config.members];
+    let mut kept: Vec<BTreeSet<(u32, u64)>> = vec![BTreeSet::new(); config.members];
+    let mut alone: BTreeSet<(u32, u64)> = BTreeSet::new();
     let mut admitted_in: BTreeMap<(u32, u64), usize> = BTreeMap::new();
     let mut again = Again::default();
     let mut authored_at: BTreeMap<(u32, u64), usize> = BTreeMap::new();
@@ -618,10 +625,17 @@ fn run(config: &Run) -> Out<serde_json::Value> {
             for bytes in chunks {
                 delivered += bytes.len() as u64;
                 for message in messages(&bytes) {
-                    if let remote::link::wire::Message::Carried { frame, .. } = &message
+                    if let remote::link::wire::Message::Carried { frame, to, .. } = &message
                         && let Some(handed) = handed.get_mut(to_member)
                     {
-                        handed.insert((frame.author, frame.counter));
+                        let key = (frame.author, frame.counter);
+                        handed.insert(key);
+                        if to.is_none() {
+                            if let Some(kept) = kept.get_mut(to_member) {
+                                kept.insert(key);
+                            }
+                            tally.alone_handed += u64::from(alone.contains(&key));
+                        }
                     }
                     if let remote::link::wire::Message::Carried { frame, .. } = message
                         && peer
@@ -687,6 +701,15 @@ fn run(config: &Run) -> Out<serde_json::Value> {
                         .filter(|(author, _)| *author != peer.member.me)
                         .collect(),
                 );
+                if peer
+                    .member
+                    .store
+                    .fields()
+                    .stands(&push.fields)
+                    .map_err(fail)?
+                {
+                    alone.insert((peer.member.me, queued));
+                }
                 peer.links
                     .queued(&peer.member.store, queued, push)
                     .map_err(fail)?;
@@ -757,13 +780,15 @@ fn run(config: &Run) -> Out<serde_json::Value> {
                             admitted.push((author, counter));
                         }
                         if deployment.again > before {
-                            let need = handed
-                                .get(me)
-                                .is_some_and(|handed| handed.contains(&(author, counter)));
-                            match need {
-                                _ if author == peer.member.me => again.own += 1,
-                                true => again.need += 1,
-                                false => again.unhanded += 1,
+                            let key = (author, counter);
+                            if author == peer.member.me {
+                                again.own += 1;
+                            } else if kept.get(me).is_some_and(|kept| kept.contains(&key)) {
+                                again.custody += 1;
+                            } else if handed.get(me).is_some_and(|handed| handed.contains(&key)) {
+                                again.need += 1;
+                            } else {
+                                again.unhanded += 1;
                             }
                             if admitted_in.get(&(author, counter)) == Some(&round) {
                                 again.same_round += 1;
@@ -1019,6 +1044,7 @@ fn run(config: &Run) -> Out<serde_json::Value> {
         "neverPushed": unpushed(false),
         "againOwn": again.own,
         "againNeed": again.need,
+        "againCustody": again.custody,
         "againUnhanded": again.unhanded,
         "againSameRound": again.same_round,
         "goneUnpushed": unpushed(true),
@@ -1068,6 +1094,8 @@ fn run(config: &Run) -> Out<serde_json::Value> {
         "helloBytes": hello_bytes,
         "carried": carried,
         "carriedBytes": carried_bytes,
+        "alone": alone.len(),
+        "aloneHanded": tally.alone_handed,
         "pushBytesPerRecord": tally.push_bytes as f64 / records,
         "keystrokes": tally.keystrokes,
         "healBytes": tally.heal_bytes,
@@ -1218,6 +1246,7 @@ pub(super) fn run_case(arguments: &[String]) -> Out<()> {
                 equivocate: true,
                 ..base
             }),
+            "alone" => {}
             other => return Err(format!("chunk link: no case {other}")),
         }
     }
@@ -1243,13 +1272,18 @@ pub(super) fn run_case(arguments: &[String]) -> Out<()> {
                     || line["causalViolations"] != 0
             }
             "restart" => {
-                line["deployment"]["neverPushed"] != 0
+                line["deployment"]["againOwn"] != 0
+                    || line["deployment"]["againCustody"] != 0
+                    || line["deployment"]["againUnhanded"] != 0
+                    || line["aloneHanded"] != 0
+                    || line["deployment"]["neverPushed"] != 0
                     || line["deployment"]["gaps"] != 0
                     || line["views"] != 1
                     || line["causalViolations"] != 0
             }
             _ if line["lanes"] != "up" => {
                 line["deployment"]["unadmitted"] != 0
+                    || line["aloneHanded"] != 0
                     || line["deployment"]["again"] != 0
                     || line["deployment"]["gaps"] != 0
                     || line["deployment"]["early"] != 0
@@ -1280,6 +1314,16 @@ pub(super) fn run_case(arguments: &[String]) -> Out<()> {
     if !refused.is_null() {
         println!("{refused}");
         failed += usize::from(refused["refused"] != 1);
+    }
+    if case == "carry" || case == "alone" {
+        let standing = alone()?;
+        println!("{standing}");
+        failed += usize::from(
+            standing["alone"] != 1
+                || standing["handedBefore"] != true
+                || standing["aloneHanded"] != 0
+                || standing["behindHanded"] != 0,
+        );
     }
     println!(
         "{}",
@@ -1386,6 +1430,10 @@ fn early() -> Out<serde_json::Value> {
         remote::link::wire::Message::Hello { vector: Vec::new() },
         remote::link::wire::Message::Carried {
             to: None,
+            replica: remote::link::wire::Replica {
+                id: [1; 16],
+                root: [1; 16],
+            },
             frame: frame.clone(),
             push: Box::new(record(&frame)),
         },
@@ -2219,6 +2267,172 @@ fn stranded() -> Out<serde_json::Value> {
     }))
 }
 
+/// docs/spec/sync/peers.yaml, Carried: two linked members, both lanes up and taking records to
+/// carry. Member 1 inserts a row holding a title, which member 0 places as member 1's field-log
+/// row the deployment has not answered. Member 0's lane falls and it writes a slug of another row,
+/// a mark on that title, standing on member 1's row, and another slug: the first is handed to
+/// member 1, the mark is not, since only its author holds what the deployment re-derives it from,
+/// and neither is the slug behind it, which waits in its author's counter order.
+fn alone() -> Out<serde_json::Value> {
+    const TITLED: u64 = 500;
+    let dir = std::env::temp_dir().join("bench-link-alone");
+    let config = Config {
+        members: 2,
+        records: 0,
+        workload: Workload::Text,
+        links: Delivery::Ordered,
+        authz: false,
+        poison: false,
+        seed: 1,
+    };
+    let mut peers = Vec::new();
+    for me in 0..2_usize {
+        let member = Member::open(&dir, u32::try_from(me).map_err(fail)?, &config)?;
+        member.base(2, false, true)?;
+        member.store.session().open(member.me).map_err(fail)?;
+        let mut links = Links::open(&member.store, member.me, key(me), true).map_err(fail)?;
+        links.carries();
+        floors(&mut links, 2);
+        peers.push(Peer { member, links });
+    }
+    for (me, far) in [(0_usize, 1_usize), (1, 0)] {
+        let peer = peers.get_mut(me).ok_or("a peer")?;
+        peer.links
+            .opened(
+                &peer.member.store,
+                u32::try_from(far).map_err(fail)?,
+                key(far),
+                true,
+            )
+            .map_err(fail)?;
+    }
+    let mut pipes: [VecDeque<Vec<u8>>; 2] = [VecDeque::new(), VecDeque::new()];
+    let mut handed = BTreeSet::new();
+    let mut round = 0_usize;
+    let pump = |peers: &mut Vec<Peer>,
+                pipes: &mut [VecDeque<Vec<u8>>; 2],
+                handed: &mut BTreeSet<(u32, u64)>,
+                round: &mut usize|
+     -> Out<()> {
+        let mut quiet = 0;
+        while quiet < 2 && *round < 1_000 {
+            *round += 1;
+            let mut moved = false;
+            for (to, pipe) in pipes.iter_mut().enumerate() {
+                let peer = peers.get_mut(to).ok_or("a peer")?;
+                peer.member.time(*round)?;
+                let far = u32::try_from(1 - to).map_err(fail)?;
+                for bytes in std::mem::take(pipe) {
+                    moved = true;
+                    for message in messages(&bytes) {
+                        if let remote::link::wire::Message::Carried {
+                            to: None, frame, ..
+                        } = message
+                        {
+                            handed.insert((frame.author, frame.counter));
+                        }
+                    }
+                    peer.links
+                        .received(&peer.member.store, far, &bytes)
+                        .map_err(fail)?;
+                }
+                peer.links.writable(&peer.member.store, far).map_err(fail)?;
+            }
+            for (me, peer) in peers.iter_mut().enumerate() {
+                let effects: Vec<Effect> = peer.links.effects().collect();
+                for effect in effects {
+                    if let Effect::Send { bytes, .. } = effect
+                        && let Some(pipe) = pipes.get_mut(1 - me)
+                    {
+                        moved = true;
+                        pipe.push_back(bytes);
+                    }
+                }
+            }
+            quiet = if moved { 0 } else { quiet + 1 };
+        }
+        Ok(())
+    };
+    let mut next = 1_u64;
+    let mut write =
+        |peer: &mut Peer, call: Call, round: usize, uploads: u32| -> Out<(u64, bool, usize)> {
+            next += 1;
+            let counter = next;
+            peer.member.call(call, round, counter, false)?;
+            let queued = peer.member.queued()?;
+            let frame = peer
+                .member
+                .store
+                .session()
+                .frame(peer.member.me, queued)
+                .map_err(fail)?
+                .ok_or("a queued frame")?;
+            let rows = frame.fields.len();
+            let mut push = record(&frame);
+            let stands = peer
+                .member
+                .store
+                .fields()
+                .stands(&push.fields)
+                .map_err(fail)?;
+            push.uploads = uploads;
+            peer.links
+                .queued(&peer.member.store, queued, push)
+                .map_err(fail)?;
+            Ok((queued, stands, rows))
+        };
+    let mut rows = 0;
+    for call in [Call::Titled { doc: TITLED }, Call::Retitle { doc: TITLED }] {
+        let (_, _, field_rows) = write(peers.get_mut(1).ok_or("a peer")?, call, round, 0)?;
+        rows += field_rows;
+        pump(&mut peers, &mut pipes, &mut handed, &mut round)?;
+    }
+    let placed = peers
+        .first()
+        .ok_or("a peer")?
+        .member
+        .store
+        .doc()
+        .image(DOCS, &id(DOCS, TITLED))
+        .map_err(fail)?
+        .is_some();
+    let author = peers.get_mut(0).ok_or("a peer")?;
+    author.links.lane(false);
+    let mut written = Vec::new();
+    for (call, uploads) in [
+        (Call::Slug { doc: 2, slug: 7 }, 0),
+        (Call::Retitle { doc: TITLED }, 1),
+        (Call::Slug { doc: 3, slug: 8 }, 0),
+    ] {
+        let author = peers.get_mut(0).ok_or("a peer")?;
+        let (counter, stands, _) = write(author, call, round, uploads)?;
+        written.push((counter, stands, uploads > 0));
+        pump(&mut peers, &mut pipes, &mut handed, &mut round)?;
+    }
+    drop(peers);
+    std::fs::remove_dir_all(&dir).ok();
+    let was = |at: usize| {
+        written
+            .get(at)
+            .is_some_and(|(counter, ..)| handed.contains(&(0, *counter)))
+    };
+    let alone: Vec<u64> = written
+        .iter()
+        .filter(|(_, stands, uploads)| *stands || *uploads)
+        .map(|(counter, ..)| *counter)
+        .collect();
+    Ok(json!({
+        "case": "alone",
+        "placed": placed,
+        "fieldRows": rows,
+        "standing": written.iter().filter(|(_, stands, _)| *stands).count(),
+        "alone": alone.len(),
+        "handedBefore": was(0),
+        "aloneHanded": alone.iter().filter(|counter| handed.contains(&(0, **counter))).count(),
+        "behindHanded": usize::from(was(2)),
+    }))
+}
+
 /// One wire message's name, for the counts.
 const fn kind(message: &remote::link::wire::Message) -> &'static str {
     use remote::link::wire::Message;
@@ -2246,7 +2460,7 @@ const fn kind(message: &remote::link::wire::Message) -> &'static str {
 /// link ends and opens again with nothing new on either end. Counted for
 /// each phase: the rounds (round trips to the deployment) until every record of it is admitted,
 /// the most records one round pushed, the messages and bytes each end sent by kind, and the
-/// records a member released to push that are another's, which no product path sends. Without a
+/// records a member released to push that are another's, none while neither takes any. Without a
 /// session the driver pushes every queued record in its batches, so a phase lands in one round.
 fn shared() -> Out<serde_json::Value> {
     const RECORDS: u64 = 200;

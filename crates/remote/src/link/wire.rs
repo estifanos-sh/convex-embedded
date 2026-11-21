@@ -36,6 +36,14 @@ pub struct Verdict {
     pub inserts: Vec<(String, String, String)>,
 }
 
+/// The replica an author's records are pushed as and the root it was first minted as
+/// (docs/spec/mutations/admission.yaml, Carried).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Replica {
+    pub id: [u8; 16],
+    pub root: [u8; 16],
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Message {
     /// docs/spec/sync/peers.yaml, Link, Chain and Frozen: the end's vector, each author's chain
@@ -60,9 +68,11 @@ pub enum Message {
     Note(Note),
     /// docs/spec/sync/peers.yaml, Carried: a record to push, in format (a), the push record whose
     /// ops are the effects: the frame's inserts and field rows are the record's, never sent
-    /// twice. `to` names the member whose need sends it; custody names none.
+    /// twice, with the replica its author pushes it as. `to` names the member whose need sends
+    /// it; custody names none.
     Carried {
         to: Option<u32>,
+        replica: Replica,
         frame: Frame,
         push: Box<Push>,
     },
@@ -179,9 +189,16 @@ impl Message {
                 out.u64(4);
                 note(out, entry);
             }
-            Self::Carried { to, frame, push } => {
+            Self::Carried {
+                to,
+                replica,
+                frame,
+                push,
+            } => {
                 out.u64(5);
                 out.option(to.as_ref(), &mut |out, to| out.u32(*to));
+                out.raw(&replica.id);
+                out.raw(&replica.root);
                 header(out, frame);
                 push.encode(out);
             }
@@ -244,6 +261,10 @@ impl Message {
             4 => Self::Note(decode_note(&mut input)?),
             5 => {
                 let to = input.option(&mut |input| input.u32())?;
+                let replica = Replica {
+                    id: input.array::<16>()?,
+                    root: input.array::<16>()?,
+                };
                 let author = input.u32()?;
                 let counter = input.u64()?;
                 let stamp = input.u64()?;
@@ -265,6 +286,7 @@ impl Message {
                 };
                 Self::Carried {
                     to,
+                    replica,
                     frame,
                     push: Box::new(push),
                 }

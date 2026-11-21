@@ -156,6 +156,8 @@ const CHECKS = [
   "principal",
   "shared",
   "shared-plain",
+  "carry",
+  "carry-plain",
   "keyrings",
   "sealed",
   "directory",

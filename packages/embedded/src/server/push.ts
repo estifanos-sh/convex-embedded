@@ -277,6 +277,19 @@ export class Push {
         reclaimed = Math.max(reclaimed ?? refused.readyThrough, refused.readyThrough);
     };
     const { component, kinds } = this.installation;
+    if (request.asked !== undefined && request.asked.length > 0)
+      for (const told of await guarded.runMutation(component.receipts.asked, {
+        replicaId,
+        ...(identity === undefined ? {} : { identity }),
+        root: replicaRoot,
+        epoch,
+        records: request.asked,
+      })) {
+        answer({ ...told, rows: [] });
+        if (told.handle === undefined)
+          reclaimed = Math.max(reclaimed ?? told.readyThrough, told.readyThrough);
+        else through = Math.max(through, told.readyThrough);
+      }
     if (request.held !== undefined && request.held.writer !== Hex.encode(new Uint8Array(writer)))
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", "a push's held writer is not its replica's");
     const heads =
@@ -930,6 +943,16 @@ export class Push {
         }
         Transport.why("error", at, shared && failing === undefined ? "shared" : "record");
         prepared.clear();
+        const unadmitted = shared && failing === undefined ? Push.#unadmitted(error) : undefined;
+        if (unadmitted !== undefined && unadmitted > pushed.counter) {
+          bound = at + unadmitted - pushed.counter;
+          at -= 1;
+          continue;
+        }
+        if (unadmitted === pushed.counter) {
+          await refuse(pushed, Runs.limited("a record its replica already answered"));
+          continue;
+        }
         const limit = failing === undefined ? await Runs.limit(meter, error) : failing.limit;
         if (shared && failing === undefined && (limit === undefined || at === 0)) throw error;
         if (limit !== undefined && at > 0) {
@@ -1027,12 +1050,16 @@ export class Push {
    * files, uploads or held fields, whose call and fence are its author's device's.
    */
   static #carried(this: void, request: Batch): void {
-    if (request.acked >= 0)
-      throw hostedError("EMBEDDED_INVALID_ARGUMENT", "A carried batch names no `acked`.");
+    if (request.acked >= 0 || request.asked !== undefined)
+      throw hostedError(
+        "EMBEDDED_INVALID_ARGUMENT",
+        "A carried batch names no `acked` and asks no answers.",
+      );
     if (
       request.held !== undefined ||
       request.records.some(
-        ({ files, uploads, held }) => files.length > 0 || uploads.length > 0 || held !== undefined,
+        ({ files, uploads, held }) =>
+          files.length > 0 || uploads.length > 0 || (held?.length ?? 0) > 0,
       )
     )
       throw hostedError(
@@ -1117,6 +1144,14 @@ export class Push {
       }, 0),
       pushed.fields.reduce((bytes, { row }) => bytes + row.byteLength, 0),
     );
+  }
+
+  /** The counter of a shared run's record its replica's admission row answered ({@link Admitted}). */
+  static #unadmitted(this: void, error: unknown): number | undefined {
+    const data = error instanceof ConvexError ? recordOf(error.data) : undefined;
+    return data?.code === "EMBEDDED_INVALID_ARGUMENT" && typeof data.unadmitted === "number"
+      ? data.unadmitted
+      : undefined;
   }
 
   /** {@link RunsLaw} */

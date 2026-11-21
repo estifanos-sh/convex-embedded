@@ -429,11 +429,12 @@ Return:
     admitted, or once its author has left the link set with no record of it here; an own record
     whose field rows stand on such a row waits too while the member holds the row unanswered, for
     only the member's own answer lowers it (fields/log.Lowered). A record pushed past such an
-    absent author lands what its run wrote, and that author's record, should it return unsent,
-    lands once more beside it where its run inserted rows: nothing is lost, and the duplicate is
-    the escape's one cost; its field rows lowered at the close hold none of the absent author's
-    text, which lands once. Each end tells its links the admissions it heard once for all an input
-    brought, each author's greatest. An author is known
+    absent author lands what its run wrote, and that author's record, pushed by its author or by an
+    end that holds it and reaches no member, is answered from its receipt beside it, writing nothing
+    (mutations/admission.yaml, Resend): nothing is lost, and the duplicate push is the escape's one
+    cost; its field rows lowered at the close hold none of the absent author's text, which lands
+    once. Each end tells its links the admissions it heard once for all an input brought, each
+    author's greatest. An author is known
     by a link note (Tree) naming it or by its frames the session holds, which outlive a restart of
     every member; each member the link set reaches is named by its own note, so a known author no
     note places in the set has left, and one neither names is not known to have left, so the record
@@ -465,10 +466,28 @@ Carried:
     another member's row its author holds unanswered, or stood on one the author's answer refused
     or re-minted, crosses by neither: it travels only with its author, which alone lowers it
     (fields/log.Lowered), and custody hands none of the author's records from it on, so the run
-    stays in counter order. An end holds a carried record only to push it and never places it,
-    since a record crosses outside the stream: its frame reaches the end by the stream, in its
-    causal place (Link).
-  from: [Return, Link, fields/log.Lowered, principles.Cost, principles.Events, principles.NoLoss]
+    stays in counter order. A record crosses with the replica and root its author pushes it as;
+    one with files, uploads or held fields never crosses, since its call and fence are its
+    author's device's (mutations/admission.yaml, Carried). An end holds a carried record only to
+    push it and never places it, since a record crosses outside the stream: its frame reaches the
+    end by the stream, in its causal place (Link). Its host pushes the records it releases as
+    carried batches, one call on the wire at a time, each author's as one run in counter order; a
+    record the answer admits through its dot is admitted for every link, a refusal applied as the
+    author's own verdict would be, and one the answer does not admit, or whose call failed or whose
+    driver ended, goes back to be released again or pushed by its author. The author holds each
+    record in custody until the neighbour's admission of it or its return is heard, and asks the
+    answers of those a neighbour's push admitted by counter and seed rather than push them again
+    (mutations/admission.yaml, Asked), so it pays for custody's records a counter and a seed.
+  from:
+    [
+      Return,
+      Link,
+      fields/log.Lowered,
+      mutations/admission.Asked,
+      principles.Cost,
+      principles.Events,
+      principles.NoLoss,
+    ]
 
 Held:
   rule: >-

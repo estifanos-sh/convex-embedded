@@ -103,14 +103,36 @@ pub(super) enum Links {
 
 #[derive(Clone, Copy)]
 pub(super) enum Call {
-    Create { doc: u64, slug: i64 },
-    Slug { doc: u64, slug: i64 },
-    Touch { doc: u64 },
-    Pin { doc: u64 },
-    Like { doc: u64 },
-    Del { doc: u64 },
+    Create {
+        doc: u64,
+        slug: i64,
+    },
+    Slug {
+        doc: u64,
+        slug: i64,
+    },
+    Touch {
+        doc: u64,
+    },
+    Pin {
+        doc: u64,
+    },
+    Like {
+        doc: u64,
+    },
+    Del {
+        doc: u64,
+    },
     Count,
     Key,
+    /// A new document holding a title, so a member placing its frame lands the field.
+    Titled {
+        doc: u64,
+    },
+    /// One more mark on the end of a document's title as this member holds it.
+    Retitle {
+        doc: u64,
+    },
 }
 
 fn table(name: &str, text: bool) -> std::sync::Arc<TableDef> {
@@ -534,6 +556,37 @@ impl Member {
                     }
                 }
                 self.docs.remove(&doc);
+            }
+            Call::Titled { doc } => {
+                self.insert(
+                    DOCS,
+                    doc,
+                    object(&[
+                        ("slug", Value::Float64(0.0)),
+                        ("updatedAt", Value::Float64(time)),
+                        ("pinned", Value::Boolean(false)),
+                        (TITLE, Value::String("t".to_owned())),
+                    ]),
+                )?;
+                self.docs.insert(doc);
+            }
+            Call::Retitle { doc } => {
+                let doc = id(DOCS, doc);
+                let title = self
+                    .read(read, DOCS, &doc)?
+                    .and_then(|row| match row.get(TITLE) {
+                        Some(Value::String(title)) => Some(title.clone()),
+                        _ => None,
+                    })
+                    .unwrap_or_default();
+                self.patch(
+                    DOCS,
+                    &doc,
+                    object(&[
+                        (TITLE, Value::String(format!("{title}k"))),
+                        ("updatedAt", Value::Float64(time)),
+                    ]),
+                )?;
             }
             Call::Key => {
                 let doc = id(DOCS, HOT);

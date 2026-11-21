@@ -184,8 +184,8 @@ impl Client {
     }
 
     /// docs/spec/sync/peers.yaml, Return
-    pub(crate) fn share(&mut self, now: Time, below: Option<u64>) {
-        self.driver.share(now, below);
+    pub(crate) fn share(&mut self, now: Time, below: Option<u64>, asked: Option<u64>) {
+        self.driver.share(now, below, asked);
     }
 
     pub(crate) fn listed(&mut self) -> bool {
@@ -204,6 +204,25 @@ impl Client {
 
     pub(crate) fn keyring_answers(&mut self) -> Vec<remote::KeyringAnswer> {
         self.driver.keyring_answers()
+    }
+
+    /// docs/spec/mutations/admission.yaml, Carried: hands the driver the records the session
+    /// released to push, releasing what the driver answers at once.
+    pub(crate) fn carry(
+        &mut self,
+        now: Time,
+        records: Vec<remote::Carry>,
+        outbox: &mut Outbox,
+        watches: &mut Watches,
+    ) {
+        self.driver.carry(now, records);
+        for effect in self.driver.effects() {
+            self.release(effect, outbox, watches);
+        }
+    }
+
+    pub(crate) fn carried(&mut self) -> Vec<remote::CarriedAnswer> {
+        self.driver.carried()
     }
 
     pub(crate) fn report(&mut self) -> Report {

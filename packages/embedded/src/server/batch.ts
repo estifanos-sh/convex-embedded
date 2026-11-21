@@ -152,6 +152,7 @@ export const batchValidator = v.object({
   held: v.optional(heldCallValidator),
   records: v.array(pushedValidator),
   carried: v.optional(v.literal(true)),
+  asked: v.optional(v.array(v.object({ counter: v.number(), seed: v.string() }))),
 });
 export type Batch = Infer<typeof batchValidator>;
 

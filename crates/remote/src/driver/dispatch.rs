@@ -44,6 +44,9 @@ struct Call {
     held: Option<Vec<Verdict>>,
     /// The chunks of each held field the call folded in its write, by wire reference.
     landed: Vec<(String, Value)>,
+    /// docs/spec/mutations/admission.yaml, Asked: how many of the front records the call asked
+    /// the answers of.
+    asked: usize,
 }
 
 impl Call {
@@ -52,8 +55,10 @@ impl Call {
         sent: VecDeque<Arc<PushEnvelope>>,
         sent_at: u64,
         held: bool,
+        asked: usize,
     ) -> Self {
         Self {
+            asked,
             born: Born::of(&sent),
             request,
             carried: sent.len(),
@@ -134,6 +139,18 @@ impl Echo<'_> {
 struct Ready {
     envelope: Arc<PushEnvelope>,
     entry: String,
+    /// docs/spec/mutations/admission.yaml, Asked
+    asked: bool,
+}
+
+impl Ready {
+    fn entries(ready: &[Self], asked: bool) -> Vec<Json<'_>> {
+        ready
+            .iter()
+            .filter(|ready| ready.asked == asked)
+            .map(|ready| Json::Raw(&ready.entry))
+            .collect()
+    }
 }
 
 /// The held records a call carries, minted as its records are chosen: each record's held
@@ -190,6 +207,7 @@ struct Limit {
     records: usize,
     through: Option<u64>,
     below: Option<u64>,
+    asked: Option<u64>,
 }
 
 /// What the store holds to send now.
@@ -451,6 +469,11 @@ pub(crate) struct PushLane {
     /// docs/spec/sync/peers.yaml, Return: the counter at and past which an open session holds
     /// this device's records back.
     pub(crate) shared: Option<u64>,
+    /// docs/spec/mutations/admission.yaml, Asked: the counter below which an open session heard
+    /// a carrier's push admit this device's records, whose answers it asks rather than push them.
+    pub(crate) asked: Option<u64>,
+    /// The first counter an asked answer did not admit: from it on, every record is pushed.
+    unasked: Option<u64>,
 }
 
 impl PushLane {
@@ -717,6 +740,11 @@ impl PushLane {
                 break;
             };
             let wire = sent.counter;
+            if call.asked > 0 && Self::unasked(&mut self.unasked, &answer, wire) {
+                self.crossed = None;
+                stopped = true;
+                break;
+            }
             let written = match answer.outcome {
                 // A counter past the next the deployment admits, at the front of a call: the
                 // device holds a record for every counter and sends the first it holds unsettled,
@@ -782,6 +810,7 @@ impl PushLane {
             self.crossed.take_if(|crossed| wire >= crossed.counter);
             self.answers.settled(fences, wire);
             call.sent.pop_front();
+            call.asked = call.asked.saturating_sub(1);
         }
         if halved && !first {
             self.failure.state.answered(ran);
@@ -794,6 +823,19 @@ impl PushLane {
             Ok(()) => Ok(tick),
             Err(error) => self.failed(tick, error),
         }
+    }
+
+    /// docs/spec/mutations/admission.yaml, Asked: an asked record its answer does not admit is
+    /// pushed whole from then on.
+    fn unasked(unasked: &mut Option<u64>, answer: &RecordAnswer, wire: u64) -> bool {
+        if !matches!(
+            answer.outcome,
+            Outcome::OutOfOrder | Outcome::Unbound | Outcome::Clock
+        ) {
+            return false;
+        }
+        *unasked = Some(unasked.map_or(wire, |at| at.min(wire)));
+        true
     }
 
     fn through(answer: &RecordAnswer) -> Option<u64> {
@@ -1031,6 +1073,18 @@ impl PushLane {
     }
 
     /// Send the next batch: every queued mutation, once no call is on the wire.
+    fn limit(&self, failed: &Failed, carries: usize) -> Limit {
+        Limit {
+            records: carries,
+            through: [self.reclaimed, failed.through()]
+                .into_iter()
+                .flatten()
+                .min(),
+            below: self.shared,
+            asked: [self.asked, self.unasked].into_iter().flatten().min(),
+        }
+    }
+
     pub(crate) fn dispatch(&mut self, session: &mut Session) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
         if self.call.is_some() || self.unbound || session.refused() {
@@ -1064,11 +1118,13 @@ impl PushLane {
         let partition = self.partition(session)?;
         let writer = Writer::replica(replica.as_str());
         let current = session.config.runtime.clone();
-        let (held, bound) = Self::held_of(&mut self.held, &self.watch, session, writer)?;
         let failed = self.failure.state.clone();
         let carries = self.failure.carries();
         let carries = self.window.map_or(carries, |window| carries.min(window));
+        let limit = self.limit(&failed, carries);
+        let (held, bound) = Self::held_of(&mut self.held, &self.watch, session, writer)?;
         let frame = Batch {
+            carried: false,
             deployment: session.config.deployment_url.origin(),
             epoch: &epoch,
             partition: partition.as_deref(),
@@ -1077,17 +1133,10 @@ impl PushLane {
             runtime: &session.config.runtime,
             acked: self.acked,
             held: Some(&bound),
+            asked: Some(Vec::new()),
             records: Vec::new(),
         }
         .measure();
-        let limit = Limit {
-            records: carries,
-            through: [self.reclaimed, failed.through()]
-                .into_iter()
-                .flatten()
-                .min(),
-            below: self.shared,
-        };
         let (ready, cut, member) = match session
             .store
             .write(|store| Self::next(store, (writer, held), &current, frame, &failed, limit))?
@@ -1106,7 +1155,9 @@ impl PushLane {
         };
         self.remainder = cut;
         tick.push_attempted += ready.len();
+        let asked = ready.iter().filter(|ready| ready.asked).count();
         let args = Batch {
+            carried: false,
             deployment: session.config.deployment_url.origin(),
             epoch: &epoch,
             partition: partition.as_deref(),
@@ -1115,7 +1166,8 @@ impl PushLane {
             runtime: &session.config.runtime,
             acked: self.acked,
             held: member.as_ref(),
-            records: ready.iter().map(|ready| Json::Raw(&ready.entry)).collect(),
+            asked: (asked > 0).then(|| Ready::entries(&ready, true)),
+            records: Ready::entries(&ready, false),
         }
         .args();
         let request = session.mutation_args(Waiter::Push, protocol::push_function()?, args)?;
@@ -1128,6 +1180,7 @@ impl PushLane {
             sent,
             session.clock.monotonic_ms(),
             member.is_some(),
+            asked,
         ));
         Ok(tick)
     }
@@ -1184,8 +1237,18 @@ impl PushLane {
             {
                 break;
             }
-            let entries = minting.mint(store, held, &mut envelope)?;
-            let entry = failed.entry(&envelope);
+            let asked = limit.asked.is_some_and(|asked| envelope.counter < asked)
+                && ready.iter().all(|ready| ready.asked);
+            let entries = if asked {
+                Vec::new()
+            } else {
+                minting.mint(store, held, &mut envelope)?
+            };
+            let entry = if asked {
+                envelope.asked()
+            } else {
+                failed.entry(&envelope)
+            };
             let mut bytes = entry.measure();
             let entry = if used + bytes > room {
                 if !ready.is_empty() {
@@ -1205,6 +1268,7 @@ impl PushLane {
             ready.push(Ready {
                 entry: text,
                 envelope: Arc::new(envelope),
+                asked,
             });
             if let Some(last) = ready.last() {
                 let last = (last.envelope.commit_seq, last.envelope.mutation_id.as_str());
@@ -1236,7 +1300,7 @@ impl PushLane {
 
 /// Binds a queued mutation to the hosted ids the store holds (docs/spec/storage/ids.md, Behind);
 /// `false` while it names a file whose upload the store holds.
-fn bind(store: &EmbeddedStore, envelope: &mut PushEnvelope) -> RemoteResult<bool> {
+pub(super) fn bind(store: &EmbeddedStore, envelope: &mut PushEnvelope) -> RemoteResult<bool> {
     envelope.local_images = envelope
         .written
         .iter()

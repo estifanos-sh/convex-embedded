@@ -2,6 +2,7 @@ import { v } from "convex/values";
 
 import {
   admittedValidator,
+  answerValidator,
   epochValidator,
   errorValidator,
   heldAnswerValidator,
@@ -14,7 +15,7 @@ import { Writer } from "../sequence/id";
 import { Pass } from "./pass";
 import { Collect, droppedValidator } from "./sequenced/collect";
 import { mutation, query } from "./server";
-import type { Resend } from "../../../../docs/spec/mutations/admission.yaml";
+import type { Asked, Resend } from "../../../../docs/spec/mutations/admission.yaml";
 import type { Admitted } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Collected } from "../../../../docs/spec/fields/log.yaml";
 import type { Room } from "../../../../docs/spec/runtime/limits/transactions.yaml";
@@ -25,6 +26,19 @@ export const through = query({
   returns: v.number(),
   handler: async (ctx, { writer }) =>
     (await Replicas.row(ctx.db, new Writer(Bytes.of(writer)).hex))?.readyThrough ?? -1,
+});
+
+/** {@link Asked} */
+export const asked = mutation({
+  args: {
+    replicaId: v.string(),
+    identity: v.optional(v.string()),
+    root: v.string(),
+    epoch: epochValidator,
+    records: v.array(v.object({ counter: v.number(), seed: v.string() })),
+  },
+  returns: v.array(answerValidator),
+  handler: async (ctx, args) => await Replicas.asked(ctx, args),
 });
 
 /** {@link Admitted}, {@link Collected}, {@link Room} */

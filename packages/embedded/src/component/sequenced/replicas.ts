@@ -21,7 +21,7 @@ import { Capabilities } from "./capabilities";
 import { Claim, type Envelope } from "./claim";
 import { Secret } from "./secret";
 import type { Admissions } from "./admissions";
-import type { Resend, Retired } from "../../../../../docs/spec/mutations/admission.yaml";
+import type { Asked, Resend, Retired } from "../../../../../docs/spec/mutations/admission.yaml";
 import type { Oversized } from "../../../../../docs/spec/mutations/settlement.yaml";
 import type {
   Admission,
@@ -126,6 +126,54 @@ export class Replicas {
     return held === null || held.identity === identity;
   }
 
+  /** {@link Asked} */
+  static async asked(
+    this: void,
+    ctx: MutationCtx,
+    asked: {
+      replicaId: string;
+      identity?: string | undefined;
+      root: string;
+      epoch: string | null;
+      records: readonly { counter: number; seed: string }[];
+    },
+  ): Promise<Answered[]> {
+    const { db } = ctx;
+    const writer = Writer.replica(asked.replicaId);
+    const [secret, row] = await Promise.all([
+      Replicas.#stamped(ctx, asked.epoch),
+      Replicas.row(db, writer.hex),
+    ]);
+    if (!(await Replicas.binds(db, row, asked.root, asked.identity)))
+      return asked.records.map(() => Replicas.unbound());
+    const readyThrough = row?.readyThrough ?? -1;
+    const first = asked.records[0]?.counter ?? 0;
+    const last = asked.records.at(-1)?.counter ?? -1;
+    const receipts = new Map(
+      (
+        await db
+          .query("receipts")
+          .withIndex("by_writer_and_counter", (q) =>
+            q.eq("writer", writer.hex).gte("counter", first).lte("counter", last),
+          )
+          .collect()
+      ).map((receipt) => [receipt.counter, receipt] as const),
+    );
+    const capabilities = new Capabilities(secret);
+    return asked.records.map(({ counter, seed }): Answered => {
+      if (counter > readyThrough) return { outcome: "out-of-order", readyThrough };
+      const receipt = receipts.get(counter);
+      if (receipt === undefined) return { outcome: "acked", readyThrough };
+      if (Bytes.hex(Bytes.of(receipt.seed)) !== Bytes.hex(new TextEncoder().encode(seed)))
+        return { outcome: "reclaimed", readyThrough };
+      return Replicas.#receipted(
+        receipt,
+        readyThrough,
+        capabilities.handle(asked.replicaId, counter),
+      );
+    });
+  }
+
   /** {@link Bound} */
   static unbound(this: void): Answered {
     return { outcome: "unbound", readyThrough: -1 };
@@ -134,10 +182,12 @@ export class Replicas {
   /** {@link Admitted} */
   static unadmitted(
     this: void,
-  ): ConvexError<{ code: "EMBEDDED_INVALID_ARGUMENT"; message: string }> {
+    counter: number,
+  ): ConvexError<{ code: "EMBEDDED_INVALID_ARGUMENT"; message: string; unadmitted: number }> {
     return new ConvexError({
       code: "EMBEDDED_INVALID_ARGUMENT",
       message: "a record its replica's admission row answers is not run",
+      unadmitted: counter,
     });
   }
 
@@ -263,6 +313,7 @@ export class Replicas {
     const receipt: Receipt = {
       counter,
       claim: Claim.of(envelope, rows),
+      seed: envelope.randomSeed,
       outcome,
       ...(effects === undefined ? {} : { effects }),
       ...(error === undefined ? {} : { error }),

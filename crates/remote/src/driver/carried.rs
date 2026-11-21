@@ -1,0 +1,284 @@
+//! docs/spec/mutations/admission.yaml, Carried: the records of another replica of this device's
+//! principal that the core's session released to push (docs/spec/sync/peers.yaml, Return), sent
+//! as carried batches under this device's partition. One call is on the wire at a time; the
+//! records released while it is take the next, each author's in counter order, so a carried run
+//! goes in the plain path's batches. Each wait ends on the call's answer, which the base client
+//! sends again over a reconnect as it does any mutation.
+
+use std::collections::{BTreeMap, VecDeque};
+
+use storage::QueuedPush;
+use storage::push::Push;
+use value::{Limits, Value};
+
+use super::dispatch::bind;
+use super::ops::Waiter;
+use super::session::Session;
+use crate::fields::Fields;
+use crate::json::Json;
+use crate::link::wire::Replica;
+use crate::push::{Batch, PushEnvelope, ReplicaId};
+use crate::sync::{FunctionResult, SerializedArgs};
+use crate::{RemoteResult, protocol};
+
+/// A record the session released to push for its author, `author`'s record `push`, as the
+/// replica `replica`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Carry {
+    pub author: u32,
+    pub replica: Replica,
+    pub push: Push,
+}
+
+/// How the deployment answered one carried record, `counter` the record's dot: `through` the dot
+/// its replica is admitted through when it answered one, the record `rejected` when its verdict
+/// spent the counter without its writes. One its author already pushed is answered from its receipt
+/// (docs/spec/mutations/admission.yaml, Resend), or `acked` or `reclaimed` once that receipt is
+/// retired or the claim is another's, and is admitted, writing nothing. A record admitted through
+/// nothing at or past its dot is returned, its author pushing it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CarriedAnswer {
+    pub author: u32,
+    pub counter: u64,
+    pub through: Option<u64>,
+    pub rejected: bool,
+}
+
+/// What the lane sent, for the bench: calls, records and the calls' argument bytes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CarryCounts {
+    pub calls: u64,
+    pub records: u64,
+    pub bytes: u64,
+}
+
+struct Call {
+    author: u32,
+    sent: Vec<Carry>,
+}
+
+/// What one turn took off an author's queue: the records sent, the call's arguments and bytes,
+/// and those returned unpushed.
+#[derive(Default)]
+struct Taken {
+    sent: Vec<Carry>,
+    args: Option<(SerializedArgs, usize)>,
+    returned: Vec<Carry>,
+}
+
+#[derive(Default)]
+pub(crate) struct Carries {
+    queued: BTreeMap<u32, VecDeque<Carry>>,
+    call: Option<Call>,
+    /// The records the last answer's transaction had room for past it.
+    room: Option<usize>,
+    answers: Vec<CarriedAnswer>,
+    pub(crate) counts: CarryCounts,
+}
+
+impl Carries {
+    /// Takes the records the session released since the last turn; answers whether any came.
+    pub(crate) fn carry(&mut self, records: Vec<Carry>) -> bool {
+        let moved = !records.is_empty();
+        for record in records {
+            self.queued
+                .entry(record.author)
+                .or_default()
+                .push_back(record);
+        }
+        moved
+    }
+
+    /// Every answer since the core last took them.
+    pub(crate) fn answers(&mut self) -> Vec<CarriedAnswer> {
+        std::mem::take(&mut self.answers)
+    }
+
+    /// Sends the next author's queued records as one carried batch, once no call is on the wire
+    /// and the session knows the epoch its store replicated.
+    pub(crate) fn turn(&mut self, session: &mut Session) -> RemoteResult<()> {
+        if self.call.is_some() || !session.open() {
+            return Ok(());
+        }
+        let Some(epoch) = session.epoch()? else {
+            return Ok(());
+        };
+        let Some(author) = self
+            .queued
+            .iter()
+            .find(|(_, queued)| !queued.is_empty())
+            .map(|(author, _)| *author)
+        else {
+            return Ok(());
+        };
+        let most = self
+            .room
+            .unwrap_or(Limits::ARRAY_ITEMS)
+            .clamp(1, Limits::ARRAY_ITEMS);
+        let queued = self.queued.entry(author).or_default();
+        let taken = Self::take(session, &epoch, queued, most)?;
+        self.returned(&taken.returned);
+        let Some((args, bytes)) = taken.args else {
+            return Ok(());
+        };
+        self.counts.calls += 1;
+        self.counts.records += taken.sent.len() as u64;
+        self.counts.bytes += bytes as u64;
+        session.mutation_args(Waiter::Carry, protocol::push_function()?, args)?;
+        self.call = Some(Call {
+            author,
+            sent: taken.sent,
+        });
+        Ok(())
+    }
+
+    /// The front of one author's queue as a carried batch of at most `most` records within the
+    /// argument limit, in counter order: the first record the store cannot bind, or that names
+    /// another contract, goes back with every one behind it, which would answer out of order.
+    fn take(
+        session: &Session,
+        epoch: &storage::Epoch,
+        queued: &mut VecDeque<Carry>,
+        most: usize,
+    ) -> RemoteResult<Taken> {
+        let mut taken = Taken::default();
+        let Some(replica) = queued.front().map(|first| first.replica) else {
+            return Ok(taken);
+        };
+        let (Some(id), Some(origin)) = (
+            ReplicaId::decode(replica.id),
+            ReplicaId::decode(replica.root),
+        ) else {
+            taken.returned.extend(queued.drain(..));
+            return Ok(taken);
+        };
+        let partition = session.store.partition()?;
+        let runtime = &session.config.runtime;
+        let deployment = session.config.deployment_url.origin();
+        let batch = |records| Batch {
+            carried: true,
+            deployment,
+            epoch,
+            partition: Some(&partition),
+            replica: &id,
+            root: &origin,
+            runtime,
+            acked: None,
+            held: None,
+            asked: None,
+            records,
+        };
+        let frame = batch(Vec::new()).measure();
+        let space = Limits::FUNCTION_ARGUMENT_BYTES.saturating_sub(frame);
+        let mut used = 0;
+        let mut entries: Vec<String> = Vec::new();
+        while entries.len() < most {
+            let Some(record) = queued.front().filter(|record| record.replica == replica) else {
+                break;
+            };
+            let bound = session.store.read(|store| {
+                let mut envelope = PushEnvelope::decode(
+                    &store.fields(),
+                    QueuedPush {
+                        push: record.push.clone(),
+                    },
+                )?;
+                let bound = bind(store, &mut envelope)?;
+                Ok((envelope, bound))
+            });
+            let Ok((mut envelope, true)) = bound else {
+                taken.returned.extend(queued.drain(..));
+                break;
+            };
+            if envelope.runtime.contract_id != runtime.contract_id {
+                taken.returned.extend(queued.drain(..));
+                break;
+            }
+            envelope.runtime.clone_from(runtime);
+            let entry = envelope.pushed();
+            let bytes = entry.measure();
+            if used + bytes > space {
+                if entries.is_empty() {
+                    taken.returned.extend(queued.drain(..));
+                }
+                break;
+            }
+            let mut text = String::with_capacity(entry.size());
+            entry.write(&mut text);
+            used += bytes;
+            entries.push(text);
+            taken.sent.extend(queued.pop_front());
+        }
+        if !entries.is_empty() {
+            let records = entries.iter().map(|entry| Json::Raw(entry)).collect();
+            taken.args = Some((batch(records).args(), frame + used));
+        }
+        Ok(taken)
+    }
+
+    /// The deployment answered the call on the wire: each record it answered is admitted through
+    /// its `readyThrough` or returned, and those its transaction had no room for go first in the
+    /// next call. A call it failed returns every record.
+    pub(crate) fn answered(&mut self, result: &FunctionResult) {
+        let Some(Call { author, mut sent }) = self.call.take() else {
+            return;
+        };
+        let answered = match result {
+            FunctionResult::Value(value) => Self::decode(value.clone()).ok(),
+            FunctionResult::ErrorMessage(_) | FunctionResult::ConvexError(_) => None,
+        };
+        let Some((verdicts, room)) = answered else {
+            self.room = None;
+            self.returned(&sent);
+            return;
+        };
+        self.room = Some(room);
+        let rest = sent.split_off(verdicts.len().min(sent.len()));
+        for (record, (outcome, ready)) in sent.iter().zip(verdicts) {
+            let counter = record.push.counter + 1;
+            let through = u64::try_from(ready + 1).ok().filter(|through| *through > 0);
+            let admitted = through.is_some_and(|through| through >= counter);
+            self.answers.push(CarriedAnswer {
+                author,
+                counter,
+                through,
+                rejected: admitted && matches!(outcome.as_str(), "rejected" | "limitExceeded"),
+            });
+        }
+        let queued = self.queued.entry(author).or_default();
+        for record in rest.into_iter().rev() {
+            queued.push_front(record);
+        }
+    }
+
+    /// Each record of `records` returned to its author unpushed.
+    fn returned(&mut self, records: &[Carry]) {
+        self.answers
+            .extend(records.iter().map(|record| CarriedAnswer {
+                author: record.author,
+                counter: record.push.counter + 1,
+                through: None,
+                rejected: false,
+            }));
+    }
+
+    /// A carried batch's answer: each record's outcome and `readyThrough`, and the room its
+    /// transaction held past them.
+    fn decode(value: Value) -> RemoteResult<(Vec<(String, i64)>, usize)> {
+        let mut batch = Fields::exact(value, "carried answer", &["answers", "room"])?;
+        let room = batch.index("room")?;
+        let answers = batch
+            .array("answers")?
+            .into_iter()
+            .map(|answer| {
+                let mut answer = Fields::exact(
+                    answer,
+                    "carried record answer",
+                    &["outcome", "readyThrough", "rows"],
+                )?;
+                Ok((answer.string("outcome")?, answer.integer("readyThrough")?))
+            })
+            .collect::<RemoteResult<_>>()?;
+        Ok((answers, room))
+    }
+}

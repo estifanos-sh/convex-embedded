@@ -5,7 +5,8 @@ message: A pushed record's run calls the component only through the calls listed
 note: |
   docs/spec/mutations/nested.yaml, Seated: a nested call reads the rows its caller seated, so the
   push path makes no component call to share a run's state. The component functions it may call
-  are `fields.*`, `receipts.refuse`, `rev.*`, `contracts.reset`, `protocol`'s `carried`,
+  are `fields.*`, `receipts.refuse`, `receipts.asked` (a batch's one call for the counters it
+  asks, docs/spec/mutations/admission.yaml, Asked), `rev.*`, `contracts.reset`, `protocol`'s `carried`,
   `forget`, `reserve` and `bind`, and for a field held as chunks `chunks`'s `log`
   (the call's one write of its rows) and `hosted`, and for the `directory` request, no record's
   run, `directory`'s `write`, its one call (docs/spec/sync/peers.yaml, Members); any other is a
@@ -30,6 +31,8 @@ rule:
           - pattern: component.rev.$F
           - pattern: $A.component.receipts.refuse
           - pattern: component.receipts.refuse
+          - pattern: $A.component.receipts.asked
+          - pattern: component.receipts.asked
           - pattern: $A.component.contracts.reset
           - pattern: component.contracts.reset
           - pattern: $A.component.directory.write

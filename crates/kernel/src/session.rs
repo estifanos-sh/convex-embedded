@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use binding::CoreEffect;
 use remote::link::{Effect, Links, Refusal};
+use remote::{CarriedAnswer, Carry};
 use storage::{EmbeddedStore, Member, StorageError};
 
 use crate::outbox::Outbox;
@@ -32,8 +33,10 @@ pub(crate) struct Session {
     lane: bool,
     /// The rows placement or a verdict wrote since the core last took them.
     placed: Vec<(String, String)>,
-    /// Another member's records the machine asked this end to push, which it does not carry.
-    pub(crate) uncarried: u64,
+    /// Other members' records the machine released to push, for the driver's carried lane.
+    carrying: Vec<Carry>,
+    /// Those the driver holds and has not answered.
+    pushing: BTreeSet<(u32, u64)>,
     /// The reason of the latest link refused, cleared when a link opens.
     pub(crate) refused: Option<&'static str>,
 }
@@ -47,8 +50,10 @@ impl Session {
         me: u32,
         lane: bool,
     ) -> Result<Self, StorageError> {
+        let mut links = Links::open(store, me, key, lane)?;
+        links.carries();
         Ok(Self {
-            links: Links::open(store, me, key, lane)?,
+            links,
             key,
             me,
             linked: BTreeMap::new(),
@@ -59,7 +64,8 @@ impl Session {
             cursor: None,
             lane,
             placed: Vec::new(),
-            uncarried: 0,
+            carrying: Vec::new(),
+            pushing: BTreeSet::new(),
             refused: None,
         })
     }
@@ -88,6 +94,13 @@ impl Session {
     /// oldest frame the machine holds unreleased, one below the frame's counter.
     pub(crate) fn below(&self) -> Option<u64> {
         self.held.first().map(|first| first.saturating_sub(1))
+    }
+
+    /// docs/spec/mutations/admission.yaml, Asked: the record counter below which a neighbour's
+    /// push admitted this member's records, whose answers its own push asks from their receipts.
+    pub(crate) fn asked(&self) -> Option<u64> {
+        let through = self.links.through(self.me);
+        (through > 0).then_some(through)
     }
 
     /// The rows placement wrote since this was last asked, which the watches reading them run
@@ -286,10 +299,63 @@ impl Session {
             .settled(store, counter, rejected, inserts.to_vec())
     }
 
+    /// docs/spec/sync/peers.yaml, Carried: the other members' records released to push since
+    /// this was last asked, the machine's effects drained first.
+    pub(crate) fn carrying(&mut self, outbox: &mut Outbox) -> Vec<Carry> {
+        self.drain(outbox);
+        std::mem::take(&mut self.carrying)
+    }
+
+    /// docs/spec/sync/peers.yaml, Return: the deployment answered carried records, each admitted
+    /// through its replica's `readyThrough`, a rejected one's verdict going to the session as its
+    /// author's would; one admitted through nothing at or past it goes back, its author pushing
+    /// it.
+    pub(crate) fn carried(
+        &mut self,
+        store: &EmbeddedStore,
+        answers: Vec<CarriedAnswer>,
+        outbox: &mut Outbox,
+    ) -> Result<(), StorageError> {
+        for answer in answers {
+            self.pushing.remove(&(answer.author, answer.counter));
+            match answer.through {
+                Some(through) if through >= answer.counter => {
+                    self.links.admitted(answer.author, through);
+                    if answer.rejected {
+                        self.links.rejected(store, answer.author, answer.counter)?;
+                    }
+                }
+                _ => self.links.returned(answer.author, answer.counter),
+            }
+        }
+        self.drain(outbox);
+        Ok(())
+    }
+
+    /// The driver that held the carried records unanswered ended: each goes back to its author.
+    pub(crate) fn dropped(&mut self, outbox: &mut Outbox) {
+        if self.pushing.is_empty() && self.carrying.is_empty() {
+            return;
+        }
+        let carrying = std::mem::take(&mut self.carrying);
+        for (author, counter) in std::mem::take(&mut self.pushing).into_iter().chain(
+            carrying
+                .iter()
+                .map(|carry| (carry.author, carry.push.counter + 1)),
+        ) {
+            self.links.returned(author, counter);
+        }
+        self.drain(outbox);
+    }
+
     /// The machine's effects, in order: bytes and closes for the endpoint, this member's records
-    /// released to the deployment, and the rows placement wrote.
+    /// released to the deployment, other members' released to push as carried, and the rows
+    /// placement wrote. This member's records the deployment admitted, as a neighbour's push
+    /// told it, are held back no more: its own push asks their answers
+    /// (docs/spec/mutations/admission.yaml, Asked).
     fn drain(&mut self, outbox: &mut Outbox) {
-        for effect in self.links.effects() {
+        let effects: Vec<Effect> = self.links.effects().collect();
+        for effect in effects {
             match effect {
                 Effect::Send { link, bytes } => {
                     outbox.effect(&CoreEffect::Transmit { link, bytes });
@@ -305,9 +371,22 @@ impl Session {
                 Effect::Push { author, counter } if author == self.me => {
                     self.held.remove(&counter);
                 }
-                Effect::Push { .. } => self.uncarried += 1,
+                Effect::Push { author, counter } => {
+                    if let Some((push, replica)) = self.links.carried_record(author, counter) {
+                        self.pushing.insert((author, counter));
+                        self.carrying.push(Carry {
+                            author,
+                            replica,
+                            push: push.clone(),
+                        });
+                    }
+                }
                 Effect::Held { rows } => self.placed.extend(rows),
             }
+        }
+        let through = self.links.through(self.me);
+        if self.held.first().is_some_and(|first| *first <= through) {
+            self.held = self.held.split_off(&(through + 1));
         }
     }
 }

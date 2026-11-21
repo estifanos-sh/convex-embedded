@@ -36,6 +36,7 @@ use crate::{
 };
 
 mod backlog;
+mod carried;
 pub mod clock;
 mod directory;
 mod dispatch;
@@ -57,6 +58,7 @@ mod unlogged;
 pub(crate) mod uploads;
 
 use crate::sync::{Asked, Timestamp};
+pub use carried::{CarriedAnswer, Carry, CarryCounts};
 use clock::{Cause, Close, Wake};
 use directory::Directory;
 pub use directory::Listing;
@@ -376,6 +378,7 @@ pub struct RemoteDriver {
     unlogged: Unlogged,
     directory: Directory,
     keyrings: keyrings::Keyrings,
+    carries: carried::Carries,
     /// Scope writes that wait for the rows lane to finish its pass, and whether a pull asked for a
     /// reconcile behind them.
     scopes: VecDeque<RemoteScope>,
@@ -443,6 +446,7 @@ impl RemoteDriver {
             unlogged: Unlogged::default(),
             directory: Directory::default(),
             keyrings: keyrings::Keyrings::default(),
+            carries: carried::Carries::default(),
             scopes: VecDeque::new(),
             reconcile: false,
             pulled: Vec::new(),
@@ -476,10 +480,12 @@ impl RemoteDriver {
     }
 
     /// docs/spec/sync/peers.yaml, Return: no record of this device's at or past `below` is pushed
-    /// while an open session holds it back.
-    pub fn share(&mut self, now: value::Time, below: Option<u64>) {
-        if self.pushes.shared != below {
+    /// while an open session holds it back, and one below `asked`, which it heard a carrier's push
+    /// admit, goes by its counter and seed (docs/spec/mutations/admission.yaml, Asked).
+    pub fn share(&mut self, now: value::Time, below: Option<u64>, asked: Option<u64>) {
+        if self.pushes.shared != below || self.pushes.asked != asked {
             self.pushes.shared = below;
+            self.pushes.asked = asked;
             self.event(now, Event::Listed);
         }
     }
@@ -505,6 +511,25 @@ impl RemoteDriver {
     /// Every keyring answer since the core last took them.
     pub fn keyring_answers(&mut self) -> Vec<KeyringAnswer> {
         self.keyrings.answers()
+    }
+
+    /// docs/spec/mutations/admission.yaml, Carried: other replicas' records the core's session
+    /// released to push since it last handed some.
+    pub fn carry(&mut self, now: value::Time, records: Vec<Carry>) {
+        if self.carries.carry(records) {
+            self.event(now, Event::Listed);
+        }
+    }
+
+    /// Every carried record's answer since the core last took them.
+    pub fn carried(&mut self) -> Vec<CarriedAnswer> {
+        self.carries.answers()
+    }
+
+    /// What the carried lane sent.
+    #[must_use]
+    pub const fn carry_counts(&self) -> CarryCounts {
+        self.carries.counts
     }
 
     /// The effects the inputs so far asked for, in order.
@@ -1521,6 +1546,7 @@ impl RemoteDriver {
             Waiter::Reset => self.reset_answered(&result, tick),
             Waiter::Directory => self.directory.answered(&result, tick),
             Waiter::Keyring { id } => self.keyrings.answered(id, &result),
+            Waiter::Carry => self.carries.answered(&result),
             // While the session authenticates in place, the host's identity read is outstanding
             // and sends the held round trips once it answers which partition they belong to.
             Waiter::Stamp | Waiter::Epoch if self.authenticating => {}
@@ -1650,6 +1676,7 @@ impl RemoteDriver {
         if !mismatched && !self.authenticating {
             self.directory.turn(&mut self.session)?;
             self.keyrings.turn(&mut self.session)?;
+            self.carries.turn(&mut self.session)?;
         }
         tick.sent += self.session.flush()?;
         self.tick_release(tick)

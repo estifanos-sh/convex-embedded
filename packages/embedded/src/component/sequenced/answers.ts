@@ -72,6 +72,7 @@ export type HeldAnswer = Infer<typeof heldAnswerValidator>;
 export const receiptValidator = v.object({
   counter: v.number(),
   claim: v.string(),
+  seed: v.bytes(),
   outcome: settledValidator,
   effects: v.optional(effectsValidator),
   error: v.optional(errorValidator),

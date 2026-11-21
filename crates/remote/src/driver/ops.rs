@@ -54,6 +54,8 @@ pub(crate) enum Waiter {
     Directory,
     /// docs/spec/sync/keys.yaml, Held: the keyring append the core signed, by its number.
     Keyring { id: u64 },
+    /// docs/spec/mutations/admission.yaml, Carried: the carried lane's batch.
+    Carry,
 }
 
 impl Waiter {

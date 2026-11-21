@@ -1659,6 +1659,58 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       >;
     };
     receipts: {
+      asked: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          epoch: string | null;
+          identity?: string;
+          records: Array<{ counter: number; seed: string }>;
+          replicaId: string;
+          root: string;
+        },
+        Array<{
+          clock?: number;
+          effects?: {
+            inserts: Array<{ id: string; ordinal: number; table: string }>;
+            revisions: Array<{ ordinal: number; revId: string }>;
+            schedules: Array<{ id: string; ordinal: number }>;
+            uploads: Array<{ ordinal: number; url: string }>;
+          };
+          error?: {
+            code: "EMBEDDED_REJECTED" | "EMBEDDED_INADMISSIBLE";
+            data?: any;
+            reason?: string;
+            refusal?: "limitExceeded";
+          };
+          fields?: Array<{
+            carried?: Array<ArrayBuffer>;
+            field: string;
+            row?: ArrayBuffer;
+            spent?: Array<{ counter: number; writer: ArrayBuffer }>;
+          }>;
+          handle?: string;
+          held?: Array<{
+            code?: string;
+            correction?: ArrayBuffer;
+            verdict: "applied" | "replaced" | "refused";
+          }>;
+          outcome:
+            | "merge"
+            | "head"
+            | "none"
+            | "rejected"
+            | "limitExceeded"
+            | "reclaimed"
+            | "acked"
+            | "out-of-order"
+            | "clock"
+            | "unbound";
+          readyThrough: number;
+          stamp?: number;
+        }>,
+        Name
+      >;
       refuse: FunctionReference<
         "mutation",
         "internal",

@@ -110,6 +110,7 @@ import { CarriedCheck } from "./carried";
 import { ReloadCheck } from "./reload";
 import { SessionCheck } from "./session";
 import { SharedCheck } from "./shared";
+import { CarryCheck } from "./carry";
 import { SharingCheck } from "./sharing";
 import { EditorCheck } from "./editor";
 import { Device } from "./device";
@@ -523,6 +524,8 @@ const SPECS: Record<string, Spec> = {
   principal: { devices: 1, notes: 0, into: one },
   shared: { devices: 0, notes: 0, into: one },
   "shared-plain": { devices: 0, notes: 0, into: one },
+  carry: { devices: 0, notes: 0, into: one },
+  "carry-plain": { devices: 0, notes: 0, into: one },
   keyrings: { devices: 0, notes: 0, into: one },
   sealed: { devices: 0, notes: 0, into: one },
   directory: { devices: 0, notes: 0, into: one },
@@ -887,6 +890,10 @@ if (workload === "search") {
   ).run();
 } else if (workload === "shared-plain") {
   await new SharedCheck({ url, scale, operations, out, stores, settleMs, guardMs }, true).run();
+} else if (workload === "carry") {
+  await new CarryCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
+} else if (workload === "carry-plain") {
+  await new CarryCheck({ url, scale, operations, out, stores, settleMs, guardMs }, true).run();
 } else if (workload === "principal") {
   await new PrincipalCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "keyrings") {

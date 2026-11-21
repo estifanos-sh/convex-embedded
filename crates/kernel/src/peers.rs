@@ -12,9 +12,13 @@ use binding::{CoreAnswer, CoreEffect, CoreInput};
 use remote::Listing;
 use storage::{EmbeddedStore, Member, Rank, StorageError};
 
+use value::Time;
+
+use crate::client::Client;
 use crate::outbox::Outbox;
 use crate::session::Session;
 use crate::slot::Slot;
+use crate::watches::Watches;
 
 /// The host's endpoint, or where the core asked it held, open at its home relay when it has one.
 #[derive(Default)]
@@ -188,6 +192,38 @@ impl Peers {
         Ok(())
     }
 
+    /// docs/spec/sync/peers.yaml, Carried: at a turn's end, the deployment's answers to carried
+    /// records go to the session, and the other members' records it released to push since, those
+    /// answers' among them, go to the driver.
+    pub(crate) fn carry(
+        &mut self,
+        now: Time,
+        store: &EmbeddedStore,
+        client: &mut Client,
+        outbox: &mut Outbox,
+        watches: &mut Watches,
+    ) -> Result<(), StorageError> {
+        let Some(session) = &mut self.session else {
+            return Ok(());
+        };
+        let answers = client.carried();
+        if !answers.is_empty() {
+            session.carried(store, answers, outbox)?;
+        }
+        let carrying = session.carrying(outbox);
+        if !carrying.is_empty() {
+            client.carry(now, carrying, outbox, watches);
+        }
+        Ok(())
+    }
+
+    /// No driver runs: the carried records it held unanswered go back to their authors.
+    pub(crate) fn dropped(&mut self, outbox: &mut Outbox) {
+        if let Some(session) = &mut self.session {
+            session.dropped(outbox);
+        }
+    }
+
     /// The lane to the deployment rose or fell.
     pub(crate) fn lane(&mut self, up: bool, outbox: &mut Outbox) {
         self.lane = up;
@@ -200,6 +236,10 @@ impl Peers {
     /// (docs/spec/sync/peers.yaml, Return), none while no session holds one back.
     pub(crate) fn below(&self) -> Option<u64> {
         self.session.as_ref().and_then(Session::below)
+    }
+
+    pub(crate) fn asked(&self) -> Option<u64> {
+        self.session.as_ref().and_then(Session::asked)
     }
 
     /// Takes the endpoint's relay and the slot as they stand at the end of the turn; answers

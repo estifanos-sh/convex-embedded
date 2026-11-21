@@ -508,8 +508,8 @@ const logged = async (
   { replicas, from }: { replicas: Replicas; from: number },
   spent: Spent,
 ): Promise<Infer<typeof loggedAnswerValidator>> => {
-  if (replicas.answer() !== undefined) throw Replicas.unadmitted();
   const counter = args.envelope.mutationId;
+  if (replicas.answer() !== undefined) throw Replicas.unadmitted(counter);
   const dot = counter + 1;
   await new Insertions(ctx.db).insert(args.inserted, counter, args.root);
   const snapshot = ctx.meta.getSnapshotTs();

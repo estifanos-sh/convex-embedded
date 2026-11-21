@@ -32,7 +32,7 @@ use storage::push::{Frame, Image, Push};
 use storage::{EmbeddedStore, Given, Prior, StorageError};
 
 use self::tree::Key;
-use self::wire::{Entry, Message, Note, Verdict};
+use self::wire::{Entry, Message, Note, Replica, Verdict};
 
 /// A refusal of a link, each its QUIC application close code (docs/spec/sync/peers.yaml, Gated):
 /// another contract and another schema the handshake refuses before the machine hears the link.
@@ -273,10 +273,17 @@ struct Waiting {
 }
 
 /// A record this member may push: its own, queued and not yet admitted, or another member's
-/// it was handed by need.
+/// it was handed, with the replica its author pushes it as.
 struct Record {
     frame: Frame,
     push: Push,
+    replica: Replica,
+}
+
+/// docs/spec/mutations/admission.yaml, Carried: a record with files, uploads or held fields
+/// travels only with its author, whose device holds their calls and fence.
+fn travels(push: &Push) -> bool {
+    push.files.is_empty() && push.uploads == 0 && push.held.is_empty()
 }
 
 pub struct Links {
@@ -409,6 +416,49 @@ impl Links {
         self.records
             .get(&(author, counter))
             .map(|record| &record.push)
+    }
+
+    /// Another member's record this end released to push as carried, and the replica its
+    /// author pushes it as (docs/spec/mutations/admission.yaml, Carried).
+    #[must_use]
+    pub fn carried_record(&self, author: u32, counter: u64) -> Option<(&Push, Replica)> {
+        self.records
+            .get(&(author, counter))
+            .map(|record| (&record.push, record.replica))
+    }
+
+    /// The counter `author`'s records are admitted through, as this end heard it.
+    #[must_use]
+    pub fn through(&self, author: u32) -> u64 {
+        self.admitted.get(&author).copied().unwrap_or_default()
+    }
+
+    /// docs/spec/sync/peers.yaml, Carried: the deployment answered the carried record `counter`
+    /// of `author` without admitting it (another identity, a clock or a counter it does not take
+    /// next, or the call refused): this end holds it no more, and its author pushes it.
+    pub fn returned(&mut self, author: u32, counter: u64) {
+        let key = (author, counter);
+        if self.pushing.remove(&key) {
+            self.records.remove(&key);
+            self.kept.remove(&key);
+        }
+    }
+
+    /// docs/spec/sync/peers.yaml, Released: the deployment answered the carried record `counter`
+    /// of `author` rejected, which goes to the session as its author's verdict would.
+    pub fn rejected(
+        &mut self,
+        store: &EmbeddedStore,
+        author: u32,
+        counter: u64,
+    ) -> Result<(), StorageError> {
+        let verdict = Verdict {
+            author,
+            counter,
+            rejected: true,
+            inserts: Vec::new(),
+        };
+        self.verdict(store, verdict, None)
     }
 
     /// The links in the tree, by their peers' keys.
@@ -618,6 +668,10 @@ impl Links {
         let Some(frame) = store.session().send(counter)? else {
             return Ok(());
         };
+        let replica = Replica {
+            id: store.replica().id()?,
+            root: store.replica().root()?,
+        };
         let held = self.held.entry(self.me).or_default();
         if frame.counter > held.0 {
             *held = (frame.counter, frame.stamp);
@@ -627,11 +681,17 @@ impl Links {
             self.standing.insert(counter);
             self.solo.insert(counter);
         }
-        if push.fields.iter().any(|field| field.expected.is_some()) {
+        if !travels(&push) || push.fields.iter().any(|field| field.expected.is_some()) {
             self.solo.insert(counter);
         }
-        self.records
-            .insert((self.me, counter), Record { frame, push });
+        self.records.insert(
+            (self.me, counter),
+            Record {
+                frame,
+                push,
+                replica,
+            },
+        );
         self.custody();
         self.push();
         Ok(())
@@ -853,8 +913,13 @@ impl Links {
                 }
                 Ok(())
             }
-            Message::Carried { to, frame, push } => {
-                self.carried(link, to, frame, *push);
+            Message::Carried {
+                to,
+                replica,
+                frame,
+                push,
+            } => {
+                self.carried(link, to, replica, frame, *push);
                 Ok(())
             }
             Message::Lane(takes) => {
@@ -1165,6 +1230,7 @@ impl Links {
         }
         let bytes = Message::Carried {
             to,
+            replica: record.replica,
             frame: record.frame.clone(),
             push: Box::new(record.push.clone()),
         }
@@ -1176,7 +1242,7 @@ impl Links {
 
     /// A record to push reached this end: it is held, never placed, since its frame reaches
     /// the end by the stream in its causal place (docs/spec/sync/peers.yaml, Carried).
-    fn carried(&mut self, link: u32, to: Option<u32>, frame: Frame, push: Push) {
+    fn carried(&mut self, link: u32, to: Option<u32>, replica: Replica, frame: Frame, push: Push) {
         let key = (frame.author, frame.counter);
         if let Some(open) = self.ends.get_mut(&link) {
             open.carried.insert(key);
@@ -1189,7 +1255,11 @@ impl Links {
         {
             return;
         }
-        self.records.entry(key).or_insert(Record { frame, push });
+        self.records.entry(key).or_insert(Record {
+            frame,
+            push,
+            replica,
+        });
         match to {
             Some(to) => {
                 if to != self.me
@@ -1207,8 +1277,9 @@ impl Links {
     }
 
     /// docs/spec/sync/peers.yaml, Carried (custody): with this member's lane down, each of its
-    /// records it has not released to push goes to one linked neighbour that takes records, the
-    /// one it already hands them to or else the least key, which pushes them in its run; its
+    /// records it has not released to push, in counter order up to the first that travels only
+    /// with its author, goes to one linked neighbour that takes records, the one it already
+    /// hands them to or else the least key, which pushes them in its run; its
     /// own lane's rise hands no more, and a record handed comes back when the neighbour's link
     /// ends or it takes no more.
     fn custody(&mut self) {

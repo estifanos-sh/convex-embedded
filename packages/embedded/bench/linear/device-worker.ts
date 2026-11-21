@@ -210,6 +210,10 @@ class DeviceHost implements ThreadHost {
     updates: 0,
     transitions: 0,
     mutations: 0,
+    pushBytes: 0,
+    pushRecords: 0,
+    asked: 0,
+    carried: 0,
   };
 
   constructor(
@@ -494,7 +498,14 @@ class DeviceHost implements ThreadHost {
       frames.sentBytes += Buffer.byteLength(text);
       frames.adds += among('"type":"Add"');
       frames.removes += among('"type":"Remove"');
-      frames.mutations += among('"type":"Mutation"');
+      const mutations = among('"type":"Mutation"');
+      frames.mutations += mutations;
+      if (mutations > 0) {
+        frames.pushBytes += Buffer.byteLength(text);
+        frames.pushRecords += among('"randomSeed"');
+        frames.asked += among('"seed":"');
+      }
+      frames.carried += among('"carried":true');
     } else {
       frames.received += 1;
       frames.receivedBytes += Buffer.byteLength(text);
