@@ -302,17 +302,23 @@ Return:
     replica) and a member's pull names the fingerprints it holds; any member with its lane up pushes
     what the deployment lacks, in causal order, each record carried as another replica of the
     member's own principal (mutations/admission.yaml, Carried), a creator's batch answered before the
-    batch that read its row. A record whose run read a row another member inserted is pushed once
-    that insert is admitted, or once its author has left the link set with no record of it here; an
-    author no link note (Tree) has named is not known to have left, so the record waits for the
-    note.
+    batch that read its row, and an author's record only once the deployment admitted the one before
+    it. A record whose run read a row another member inserted is pushed once that insert is
+    admitted, or once its author has left the link set with no record of it here. An author is known
+    by a link note (Tree) naming it or by its frames the session holds, which outlive a restart of
+    every member; each member the link set reaches is named by its own note, so a known author no
+    note places in the set has left, and one neither names is not known to have left, so the record
+    waits for the note.
   from: [Link, Tree, mutations/admission.Carried, mutations/admission.Verdict, principles.NoLoss]
 
 Carried:
   rule: >-
-    A record to carry crosses a link only toward an end that must push it: by custody, the far end no
-    farther from the deployment than a sender whose lane is down (distance 1 with the lane up, else 1
-    plus the nearest neighbour's, infinite with none, re-sent in `hello` on the lane's event); or by
+    A record to carry crosses a link only toward an end that must push it: by custody, to the one
+    tree neighbour nearest the deployment (the least distance, then the least key) no farther from
+    it than a sender whose lane is down (distance 1 with the lane up, else 1 plus the nearest
+    neighbour's, infinite with none, re-sent in `hello` on the lane's event), unless it holds the
+    record already, so one member pushes each record and a closed link or a moved distance sends it
+    on to the next nearest; or by
     need, the far end holding a record whose run read a row this record inserts, named by the insert
     key on its frame; with every member online no record to carry crosses a link. An end holds a
     carried record only to push it and never places it, since a record crosses outside the stream:

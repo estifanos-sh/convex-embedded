@@ -271,6 +271,9 @@ pub struct Links {
     generation: u64,
     /// The member each author index names, from the notes.
     authors: BTreeMap<u32, Key>,
+    /// The authors whose frames the session holds: each is known, though no note has named it
+    /// since this end began, so one no link reaches has left (docs/spec/sync/peers.yaml, Return).
+    framed: BTreeSet<u32>,
     tree: BTreeSet<u32>,
     reached: BTreeSet<Key>,
     /// The link whose `have` is out, its `lacked` not yet in: one at a time.
@@ -287,9 +290,15 @@ pub struct Links {
 }
 
 impl Links {
-    #[must_use]
-    pub fn new(me: u32, key: Key, lane: bool) -> Self {
-        Self {
+    /// The session's links as this end begins, its store's session open: none yet, each author
+    /// whose frames the session holds known.
+    pub fn open(
+        store: &EmbeddedStore,
+        me: u32,
+        key: Key,
+        lane: bool,
+    ) -> Result<Self, StorageError> {
+        Ok(Self {
             me,
             key,
             lane,
@@ -297,6 +306,12 @@ impl Links {
             notes: BTreeMap::new(),
             generation: 0,
             authors: BTreeMap::from([(me, key)]),
+            framed: store
+                .session()
+                .vector()?
+                .into_iter()
+                .map(|(author, _)| author)
+                .collect(),
             tree: BTreeSet::new(),
             reached: BTreeSet::from([key]),
             asking: None,
@@ -307,7 +322,7 @@ impl Links {
             via: BTreeMap::new(),
             effects: Vec::new(),
             counts: Counts::default(),
-        }
+        })
     }
 
     pub fn effects(&mut self) -> std::vec::Drain<'_, Effect> {
@@ -773,6 +788,7 @@ impl Links {
             return Ok(());
         }
         let mut rows = Vec::new();
+        let mut known = false;
         for frame in &taken {
             if let Some(open) = self.ends.get_mut(&link) {
                 let far = open.far.entry(frame.author).or_default();
@@ -781,6 +797,7 @@ impl Links {
                 *sent = (*sent).max(frame.counter);
             }
             self.via.insert(frame.author, link);
+            known |= self.framed.insert(frame.author);
             for image in &frame.images {
                 let (Image::Value { table, row_id, .. } | Image::Deleted { table, row_id }) = image;
                 rows.push((table.clone(), row_id.clone()));
@@ -801,6 +818,9 @@ impl Links {
             .collect();
         for verdict in &decided {
             self.decide(store, verdict)?;
+        }
+        if known {
+            self.push();
         }
         Ok(())
     }
@@ -912,12 +932,24 @@ impl Links {
     }
 
     /// docs/spec/sync/peers.yaml, Carried (custody): with this member's lane down, each record it
-    /// holds that the deployment lacks goes to each tree neighbour no farther from it.
+    /// holds that the deployment lacks goes to its one custodian, the tree neighbour no farther
+    /// from the deployment nearest it (the least distance, then the least key), unless that
+    /// neighbour holds it already, so one member pushes each record.
     fn custody(&mut self) {
         if self.lane {
             return;
         }
         let mine = self.distance(None);
+        let Some(nearest) = self
+            .tree
+            .iter()
+            .filter_map(|link| self.ends.get(link).map(|open| (*link, open)))
+            .filter(|(_, open)| open.hello && open.distance <= mine)
+            .min_by_key(|(_, open)| (open.distance, open.peer))
+            .map(|(link, _)| link)
+        else {
+            return;
+        };
         let keys: Vec<(u32, u64)> = self
             .records
             .keys()
@@ -928,28 +960,18 @@ impl Links {
             })
             .copied()
             .collect();
-        let links: Vec<u32> = self
-            .tree
-            .iter()
-            .filter(|link| {
-                self.ends
-                    .get(link)
-                    .is_some_and(|open| open.hello && open.distance <= mine)
-            })
-            .copied()
-            .collect();
         for key in keys {
-            for link in &links {
-                self.carry(*link, key, None);
-            }
+            self.carry(nearest, key, None);
         }
     }
 
     /// docs/spec/sync/peers.yaml, Return: with the lane up, each record this member holds that
     /// the deployment lacks is pushed in stamp order, once its insert dependencies are admitted,
-    /// or their authors left the link set with no record of them here; an author no note has
-    /// named has not left, so its dependants wait for the note; an author's records go one at a
-    /// time.
+    /// or their authors left the link set with no record of them here; an author is known by a
+    /// note or by its frames the session holds, and every member the link set reaches is named
+    /// by its own note, so a known author no note maps into the set has left; one neither names
+    /// has not, so its dependants wait for the note; an author's records go one at a time, each
+    /// once the one before it is admitted, so a custodian holding a later one waits for it.
     fn push(&mut self) {
         if !self.lane {
             return;
@@ -978,14 +1000,18 @@ impl Links {
                     .admitted
                     .get(&need.author)
                     .is_some_and(|through| *through >= need.counter);
-                let left = self
-                    .authors
-                    .get(&need.author)
-                    .is_some_and(|key| !self.reached.contains(key));
+                let known =
+                    self.framed.contains(&need.author) || self.authors.contains_key(&need.author);
+                let left = known
+                    && self
+                        .authors
+                        .get(&need.author)
+                        .is_none_or(|key| !self.reached.contains(key));
                 !admitted && (!left || self.records.contains_key(&(need.author, need.counter)))
             });
             busy.insert(key.0);
-            if waits {
+            let next = self.admitted.get(&key.0).copied().unwrap_or_default() + 1 == key.1;
+            if waits || !next {
                 continue;
             }
             self.pushing.insert(key);
@@ -1205,13 +1231,7 @@ impl Links {
     /// docs/spec/sync/peers.yaml, Tree: the link set is every link both its ends' notes say is
     /// open; a link of this end that joins the tree streams the far end's lack.
     fn retree(&mut self, store: &EmbeddedStore) -> Result<(), StorageError> {
-        let mut set = BTreeSet::new();
-        for ((from, to), note) in &self.notes {
-            if from < to && note.open && self.notes.get(&(*to, *from)).is_some_and(|back| back.open)
-            {
-                set.insert((*from, *to));
-            }
-        }
+        let set = self.set();
         let spanning = tree::span(&set);
         self.reached = tree::reached(&set, &self.key);
         let before = std::mem::take(&mut self.tree);
@@ -1263,6 +1283,26 @@ impl Links {
         self.custody();
         self.push();
         Ok(())
+    }
+
+    /// The open links both ends' notes name, each as its two keys in order.
+    fn set(&self) -> BTreeSet<(Key, Key)> {
+        self.notes
+            .iter()
+            .filter(|((from, to), note)| {
+                from < to
+                    && note.open
+                    && self.notes.get(&(*to, *from)).is_some_and(|back| back.open)
+            })
+            .map(|(pair, _)| *pair)
+            .collect()
+    }
+
+    /// The spanning tree this end holds, each link as its two keys in order.
+    #[cfg(feature = "bench")]
+    #[must_use]
+    pub fn spanning(&self) -> BTreeSet<(Key, Key)> {
+        tree::span(&self.set())
     }
 
     /// The distance this end tells `link`, or its own with none: 1 with the lane up, else one
