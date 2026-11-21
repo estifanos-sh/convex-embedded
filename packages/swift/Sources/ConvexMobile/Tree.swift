@@ -18,7 +18,7 @@ final class Node {
 
   struct Unlanded: Error {}
 
-  let kind: Kind
+  fileprivate(set) var kind: Kind
   /// What the last decode made of it, a `Decoded`, which a later decode reaches again while it
   /// stays held; or, on an array until a decode reads it, the `Replaced` decoded node an edit made it for.
   fileprivate var decoded: AnyObject?
@@ -27,7 +27,7 @@ final class Node {
     self.kind = kind
   }
 
-  private init(_ kind: Kind, replacing old: Node) {
+  fileprivate init(_ kind: Kind, replacing old: Node) {
     self.kind = kind
     guard case .array = kind else { return }
     decoded = old.decoded is Replaced || old.decoded == nil ? old.decoded : Replaced(old)
@@ -176,8 +176,10 @@ final class Node {
     }
   }
 
-  func landing(_ edits: [Wire.WatchEdit], _ encoded: [UInt8]) throws -> Node {
-    guard case .array(let puts) = try Node.read(encoded).kind else { throw Unlanded() }
+  /// `self` with `edits` landed over it, `puts` the values they put, copying a container the first
+  /// time one of them touches it and writing it in place after (docs/spec/queries/watches.yaml, Shared).
+  func landing(_ edits: [Wire.WatchEdit], _ puts: Node, in landing: inout Landing) throws -> Node {
+    guard case .array(let puts) = puts.kind else { throw Unlanded() }
     var next = 0
     func take(_ count: Int) throws -> ArraySlice<Node> {
       guard next + count <= puts.count else { throw Unlanded() }
@@ -189,17 +191,17 @@ final class Node {
       switch edit {
       case .set(let path):
         guard let put = try take(1).first else { throw Unlanded() }
-        root = try root.edited(path[...]) { _ in put }
+        root = try root.edited(path[...], &landing) { _, _ in put }
       case .remove(let path):
-        root = try root.edited(path[...]) { _ in nil }
+        root = try root.edited(path[...], &landing) { _, _ in nil }
       case .splice(let path, let at, let cut, let count):
         let put = try take(Int(count))
-        root = try root.edited(path[...], whole: true) { node in
-          guard let node, case .array(let held) = node.kind, Int(at) + Int(cut) <= held.count else { throw Unlanded() }
-          return Node(.array(held.spliced(Int(at), Int(at) + Int(cut), put)), replacing: node)
+        root = try root.edited(path[...], &landing, whole: true) { node, landing in
+          guard let node, case .array = node.kind else { throw Unlanded() }
+          return try landing.splice(node, Int(at), Int(cut), put)
         }
       case .text(let path, let at, let cut, let put):
-        root = try root.edited(path[...], whole: true) { node in
+        root = try root.edited(path[...], &landing, whole: true) { node, _ in
           guard case .string(let held) = node?.kind else { throw Unlanded() }
           let units = Array(held.utf16)
           guard Int(at) + Int(cut) <= units.count else { throw Unlanded() }
@@ -208,44 +210,80 @@ final class Node {
         }
       }
     }
+    landing.finish()
     return root
   }
 
   private func edited(
-    _ path: ArraySlice<String>, whole: Bool = false, _ change: (Node?) throws -> Node?
+    _ path: ArraySlice<String>, _ landing: inout Landing, whole: Bool = false,
+    _ change: (Node?, inout Landing) throws -> Node?
   ) throws -> Node {
     guard let key = path.first else {
-      guard whole, let changed = try change(self) else { throw Unlanded() }
+      guard whole, let changed = try change(self, &landing) else { throw Unlanded() }
       return changed
     }
     let rest = path.dropFirst()
     let last = rest.isEmpty && !whole
     switch kind {
-    case .object(let fields):
-      let at = Node.index(fields, key)
-      let found = at < fields.count && fields[at].key == key
+    case .object:
+      let owner = landing.writable(self)
+      let (at, held) = owner.field(key)
       let changed: Node?
       if last {
-        changed = try change(found ? fields[at].node : nil)
+        changed = try change(held, &landing)
       } else {
-        guard found else { throw Unlanded() }
-        changed = try fields[at].node.edited(rest, whole: whole, change)
+        guard let held else { throw Unlanded() }
+        changed = try held.edited(rest, &landing, whole: whole, change)
       }
-      let put = changed.map { [(key: key, node: $0)] } ?? []
-      return Node(.object(fields.spliced(at, found ? at + 1 : at, put)), replacing: self)
-    case .array(let items):
-      guard let index = Int(key), items.indices.contains(index) else { throw Unlanded() }
+      owner.put(at, key, changed, replacing: held != nil)
+      return owner
+    case .array:
+      guard let index = Int(key) else { throw Unlanded() }
+      let owner = landing.writable(self, reaching: index)
+      guard let held = owner.item(index) else { throw Unlanded() }
       let changed: Node
       if last {
-        guard let node = try change(items[index]) else { throw Unlanded() }
+        guard let node = try change(held, &landing) else { throw Unlanded() }
         changed = node
       } else {
-        changed = try items[index].edited(rest, whole: whole, change)
+        changed = try held.edited(rest, &landing, whole: whole, change)
       }
-      return Node(.array(items.spliced(index, index + 1, CollectionOfOne(changed))), replacing: self)
+      owner.put(index, changed)
+      return owner
     default:
       throw Unlanded()
     }
+  }
+
+  private func field(_ key: String) -> (Int, Node?) {
+    guard case .object(let fields) = kind else { return (0, nil) }
+    let at = Node.index(fields, key)
+    return (at, at < fields.count && fields[at].key == key ? fields[at].node : nil)
+  }
+
+  private func item(_ index: Int) -> Node? {
+    guard case .array(let items) = kind, items.indices.contains(index) else { return nil }
+    return items[index]
+  }
+
+  /// Writes through a copy of the buffer only when something else still holds it, so the case's own reference goes first.
+  private func put(_ at: Int, _ key: String, _ node: Node?, replacing found: Bool) {
+    guard case .object(var fields) = kind else { return }
+    kind = .null
+    switch (node, found) {
+    case (let node?, true): fields[at].node = node
+    case (let node?, false): fields.insert((key: key, node: node), at: at)
+    case (nil, true): fields.remove(at: at)
+    case (nil, false): break
+    }
+    kind = .object(fields)
+  }
+
+  private func put(_ index: Int, _ node: Node) {
+    guard case .array(var items) = kind else { return }
+    kind = .null
+    items[index] = node
+    kind = .array(items)
   }
 
   fileprivate static func index(_ fields: [Field], _ key: String) -> Int {
@@ -265,6 +303,116 @@ final class Node {
   func decode<T: Decodable>(_ type: T.Type) throws -> T {
     assert(MemoryLayout<TreeDecoder>.size == 24)
     return try TreeDecoder(node: self, path: .keys(Link.root)).decode(type)
+  }
+}
+
+/// What one landing wrote: a container is copied the first time an edit touches it, keyed by
+/// identity, and written in place after; an array it splices is built once, left to right, across
+/// every splice the core addresses to it, each in the positions the ones before it leave
+/// (docs/spec/queries/watches.yaml, Shared).
+struct Landing {
+  private final class Cursor {
+    let source: [Node]
+    var next = 0
+
+    init(_ source: [Node]) {
+      self.source = source
+    }
+  }
+
+  /// Held so a written container's identity stays its own until the landing ends.
+  private var written: [ObjectIdentifier: Node] = [:]
+  private var cursors: [ObjectIdentifier: Cursor] = [:]
+  /// The work counted: containers made, and references placed in them.
+  private(set) var containers = 0
+  fileprivate(set) var references = 0
+
+  fileprivate mutating func writable(_ node: Node) -> Node {
+    if written[ObjectIdentifier(node)] != nil { return node }
+    let copy = Node(node.kind, replacing: node)
+    written[ObjectIdentifier(copy)] = copy
+    containers += 1
+    references += node.width
+    return copy
+  }
+
+  fileprivate mutating func writable(_ node: Node, reaching index: Int) -> Node {
+    guard let cursor = cursors[ObjectIdentifier(node)] else { return writable(node) }
+    reach(node, cursor, upTo: index)
+    return node
+  }
+
+  fileprivate mutating func splice(_ node: Node, _ at: Int, _ cut: Int, _ put: ArraySlice<Node>) throws -> Node {
+    let built: Node
+    let cursor: Cursor
+    if let held = cursors[ObjectIdentifier(node)] {
+      (built, cursor) = (node, held)
+    } else {
+      guard case .array(let source) = node.kind else { throw Node.Unlanded() }
+      var items: [Node] = []
+      items.reserveCapacity(source.count + put.count)
+      built = Node(.array(items), replacing: node)
+      cursor = Cursor(source)
+      cursors[ObjectIdentifier(built)] = cursor
+      written[ObjectIdentifier(built)] = built
+      containers += 1
+    }
+    guard case .array(var items) = built.kind else { throw Node.Unlanded() }
+    built.kind = .null
+    defer { built.kind = .array(items) }
+    var tail: [Node] = []
+    var gone = 0
+    if at < items.count {
+      tail = Array(items[at...])
+      items.removeSubrange(at...)
+      gone = Swift.min(cut, tail.count)
+      tail.removeFirst(gone)
+      references += tail.count
+    } else {
+      references += Landing.place(&items, cursor, upTo: at - 1)
+      guard items.count == at else { throw Node.Unlanded() }
+    }
+    let end = cursor.next + cut - gone
+    guard end <= cursor.source.count else { throw Node.Unlanded() }
+    cursor.next = end
+    items.append(contentsOf: put)
+    items.append(contentsOf: tail)
+    references += put.count
+    return built
+  }
+
+  fileprivate mutating func finish() {
+    for (id, cursor) in cursors {
+      if let node = written[id] { reach(node, cursor, upTo: Int.max) }
+    }
+    cursors.removeAll()
+  }
+
+  private mutating func reach(_ node: Node, _ cursor: Cursor, upTo index: Int) {
+    guard case .array(var items) = node.kind else { return }
+    node.kind = .null
+    references += Landing.place(&items, cursor, upTo: index)
+    node.kind = .array(items)
+  }
+
+  private static func place(_ items: inout [Node], _ cursor: Cursor, upTo index: Int) -> Int {
+    var placed = 0
+    while items.count <= index && cursor.next < cursor.source.count {
+      items.append(cursor.source[cursor.next])
+      cursor.next += 1
+      placed += 1
+    }
+    return placed
+  }
+}
+
+extension Node {
+  fileprivate var width: Int {
+    switch kind {
+    case .array(let items): items.count
+    case .object(let fields): fields.count
+    default: 0
+    }
   }
 }
 

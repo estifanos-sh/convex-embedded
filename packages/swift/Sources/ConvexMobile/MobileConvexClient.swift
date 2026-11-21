@@ -317,7 +317,12 @@ private final class Watcher: Watching {
     self.held = nil
     do {
       if let edits {
-        guard let held, let puts, let node = try? held.landing(edits, puts) else {
+        guard let held, let puts,
+          let node = try? { () throws -> Node in
+            var landing = Landing()
+            return try held.landing(edits, try Node.read(puts), in: &landing)
+          }()
+        else {
           if !waiting { unheld() }
           waiting = true
           return nil
