@@ -29,7 +29,8 @@
 //!   before its answer (`adopted.rs`, alone as `adopted`), the push calls a record stream
 //!   makes beside unrelated turns (`batching.rs`, alone as `batching`), and after a call that
 //!   failed, in halves (`alone.rs`, alone as `alone`), and the held fields' share of a turn
-//!   (`turns.rs`, alone as `driver turns`);
+//!   (`turns.rs`, alone as `driver turns`) with a page past its field's chunk answer
+//!   (`behind.rs`);
 //! - `tick`: the bytes and allocations of a replication turn's `tick` effect as rows change
 //!   (`tick.rs`, the `device` feature);
 //! - `host`: the allocations of a native host loop reading one turn's effects as their number and
@@ -78,6 +79,8 @@ mod auth;
 mod based;
 #[cfg(not(target_arch = "wasm32"))]
 mod batching;
+#[cfg(not(target_arch = "wasm32"))]
+mod behind;
 #[cfg(not(target_arch = "wasm32"))]
 mod blind;
 #[cfg(not(target_arch = "wasm32"))]

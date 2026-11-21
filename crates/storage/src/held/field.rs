@@ -71,6 +71,16 @@ impl Field {
         }
     }
 
+    /// What a row that holds no value of the field reads as (docs/spec/fields/kinds.yaml,
+    /// Unwritten).
+    #[must_use]
+    pub fn unwritten(&self) -> Option<Value> {
+        match self {
+            Self::Text(_) => Kind::Text.empty(),
+            Self::Kinds(containers) => containers.kind.empty(),
+        }
+    }
+
     /// The store's landing sequence: one a local commit, one an applied fold.
     #[must_use]
     pub const fn sequence(&self) -> u64 {

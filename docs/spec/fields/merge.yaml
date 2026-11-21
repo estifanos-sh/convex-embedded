@@ -399,6 +399,16 @@ Versioned:
     the row version the control keeps, never against the control's own.
   from: [principles.Cost, principles.NoLoss]
 
+Behind:
+  rule: >-
+    A device asks a held field's chunks again, at the control version its last chunk answer named,
+    whenever a page answer names the field's row at another pair than that answer read (the row's
+    version entry and its value's 16 B digest, a row without the field its kind's unwritten value),
+    and holds the read open until an answer's pair is the page's. The pair is read from the row the
+    page answer already carries (sync/pages.yaml, Lean), so it costs no read and no round trip of
+    its own, and a page answer that keeps the pair asks nothing.
+  from: [Versioned, sync/pages.Lean, principles.Cost]
+
 Unlogged:
   rule: >-
     A held field has no field log: a device never opens or seeds it through one, and an open naming

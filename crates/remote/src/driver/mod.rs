@@ -533,6 +533,13 @@ impl RemoteDriver {
         self.pushes.transitions()
     }
 
+    /// The held fields' pairs the page answers named.
+    #[cfg(feature = "bench")]
+    #[must_use]
+    pub const fn paged(&self) -> u64 {
+        self.pulls.paged.taken
+    }
+
     /// Operations outstanding in the driver's table.
     #[cfg(feature = "bench")]
     #[must_use]
@@ -1679,7 +1686,10 @@ impl RemoteDriver {
             return Ok(());
         }
         tick.merge(self.queue_changed_results()?);
-        tick.merge(self.pushes.held_turn(&mut self.session)?);
+        tick.merge(
+            self.pushes
+                .held_turn(&mut self.session, &mut self.pulls.paged)?,
+        );
         if let Some(through) = self
             .session
             .results_ts

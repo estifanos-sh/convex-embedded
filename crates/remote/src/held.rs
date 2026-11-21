@@ -8,8 +8,9 @@
 //! row unchanged (C9, §1). A pending record leaves pending only by its field's status and the
 //! writer's markers, at a transition at or past its push's commit `ts` (§3), and its overlay drops
 //! once the device's chunks are at that transition. A field is keyed only against a chunk answer
-//! (§2.3), and the chunk subscription is open while the page's pair is not the answer's (§2.4).
-//! Nothing in the product reaches it yet: the cutover carries it on the wire.
+//! (§2.3), and the chunk subscription is open while the page's pair is not the answer's (§2.4):
+//! the driver carries it on the wire (`driver/held.rs`), each page's pair read from the page
+//! answers the rows lane already lands.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 

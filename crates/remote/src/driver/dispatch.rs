@@ -627,7 +627,11 @@ impl PushLane {
     /// Takes up what the held fields' reads answered and holds open what their state names, the
     /// held state resumed from the store at the first turn its replica stands, and again at the
     /// first after a clear.
-    pub(crate) fn held_turn(&mut self, session: &mut Session) -> RemoteResult<RemoteTick> {
+    pub(crate) fn held_turn(
+        &mut self,
+        session: &mut Session,
+        paged: &mut super::held::Paged,
+    ) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
         let Some(replica) = ReplicaId::decode(session.store.replica()?) else {
             return Ok(tick);
@@ -643,7 +647,7 @@ impl PushLane {
         let Some(held) = self.held.as_mut() else {
             return Ok(tick);
         };
-        told(&mut tick, self.watch.turn(session, held)?);
+        told(&mut tick, self.watch.turn(session, held, paged)?);
         Ok(tick)
     }
 

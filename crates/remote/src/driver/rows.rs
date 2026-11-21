@@ -4207,6 +4207,7 @@ impl RowsLane {
                 results.extend(self.part(pulls, held, result, listed));
             }
             let read_at = page.read_at;
+            pulls.paged.take(&page.changes)?;
             let (mut write, pull_changes) = PullLane::prepare_page(session, page, &key);
             let from = split.filter(|parent| *parent != page_id).map(Self::key);
             if let (Some(from), storage::Membership::Whole(members)) = (from, &write.members) {

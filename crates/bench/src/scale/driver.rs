@@ -1042,6 +1042,10 @@ pub(super) struct Deployment {
     pub(super) clocked: usize,
     /// The body the pages it opens carry.
     pub(super) body: Body,
+    /// The held fields' reads open, each with its request.
+    pub(super) held: BTreeMap<u64, serde_json::Value>,
+    /// The request of each push the driver sent, in order.
+    pub(super) requests: Vec<serde_json::Value>,
 }
 
 /// The kind of the body a [`Deployment`]'s pages carry.
@@ -1110,6 +1114,8 @@ impl Deployment {
             ended: 0,
             clocked: 0,
             body: Body::Text,
+            held: BTreeMap::new(),
+            requests: Vec::new(),
         }
     }
 
@@ -1124,6 +1130,11 @@ impl Deployment {
 
     pub(super) fn stall(&self) -> String {
         self.driver.stall()
+    }
+
+    /// The held fields' pairs the driver took from page answers.
+    pub(super) const fn paged(&self) -> u64 {
+        self.driver.paged()
     }
 
     pub(super) fn discard(&mut self, page_id: &str) -> Result<(), String> {
@@ -1597,6 +1608,18 @@ impl Deployment {
         Ok(served.to_string())
     }
 
+    fn pushed(&mut self, frame: &serde_json::Value) {
+        let request = &frame["args"][0]["request"];
+        if request["kind"] == "open" {
+            self.opened
+                .push(request["fields"].as_array().map_or_default(Vec::len));
+        }
+        self.pushes.push(frame["requestId"].as_u64().unwrap_or(0));
+        self.carried
+            .push(request["records"].as_array().map_or_default(Vec::len));
+        self.requests.push(request.clone());
+    }
+
     fn answer(&mut self, frame: &serde_json::Value) -> Result<(), String> {
         match frame["type"].as_str() {
             Some("ModifyQuerySet") => {
@@ -1608,6 +1631,7 @@ impl Deployment {
                         self.watching.retain(|(watched, _)| *watched != query);
                         self.standing.retain(|(standing, _)| *standing != query);
                         self.reads.remove(&query);
+                        self.held.remove(&query);
                     }
                     if add["type"] != "Add" {
                         continue;
@@ -1666,21 +1690,15 @@ impl Deployment {
                                 self.parked.push((query, request.clone()));
                             }
                         }
+                        Some("chunks" | "status" | "markers") => {
+                            self.held.insert(query, request.clone());
+                        }
                         _ => {}
                     }
                 }
                 self.transition(new, &updates);
             }
-            Some("Mutation") if frame["udfPath"] == "embedded:push" => {
-                let request = &frame["args"][0]["request"];
-                if request["kind"] == "open" {
-                    self.opened
-                        .push(request["fields"].as_array().map_or_default(Vec::len));
-                }
-                self.pushes.push(frame["requestId"].as_u64().unwrap_or(0));
-                self.carried
-                    .push(request["records"].as_array().map_or_default(Vec::len));
-            }
+            Some("Mutation") if frame["udfPath"] == "embedded:push" => self.pushed(frame),
             Some("Mutation") => {
                 let request = &frame["args"][0]["request"];
                 let id = frame["requestId"].as_u64().unwrap_or(0);

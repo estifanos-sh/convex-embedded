@@ -192,6 +192,8 @@ pub(crate) struct PullLane {
     pub writes: WriteQueue,
     pub feeds: Feeds,
     resolve: Resolve,
+    /// The held fields' pairs the pages carry (`super::held`).
+    pub paged: super::held::Paged,
 }
 
 impl PullLane {

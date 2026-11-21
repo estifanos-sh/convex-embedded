@@ -1,6 +1,7 @@
 //! The held fields' share of a driver turn, each count at `n` and `10n`: an idle turn while `n`
 //! fields are held and their reads open (docs/spec/sync/pages.yaml, Held), and the push that
-//! carries `n` records of one field (docs/spec/sync/push.yaml, Untyped).
+//! carries `n` records of one field (docs/spec/sync/push.yaml, Untyped), and a page past a held
+//! field's chunk answer (`behind.rs`).
 
 use std::path::Path;
 use std::sync::Arc;
@@ -341,5 +342,6 @@ pub(super) fn run(dir: &Path) -> Result<bool, String> {
         "<= 2x",
         large <= 2 * small.max(1),
     );
+    held &= super::behind::run(dir)?;
     Ok(held)
 }

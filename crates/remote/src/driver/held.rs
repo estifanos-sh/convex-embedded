@@ -1,15 +1,16 @@
 //! The held fields' subscriptions (`arch/writers/wcutover-wire.md`, Pull): the `chunks`,
 //! `status` and `markers` reads [`Held::wanted`] names, held open on `embedded:pull`, and each
-//! session transition of their answers taken up whole by [`Held::transition`]. A query
-//! [`Held::wanted`] stops naming closes; one whose arguments change (a chunk answer's control
-//! version) goes as a fresh subscription.
+//! session transition of their answers taken up whole by [`Held::transition`], with the pairs the
+//! page answers named of the held fields' rows ([`Paged`]). A query [`Held::wanted`] stops naming
+//! closes; one whose arguments change (a chunk answer's control version) goes as a fresh
+//! subscription.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use sequence::Writer;
 use sequence::chunk::map::Map;
 use sequence::chunk::router::Router;
-use value::{Hex, Reader};
+use value::{Domain, Hasher, Hex, Reader};
 
 use super::session::Session;
 use crate::{
@@ -17,7 +18,7 @@ use crate::{
     codec::Object,
     fields::Fields,
     held::{Chunks, Code, Held, Marker, Page, Settled, Shape, Status, Transition, Version, Wants},
-    protocol,
+    protocol, pull,
     sync::{FunctionResult, QueryId, SubscriberId, Value},
 };
 
@@ -53,6 +54,81 @@ pub(crate) fn reject(holds: &mut storage::Holds, settled: &[Settled]) {
             rejection,
         });
     }
+}
+
+/// A held field of a row the page answers name: the row's field, the held name, and the digest
+/// of what a row without it reads as.
+struct Placed {
+    field: String,
+    name: String,
+    unwritten: u128,
+}
+
+/// The page answers' side of the held fields (docs/spec/fields/merge.yaml, Behind): each row a
+/// held field's chunks were asked of, by table and the id the read named, and the pair each answer
+/// named of a held field since the held state last took them up, the latest kept.
+#[derive(Default)]
+pub(crate) struct Paged {
+    rows: BTreeMap<String, BTreeMap<String, Vec<Placed>>>,
+    pages: BTreeMap<String, Page>,
+    /// The pairs taken from page answers, which the gates count.
+    pub(crate) taken: u64,
+}
+
+impl Paged {
+    fn place(&mut self, table: &str, row: &str, placed: Placed) {
+        let fields = self
+            .rows
+            .entry(table.to_owned())
+            .or_default()
+            .entry(row.to_owned())
+            .or_default();
+        match fields.iter_mut().find(|held| held.name == placed.name) {
+            Some(held) => *held = placed,
+            None => fields.push(placed),
+        }
+    }
+
+    /// Notes the pair each of `changes` names of a held field of its row: the row's version entry
+    /// for the field and its value's digest.
+    pub(crate) fn take(&mut self, changes: &[pull::PullChange]) -> RemoteResult<()> {
+        if self.rows.is_empty() {
+            return Ok(());
+        }
+        for change in changes {
+            let Some(row) = change.row.row.as_ref() else {
+                continue;
+            };
+            let Some(placed) = self
+                .rows
+                .get(&change.row.table)
+                .and_then(|rows| rows.get(&change.row.id))
+            else {
+                continue;
+            };
+            for held in placed {
+                let digest = row.get(&held.field).map_or(held.unwritten, digest);
+                let entry = change
+                    .entries
+                    .as_ref()
+                    .and_then(|entries| entries.get(&held.field))
+                    .map(|entry| version(entry.clone()))
+                    .transpose()?;
+                self.pages
+                    .insert(held.name.clone(), Page { row: entry, digest });
+                self.taken += 1;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The 16 B digest of a held value as its row holds it, as the deployment answers it beside a
+/// chunk answer's row version.
+fn digest(value: &Value) -> u128 {
+    let mut hasher = Hasher::new(Domain::PLAIN);
+    hasher.value(value);
+    u128::from_be_bytes(hasher.finish().first_chunk().copied().unwrap_or_default())
 }
 
 /// One read the held state holds open.
@@ -120,19 +196,30 @@ impl Watch {
         Ok(out)
     }
 
-    /// Takes up every answer that moved since the last turn as one transition, then holds open
-    /// what the state now names. Answers the records that left pending, and the commits that
-    /// showed the views the transition moved.
-    pub(crate) fn turn(&mut self, session: &mut Session, held: &mut Held) -> RemoteResult<Taken> {
-        let taken = self.take(session, held)?;
-        self.hold(session, held)?;
+    /// Takes up every answer that moved since the last turn, and the pairs the page answers named,
+    /// as one transition, then holds open what the state now names. Answers the records that left
+    /// pending, and the commits that showed the views the transition moved.
+    pub(crate) fn turn(
+        &mut self,
+        session: &mut Session,
+        held: &mut Held,
+        paged: &mut Paged,
+    ) -> RemoteResult<Taken> {
+        let taken = self.take(session, held, paged)?;
+        self.hold(session, held, paged)?;
         Ok(taken)
     }
 
-    fn take(&mut self, session: &mut Session, held: &mut Held) -> RemoteResult<Taken> {
+    fn take(
+        &mut self,
+        session: &mut Session,
+        held: &mut Held,
+        paged: &mut Paged,
+    ) -> RemoteResult<Taken> {
         let ts = u64::try_from(session.base.version().ts.nanos()).unwrap_or(0);
         let mut transition = Transition {
             ts,
+            pages: std::mem::take(&mut paged.pages).into_iter().collect(),
             ..Transition::default()
         };
         let results = session.base.latest_results();
@@ -147,7 +234,7 @@ impl Watch {
             })
             .collect();
         self.seen = latest;
-        let mut moved = false;
+        let mut moved = !transition.pages.is_empty();
         for (want, subscriber) in &answered {
             let Some(FunctionResult::Value(value)) = session.base.lift(*subscriber) else {
                 continue;
@@ -190,7 +277,12 @@ impl Watch {
 
     /// Holds open what the fields whose wants moved ask for, and closes what they no longer ask
     /// for; every field after the held state was replaced or rotated.
-    fn hold(&mut self, session: &mut Session, held: &mut Held) -> RemoteResult<()> {
+    fn hold(
+        &mut self,
+        session: &mut Session,
+        held: &mut Held,
+        paged: &mut Paged,
+    ) -> RemoteResult<()> {
         let mut names = std::mem::take(&mut self.deferred);
         let mut writers = BTreeSet::from([held.writer]);
         if let Some(changed) = held.changed() {
@@ -232,7 +324,9 @@ impl Watch {
                 }
                 let args = match &want {
                     Want::Chunks(..) => match next.chunks {
-                        Some(version) => self.chunks_args(session, &name, held.writer, version)?,
+                        Some(version) => {
+                            self.chunks_args(session, paged, &name, held.writer, version)?
+                        }
                         None => None,
                     },
                     Want::Status(writer, _) => self.wired.get(&name).map(|field| {
@@ -313,19 +407,27 @@ impl Watch {
     }
 
     /// A `chunks` read of the held field `name`: its table, hosted row, name and wire reference,
-    /// the writer asking, the device's control version, and the capability it holds.
+    /// the writer asking, the device's control version, and the capability it holds. The row is
+    /// placed for the page answers that carry it.
     fn chunks_args(
         &mut self,
         session: &Session,
+        paged: &mut Paged,
         name: &str,
         writer: Writer,
         version: Option<Version>,
     ) -> RemoteResult<Option<Object>> {
         let place = session.store.read(|store| {
-            let (place, _) = store
-                .fields()
-                .held(&[], |holds| Ok(holds.places.get(name).cloned()))?;
-            let Some(place) = place else {
+            let (place, _) = store.fields().held(&[], |holds| {
+                Ok(holds.places.get(name).cloned().map(|place| {
+                    let unwritten = holds
+                        .fields
+                        .get(name)
+                        .and_then(storage::held::Field::unwritten);
+                    (place, unwritten)
+                }))
+            })?;
+            let Some((place, unwritten)) = place else {
                 return Ok(None);
             };
             let row = super::dispatch::hosted_id_of(store, &place.table, &place.row)?
@@ -333,11 +435,20 @@ impl Watch {
             let grant = store
                 .fields()
                 .grant(&place.table, &place.row, &place.name)?;
-            Ok(Some((place, row, grant)))
+            Ok(Some((place, row, grant, unwritten)))
         })?;
-        let Some((place, row, grant)) = place else {
+        let Some((place, row, grant, unwritten)) = place else {
             return Ok(None);
         };
+        paged.place(
+            &place.table,
+            &row,
+            Placed {
+                field: place.name.clone(),
+                name: name.to_owned(),
+                unwritten: digest(unwritten.as_ref().unwrap_or(&Value::Null)),
+            },
+        );
         let field = storage::reference(&place.table, &row, &place.name);
         self.wired.insert(name.to_owned(), field.clone());
         let mut args = Object::default()

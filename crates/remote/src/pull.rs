@@ -22,6 +22,8 @@ pub struct PullChange {
     pub caps: Vec<(String, String, i64)>,
     /// docs/spec/sync/pages.yaml, Unreturned
     pub withheld: bool,
+    /// The row's version entries, by field (docs/spec/fields/merge.yaml, Versioned).
+    pub entries: Option<Value>,
 }
 
 impl PullChange {
@@ -48,6 +50,7 @@ impl PullChange {
                 files: Vec::new(),
                 caps: Vec::new(),
                 withheld: true,
+                entries: None,
             });
         }
         let Value::Object(mut fields) = wire.required("fields")? else {
@@ -59,6 +62,7 @@ impl PullChange {
             Some(Value::Array(caps)) => each(caps, decode_grant)?,
             Some(_) => return Err(wire.invalid("caps", "an array")),
         };
+        let entries = wire.optional("embedded");
         Ok(Self {
             row: RowChange {
                 op: RowChangeOp::Write,
@@ -71,6 +75,7 @@ impl PullChange {
             files: strings(wire.optional("files"), "a row's files")?,
             caps,
             withheld: false,
+            entries,
         })
     }
 }

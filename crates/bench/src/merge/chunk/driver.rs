@@ -1977,8 +1977,9 @@ fn order(anchor: bool) -> Out<()> {
 /// build4 §1's three interleavings on one field "ax", each with the chunk answer landing before
 /// the device's delete (`early`) or between its local commit and its send: the device deletes
 /// the x it shows once the page delivered the fold. Answers the final value by identity and as it
-/// reads.
-fn interleaving(case: usize, early: bool, digest: bool) -> Out<(Vec<u32>, Vec<u32>)> {
+/// reads, and whether the view the device deleted from was the folded head: a device whose own
+/// pending record holds its chunks open is fed at its first exchange, whichever order was asked.
+fn interleaving(case: usize, early: bool, digest: bool) -> Out<(Vec<u32>, Vec<u32>, bool)> {
     let config = Config {
         devices: 3,
         refuse: 0.0,
@@ -2033,6 +2034,13 @@ fn interleaving(case: usize, early: bool, digest: bool) -> Out<(Vec<u32>, Vec<u3
         world.exchange(0)?;
         world.exchange(0)?;
     }
+    let shown = world
+        .devices
+        .first()
+        .and_then(|device| device.fields.get(FIELD))
+        .and_then(Field::chars)
+        .map(|field| ids(&field.render()));
+    let fed = shown == Some(ids(&world.deployment.render()));
     world.delete(0, 1, 1)?;
     if !early {
         world.exchange(0)?;
@@ -2042,14 +2050,15 @@ fn interleaving(case: usize, early: bool, digest: bool) -> Out<(Vec<u32>, Vec<u3
     world.finish()?;
     let head = ids(&world.deployment.render());
     let read = head.iter().map(|id| world.deployment.reads(*id)).collect();
-    Ok((head, read))
+    Ok((head, read, fed))
 }
 
 /// The stale-key gate: 0 stale-key deletes under the version, red under the digest. Fed before
 /// the delete, the device deletes the x the page delivered, so the value must read "a"; fed after
 /// its commit, it deleted the x it was handed, so by wbase.md's ground truth (a scalar is meant
 /// gone only if a typist deleted it from a value it was handed) that x must be gone and the x it
-/// was never handed kept.
+/// was never handed kept. A case asked late is judged by the view the device deleted from: the own
+/// row's device is fed before its delete in both orders.
 fn stale(digest: bool) -> Out<()> {
     let names = ["third party", "undo across folds", "own row"];
     let mut stale = 0;
@@ -2057,18 +2066,26 @@ fn stale(digest: bool) -> Out<()> {
     let mut cases = Vec::new();
     for (case, name) in names.iter().enumerate() {
         for early in [true, false] {
-            let (head, read) = interleaving(case, early, digest)?;
-            let bad = if early {
+            let (head, read, fed) = interleaving(case, early, digest)?;
+            let fed = early || fed;
+            let bad = if fed {
                 read != [0]
             } else {
                 head.len() != 2 || head.first() != Some(&0) || head.contains(&1)
             };
-            if early {
+            if fed {
                 stale += usize::from(bad);
             } else {
                 late += usize::from(bad);
             }
-            cases.push(serde_json::json!({"case": name, "feed": if early { "before the delete" } else { "between commit and send" }, "value": head, "reads": read, "staleKeyDelete": bad}));
+            let order = |before: bool| {
+                if before {
+                    "before the delete"
+                } else {
+                    "between commit and send"
+                }
+            };
+            cases.push(serde_json::json!({"case": name, "asked": order(early), "feed": order(fed), "value": head, "reads": read, "staleKeyDelete": bad}));
         }
     }
     println!(
