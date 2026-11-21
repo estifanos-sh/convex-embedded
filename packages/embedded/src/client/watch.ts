@@ -14,14 +14,22 @@ import { Patch, type WatchPatch } from "./patch";
 import type { Shared, Unheld, Urls } from "../../../../docs/spec/queries/watches.yaml";
 import type { Transition } from "../lib/transition";
 
-export type OnUpdateCallback = (value: unknown, info?: WatchUpdateInfo) => void;
+/** The turn an answer was published in: its holder lands it now and tells its listeners at its end. */
 export interface WatchUpdateInfo {
-  /** The edits that turn the answer the subscriber was handed last into this one. */
-  patch?: WatchPatch;
-  /** The turn the answer was published in: its holder lands it now and tells its listeners at its end. */
+  patch?: undefined;
   transition?: Transition;
 }
-export type OnUpdateErrorCallback = (error: unknown, info?: WatchUpdateInfo) => void;
+/** What a patched subscriber is handed in place of an answer: the edits that turn the one it was handed last into this one. */
+export interface PatchedUpdateInfo {
+  patch: WatchPatch;
+  transition?: Transition;
+}
+/** A patched subscriber's delivery holds a patch and its value is `undefined`. */
+export type OnUpdateCallback = (value: unknown, info: WatchUpdateInfo | PatchedUpdateInfo) => void;
+export type OnUpdateErrorCallback = (
+  error: unknown,
+  info?: WatchUpdateInfo | PatchedUpdateInfo,
+) => void;
 export type StopOnUpdate = Stop;
 
 type Shown =
@@ -400,8 +408,12 @@ export class Watch {
       if (subscriber.onError) callSafely(() => subscriber.onError?.(shown.error, { transition }));
       return;
     }
+    if (patch !== undefined && subscriber.patched) {
+      callSafely(() => subscriber.callback(undefined, { patch, transition }));
+      return;
+    }
     const value = shown.kind === "value" ? shown.value : undefined;
-    callSafely(() => subscriber.callback(value, { patch, transition }));
+    callSafely(() => subscriber.callback(value, { transition }));
   }
 }
 
