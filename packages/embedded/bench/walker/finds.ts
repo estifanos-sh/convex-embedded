@@ -11,7 +11,7 @@ import { Frontier, Row } from "../../src/sequence/fold/row";
 import type { Ids } from "../../src/component/sequenced/ids";
 import type { Tree } from "../../src/component/sequenced/tree";
 import type { Intervals } from "../../../../docs/spec/fields/log.yaml";
-import type { Marks } from "../../../../docs/spec/fields/kinds.yaml";
+import type { Marks } from "../../../../docs/spec/fields/conflicts.yaml";
 
 /** {@link Intervals} */
 class Stop extends Error {}
