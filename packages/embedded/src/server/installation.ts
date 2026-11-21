@@ -22,6 +22,7 @@ class Derived {
   #indexes: ReadonlyMap<string, ReadonlyMap<string, string[]>> | undefined;
   #walks: ReadonlyMap<string, Walk> | undefined;
   #analysis: EmbeddedSchemaAnalysis | undefined;
+  #memberships: ReadonlySet<string> | undefined;
 
   constructor(private readonly schema: Analyzed) {}
 
@@ -61,6 +62,13 @@ class Derived {
       ),
     );
     return this.#mergeFields;
+  }
+
+  get memberships(): ReadonlySet<string> {
+    this.#memberships ??= new Set(
+      this.store.tables.flatMap((table) => (table.readers === undefined ? [] : [table.name])),
+    );
+    return this.#memberships;
   }
 
   get kinds(): ReadonlyMap<string, ReadonlyMap<string, Kind>> {
@@ -126,6 +134,11 @@ export class Installation {
   /** The collaborative fields of each replicated table, by name. */
   get mergeFields(): MergeFields {
     return this.derived.mergeFields;
+  }
+
+  /** The membership tables, each holding one `e.readers` field. */
+  get memberships(): ReadonlySet<string> {
+    return this.derived.memberships;
   }
 
   /** Each collaborative field's kind as the sequenced engine reads it, by table and name. */

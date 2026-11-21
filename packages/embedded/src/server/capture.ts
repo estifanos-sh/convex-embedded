@@ -429,6 +429,13 @@ export class Capture implements HostedWriter {
     }
   }
 
+  /** Whether the run inserted a row of any of `tables`. */
+  inserts(tables: ReadonlySet<string>): boolean {
+    for (const { table, inserted } of this.ledger.rows())
+      if (inserted && tables.has(table)) return true;
+    return false;
+  }
+
   /**
    * {@link Seated}: stores back what each field a seat wrote and no verdict stored held, for a row
    * the run did not insert, answering how many it stored.
