@@ -322,12 +322,12 @@ export class PreparedCost {
       const pass = kept.differ === 0 && whole.differ === 0;
       flat &&= pass;
       lines.push(
-        `gate ${JSON.stringify({ item: "S8", gate: "push prepare kept views (TS)", unit: `records whose value differs from a fresh prepare's, ${layout}, runs of ${k} ending ${why}`, records: 10 * n, at: kept.differ, whole: whole.differ, runs: [kept.runs, whole.runs], walked: kept.walked, bound: "0", pass })}`,
+        `gate ${JSON.stringify({ item: "S8", gate: "push prepare kept views (TS)", unit: `records whose value differs from a fresh prepare's, ${layout}, runs of ${k} ending ${why}`, n: 10 * n, m: 10 * n, at: kept.differ, atM: whole.differ, runs: [kept.runs, whole.runs], walked: kept.walked, bound: "0", pass })}`,
       );
       const headed = kept.unrendered === 0 && whole.unrendered === 0;
       flat &&= headed;
       lines.push(
-        `gate ${JSON.stringify({ item: "S8", gate: "push prepare kept views (TS)", unit: `runs whose first record is handed no render, ${layout}, runs of ${k} ending ${why}`, records: 10 * n, at: kept.unrendered, whole: whole.unrendered, runs: [kept.runs, whole.runs], walked: kept.walked, bound: "0", pass: headed })}`,
+        `gate ${JSON.stringify({ item: "S8", gate: "push prepare kept views (TS)", unit: `runs whose first record is handed no render, ${layout}, runs of ${k} ending ${why}`, n: 10 * n, m: 10 * n, at: kept.unrendered, atM: whole.unrendered, runs: [kept.runs, whole.runs], walked: kept.walked, bound: "0", pass: headed })}`,
       );
     }
     return { lines, flat };
