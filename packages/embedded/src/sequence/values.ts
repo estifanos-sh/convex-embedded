@@ -72,6 +72,21 @@ export class Values {
     return value;
   }
 
+  /** Whether `value` holds a commit timestamp placeholder anywhere. */
+  static pending(value: Value): boolean {
+    const stack: Value[] = [value];
+    for (let next = stack.pop(); next !== undefined; next = stack.pop()) {
+      if (next instanceof CommitTsPlaceholder) return true;
+      if (Array.isArray(next)) stack.push(...next);
+      else {
+        const fields = Values.object(next);
+        if (fields !== undefined)
+          for (const field of Object.values(fields)) if (field !== undefined) stack.push(field);
+      }
+    }
+    return false;
+  }
+
   static get(value: Value | undefined, key: string): Value | undefined {
     return Values.object(value)?.[key];
   }

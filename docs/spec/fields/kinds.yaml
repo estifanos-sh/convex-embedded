@@ -30,7 +30,9 @@ Diff:
     - `count` (a number): a `Count` of value minus base, an integer (`EMBEDDED_INVALID_ARGUMENT`
       otherwise); none when equal.
     - `set` (an array): `Remove` of dropped members, then `Add` of new ones, by Convex's index key,
-      rendered in Convex's value order.
+      rendered in Convex's value order; a member holding a commit timestamp is
+      `EMBEDDED_INVALID_ARGUMENT`, for its index key is fixed when it is written and the stamp is not
+      known until the commit (mutations/commit/timestamps.yaml, Written).
     - `map` (an object): `Assign` per changed plain key, `Unset` per dropped key; a plain value
       replaced whole, a nested-kind key diffed by its kind.
     - `list` (an array of objects): identity by reserved `_id`: a new item placed after its

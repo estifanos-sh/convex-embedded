@@ -12,6 +12,7 @@
 import type { Value } from "convex/values";
 
 import { Writer as Bytes } from "../../src/lib/writer";
+import { commitTsPlaceholder } from "../../src/lib/commit";
 import { Reader } from "../../src/lib/reader";
 import type { Bound, Chunks, Next } from "../../src/sequence/chunk/fold";
 import { Fold } from "../../src/sequence/chunk/fold";
@@ -581,6 +582,52 @@ const hostile = (): Record<string, unknown> => {
     ]);
   const exact = steps.reduce((sum, difference) => sum + BigInt(difference), 0n);
   const held = count.render();
+  const round = (value: Value): boolean => {
+    const back = Key.decode(Key.of(value));
+    return back !== undefined && same(encoded(back), encoded(value));
+  };
+  const named = (fields: [string, Value][]): Value => {
+    const out: Record<string, Value> = {};
+    for (const [name, field] of fields)
+      Object.defineProperty(out, name, {
+        value: field,
+        writable: true,
+        enumerable: true,
+        configurable: true,
+      });
+    return out;
+  };
+  const emptyNameRound = [
+    named([["", 1n]]),
+    named([
+      ["", named([["", null]])],
+      ["a", 2n],
+    ]),
+    [named([["", null]]), 3n],
+  ].every(round);
+  const protoKept = round(named([["__proto__", 1n]]));
+  const minimalRound = [
+    -(2n ** 63n),
+    -32_769n,
+    -129n,
+    -128n,
+    -1n,
+    1n,
+    127n,
+    128n,
+    32_768n,
+    2n ** 63n - 1n,
+  ].every(round);
+  const nonMinimalRefused = [
+    [0x09, 0x80],
+    [0x09, 0x00],
+    [0x0a, 0x00, 0x05],
+    [0x07, 0x7f],
+    [0x0b, 0x00, 0x00, 0x00, 0x05],
+  ].every((bytes) => Key.decode(new Uint8Array(bytes)) === undefined);
+  const pendingRefused = [commitTsPlaceholder, named([["a", [commitTsPlaceholder]]])].every(
+    (member) => refuses(() => new Keyeds({ kind: "set" }).diff([], [member])),
+  );
   return {
     hostile: "keyed",
     boundRead: read(spelled(bound)),
@@ -594,6 +641,11 @@ const hostile = (): Record<string, unknown> => {
     nestedAssignRefused: refused,
     sumExact: held === Number(exact),
     sum: held,
+    emptyNameRound,
+    protoKept,
+    minimalRound,
+    nonMinimalRefused,
+    pendingRefused,
   };
 };
 
@@ -610,7 +662,12 @@ export class Keyed {
       line.nestedReached === true &&
       line.nestedUnset === true &&
       line.nestedAssignRefused === true &&
-      line.sumExact === true
+      line.sumExact === true &&
+      line.emptyNameRound === true &&
+      line.protoKept === true &&
+      line.minimalRound === true &&
+      line.nonMinimalRefused === true &&
+      line.pendingRefused === true
     );
   }
 

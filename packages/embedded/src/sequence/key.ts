@@ -7,6 +7,7 @@
  */
 import { CommitTsPlaceholder, type Value } from "convex/values";
 
+import { put } from "../lib/reader";
 import { Values } from "./values";
 
 const NULL = 0x03;
@@ -46,7 +47,8 @@ export class Key {
     return a.length === b.length && a.every((byte, at) => byte === b[at]);
   }
 
-  /** The value `key` spells, or `undefined` where no value's key is `key`. A commit timestamp's
+  /** The value `key` spells, or `undefined` where no value's key is `key`: the bytes it reads are the ones
+   * {@link Key.of} spells, an int64 in its fewest bytes. A commit timestamp's
    * key is a null's, so it decodes as null. */
   static decode(this: void, key: Uint8Array): Value | undefined {
     const read = { bytes: key, at: 0 };
@@ -164,13 +166,18 @@ export class Key {
       }
       case OBJECT: {
         const fields: Record<string, Value> = {};
-        while (bytes[from.at] !== TERMINATOR) {
-          const raw = Key.#unescaped(from);
-          const name =
-            raw === undefined || raw.length === 0 || raw.includes(0) ? undefined : Key.#text(raw);
+        for (;;) {
+          let name: string | undefined = "";
+          if (bytes[from.at] === TERMINATOR) {
+            if (bytes[from.at + 1] !== ESCAPE) break;
+            from.at += 2;
+          } else {
+            const raw = Key.#unescaped(from);
+            name = raw === undefined || raw.includes(0) ? undefined : Key.#text(raw);
+          }
           const field = name === undefined ? undefined : Key.#read(from);
           if (name === undefined || field === undefined) return undefined;
-          fields[name] = field;
+          put(fields, name, field);
         }
         from.at += 1;
         return fields;
@@ -180,10 +187,20 @@ export class Key {
     if (steps < 1 || steps > 4 || tag < ZERO - 4 || tag > ZERO + 4) return undefined;
     const width = 1 << (steps - 1);
     if (from.at + width > bytes.length) return undefined;
-    let bits = tag < ZERO ? -1n : 0n;
+    let bits = 0n;
     for (let at = 0; at < width; at += 1) bits = (bits << 8n) | BigInt(bytes[from.at + at] ?? 0);
     from.at += width;
-    return BigInt.asIntN(64, bits);
+    const integer = BigInt.asIntN(8 * width, bits);
+    return integer !== 0n && Key.#steps(integer) === steps && integer < 0n === tag < ZERO
+      ? integer
+      : undefined;
+  }
+
+  /** How many steps from zero's tag the fewest bytes of a nonzero int64 put its tag. */
+  static #steps(integer: bigint): number {
+    const fits = (bits: bigint): boolean =>
+      integer >= -(1n << (bits - 1n)) && integer < 1n << (bits - 1n);
+    return fits(8n) ? 1 : fits(16n) ? 2 : fits(32n) ? 3 : 4;
   }
 
   static #text(bytes: Uint8Array): string | undefined {
@@ -231,9 +248,7 @@ export class Key {
       Key.#push(out, ZERO);
       return;
     }
-    const fits = (bits: bigint): boolean =>
-      integer >= -(1n << (bits - 1n)) && integer < 1n << (bits - 1n);
-    const steps = fits(8n) ? 1 : fits(16n) ? 2 : fits(32n) ? 3 : 4;
+    const steps = Key.#steps(integer);
     Key.#push(out, integer < 0n ? ZERO - steps : ZERO + steps);
     const width = 1 << (steps - 1);
     const bits = BigInt.asUintN(64, integer);

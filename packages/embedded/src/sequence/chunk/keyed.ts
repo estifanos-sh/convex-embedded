@@ -368,6 +368,8 @@ export class Keyeds {
     const kept = Array.from({ length: held.to - from }, () => false);
     const added: [Uint8Array, Value][] = [];
     for (const member of written) {
+      if (Values.pending(member))
+        throw new EmbeddedInvalidArgumentError("a set member is never a commit timestamp");
       const key = Key.of(member);
       let [lo, hi] = [from, held.to];
       while (lo < hi) {

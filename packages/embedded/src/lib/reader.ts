@@ -721,7 +721,7 @@ export interface Held {
 }
 
 /** Stores a decoded key as an own data property, never through the `__proto__` accessor. */
-function put<T>(target: Record<string, T>, key: string, value: T): void {
+export function put<T>(target: Record<string, T>, key: string, value: T): void {
   if (key === "__proto__") {
     Object.defineProperty(target, key, {
       value,

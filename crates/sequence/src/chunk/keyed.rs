@@ -617,25 +617,35 @@ impl<'a> Walk<'a> {
     }
 
     /// A set's members against the entries under its name: each written member's index key is
-    /// compared with the held names as it is spelled, so none is kept, and a member is read back
-    /// from its name.
+    /// spelled once and found among the held names, and a member is read back from its name. A
+    /// member holding a commit timestamp is refused: its key would spell a null, not the stamped
+    /// value ([`Values::pending`]).
     fn set(&mut self, base: Option<Held<'_, 'a>>, written: &'a Value) -> Result<(), Error> {
         let Value::Array(items) = written else {
             return Err(Error::invalid("a set's value is an array"));
         };
         let (held, prefix) = base.map_or((&[][..], 0), |base| (base.under(), base.prefix));
         let mut kept = vec![false; held.len()];
-        let mut added: Vec<&Value> = Vec::new();
+        let mut added: Vec<(Vec<u8>, &Value)> = Vec::new();
+        let mut spelled = Vec::new();
         for item in items {
+            if Values::pending(item) {
+                return Err(Error::invalid("a set member is never a commit timestamp"));
+            }
+            spelled.clear();
+            Key::write(item, &mut spelled);
             match held.binary_search_by(|slot| {
-                Key::order(item, slot.name.get(prefix..).unwrap_or_default()).reverse()
+                slot.name
+                    .get(prefix..)
+                    .unwrap_or_default()
+                    .cmp(spelled.as_slice())
             }) {
                 Ok(at) => {
                     if let Some(kept) = kept.get_mut(at) {
                         *kept = true;
                     }
                 }
-                Err(_) => added.push(item),
+                Err(_) => added.push((std::mem::take(&mut spelled), item)),
             }
         }
         for (slot, kept) in held.iter().zip(&kept) {
@@ -645,18 +655,9 @@ impl<'a> Walk<'a> {
                 self.edit(Edit::Remove(member));
             }
         }
-        let mut scratch = Vec::new();
-        added.sort_by(|a, b| {
-            scratch.clear();
-            Key::write(a, &mut scratch);
-            Key::order(b, &scratch).reverse()
-        });
-        added.dedup_by(|a, b| {
-            scratch.clear();
-            Key::write(a, &mut scratch);
-            Key::order(b, &scratch) == Ordering::Equal
-        });
-        for value in added {
+        added.sort_by(|a, b| a.0.cmp(&b.0));
+        added.dedup_by(|a, b| a.0 == b.0);
+        for (_, value) in added {
             self.edit(Edit::Add(value.clone()));
         }
         Ok(())

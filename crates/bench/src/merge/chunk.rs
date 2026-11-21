@@ -53,7 +53,9 @@
 //!   last committed write meant it) and prints one line each; `unordered` folds each round's rows
 //!   out of commit order, which must fail. `bench/walker.ts chunk keyed` prints the same lines;
 //! - `chunk keyedhostile` reads a count's difference at and past 2^53 - 1, reaches, unsets and
-//!   assigns a nested container's key and sums a count past 2^53; `bench/walker.ts chunk keyedhostile` prints the same
+//!   assigns a nested container's key and sums a count past 2^53, and a set member's key reads
+//!   back (empty and `__proto__` field names, only minimal int64 keys) while a commit timestamp
+//!   member is refused; `bench/walker.ts chunk keyedhostile` prints the same
 //!   line;
 //! - `chunk keyedcost` counts an object holding a set of 2,000 and 20,000 members written by 10
 //!   and 100 writers: documents an op within 1.5x at 10x members and at 10x writers, the count
@@ -504,6 +506,11 @@ fn keyedhostile() -> Result<(), String> {
         "nestedUnset",
         "nestedAssignRefused",
         "sumExact",
+        "emptyNameRound",
+        "protoKept",
+        "minimalRound",
+        "nonMinimalRefused",
+        "pendingRefused",
     ];
     let missed: Vec<&str> = wanted.into_iter().filter(|key| !held(key)).collect();
     let past = held("pastBoundRead") || held("pastNegativeBoundRead");

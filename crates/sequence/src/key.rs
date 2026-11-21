@@ -4,8 +4,6 @@
 //! plain-value list tells its values apart by it, and both render in its order.
 //! `packages/embedded/src/sequence/key.ts` writes the same bytes.
 
-use std::cmp::Ordering;
-
 use value::{Object, Value};
 
 const NULL: u8 = 0x03;
@@ -22,22 +20,13 @@ const ESCAPE: u8 = 0xff;
 
 pub struct Key;
 
-/// Where a key's bytes go as they are spelled.
-trait Sink {
-    fn extend_from_slice(&mut self, bytes: &[u8]);
-
-    fn push(&mut self, byte: u8) {
-        self.extend_from_slice(&[byte]);
-    }
-}
-
 /// A fixed buffer a key is written into, front to back.
 struct Cursor<'a> {
     out: &'a mut [u8],
     at: usize,
 }
 
-impl Sink for Cursor<'_> {
+impl Cursor<'_> {
     fn extend_from_slice(&mut self, bytes: &[u8]) {
         let end = self.at + bytes.len();
         if let Some(room) = self.out.get_mut(self.at..end) {
@@ -45,27 +34,9 @@ impl Sink for Cursor<'_> {
         }
         self.at = end;
     }
-}
 
-/// A key compared with another's bytes as it is spelled, so no copy of it is made.
-struct Against<'a> {
-    other: &'a [u8],
-    at: usize,
-    order: Ordering,
-}
-
-impl Sink for Against<'_> {
-    fn extend_from_slice(&mut self, bytes: &[u8]) {
-        if self.order != Ordering::Equal {
-            return;
-        }
-        let rest = self.other.get(self.at..).unwrap_or_default();
-        let shared = bytes.len().min(rest.len());
-        self.order = bytes
-            .get(..shared)
-            .cmp(&rest.get(..shared))
-            .then(bytes.len().cmp(&shared));
-        self.at += bytes.len();
+    fn push(&mut self, byte: u8) {
+        self.extend_from_slice(&[byte]);
     }
 }
 
@@ -82,23 +53,9 @@ impl Key {
         Self::cursor(value, &mut Cursor { out, at: 0 });
     }
 
-    /// How `value`'s key orders against `key`, spelled and compared as it goes.
-    #[must_use]
-    pub fn order(value: &Value, key: &[u8]) -> Ordering {
-        let mut against = Against {
-            other: key,
-            at: 0,
-            order: Ordering::Equal,
-        };
-        Self::cursor(value, &mut against);
-        match against.order {
-            Ordering::Equal if against.at < key.len() => Ordering::Less,
-            order => order,
-        }
-    }
-
-    /// The value `key` spells, none where no value's key is `key`. A commit timestamp's key is a
-    /// null's, so it decodes as a null.
+    /// The value `key` spells, none where no value's key is `key`: the bytes it reads are the ones
+    /// [`Self::write`] spells, an int64 in its fewest bytes. A commit timestamp's key is a null's,
+    /// so it decodes as a null.
     #[must_use]
     pub fn decode(key: &[u8]) -> Option<Value> {
         let mut at = 0;
@@ -151,7 +108,7 @@ impl Key {
         })
     }
 
-    fn cursor(value: &Value, out: &mut dyn Sink) {
+    fn cursor(value: &Value, out: &mut Cursor<'_>) {
         match value {
             Value::Null | Value::CommitTs => out.push(NULL),
             Value::Boolean(value) => out.push(if *value { TRUE } else { FALSE }),
@@ -200,18 +157,23 @@ impl Key {
         }
     }
 
-    /// An int64 in the fewest of 1, 2, 4 or 8 big-endian bytes, its tag that many steps from zero's.
-    fn integer(value: i64, out: &mut dyn Sink) {
-        let steps: u8 = match value {
-            0 => {
-                out.push(ZERO);
-                return;
-            }
+    /// How many steps from zero's tag the fewest bytes of a nonzero int64 put its tag.
+    fn steps(value: i64) -> u8 {
+        match value {
             -128..=127 => 1,
             -32_768..=32_767 => 2,
             -2_147_483_648..=2_147_483_647 => 3,
             _ => 4,
-        };
+        }
+    }
+
+    /// An int64 in the fewest of 1, 2, 4 or 8 big-endian bytes, its tag that many steps from zero's.
+    fn integer(value: i64, out: &mut Cursor<'_>) {
+        if value == 0 {
+            out.push(ZERO);
+            return;
+        }
+        let steps = Self::steps(value);
         out.push(if value < 0 {
             ZERO - steps
         } else {
@@ -222,7 +184,7 @@ impl Key {
     }
 
     /// `bytes` with every terminator escaped, then a terminator.
-    fn escaped(bytes: &[u8], out: &mut dyn Sink) {
+    fn escaped(bytes: &[u8], out: &mut Cursor<'_>) {
         for (at, part) in bytes.split(|&byte| byte == TERMINATOR).enumerate() {
             if at > 0 {
                 out.extend_from_slice(&[TERMINATOR, ESCAPE]);
@@ -262,14 +224,23 @@ impl Key {
             }
             OBJECT => {
                 let mut fields = Object::new();
-                while *key.get(*at)? != TERMINATOR {
-                    let name = String::from_utf8(Self::unescaped(key, at)?).ok()?;
-                    if name.is_empty() || name.contains('\0') {
-                        return None;
-                    }
+                loop {
+                    let name = if *key.get(*at)? == TERMINATOR {
+                        if key.get(*at + 1) != Some(&ESCAPE) {
+                            *at += 1;
+                            break;
+                        }
+                        *at += 2;
+                        String::new()
+                    } else {
+                        let name = String::from_utf8(Self::unescaped(key, at)?).ok()?;
+                        if name.contains('\0') {
+                            return None;
+                        }
+                        name
+                    };
                     fields.insert(name, Self::read(key, at)?);
                 }
-                *at += 1;
                 Value::Object(fields)
             }
             _ => Value::Int64(Self::integer_at(key, at, tag)?),
@@ -289,7 +260,8 @@ impl Key {
         bytes.get_mut(8 - width..)?.copy_from_slice(body);
         let wide = i64::from_be_bytes(bytes);
         let spare = 64 - 8 * u32::try_from(width).ok()?;
-        Some((wide << spare) >> spare)
+        let value = (wide << spare) >> spare;
+        (value != 0 && Self::steps(value) == steps && (value < 0) == (tag < ZERO)).then_some(value)
     }
 
     /// The bytes up to their terminator, each escaped terminator one zero byte.

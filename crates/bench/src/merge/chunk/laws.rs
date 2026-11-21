@@ -496,8 +496,10 @@ fn leaf_lines(n: usize) -> Out<Vec<String>> {
     for ((name, small, small_size), (_, large, large_size)) in small.into_iter().zip(large) {
         let copies = match name {
             // The pending record is the write kept until it lands (docs/spec/principles.yaml,
-            // NoLoss), so it is the floor: the record and the held slot are two copies.
-            "tree node" => 3,
+            // NoLoss), so it is the floor: the record and the held slot are two copies. A tree
+            // node's placement and a set add's index key, spelled once and kept until the adds are
+            // ordered, are the third.
+            "tree node" | "set add" => 3,
             _ => 2,
         };
         let grown = large_size.saturating_sub(small_size);

@@ -18,13 +18,13 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use sequence::Kind;
 use sequence::chunk::fold::{Bound, Chunks, Content, Fold};
 use sequence::chunk::key::Inc;
 use sequence::chunk::keyed::{self, Directory, Slots};
 use sequence::chunk::map::Maps;
 use sequence::chunk::op::{Op, Row};
 use sequence::chunk::router::Router;
+use sequence::{Key, Kind};
 use serde_json::json;
 use value::{Object, Value};
 
@@ -905,6 +905,7 @@ pub(super) fn hostile() -> Out<serde_json::Value> {
         Value::Float64(held) => held,
         other => return Err(format!("a count rendered {other:?}")),
     };
+    let keys = keys();
     Ok(json!({
         "hostile": "keyed",
         "boundRead": read(bound),
@@ -918,5 +919,71 @@ pub(super) fn hostile() -> Out<serde_json::Value> {
         "nestedAssignRefused": refused,
         "sumExact": held.to_bits() == want.to_bits(),
         "sum": held,
+        "emptyNameRound": keys[0],
+        "protoKept": keys[1],
+        "minimalRound": keys[2],
+        "nonMinimalRefused": keys[3],
+        "pendingRefused": keys[4],
     }))
+}
+
+/// What a set member's key must answer: an empty or `__proto__` field name and each int64 read
+/// back, a key spelling an int64 in more bytes than its fewest refused, and a member holding a
+/// commit timestamp refused by a write (docs/spec/fields/kinds.yaml, Diff).
+fn keys() -> [bool; 5] {
+    let object = |fields: Vec<(&str, Value)>| {
+        let mut out = value::Object::new();
+        for (name, field) in fields {
+            out.insert(name, field);
+        }
+        Value::Object(out)
+    };
+    let round = |value: &Value| Key::decode(&Key::of(value)).as_ref() == Some(value);
+    let named = [
+        object(vec![("", Value::Int64(1))]),
+        object(vec![
+            ("", object(vec![("", Value::Null)])),
+            ("a", Value::Int64(2)),
+        ]),
+        Value::Array(vec![object(vec![("", Value::Null)]), Value::Int64(3)]),
+    ];
+    let empty_name_round = named.iter().all(round);
+    let proto_kept = round(&object(vec![("__proto__", Value::Int64(1))]));
+    let minimal_round = [
+        i64::MIN,
+        -32_769,
+        -129,
+        -128,
+        -1,
+        1,
+        127,
+        128,
+        32_768,
+        i64::MAX,
+    ]
+    .into_iter()
+    .all(|value| round(&Value::Int64(value)));
+    let non_minimal_refused = [
+        &[0x09, 0x80][..],
+        &[0x09, 0x00],
+        &[0x0a, 0x00, 0x05],
+        &[0x07, 0x7f],
+        &[0x0b, 0x00, 0x00, 0x00, 0x05],
+    ]
+    .into_iter()
+    .all(|bytes| Key::decode(bytes).is_none());
+    let set = Container::new(Kind::Set, SEARCHED);
+    let pending_refused = [
+        Value::CommitTs,
+        object(vec![("a", Value::Array(vec![Value::CommitTs]))]),
+    ]
+    .into_iter()
+    .all(|member| set.diff(&[], &Value::Array(vec![member])).is_err());
+    [
+        empty_name_round,
+        proto_kept,
+        minimal_round,
+        non_minimal_refused,
+        pending_refused,
+    ]
 }
