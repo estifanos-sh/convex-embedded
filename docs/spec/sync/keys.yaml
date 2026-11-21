@@ -80,9 +80,11 @@ Sender:
     its record under a generation opened after its removal is refused, and so is every value under
     that key. No signature tells a later record naming an older generation from an earlier one; a
     removed member's new writes are refused by the deployment's own authorization of the mutation.
-    A value whose handle no record names is refused only once a read of its generation's records,
-    asked after the value was met, ends without one: a read that ended before says nothing of it,
-    so a new writer's record still on its way is waited for, not taken for a forgery.
+    A value whose handle no record names is refused only once a read of the records its handle
+    prefixes, asked after the value was met and paged in id order from the prefix, ends without a
+    new one: a read that ended before says nothing of it, and a record filed under a lower id than
+    one already held is read all the same, so a new writer's record is waited for, not taken for a
+    forgery.
   from: [Keyring, Generation, principles.Authorization, principles.NoLoss, principles.Events]
   source:
     - name: Signal, Sender Keys (Sesame)

@@ -284,16 +284,14 @@ struct Audience {
     opened: BTreeMap<u32, (Key, Holder)>,
     /// Each generation's sender records, by sender id, as they arrived.
     records: BTreeMap<u32, BTreeMap<[u8; KEY_ID], Vec<u8>>>,
-    /// The generations whose sender records a value waits on.
-    asked: BTreeSet<u32>,
     senders: BTreeMap<(u32, [u8; HANDLE]), Key>,
     /// This device's sender key of the newest generation.
     own: Option<(u32, Key)>,
     /// The deployment refused this device's root of the row: it roots it no more until a `find`
     /// answer moves.
     refused: bool,
-    /// The handles a value named that a read of their generation's records, asked after the value
-    /// was met, ended without, and the handles still waiting on such a read.
+    /// The handles a value named that a read of the records they prefix, asked after the value
+    /// was met, ended without a new one, and the handles such a read is held for.
     exhausted: BTreeSet<(u32, [u8; HANDLE])>,
     missing: BTreeMap<u32, BTreeSet<[u8; HANDLE]>>,
     /// A read of this keyring the deployment refused: what it waited on is not coming.
@@ -309,7 +307,6 @@ impl Audience {
             wrapped: false,
             opened: BTreeMap::new(),
             records: BTreeMap::new(),
-            asked: BTreeSet::new(),
             senders: BTreeMap::new(),
             own: None,
             refused: false,
@@ -1445,14 +1442,12 @@ impl Keys {
                 return Ok(());
             }
         }
-        // docs/spec/sync/keys.yaml, Sender: a handle no record names once a read of the
-        // generation's records asked after it was met ends is a forgery, never a wait; a read
-        // that ended before it was met says nothing of it.
+        // docs/spec/sync/keys.yaml, Sender: a handle no record names once a read of the records
+        // it prefixes, asked after it was met, ends without one is a forgery, never a wait.
         if named || held.exhausted.contains(&(at, handle)) {
             return Err(Unopened::Forged);
         }
         held.missing.entry(at).or_default().insert(handle);
-        held.asked.insert(at);
         Err(wait("sender record"))
     }
 
@@ -2590,7 +2585,10 @@ impl Keys {
                     ),
                 );
             }
-            for at in &audience.asked {
+            // docs/spec/sync/keys.yaml, Sender: a handle's read pages the records its handle
+            // prefixes, in id order from the prefix, so a record filed after the last one held
+            // under a lower id is read all the same.
+            for (at, handles) in &audience.missing {
                 let Some((id, _)) = audience
                     .ring
                     .log
@@ -2600,23 +2598,29 @@ impl Keys {
                     continue;
                 };
                 let id = Hex::encode(id);
-                let after = audience
-                    .records
-                    .get(at)
-                    .and_then(|records| records.keys().next_back())
-                    .map_or_else(String::new, |last| Hex::encode(last));
-                reads.insert(
-                    format!("senders:{hex}:{id}"),
-                    read(
-                        SENDERS,
-                        args(&[
-                            ("root", text(&hex)),
-                            ("key", text(&id)),
-                            ("after", Value::String(after)),
-                            ("count", float(PAGE.unsigned_abs())),
-                        ]),
-                    ),
-                );
+                for handle in handles {
+                    let (mut lower, mut upper) = ([0; KEY_ID], [u8::MAX; KEY_ID]);
+                    lower[..HANDLE].copy_from_slice(handle);
+                    upper[..HANDLE].copy_from_slice(handle);
+                    let prefix = Hex::encode(handle);
+                    let after = audience
+                        .records
+                        .get(at)
+                        .and_then(|records| records.range(lower..=upper).next_back())
+                        .map_or_else(|| prefix.clone(), |(last, _)| Hex::encode(last));
+                    reads.insert(
+                        format!("senders:{hex}:{id}:{prefix}"),
+                        read(
+                            SENDERS,
+                            args(&[
+                                ("root", text(&hex)),
+                                ("key", text(&id)),
+                                ("after", Value::String(after)),
+                                ("count", float(PAGE.unsigned_abs())),
+                            ]),
+                        ),
+                    );
+                }
             }
         }
         for (user, roots) in &self.users {
@@ -2935,11 +2939,15 @@ impl Keys {
             "entries" => fixed::<32>(rest).is_some_and(|root| self.entries_answered(root, value)),
             "wrap" => fixed::<32>(rest).is_some_and(|root| self.wrap_answered(root, value)),
             "senders" => {
-                let Some((root, id)) = rest.split_once(':') else {
-                    return false;
-                };
-                match (fixed::<32>(root), fixed::<KEY_ID>(id)) {
-                    (Some(root), Some(id)) => self.senders_answered(root, id, value),
+                let mut parts = rest.split(':');
+                match (
+                    parts.next().and_then(fixed::<32>),
+                    parts.next().and_then(fixed::<KEY_ID>),
+                    parts.next().and_then(fixed::<HANDLE>),
+                ) {
+                    (Some(root), Some(id), Some(handle)) => {
+                        self.senders_answered(root, id, handle, value)
+                    }
                     _ => false,
                 }
             }
@@ -3151,7 +3159,13 @@ impl Keys {
         moved
     }
 
-    fn senders_answered(&mut self, root: Digest, id: [u8; KEY_ID], value: &Value) -> bool {
+    fn senders_answered(
+        &mut self,
+        root: Digest,
+        id: [u8; KEY_ID],
+        handle: [u8; HANDLE],
+        value: &Value,
+    ) -> bool {
         let Value::Array(records) = value else {
             return false;
         };
@@ -3166,6 +3180,7 @@ impl Keys {
             return false;
         };
         let mut moved = false;
+        let mut named = false;
         for record in records {
             let sender = record
                 .get("sender")
@@ -3180,6 +3195,9 @@ impl Keys {
                 continue;
             }
             held.insert(sender, bytes.to_vec());
+            let prefix: [u8; HANDLE] = sender[..HANDLE].try_into().unwrap_or_default();
+            audience.exhausted.remove(&(at, prefix));
+            named |= prefix == handle;
             self.unkept.senders.push(KeyringSender {
                 root,
                 key: id,
@@ -3188,22 +3206,19 @@ impl Keys {
             });
             moved = true;
         }
-        if moved {
-            audience.asked.remove(&at);
+        let Some(waiting) = audience.missing.get_mut(&at) else {
+            return moved;
+        };
+        if !waiting.remove(&handle) {
+            return moved;
+        }
+        if waiting.is_empty() {
             audience.missing.remove(&at);
-            audience
-                .exhausted
-                .retain(|(generation, _)| *generation != at);
-            return true;
         }
-        if !audience.asked.contains(&at) {
-            return false;
+        if !named {
+            audience.exhausted.insert((at, handle));
         }
-        let mut ended = false;
-        for handle in audience.missing.remove(&at).into_iter().flatten() {
-            ended |= audience.exhausted.insert((at, handle));
-        }
-        ended
+        true
     }
 
     /// Keeps what was verified or signed since the last keep, in one commit.

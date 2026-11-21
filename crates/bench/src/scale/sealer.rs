@@ -1640,24 +1640,53 @@ fn records(device: &mut Sealing) -> Vec<Value> {
         .collect()
 }
 
-/// Answers each sender-record read `device` holds with `records`.
-fn senders(device: &mut Sealing, records: &[Value]) {
+/// The sender id a record a read answers names.
+fn sender_id(record: &Value) -> &str {
+    record
+        .get("sender")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+}
+
+/// Answers each sender-record read `device` holds as the deployment does from `filed`: the
+/// records after the read's `after`, in sender id order, a page of its `count`.
+fn senders(device: &mut Sealing, filed: &[Value]) {
+    let mut filed = filed.to_vec();
+    filed.sort_by(|a, b| sender_id(a).cmp(sender_id(b)));
     let answers = device
         .reads()
-        .into_keys()
-        .filter(|key| key.starts_with("senders:"))
-        .map(|key| remote::KeyringAnswer::Read {
-            key,
-            result: Ok(Value::Array(records.to_vec())),
+        .into_iter()
+        .filter(|(key, _)| key.starts_with("senders:"))
+        .map(|(key, read)| {
+            let after = read
+                .args
+                .get("after")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let count = match read.args.get("count") {
+                Some(Value::Float64(count)) => count.to_string().parse().unwrap_or(0),
+                _ => 0,
+            };
+            let page = filed
+                .iter()
+                .filter(|record| sender_id(record) > after)
+                .take(count)
+                .cloned()
+                .collect();
+            remote::KeyringAnswer::Read {
+                key,
+                result: Ok(Value::Array(page)),
+            }
         })
         .collect();
     device.answer(answers);
 }
 
 /// What a reader that read a generation's sender records to its end for one writer's value did
-/// with a second writer's, whose record a later read carries, in an audience of `n` members: waited
-/// on each value's first open and opened the second, and still refused the first, whose record no
-/// read carried (docs/spec/sync/keys.yaml, Sender).
+/// with two more writers' values, each record filed after the reader held the one before and the
+/// last under a lower sender id, in an audience of `n` members: the new writers' values it waited
+/// on and opened, and whether it still refused the first, whose record no read carried
+/// (docs/spec/sync/keys.yaml, Sender).
 fn handles(seed: Digest, n: usize) -> Result<(u64, u64), String> {
     let mut entropy = Entropy::new(seed);
     let owner = Account::new(&mut entropy, "owner").map_err(fail)?;
@@ -1679,8 +1708,8 @@ fn handles(seed: Digest, n: usize) -> Result<(u64, u64), String> {
         .ok_or("an audience with no root")?
         .digest()
         .map_err(fail)?;
-    let [first, second, ..] = others.as_slice() else {
-        return Err("an audience of fewer than two members".to_owned());
+    let [first, rest @ ..] = others.as_slice() else {
+        return Err("an audience of no member".to_owned());
     };
     let mut early = writer(
         &mut entropy,
@@ -1690,16 +1719,29 @@ fn handles(seed: Digest, n: usize) -> Result<(u64, u64), String> {
         &held,
         (root, &key),
     )?;
-    let mut late = writer(
-        &mut entropy,
-        (second, "member1"),
-        &owner,
-        &accounts,
-        &held,
-        (root, &key),
-    )?;
-    let mut reader = Sealing::load(&owner.seed, "owner", held)?;
     let plain = Value::Null.encode();
+    let mut later = Vec::new();
+    for (at, each) in rest.iter().take(3).enumerate() {
+        let mut device = writer(
+            &mut entropy,
+            (each, &format!("member{}", at + 1)),
+            &owner,
+            &accounts,
+            &held,
+            (root, &key),
+        )?;
+        let sealed = device.seal((TABLE, "handles"), FIELD, &plain)?;
+        let record = records(&mut device);
+        later.push((sealed, record));
+    }
+    later.sort_by(|(_, a), (_, b)| {
+        let id = |records: &[Value]| records.first().map_or_default(sender_id).to_owned();
+        id(b).cmp(&id(a))
+    });
+    let (Some((recorded, record)), Some((lower, below))) = (later.first(), later.last()) else {
+        return Err("an audience of fewer than three members".to_owned());
+    };
+    let mut reader = Sealing::load(&owner.seed, "owner", held)?;
 
     let unrecorded = early.seal((TABLE, "handles"), FIELD, &plain)?;
     let asked = reader
@@ -1712,19 +1754,22 @@ fn handles(seed: Digest, n: usize) -> Result<(u64, u64), String> {
             .is_err_and(|error| error == "forged"),
     );
 
-    let recorded = late.seal((TABLE, "handles"), FIELD, &plain)?;
-    let record = records(&mut late);
-    let waited = reader
-        .open_online((TABLE, "handles"), FIELD, &recorded)
-        .is_err_and(|error| error == "loading");
-    senders(&mut reader, &record);
-    let opened = u64::from(
-        asked
-            && waited
-            && reader
-                .open_online((TABLE, "handles"), FIELD, &recorded)
-                .is_ok_and(|opened| opened == plain),
-    );
+    let mut opened = 0;
+    let mut filed = Vec::new();
+    for (value, record) in [(recorded, record), (lower, below)] {
+        filed.extend(record.iter().cloned());
+        let waited = reader
+            .open_online((TABLE, "handles"), FIELD, value)
+            .is_err_and(|error| error == "loading");
+        senders(&mut reader, &filed);
+        opened += u64::from(
+            asked
+                && waited
+                && reader
+                    .open_online((TABLE, "handles"), FIELD, value)
+                    .is_ok_and(|opened| opened == plain),
+        );
+    }
     Ok((opened, refused))
 }
 
@@ -1734,18 +1779,18 @@ fn restarts(lines: &mut Vec<String>) -> Result<bool, String> {
     let crashed = crashed([12; 32], &dir)?;
     let roots = created([13; 32], &dir)?;
     let read = (handles([14; 32], 10)?, handles([15; 32], 100)?);
-    let reread = read.0 == (1, 1) && read.1 == (1, 1);
+    let reread = read.0 == (2, 1) && read.1 == (2, 1);
     lines.push(super::gate(
-        "sealer: a second writer's value after a generation's records were read to their end",
+        "sealer: new writers' values after a generation's records were read to their end",
         "opened",
         "values",
         (10, 100),
         (read.0.0, read.1.0),
-        "= 1, and the unrecorded value still refused",
+        "= 2, and the unrecorded value still refused",
         reread,
     ));
     lines.push(format!(
-        "sealer: a new sender after a read to the end: opened once a later read carried its record {} at n, {} at 10n; a value no read carried a record of refused {} at n, {} at 10n",
+        "sealer: new senders after a read to the end, the last filed under a lower id than one held: opened once a later read carried its record {} of 2 at n, {} of 2 at 10n; a value no read carried a record of refused {} at n, {} at 10n",
         read.0.0, read.1.0, read.0.1, read.1.1
     ));
     lines.push(super::gate(
