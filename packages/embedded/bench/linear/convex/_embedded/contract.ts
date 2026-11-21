@@ -529,6 +529,15 @@ const entries = {
     stamp: { kind: "mutation", placement: "replicated", visibility: "public" },
     touch: { kind: "mutation", placement: "replicated", visibility: "public" },
   },
+  vaults: {
+    add: { kind: "mutation", placement: "replicated", visibility: "public" },
+    create: { kind: "mutation", placement: "replicated", visibility: "public" },
+    ledger: { kind: "mutation", placement: "replicated", visibility: "public" },
+    list: { kind: "query", placement: "replicated", visibility: "public" },
+    members: { kind: "query", placement: "replicated", visibility: "public" },
+    named: { kind: "query", placement: "replicated", visibility: "public" },
+    write: { kind: "mutation", placement: "replicated", visibility: "public" },
+  },
   watch: {
     body: { kind: "query", placement: "replicated", visibility: "public" },
     boxed: { kind: "query", placement: "replicated", visibility: "public" },
@@ -553,9 +562,9 @@ const entries = {
 
 export const embeddedManifest = /* @__PURE__ */ stampManifest(entries, analysis);
 
-export const moduleGraphHash = "b80e37c90c669f950d44cbad52a9ccf0cadcea822ff0e2b486b8358d719febf8";
+export const moduleGraphHash = "ce7f4acf8e4c809aa89ed867a543b78fdbd413491df3fc014507583362b60a6a";
 
-export const schemaHash = "b42be2d36756553213c92aeb5816c404183d3a67abd2d9572603373cf9c2d396";
+export const schemaHash = "7684ca027a72c7584f15acc6eaaa019636e005e944ac36aaa163c130ebf5c7c0";
 
 // Device-only modules by their specifiers from this module, never as `import()`: a bundler
 // follows a literal `import()` even where nothing calls it, and this module is in the
