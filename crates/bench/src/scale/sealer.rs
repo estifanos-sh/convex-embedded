@@ -21,8 +21,9 @@ use seal::layout::{Entry, Kind, Member, Name, Op, Sender, Wrap};
 use seal::{Device, Entropy, Key, Recipient, SealError};
 use storage::{
     AuthoritativeRow, EmbeddedStore, KeyringEntry, KeyringRecipient, KeyringSender, KeyringWrap,
-    KeyringsHeld, Membership, RemoteMember, RemotePageWrite, RunEffects, RunFinish, RunPush,
-    RunRoom, RunStart, RunWrite, StorageError, StoreSchema, TableDef, TablePlacement,
+    KeyringsHeld, Membership, RemoteIdMapping, RemoteMember, RemotePageWrite,
+    RemoteSettlementOutcome, RemoteSettlementWrite, RunEffects, RunFinish, RunPush, RunRoom,
+    RunStart, RunWrite, StorageError, StoreSchema, TableDef, TablePlacement,
 };
 use value::{Digest, Hex, Value, Writer};
 
@@ -1342,11 +1343,269 @@ fn crashed(seed: Digest, dir: &Path) -> Result<Crashed, String> {
     Ok(crashed)
 }
 
+/// A store whose push inserted the vault `vault` and `member`'s membership row `row` of it under
+/// the ids this device minted, which the deployment's settlement then filed under `hosted`, no page
+/// disclosing either row, so the device holds neither.
+fn created_store(
+    dir: &Path,
+    vault: &str,
+    row: &str,
+    member: &str,
+    hosted: (&str, &str),
+) -> Result<EmbeddedStore, StorageError> {
+    let path = crate::fixture::fresh(dir, "scale-sealer-created");
+    let inputs = crate::fixture::inputs::Inputs::open(&path)?;
+    let store = EmbeddedStore::open(
+        &path,
+        "selector",
+        "identity",
+        inputs.entropy,
+        crate::KEY,
+        inputs.now,
+    )?;
+    store.migration().prepare(&membership_schema())?;
+    store.run().start(RunStart {
+        device: false,
+        args: Some(Value::Object(value::Object::new())),
+        call: None,
+        push: Some(RunPush {
+            mutation_id: "created".to_owned(),
+            function: "vaults:create".to_owned(),
+            id_paths: Vec::new(),
+            schema_hash: "0".repeat(64),
+            module_graph_hash: "0".repeat(64),
+            handed: None,
+            declared: Vec::new(),
+        }),
+    })?;
+    let room = RunRoom {
+        read: usize::MAX,
+        written: usize::MAX,
+    };
+    store.run().write(
+        &RunWrite::Insert {
+            table: TABLE.to_owned(),
+            id: vault.to_owned(),
+            root: true,
+        },
+        room,
+        &Value::Object(value::Object::new()).encode(),
+    )?;
+    let mut membership = value::Object::new();
+    membership.insert("vault", Value::String(vault.to_owned()));
+    membership.insert("user", Value::String(member.to_owned()));
+    store.run().write(
+        &RunWrite::Insert {
+            table: MEMBERS.to_owned(),
+            id: row.to_owned(),
+            root: true,
+        },
+        room,
+        &Value::Object(membership).encode(),
+    )?;
+    let finished = store.run().finish(RunFinish::Returned {
+        result: None,
+        commit_ts: false,
+        effects: RunEffects::default(),
+        changes: false,
+    })?;
+    let mapping = |table: &str, local: &str, server: &str| RemoteIdMapping {
+        table: table.to_owned(),
+        server_document_id: server.to_owned(),
+        local_document_id: local.to_owned(),
+    };
+    store.remote().settlement().write(&RemoteSettlementWrite {
+        rows: None,
+        mutation_id: "created".to_owned(),
+        expected_commit_seq: finished.commit_seq,
+        now_ms: 2,
+        outcome: RemoteSettlementOutcome::Applied {
+            ids: vec![
+                mapping(TABLE, vault, hosted.0),
+                mapping(MEMBERS, row, hosted.1),
+            ],
+            dropped: Vec::new(),
+            schedules: Vec::new(),
+            projections: Vec::new(),
+            revisions: std::sync::Arc::from(Vec::new()),
+            committed_at: Some(2),
+        },
+        observed: None,
+    })?;
+    Ok(store)
+}
+
+/// What a fake directory files of each log a device appends: its entries by root, and the root
+/// each name's `Root` entry gave it.
+#[derive(Default)]
+struct Filed {
+    logs: BTreeMap<Digest, Vec<KeyringEntry>>,
+    names: BTreeMap<String, Vec<Digest>>,
+}
+
+impl Filed {
+    fn named(name: &Name) -> String {
+        match name {
+            Name::Account { user } => user.clone(),
+            Name::Audience { table, row } => format!("{table}:{row}"),
+        }
+    }
+
+    fn append(&mut self, args: &value::Object) -> Result<Value, String> {
+        let Some(Value::Array(entries)) = args.get("entries") else {
+            return Err("an append with no entries".to_owned());
+        };
+        let mut root = None;
+        for bytes in entries {
+            let Value::Bytes(bytes) = bytes else {
+                return Err("an entry that is not bytes".to_owned());
+            };
+            let entry = decoded(bytes)?;
+            let held = KeyringEntry {
+                bytes: bytes.clone(),
+                recipients: Vec::new(),
+            };
+            if let Op::Root { name, .. } = &entry.body.op {
+                let digest = entry.digest().map_err(fail)?;
+                self.names
+                    .entry(Self::named(name))
+                    .or_default()
+                    .push(digest);
+                self.logs.insert(digest, vec![held]);
+                root = Some(digest);
+                continue;
+            }
+            let at = self
+                .logs
+                .iter()
+                .find(|(_, log)| {
+                    log.last()
+                        .and_then(|last| decoded(&last.bytes).ok())
+                        .and_then(|last| last.digest().ok())
+                        == Some(entry.body.prev)
+                })
+                .map(|(root, _)| *root)
+                .ok_or("an entry whose prev is no head")?;
+            self.logs.entry(at).or_default().push(held);
+            root = Some(at);
+        }
+        let root = root.ok_or("an append with no entries")?;
+        let log = self.logs.get(&root).ok_or("a log")?;
+        let last = log.last().ok_or("a log with no entries")?;
+        let mut head = value::Object::with_capacity(3);
+        head.insert("root", Value::String(Hex::encode(&root)));
+        head.insert(
+            "head",
+            Value::String(Hex::encode(&decoded(&last.bytes)?.digest().map_err(fail)?)),
+        );
+        head.insert("length", number(log.len()));
+        Ok(Value::Object(head))
+    }
+
+    fn roots(&self, name: &str) -> Value {
+        Value::Array(
+            self.names
+                .get(name)
+                .into_iter()
+                .flatten()
+                .map(|root| Value::String(Hex::encode(root)))
+                .collect(),
+        )
+    }
+
+    fn answer(&self, key: &str, read: &remote::KeyringRead, user: &str) -> Option<Value> {
+        let (kind, rest) = key.split_once(':').unwrap_or((key, ""));
+        match kind {
+            "find" if rest.is_empty() => Some(self.roots(user)),
+            "find" | "user" => Some(self.roots(rest)),
+            "entries" => {
+                let log = self.logs.get(&unhex::<32>(rest)?)?;
+                let from = match read.args.get("from") {
+                    Some(Value::Float64(from)) => *from,
+                    _ => 0.0,
+                };
+                let entries = log
+                    .iter()
+                    .enumerate()
+                    .filter(|(at, _)| ordinal(*at) >= from)
+                    .map(|(at, held)| entry_answer(at, held))
+                    .collect();
+                let mut answer = value::Object::with_capacity(2);
+                answer.insert("length", number(log.len()));
+                answer.insert("entries", Value::Array(entries));
+                Some(Value::Object(answer))
+            }
+            "senders" => Some(Value::Array(Vec::new())),
+            _ => Some(Value::Null),
+        }
+    }
+}
+
+/// The `Root` entries naming the audience a creator's device appended for the vault its own push
+/// inserted with its first membership, its account rooted in the same session, once that push
+/// settled, no page holding the rows, and `find` answered the vault unrooted
+/// (docs/spec/sync/keys.yaml, Added, Trusted).
+fn created(seed: Digest, dir: &Path) -> Result<u64, String> {
+    let mut entropy = Entropy::new(seed);
+    let owner = Account::new(&mut entropy, "owner").map_err(fail)?;
+    let vault = crate::fixture::minted(TABLE, 0);
+    let row = crate::fixture::minted(MEMBERS, 0);
+    let hosted = (
+        super::store::numbered_id(200, 1),
+        super::store::numbered_id(201, 1),
+    );
+    let store = created_store(dir, &vault, &row, "owner", (&hosted.0, &hosted.1))
+        .map_err(|error| error.to_string())?;
+    let mut device = Sealing::load(&owner.seed, "owner", KeyringsHeld::default())?;
+    let mut filed = Filed::default();
+    let audience = format!("{TABLE}:{}", hosted.0);
+    for round in 0..16 {
+        if round == 1 {
+            device.owe((TABLE, &vault), "owner", (MEMBERS, &row), false);
+        }
+        device.turn(&store)?;
+        let mut answers = Vec::new();
+        for append in device.appends() {
+            answers.push(remote::KeyringAnswer::Appended {
+                id: append.id,
+                result: filed.append(&append.args),
+            });
+        }
+        for (key, read) in device.reads() {
+            if let Some(value) = filed.answer(&key, &read, "owner") {
+                answers.push(remote::KeyringAnswer::Read {
+                    key,
+                    result: Ok(value),
+                });
+            }
+        }
+        device.answer(answers);
+    }
+    Ok(u64::try_from(filed.names.get(&audience).map_or_default(Vec::len)).unwrap_or(u64::MAX))
+}
+
 /// The crashed removal row's gate and counted lines, and whether it holds.
 fn restarts(lines: &mut Vec<String>) -> Result<bool, String> {
     let dir = std::env::temp_dir().join("device-harness");
     let crashed = crashed([12; 32], &dir)?;
-    let held = crashed.owed == 1 && crashed.removes == 1 && crashed.keys == 1 && crashed.again == 0;
+    let roots = created([13; 32], &dir)?;
+    lines.push(super::gate(
+        "sealer: a creator's first membership of its own new audience",
+        "rooted",
+        "entries",
+        (1, 1),
+        (roots, roots),
+        "= 1",
+        roots == 1,
+    ));
+    lines.push(format!(
+        "sealer: a creator's new audience: Root entries its device appended once its push settled, no page holding its rows, and find answered it unrooted {roots}"
+    ));
+    let held = roots == 1
+        && crashed.owed == 1
+        && crashed.removes == 1
+        && crashed.keys == 1
+        && crashed.again == 0;
     lines.push(super::gate(
         "sealer: a removal across a crash before its keys kept it",
         "re-keyed",

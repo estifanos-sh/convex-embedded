@@ -12,7 +12,7 @@ use storage::{
     EmbeddedStore, KeyringEntry, KeyringOwed, KeyringRecipient, KeyringSender, KeyringUnsent,
     KeyringWrap, KeyringsHeld, StorageError,
 };
-use value::{Digest, Hex, Object, Reader, Value, Writer};
+use value::{Digest, Hex, Object, Reader, RowId, Value, Writer};
 
 const ENTRIES: &str = "_embedded/keyrings:entries";
 const WRAP: &str = "_embedded/keyrings:wrap";
@@ -1785,13 +1785,11 @@ impl Keys {
                 moved |= self.remove(entropy, &name, each)?;
                 continue;
             }
-            // docs/spec/sync/keys.yaml, Added: a membership row deleted since owes nothing.
-            if !each.members.is_empty()
-                && store
-                    .doc()
-                    .image(&each.members, &each.member)
-                    .is_ok_and(|image| image.is_none())
-            {
+            // docs/spec/sync/keys.yaml, Added: a membership row a push of this device deleted since
+            // owes nothing. A row the device no longer holds is no delete: a settlement files the
+            // minted id under its hosted one and keeps the row only while a page discloses it
+            // (docs/spec/storage/ids.md, Settled).
+            if !each.members.is_empty() && deleted(store, &each.members, &each.member) {
                 self.pay(each);
                 continue;
             }
@@ -3212,6 +3210,24 @@ fn roots_of(value: &Value) -> Vec<Digest> {
             .collect(),
         _ => Vec::new(),
     }
+}
+
+/// Whether a push of this device deleted the row `id` of `table` that the deployment holds: the
+/// deployment's copy is held, the device's is not.
+fn deleted(store: &EmbeddedStore, table: &str, id: &str) -> bool {
+    RowId::decode(id)
+        .and_then(|row| store.id().resolve(table, row).ok())
+        .is_some_and(|filing| {
+            store
+                .doc()
+                .image(table, filing.id())
+                .is_ok_and(|image| image.is_none())
+                && store
+                    .remote()
+                    .doc()
+                    .base(table, filing.id())
+                    .is_ok_and(|base| base.is_some())
+        })
 }
 
 /// The ordinal of the generation `id` among the log's `Key` entries.
