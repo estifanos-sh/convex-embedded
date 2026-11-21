@@ -1076,8 +1076,9 @@ impl Keys {
         place: (&str, &str),
         plaintext: &[u8],
         resolve: Resolve<'_>,
-    ) -> Result<Vec<u8>, &'static str> {
-        let (bound, newest, sender) = self.sealing(entropy, audience, place, resolve)?;
+        asking: bool,
+    ) -> Result<Vec<u8>, Unopened> {
+        let (bound, newest, sender) = self.sealing(entropy, audience, place, resolve, asking)?;
         let mut out = Vec::new();
         bound
             .seal(
@@ -1088,35 +1089,40 @@ impl Keys {
                 plaintext,
                 &mut out,
             )
-            .map_err(|_| "sealed value within a document's bound")?;
+            .map_err(|_| Unopened::Pending("sealed value within a document's bound"))?;
         self.counted.sealed += 1;
         Ok(out)
     }
 
     /// What sealing to the audience row `audience` as `place`'s field binds and seals under: its
-    /// Bound, its newest generation and this device's sender key of it.
+    /// Bound, its newest generation and this device's sender key of it; what it waits on loads
+    /// while `asking` and the deployment has not answered it (docs/spec/fields/sealed.yaml,
+    /// Pending).
     pub(crate) fn sealing(
         &mut self,
         entropy: &mut Entropy,
         audience: (&str, &str),
         place: (&str, &str),
         resolve: Resolve<'_>,
-    ) -> Result<(Bound, u32, Key), &'static str> {
+        asking: bool,
+    ) -> Result<(Bound, u32, Key), Unopened> {
         let name = (audience.0.to_owned(), audience.1.to_owned());
         let account = self.account.as_ref().map(|account| account.root);
         self.audiences
             .entry(name.clone())
             .or_insert_with(Audience::new);
-        self.sealable(&name, account, resolve)?;
+        self.sealable(&name, account, resolve, asking)?;
         let Some(held) = self.audiences.get(&name) else {
-            return Err("verified keyring");
+            return Err(Unopened::Pending("verified keyring"));
         };
-        let newest = held
-            .opened
-            .keys()
-            .next_back()
-            .copied()
-            .ok_or("wrap of the newest generation")?;
+        let unwrapped = if held.wrapped || !asking {
+            Unopened::Pending("wrap of the newest generation")
+        } else {
+            Unopened::Loading
+        };
+        let Some(newest) = held.opened.keys().next_back().copied() else {
+            return Err(unwrapped);
+        };
         let current = held.ring.log.as_ref().is_some_and(|log| {
             log.newest() == Some(newest)
                 && log.key().is_some_and(|(id, _)| {
@@ -1126,15 +1132,20 @@ impl Keys {
                 })
         });
         if !current {
-            return Err("wrap of the newest generation");
+            return Err(unwrapped);
         }
-        let sender = self.own_sender(entropy, &name, newest)?;
+        let sender = self
+            .own_sender(entropy, &name, newest)
+            .map_err(Unopened::Pending)?;
         let Some(held) = self.audiences.get(&name) else {
-            return Err("verified keyring");
+            return Err(Unopened::Pending("verified keyring"));
         };
-        let root = held.ring.root().ok_or("verified keyring")?;
+        let root = held
+            .ring
+            .root()
+            .ok_or(Unopened::Pending("verified keyring"))?;
         let bound = Bound::new(&root, place.0, place.1)
-            .map_err(|_| "sealed value within a document's bound")?;
+            .map_err(|_| Unopened::Pending("sealed value within a document's bound"))?;
         Ok((bound, newest, sender))
     }
 
@@ -1169,31 +1180,80 @@ impl Keys {
         name: &(String, String),
         account: Option<Digest>,
         resolve: Resolve<'_>,
-    ) -> Result<(), &'static str> {
-        let held = self.audiences.get(name).ok_or("verified keyring")?;
+        asking: bool,
+    ) -> Result<(), Unopened> {
+        let wait = |what| {
+            if asking {
+                Unopened::Loading
+            } else {
+                Unopened::Pending(what)
+            }
+        };
+        let held = self
+            .audiences
+            .get(name)
+            .ok_or_else(|| wait("verified keyring"))?;
         let named = Name::Audience {
             table: name.0.clone(),
             row: name.1.clone(),
         };
-        let (Some(log), Some(account)) = (held.ring.log.as_ref(), account) else {
-            return Err("verified keyring");
+        let Some(account) = account else {
+            return Err(match self.unkeyed() {
+                Some(true) => Unopened::Pending("account key of this device"),
+                _ => wait("account key of this device"),
+            });
         };
-        if log.rooted(&named, &account).is_err() {
-            return Err("verified keyring");
+        if held.failed {
+            return Err(Unopened::Pending("verified keyring"));
         }
+        let owes = |removed: bool| {
+            self.owed.values().any(|owed| {
+                owed.removed == removed
+                    && owed.table == name.0
+                    && resolve(&owed.table, &owed.row).is_some_and(|row| row == name.1)
+            })
+        };
+        let Some(log) = held.ring.log.as_ref() else {
+            let rooting = self
+                .rootings
+                .values()
+                .any(|rooting| rooting.name.as_ref() == Some(name));
+            return Err(
+                if held.found == Found::Unrooted && !rooting && !owes(false) {
+                    Unopened::Pending("verified keyring")
+                } else {
+                    wait("verified keyring")
+                },
+            );
+        };
         if held.ring.split {
-            return Err("keyring the deployment's log agrees with");
+            return Err(Unopened::Pending(
+                "keyring the deployment's log agrees with",
+            ));
+        }
+        if log.rooted(&named, &account).is_err() {
+            return Err(if held.ring.settled(log.length()) && !owes(false) {
+                Unopened::Pending("verified keyring")
+            } else {
+                wait("verified keyring")
+            });
         }
         if !self.trusted(name, log, &account, resolve) {
-            return Err("keyring a member this device trusts admitted it to");
+            let asked = log
+                .admitted(&account)
+                .and_then(|(by, _)| self.rings.get(by))
+                .and_then(Ring::name)
+                .is_some_and(|inviter| {
+                    matches!(inviter, Name::Account { user } if self.users.get(user) == Some(&None))
+                });
+            return Err(if asked {
+                wait("keyring a member this device trusts admitted it to")
+            } else {
+                Unopened::Pending("keyring a member this device trusts admitted it to")
+            });
         }
-        let removing = self.owed.values().any(|owed| {
-            owed.removed
-                && owed.table == name.0
-                && resolve(&owed.table, &owed.row).is_some_and(|row| row == name.1)
-        });
-        if removing || held.ring.rekeying() {
-            return Err("generation past its pending removal");
+        if owes(true) || held.ring.rekeying() {
+            return Err(wait("generation past its pending removal"));
         }
         let own = self.rings.get(&account);
         let rotated = self
@@ -1207,7 +1267,7 @@ impl Keys {
                     .is_some_and(|wrap| wrap.recipient != *public)
             });
         if rotated || own.is_some_and(Ring::rekeying) {
-            return Err("generation past its account's removed device");
+            return Err(wait("generation past its account's removed device"));
         }
         Ok(())
     }
@@ -3346,11 +3406,44 @@ impl Bench {
         place: (&str, &str),
         plaintext: &[u8],
     ) -> Result<Vec<u8>, String> {
+        self.sealed(audience, place, plaintext, false)
+    }
+
+    /// Seals `plaintext` as a call while a session runs: what is still to be answered loads, so
+    /// the call waits (docs/spec/fields/sealed.yaml, Pending).
+    ///
+    /// # Errors
+    /// `loading` while an answer it waits on is to come, else what this device does not hold.
+    pub fn seal_online(
+        &mut self,
+        audience: (&str, &str),
+        place: (&str, &str),
+        plaintext: &[u8],
+    ) -> Result<Vec<u8>, String> {
+        self.sealed(audience, place, plaintext, true)
+    }
+
+    fn sealed(
+        &mut self,
+        audience: (&str, &str),
+        place: (&str, &str),
+        plaintext: &[u8],
+        asking: bool,
+    ) -> Result<Vec<u8>, String> {
         self.keys
-            .seal(&mut self.entropy, audience, place, plaintext, &|_, row| {
-                Some(row.to_owned())
+            .seal(
+                &mut self.entropy,
+                audience,
+                place,
+                plaintext,
+                &|_, row| Some(row.to_owned()),
+                asking,
+            )
+            .map_err(|unsealed| match unsealed {
+                Unopened::Loading => "loading".to_owned(),
+                Unopened::Pending(what) => what.to_owned(),
+                Unopened::Forged => "forged".to_owned(),
             })
-            .map_err(str::to_owned)
     }
 
     /// Opens `envelope`, sealed to the audience row `row` of `table` as `place`'s field.

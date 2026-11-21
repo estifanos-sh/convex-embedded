@@ -118,8 +118,8 @@ class Member {
  *    hold no plaintext in any file of its store's directory, a scan that finds a marker planted in
  *    a scratch file there, in that file alone (the store seals its outbox and rows under its key,
  *    so no plain write is a control);
- * 6. `unsealed`: a vault's first sealed write before its keyring is rooted refuses
- *    `EMBEDDED_PENDING`, and the deployment never runs it ({@link Pending});
+ * 6. `unsealed`: a vault's first sealed write before its keyring is rooted waits online for
+ *    the root's answer, refusing nothing, and the deployment runs it once, sealed ({@link Pending});
  * 7. `unheld`: the inviter's `add` before it holds its own membership row, which the deployment
  *    would decide, refuses `EMBEDDED_PENDING` and writes no row ({@link Added});
  * 8. `forged`: a membership row the deployment inserts itself and delivers to the inviter wraps
@@ -359,23 +359,38 @@ export class SealedCheck {
 
     stage = "unsealed";
     // A vault's first sealed write, made before the deployment filed it or rooted its keyring,
-    // refuses EMBEDDED_PENDING on the device and never reaches the deployment with its plaintext.
+    // waits on the device for those answers while online, and reaches the deployment sealed.
     let early = "";
     const unsealed = await measure(async () => {
       const fresh = text(await a.device.mutation(create, { run: `${run}-early` })) ?? "";
       try {
-        await a.device.mutation(write, { vault: fresh, n: 0, pay: { owner: a.user, salary: 1 } });
+        await bounded(
+          a.device.mutation(write, { vault: fresh, n: 0, pay: { owner: a.user, salary: 1 } }),
+        );
         early = "written";
       } catch (error) {
         early = code(error);
       }
       await bounded(a.device.idle());
     });
-    if (early !== "EMBEDDED_PENDING")
-      failures.push(`unsealed: the unrooted vault's sealed write answered ${early}`);
-    if ((unsealed["vaults:write"]?.calls ?? 0) > 0)
+    if (early !== "written")
+      failures.push(`unsealed: the unrooted vault's sealed write online answered ${early}`);
+    const earlyHolder = new ConvexHttpClient(url);
+    earlyHolder.setAuth(await a.rotate());
+    const earlyVault =
+      text(await hosted.query(named, { run: `${run}-early` })) ??
+      verdict.fail("the deployment holds no vault of the early run");
+    const earlyStored = ((await earlyHolder.query(list, { vault: earlyVault })) as Secret[]).filter(
+      (row) => row.n === 0,
+    );
+    const earlySealed = earlyStored.filter(
+      (row) =>
+        row.pay instanceof ArrayBuffer &&
+        !new TextDecoder("latin1").decode(row.pay).includes(a.user),
+    ).length;
+    if (earlyStored.length !== 1 || earlySealed !== 1)
       failures.push(
-        `unsealed: the deployment ran vaults:write ${unsealed["vaults:write"]?.calls} times`,
+        `unsealed: the deployment holds ${earlyStored.length} rows of the early write, ${earlySealed} sealed, not one`,
       );
 
     stage = "unheld";
@@ -950,6 +965,11 @@ export class SealedCheck {
       exact,
       touched,
       restarted,
+      early: {
+        answered: early,
+        pushes: unsealed["embedded:push"]?.calls ?? 0,
+        stored: earlyStored.length,
+      },
       forwarded,
       removed,
       file,

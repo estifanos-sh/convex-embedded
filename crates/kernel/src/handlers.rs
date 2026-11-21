@@ -173,8 +173,10 @@ pub(crate) struct Ran {
     /// it rather than decoding the bytes again.
     pub(crate) value: Option<Value>,
     /// A mutation refused `EMBEDDED_PENDING` on a field a held page disclosed that the
-    /// device has not reached yet: it committed and recorded nothing, and while the deployment is
-    /// reachable it runs again once the field lands (docs/spec/fields/disclosure.yaml, Landing).
+    /// device has not reached yet, or on a sealed argument whose keys are still to be answered: it
+    /// committed and recorded nothing, and while the deployment is reachable it runs again once
+    /// the field lands or the answer moves (docs/spec/fields/disclosure.yaml, Landing;
+    /// docs/spec/fields/sealed.yaml, Pending).
     pub(crate) loading: bool,
     /// A mutation whose arguments name a hosted row the store does not hold: it ran nothing, and
     /// online the deployment decides it (docs/spec/mutations/online.yaml, Unheld).
@@ -188,6 +190,9 @@ struct Refused {
     fault: Fault,
     /// [`Ran::unheld`].
     unheld: bool,
+    /// [`Ran::loading`]: a sealed argument waits for an answer (docs/spec/fields/sealed.yaml,
+    /// Pending).
+    loading: bool,
 }
 
 impl From<Fault> for Refused {
@@ -195,6 +200,17 @@ impl From<Fault> for Refused {
         Self {
             fault,
             unheld: false,
+            loading: false,
+        }
+    }
+}
+
+impl From<crate::sealer::Unsealed> for Refused {
+    fn from(unsealed: crate::sealer::Unsealed) -> Self {
+        Self {
+            fault: unsealed.failure,
+            unheld: false,
+            loading: unsealed.loading,
         }
     }
 }
@@ -804,6 +820,7 @@ impl Handlers {
                 return Err(Refused {
                     fault: typed(StorageError::Pending(shown)),
                     unheld: true,
+                    loading: false,
                 });
             }
         }
@@ -817,7 +834,7 @@ impl Handlers {
         if seals && original && !declared.sealed.is_empty() {
             cx.sealer
                 .seal(store, cx.sealing, &declared.sealed, &mut args)
-                .map_err(refused)?;
+                .map_err(Refused::from)?;
         }
         if seals && original && replicated && call.kind == Kind::Mutation && cx.sealer.filing() {
             let sealed: Vec<&str> = declared
@@ -875,6 +892,7 @@ impl Handlers {
             Err(refused) => {
                 return Ran {
                     unheld: refused.unheld,
+                    loading: refused.loading,
                     ..Ran::failed(refused.fault)
                 };
             }

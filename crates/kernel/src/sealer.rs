@@ -41,6 +41,22 @@ struct Readers {
     verified: bool,
 }
 
+/// A call's sealed argument left unsealed: its refusal, and whether it waits for an answer the
+/// deployment is still to give while it is reachable (docs/spec/fields/sealed.yaml, Pending).
+pub(crate) struct Unsealed {
+    pub(crate) failure: Box<Failure>,
+    pub(crate) loading: bool,
+}
+
+impl From<Failure> for Unsealed {
+    fn from(failure: Failure) -> Self {
+        Self {
+            failure: Box::new(failure),
+            loading: false,
+        }
+    }
+}
+
 /// A delivery whose sealed values wait on a key the deployment has not answered yet.
 pub(crate) enum Waiting {
     Publish {
@@ -79,6 +95,25 @@ pub(crate) struct Sealer {
     /// A sealed file's read loaded for a key the deployment has not answered: its answer runs
     /// the watches again.
     file_waited: bool,
+}
+
+/// The refusal of a call whose sealed argument to the audience row `row` of `table` stayed
+/// unsealed for `unsealed`.
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn unsealed_of(unsealed: &Unopened, table: &str, row: &str) -> Unsealed {
+    let (what, loading) = match *unsealed {
+        Unopened::Loading => ("answer", true),
+        Unopened::Pending(what) => (what, false),
+        Unopened::Forged => ("verified keyring", false),
+    };
+    Unsealed {
+        failure: Box::new(pending(&format!(
+            "this device holds no {what} of audience {table}.{row}"
+        ))),
+        loading,
+    }
 }
 
 #[cold]
@@ -192,16 +227,17 @@ impl Sealer {
         }
     }
 
-    /// docs/spec/fields/sealed.yaml, Call: seals each of `sealed`'s arguments in `args` in place,
-    /// each `(argument, audience argument, table and field)`, refusing the call `EMBEDDED_PENDING`
-    /// when the audience's keyring, its newest generation or this device's sender key is not held.
+    /// docs/spec/fields/sealed.yaml, Call and Pending: seals each of `sealed`'s arguments in `args`
+    /// in place, each `(argument, audience argument, table and field)`, refusing the call
+    /// `EMBEDDED_PENDING` when the audience's keyring, its newest generation or this device's
+    /// sender key is not held, loading while a session runs and an answer is still to come.
     pub(crate) fn seal(
         &mut self,
         store: &EmbeddedStore,
         entropy: &mut Entropy,
         sealed: &[crate::handlers::SealedArg],
         args: &mut Value,
-    ) -> Result<(), Failure> {
+    ) -> Result<(), Unsealed> {
         let Value::Object(object) = args else {
             return Ok(());
         };
@@ -220,7 +256,8 @@ impl Sealer {
                     &format!(
                         "sealed argument {argument}'s e.sealed validator is no table field's: declare it once in the schema and reuse it"
                     ),
-                ));
+                )
+                .into());
             };
             let declared = self
                 .fields
@@ -242,17 +279,21 @@ impl Sealer {
                 return Err(refused(
                     "EMBEDDED_INVALID_ARGUMENT",
                     &format!("sealed argument {argument} is not what its validator declares"),
-                ));
+                )
+                .into());
             }
             let row = object
                 .get(audience)
                 .and_then(Value::as_str)
                 .and_then(|row| hosted(store, &declared.table, row));
             let Some(row) = row else {
-                return Err(pending(&format!(
-                    "sealed argument {argument} names an audience row of {} the deployment has not filed",
-                    declared.table
-                )));
+                return Err(Unsealed {
+                    failure: Box::new(pending(&format!(
+                        "sealed argument {argument} names an audience row of {} the deployment has not filed",
+                        declared.table
+                    ))),
+                    loading: self.online,
+                });
             };
             if declared.file {
                 let Some(id) = plain.as_str() else {
@@ -262,8 +303,12 @@ impl Sealer {
                 self.attach(store, entropy, id, (&audience_table, &row), (table, field))?;
                 continue;
             }
-            let keys = self.keys.as_mut().ok_or_else(|| {
-                pending("this device holds no key of the signed-in user's account")
+            let asking = self.online;
+            let keys = self.keys.as_mut().ok_or_else(|| Unsealed {
+                failure: Box::new(pending(
+                    "this device holds no key of the signed-in user's account",
+                )),
+                loading: asking || self.keying,
             })?;
             let envelope = keys
                 .seal(
@@ -272,13 +317,9 @@ impl Sealer {
                     (table, field),
                     &plain.encode(),
                     &|table, row| hosted(store, table, row),
+                    asking,
                 )
-                .map_err(|unheld| {
-                    pending(&format!(
-                        "this device holds no {unheld} of audience {}.{row}",
-                        declared.table
-                    ))
-                })?;
+                .map_err(|unsealed| unsealed_of(&unsealed, &declared.table, &row))?;
             object.insert(argument.as_str(), Value::Bytes(envelope));
         }
         Ok(())

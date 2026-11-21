@@ -85,8 +85,9 @@ Attached:
     that is plain (named plain, uploaded, or the deployment's) or sealed to another audience, table
     or field, and a plain argument naming a file this device holds sealed, are refused
     `EMBEDDED_INVALID_ARGUMENT` at that call, committing nothing; one whose audience's keys the
-    device does not hold is refused `EMBEDDED_PENDING` (Pending), as is one naming a file whose
-    bytes it does not hold.
+    device does not hold, or that names a file whose bytes it does not hold yet, waits while the
+    deployment is reachable and refuses `EMBEDDED_PENDING` as Pending states, the bytes' landing
+    one of the events it runs again at.
   from: [File, Call, Pending, files/upload.Order, principles.NoLoss, principles.Typed]
 
 Served:
@@ -147,18 +148,25 @@ Call:
 Pending:
   rule: >-
     A call whose sealed argument names an audience whose verified log, newest generation or own
-    sender key the device does not hold refuses `EMBEDDED_PENDING`, online and offline alike,
-    committing nothing, since plaintext has no home to wait in; the device asks for that keyring
-    then. Such a call is never handed to the deployment, which would carry its plaintext: where a
-    device run would let the deployment decide a call (mutations/online.yaml, Unheld;
-    fields/disclosure.yaml, Forwarded), one with a sealed argument refuses with its device run's own
-    refusal instead. A read whose sealed value's key the device does not hold loads while the deployment has
-    not answered for it, and refuses `EMBEDDED_PENDING` once the deployment answered that no
-    keyring roots its row for this device's account, or none wraps its generation to it, online
-    and offline alike: that answer is the event the wait ends on, and a wrap arriving later is the
-    event that delivers it again. Until the device key's slot answered, a read loads too, and the
-    slot's answer delivers it.
-  from: [Call, Delivered, errors/codes.Pending, principles.Events]
+    sender key the device does not hold commits nothing, and is never handed to the deployment,
+    which would carry its plaintext: where a device run would let the deployment decide a call
+    (mutations/online.yaml, Unheld; fields/disclosure.yaml, Forwarded), one with a sealed argument
+    waits or refuses as this rule states instead. While the deployment is reachable it waits in
+    memory, its plaintext held there as a call's arguments are while a field lands
+    (fields/disclosure.yaml, Landing), and runs again at each event that moves what it waits on:
+    an answer of the device's keyrings or of the directory, the answer of an append this device
+    owes, the push answer that files its audience row, a held file's bytes landing, or
+    reachability moving. It refuses `EMBEDDED_PENDING`, committing nothing, once the device is
+    unreachable, or once the deployment answered what ends the wait for good: that no keyring
+    roots its row or admits this device's account, that the account admitting it is one this
+    device does not trust (sync/keys.yaml, Trusted), that no wrap of its newest generation names
+    this device's account, or that its log split (sync/keys.yaml, Split). A read whose sealed
+    value's key the device does not hold loads while the deployment has not answered for it, and
+    refuses `EMBEDDED_PENDING` once the deployment answered that no keyring roots its row for this
+    device's account, or none wraps its generation to it, online and offline alike: that answer
+    is the event the wait ends on, and a wrap arriving later is the event that delivers it again.
+    Until the device key's slot answered, a read loads too, and the slot's answer delivers it.
+  from: [Call, Delivered, errors/codes.Pending, fields/disclosure.Landing, principles.Events]
 
 Blind:
   rule: >-

@@ -268,8 +268,9 @@ Added:
     account log is split is wrapped nothing until it agrees. While a removal this device owes an
     audience, or a fresh generation of it this device signed, is unanswered or not yet verified,
     and while its account's newest generation is one the audience's wrap does not name or a re-key
-    of its own account is unanswered, sealing to that audience refuses `EMBEDDED_PENDING`, so no
-    value of this device's is sealed under a generation a removed member holds. A deployment that
+    of its own account is unanswered, sealing to that audience waits for that answer while the
+    deployment is reachable and refuses `EMBEDDED_PENDING` while it is not (fields/sealed.yaml,
+    Pending), so no value of this device's is sealed under a generation a removed member holds. A deployment that
     withholds or refuses the `Remove` limits liveness, never confidentiality: the remover's writes
     to that audience wait. It can keep the `Remove` from other members' devices, which go on
     sealing under the generation the removed member holds until a read gives it them, as MLS's

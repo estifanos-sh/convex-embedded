@@ -10,7 +10,7 @@ use storage::{CHUNK_ROOM, EmbeddedStore, FileMetadata, IdMappingContent, SEALED,
 use value::{Digest, RowId, Value};
 
 use super::keys::Unopened;
-use super::{Sealer, hosted, pending, refused, sealed};
+use super::{Sealer, Unsealed, hosted, pending, refused, sealed, unsealed_of};
 
 /// The longest header a file's envelope spells: a value's.
 const HEADER: usize = 10 + HANDLE + seal::NONCE;
@@ -193,7 +193,7 @@ impl Sealer {
         id: &str,
         audience: (&str, &str),
         place: (&str, &str),
-    ) -> Result<(), Failure> {
+    ) -> Result<(), Unsealed> {
         let local = RowId::decode(id)
             .map(|row| store.id().resolve("_storage", row))
             .transpose()
@@ -206,31 +206,37 @@ impl Sealer {
                 .map_err(Failure::from)?
                 .is_some()
             {
-                return Err(pending(&format!(
-                    "file {id} is a sealed argument whose bytes this device does not hold yet"
-                )));
+                return Err(Unsealed {
+                    failure: Box::new(pending(&format!(
+                        "file {id} is a sealed argument whose bytes this device does not hold yet"
+                    ))),
+                    loading: self.online,
+                });
             }
-            return Err(refused(
-                "EMBEDDED_INVALID_ARGUMENT",
-                &format!("File {id} not found"),
-            ));
+            return Err(
+                refused("EMBEDDED_INVALID_ARGUMENT", &format!("File {id} not found")).into(),
+            );
         };
         if store.file().unnamed(&local).map_err(Failure::from)? {
             return self.seal_file(store, entropy, &metadata, audience, place);
         }
         match self.opened_under(store, &metadata, (audience, place)) {
             Ok(Some(_)) => Ok(()),
-            Err(Unread::Refused(failure)) => Err(failure),
+            Err(Unread::Refused(failure)) => Err(failure.into()),
             Ok(None) => Err(refused(
                 "EMBEDDED_INVALID_ARGUMENT",
                 &format!(
                     "file {id} is named plain or sealed elsewhere, so it cannot be sealed as {}.{}",
                     place.0, place.1
                 ),
-            )),
-            Err(Unread::Loading) => Err(pending(&format!(
-                "file {id}'s audience keys are not answered yet"
-            ))),
+            )
+            .into()),
+            Err(Unread::Loading) => Err(Unsealed {
+                failure: Box::new(pending(&format!(
+                    "file {id}'s audience keys are not answered yet"
+                ))),
+                loading: self.online,
+            }),
         }
     }
 
@@ -243,21 +249,24 @@ impl Sealer {
         metadata: &FileMetadata,
         audience: (&str, &str),
         place: (&str, &str),
-    ) -> Result<(), Failure> {
-        let keys = self
-            .keys
-            .as_mut()
-            .ok_or_else(|| pending("this device holds no key of the signed-in user's account"))?;
+    ) -> Result<(), Unsealed> {
+        let asking = self.online;
+        let keying = self.keying;
+        let keys = self.keys.as_mut().ok_or_else(|| Unsealed {
+            failure: Box::new(pending(
+                "this device holds no key of the signed-in user's account",
+            )),
+            loading: asking || keying,
+        })?;
         let (bound, generation, key) = keys
-            .sealing(entropy, audience, place, &|table, row| {
-                super::hosted(store, table, row)
-            })
-            .map_err(|unheld| {
-                pending(&format!(
-                    "this device holds no {unheld} of audience {}.{}",
-                    audience.0, audience.1
-                ))
-            })?;
+            .sealing(
+                entropy,
+                audience,
+                place,
+                &|table, row| super::hosted(store, table, row),
+                asking,
+            )
+            .map_err(|unsealed| unsealed_of(&unsealed, audience.0, audience.1))?;
         let size = u64::try_from(metadata.size).map_err(|_| oversized())?;
         let chunks = Stream::chunks(size).map_err(|_| oversized())?;
         let stream = Stream::seal(&bound, entropy, generation, &key).map_err(|_| oversized())?;
@@ -276,7 +285,7 @@ impl Sealer {
             .and_then(|()| store.file().seal(&metadata.storage_id, stage.stage));
         if let Err(error) = written {
             store.stage().discard(stage.stage);
-            return Err(Failure::from(error));
+            return Err(Failure::from(error).into());
         }
         Ok(())
     }

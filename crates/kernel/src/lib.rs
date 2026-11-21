@@ -776,6 +776,7 @@ impl Core {
                     match self.outbox.sealer.turn(&mut self.sealing, answers) {
                         Ok(true) => {
                             self.outbox.unsealed();
+                            self.calls.landed();
                             // docs/spec/fields/sealed.yaml, Served: a sealed file's URL waited on
                             // a key, which no commit lands, so the answer runs the watches again.
                             if self.outbox.sealer.file_waited() {
@@ -841,6 +842,7 @@ impl Core {
         self.outbox.sealer.online = online;
         if loaded || ended {
             self.outbox.unsealed();
+            self.calls.landed();
         }
     }
 

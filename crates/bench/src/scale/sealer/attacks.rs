@@ -39,6 +39,11 @@ struct Attacked {
     dropped: u64,
     named: u64,
     roots: u64,
+    /// docs/spec/fields/sealed.yaml, Pending: online seals made before the answer they need, that
+    /// waited, that answered anything else, and online seals the deployment's answers refused.
+    waited: u64,
+    unwaited: u64,
+    ended: u64,
 }
 
 impl Attacked {
@@ -112,6 +117,20 @@ fn vault(seed: Digest, row: &str, n: usize) -> Result<Vault, String> {
         held,
         deployment: Deployment { root, entries },
     })
+}
+
+/// Whether an online seal to `row` waits for an answer still to come.
+fn waits(device: &mut Sealing, row: &str) -> bool {
+    device
+        .seal_online((TABLE, row), FIELD, &Value::Null.encode())
+        .is_err_and(|error| error == "loading")
+}
+
+/// Whether an online seal to `row` refuses, waiting on nothing.
+fn refuses(device: &mut Sealing, row: &str) -> bool {
+    device
+        .seal_online((TABLE, row), FIELD, &Value::Null.encode())
+        .is_err_and(|error| error != "loading")
 }
 
 fn sealed(device: &mut Sealing, row: &str) -> Option<u32> {
@@ -269,6 +288,10 @@ struct Invitee {
     invited: u64,
     reinvited: u64,
     swapped: u64,
+    /// Online, before the directory answered: whether the seal waited.
+    waited: bool,
+    /// Online, once it answered another root than the one pinned: whether the seal refused.
+    ended: bool,
 }
 
 /// An audience `mallory` rooted and admitted the invitee `alice` to with `n` other members, its
@@ -332,7 +355,7 @@ fn invitee(seed: Digest, n: usize) -> Result<Invitee, String> {
         .insert("mallory".to_owned(), vec![mallory.root().map_err(fail)?]);
 
     let mut device = Sealing::load(&alice.seed, "alice", copied(&own))?;
-    sealed(&mut device, "invited");
+    let waited = waits(&mut device, "invited");
     deployment.served(&mut device, "alice");
     let invited = u64::from(sealed(&mut device, "invited").is_some());
     let kept = device.kept();
@@ -355,10 +378,13 @@ fn invitee(seed: Digest, n: usize) -> Result<Invitee, String> {
     sealed(&mut device, "invited");
     deployment.served(&mut device, "alice");
     let swapped = u64::from(sealed(&mut device, "invited").is_some());
+    let ended = refuses(&mut device, "invited");
     Ok(Invitee {
         invited,
         reinvited,
         swapped,
+        waited,
+        ended,
     })
 }
 
@@ -382,11 +408,15 @@ fn pending(seed: Digest, n: usize, attacked: &mut Attacked) -> Result<(), String
     let mut owing = Sealing::load(&vault.owner.seed, "owner", copied(&vault.held))?;
     owing.owe((TABLE, "pending"), "member0", (MEMBERS, "gone"), true);
     attacked.owed = u64::from(sealed(&mut owing, "pending").is_some());
+    let owed = waits(&mut owing, "pending");
 
     let mut device = Sealing::load(&vault.owner.seed, "owner", copied(&vault.held))?;
     device.remove((TABLE, "pending"), "member0")?;
     let appends = device.appends();
     attacked.unanswered = u64::from(sealed(&mut device, "pending").is_some());
+    let unanswered = waits(&mut device, "pending");
+    attacked.waited += u64::from(owed) + u64::from(unanswered);
+    attacked.unwaited += u64::from(!owed) + u64::from(!unanswered);
     device.answer(
         appends
             .iter()
@@ -688,6 +718,9 @@ fn attacked(seed: u8, n: usize, dir: &Path) -> Result<Attacked, String> {
         dropped: dropped(seed(5), n)?,
         named: named(seed(6), n)?,
         roots: roots(seed(7), n)?,
+        waited: u64::from(invitee.waited),
+        unwaited: u64::from(!invitee.waited),
+        ended: u64::from(invitee.ended),
         ..Attacked::default()
     };
     pending(seed(8), n, &mut attacked)?;
@@ -737,5 +770,24 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
     lines.push(format!(
         "sealer: an account's recovery members: first admitted {first}; second admitted {second}"
     ));
-    Ok(held)
+    let unwaited = (sizes.0.unwaited, sizes.1.unwaited);
+    let waited = [&sizes.0, &sizes.1]
+        .iter()
+        .all(|at| at.waited == 3 && at.ended == 1);
+    lines.push(super::super::gate(
+        "sealer: an online sealed call before its answers",
+        "refused",
+        "calls",
+        (10, 100),
+        unwaited,
+        "= 0, and 3 waited, 1 refused once answered",
+        unwaited == (0, 0) && waited,
+    ));
+    for (label, at) in [("n", &sizes.0), ("10n", &sizes.1)] {
+        lines.push(format!(
+            "sealer: online sealed calls at {label}: before the answer they need (an invitee's directory, an owed removal, an unanswered one) waited {}, refused or sealed {}; refused once the deployment answered an untrusted inviter {}",
+            at.waited, at.unwaited, at.ended,
+        ));
+    }
+    Ok(held && unwaited == (0, 0) && waited)
 }
