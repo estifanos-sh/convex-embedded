@@ -66,7 +66,8 @@ pub struct SyncClient {
     /// The committed mutations by the timestamp a transition must reach to read them back.
     landing: BTreeSet<(Timestamp, SessionRequestSeqNumber)>,
     /// The mutations the application asked for, which alone Convex's `inflightMutations` counts;
-    /// the protocol's own reads and pushes ride the same requests and are not here.
+    /// the protocol's own reads and pushes ride the same requests and are not here. Each is in
+    /// `mutations` or `committed` until it leaves here too.
     own: BTreeSet<SessionRequestSeqNumber>,
     /// Each action requested and not yet answered, with the wall instant it was requested at and
     /// whether it has been handed to a socket. One never handed over goes on the next connection;
@@ -626,10 +627,7 @@ impl SyncClient {
     /// counts one until a transition reaches its commit.
     #[must_use]
     pub fn inflight(&self) -> usize {
-        self.own
-            .iter()
-            .filter(|request| self.held(**request).is_some())
-            .count()
+        self.own.len()
     }
 
     fn held(&self, request: SessionRequestSeqNumber) -> Option<f64> {
