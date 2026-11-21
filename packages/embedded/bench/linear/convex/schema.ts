@@ -374,10 +374,11 @@ export default defineEmbeddedSchema({
   ]),
   /** The `sealed` check's audiences: each vault's members read its rows' pay. */
   vaults: replicatedTable({ run: v.string() }).index("by_run", ["run"]),
-  vaultMembers: replicatedTable({ vault: v.id("vaults"), user: e.readers("vault") }).index(
-    "by_vault_and_user",
-    ["vault", "user"],
-  ),
+  vaultMembers: replicatedTable({
+    vault: v.id("vaults"),
+    user: e.readers("vault"),
+    seen: v.optional(v.boolean()),
+  }).index("by_vault_and_user", ["vault", "user"]),
   secrets: replicatedTable({ vault: v.id("vaults"), n: v.number(), pay }).index("by_vault", [
     "vault",
     "n",

@@ -4,7 +4,10 @@ import { dirname, join } from "node:path";
 import { ConvexClient, ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 
+import { Hex } from "../src/lib/digest";
+import { Reader } from "../src/lib/reader";
 import { record, text } from "../src/lib/record";
+import { readEntry } from "../src/lib/sealed";
 import { Footprint } from "./linear/footprint";
 import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
@@ -17,6 +20,8 @@ import type { Added, Held } from "../../../docs/spec/sync/keys.yaml";
 const signUp = makeFunctionReference<"mutation">("accounts:signUpWithUsernamePassword");
 const create = makeFunctionReference<"mutation">("vaults:create");
 const add = makeFunctionReference<"mutation">("vaults:add");
+const addAfterRead = makeFunctionReference<"mutation">("vaults:addAfterRead");
+const touch = makeFunctionReference<"mutation">("vaults:touch");
 const forge = makeFunctionReference<"mutation">("vaults:forge");
 const relay = makeFunctionReference<"action">("local/vaults:relay");
 const write = makeFunctionReference<"mutation">("vaults:write");
@@ -25,6 +30,8 @@ const roster = makeFunctionReference<"query">("vaults:members");
 const list = makeFunctionReference<"query">("vaults:list");
 const named = makeFunctionReference<"query">("vaults:named");
 const find = makeFunctionReference<"query">("_embedded/keyrings:find");
+const entriesOf = makeFunctionReference<"query">("_embedded/keyrings:entries");
+const wrapOf = makeFunctionReference<"query">("_embedded/keyrings:wrap");
 
 type Pay = { owner: string; salary: number };
 type Secret = { _id: string; n: number; pay: unknown };
@@ -42,7 +49,7 @@ class Member {
     readonly name: string,
     readonly user: string,
     readonly token: string,
-    readonly device: Replica,
+    public device: Replica,
   ) {}
 }
 
@@ -68,6 +75,13 @@ class Member {
  *    would decide, refuses `EMBEDDED_PENDING` and writes no row ({@link Added});
  * 8. `forged`: a membership row the deployment inserts itself and delivers to the inviter wraps
  *    nobody, so C, whom it names, stays refused ({@link Added}).
+ * 9. `exact`: the refused add leaves no `Add` of B and B unwrapped, and the add the inviter's
+ *    device then runs appends once: one `Add` of B and B's one wrap ({@link Added});
+ * 10. `touched`: the inviter's write to the forged row appends nothing ({@link Added});
+ * 11. `unread`: a run that reads a row the device does not hold and then inserts a membership
+ *     refuses `EMBEDDED_PENDING` and writes no row;
+ * 12. `restarted`: the inviter adds D offline and closes before anything is sent; reopened
+ *     online, the keyring holds exactly one `Add` of D and D's wrap.
  *
  * Counted, from the function log: the calls, documents and bytes the sealed writes and the plain
  * ones read and wrote, and the keyring calls each step cost. Waits end on their answers;
@@ -100,7 +114,7 @@ export class SealedCheck {
       ]);
 
     const members: Member[] = [];
-    for (const name of ["a", "b", "c"]) {
+    for (const name of ["a", "b", "c", "d"]) {
       const answer: unknown = await hosted.mutation(signUp, {
         username: `sealed-${run}-${name}`,
         password: `sealed-${run}-password`,
@@ -117,8 +131,9 @@ export class SealedCheck {
       if (!(await bounded(admitted))) verdict.fail(`${name} was not admitted`);
       members.push(new Member(name, user, token, device));
     }
-    const [a, b, c] = members;
-    if (a === undefined || b === undefined || c === undefined) verdict.fail("too few members");
+    const [a, b, c, d] = members;
+    if (a === undefined || b === undefined || c === undefined || d === undefined)
+      verdict.fail("too few members");
     const watcher = new ConvexClient(url);
     watcher.setAuth(() => Promise.resolve(a.token));
     const rooted = (args: Record<string, unknown>): Promise<void> =>
@@ -160,6 +175,72 @@ export class SealedCheck {
       return used(since, until);
     };
 
+    const appends = (usage: Record<string, Usage>): number =>
+      usage["_embedded/keyrings:append"]?.calls ?? 0;
+    const roster_ = new ConvexHttpClient(url);
+    roster_.setAuth(a.token);
+    const rootOf = async (user: string): Promise<string> =>
+      text(((await roster_.query(find, { user })) as unknown[])[0]) ??
+      verdict.fail(`no account root of ${user}`);
+    /** How many `Add` entries of `user`'s account the vault's keyring holds, as A reads it. */
+    const addsOf = async (vault: string, user: string): Promise<number> => {
+      const roots = (await roster_.query(find, {
+        name: { table: "vaults", row: vault },
+      })) as unknown[];
+      const root = text(roots[0]);
+      if (root === undefined) return 0;
+      const member = await rootOf(user);
+      const log = record(await roster_.query(entriesOf, { root, from: 0, count: 256 }));
+      const entries = Array.isArray(log?.entries) ? log.entries : [];
+      let adds = 0;
+      for (const entry of entries) {
+        const bytes = record(entry)?.bytes;
+        if (!(bytes instanceof ArrayBuffer)) continue;
+        const { op } = readEntry(new Reader(new Uint8Array(bytes))).body;
+        if (op.op === "add" && Hex.encode(op.member.key) === member) adds += 1;
+      }
+      return adds;
+    };
+    /** Whether the deployment holds `member`'s wrap of the vault's newest generation. */
+    const wrapped = async (vault: string, member: Member): Promise<boolean> => {
+      const own = new ConvexHttpClient(url);
+      own.setAuth(member.token);
+      const roots = (await roster_.query(find, {
+        name: { table: "vaults", row: vault },
+      })) as unknown[];
+      const root = text(roots[0]);
+      if (root === undefined) return false;
+      try {
+        return (await own.query(wrapOf, { root, member: await rootOf(member.user) })) !== null;
+      } catch {
+        return false;
+      }
+    };
+    /** Ends when the deployment holds `member`'s wrap of the vault's newest generation. */
+    const landed = async (vault: string, member: Member): Promise<void> => {
+      const roots = (await roster_.query(find, {
+        name: { table: "vaults", row: vault },
+      })) as unknown[];
+      const root = text(roots[0]) ?? verdict.fail("the vault has no keyring");
+      const own = new ConvexClient(url);
+      own.setAuth(() => Promise.resolve(member.token));
+      const args = { root, member: await rootOf(member.user) };
+      await bounded(
+        new Promise<void>((resolve) => {
+          const stop = own.onUpdate(
+            wrapOf,
+            args,
+            (wrap: unknown) => {
+              if (wrap === null) return;
+              stop();
+              resolve();
+            },
+            () => undefined,
+          );
+        }),
+      );
+      await own.close();
+    };
     const code = (error: unknown): string =>
       text(record(error)?.code) ??
       text(record(record(error)?.data)?.code) ??
@@ -207,18 +288,31 @@ export class SealedCheck {
     const rosters = new ConvexHttpClient(url);
     rosters.setAuth(a.token);
     let unheld = "";
-    try {
-      await a.device.mutation(add, { vault: text(own) ?? vault, user: b.user });
-      unheld = "added";
-    } catch (error) {
-      unheld = code(error);
-    }
-    await bounded(a.device.idle());
+    const refusedAdd = await measure(async () => {
+      try {
+        await a.device.mutation(add, { vault: text(own) ?? vault, user: b.user });
+        unheld = "added";
+      } catch (error) {
+        unheld = code(error);
+      }
+      await bounded(a.device.idle());
+    });
     const listed = (await rosters.query(roster, { vault })) as Array<{ user: string }>;
     if (unheld !== "EMBEDDED_PENDING")
       failures.push(`unheld: the inviter's unheld add answered ${unheld}`);
     if (listed.some((row) => row.user === b.user))
       failures.push("unheld: the refused add wrote B's membership row");
+    const exact = {
+      refusedAppends: appends(refusedAdd),
+      refusedAdds: await addsOf(vault, b.user),
+      refusedWrapped: await wrapped(vault, b),
+      appends: 0,
+      adds: 0,
+    };
+    if (exact.refusedAdds !== 0 || exact.refusedWrapped)
+      failures.push(
+        `unheld: the refused add left ${exact.refusedAdds} Adds of B and B ${exact.refusedWrapped ? "wrapped" : "unwrapped"}`,
+      );
 
     stage = "add";
     // The inviter holds the vault's membership rows through a held query, so its own device runs
@@ -240,28 +334,111 @@ export class SealedCheck {
     const added = await measure(async () => {
       await a.device.mutation(add, { vault: text(own) ?? vault, user: b.user });
       await bounded(a.device.idle());
+      await landed(vault, b);
     });
+    exact.appends = appends(added);
+    exact.adds = await addsOf(vault, b.user);
+    if (exact.appends !== 1 || exact.adds !== 1)
+      failures.push(
+        `add: the device's add appended ${exact.appends} times and the keyring holds ${exact.adds} Adds of B`,
+      );
     stage = "forged";
     // The deployment inserts C's membership itself and delivers it to the inviter, whose device
     // signs nothing for it: C stays refused below.
     const forgedSeen = bounded(
-      new Promise<void>((resolve) => {
-        const stop = a.device.watch<Array<{ user: string }>>(
+      new Promise<string>((resolve) => {
+        const stop = a.device.watch<Array<{ _id: string; user: string }>>(
           roster,
           { vault },
           (rows) => {
-            if (!rows.some((row) => row.user === c.user)) return;
+            const row = rows.find((each) => each.user === c.user);
+            if (row === undefined) return;
             stop();
-            resolve();
+            resolve(row._id);
           },
           () => undefined,
         );
       }),
     );
     await hosted.mutation(forge, { vault, user: c.user });
-    await forgedSeen;
+    const forgedRow = await forgedSeen;
     await bounded(a.device.idle());
     stopRoster();
+
+    stage = "touched";
+    // A write to the membership row the deployment filed is no insert: it adds nobody
+    // (docs/spec/sync/keys.yaml, Added).
+    const touchedUsage = await measure(async () => {
+      await a.device.mutation(touch, { member: forgedRow });
+      await bounded(a.device.idle());
+    });
+    const touched = { appends: appends(touchedUsage), adds: await addsOf(vault, c.user) };
+    if (touched.appends !== 0 || touched.adds !== 0)
+      failures.push(
+        `touched: a write to the forged row appended ${touched.appends} times and the keyring holds ${touched.adds} Adds of C`,
+      );
+
+    stage = "unread";
+    // A run that reads a row the device does not hold and then inserts a membership refuses
+    // EMBEDDED_PENDING, on the device or on the deployment it was forwarded to, writing nothing.
+    const other =
+      text(await rosters.mutation(create, { run: `${run}-other` })) ??
+      verdict.fail("the deployment made no other vault");
+    let unread = "";
+    await measure(async () => {
+      try {
+        await a.device.mutation(addAfterRead, { vault, user: d.user, other });
+        unread = "added";
+      } catch (error) {
+        unread = code(error);
+      }
+      await bounded(a.device.idle());
+    });
+    const unreadRows = (await rosters.query(roster, { vault })) as Array<{ user: string }>;
+    const unreadAdds = await addsOf(vault, d.user);
+    if (unread !== "EMBEDDED_PENDING")
+      failures.push(`unread: the add after a withheld read answered ${unread}`);
+    if (unreadRows.some((row) => row.user === d.user) || unreadAdds !== 0)
+      failures.push(`unread: the refused add wrote D's row or left ${unreadAdds} Adds of D`);
+
+    stage = "restarted";
+    // The inviter commits D's membership offline and closes before anything is sent; reopened
+    // online, the owe its outbox holds appends exactly one Add of D and its one wrap.
+    let stopHeld = (): void => undefined;
+    await bounded(
+      new Promise<void>((resolve) => {
+        stopHeld = a.device.watch<Array<{ user: string }>>(
+          roster,
+          { vault },
+          (rows) => {
+            if (rows.some((row) => row.user === a.user)) resolve();
+          },
+          () => undefined,
+        );
+      }),
+    );
+    await a.device.online(false);
+    await bounded(a.device.mutation(add, { vault, user: d.user }));
+    stopHeld();
+    await a.device.close();
+    const reopenedWriter = new Replica(join(stores, `sealed-${run}-a`, "store.db"), url);
+    await reopenedWriter.open(true);
+    a.device = reopenedWriter;
+    const restartedUsage = await measure(async () => {
+      if (
+        !(await bounded(
+          new Promise<boolean>((resolve) =>
+            reopenedWriter.auth(() => Promise.resolve(a.token), resolve),
+          ),
+        ))
+      )
+        verdict.fail("a was not admitted again");
+      await bounded(reopenedWriter.idle());
+      await landed(vault, d);
+    });
+    const restarted = { appends: appends(restartedUsage), adds: await addsOf(vault, d.user) };
+    if (restarted.adds !== 1)
+      failures.push(`restarted: the keyring holds ${restarted.adds} Adds of D after a restart`);
 
     stage = "write";
     const pays: Pay[] = Array.from({ length: scale }, (_, n) => ({
@@ -439,6 +616,9 @@ export class SealedCheck {
       envelope,
       pending,
       usage: { created, added, sealed, plain },
+      exact,
+      touched,
+      restarted,
       perWrite: {
         sealed: push(sealed),
         plain: push(plain),

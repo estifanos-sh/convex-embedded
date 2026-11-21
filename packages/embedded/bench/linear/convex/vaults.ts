@@ -31,6 +31,27 @@ export const add = replicated.mutation({
 });
 
 /**
+ * Adds `user` to `vault` after reading the vault `other`, an argument naming a row the device need
+ * not hold: a run the deployment would decide, which inserts a membership and so refuses
+ * EMBEDDED_PENDING (docs/spec/sync/keys.yaml, Added).
+ */
+export const addAfterRead = replicated.mutation({
+  args: { vault: v.id("vaults"), user: v.string(), other: v.id("vaults") },
+  handler: async (ctx, { vault, user, other }) => {
+    await ctx.db.get(other);
+    await ctx.db.insert("vaultMembers", { vault, user });
+  },
+});
+
+/** Marks `member` seen: a write to a membership row, which adds nobody. */
+export const touch = replicated.mutation({
+  args: { member: v.id("vaultMembers") },
+  handler: async (ctx, { member }) => {
+    await ctx.db.patch(member, { seen: true });
+  },
+});
+
+/**
  * The deployment's own insert of a membership row, which no member's device wrote: the forgery
  * the `sealed` check makes, which wraps nobody (docs/spec/sync/keys.yaml, Added).
  */

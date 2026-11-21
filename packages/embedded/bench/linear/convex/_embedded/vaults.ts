@@ -22,12 +22,14 @@ export const { replicated, revisions } = new Module<typeof schema>({
   manifest: {
     vaults: {
       add: "mutation",
+      addAfterRead: "mutation",
       create: "mutation",
       forge: "mutation",
       ledger: "mutation",
       list: "query",
       members: "query",
       named: "query",
+      touch: "mutation",
       write: "mutation",
     },
   },
