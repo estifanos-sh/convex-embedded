@@ -882,6 +882,8 @@ impl Session<'_, '_> {
                 ));
             }
             inputs.deleted = overlay.deleted;
+            inputs.staged.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+            inputs.deleted.sort_unstable();
         }
         Ok(inputs)
     }
