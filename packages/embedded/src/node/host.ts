@@ -11,6 +11,7 @@ import {
 } from "../lib/error";
 import { Artifact, type Dialed } from "../storage/artifact";
 import { NativeStore } from "../storage/native";
+import type { Labeled } from "../../../../docs/spec/sync/keys.yaml";
 import { record, text } from "../lib/record";
 import type { StoreSchema } from "../storage/types";
 import type { ThreadHost } from "./thread";
@@ -63,6 +64,15 @@ export function decodeThreadData(input: unknown): ThreadData | undefined {
  * How a Node or Bun worker thread reaches its store: the addon it loaded, `ws` sockets and
  * `node:http` transfers, and the application its main thread named.
  */
+/** The platform names a device's label gives ({@link Labeled}). */
+const PLATFORMS: Partial<Record<NodeJS.Platform, string>> = {
+  darwin: "macOS",
+  linux: "Linux",
+  win32: "Windows",
+  freebsd: "FreeBSD",
+  android: "Android",
+};
+
 export class NativeHost implements ThreadHost {
   readonly performers = { dialer: new WsDialer(), transfer: new NodeTransfer() };
 
@@ -109,6 +119,7 @@ export class NativeHost implements ThreadHost {
       this.artifact.module.Store,
       path,
       new FileSlot(path),
+      `${process.versions.bun === undefined ? "Node" : "Bun"} on ${PLATFORMS[process.platform] ?? process.platform}`,
       path,
       EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
       this.artifact.module.Endpoint,

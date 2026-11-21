@@ -367,13 +367,15 @@ extension Wire {
     var schemaHash: String
     var moduleGraphHash: String
     var contractId: String
+    var label: String
 
-    init(url: String, convexClientHeader: String? = nil, schemaHash: String, moduleGraphHash: String, contractId: String) {
+    init(url: String, convexClientHeader: String? = nil, schemaHash: String, moduleGraphHash: String, contractId: String, label: String) {
       self.url = url
       self.convexClientHeader = convexClientHeader
       self.schemaHash = schemaHash
       self.moduleGraphHash = moduleGraphHash
       self.contractId = contractId
+      self.label = label
     }
   }
 
@@ -1580,6 +1582,7 @@ extension Wire {
     out.str(value.schemaHash)
     out.str(value.moduleGraphHash)
     out.str(value.contractId)
+    out.str(value.label)
   }
 
   static func readRemoteOptions(_ input: Reader) throws -> RemoteOptions {
@@ -1588,7 +1591,8 @@ extension Wire {
     let f_schemaHash = try input.str()
     let f_moduleGraphHash = try input.str()
     let f_contractId = try input.str()
-    return RemoteOptions(url: f_url, convexClientHeader: f_convexClientHeader, schemaHash: f_schemaHash, moduleGraphHash: f_moduleGraphHash, contractId: f_contractId)
+    let f_label = try input.str()
+    return RemoteOptions(url: f_url, convexClientHeader: f_convexClientHeader, schemaHash: f_schemaHash, moduleGraphHash: f_moduleGraphHash, contractId: f_contractId, label: f_label)
   }
 
   static func writeReroot(_ out: Writer, _ value: Reroot) throws {

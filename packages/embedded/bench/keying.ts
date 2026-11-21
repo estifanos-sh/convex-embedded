@@ -32,7 +32,13 @@ export class Keying {
     writeInput(start, {
       kind: "start",
       call: 0,
-      options: { url: this.deployment, schemaHash: "", moduleGraphHash: "", contractId: "" },
+      options: {
+        url: this.deployment,
+        schemaHash: "",
+        moduleGraphHash: "",
+        contractId: "",
+        label: "Bench",
+      },
     });
     let effects = this.effects(exchange(start.finish()));
     for (;;) {

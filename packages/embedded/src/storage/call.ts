@@ -202,6 +202,7 @@ export interface RemoteOptions {
   schemaHash: string;
   moduleGraphHash: string;
   contractId: string;
+  label: string;
 }
 export interface Reroot {
   table: string;
@@ -1105,6 +1106,7 @@ function writeRemoteOptions(out: Writer, value: RemoteOptions): void {
   out.str(value.schemaHash);
   out.str(value.moduleGraphHash);
   out.str(value.contractId);
+  out.str(value.label);
 }
 function readReroot(input: Reader): Reroot {
   const $table = input.str();

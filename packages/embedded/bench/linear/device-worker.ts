@@ -280,6 +280,7 @@ class DeviceHost implements ThreadHost {
       },
       path,
       new FileSlot(path),
+      "Bench",
       path,
       EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
       this.endpoints(),

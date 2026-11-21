@@ -51,7 +51,7 @@ class Counted implements CoreAddon {
 export class IngressCost {
   static async run(turns: number): Promise<Counts> {
     const addon = new Counted();
-    const loop = new Loop(addon, new Host(new FileSlot(tmpdir())));
+    const loop = new Loop(addon, new Host("Bench", new FileSlot(tmpdir())));
     const copy = Uint8Array.prototype.copyWithin;
     let moves = 0;
     Uint8Array.prototype.copyWithin = function (this: Uint8Array, ...args) {

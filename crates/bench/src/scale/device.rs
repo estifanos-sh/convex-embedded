@@ -1774,5 +1774,6 @@ pub(super) fn remote_options(root: &str) -> Result<binding::RemoteOptions, Strin
         schema_hash: manifest.schema.hex(),
         module_graph_hash: manifest.graph.hex(),
         contract_id: storage::CURRENT_WIRE_CONTRACT_ID.to_owned(),
+        label: "Bench".to_owned(),
     })
 }

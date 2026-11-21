@@ -28,6 +28,7 @@ use storage::{
 use value::{Digest, Hex, Value, Writer};
 
 mod attacks;
+mod linked;
 mod succession;
 
 const TABLE: &str = "vaults";
@@ -63,7 +64,8 @@ impl Account {
         Self::with(entropy, user, 0)
     }
 
-    /// An account whose first device added `others` more before its first key.
+    /// An account whose first device added `others` more before its first key, then sealed its
+    /// link under it (docs/spec/sync/keys.yaml, Linked).
     fn with(entropy: &mut Entropy, user: &str, others: usize) -> Result<Self, SealError> {
         let seed = entropy.draw();
         let device = Device::new(&seed)?;
@@ -123,6 +125,26 @@ impl Account {
                 prev: None,
             },
         )?);
+        let root = log
+            .first()
+            .ok_or(SealError::Malformed("an account with no root"))?
+            .digest()?;
+        let code = seal::Code::fresh(entropy);
+        let link = code.member(&root, Kind::Link)?;
+        let (nonce, sealed) = code.seal(entropy, &root, &key, &link.key())?;
+        let prev = log
+            .last()
+            .ok_or(SealError::Malformed("an account with no key"))?
+            .digest()?;
+        log.push(Entry::signed(
+            &device,
+            prev,
+            Op::Linked {
+                key: link.key(),
+                nonce,
+                sealed,
+            },
+        )?);
         Ok(Self {
             seed,
             device,
@@ -150,6 +172,14 @@ impl Account {
             .digest()
     }
 
+    /// The link member its log's `Linked` names.
+    fn link(&self) -> Option<[u8; 32]> {
+        self.log.iter().find_map(|entry| match entry.body.op {
+            Op::Linked { key, .. } => Some(key),
+            _ => None,
+        })
+    }
+
     /// Its log as a store holds it, and, for the device's own account, its wrap.
     fn held(
         &self,
@@ -171,14 +201,17 @@ impl Account {
             })
             .collect();
         filed.sort_by_key(|each| each.member);
-        let last = self.log.len() - 1;
+        let last = self
+            .log
+            .iter()
+            .rposition(|entry| matches!(entry.body.op, Op::Key { .. }));
         let entries = self
             .log
             .iter()
             .enumerate()
             .map(|(at, entry)| KeyringEntry {
                 bytes: encoded(entry, Entry::encode),
-                recipients: if at == last {
+                recipients: if Some(at) == last {
                     filed.clone()
                 } else {
                     Vec::new()
@@ -2123,7 +2156,7 @@ fn rotations(lines: &mut Vec<String>) -> Result<bool, String> {
     let expected = |k: usize| u64::try_from(k).unwrap_or(u64::MAX);
     let holds = |counted: &Rotation, k: usize| {
         counted.appends == 1 + expected(k)
-            && counted.entries == 2 + expected(k)
+            && counted.entries == 4 + expected(k)
             && counted.remaining == expected(k)
             && counted.member == expected(k)
             && counted.removed == 0
@@ -2281,9 +2314,22 @@ fn followed(seed: Digest) -> Result<Followed, String> {
         .ok_or("an account with no entries")?
         .digest()
         .map_err(fail)?;
-    let rekey = Entry::signed(
+    let linked = member.link().ok_or("an account with no link")?;
+    // docs/spec/sync/keys.yaml, Linked: a rotation removes the link it held before its `Key`.
+    let unlinked = Entry::signed(
         &member.device,
         tip,
+        Op::Remove {
+            member: Member {
+                kind: Kind::Link,
+                key: linked,
+            },
+        },
+    )
+    .map_err(fail)?;
+    let rekey = Entry::signed(
+        &member.device,
+        unlinked.digest().map_err(fail)?,
         Op::Key {
             id: *fresh.id(),
             recipient: public,
@@ -2299,13 +2345,19 @@ fn followed(seed: Digest) -> Result<Followed, String> {
         "recipient",
         Value::Bytes(member.device.holder().public().to_vec()),
     );
+    let mut removal = value::Object::with_capacity(2);
+    removal.insert("at", number(member.log.len()));
+    removal.insert("bytes", Value::Bytes(encoded(&unlinked, Entry::encode)));
     let mut entry = value::Object::with_capacity(3);
-    entry.insert("at", number(member.log.len()));
+    entry.insert("at", number(member.log.len() + 1));
     entry.insert("bytes", Value::Bytes(encoded(&rekey, Entry::encode)));
     entry.insert("recipients", Value::Array(vec![Value::Object(recipient)]));
     let mut answer = value::Object::with_capacity(2);
-    answer.insert("length", number(member.log.len() + 1));
-    answer.insert("entries", Value::Array(vec![Value::Object(entry)]));
+    answer.insert("length", number(member.log.len() + 2));
+    answer.insert(
+        "entries",
+        Value::Array(vec![Value::Object(removal), Value::Object(entry)]),
+    );
     keys.answer(vec![remote::KeyringAnswer::Read {
         key: format!("entries:{account}"),
         result: Ok(Value::Object(answer)),
@@ -2598,6 +2650,7 @@ pub(crate) fn run() -> Result<Vec<String>, String> {
     pass &= rotations(&mut lines)?;
     pass &= attacks::run(&mut lines)?;
     pass &= succession::run(&mut lines)?;
+    pass &= linked::run(&mut lines)?;
     for (name, unit, n, m, flat) in rows {
         let held = if flat { n == m } else { m <= 11 * n.max(1) };
         pass &= held;

@@ -19,6 +19,8 @@ import { PrimedDialer } from "../worker/dialer";
 import type { InitRequest, RemoteInit, WorkerResponse } from "../worker/protocol";
 import { Worker, type WorkerBundle, type WorkerPage } from "../worker/runtime";
 import type { DownAtStart } from "../../../../docs/spec/sync/driver.yaml";
+import type { Labeled } from "../../../../docs/spec/sync/keys.yaml";
+import { record, text } from "../lib/record";
 
 /** Where the runtime's store lives, what it runs on, and the page it reports to. */
 export interface WorkerStorage {
@@ -198,6 +200,7 @@ export class BrowserWorker {
         wasm.artifact.module.Store,
         storagePath,
         new BrowserSlot(storagePath),
+        browserLabel(),
         storagePath,
         EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
         wasm.artifact.module.Endpoint,
@@ -235,4 +238,22 @@ export class BrowserWorker {
       throw error;
     }
   }
+}
+
+/**
+ * The browser's label of this device ({@link Labeled}): its brand and platform from the user-agent
+ * client hints where the browser gives them, the brand Chromium names itself beside its real one
+ * passed over, and a bare "Browser" where it gives none.
+ */
+function browserLabel(): string {
+  const hints: unknown = Reflect.get(navigator, "userAgentData");
+  const platform = record(hints)?.platform;
+  const brands = record(hints)?.brands;
+  const named = Array.isArray(brands)
+    ? brands
+        .map((each: unknown) => text(record(each)?.brand))
+        .filter((brand) => brand !== undefined && !/not.?a.?brand|chromium/i.test(brand))
+    : [];
+  const brand = named[0] ?? "Browser";
+  return typeof platform === "string" && platform !== "" ? `${brand} on ${platform}` : brand;
 }

@@ -207,17 +207,18 @@ export class NativeStore implements StoreBinding {
     };
   }
 
-  /** Opens the store `name`, its key and its device keys kept in `slot`. */
+  /** Opens the store `name`, its key and its device keys kept in `slot`, the device `label`led. */
   static async open(
     Store: NativeArtifactStore,
     name: string,
     slot: Slot,
+    label: string,
     selectorKey?: string,
     defaultIdentityKey?: string,
     endpoints?: NativeEndpoints,
   ): Promise<NativeStore> {
     try {
-      const host = new Host(slot, endpoints);
+      const host = new Host(label, slot, endpoints);
       const entropy = crypto.getRandomValues(new Uint8Array(32));
       const key = await NativeStore.key(slot, name);
       try {
@@ -271,6 +272,7 @@ export class NativeStore implements StoreBinding {
       schemaHash: options.schemaHash,
       moduleGraphHash: options.moduleGraphHash,
       contractId: options.contractId,
+      label: this.host.label,
       ...(options.convexClientHeader === undefined
         ? {}
         : { convexClientHeader: options.convexClientHeader }),

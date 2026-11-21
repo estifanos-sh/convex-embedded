@@ -98,6 +98,8 @@ pub(crate) struct Sealer {
     /// docs/spec/sync/keys.yaml, Added: each membership row this device was delivered, by table
     /// and hosted id, and the audience row and user it names.
     members: BTreeMap<(String, String), (String, String)>,
+    /// The host's label of this device its last `start` named.
+    label: String,
 }
 
 /// The refusal of a call whose sealed argument to the audience row `row` of `table` stayed
@@ -181,6 +183,14 @@ impl Sealer {
         }
     }
 
+    /// The host's label of this device a `start` named (docs/spec/sync/keys.yaml, Labeled).
+    pub(crate) fn label(&mut self, label: &str) {
+        label.clone_into(&mut self.label);
+        if let Some(keys) = self.keys.as_mut() {
+            keys.label(label);
+        }
+    }
+
     /// Whether the schema seals anything, without which nothing here runs.
     pub(crate) fn sealing(&self) -> bool {
         !self.fields.is_empty()
@@ -217,6 +227,9 @@ impl Sealer {
             return false;
         };
         self.keys = Keys::load(partition, user, seed, held).ok();
+        if let Some(keys) = self.keys.as_mut() {
+            keys.label(&self.label);
+        }
         self.queued(store);
         self.keys.is_some()
     }

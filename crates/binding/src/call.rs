@@ -1113,6 +1113,7 @@ pub struct RemoteOptions {
     pub schema_hash: String,
     pub module_graph_hash: String,
     pub contract_id: String,
+    pub label: String,
 }
 
 impl RemoteOptions {
@@ -1124,6 +1125,7 @@ impl RemoteOptions {
         out.str(&self.schema_hash);
         out.str(&self.module_graph_hash);
         out.str(&self.contract_id);
+        out.str(&self.label);
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
@@ -1133,6 +1135,7 @@ impl RemoteOptions {
             schema_hash: input.str()?,
             module_graph_hash: input.str()?,
             contract_id: input.str()?,
+            label: input.str()?,
         })
     }
 }

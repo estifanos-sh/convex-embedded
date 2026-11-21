@@ -538,6 +538,7 @@ internal class Device private constructor(
                 schemaHash = schemaHash,
                 moduleGraphHash = moduleGraphHash,
                 contractId = Contract.WIRE,
+                label = "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}",
                 convexClientHeader = deployment.clientId,
               ),
             )

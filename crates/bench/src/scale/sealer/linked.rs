@@ -1,0 +1,251 @@
+//! The `sealer` row's links: the account root a first device appends, its link shown from its log
+//! and its label opened; the link a device owes when its log holds none it shows; and the link a
+//! device's removal replaces, each counted by what the device signed and appended
+//! (docs/spec/sync/keys.yaml, Linked, Labeled).
+
+use seal::layout::{Entry, Kind, Op, Wrap};
+use seal::{Code, Device, Entropy, Held, KEY_ID, Log, Recipient};
+use storage::{KeyringEntry, KeyringsHeld};
+use value::{Digest, Hex, Reader, Value};
+
+use super::{Account, copied, decoded, encoded, fail, head};
+use kernel::Sealing;
+
+/// No account but the one verified: an account log's rules read nothing held.
+struct Nothing;
+
+impl Held for Nothing {
+    fn account(&self, _: &Digest) -> Option<&Log> {
+        None
+    }
+
+    fn recipients(&self, _: &[u8; KEY_ID]) -> Option<&[Recipient]> {
+        None
+    }
+}
+
+#[derive(Default)]
+struct Linked {
+    entries: u64,
+    wraps: u64,
+    bytes: u64,
+    /// The first device's link opened from its root record, deriving its member, and the device
+    /// showing that code once the deployment answered the root.
+    shown: u64,
+    labeled: u64,
+    /// The entries a device appends when its log holds no link, a link deriving another member,
+    /// and a link it shows.
+    owed: u64,
+    sabotaged: u64,
+    kept: u64,
+    /// A removal's record: its ops in order, the removed link no member after it, and the next
+    /// link sealed under the generation the removal made.
+    ordered: u64,
+}
+
+fn entries(append: &remote::KeyringAppend) -> Result<Vec<Entry>, String> {
+    let Some(Value::Array(entries)) = append.args.get("entries") else {
+        return Err("an append with no entries".to_owned());
+    };
+    entries
+        .iter()
+        .map(|bytes| match bytes {
+            Value::Bytes(bytes) => decoded(bytes),
+            _ => Err("an entry that is not bytes".to_owned()),
+        })
+        .collect()
+}
+
+/// The wrap an append makes to `member`.
+fn wrap_to(append: &remote::KeyringAppend, member: &[u8; 32]) -> Result<Wrap, String> {
+    let Some(Value::Array(wraps)) = append.args.get("wraps") else {
+        return Err("an append with no wraps".to_owned());
+    };
+    let named = Hex::encode(member);
+    let bytes = wraps
+        .iter()
+        .find_map(|wrap| {
+            (wrap.get("member").and_then(Value::as_str) == Some(named.as_str()))
+                .then(|| match wrap.get("bytes") {
+                    Some(Value::Bytes(bytes)) => Some(bytes.clone()),
+                    _ => None,
+                })
+                .flatten()
+        })
+        .ok_or("no wrap to the member")?;
+    Wrap::decode(&mut Reader::new(&bytes)).map_err(|_| "a wrap's layout".to_owned())
+}
+
+fn first(entropy: &mut Entropy, linked: &mut Linked) -> Result<(), String> {
+    let seed: Digest = entropy.draw();
+    let device = Device::new(&seed).map_err(fail)?;
+    let mut keys = Sealing::load(&seed, "solo", KeyringsHeld::default())?;
+    keys.root()?;
+    let appends = keys.appends();
+    let append = appends.first().ok_or("no account root appended")?;
+    let log = entries(append)?;
+    linked.entries = u64::try_from(log.len()).unwrap_or(u64::MAX);
+    if let Some(Value::Array(wraps)) = append.args.get("wraps") {
+        linked.wraps = u64::try_from(wraps.len()).unwrap_or(u64::MAX);
+    }
+    linked.bytes =
+        u64::try_from(Value::Object(append.args.clone()).encode().len()).unwrap_or(u64::MAX);
+    let verified = Log::verify(&log, &Nothing).map_err(fail)?;
+    let root = *verified.root();
+    let (key, _) = verified
+        .unwrap(device.holder(), &wrap_to(append, &device.key())?)
+        .map_err(fail)?;
+    let code = verified
+        .coded()
+        .and_then(|coded| Code::open(&root, &key, &coded.key, &coded.nonce, &coded.sealed).ok());
+    linked.labeled = u64::from(verified.label(&device.key()).is_some_and(|label| {
+        seal::unlabel(&root, &key, &device.key(), &label.nonce, &label.sealed)
+            .is_ok_and(|text| text == "Bench")
+    }));
+    keys.answer(vec![remote::KeyringAnswer::Appended {
+        id: append.id,
+        result: head(append),
+    }]);
+    linked.shown = u64::from(code.is_some_and(|code| keys.shown() == Some(*code.bytes())));
+    Ok(())
+}
+
+/// The entries a device of `account` appends for its link, its own log's last entry replaced by
+/// `last` or, with none, dropped.
+fn owed(entropy: &mut Entropy, account: &Account, last: Option<Entry>) -> Result<u64, String> {
+    let mut held = KeyringsHeld::default();
+    account.held(entropy, true, &mut held).map_err(fail)?;
+    let (_, log) = held.logs.first_mut().ok_or("an account not held")?;
+    log.pop();
+    log.extend(last.map(|entry| KeyringEntry {
+        bytes: encoded(&entry, Entry::encode),
+        recipients: Vec::new(),
+    }));
+    let mut keys = Sealing::load(&account.seed, "owner", copied(&held))?;
+    keys.relink()?;
+    keys.appends()
+        .iter()
+        .map(|append| entries(append).map(|entries| entries.len()))
+        .sum::<Result<usize, String>>()
+        .map(|count| u64::try_from(count).unwrap_or(u64::MAX))
+}
+
+fn owing(entropy: &mut Entropy, linked: &mut Linked) -> Result<(), String> {
+    let account = Account::new(entropy, "owner").map_err(fail)?;
+    let root = account.root().map_err(fail)?;
+    linked.owed = owed(entropy, &account, None)?;
+    let other = Device::new(&entropy.draw()).map_err(fail)?.key();
+    let (nonce, sealed) = Code::fresh(entropy)
+        .seal(entropy, &root, &account.key, &other)
+        .map_err(fail)?;
+    let prev = account
+        .log
+        .get(account.log.len() - 2)
+        .ok_or("an account of one entry")?
+        .digest()
+        .map_err(fail)?;
+    let sabotage = Entry::signed(
+        &account.device,
+        prev,
+        Op::Linked {
+            key: other,
+            nonce,
+            sealed,
+        },
+    )
+    .map_err(fail)?;
+    linked.sabotaged = owed(entropy, &account, Some(sabotage))?;
+    let last = account.log.last().cloned();
+    linked.kept = owed(entropy, &account, last)?;
+    Ok(())
+}
+
+fn removal(entropy: &mut Entropy, linked: &mut Linked) -> Result<(), String> {
+    let account = Account::with(entropy, "owner", 1).map_err(fail)?;
+    let [(_, gone)] = account.others.as_slice() else {
+        return Err("an account of two devices".to_owned());
+    };
+    let mut held = KeyringsHeld::default();
+    account.held(entropy, true, &mut held).map_err(fail)?;
+    let mut keys = Sealing::load(&account.seed, "owner", held)?;
+    keys.revoke(&gone.key())?;
+    let appends = keys.appends();
+    let append = appends.first().ok_or("no removal appended")?;
+    let record = entries(append)?;
+    let held_link = account.link().ok_or("an account with no link")?;
+    let ops = matches!(
+        record.iter().map(|entry| &entry.body.op).collect::<Vec<_>>().as_slice(),
+        [
+            Op::Remove { member: removed },
+            Op::Remove { member: link },
+            Op::Key { .. },
+            Op::Linked { .. },
+        ] if removed.key == gone.key() && link.kind == Kind::Link && link.key == held_link
+    );
+    let mut log = account.log.clone();
+    log.extend(record);
+    linked.ordered = u64::from(
+        ops && Log::verify(&log, &Nothing).is_ok_and(|verified| {
+            verified.members().all(|member| member.key != held_link)
+                && verified.coded().map(|coded| coded.generation) == verified.newest()
+        }),
+    );
+    Ok(())
+}
+
+/// The links' gates and counted lines, and whether they hold.
+pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
+    let mut entropy = Entropy::new([16; 32]);
+    let mut linked = Linked::default();
+    first(&mut entropy, &mut linked)?;
+    owing(&mut entropy, &mut linked)?;
+    removal(&mut entropy, &mut linked)?;
+    let mut pass = true;
+    for (item, unit, at, bound, held) in [
+        (
+            "sealer: a first device's root record",
+            "entries",
+            linked.entries,
+            "= 4 (root, key, link, label), its link shown and its label opened",
+            linked.entries == 4 && linked.shown == 1 && linked.labeled == 1,
+        ),
+        (
+            "sealer: a link a device owes",
+            "entries",
+            linked.owed + linked.sabotaged,
+            "= 3: 1 with no link, 2 (the remove and the next) for a link deriving another member, 0 for one it shows",
+            linked.owed == 1 && linked.sabotaged == 2 && linked.kept == 0,
+        ),
+        (
+            "sealer: a removal replacing the link the removed device knew",
+            "records",
+            linked.ordered,
+            "= 1: remove, remove the link, key, the next link under that key",
+            linked.ordered == 1,
+        ),
+    ] {
+        pass &= held;
+        lines.push(super::super::gate(
+            item.to_owned(),
+            unit,
+            unit,
+            (1, 1),
+            (at, at),
+            bound,
+            held,
+        ));
+    }
+    lines.push(format!(
+        "sealer: links: a first device's root record {} entries, {} wraps, {} bytes encoded, its link shown {}, its label opened {}; owed with no link {}, with a link deriving another member {}, with a link it shows {}; a removal ordered {}",
+        linked.entries,
+        linked.wraps,
+        linked.bytes,
+        linked.shown,
+        linked.labeled,
+        linked.owed,
+        linked.sabotaged,
+        linked.kept,
+        linked.ordered,
+    ));
+    Ok(pass)
+}

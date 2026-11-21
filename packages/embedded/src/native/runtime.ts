@@ -1,4 +1,5 @@
-import { TurboModuleRegistry, type TurboModule } from "react-native";
+import { Platform, TurboModuleRegistry, type TurboModule } from "react-native";
+import type { Labeled } from "../../../../docs/spec/sync/keys.yaml";
 
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
 import { EmbeddedError, storageError } from "../lib/error";
@@ -106,7 +107,7 @@ export class MobileRuntime {
    */
   async store(path: string, keychainAccessGroup?: string): Promise<NativeStore> {
     try {
-      const host = new Host();
+      const host = new Host(nativeLabel());
       const native = await StoreHandle.open(
         this.native,
         host,
@@ -120,3 +121,22 @@ export class MobileRuntime {
     }
   }
 }
+
+/**
+ * React Native's label of this device ({@link Labeled}): the idiom of an Apple device, or an
+ * Android device's maker and model.
+ */
+function nativeLabel(): string {
+  if (Platform.OS === "android")
+    return `${Platform.constants.Manufacturer} ${Platform.constants.Model}`;
+  if (Platform.OS === "ios") return IDIOMS[Platform.constants.interfaceIdiom] ?? "Apple device";
+  return Platform.OS;
+}
+
+const IDIOMS: Partial<Record<string, string>> = {
+  phone: "iPhone",
+  pad: "iPad",
+  mac: "Mac",
+  tv: "Apple TV",
+  vision: "Apple Vision Pro",
+};

@@ -243,6 +243,9 @@ export const BINDING_DECLARATION = {
         schemaHash: "str",
         moduleGraphHash: "str",
         contractId: "str",
+        // The host's label of this device, sealed to its account (docs/spec/sync/keys.yaml,
+        // Labeled): its model or browser and platform, never a host name.
+        label: "str",
       },
     },
     Reroot: { fields: { table: "str", id: "str", revId: "str" } },

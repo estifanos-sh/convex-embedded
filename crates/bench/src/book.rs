@@ -196,6 +196,7 @@ fn listening(core: &mut Core, step: &mut u32) -> Result<(), String> {
                     schema_hash: String::new(),
                     module_graph_hash: String::new(),
                     contract_id: String::new(),
+                    label: String::new(),
                 },
             },
         ],

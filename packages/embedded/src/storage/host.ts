@@ -10,6 +10,7 @@ import type {
   WatchHandler,
 } from "./types";
 import type { Slot } from "./slot";
+import type { Labeled } from "../../../../docs/spec/sync/keys.yaml";
 import type { NativeEndpoints, Shared } from "./peer";
 
 /**
@@ -50,7 +51,12 @@ export class Host {
    * platform under it performs the slot itself (React Native's module). `endpoints` opens the
    * endpoint a session links through; none where the artifact has no endpoint.
    */
+  /**
+   * `label` is the host's name of this device, its model or its browser or runtime and platform
+   * and never a host name, which its account seals ({@link Labeled}).
+   */
   constructor(
+    readonly label: string,
     readonly slot?: Slot,
     readonly endpoints?: NativeEndpoints,
   ) {}

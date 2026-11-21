@@ -126,7 +126,7 @@ export class PublishCost {
    * URLs were minted.
    */
   static async race(rows: number): Promise<{ revoked: number; kept: number }> {
-    const host = new Host(new FileSlot(tmpdir()));
+    const host = new Host("Bench", new FileSlot(tmpdir()));
     const live = new Set<string>();
     const store = PublishCost.store(
       { decodes: 0, names: 0, reads: 0, bytes: 0, holds: 0, releases: 0 },

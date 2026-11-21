@@ -7,7 +7,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use seal::layout::{Entry, Kind, Member, Name, Op, Sender, Wrap};
-use seal::{Bound, Device, Entropy, HANDLE, Held, Holder, KEY_ID, Key, Log, Place, Recipient};
+use seal::{
+    Bound, Code, Device, Entropy, HANDLE, Held, Holder, KEY_ID, Key, Log, Place, Recipient,
+};
 use storage::{
     EmbeddedStore, KeyringEntry, KeyringOwed, KeyringPin, KeyringRecipient, KeyringSender,
     KeyringUnsent, KeyringWrap, KeyringsHeld, StorageError,
@@ -480,6 +482,11 @@ pub(crate) struct Keys {
     account_wrapped: bool,
     /// What this device signed or the deployment answered since the store last kept it.
     unkept: KeyringsHeld,
+    /// The host's label of this device, which its account's root or link record seals
+    /// (docs/spec/sync/keys.yaml, Labeled).
+    label: String,
+    /// The account tip at which this device last found a link it shows, none since it moved.
+    shows: Option<Digest>,
     /// Counted work at open (docs/spec/sync/keys.yaml, Held).
     pub(crate) counted: Counted,
 }
@@ -645,8 +652,15 @@ impl Keys {
             account_wraps: BTreeMap::new(),
             account_wrapped: false,
             unkept: KeyringsHeld::default(),
+            label: String::new(),
+            shows: None,
             counted: Counted::default(),
         }
+    }
+
+    /// The host's label of this device, as its `start` named it.
+    pub(crate) fn label(&mut self, label: &str) {
+        label.clone_into(&mut self.label);
     }
 
     /// The keys `held` holds for `partition`, every log verified once and every generation this
@@ -1925,7 +1939,9 @@ impl Keys {
         Ok(out)
     }
 
-    /// Roots this user's account: its root naming this device, and a first key wrapped to it.
+    /// Roots this user's account in one append: its root naming this device, a first key wrapped
+    /// to it, the account's link sealed under that key and wrapped it, and this device's label
+    /// (docs/spec/sync/keys.yaml, Linked, Labeled).
     fn root_account(&mut self, entropy: &mut Entropy) -> Result<(), seal::SealError> {
         let device = self.device.key();
         let mut entries = Vec::new();
@@ -1955,14 +1971,23 @@ impl Keys {
             },
             recipient,
         }])?;
+        let (linked, link_wrap) = self.linking(entropy, &root, &key)?;
+        let (label_nonce, label) = seal::label(entropy, &root, &key, &device, &self.label)?;
         bytes.extend(self.signed(
             &mut entries,
-            vec![Op::Key {
-                id: *key.id(),
-                recipient: *holder.public(),
-                members,
-                prev: None,
-            }],
+            vec![
+                Op::Key {
+                    id: *key.id(),
+                    recipient: *holder.public(),
+                    members,
+                    prev: None,
+                },
+                linked,
+                Op::Labeled {
+                    nonce: label_nonce,
+                    sealed: label,
+                },
+            ],
         )?);
         let wrap = seal::wrap(entropy, &root, &recipient, &key)?;
         self.counted.wrapped += 1;
@@ -1990,13 +2015,10 @@ impl Keys {
             recipient,
             bytes: encoded(&wrap, Wrap::encode),
         };
-        let wraps = vec![Self::wrap_row(
-            key.id(),
-            Kind::Device,
-            &device,
-            &recipient,
-            &wrap,
-        )];
+        let wraps = vec![
+            Self::wrap_row(key.id(), Kind::Device, &device, &recipient, &wrap),
+            link_wrap,
+        ];
         let tip = entries
             .last()
             .ok_or(seal::SealError::Malformed("an account with no key"))?
@@ -2547,10 +2569,10 @@ impl Keys {
         Ok(moved)
     }
 
-    /// docs/spec/sync/keys.yaml, Generation: the `Remove` of this account's device `device` and a
-    /// fresh generation of the account, linked to the one it replaces and wrapped to every
-    /// remaining member, in one append; each audience the account reads is re-keyed once the
-    /// deployment orders it.
+    /// docs/spec/sync/keys.yaml, Generation and Linked: the `Remove` of this account's device
+    /// `device`, the `Remove` of the link it knew, a fresh generation of the account linked to the
+    /// one it replaces and wrapped to every remaining member, and the next link sealed under it,
+    /// in one append; each audience the account reads is re-keyed once the deployment orders it.
     #[cfg_attr(
         not(feature = "bench"),
         expect(
@@ -2593,7 +2615,12 @@ impl Keys {
             return Ok(false);
         }
         let mut recipients = Vec::new();
+        let mut known = None;
         for member in log.members().filter(|member| member.key != *device) {
+            if member.kind == Kind::Link {
+                known = Some(member);
+                continue;
+            }
             let recipient = seal::agreement(&member.key)?;
             recipients.push(Recipient { member, recipient });
         }
@@ -2603,18 +2630,18 @@ impl Keys {
         let prev = ring.tip().ok_or(seal::SealError::Malformed("a tip"))?;
         let held = ring.length();
         let mut entries: Vec<Entry> = ring.entries.last().cloned().into_iter().collect();
-        let bytes = self.signed(
-            &mut entries,
-            vec![
-                Op::Remove { member: gone },
-                Op::Key {
-                    id: *key.id(),
-                    recipient: *holder.public(),
-                    members: seal::committed(&recipients)?,
-                    prev: Some(link),
-                },
-            ],
-        )?;
+        let mut ops = vec![Op::Remove { member: gone }];
+        ops.extend(known.map(|member| Op::Remove { member }));
+        let at = ops.len();
+        ops.push(Op::Key {
+            id: *key.id(),
+            recipient: *holder.public(),
+            members: seal::committed(&recipients)?,
+            prev: Some(link),
+        });
+        let (linked, link_wrap) = self.linking(entropy, &root, &key)?;
+        ops.push(linked);
+        let bytes = self.signed(&mut entries, ops)?;
         let tip = entries
             .last()
             .ok_or(seal::SealError::Malformed("a removal"))?
@@ -2641,6 +2668,7 @@ impl Keys {
                 &wrap,
             ));
         }
+        wraps.push(link_wrap);
         let filed: Vec<KeyringRecipient> = recipients
             .iter()
             .map(|each| KeyringRecipient {
@@ -2649,16 +2677,19 @@ impl Keys {
                 recipient: each.recipient,
             })
             .collect();
-        let stored = vec![
-            KeyringEntry {
-                bytes: bytes.first().cloned().unwrap_or_default(),
-                recipients: Vec::new(),
-            },
-            KeyringEntry {
-                bytes: bytes.last().cloned().unwrap_or_default(),
-                recipients: filed,
-            },
-        ];
+        let mut filed = Some(filed);
+        let stored = bytes
+            .iter()
+            .enumerate()
+            .map(|(index, entry)| KeyringEntry {
+                bytes: entry.clone(),
+                recipients: if index == at {
+                    filed.take().unwrap_or_default()
+                } else {
+                    Vec::new()
+                },
+            })
+            .collect();
         let length = held + u64::try_from(bytes.len()).unwrap_or(u64::MAX);
         let appended = self.append(Some(&root), bytes, wraps, Vec::new());
         self.proposals.insert(appended, root);
@@ -2672,6 +2703,123 @@ impl Keys {
                 owed: Vec::new(),
                 rekeyed: own_wrap.map(|wrap| (key, holder, wrap)),
                 rekeys: true,
+            });
+        }
+        Ok(true)
+    }
+
+    /// docs/spec/sync/keys.yaml, Linked: this account's current link code, shown only once it opens
+    /// under the generation it is sealed under, reached from the newest through each `Key`'s link,
+    /// and derives the member its entry names.
+    fn shown(&self) -> Option<Code> {
+        let account = self.account.as_ref()?;
+        let (newest, _) = account.opened.as_ref()?;
+        let log = self.holdings.accounts.get(&account.root)?;
+        let coded = log.coded()?;
+        let mut at = log.newest()?;
+        if log.generation(at)?.0 != newest.id() {
+            return None;
+        }
+        let mut key = newest.clone();
+        while at > coded.generation {
+            let older = *log.generation(at - 1)?.0;
+            key = seal::unlink(&account.root, &key, log.link(at)?, &older).ok()?;
+            at -= 1;
+        }
+        Code::open(&account.root, &key, &coded.key, &coded.nonce, &coded.sealed).ok()
+    }
+
+    /// docs/spec/sync/keys.yaml, Linked: a fresh link code's `Linked` entry, the code sealed under
+    /// `key`, and the wrap of `key` to the member it derives; the code itself is never kept, for
+    /// the log holds it.
+    fn linking(
+        &mut self,
+        entropy: &mut Entropy,
+        root: &Digest,
+        key: &Key,
+    ) -> Result<(Op, Value), seal::SealError> {
+        let code = Code::fresh(entropy);
+        let link = code.member(root, Kind::Link)?;
+        let (nonce, sealed) = code.seal(entropy, root, key, &link.key())?;
+        let recipient = *link.holder().public();
+        let wrap = seal::wrap(entropy, root, &recipient, key)?;
+        self.counted.wrapped += 1;
+        let row = Self::wrap_row(key.id(), Kind::Link, &link.key(), &recipient, &wrap);
+        Ok((
+            Op::Linked {
+                key: link.key(),
+                nonce,
+                sealed,
+            },
+            row,
+        ))
+    }
+
+    /// docs/spec/sync/keys.yaml, Linked: a device holding its account's newest generation and no
+    /// link it can show appends the `Remove` of the link held and a `Linked` of a fresh one, the
+    /// newest generation wrapped to it, once its log is settled; a tip it found a link at is
+    /// not opened again until the log moves.
+    fn relink(&mut self, entropy: &mut Entropy) -> Result<bool, seal::SealError> {
+        if self.stale() {
+            return Ok(false);
+        }
+        let Some(Account {
+            root,
+            opened: Some((key, _)),
+            ..
+        }) = &self.account
+        else {
+            return Ok(false);
+        };
+        let (root, key) = (*root, key.clone());
+        let (Some(ring), Some(log)) = (self.rings.get(&root), self.holdings.accounts.get(&root))
+        else {
+            return Ok(false);
+        };
+        let tip = *log.tip();
+        if self.shows == Some(tip) || !ring.settled(log.length()) {
+            return Ok(false);
+        }
+        if self.shown().is_some() {
+            self.shows = Some(tip);
+            return Ok(false);
+        }
+        let known = log.members().find(|member| member.kind == Kind::Link);
+        let prev = ring.tip().ok_or(seal::SealError::Malformed("a tip"))?;
+        let held = ring.length();
+        let mut entries: Vec<Entry> = ring.entries.last().cloned().into_iter().collect();
+        let mut ops: Vec<Op> = known
+            .map(|member| Op::Remove { member })
+            .into_iter()
+            .collect();
+        let (linked, link_wrap) = self.linking(entropy, &root, &key)?;
+        ops.push(linked);
+        let bytes = self.signed(&mut entries, ops)?;
+        let tip = entries
+            .last()
+            .ok_or(seal::SealError::Malformed("a link"))?
+            .digest()?;
+        let wraps = vec![link_wrap];
+        let stored = bytes
+            .iter()
+            .map(|entry| KeyringEntry {
+                bytes: entry.clone(),
+                recipients: Vec::new(),
+            })
+            .collect();
+        let length = held + u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+        let appended = self.append(Some(&root), bytes, wraps, Vec::new());
+        self.proposals.insert(appended, root);
+        if let Some(ring) = self.rings.get_mut(&root) {
+            ring.proposed = Some(Proposed {
+                id: appended,
+                prev,
+                tip,
+                length,
+                entries: stored,
+                owed: Vec::new(),
+                rekeyed: None,
+                rekeys: false,
             });
         }
         Ok(true)
@@ -3740,6 +3888,7 @@ impl Keys {
         }
         moved |= self.add(store, entropy).unwrap_or(false);
         moved |= self.rekey_stale(entropy).unwrap_or(false);
+        moved |= self.relink(entropy).unwrap_or(false);
         moved |= self.reroot(entropy).unwrap_or(false);
         self.keep(store)?;
         Ok(moved)
@@ -3798,8 +3947,9 @@ impl Bench {
     /// A seed that is not a device key.
     pub fn load(seed: &[u8; 32], user: &str, held: KeyringsHeld) -> Result<Self, String> {
         let seed = seal::Seed::take(seed.to_vec()).ok_or("a seed of 32 bytes")?;
-        let keys = Keys::load("bench".to_owned(), user.to_owned(), &seed, held)
+        let mut keys = Keys::load("bench".to_owned(), user.to_owned(), &seed, held)
             .map_err(|error| error.to_string())?;
+        keys.label("Bench");
         Ok(Self {
             keys,
             entropy: Entropy::new(*seed.bytes()),
@@ -4043,6 +4193,22 @@ impl Bench {
         self.keys
             .revoke(&mut self.entropy, device)
             .map_err(|error| error.to_string())
+    }
+
+    /// Appends the link this account owes, as a turn does (docs/spec/sync/keys.yaml, Linked).
+    ///
+    /// # Errors
+    /// A link the keys could not sign.
+    pub fn relink(&mut self) -> Result<bool, String> {
+        self.keys
+            .relink(&mut self.entropy)
+            .map_err(|error| error.to_string())
+    }
+
+    /// The link code this device shows, none while its account's log holds none it opens.
+    #[must_use]
+    pub fn shown(&self) -> Option<[u8; seal::CODE]> {
+        self.keys.shown().map(|code| *code.bytes())
     }
 
     /// Re-keys each audience wrapped to an older generation of this account, as a turn does.

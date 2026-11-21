@@ -29,6 +29,21 @@ typealias TokenSource = (_ refresh: Bool) async throws -> String?
 /// them and takes every event that reaches it (sockets, transfers, the application's calls). No
 /// state of the class is touched off that queue.
 final class Device: CorePerformer, @unchecked Sendable {
+  /// The host's label of this device, which its account seals (docs/spec/sync/keys.yaml,
+  /// Labeled): the family its model identifier names ("iPhone", "iPad"), a simulator's the one it
+  /// simulates, and "Mac" where the identifier names none. Read through `uname`, which no actor
+  /// isolates.
+  static var label: String {
+    var info = utsname()
+    uname(&info)
+    let machine = withUnsafeBytes(of: &info.machine) {
+      String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self)
+    }
+    let model = ProcessInfo.processInfo.environment["SIMULATOR_MODEL_IDENTIFIER"] ?? machine
+    let family = String(model.prefix { $0.isLetter })
+    return family.isEmpty || family == "arm" || family == "x" ? "Mac" : family
+  }
+
   enum State {
     case open
     case closed(Error?)
@@ -259,7 +274,7 @@ final class Device: CorePerformer, @unchecked Sendable {
                 options: Wire.RemoteOptions(
                   url: deployment.url, convexClientHeader: deployment.clientId,
                   schemaHash: placed.schema, moduleGraphHash: placed.graph,
-                  contractId: Wire.Contract.wire))
+                  contractId: Wire.Contract.wire, label: Device.label))
             }, answered: settle(2))
         }
       }
