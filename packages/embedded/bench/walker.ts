@@ -52,6 +52,8 @@
  *   `m` and `10m` mark stretches, as `walker/finds.ts` does (G6, G7);
  * - `collected` counts the tombstones each step of a collect pass clearing `d` and `10d`
  *   documents a field walks, as `walker/collected.ts` does (G2);
+ * - `backlog` counts the documents the fold passes read over `b` and `10b` rendered rows past
+ *   the cursor, as `walker/backlog.ts` does (3d);
  * - `written` counts what a shared run of `r` and `10r` records patching one row touches a
  *   record, as `walker/written.ts` does (S3);
  * - `split` opens a page whose rows exceed one transaction's reads or one return and reads its
@@ -86,6 +88,7 @@ import { SliceCost } from "./walker/sliced";
 import { PreparedCost } from "./walker/prepared";
 import { FindCost } from "./walker/finds";
 import { CollectCost } from "./walker/collected";
+import { BacklogCost } from "./walker/backlog";
 import { WrittenCost } from "./walker/written";
 import { WalkCost } from "./walker/walkcost";
 import { WalkParity } from "./walker/walkparity";
@@ -208,6 +211,10 @@ if (command === "scale") {
   if (!flat) process.exitCode = 1;
 } else if (command === "collected") {
   const { lines, flat } = await CollectCost.lines();
+  for (const line of lines) process.stdout.write(`${line}\n`);
+  if (!flat) process.exitCode = 1;
+} else if (command === "backlog") {
+  const { lines, flat } = await BacklogCost.lines();
   for (const line of lines) process.stdout.write(`${line}\n`);
   if (!flat) process.exitCode = 1;
 } else if (command === "written") {

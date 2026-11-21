@@ -1484,6 +1484,7 @@ const scaleRace = async (prefix: string): Promise<void> => {
     ["walker prepared", "node", ["--no-warnings", walker, "prepared"]],
     ["walker finds", "node", ["--no-warnings", walker, "finds"]],
     ["walker collected", "node", ["--no-warnings", walker, "collected"]],
+    ["walker backlog", "node", ["--no-warnings", walker, "backlog"]],
     ["walker written", "node", ["--no-warnings", walker, "written"]],
     ["walker runs", "node", ["--no-warnings", walker, "runs"]],
     ["walker caught", "node", ["--no-warnings", walker, "caught"]],
