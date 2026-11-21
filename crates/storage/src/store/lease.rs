@@ -26,16 +26,12 @@ impl OwnerLease {
         }
         let file = owner_file(path_key)?;
         locked(&file)?;
-        let lease = Self {
-            file,
-            taken: AtomicU64::new(0),
-        };
-        lease.advance()?;
-        Ok(Some(lease))
+        Self::taken(file).map(Some)
     }
 
     /// The lease of the store at `path_key` if no one holds it, else refused `WouldBlock`: what a
-    /// delete takes, which never waits.
+    /// delete takes, which never waits. It moves the generation as an open does, so a store that
+    /// let the lease go while suspended learns its files were deleted under it.
     pub(super) fn try_take(path: &str, path_key: &str) -> Result<Option<Self>, StorageError> {
         if memory(path) {
             return Ok(None);
@@ -45,10 +41,17 @@ impl OwnerLease {
             TryLockError::WouldBlock => held(),
             TryLockError::Error(error) => StorageError::Owner(error),
         })?;
-        Ok(Some(Self {
+        Self::taken(file).map(Some)
+    }
+
+    /// The lease `file` was just locked for, its generation moved to this take's.
+    fn taken(file: File) -> Result<Self, StorageError> {
+        let lease = Self {
             file,
             taken: AtomicU64::new(0),
-        }))
+        };
+        lease.advance()?;
+        Ok(lease)
     }
 
     /// Lets the lease go while the store stays open, keeping the file it is taken again on

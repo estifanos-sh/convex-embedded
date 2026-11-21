@@ -99,6 +99,6 @@ retry reads as nothing done.
 ## Events
 
 An instance ends only by an event (failed sync, corrupt bytes, panic or trap, a throwing turn,
-another open's take of its lease while it was suspended (storage/owner.yaml, Suspended), its owner's
-close);
+another open's or a delete's take of its lease while it was suspended
+(storage/owner.yaml, Suspended), its owner's close);
 a slow store is waited for, and one that stops with no event hangs.

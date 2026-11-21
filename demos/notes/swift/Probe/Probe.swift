@@ -4,6 +4,7 @@ import Darwin
 import Observation
 import OSLog
 import SwiftUI
+import UIKit
 
 /// Built over `packages/swift` (`EMBEDDED`) and over the official convex-swift, through the API both share.
 @main
@@ -69,6 +70,7 @@ final class Probe {
 
   func run() async {
     mark("start", now - launched)
+    if step == "late" { await backgrounded() }
     let page: Page = await first(
       "documents:list", ["paginationOpts": ["numItems": 32.0, "cursor": nil] as [String: ConvexEncodable?]]
     ) { [weak self] in self?.rows = $0.page }
@@ -133,6 +135,22 @@ final class Probe {
     mark("drain-connected", connected)
     await acknowledged()
     mark("drain-acked", now, "after=\(now - connected) refused=\(refused)")
+  }
+
+  /// The application entered the background, so the store opens there with no background edge
+  /// after it, as after a background launch.
+  private func backgrounded() async {
+    await withCheckedContinuation { (resume: CheckedContinuation<Void, Never>) in
+      var pending: CheckedContinuation<Void, Never>? = resume
+      NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)
+        .receive(on: DispatchQueue.main)
+        .sink { _ in
+          pending?.resume()
+          pending = nil
+        }
+        .store(in: &held)
+      mark("late-ready", 0)
+    }
   }
 
   private func acknowledged() async {

@@ -49,6 +49,8 @@ final class Device: CorePerformer, @unchecked Sendable {
   /// Whether the process stands in the background, and whether its store let its lease go there.
   private var background = false
   private var suspended = false
+  /// What ends the expiring activity held while the store holds its lease.
+  private var held: DispatchSemaphore?
   private var watches: [UInt32: Watching] = [:]
   /// Whether `close` began, which a turn's block on the main thread reads before it hands anything.
   private let shut = Shut()
@@ -139,20 +141,7 @@ final class Device: CorePerformer, @unchecked Sendable {
   /// terminates, the store is fenced before `applicationWillTerminate` returns.
   private func observe() {
     let center = NotificationCenter.default
-    let background: (Notification) -> Void = { [weak self] _ in
-      guard let self else { return }
-      self.run { self.background = true }
-      let released = DispatchSemaphore(value: 0)
-      ProcessInfo.processInfo.performExpiringActivity(withReason: "Convex Embedded fences its store") {
-        expired in
-        if expired {
-          released.signal()
-          return
-        }
-        self.fence { self.suspend { released.signal() } }
-        released.wait()
-      }
-    }
+    let background: (Notification) -> Void = { [weak self] _ in self?.leave() }
     let foreground: (Notification) -> Void = { [weak self] _ in
       guard let self else { return }
       self.run { self.resume() }
@@ -171,6 +160,28 @@ final class Device: CorePerformer, @unchecked Sendable {
         fenced.wait()
       },
     ]
+    hold()
+  }
+
+  /// Holds background time for as long as the store holds its lease, so the process is never
+  /// suspended holding it: the activity's expiry, which comes before every suspension, lets the
+  /// lease go even when no background edge came first, as after a background launch
+  /// (docs/spec/storage/owner.yaml, Suspended).
+  private func hold() {
+    guard held == nil else { return }
+    let held = DispatchSemaphore(value: 0)
+    self.held = held
+    ProcessInfo.processInfo.performExpiringActivity(withReason: "Convex Embedded holds its store") {
+      [weak self] expired in
+      if expired { return self?.leave() ?? () }
+      held.wait()
+    }
+  }
+
+  /// Fences the store and lets its lease go as the process leaves the foreground.
+  private func leave() {
+    run { self.background = true }
+    fence { self.suspend() }
   }
 
   /// Fences the store; a suspended one wrote nothing since the fence before its suspension.
@@ -181,14 +192,17 @@ final class Device: CorePerformer, @unchecked Sendable {
     }
   }
 
-  /// Lets the store's lease go, unless the process returned to the foreground first.
-  private func suspend(_ released: @escaping () -> Void) {
+  /// Lets the store's lease go, then the activity that held it, unless the process returned to the
+  /// foreground first.
+  private func suspend() {
     run {
-      guard self.background, !self.suspended, let core = self.core else { return released() }
+      guard self.background, !self.suspended, let core = self.core else { return }
       self.suspended = true
+      let held = self.held
+      self.held = nil
       core.suspend { error in
         if let error { Self.log.error("suspend: \(error.localizedDescription, privacy: .public)") }
-        released()
+        held?.signal()
       }
     }
   }
@@ -197,6 +211,7 @@ final class Device: CorePerformer, @unchecked Sendable {
     background = false
     guard suspended, let core else { return }
     suspended = false
+    hold()
     core.resume { error in
       if let error { Self.log.error("resume: \(error.localizedDescription, privacy: .public)") }
     }
@@ -433,6 +448,8 @@ final class Device: CorePerformer, @unchecked Sendable {
     }
     await withCheckedContinuation { continuation in
       queue.async {
+        self.held?.signal()
+        self.held = nil
         let waiting = self.answers
         self.answers = [:]
         self.writes = []

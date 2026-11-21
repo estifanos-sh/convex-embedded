@@ -1,4 +1,4 @@
-// node demos/notes/swift/Probe/drive.ts <simulator> <ProbeEmbedded.app|ProbePlain.app> <url> <open|write|remote|drain> [--fresh]
+// node demos/notes/swift/Probe/drive.ts <simulator> <ProbeEmbedded.app|ProbePlain.app> <url> <open|write|remote|drain|late> [--fresh]
 import { spawn, spawnSync } from "node:child_process";
 import { request } from "node:https";
 import { createServer, type IncomingMessage } from "node:http";

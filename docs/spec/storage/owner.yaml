@@ -10,7 +10,9 @@ Lease:
     on its process's exit, the events the wait ends on; nothing polls or retries. A store in memory
     takes none, and a browser's store is held by its tabs' leader (runtime/tabs.yaml, Leader). A
     delete takes the lease without waiting and is refused `EMBEDDED_STORAGE` while any open holds
-    it.
+    it. Each open's thread is its store's own (a Node or Bun client's worker, a native host's core
+    thread), so no thread holds a path's lease while it waits for it: two clients of one path in one
+    process are ordered as two processes are, the second's open waiting for the first's close.
   from: [principles.Events, principles.OnePath, storage/durability.Atomicity]
   source:
     - name: flock(2)
@@ -20,19 +22,26 @@ Lease:
 Suspended:
   rule: >-
     On iOS a process is killed (`0xdead10cc`) when it holds a file lock as it is suspended, and the
-    lease is the one lock a store holds. So once the fence of its background edge settles
-    (storage/durability.md, Edges), still inside the background time it holds, the host lets the lease go with
-    the store left open, and takes it again at the foreground edge (`willEnterForeground`, an
-    extension's `NSExtensionHostWillEnterForeground`, React Native's next active notification).
-    Between the two the host's thread hands the core nothing and wakes it at no clock: every call
+    lease is the one lock a store holds. So the host lets the lease go with the store left open once
+    the fence of its background edge settles (storage/durability.md, Edges), still inside the
+    background time it holds, and takes it again at the foreground edge (`willEnterForeground`, an
+    extension's `NSExtensionHostWillEnterForeground`, React Native's next active notification). The
+    Swift host holds that time (an expiring activity) for as long as its store holds the lease, and
+    the activity's expiry, which comes before every suspension, lets the lease go as the edge does:
+    a process launched in the background posts no background edge, and its expiry is the event its
+    store lets go on. React Native's host holds background time only from its background edge.
+    Between letting it go and taking it again the host's thread hands the core nothing and wakes it at no clock: every call
     and event waits, and a close takes the lease again first. Taking it again waits as an open
-    does (Lease). The lease file holds the generation of its last take, so the store learns whether
-    another open took the lease meanwhile: if none did, it serves on as it stood; if one did, what
-    the instance holds in memory may no longer be what the path holds, so the instance ends with no
-    write and the core reopens the path, carrying what it was asked (storage/end.md, Reopen). Android kills
-    no process for a lock and lets none go.
+    does (Lease). The lease file holds the generation of its last take, an open's or a delete's, so
+    the store learns whether another took the lease meanwhile: if none did, it serves on as it
+    stood; if one did, what the instance holds in memory may no longer be what the path holds, so
+    the instance ends with no write and the core reopens the path, carrying what it was asked
+    (storage/end.md, Reopen). Android kills no process for a lock and lets none go.
   from: [Lease, storage/durability.Edges, principles.Events, principles.NoLoss]
   source:
     - name: Apple, Investigating crashes for SIGKILL, 0xdead10cc
       what: the system terminates an app that holds a file lock or SQLite database lock during suspension
       url: https://developer.apple.com/documentation/xcode/sigkill
+    - name: Apple, ProcessInfo.performExpiringActivity(withReason:using:)
+      what: runs a block with background time, called again with expired true before the process is suspended
+      url: https://developer.apple.com/documentation/foundation/processinfo/performexpiringactivity(withreason:using:)
