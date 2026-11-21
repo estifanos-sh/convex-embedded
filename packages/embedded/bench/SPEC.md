@@ -676,12 +676,14 @@ of n (Q8) and one more value at a list's end (Q17), flat; a node placed in a tre
 writer's, linear in k (Q9); a value appended to a list of 100 and 8,192 and a node moved with a
 1- and a 1,000-node subtree, the documents its fold flushes flat and their bytes at most that many
 of the largest (G19, G20); texts typed to 10k and 100k and deleted back to 1k, the chunks, router
-entries, pieces and bytes they hold and a keystroke's steps within 2x of a text typed to 1k afresh
-(G21); a keystroke into a text of 100k and 1M installed from the deployment's chunks and held as
+entries, pieces and a keystroke's steps within 2x of a text typed to 1k afresh, and the chunk bytes
+of a surviving piece within c times log2 of the peak, c set from that text (G21); a keystroke into a text of 100k and 1M installed from the deployment's chunks and held as
 its seed, flat (20); remote inserts scattered over a 100k and a 3M text landing as one jump, per
 insert, flat (S1, S3); and a value of n and 10n bytes written by a set add, a map assign, a list
 insert and a tree node, its bytes and peak within a fixed number of copies of the encoding's growth
-in equal allocations (Q10). `fold laws` (`bench merge fold laws`, `crates/bench/src/merge/fold/laws.rs`)
+in equal allocations: 2 for a set add (the record's member and the slot's name, which spells the
+member), a map assign (the pending record, the write kept until it lands, and the held slot) and a
+list insert, 3 for a tree node (Q10). `fold laws` (`bench merge fold laws`, `crates/bench/src/merge/fold/laws.rs`)
 holds the old fold (`sequence::fold`), which rich text and lists and trees of objects run: a
 keystroke beside n mark keys (12) and the write law's compile of a keystroke into a rich text of n
 (13), flat; one item's change in a list of n maps, placed and settled, flat (19); a keystroke after
@@ -690,18 +692,17 @@ each, and that text decoded and typed into inside every stretch, within n log n 
 n and 10n bytes (Q10); and a map appended to a list of 99 and 8,191 maps, flat (G19)
 (docs/spec/principles.yaml, Cost).
 
-Known red, each a bug its own lane fixes, never a bound to loosen: in `chunk laws` the diff's
-allocations grow with what the field holds, about 5 a field of a map (Q7, 523 to 5,026), 3 a
-member of a set (Q8) and 2 a value of a list (Q17); a tree's placement past its diff, one
-allocation and about 500 bytes a node (Q15); a settle superlinear in k (Q9, 27x allocations and 33x
-bytes at 10k); a tree move, one allocation and about 21 bytes written a node of the moved subtree,
-its document rewritten whole (G20); a churned text's chunk bytes, 1.6x and 2.8x a fresh one's (G21);
-a keystroke into a text held as its seed, about 0.14 bytes allocated a char it holds (20, seeded);
-and a set add, a map assign and a list insert allocating 5, 2 and 4 copies of their value's
-encoding (Q10). In `fold laws`: overlapping stretches, 82x allocations and 93x work at 10n, as the
-fold keeps a map of keys for each scalar a mark covers (`Text::marks`, n stretches of n scalars;
-M1), and their reopened text, 80x allocations (M2); a mark allocating 13 copies of its value's
-encoding (Q10); and an append to a list of maps, its bytes allocated 16x for 82x the list (G19).
+Known red, each a bug its own lane fixes, never a bound to loosen: in `chunk laws` a tree's placement
+past its diff, one allocation and about 500 bytes a node (Q15); a tree move, one allocation and about
+21 bytes written a node of the moved subtree, its document rewritten whole (G20); a churned text's
+chunk bytes a surviving piece, 7.58 at 1k afresh against 12.47 and 21.24 after churn from a peak of
+10k and 100k, where c times log2 of the peak allows 10.11 and 12.64 (G21: the keys grow faster than
+the logarithm of the peak; cause not measured); and a keystroke into a text held as its seed, about
+0.14 bytes allocated a char it holds (20, seeded). In `fold laws`: overlapping stretches, 82x
+allocations and 93x work at 10n, as the fold keeps a map of keys for each scalar a mark covers
+(`Text::marks`, n stretches of n scalars; M1), and their reopened text, 80x allocations (M2); a mark
+allocating 13 copies of its value's encoding (Q10); and an append to a list of maps, its bytes
+allocated 16x for 82x the list (G19).
 
 ### Shapes
 

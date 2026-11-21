@@ -23,6 +23,11 @@ const ESCAPE = 0xff;
 const DIGITS = new TextEncoder().encode("0123456789abcdef");
 const decoder = new TextDecoder();
 
+interface In {
+  readonly bytes: Uint8Array;
+  at: number;
+}
+
 interface Out {
   bytes: Uint8Array;
   view: DataView;
@@ -39,6 +44,14 @@ export class Key {
   static same(left: Value, right: Value): boolean {
     const [a, b] = [Key.of(left), Key.of(right)];
     return a.length === b.length && a.every((byte, at) => byte === b[at]);
+  }
+
+  /** The value `key` spells, or `undefined` where no value's key is `key`. A commit timestamp's
+   * key is a null's, so it decodes as null. */
+  static decode(this: void, key: Uint8Array): Value | undefined {
+    const read = { bytes: key, at: 0 };
+    const value = Key.#read(read);
+    return value !== undefined && read.at === key.length ? value : undefined;
   }
 
   /** The key as text, for a map's lookups: its bytes in lowercase hex. */
@@ -107,6 +120,95 @@ export class Key {
       Key.#write(field, out);
     }
     Key.#push(out, TERMINATOR);
+  }
+
+  static #read(from: In): Value | undefined {
+    const { bytes } = from;
+    const tag = bytes[from.at];
+    if (tag === undefined) return undefined;
+    from.at += 1;
+    switch (tag) {
+      case NULL:
+        return null;
+      case FALSE:
+        return false;
+      case TRUE:
+        return true;
+      case ZERO:
+        return 0n;
+      case FLOAT: {
+        const body = bytes.slice(from.at, from.at + 8);
+        if (body.length < 8) return undefined;
+        from.at += 8;
+        if ((body[0] ?? 0) >= 0x80) body[0] = (body[0] ?? 0) & 0x7f;
+        else for (let i = 0; i < 8; i += 1) body[i] = ~(body[i] ?? 0);
+        return new DataView(body.buffer).getFloat64(0);
+      }
+      case STRING: {
+        const text = Key.#unescaped(from);
+        return text === undefined ? undefined : Key.#text(text);
+      }
+      case BYTES: {
+        const raw = Key.#unescaped(from);
+        return raw?.buffer;
+      }
+      case ARRAY: {
+        const items: Value[] = [];
+        while (bytes[from.at] !== TERMINATOR) {
+          const item = Key.#read(from);
+          if (item === undefined) return undefined;
+          items.push(item);
+        }
+        from.at += 1;
+        return items;
+      }
+      case OBJECT: {
+        const fields: Record<string, Value> = {};
+        while (bytes[from.at] !== TERMINATOR) {
+          const raw = Key.#unescaped(from);
+          const name =
+            raw === undefined || raw.length === 0 || raw.includes(0) ? undefined : Key.#text(raw);
+          const field = name === undefined ? undefined : Key.#read(from);
+          if (name === undefined || field === undefined) return undefined;
+          fields[name] = field;
+        }
+        from.at += 1;
+        return fields;
+      }
+    }
+    const steps = tag > ZERO ? tag - ZERO : ZERO - tag;
+    if (steps < 1 || steps > 4 || tag < ZERO - 4 || tag > ZERO + 4) return undefined;
+    const width = 1 << (steps - 1);
+    if (from.at + width > bytes.length) return undefined;
+    let bits = tag < ZERO ? -1n : 0n;
+    for (let at = 0; at < width; at += 1) bits = (bits << 8n) | BigInt(bytes[from.at + at] ?? 0);
+    from.at += width;
+    return BigInt.asIntN(64, bits);
+  }
+
+  static #text(bytes: Uint8Array): string | undefined {
+    try {
+      return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** The bytes up to their terminator, each escaped terminator one zero byte. */
+  static #unescaped(from: In): Uint8Array<ArrayBuffer> | undefined {
+    const out: number[] = [];
+    for (;;) {
+      const byte = from.bytes[from.at];
+      if (byte === undefined) return undefined;
+      from.at += 1;
+      if (byte !== TERMINATOR) {
+        out.push(byte);
+        continue;
+      }
+      if (from.bytes[from.at] !== ESCAPE) return new Uint8Array(out);
+      from.at += 1;
+      out.push(0);
+    }
   }
 
   static #room(out: Out, more: number): void {

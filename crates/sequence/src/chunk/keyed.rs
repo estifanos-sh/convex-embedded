@@ -6,9 +6,10 @@
 //!
 //! A name spells a path, `lp(key)` a step, so no name of one key is a prefix of another's; a set's
 //! member adds its index key (`crate::key`), so a set's members follow its own name in Convex's
-//! value order. A declared map's or set's own name holds a null while it stands, so one later rows
-//! emptied renders empty (docs/spec/fields/kinds.yaml, Unwritten); a count's holds its integer sum, a
-//! cell's and a plain key's their value.
+//! value order, and its entry holds a null: the member is the value its index key spells
+//! (`Key::decode`). A declared map's or set's own name holds a null while it stands, so one later
+//! rows emptied renders empty (docs/spec/fields/kinds.yaml, Unwritten); a count's holds its integer
+//! sum, a cell's and a plain key's their value.
 //!
 //! Folded in commit order (docs/spec/fields/conflicts.yaml, Keyed): an assign, an unset, an add and
 //! a remove each leave what the last committed one wrote, and a count adds its difference to an
@@ -361,7 +362,7 @@ pub(super) fn plan(kind: &Kind, path: &[String], edit: &Edit) -> Result<Plan, Er
                 heads.push((here, HEAD));
             }
             match edit {
-                Edit::Add(_) => Act::Put(named, value.clone()),
+                Edit::Add(_) => Act::Put(named, HEAD),
                 _ => Act::Take(named),
             }
         }
@@ -441,7 +442,8 @@ fn place(kind: &Kind, at: &mut Value, name: &[u8], value: &Value) -> Result<(), 
             }
         }
         (Kind::Set, Value::Array(members)) => {
-            members.push(value.clone());
+            members
+                .push(Key::decode(name).ok_or_else(|| unkeyed("set member that spells no value"))?);
             Ok(())
         }
         (Kind::Count, at) if name.is_empty() => {
@@ -536,13 +538,11 @@ impl<'h, 'a> Held<'h, 'a> {
     }
 }
 
-/// A keyed diff as it walks: the path it stands at, the edits so far, and the index key it spells
-/// a written member into.
+/// A keyed diff as it walks: the path it stands at and the edits so far.
 #[derive(Default)]
 struct Walk<'a> {
     path: Vec<&'a str>,
     out: Vec<(Vec<String>, Edit)>,
-    key: Vec<u8>,
 }
 
 impl<'a> Walk<'a> {
@@ -616,37 +616,47 @@ impl<'a> Walk<'a> {
         Ok(())
     }
 
-    /// A set's members against the entries under its name, each written member's index key
-    /// spelled once and found among them.
+    /// A set's members against the entries under its name: each written member's index key is
+    /// compared with the held names as it is spelled, so none is kept, and a member is read back
+    /// from its name.
     fn set(&mut self, base: Option<Held<'_, 'a>>, written: &'a Value) -> Result<(), Error> {
         let Value::Array(items) = written else {
             return Err(Error::invalid("a set's value is an array"));
         };
         let (held, prefix) = base.map_or((&[][..], 0), |base| (base.under(), base.prefix));
         let mut kept = vec![false; held.len()];
-        let mut added: Vec<(Vec<u8>, &Value)> = Vec::new();
+        let mut added: Vec<&Value> = Vec::new();
         for item in items {
-            self.key.clear();
-            Key::write(item, &mut self.key);
-            let key = self.key.as_slice();
-            match held.binary_search_by(|slot| slot.name.get(prefix..).unwrap_or_default().cmp(key))
-            {
+            match held.binary_search_by(|slot| {
+                Key::order(item, slot.name.get(prefix..).unwrap_or_default()).reverse()
+            }) {
                 Ok(at) => {
                     if let Some(kept) = kept.get_mut(at) {
                         *kept = true;
                     }
                 }
-                Err(_) => added.push((std::mem::take(&mut self.key), item)),
+                Err(_) => added.push(item),
             }
         }
         for (slot, kept) in held.iter().zip(&kept) {
             if !kept {
-                self.edit(Edit::Remove(slot.value.clone()));
+                let member = Key::decode(slot.name.get(prefix..).unwrap_or_default())
+                    .ok_or_else(|| unkeyed("set member that spells no value"))?;
+                self.edit(Edit::Remove(member));
             }
         }
-        added.sort_by(|a, b| a.0.cmp(&b.0));
-        added.dedup_by(|a, b| a.0 == b.0);
-        for (_, value) in added {
+        let mut scratch = Vec::new();
+        added.sort_by(|a, b| {
+            scratch.clear();
+            Key::write(a, &mut scratch);
+            Key::order(b, &scratch).reverse()
+        });
+        added.dedup_by(|a, b| {
+            scratch.clear();
+            Key::write(a, &mut scratch);
+            Key::order(b, &scratch) == Ordering::Equal
+        });
+        for value in added {
             self.edit(Edit::Add(value.clone()));
         }
         Ok(())

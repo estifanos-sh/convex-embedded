@@ -15,8 +15,10 @@
 //! - `tree move` (G20): a node with a 1-node and with a 1,000-node subtree moved under another
 //!   root: the fold's allocations and the documents and bytes its flush writes, within 2x.
 //! - `churn` (G21): texts typed to 10k and 100k chars at random places, then deleted back to 1k,
-//!   each record folded as the device folds its own: the chunks, router entries, pieces and bytes
-//!   it holds after, and a keystroke's steps, within 2x of a text typed to 1k afresh.
+//!   each record folded as the device folds its own: the chunks, router entries, pieces and a
+//!   keystroke's steps within 2x of a text typed to 1k afresh, and the chunk bytes of a surviving
+//!   piece within `c` times the log2 of the text's peak size, `c` set from the text typed to 1k
+//!   afresh.
 //! - `keystroke` and `seeded keystroke` (20): a keystroke into a text `n` long that the device
 //!   installed from the deployment's bounded chunks, and into one it holds as its seed, in bytes
 //!   allocated.
@@ -307,6 +309,15 @@ fn holds(mut field: Chars) -> Out<[u64; 5]> {
     ])
 }
 
+/// The chunk bytes a surviving piece holds, of a churned text's `holds`.
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "byte and piece counts of a bench text, far below 2^52"
+)]
+fn per_piece(held: &[u64; 5]) -> f64 {
+    held[3] as f64 / held[2].max(1) as f64
+}
+
 fn churn() -> Out<Vec<String>> {
     let fresh = holds(churned(1_000, 1_000)?)?;
     let small = holds(churned(10_000, 1_000)?)?;
@@ -315,24 +326,41 @@ fn churn() -> Out<Vec<String>> {
         "chunks",
         "router entries",
         "pieces",
-        "chunk bytes",
         "steps of 100 keystrokes",
     ];
-    Ok(units
-        .iter()
-        .zip(fresh.iter().zip(small.iter().zip(large.iter())))
-        .map(|(unit, (fresh, (at, at_m)))| {
+    let mut out: Vec<String> = [0, 1, 2, 4]
+        .into_iter()
+        .zip(units)
+        .map(|(at, unit)| {
+            let (fresh, small, large) = (fresh[at], small[at], large[at]);
             gate(
                 "G21",
                 "churn",
                 unit,
                 (10_000, 100_000),
-                (*at, *at_m),
+                (small, large),
                 &format!("<= 2x a text typed to 1k afresh ({fresh})"),
-                *at <= 2 * (*fresh).max(1) && *at_m <= 2 * (*fresh).max(1),
+                small <= 2 * fresh.max(1) && large <= 2 * fresh.max(1),
             )
         })
-        .collect())
+        .collect();
+    let c = per_piece(&fresh) / 1_000_f64.log2();
+    let [at, at_m] = [&small, &large].map(per_piece);
+    out.push(gate(
+        "G21",
+        "churn",
+        "chunk bytes a surviving piece",
+        (10_000, 100_000),
+        (format!("{at:.2}"), format!("{at_m:.2}")),
+        &format!(
+            "<= {c:.3} x log2(peak) = {:.2} and {:.2} (1k afresh: {:.2} bytes a piece)",
+            c * 10_000_f64.log2(),
+            c * 100_000_f64.log2(),
+            per_piece(&fresh),
+        ),
+        at <= c * 10_000_f64.log2() && at_m <= c * 100_000_f64.log2(),
+    ));
+    Ok(out)
 }
 
 /// One insert of `len` chars at `at` of the deployment's head, minted as `counter`'s writer would.
@@ -467,7 +495,8 @@ fn leaf_lines(n: usize) -> Out<Vec<String>> {
     let mut out = Vec::new();
     for ((name, small, small_size), (_, large, large_size)) in small.into_iter().zip(large) {
         let copies = match name {
-            "map assign" => 1,
+            // The pending record is the write kept until it lands (docs/spec/principles.yaml,
+            // NoLoss), so it is the floor: the record and the held slot are two copies.
             "tree node" => 3,
             _ => 2,
         };

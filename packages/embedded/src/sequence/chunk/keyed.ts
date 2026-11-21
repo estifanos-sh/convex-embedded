@@ -7,8 +7,9 @@
  *
  * A name spells a path, `lp(key)` a step, so no name of one key is a prefix of another's; a set's
  * member adds its index key (`../key.ts`), so a set's members follow its own name in Convex's value
- * order. A declared map's or set's own name holds a null while it stands, so one later rows emptied
- * renders empty ({@link Unwritten}); a count's holds its integer sum, a cell's and a plain key's their
+ * order, and a member's entry holds a null: the member is the value its index key spells. A
+ * declared map's or set's own name holds a null while it stands, so one later rows emptied renders
+ * empty ({@link Unwritten}); a count's holds its integer sum, a cell's and a plain key's their
  * value.
  *
  * Folded in commit order ({@link Keyed}): an assign, an unset, an add and a remove each leave what
@@ -126,7 +127,7 @@ export class Keyeds {
       const name = Keyeds.member(here, edit.value);
       if (inner) heads.push(here);
       return edit.kind === "add"
-        ? { heads, act: { kind: "put", name, value: edit.value } }
+        ? { heads, act: { kind: "put", name, value: null } }
         : { heads, act: { kind: "take", name } };
     }
     if ((kindAt === "map" || kindAt === "set") && edit.kind === "reach" && inner) {
@@ -191,7 +192,7 @@ export class Keyeds {
       case "set": {
         if (path.length > 0) out.push({ name, value: null });
         if (!Array.isArray(value)) return unkeyed("set that is not an array");
-        for (const member of value) out.push({ name: Keyeds.member(name, member), value: member });
+        for (const member of value) out.push({ name: Keyeds.member(name, member), value: null });
         return;
       }
       case "count":
@@ -247,7 +248,7 @@ export class Keyeds {
       return at;
     }
     if (kind.kind === "set" && Array.isArray(at)) {
-      at.push(value);
+      at.push(Key.decode(name) ?? unkeyed("set member that spells no value"));
       return at;
     }
     if (kind.kind === "count" && name.length === 0) return Keyeds.#counted(value);
@@ -388,7 +389,12 @@ export class Keyeds {
       if (!stands)
         out.push([
           [...path],
-          { kind: "remove", value: (held.slots[from + at] ?? unkeyed("member")).value },
+          {
+            kind: "remove",
+            value:
+              Key.decode((held.slots[from + at] ?? unkeyed("member")).name.subarray(held.prefix)) ??
+              unkeyed("set member that spells no value"),
+          },
         ]);
     });
     added.sort((a, b) => Slots.order(a[0], b[0]));
