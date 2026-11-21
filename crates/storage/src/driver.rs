@@ -127,16 +127,17 @@ impl Driver {
     pub(crate) fn open(path: &str, key: &lsm::Key) -> Result<Self, StorageError> {
         let io = Self::io(path)?;
         if path.starts_with(":memory:") {
-            return Self::named(&io, Self::name(path), Self::outbox(path, false)?, key);
+            return Self::named(&io, Self::name(path), Self::outbox(path, false, key)?, key);
         }
         let proved = lsm::Engine::holds(io.as_ref(), STORE).map_err(engine)?;
-        let outbox = Self::outbox(path, proved)?;
+        let outbox = Self::outbox(path, proved, key)?;
         Self::named(&io, STORE, outbox, key)
     }
 
     /// The outbox's four files beside the store at `path`; they lie outside the pool, so nothing
     /// the engine writes can reach them. `proved` is whether the pool holds the store's manifest.
-    fn outbox(path: &str, proved: bool) -> Result<Outbox, StorageError> {
+    /// The outbox is sealed under the store's key (docs/spec/storage/outbox.md, Key).
+    fn outbox(path: &str, proved: bool, key: &lsm::Key) -> Result<Outbox, StorageError> {
         let files = if path.starts_with(":memory:") {
             let memory = lsm::MemoryIo::new();
             let names = crate::outbox::names(Self::name(path));
@@ -148,7 +149,7 @@ impl Driver {
         } else {
             Self::outbox_files(path, proved)?
         };
-        Outbox::open(files.map(Self::counted))
+        Outbox::open(files.map(Self::counted), Arc::new(lsm::Cipher::beside(key)))
     }
 
     cfg_select! {
@@ -1256,7 +1257,12 @@ pub fn withdrawn(calls: usize) -> Result<(usize, bool), StorageError> {
         armed: Arc::clone(&failing),
         growing: false,
     });
-    let driver = Driver::named(&io, "withdrawn", Outbox::open(files()?)?, &lsm::bench_key())?;
+    let driver = Driver::named(
+        &io,
+        "withdrawn",
+        Outbox::open(files()?, crate::outbox::keyed())?,
+        &lsm::bench_key(),
+    )?;
     let write = |key: &str| {
         if let Some(txn) = driver.open.lock().txn.as_mut() {
             txn.write(key.as_bytes().to_vec(), vec![1]);
@@ -1291,7 +1297,7 @@ pub fn withdrawn(calls: usize) -> Result<(usize, bool), StorageError> {
     }
     let ended = driver.ended();
     drop(driver);
-    let mut outbox = Outbox::open(files()?)?;
+    let mut outbox = Outbox::open(files()?, crate::outbox::keyed())?;
     let live = ids
         .iter()
         .filter(|id| outbox.holds(id).unwrap_or(false))
@@ -1328,7 +1334,12 @@ pub fn filled(calls: usize) -> Result<Filled, StorageError> {
             io.open(&names[2]).map_err(engine)?,
             io.open(&names[3]).map_err(engine)?,
         ];
-        Driver::named(&io, "filled", Outbox::open(files)?, &lsm::bench_key())
+        Driver::named(
+            &io,
+            "filled",
+            Outbox::open(files, crate::outbox::keyed())?,
+            &lsm::bench_key(),
+        )
     };
     let commit = |driver: &Driver, id: &str, bytes: usize| -> Result<(), StorageError> {
         driver.begin()?;

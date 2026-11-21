@@ -30,6 +30,12 @@
 //! - F17 to F24: `Kept`, `Restored`, `Renames`, `Compact`, `Withdrawn`, `Order`, `Append`, `Damaged`.
 //! - F25-F30: a failed lay and a withdrawal (`Compact`), rewrites over damage and a scan of a run's
 //!   rest (`Damaged`), `latest` after a rewrite and a failing disk (`Restored`), an uncarried name (`Stale`).
+//! - F31: `n` and `10n` calls and kept rows sealed (`Key`, `Frame`): no plaintext in the four
+//!   files, every call and row read back, none under another key, a flipped base's call and every
+//!   one after it torn, a flipped header copy's tag no file; the bytes a record spans and the
+//!   AEAD calls a write and a replay make, printed. F32: a format 7 outbox of `n` and `10n` calls
+//!   and kept rows, its plaintext found before the open and none after its sync, every call and
+//!   row read back, then by a reopen (`Key`); alone as `sealed`.
 //! - `corrupt`: a store found corrupt serves again after one emptied open (`corrupt.rs`).
 use std::process::ExitCode;
 
@@ -1504,8 +1510,221 @@ fn resumes(held: usize) -> Result<bool, String> {
     Ok(pass && small.1 > 1)
 }
 
+fn printed(item: &str, name: &str, unit: &str, n: u64, (small, large): (u64, u64)) {
+    println!(
+        "{}",
+        super::gate(
+            item,
+            name,
+            unit,
+            (n, 10 * n),
+            (small, large),
+            "printed",
+            true
+        )
+    );
+}
+
+#[expect(clippy::too_many_lines, reason = "the gate's rows, one after another")]
+fn sealed(n: usize) -> Result<bool, String> {
+    let fail = |error: storage::StorageError| error.to_string();
+    let (small, large) = (
+        storage::sealed(n).map_err(fail)?,
+        storage::sealed(10 * n).map_err(fail)?,
+    );
+    let size = n as u64;
+    let both = |at: &dyn Fn(&storage::Sealed) -> u64| (at(&small), at(&large));
+    let mut pass = super::none(
+        "F31",
+        "sealed: plaintext found in the four files",
+        "marks",
+        size,
+        small.plain,
+        large.plain,
+    );
+    pass &= whole(
+        "F31",
+        "sealed: calls a reopen read back whole",
+        "calls",
+        size,
+        both(&|at| at.calls),
+    );
+    pass &= whole(
+        "F31",
+        "sealed: kept rows a reopen read back",
+        "rows",
+        size,
+        both(&|at| at.rows),
+    );
+    pass &= super::none(
+        "F31",
+        "sealed: calls and rows an open under another key read",
+        "items",
+        size,
+        small.foreign,
+        large.foreign,
+    );
+    pass &= whole(
+        "F31",
+        "sealed: calls the store's own key reads after it",
+        "calls",
+        size,
+        both(&|at| at.owned),
+    );
+    let torn = both(&|at| at.torn);
+    let held = torn == (size / 2, 5 * size);
+    println!(
+        "{}",
+        super::gate(
+            "F31",
+            "sealed: calls a reopen reads with call n/2's base flipped",
+            "calls",
+            (size, 10 * size),
+            torn,
+            "= n/2",
+            held
+        )
+    );
+    pass &= held;
+    pass &= super::none(
+        "F31",
+        "sealed: calls a reopen reads with both header copies' tags flipped",
+        "calls",
+        size,
+        small.headless,
+        large.headless,
+    );
+    let per = |total: u64, count: u64| total / count.max(1);
+    printed(
+        "F31",
+        "sealed: bytes a call and its base span, sealed",
+        "bytes",
+        size,
+        (per(small.bytes, size), per(large.bytes, 10 * size)),
+    );
+    printed(
+        "F31",
+        "sealed: bytes a call and its base span, as format 7",
+        "bytes",
+        size,
+        (
+            per(small.bytes - 24 * small.frames, size),
+            per(large.bytes - 24 * large.frames, 10 * size),
+        ),
+    );
+    printed(
+        "F31",
+        "sealed: bytes a kept row spans, sealed",
+        "bytes",
+        size,
+        (per(small.kept, size), per(large.kept, 10 * size)),
+    );
+    printed(
+        "F31",
+        "sealed: AEAD messages the n appends sealed",
+        "seals",
+        size,
+        both(&|at| at.seals),
+    );
+    printed(
+        "F31",
+        "sealed: AEAD messages a reopen and a read of every call opened",
+        "opens",
+        size,
+        both(&|at| at.opens),
+    );
+    Ok(pass && upgraded(n)?)
+}
+
+fn upgraded(n: usize) -> Result<bool, String> {
+    let fail = |error: storage::StorageError| error.to_string();
+    let size = n as u64;
+    let (small, large) = (
+        storage::upgraded(n).map_err(fail)?,
+        storage::upgraded(10 * n).map_err(fail)?,
+    );
+    let both = |at: &dyn Fn(&storage::Upgraded) -> u64| (at(&small), at(&large));
+    let found = both(&|at| at.before);
+    let red = found == (3 * size, 30 * size);
+    println!(
+        "{}",
+        super::gate(
+            "F32",
+            "upgraded: plaintext found in a format 7 outbox before its open",
+            "marks",
+            (size, 10 * size),
+            found,
+            "= 3n",
+            red
+        )
+    );
+    let mut pass = red;
+    pass &= super::none(
+        "F32",
+        "upgraded: plaintext found in the four files after the open's sync",
+        "marks",
+        size,
+        small.after,
+        large.after,
+    );
+    pass &= whole(
+        "F32",
+        "upgraded: calls the open read back whole",
+        "calls",
+        size,
+        both(&|at| at.calls),
+    );
+    pass &= whole(
+        "F32",
+        "upgraded: kept rows the open read back",
+        "rows",
+        size,
+        both(&|at| at.rows),
+    );
+    let reopened = both(&|at| at.reopened);
+    let held = reopened == (2 * size, 20 * size);
+    println!(
+        "{}",
+        super::gate(
+            "F32",
+            "upgraded: calls and kept rows a reopen read back",
+            "items",
+            (size, 10 * size),
+            reopened,
+            "= 2n",
+            held
+        )
+    );
+    pass &= held;
+    printed(
+        "F32",
+        "upgraded: bytes of the file of calls, format 7",
+        "bytes",
+        size,
+        both(&|at| at.summed),
+    );
+    printed(
+        "F32",
+        "upgraded: bytes of the file of calls' frames, sealed",
+        "bytes",
+        size,
+        both(&|at| at.sealed),
+    );
+    Ok(pass)
+}
+
 pub(crate) fn run(args: &[String]) -> ExitCode {
     let n = 1;
+    if args.first().map(String::as_str) == Some("sealed") {
+        return match sealed(100) {
+            Ok(true) => ExitCode::SUCCESS,
+            Ok(false) => ExitCode::FAILURE,
+            Err(error) => {
+                eprintln!("outbox: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     if args.first().map(String::as_str) == Some("held") {
         return match cut_held(&std::env::temp_dir().join("device-harness"), n) {
             Ok(true) => ExitCode::SUCCESS,
@@ -1559,6 +1778,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         fenced(),
         stale(n),
         resumes(1_000),
+        sealed(100),
         corrupt,
     ];
     let mut pass = torn;

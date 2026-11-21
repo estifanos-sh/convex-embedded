@@ -55,7 +55,7 @@ struct Copied {
     kept: u64,
     /// Whether the open under another key emptied the copy.
     emptied: bool,
-    /// The original's queued calls the copy under another key carried: the outbox, unsealed.
+    /// The original's queued calls the copy under another key carried: none, its outbox sealed.
     carried: u64,
 }
 
@@ -336,12 +336,13 @@ pub(super) fn run(dir: &Path) -> Result<(), StorageError> {
         small.kept,
         large.kept,
     );
-    printed(
-        "copied: the original's queued calls another key's open carried (the outbox, unsealed)",
+    pass &= held_to(
+        "copied: the original's queued calls another key's open carried: none, the outbox \
+         sealed under the key it lost (storage/outbox.md, Key)",
         "calls",
         size,
-        small.carried,
-        large.carried,
+        (small.carried, large.carried),
+        (0, 0),
     );
     let (small, large) = (drawn(dir, n)?, drawn(dir, 10 * n)?);
     pass &= held_to(

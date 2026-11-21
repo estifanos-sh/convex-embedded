@@ -39,6 +39,8 @@ pub enum Kind {
     Table = 3,
     Manifest = 4,
     Arena = 5,
+    /// docs/spec/storage/outbox.md, Key
+    Outbox = 6,
 }
 
 /// The store's key and the fresh bytes of this open: what an engine opens under.
@@ -126,6 +128,15 @@ impl Cipher {
         }
     }
 
+    /// A cipher under the same key and open whose counted nonces lie past 2^63, so none meets
+    /// one the engine's cipher of the open draws (docs/spec/storage/outbox.md, Frame).
+    #[must_use]
+    pub fn beside(key: &Key) -> Self {
+        let cipher = Self::new(key);
+        cipher.drawn.store(1 << 63, Ordering::Relaxed);
+        cipher
+    }
+
     /// The id a store this open creates takes.
     pub(crate) const fn fresh(&self) -> [u8; 16] {
         self.fresh
@@ -157,15 +168,26 @@ impl Cipher {
     /// any open meet but by chance, and none is a keystream block any message uses.
     #[must_use]
     pub fn salt(&self) -> [u8; NONCE] {
+        let mut block = self.drawn_block();
+        let mut salt = [0; NONCE];
+        salt.copy_from_slice(&block[..NONCE]);
+        block.zeroize();
+        salt
+    }
+
+    /// Sixteen pseudorandom bytes drawn as a salt is, for an id no unit is sealed under.
+    #[must_use]
+    pub fn id(&self) -> [u8; 16] {
+        self.drawn_block()
+    }
+
+    fn drawn_block(&self) -> [u8; BLOCK] {
         let count = self.drawn.fetch_add(1, Ordering::Relaxed);
         let mut block = [0u8; BLOCK];
         block[..NONCE].copy_from_slice(&Self::add(self.salt, count));
         let mut block = Array::from(block);
         self.aes.encrypt_block(&mut block);
-        let mut salt = [0; NONCE];
-        salt.copy_from_slice(&block[..NONCE]);
-        block.zeroize();
-        salt
+        block.into()
     }
 
     /// The nonce of the unit at `position` under `salt`: a log frame's sequence, a segment

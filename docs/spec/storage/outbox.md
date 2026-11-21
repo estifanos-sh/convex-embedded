@@ -12,13 +12,20 @@ unreadable.
 
 ## Key
 
-Format 7 is not sealed under the store's key (storage/cipher.md, Outbox): it is read before the
-store, so a store refused for a key that does not open it (storage/cipher.md, Foreign) is emptied
-with its outbox kept, and a copy of its files on another device queues its live calls again there
-once their partition is the store's (Reconcile), each run under that session's authorization. A
-sealed outbox is a new version, frozen for good, under the store's slot key, and its one
-consequence is this: a store whose key is lost loses its unsent writes with it, as a wiped device
-does, the one loss of a write by design.
+Format 8 is sealed under the store's key (storage/cipher.md, Key) with AES-256-GCM (NIST SP
+800-38D): each header copy carries a tag over its fields, and each frame, of a file of calls or a
+kept file, is one message whose tag is its one integrity check in place of its checksum. A header
+copy or frame whose tag does not hold reads as one whose checksum fails: a copy that does not hold
+(Current), a torn tail (Tail), a damaged item (Damaged). An outbox sealed under a key the store no
+longer holds therefore holds no file: the store beside it is foreign under that key too
+(storage/cipher.md, Foreign) and is emptied, and the outbox opens empty, its bytes written over as
+it grows. The key never returns, since the slot that lost it is filled before the open reads a
+byte, so a store whose key is lost loses its unsent writes with it, as a wiped device does, the one
+loss of a write by design; keeping them sealed would hold bytes no key opens in the four files the
+new outbox writes. A file of format 6 or 7 an open finds current is synced, then written again as
+format 8 by a compaction that first moves every kept run, sealed, to the other kept file; once a
+sync makes that durable, the file of format 7 and the kept file it named are emptied, so no
+plaintext outlives the first open of a version that writes 8.
 
 ## Call
 
@@ -37,7 +44,7 @@ store leaves them.
 
 ## Version
 
-This version writes format 7 and reads 6 and 7 (1 to 5 were never released), 6 being 7 with no
+This version writes format 8 and reads 6, 7 and 8 (1 to 5 were never released), 6 being 7 with no
 call naming a receipt: big-endian integers,
 checksums the low 32 bits of XXH64 seed 0; a file of calls is a 36-byte header at byte 0, the same
 header again at byte 16384, zeros between, then frames from byte 16420; a kept file is frames alone,
@@ -55,10 +62,29 @@ flash or of a 16 KiB kernel's cache holds both.
 | 28–31 | the region's checksum, `u32`                                       |
 | 32–35 | the checksum of bytes 0–31, `u32`                                  |
 
+Format 8 is 7 with each header copy 80 bytes, frames from byte 16464, bytes 28–31 zero (each
+frame's tag holds the region), and every frame sealed:
+
+| Bytes | Header field                                                                                          |
+| ----- | ----------------------------------------------------------------------------------------------------- |
+| 36–51 | the outbox's id, 16 bytes drawn when its first file is written, which every compaction keeps          |
+| 52–63 | the copy's nonce                                                                                      |
+| 64–79 | the copy's tag: AES-256-GCM over no bytes, its additional data the kind 6, the id, 0, then bytes 8–35 |
+
+Bytes 0–35 keep format 7's layout and checksum, so a build that reads 7 finds a holding header of
+another version and refuses it, every byte left (Incompatible).
+
 ## Frame
 
 A frame is its payload's length (`u32`, never 0), the payload's checksum (`u32`), and its payload.
-In a file of calls the payload is one UTF-8 JSON object of one kind:
+In format 8 a frame is its payload's length (`u32`, never 0), a 12-byte nonce, the payload sealed,
+and its 16-byte tag; its additional data is the kind 6, the outbox's id, then 1, the file's epoch
+(`u64`) and the frame's offset (`u64`) in a file of calls, or 2, the kept file (one byte) and the
+frame's offset in a kept file. A nonce is the open's salt with 2^63 plus the count of the outbox's
+messages added into its last eight bytes (storage/cipher.md, Nonce: Counted), so no outbox nonce
+meets one of the engine's. A move seals each frame that reads again at its new place, and carries
+one that does not as it lies (Damaged), so a move never makes damage read. In a file of calls the
+payload is one UTF-8 JSON object of one kind:
 
 | Payload                                                                                                                           | Holds                                                                                                        |
 | --------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |

@@ -466,7 +466,7 @@ fn start(memory: &lsm::MemoryIo, tape: &Arc<Tape>) -> Result<Driver, StorageErro
     let driver = Driver::named(
         &io,
         "cuts",
-        Outbox::open(Driver::four(files)?)?,
+        Outbox::open(Driver::four(files)?, crate::outbox::keyed())?,
         &lsm::bench_key(),
     )?;
     driver.begin_setup()?;
@@ -705,7 +705,7 @@ fn verify(
         file.write(0, image).map_err(engine)?;
         files.push(file);
     }
-    let mut outbox = Outbox::open(Driver::four(files)?)?;
+    let mut outbox = Outbox::open(Driver::four(files)?, crate::outbox::keyed())?;
     let (mut kept, mut restored, mut shelved, mut bound) = (
         FxHashSet::default(),
         FxHashSet::default(),

@@ -45,7 +45,7 @@ pub use checksum::Running;
 pub use checksum::of as checksum;
 #[cfg(feature = "bench")]
 pub use cipher::bench as bench_key;
-pub use cipher::{Cipher, Data, Key, Kind, NONCE, TAG};
+pub use cipher::{Cipher, Data, Key, Kind, NONCE, Stream, TAG};
 pub use engine::{
     Admit, Batch, Counters, Engine, Options, Order, Row, STEP, Step, Transaction, Visit,
 };

@@ -2973,9 +2973,9 @@ fn rot(path: &str, frame: usize, length: bool) -> Result<(), StorageError> {
             let head: [u8; 4] = bytes[at..at + 4]
                 .try_into()
                 .map_err(|_| StorageError::Invariant("the probe's frame is short".to_owned()))?;
-            at += 8 + u32::from_be_bytes(head) as usize;
+            at += 4 + lsm::NONCE + lsm::TAG + u32::from_be_bytes(head) as usize;
         }
-        bytes[if length { at } else { at + 16 }] ^= 0x40;
+        bytes[if length { at } else { at + 4 + lsm::NONCE }] ^= 0x40;
         std::fs::write(&name, bytes).map_err(|error| io(&error))?;
         return Ok(());
     }
