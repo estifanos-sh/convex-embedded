@@ -112,3 +112,21 @@ export const nests = mutationGeneric({
     return spent;
   },
 });
+
+/**
+ * A membership row of `user` in `vault` written around the replicated builders, as a dashboard
+ * edit is: the forgery the `sealed` check delivers, which wraps nobody
+ * (docs/spec/sync/keys.yaml, Added).
+ */
+export const forge = mutationGeneric({
+  args: { vault: v.id("vaults"), user: v.string() },
+  handler: async (ctx, { vault, user }) => {
+    await ctx.db.insert("vaultMembers", { vault, user });
+  },
+});
+
+/** A vault of `run` with no member, which no device holds: the `sealed` check's withheld row. */
+export const vault = mutationGeneric({
+  args: { run: v.string() },
+  handler: async (ctx, { run }) => await ctx.db.insert("vaults", { run }),
+});

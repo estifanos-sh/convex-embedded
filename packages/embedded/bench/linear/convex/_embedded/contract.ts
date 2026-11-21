@@ -349,10 +349,12 @@ const entries = {
   plain: {
     create: { kind: "mutation", placement: "remote", visibility: "public" },
     edit: { kind: "mutation", placement: "remote", visibility: "public" },
+    forge: { kind: "mutation", placement: "remote", visibility: "public" },
     insert: { kind: "mutation", placement: "remote", visibility: "public" },
     keep: { kind: "mutation", placement: "remote", visibility: "internal" },
     nests: { kind: "mutation", placement: "remote", visibility: "public" },
     spoil: { kind: "mutation", placement: "remote", visibility: "public" },
+    vault: { kind: "mutation", placement: "remote", visibility: "public" },
     write: { kind: "mutation", placement: "remote", visibility: "public" },
     written: { kind: "mutation", placement: "remote", visibility: "internal" },
   },
@@ -573,7 +575,7 @@ const entries = {
 
 export const embeddedManifest = /* @__PURE__ */ stampManifest(entries, analysis, []);
 
-export const moduleGraphHash = "1d72c8b742032b05e4fb23d944e7a1a527de3c4fcf1dbb2490f212d723e67fce";
+export const moduleGraphHash = "d4850a217dbb13ba3d5d58796c6cc7e49c071e1774c0982b3a48ec1356a38ba7";
 
 export const schemaHash = "a4995719b18aa1bbcffd15c01d24741b5b35d016dffe633ea36dedde964802d3";
 

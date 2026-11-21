@@ -26,6 +26,8 @@ const addAfterRead = makeFunctionReference<"mutation">("vaults:addAfterRead");
 const remove = makeFunctionReference<"mutation">("vaults:remove");
 const touch = makeFunctionReference<"mutation">("vaults:touch");
 const forge = makeFunctionReference<"mutation">("vaults:forge");
+const forgeAround = makeFunctionReference<"mutation">("plain:forge");
+const bare = makeFunctionReference<"mutation">("plain:vault");
 const relay = makeFunctionReference<"action">("local/vaults:relay");
 const write = makeFunctionReference<"mutation">("vaults:write");
 const ledger = makeFunctionReference<"mutation">("vaults:ledger");
@@ -122,8 +124,9 @@ class Member {
  *    the root's answer, refusing nothing, and the deployment runs it once, sealed ({@link Pending});
  * 7. `unheld`: the inviter's `add` before it holds its own membership row, which the deployment
  *    would decide, refuses `EMBEDDED_PENDING` and writes no row ({@link Added});
- * 8. `forged`: a membership row the deployment inserts itself and delivers to the inviter wraps
- *    nobody, so C, whom it names, stays refused ({@link Added});
+ * 8. `forged`: the deployment's own insert of a membership row through the replicated builders
+ *    refuses `EMBEDDED_PENDING`, writing nothing; one written around them and delivered to the
+ *    inviter wraps nobody, so C, whom it names, stays refused ({@link Added});
  * 9. `exact`: the refused add leaves no `Add` of B and B unwrapped, and the add the inviter's
  *    device then runs appends once: one `Add` of B and B's one wrap ({@link Added});
  * 10. `touched`: the inviter's write to the forged row appends nothing ({@link Added});
@@ -472,8 +475,26 @@ export class SealedCheck {
         );
       }),
     );
-    await hosted.mutation(forge, { vault, user: c.user });
+    let builders = "";
+    try {
+      await hosted.mutation(forge, { vault, user: c.user });
+      builders = "inserted";
+    } catch (error) {
+      builders = code(error);
+    }
+    if (builders !== "EMBEDDED_PENDING")
+      failures.push(
+        `forged: the deployment's own insert through the builders answered ${builders}`,
+      );
+    await hosted.mutation(forgeAround, { vault, user: c.user });
     const forgedRow = await forgedSeen;
+    const forgedRows = ((await rosters.query(roster, { vault })) as Array<{ user: string }>).filter(
+      (row) => row.user === c.user,
+    ).length;
+    if (forgedRows !== 1)
+      failures.push(
+        `forged: the deployment holds ${forgedRows} membership rows of C, not the one written around the builders`,
+      );
     await bounded(a.device.idle());
     stopRoster();
 
@@ -493,9 +514,8 @@ export class SealedCheck {
     stage = "unread";
     // A run that reads a row the device does not hold and then inserts a membership refuses
     // EMBEDDED_PENDING, on the device or on the deployment it was forwarded to, writing nothing.
-    rosters.setAuth(await a.rotate());
     const other =
-      text(await rosters.mutation(create, { run: `${run}-other` })) ??
+      text(await hosted.mutation(bare, { run: `${run}-other` })) ??
       verdict.fail("the deployment made no other vault");
     let unread = "";
     await measure(async () => {
@@ -972,6 +992,7 @@ export class SealedCheck {
       },
       forwarded,
       removed,
+      forged: { builders, rows: forgedRows },
       file,
       invitee: inviteeWrote,
       perWrite: {

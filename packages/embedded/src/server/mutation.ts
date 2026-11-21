@@ -75,6 +75,7 @@ import type {
   Written,
 } from "../../../../docs/spec/fields/log.yaml";
 import type { Write } from "../../../../docs/spec/fields/hosted.yaml";
+import type { Added } from "../../../../docs/spec/sync/keys.yaml";
 import type { Forward as ForwardLaw } from "../../../../docs/spec/sync/push.yaml";
 import type { Admitted, Calls, Runs } from "../../../../docs/spec/mutations/replay.yaml";
 
@@ -212,11 +213,18 @@ export class Mutation {
     readonly declared: Readonly<Record<string, string>>,
   ) {}
 
+  /** {@link Added}: the deployment's own run never decides membership. */
   async hosted(ctx: Ctx, authored: Record<string, unknown>): Promise<unknown> {
-    return (await this.#hosted(ctx, authored)).result;
+    const { result, capture } = await this.#hosted(ctx, authored);
+    if (capture.touches(this.installation.memberships))
+      throw hostedError(
+        "EMBEDDED_PENDING",
+        "a membership is inserted or deleted only by a member's device, which signs its keyring",
+      );
+    return result;
   }
 
-  /** {@link ForwardLaw} */
+  /** {@link ForwardLaw}, {@link Added} */
   async forwarded(ctx: Ctx, authored: Record<string, unknown>): Promise<Forwarded> {
     const { result, capture } = await this.#hosted(ctx, authored);
     if (capture.touches(this.installation.memberships))

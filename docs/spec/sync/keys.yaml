@@ -240,9 +240,13 @@ Added:
     account's newest generation, after its write commits, whatever the audience's size. Only a
     member's own write adds: the `Add` and its wrap are owed by the device whose own committed run
     inserted the row, from that commit (a write to a row the deployment filed is none), and a row the deployment delivers, whoever wrote it, never
-    makes a device sign or wrap anything, so a member added by a server-only path (a hosted
-    mutation, an internal function, a dashboard edit) is wrapped nobody until a member's device
-    writes that row. A call whose device run inserts into a membership table is never decided
+    makes a device sign or wrap anything. The deployment never decides membership: its own run
+    through the replicated builders, a hosted or internal mutation, an action's `runMutation` or a
+    scheduled job, that inserts into or deletes from a membership table throws
+    `EMBEDDED_PENDING`, writing nothing, as a forwarded run does below; a row written around the
+    builders (a plain Convex function, a dashboard edit) wraps nobody and admits nobody, so the user
+    it names is no member, opening nothing new and sealing nothing to the audience, until a member's
+    device inserts a membership row of it. A call whose device run inserts into a membership table is never decided
     online, where it differs from Convex (principles.Convex), as a call with a sealed argument does
     (fields/sealed.yaml, Pending): where the run would let the
     deployment decide it (mutations/online.yaml, Deployment; fields/disclosure.yaml, Forwarded)

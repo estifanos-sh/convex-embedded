@@ -66,8 +66,9 @@ export const touch = replicated.mutation({
 });
 
 /**
- * The deployment's own insert of a membership row, which no member's device wrote: the forgery
- * the `sealed` check makes, which wraps nobody (docs/spec/sync/keys.yaml, Added).
+ * The deployment's own insert of a membership row through the replicated builders, which no
+ * member's device wrote: refused `EMBEDDED_PENDING`, writing nothing (docs/spec/sync/keys.yaml,
+ * Added).
  */
 export const forge = replicated.mutation({
   args: { vault: v.id("vaults"), user: v.string() },

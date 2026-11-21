@@ -55,7 +55,9 @@ Pending:
     online the reader waits, a sealed call waits in memory for the answer it needs
     (fields/sealed.yaml, Pending), and the deployment runs the mutation. A sealed call or read
     refuses online only once the deployment answered, for good, that the device holds no key it
-    needs (fields/sealed.yaml, Pending).
+    needs (fields/sealed.yaml, Pending). A run that inserts or deletes a membership row the
+    deployment may not decide refuses online too (sync/keys.yaml, Added), on the device or on the
+    deployment.
   from: [Typed, principles.Deterministic]
 
 Invariant:
