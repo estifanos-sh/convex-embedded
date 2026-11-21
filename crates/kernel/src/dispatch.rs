@@ -394,9 +394,12 @@ impl Core {
     }
 
     fn landed(&mut self, commit: &Commit) -> u64 {
-        self.outbox
-            .sealer
-            .committed(&self.store, &commit.change.rows, &commit.removed);
+        self.outbox.sealer.committed(
+            &self.store,
+            &commit.change.rows,
+            &commit.removed,
+            &commit.moved,
+        );
         if commit.scheduled {
             self.schedule.stale();
         }

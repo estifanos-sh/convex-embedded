@@ -222,6 +222,8 @@ pub(crate) struct Commit {
     pub(crate) pushed: Option<String>,
     /// [`crate::handlers::state::State::removed`].
     pub(crate) removed: Vec<(String, Value)>,
+    /// [`crate::handlers::state::State::moved`].
+    pub(crate) moved: Vec<(String, String, Value)>,
 }
 
 impl Ran {
@@ -1286,6 +1288,7 @@ impl Handlers {
                 scheduled,
                 pushed,
                 removed: std::mem::take(&mut state.removed),
+                moved: std::mem::take(&mut state.moved),
             }),
             value: (!resolved).then_some(value),
             loading: false,
@@ -1887,6 +1890,7 @@ impl Handlers {
             scheduled: true,
             pushed: None,
             removed: Vec::new(),
+            moved: Vec::new(),
         });
         Ok(Value::String(job.job_id))
     }
@@ -1913,6 +1917,7 @@ impl Handlers {
             scheduled: true,
             pushed: None,
             removed: Vec::new(),
+            moved: Vec::new(),
         });
         Ok(Value::Null)
     }
@@ -1976,6 +1981,7 @@ impl Handlers {
             scheduled: false,
             pushed: None,
             removed: Vec::new(),
+            moved: Vec::new(),
         });
         Ok(Value::String(written.storage_id))
     }

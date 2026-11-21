@@ -713,7 +713,15 @@ impl Keys {
         }
         keys.pin_held();
         keys.anchor();
+        let mut unsent: BTreeMap<(Digest, [u8; 16], String), Option<Vec<u8>>> = held
+            .unsent
+            .iter()
+            .map(|unsent| ((unsent.root, unsent.key, unsent.sender.clone()), None))
+            .collect();
         for sender in held.senders {
+            if let Some(bytes) = unsent.get_mut(&(sender.root, sender.key, sender.sender.clone())) {
+                *bytes = Some(sender.bytes.clone());
+            }
             let Some(audience) = keys.audience(&sender.root) else {
                 continue;
             };
@@ -742,7 +750,17 @@ impl Keys {
             }
         }
         keys.unkept.owed.clear();
-        keys.resend(held.unsent);
+        keys.resend(
+            held.unsent
+                .into_iter()
+                .map(|record| {
+                    let bytes = unsent
+                        .remove(&(record.root, record.key, record.sender.clone()))
+                        .flatten();
+                    (record, bytes)
+                })
+                .collect(),
+        );
         Ok(keys)
     }
 
@@ -858,10 +876,10 @@ impl Keys {
     }
 
     /// docs/spec/sync/keys.yaml, Ordered: each sender record of this device the deployment had
-    /// not answered when it closed, sent again.
-    fn resend(&mut self, unsent: Vec<KeyringUnsent>) {
-        for unsent in unsent {
-            let bytes = self.held_record(&unsent);
+    /// not answered when it closed, sent again from the bytes the store held of it, whether or
+    /// not its audience's log verifies at this open: the record is this device's own, signed.
+    fn resend(&mut self, unsent: Vec<(KeyringUnsent, Option<Vec<u8>>)>) {
+        for (unsent, bytes) in unsent {
             match bytes {
                 Some(bytes) => self.send(&unsent, bytes),
                 None => self.unkept.sent.push(unsent),

@@ -399,6 +399,9 @@ pub(crate) struct State {
     pub(crate) members: bool,
     /// Each membership row the run deleted, by table, as it was before.
     pub(crate) removed: Vec<(String, Value)>,
+    /// Each membership row the run patched or replaced and did not delete, by table and id, as it
+    /// was before the run first wrote it.
+    pub(crate) moved: Vec<(String, String, Value)>,
     /// The run is a device-only function's.
     pub(crate) device: bool,
     pub(crate) meter: Meter,
@@ -451,6 +454,7 @@ impl State {
             forwarded: false,
             members: false,
             removed: Vec::new(),
+            moved: Vec::new(),
             device: placement == Placement::Local,
             meter: Meter::new(placement == Placement::Replicated),
             tracker: Tracker::default(),

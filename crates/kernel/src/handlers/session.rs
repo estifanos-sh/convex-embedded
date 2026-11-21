@@ -746,6 +746,68 @@ impl<'a, 'e> Session<'a, 'e> {
         Ok(Value::Object(document))
     }
 
+    /// docs/spec/sync/keys.yaml, Added: a membership write this device owes an entry for, refused
+    /// while the deployment would decide the call or before this device holds its keys.
+    fn owing(&mut self, table: &str, write: &str) -> Result<(), Fault> {
+        self.state.members = true;
+        if self.state.forwarded {
+            return Err(typed(StorageError::Pending(format!(
+                "{write} {table} while the deployment would decide the call"
+            ))));
+        }
+        if self.env.sealer.keyless() {
+            return Err(typed(StorageError::Pending(format!(
+                "{write} {table} before this device holds its keys"
+            ))));
+        }
+        Ok(())
+    }
+
+    /// docs/spec/sync/keys.yaml, Added: a patch (`unset` named) or replace of the held membership
+    /// row `id` of `def` to `fields` that names another user or audience than the row does as this
+    /// run reads it, kept as the row stood before this run first moved it; a write to a row this
+    /// device does not hold is the deployment's to decide.
+    fn moving(
+        &mut self,
+        def: &TableDef,
+        id: &str,
+        fields: &Document<'_>,
+        unset: Option<&[String]>,
+    ) -> Result<(), Fault> {
+        let Some(named) = self.env.sealer.named(&def.name) else {
+            return Ok(());
+        };
+        if !self.state.mutation {
+            return Ok(());
+        }
+        let Some(current) = self.written(def, id)? else {
+            return Ok(());
+        };
+        let current = Value::decode(&current).map_err(|refusal| page_fault(&refusal))?;
+        let moves = named.iter().any(|name| {
+            let held = current.get(name);
+            match fields.fields.iter().find(|(field, _)| *field == name) {
+                Some((_, bytes)) => Value::decode(bytes).ok().as_ref() != held,
+                None => held.is_some() && unset.is_none_or(|unset| unset.contains(name)),
+            }
+        });
+        if !moves {
+            return Ok(());
+        }
+        self.owing(&def.name, "a write to")?;
+        if !self
+            .state
+            .moved
+            .iter()
+            .any(|(table, row, _)| *table == def.name && row == id)
+        {
+            self.state
+                .moved
+                .push((def.name.clone(), id.to_owned(), current));
+        }
+        Ok(())
+    }
+
     /// The row `id` of `def` as a mutation reads it, through what it staged, with every
     /// collaborative field built, charged, in the value encoding.
     fn written(&mut self, def: &TableDef, id: &str) -> Result<Option<Vec<u8>>, Fault> {
@@ -1336,6 +1398,7 @@ impl<'a, 'e> Session<'a, 'e> {
                         .collect()
                 });
         self.state.meter.point(&def.name, &id).map_err(typed)?;
+        self.moving(&def, &id, &fields, Some(&unset))?;
         let deferred = (!fields.fields.is_empty() || !unset.is_empty())
             && fields
                 .fields
@@ -1380,6 +1443,7 @@ impl<'a, 'e> Session<'a, 'e> {
             )));
         }
         self.state.meter.point(&def.name, &id).map_err(typed)?;
+        self.moving(&def, &id, &fields, None)?;
         let write = RunWrite::Replace {
             table: def.name.clone(),
             id,
@@ -1414,19 +1478,22 @@ impl<'a, 'e> Session<'a, 'e> {
         }
         self.state.meter.point(&def.name, &id).map_err(typed)?;
         if self.state.mutation && self.env.sealer.membership(&def.name) {
-            self.state.members = true;
-            if self.state.forwarded {
-                return Err(typed(StorageError::Pending(format!(
-                    "a delete from {table} while the deployment would decide the call"
-                ))));
-            }
-            if self.env.sealer.keyless() {
-                return Err(typed(StorageError::Pending(format!(
-                    "a delete from {table} before this device holds its keys"
-                ))));
-            }
-            if let Some(before) = self.written(&def, &id)? {
-                let before = Value::decode(&before).map_err(|refusal| page_fault(&refusal))?;
+            self.owing(&table, "a delete from")?;
+            let moved = self
+                .state
+                .moved
+                .iter()
+                .position(|(moved, row, _)| *moved == def.name && *row == id)
+                .map(|at| self.state.moved.swap_remove(at).2);
+            let before = match moved {
+                Some(before) => Some(before),
+                None => self
+                    .written(&def, &id)?
+                    .map(|before| Value::decode(&before))
+                    .transpose()
+                    .map_err(|refusal| page_fault(&refusal))?,
+            };
+            if let Some(before) = before {
                 self.state.removed.push((def.name.clone(), before));
             }
         }

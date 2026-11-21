@@ -219,7 +219,7 @@ export class Mutation {
     if (capture.touches(this.installation.memberships))
       throw hostedError(
         "EMBEDDED_PENDING",
-        "a membership is inserted or deleted only by a member's device, which signs its keyring",
+        "a membership is inserted, deleted or moved only by a member's device, which signs its keyring",
       );
     return result;
   }
@@ -230,7 +230,7 @@ export class Mutation {
     if (capture.touches(this.installation.memberships))
       throw hostedError(
         "EMBEDDED_PENDING",
-        "a device's call that inserts or deletes a membership runs on the device once it holds what it reads",
+        "a device's call that inserts, deletes or moves a membership runs on the device once it holds what it reads",
       );
     const value = result === undefined ? null : result;
     const refused = this.#refusal(value, capture);

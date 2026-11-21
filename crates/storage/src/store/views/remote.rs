@@ -335,6 +335,19 @@ impl Envelope<'_> {
             .filter(|queued| barrier.is_none_or(|barrier| queued.push.commit_seq <= barrier)))
     }
 
+    /// The queued push after the one `previous` names, or the front, as [`Self::after`] reads it,
+    /// but each image rebuilt whole: its row's queued base with what its write changed.
+    pub fn whole(
+        &self,
+        previous: Option<(i64, &str)>,
+    ) -> Result<Option<crate::types::QueuedPush>, StorageError> {
+        let barrier = self.barrier();
+        Ok(self
+            .store
+            .read(|txn| txn.push_whole_after(previous))?
+            .filter(|queued| barrier.is_none_or(|barrier| queued.push.commit_seq <= barrier)))
+    }
+
     /// Whether a queued push follows the one `previous` names, without reading it.
     pub fn follows(&self, previous: (i64, &str)) -> Result<bool, StorageError> {
         self.store
@@ -535,6 +548,23 @@ impl Txn<'_> {
                 )
             })?
             .pop())
+    }
+
+    fn push_whole_after(
+        &self,
+        previous: Option<(i64, &str)>,
+    ) -> Result<Option<crate::types::QueuedPush>, StorageError> {
+        let Some(watermark) = self.push_watermark_after(previous)? else {
+            return Ok(None);
+        };
+        watermark
+            .strip_prefix(REMOTE_PUSH_ENVELOPE_PREFIX)
+            .map(|mutation_id| self.queued_push(mutation_id))
+            .transpose()?
+            .flatten()
+            .map(|push| crate::types::QueuedPush { push })
+            .ok_or_else(missing_envelope)
+            .map(Some)
     }
 
     fn push_envelope_after(

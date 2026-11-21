@@ -22,6 +22,7 @@ import { Lineages } from "./lineage";
 import { Lineage } from "../component/sequenced/lineage";
 import { Reads } from "./reads";
 import type { Bases } from "./bases";
+import type { Added } from "../../../../docs/spec/sync/keys.yaml";
 import type { Installation } from "./installation";
 import type { Boundary, Measured, Minted, QueryRow, Start } from "./query";
 import { Bounds, type Keyring } from "./bounds";
@@ -86,6 +87,8 @@ export class Capture implements HostedWriter {
   readonly #read = new Set<string>();
   /** The rows a mutation's handler replaced, by row ({@link Written}). */
   readonly #replaced = new Set<string>();
+  /** Whether the run wrote a membership row to name another user or audience ({@link Added}). */
+  #moved = false;
   readonly #touched = new Map<string, Set<string>>();
   #sealed = false;
   readonly #rows = new Map<string, GenericDocument | null>();
@@ -235,6 +238,7 @@ export class Capture implements HostedWriter {
       if (held === undefined) delete patched[field];
       else patched[field] = held;
     bounded(patched, id.length);
+    this.#move(table, current, patched);
     await this.writer().patch(table, id, plain);
     this.#wrote(table, id, current === null ? undefined : patched);
   }
@@ -290,6 +294,7 @@ export class Capture implements HostedWriter {
     const current = await this.row(table, id);
     this.#keep(table, next, current, () => true);
     bounded(next, id.length);
+    this.#move(table, current, next);
     await this.writer().replace(table, id, next);
     this.#wrote(
       table,
@@ -429,11 +434,24 @@ export class Capture implements HostedWriter {
     }
   }
 
-  /** Whether the run inserted or deleted a row of any of `tables`. */
-  touches(tables: ReadonlySet<string>): boolean {
+  /**
+   * Whether the run inserted or deleted a row of any of `tables`, or wrote one to name another
+   * user or audience than it held ({@link Added}).
+   */
+  touches(tables: ReadonlyMap<string, unknown>): boolean {
+    if (this.#moved) return true;
     for (const { table, inserted, deleted } of this.ledger.rows())
       if ((inserted || deleted) && tables.has(table)) return true;
     return false;
+  }
+
+  /** Notes a membership row `current` the run wrote as `next`, if it names another user or audience. */
+  #move(table: string, current: GenericDocument | null, next: GenericDocument): void {
+    const readers = this.installation.memberships.get(table);
+    if (readers === undefined || current === null) return;
+    this.#moved ||= [readers.field, readers.audience].some(
+      (field) => !Object.is(current[field], next[field]),
+    );
   }
 
   /**

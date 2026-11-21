@@ -305,7 +305,8 @@ Added:
     inserted the row, from that commit (a write to a row the deployment filed is none), and a row the deployment delivers, whoever wrote it, never
     makes a device sign or wrap anything. The deployment never decides membership: its own run
     through the replicated builders, a hosted or internal mutation, an action's `runMutation` or a
-    scheduled job, that inserts into or deletes from a membership table throws
+    scheduled job, that inserts into or deletes from a membership table, or moves one of its rows
+    to another user or audience, throws
     `EMBEDDED_PENDING`, writing nothing, as a forwarded run does below; a row written around the
     builders (a plain Convex function, a dashboard edit) wraps nobody and admits nobody, so the user
     it names is no member, opening nothing new and sealing nothing to the audience, until a member's
@@ -323,7 +324,12 @@ Added:
     a `Remove` of the user's account and a fresh generation linked to the one it replaces, wrapped
     to every remaining account member's newest generation, so the removed member opens no value
     sealed after it; a device run that deletes from a membership table refuses `EMBEDDED_PENDING`
-    where the deployment would decide it, as an insert does. The first
+    where the deployment would decide it, as an insert does. A patch or replace of a membership
+    row that names another user or another audience than the row did before the run first wrote
+    it is, by the device whose own committed run wrote it, the row's delete as it was and its insert
+    as it is: a `Remove` of the user it named and an `Add` of the user it names, refused
+    `EMBEDDED_PENDING` where the deployment would decide it, as an insert is; one that names the
+    same user and audience owes nothing. The first
     membership row of an audience row with no keyring roots one, with its creator as its first
     member. An account root is added only while its log's root names the row's user, and
     `verified: true` refuses one this device's own account log does not `Pin`. An owe names the
@@ -370,7 +376,9 @@ Ordered:
     refused read of the device's own account roots nothing until an answer of it arrives. Each
     membership a device owes and each of its own sender records stays in its store until the
     deployment answers its append successfully, and is owed or sent again at each open, so a
-    restart loses neither (principles.NoLoss); a sender record an append's error answered is sent
+    restart loses neither (principles.NoLoss): a membership from each queued push's images as the
+    queue holds them whole, and a sender record from the bytes the store holds of it, whether or
+    not its audience's log verifies at that open; a sender record an append's error answered is sent
     again with the deployment's next answer; the component files a sender record sent again with
     the bytes it holds as the one it holds.
   from: [Appended, Added, Split, principles.Deterministic, principles.NoLoss]

@@ -41,6 +41,16 @@ struct Readers {
     verified: bool,
 }
 
+impl Readers {
+    /// Whether a write that made the membership row `before` into `after` names another user or
+    /// another audience (docs/spec/sync/keys.yaml, Added).
+    fn moves(&self, before: &Value, after: &Value) -> bool {
+        [&self.field, &self.audience]
+            .into_iter()
+            .any(|field| before.get(field) != after.get(field))
+    }
+}
+
 /// A call's sealed argument left unsealed: its refusal, and whether it waits for an answer the
 /// deployment is still to give while it is reachable (docs/spec/fields/sealed.yaml, Pending).
 pub(crate) struct Unsealed {
@@ -611,6 +621,13 @@ impl Sealer {
         self.readers.contains_key(table)
     }
 
+    /// The user and audience fields of the membership table `table`, none for another table.
+    pub(crate) fn named(&self, table: &str) -> Option<[String; 2]> {
+        self.readers
+            .get(table)
+            .map(|readers| [readers.field.clone(), readers.audience.clone()])
+    }
+
     /// Whether this device holds no keys to owe a membership's `Add` or `Remove` to, so a write to
     /// a membership table waits (docs/spec/sync/keys.yaml, Added).
     pub(crate) fn keyless(&self) -> bool {
@@ -620,16 +637,34 @@ impl Sealer {
     /// docs/spec/sync/keys.yaml, Added: the audience and user each membership row this device's
     /// own commit `rows` inserted names, which it adds once it holds both, and each row `removed`
     /// held before the commit deleted it, which it removes; a row the deployment delivered never
-    /// reaches this, and a write to a row the deployment filed is no insert.
+    /// reaches this, and a write to a row the deployment filed is no insert, unless it moved the
+    /// row to another user or audience than `moved` holds it named before: then it removes the
+    /// row as it was and adds it as it is.
     pub(crate) fn committed(
         &mut self,
         store: &EmbeddedStore,
         rows: &[binding::WatchedDoc],
         removed: &[(String, Value)],
+        moved: &[(String, String, Value)],
     ) {
         let Some(keys) = self.keys.as_mut() else {
             return;
         };
+        for (table, id, before) in moved {
+            let Some(readers) = self.readers.get(table) else {
+                continue;
+            };
+            let after = rows
+                .iter()
+                .find(|row| row.table == *table && row.id == *id)
+                .and_then(|row| row.doc.as_ref());
+            if let Some(after) = after
+                && readers.moves(before, after)
+            {
+                owe(keys, store, readers, (table, id), before, true);
+                owe(keys, store, readers, (table, id), after, false);
+            }
+        }
         for (table, doc) in removed {
             let Some(readers) = self.readers.get(table) else {
                 continue;
@@ -718,9 +753,14 @@ fn queued(readers: &BTreeMap<String, Readers>, store: &EmbeddedStore, keys: &mut
         }
     };
     while let Ok(Some(queued)) =
-        envelope.after(previous.as_ref().map(|(seq, id)| (*seq, id.as_str())))
+        envelope.whole(previous.as_ref().map(|(seq, id)| (*seq, id.as_str())))
     {
         let push = queued.push;
+        let inserted: BTreeSet<(&str, &str)> = push
+            .inserts
+            .iter()
+            .map(|insert| (insert.table.as_str(), insert.local_id.as_str()))
+            .collect();
         for insert in &push.inserts {
             if !readers.contains_key(&insert.table) {
                 continue;
@@ -758,6 +798,18 @@ fn queued(readers: &BTreeMap<String, Readers>, store: &EmbeddedStore, keys: &mut
                     value,
                     ..
                 } if readers.contains_key(&table) => {
+                    if !inserted.contains(&(table.as_str(), row_id.as_str())) {
+                        let before = match images.get(&(table.clone(), row_id.clone())) {
+                            Some(doc) => Some(doc.clone()),
+                            None => store.remote().doc().base(&table, &row_id).ok().flatten(),
+                        };
+                        if let (Some(before), Some(readers)) = (before, readers.get(&table))
+                            && readers.moves(&before, &value)
+                        {
+                            owing(keys, &table, &row_id, &before, true);
+                            owing(keys, &table, &row_id, &value, false);
+                        }
+                    }
                     images.insert((table, row_id), value);
                 }
                 storage::push::Image::Value { .. } => {}

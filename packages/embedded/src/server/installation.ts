@@ -12,6 +12,9 @@ import { Kinds } from "./kinds";
 import { decodeRelays } from "../schema/stamp";
 import type { Members } from "../../../../docs/spec/sync/peers.yaml";
 
+/** A membership table's `e.readers` field, as the store schema declares it. */
+type Readers = NonNullable<StoreTables["tables"][number]["readers"]>;
+
 type Analyzed = Pick<EmbeddedSchema, "analysis">;
 
 /**
@@ -24,7 +27,7 @@ class Derived {
   #indexes: ReadonlyMap<string, ReadonlyMap<string, string[]>> | undefined;
   #walks: ReadonlyMap<string, Walk> | undefined;
   #analysis: EmbeddedSchemaAnalysis | undefined;
-  #memberships: ReadonlySet<string> | undefined;
+  #memberships: ReadonlyMap<string, Readers> | undefined;
 
   constructor(private readonly schema: Analyzed) {}
 
@@ -66,9 +69,11 @@ class Derived {
     return this.#mergeFields;
   }
 
-  get memberships(): ReadonlySet<string> {
-    this.#memberships ??= new Set(
-      this.store.tables.flatMap((table) => (table.readers === undefined ? [] : [table.name])),
+  get memberships(): ReadonlyMap<string, Readers> {
+    this.#memberships ??= new Map(
+      this.store.tables.flatMap((table) =>
+        table.readers === undefined ? [] : [[table.name, table.readers]],
+      ),
     );
     return this.#memberships;
   }
@@ -143,8 +148,8 @@ export class Installation {
     return this.derived.mergeFields;
   }
 
-  /** The membership tables, each holding one `e.readers` field. */
-  get memberships(): ReadonlySet<string> {
+  /** The membership tables, each by its one `e.readers` field. */
+  get memberships(): ReadonlyMap<string, Readers> {
     return this.derived.memberships;
   }
 

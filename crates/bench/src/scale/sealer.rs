@@ -29,6 +29,8 @@ use value::{Digest, Hex, Value, Writer};
 
 mod attacks;
 mod linked;
+mod moved;
+mod resent;
 mod succession;
 
 const TABLE: &str = "vaults";
@@ -1226,6 +1228,28 @@ fn deleted(
     row: &str,
     member: &str,
 ) -> Result<EmbeddedStore, StorageError> {
+    queued_write(dir, vault, row, member, Wrote::Deleted)
+}
+
+/// What a queued push did to a delivered membership row.
+#[derive(Clone, Copy)]
+pub(super) enum Wrote<'a> {
+    Deleted,
+    /// Patched it to name this user.
+    Patched(&'a str),
+    /// Left it, and inserted the row named first, naming the user named second.
+    Inserted(&'a str, &'a str),
+}
+
+/// A store the deployment delivered the vault `vault` and `member`'s membership row `row` of it,
+/// which a push of this device then wrote as `wrote` says, and the deployment has not answered.
+pub(super) fn queued_write(
+    dir: &Path,
+    vault: &str,
+    row: &str,
+    member: &str,
+    wrote: Wrote<'_>,
+) -> Result<EmbeddedStore, StorageError> {
     let path = crate::fixture::fresh(dir, "scale-sealer-crashed");
     let inputs = crate::fixture::inputs::Inputs::open(&path)?;
     let store = EmbeddedStore::open(
@@ -1277,18 +1301,7 @@ fn deleted(
             declared: Vec::new(),
         }),
     })?;
-    store.run().write(
-        &RunWrite::Delete {
-            table: MEMBERS.to_owned(),
-            id: row.to_owned(),
-            root: true,
-        },
-        RunRoom {
-            read: usize::MAX,
-            written: usize::MAX,
-        },
-        &[],
-    )?;
+    member_write(&store, vault, row, wrote)?;
     store.run().finish(RunFinish::Returned {
         result: None,
         commit_ts: false,
@@ -1296,6 +1309,59 @@ fn deleted(
         changes: false,
     })?;
     Ok(store)
+}
+
+/// Stages the write `wrote` names of the membership row `row` of `vault` in the run under way.
+fn member_write(
+    store: &EmbeddedStore,
+    vault: &str,
+    row: &str,
+    wrote: Wrote<'_>,
+) -> Result<(), StorageError> {
+    let room = RunRoom {
+        read: usize::MAX,
+        written: usize::MAX,
+    };
+    match wrote {
+        Wrote::Deleted => store.run().write(
+            &RunWrite::Delete {
+                table: MEMBERS.to_owned(),
+                id: row.to_owned(),
+                root: true,
+            },
+            room,
+            &[],
+        )?,
+        Wrote::Inserted(inserted, user) => store.run().write(
+            &RunWrite::Insert {
+                table: MEMBERS.to_owned(),
+                id: inserted.to_owned(),
+                root: true,
+            },
+            room,
+            &Value::Object(value::Object::from([
+                ("vault".to_owned(), Value::String(vault.to_owned())),
+                ("user".to_owned(), Value::String(user.to_owned())),
+            ]))
+            .encode(),
+        )?,
+        Wrote::Patched(user) => store.run().write(
+            &RunWrite::Patch {
+                table: MEMBERS.to_owned(),
+                id: row.to_owned(),
+                unset: Vec::new(),
+                time: None,
+                root: true,
+            },
+            room,
+            &Value::Object(value::Object::from([(
+                "user".to_owned(),
+                Value::String(user.to_owned()),
+            )]))
+            .encode(),
+        )?,
+    };
+    Ok(())
 }
 
 /// What a membership delete its device committed and then closed on before its keys kept the
@@ -2651,6 +2717,8 @@ pub(crate) fn run() -> Result<Vec<String>, String> {
     pass &= attacks::run(&mut lines)?;
     pass &= succession::run(&mut lines)?;
     pass &= linked::run(&mut lines)?;
+    pass &= moved::run(&mut lines)?;
+    pass &= resent::run(&mut lines)?;
     for (name, unit, n, m, flat) in rows {
         let held = if flat { n == m } else { m <= 11 * n.max(1) };
         pass &= held;
