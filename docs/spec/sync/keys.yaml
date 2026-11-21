@@ -190,7 +190,7 @@ Added:
     keyring an `Add` of the user's newest account root and one wrap of the newest generation to that
     account's newest generation, after its write commits, whatever the audience's size. Only a
     member's own write adds: the `Add` and its wrap are owed by the device whose own committed run
-    wrote the row, from that commit, and a row the deployment delivers, whoever wrote it, never
+    inserted the row, from that commit (a write to a row the deployment filed is none), and a row the deployment delivers, whoever wrote it, never
     makes a device sign or wrap anything, so a member added by a server-only path (a hosted
     mutation, an internal function, a dashboard edit) is wrapped nobody until a member's device
     writes that row. The component keeps the first `Add` of an account to a keyring and answers a

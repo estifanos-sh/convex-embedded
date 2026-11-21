@@ -429,9 +429,9 @@ impl Sealer {
     }
 
     /// docs/spec/sync/keys.yaml, Added: the audience and user each membership row this device's
-    /// own commit `rows` wrote names, which it adds once it holds both; a row the deployment
-    /// delivered never reaches this.
-    pub(crate) fn committed(&mut self, rows: &[binding::WatchedDoc]) {
+    /// own commit `rows` inserted names, which it adds once it holds both; a row the deployment
+    /// delivered never reaches this, and a write to a row the deployment filed is no insert.
+    pub(crate) fn committed(&mut self, store: &EmbeddedStore, rows: &[binding::WatchedDoc]) {
         let Some(keys) = self.keys.as_mut() else {
             return;
         };
@@ -439,6 +439,9 @@ impl Sealer {
             let Some(readers) = self.readers.get(&row.table) else {
                 continue;
             };
+            if hosted(store, &row.table, &row.id).is_some() {
+                continue;
+            }
             let Some(doc) = &row.doc else {
                 continue;
             };
