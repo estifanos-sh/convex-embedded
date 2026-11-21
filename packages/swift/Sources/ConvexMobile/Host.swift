@@ -28,7 +28,7 @@ typealias TokenSource = (_ refresh: Bool) async throws -> String?
 /// class each turn's effects, and the one serial queue of this class's host code, which performs
 /// them and takes every event that reaches it (sockets, transfers, the application's calls). No
 /// state of the class is touched off that queue.
-final class Device: CorePerformer, @unchecked Sendable {
+final class Host: CorePerformer, @unchecked Sendable {
   /// The host's label of this device, which its account seals (docs/spec/sync/keys.yaml,
   /// Labeled): the family its model identifier names ("iPhone", "iPad"), a simulator's the one it
   /// simulates, and "Mac" where the identifier names none. Read through `uname`, which no actor
@@ -105,12 +105,12 @@ final class Device: CorePerformer, @unchecked Sendable {
   /// read while the store opens.
   static func open(
     store: EmbeddedStore, deployment: Deployment?, handed: Handed
-  ) async throws -> Device {
+  ) async throws -> Host {
     Self.mark("open")
     try Core.admit()
     try store.prepare()
     async let placing = Self.map(store)
-    let device = Device(deployment: deployment, handed: handed)
+    let device = Host(deployment: deployment, handed: handed)
     if let deployment, let dial = Core.dial(deployment: deployment.url, client: deployment.clientId) {
       device.run { device.sockets.prime(url: dial.url, client: dial.client) }
     }
@@ -274,7 +274,7 @@ final class Device: CorePerformer, @unchecked Sendable {
                 options: Wire.RemoteOptions(
                   url: deployment.url, convexClientHeader: deployment.clientId,
                   schemaHash: placed.schema, moduleGraphHash: placed.graph,
-                  contractId: Wire.Contract.wire, label: Device.label))
+                  contractId: Wire.Contract.wire, label: Host.label))
             }, answered: settle(2))
         }
       }
@@ -555,7 +555,7 @@ final class Device: CorePerformer, @unchecked Sendable {
       turn.took += Int(writes)
     case .ended(let failure):
       Self.log.error("\(failure.message, privacy: .public)")
-    case .connect, .send, .close, .auth, .upload, .download, .cancel, .fetch, .slot, .fill:
+    case .connect, .send, .close, .auth, .upload, .download, .cancel, .fetch, .slot, .fill, .empty:
       guard case .open = state else { return }
       platform(effect)
     case .trace(let span, let error):
@@ -583,6 +583,7 @@ final class Device: CorePerformer, @unchecked Sendable {
     case .fetch(let op, let request): transfers.fetch(op: op, request: request)
     case .slot(let op, let name): slot(op: op, name: name)
     case .fill(let op, let name, let secret): fill(op: op, name: name, secret: secret)
+    case .empty(let op, let name): empty(op: op, name: name)
     default: return
     }
   }
@@ -620,6 +621,21 @@ final class Device: CorePerformer, @unchecked Sendable {
         input = .filled(op: op, failure: Wire.HostFailure(kind: .refused, message: "\(error)"))
       }
       Slot.wipe(secret)
+      self?.run { self?.give(input) }
+    }
+  }
+
+  /// Removes the slot `name` off the core's thread, answered `emptied`.
+  private func empty(op: UInt32, name: String) {
+    let group = group
+    DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+      let input: Wire.CoreInput
+      do {
+        try Slot(group: group).empty(name)
+        input = .emptied(op: op)
+      } catch {
+        input = .emptied(op: op, failure: Wire.HostFailure(kind: .refused, message: "\(error)"))
+      }
       self?.run { self?.give(input) }
     }
   }

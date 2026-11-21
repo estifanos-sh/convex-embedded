@@ -14,6 +14,8 @@ export interface Slot {
   read(name: string): Promise<Uint8Array | undefined>;
   /** Writes `secret` to the empty slot `name`, durably, before it resolves. */
   fill(name: string, secret: Uint8Array): Promise<void>;
+  /** Removes the slot `name`, durably, before it resolves; an absent slot is empty already. */
+  empty(name: string): Promise<void>;
 }
 
 /**

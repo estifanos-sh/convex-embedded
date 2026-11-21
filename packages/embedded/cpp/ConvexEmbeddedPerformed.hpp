@@ -116,6 +116,7 @@ class Performer {
   virtual void fetch(uint32_t op, FetchRequest request) = 0;
   virtual void slot(uint32_t op, std::string name) = 0;
   virtual void fill(uint32_t op, std::string name, std::vector<uint8_t> secret) = 0;
+  virtual void empty(uint32_t op, std::string name) = 0;
 };
 
 /// Reads the reply the host library hands a platform's `perform`, behind the turn's header,
@@ -126,7 +127,7 @@ inline void perform(const uint8_t *bytes, size_t size, Performer &performer) {
   in.boolean();
   if (in.boolean()) in.f64();
   while (!in.done()) {
-    switch (in.tag(35)) {
+    switch (in.tag(36)) {
       case 1: {
         auto socket = in.u32();
         auto url = in.str();
@@ -180,6 +181,12 @@ inline void perform(const uint8_t *bytes, size_t size, Performer &performer) {
         auto name = in.str();
         auto secret = in.bytes();
         performer.fill(op, std::move(name), std::move(secret));
+        break;
+      }
+      case 27: {
+        auto op = in.u32();
+        auto name = in.str();
+        performer.empty(op, std::move(name));
         break;
       }
       default:
@@ -251,6 +258,15 @@ inline std::vector<uint8_t> slotted(uint32_t op, const std::optional<std::vector
 inline std::vector<uint8_t> filled(uint32_t op, const std::optional<HostFailure> &failure) {
   Writer out;
   out.u64(45);
+  out.u32(op);
+  out.boolean(failure.has_value()); if (failure) { write(out, *failure); }
+  return out.finish();
+}
+
+/// `emptied`, encoded as the one `CoreInput` `cem_give` takes.
+inline std::vector<uint8_t> emptied(uint32_t op, const std::optional<HostFailure> &failure) {
+  Writer out;
+  out.u64(46);
   out.u32(op);
   out.boolean(failure.has_value()); if (failure) { write(out, *failure); }
   return out.finish();

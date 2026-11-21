@@ -391,6 +391,7 @@ internal class Device private constructor(
       is CoreEffect.Browse -> nearby?.browse(effect.add, effect.drop)
       is CoreEffect.Slot -> slotted(effect.op, effect.name)
       is CoreEffect.Fill -> filled(effect.op, effect.name, effect.secret)
+      is CoreEffect.Empty -> emptied(effect.op, effect.name)
       is CoreEffect.Keyed -> Unit
       is CoreEffect.Listen -> Unit
       is CoreEffect.Unlisten -> {
@@ -435,6 +436,20 @@ internal class Device private constructor(
         CoreInput.Filled(op, failure = HostFailure(HostFailureKind.Refused, error.message ?: error.javaClass.simpleName))
       } finally {
         secret.fill(0)
+      }
+      give(input)
+    }
+  }
+
+  /** Removes the slot [name] off the core's thread, answered `emptied`. */
+  private fun emptied(op: Long, name: String) {
+    val slot = slot ?: return
+    scope.launch(Dispatchers.IO) {
+      val input = try {
+        slot.empty(name)
+        CoreInput.Emptied(op)
+      } catch (error: Exception) {
+        CoreInput.Emptied(op, failure = HostFailure(HostFailureKind.Refused, error.message ?: error.javaClass.simpleName))
       }
       give(input)
     }

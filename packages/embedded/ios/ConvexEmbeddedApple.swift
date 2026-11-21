@@ -286,14 +286,14 @@ public final class ConvexEmbeddedApple: NSObject {
     }
   }
 
-  /// Removes the slot `name` in the access group `group` when one is given: a reset clears its
-  /// store's key, and an absent slot is cleared.
-  @objc public func slotClear(
+  /// Removes the slot `name` in the access group `group` when one is given, for a reset of its store
+  /// or the core's `empty`; an absent slot is empty already.
+  @objc public func slotEmpty(
     _ store: String, name: String, group: String?, done: @escaping (String?) -> Void
   ) {
     Self.storeQueue.async {
       do {
-        try Slot(group: group).clear(name)
+        try Slot(group: group).empty(name)
         done(nil)
       } catch {
         done(String(describing: error))

@@ -314,14 +314,19 @@ class ApplePlatform final : public Platform {
                 }];
   }
 
-  void slotClear(const std::string &store, const std::string &name,
+  void slotEmpty(const std::string &store, const std::string &name,
                  const std::optional<std::string> &group, Done done) override {
-    [swift_ slotClear:ns(store)
+    [swift_ slotEmpty:ns(store)
                  name:ns(name)
                 group:group ? ns(*group) : nil
                  done:^(NSString *error) {
                    done(text(error));
                  }];
+  }
+
+  void slotClear(const std::string &store, const std::string &name,
+                 const std::optional<std::string> &group, Done done) override {
+    slotEmpty(store, name, group, std::move(done));
   }
 
   void fetch(const std::string &method, const std::string &url, const Headers &headers,

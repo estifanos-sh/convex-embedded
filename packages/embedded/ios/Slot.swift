@@ -63,8 +63,9 @@ struct Slot {
     guard status == errSecSuccess else { throw Refused(status: status) }
   }
 
-  /// Removes the slot `name`; an absent one is cleared.
-  func clear(_ name: String) throws {
+  /// Removes the slot `name`, as a reset of its store or the core's `empty` asks; an absent slot is
+  /// empty already.
+  func empty(_ name: String) throws {
     let query: [CFString: Any] = [
       kSecClass: kSecClassGenericPassword,
       kSecAttrService: Self.service,

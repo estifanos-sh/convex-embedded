@@ -384,6 +384,19 @@ class Performing final : public performed::Performer,
     wipe(secret);
   }
 
+  /// Removes the slot `name`, answered `emptied`.
+  void empty(uint32_t op, std::string name) override {
+    std::shared_ptr<Performing> self = shared_from_this();
+    try {
+      platform->slotEmpty(store, name, group, [self, op](std::string error) {
+        self->give(performed::emptied(
+            op, error.empty() ? std::nullopt : std::optional<performed::HostFailure>(refused(error))));
+      });
+    } catch (const std::exception &error) {
+      give(performed::emptied(op, refused(error.what())));
+    }
+  }
+
   /// Tells the listener `prefix` and `cause`; when `cause` cannot be copied, `prefix` alone.
   void fail(const char *prefix, const char *cause) noexcept {
     std::shared_ptr<Listener> held = listener;

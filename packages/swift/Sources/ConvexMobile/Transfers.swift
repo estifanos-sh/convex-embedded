@@ -6,10 +6,10 @@ import Foundation
 /// download ends by its answer or the core's cancel; an upload ends by its answer alone. Every
 /// method runs on the device's queue; each completion reaches the core as its input.
 final class Transfers {
-  private unowned let device: Device
+  private unowned let device: Host
   private var downloads: [UInt32: URLSessionTask] = [:]
 
-  init(device: Device) {
+  init(device: Host) {
     self.device = device
   }
 

@@ -606,11 +606,12 @@ export const BINDING_DECLARATION = {
         received: { link: "u32", bytes: "bytes" },
         writable: { link: "u32" },
         unlinked: { link: "u32", ended: "str" },
-        // The host's secret slot (docs/spec/sync/keys.yaml, Slot): `slotted`, what the slot the
+        // The host's secret slots (docs/spec/sync/keys.yaml, Slot): `slotted`, what the slot the
         // `slot` effect `op` named holds, none for an empty slot; `filled`, the `fill` effect
-        // `op` wrote it.
+        // `op` wrote it; `emptied`, the `empty` effect `op` removed it.
         slotted: { op: "u32", secret: "bytes?", failure: "HostFailure?" },
         filled: { op: "u32", failure: "HostFailure?" },
+        emptied: { op: "u32", failure: "HostFailure?" },
       },
     },
     CoreAnswer: {
@@ -707,13 +708,15 @@ export const BINDING_DECLARATION = {
         // (each 32 bytes in turn), asking for the addresses of the added keys alone; the browse
         // starts over only on the host's own events (docs/spec/sync/peers.yaml, Book).
         browse: { add: "bytes", drop: "bytes" },
-        // The device's key for the partition the store stands in, held in the host's secret slot
-        // `name` (docs/spec/sync/keys.yaml, Slot): `slot` reads it, answered `slotted`; `fill`
-        // writes the 32-byte seed `secret` to a slot that held none, answered `filled`, released
-        // last in its turn, whose reply its host wipes once read; `keyed`, the Ed25519 public
-        // `key` of the partition the store stands in once it holds it, none while it holds none.
+        // The host's secret slots, each `name`d (docs/spec/sync/keys.yaml, Slot, Recovery): `slot`
+        // reads one, answered `slotted`; `fill` writes the 32-byte secret `secret` to a slot that
+        // held none, answered `filled`, released last in its turn, whose reply its host wipes once
+        // read; `empty` removes one, answered `emptied`, an absent slot empty already; `keyed`,
+        // the Ed25519 public `key` of the partition the store stands in once it holds it, none
+        // while it holds none.
         slot: { op: "u32", name: "str" },
         fill: { op: "u32", name: "str", secret: "bytes" },
+        empty: { op: "u32", name: "str" },
         keyed: { key: "bytes?" },
         // A session's endpoint and links (docs/spec/sync/peers.yaml, Members, Dialed, Link):
         // \`listen\` opens the host's endpoint under the key \`keyed\` named, speaking wire contract
@@ -742,8 +745,28 @@ export const BINDING_DECLARATION = {
   // reads it back to set the store up when the pack is installed.
   core: { input: "CoreInput", effect: "CoreEffect", pack: "Schema" },
   performer: {
-    effects: ["connect", "send", "close", "upload", "download", "cancel", "fetch", "slot", "fill"],
-    completions: ["connected", "closed", "uploaded", "downloaded", "fetched", "slotted", "filled"],
+    effects: [
+      "connect",
+      "send",
+      "close",
+      "upload",
+      "download",
+      "cancel",
+      "fetch",
+      "slot",
+      "fill",
+      "empty",
+    ],
+    completions: [
+      "connected",
+      "closed",
+      "uploaded",
+      "downloaded",
+      "fetched",
+      "slotted",
+      "filled",
+      "emptied",
+    ],
     loop: ["listen", "unlisten", "dial", "transmit", "unlink", "browse"],
   },
   operations: {

@@ -773,6 +773,19 @@ impl Sealer {
         Ok(answered || advanced)
     }
 
+    /// The account root the keys owe and hold no recovery code for (docs/spec/sync/keys.yaml,
+    /// Recovery).
+    pub(crate) fn recovering(&self) -> Option<value::Digest> {
+        self.keys.as_ref()?.recovering().copied()
+    }
+
+    /// The recovery code the slot answered for the account root `root`.
+    pub(crate) fn recovered(&mut self, root: &value::Digest, code: &seal::Code) {
+        if let Some(keys) = self.keys.as_mut() {
+            keys.recover(root, code);
+        }
+    }
+
     /// Whether a keyring answer moved since this was last asked.
     pub(crate) fn keyed(&mut self) -> bool {
         std::mem::take(&mut self.keyed)

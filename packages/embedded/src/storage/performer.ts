@@ -415,6 +415,9 @@ export class Performer {
       case "fill":
         void this.fill(effect.op, effect.name, effect.secret);
         return;
+      case "empty":
+        void this.empty(effect.op, effect.name);
+        return;
       case "keyed":
         this.host.device.write(effect.key);
         return;
@@ -447,6 +450,20 @@ export class Performer {
       this.give({ kind: "filled", op, failure: { kind: "refused", message: errorMessage(error) } });
     } finally {
       secret.fill(0);
+    }
+  }
+
+  /** Removes the slot `name` for the core's `empty` effect `op`, answered `emptied`. */
+  private async empty(op: number, name: string): Promise<void> {
+    try {
+      await this.held().empty(name);
+      this.give({ kind: "emptied", op });
+    } catch (error) {
+      this.give({
+        kind: "emptied",
+        op,
+        failure: { kind: "refused", message: errorMessage(error) },
+      });
     }
   }
 

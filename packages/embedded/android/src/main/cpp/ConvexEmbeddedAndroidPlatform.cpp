@@ -275,6 +275,15 @@ class AndroidPlatform final : public Platform {
           });
   }
 
+  void slotEmpty(const std::string &store, const std::string &name,
+                 const std::optional<std::string> &, Done done) override {
+    start([done](bool ok, std::optional<std::string> error,
+                 double) { done(ok ? std::string() : error.value_or("")); },
+          [&](void *context, CemBuffer *error) {
+            return cem_android_slot_empty(slice(store), slice(name), context, settled, error);
+          });
+  }
+
   void slotClear(const std::string &store, const std::string &,
                  const std::optional<std::string> &, Done done) override {
     start([done](bool ok, std::optional<std::string> error,

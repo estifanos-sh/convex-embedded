@@ -395,6 +395,7 @@ impl Client {
             | CoreInput::Unlinked { .. }
             | CoreInput::Slotted { .. }
             | CoreInput::Filled { .. }
+            | CoreInput::Emptied { .. }
             | CoreInput::Frame { .. }
             | CoreInput::Start { .. }
             | CoreInput::Stop { .. }

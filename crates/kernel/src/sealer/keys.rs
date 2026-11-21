@@ -468,6 +468,10 @@ pub(crate) struct Keys {
     proposals: BTreeMap<u64, Digest>,
     /// Each unanswered root, by the append carrying it.
     rootings: BTreeMap<u64, Rooting>,
+    /// docs/spec/sync/keys.yaml, Recovery: the account root this device owes, whose recovery
+    /// code its slot is to answer before the root is appended, and that code once it did.
+    recovering: Option<Digest>,
+    recovery: Option<Code>,
     /// This device's sender record each unanswered append carries, by the append.
     unsent: BTreeMap<u64, KeyringUnsent>,
     /// This device's sender records an append answered with an error, sent again at the next
@@ -647,6 +651,8 @@ impl Keys {
             appended: 0,
             proposals: BTreeMap::new(),
             rootings: BTreeMap::new(),
+            recovering: None,
+            recovery: None,
             unsent: BTreeMap::new(),
             resending: Vec::new(),
             unrooted: false,
@@ -2099,43 +2105,75 @@ impl Keys {
         Ok(out)
     }
 
-    /// Roots this user's account in one append: its root naming this device, a first key wrapped
-    /// to it, the account's link sealed under that key and wrapped it, and this device's label
-    /// (docs/spec/sync/keys.yaml, Linked, Labeled).
-    fn root_account(&mut self, entropy: &mut Entropy) -> Result<(), seal::SealError> {
+    fn account_op(&self) -> Op {
+        Op::Root {
+            name: Name::Account {
+                user: self.user.clone(),
+            },
+            member: Member {
+                kind: Kind::Device,
+                key: self.device.key(),
+            },
+        }
+    }
+
+    /// The root this device's account record would carry, known before it is appended, for its
+    /// signature is deterministic (docs/spec/sync/keys.yaml, Recovery).
+    fn account_root(&self) -> Result<Digest, seal::SealError> {
+        Entry::signed(&self.device, [0; 32], self.account_op())?.digest()
+    }
+
+    /// The recovery code the slot answered for the account root `root` this device owes.
+    pub(crate) fn recover(&mut self, root: &Digest, code: &Code) {
+        if self.recovering.as_ref() == Some(root) && self.recovery.is_none() {
+            self.recovery = Some(Code::new(*code.bytes()));
+        }
+    }
+
+    /// The account root this device owes and holds no recovery code for yet.
+    pub(crate) const fn recovering(&self) -> Option<&Digest> {
+        match (&self.recovering, &self.recovery) {
+            (Some(root), None) => Some(root),
+            _ => None,
+        }
+    }
+
+    /// Roots this user's account in one append: its root naming this device, the recovery member
+    /// `code` derives, a first key wrapped to both, the account's link sealed under that key and
+    /// wrapped it, and this device's label (docs/spec/sync/keys.yaml, Linked, Labeled, Recovery).
+    fn root_account(&mut self, entropy: &mut Entropy, code: &Code) -> Result<(), seal::SealError> {
         let device = self.device.key();
         let mut entries = Vec::new();
-        let mut bytes = self.signed(
-            &mut entries,
-            vec![Op::Root {
-                name: Name::Account {
-                    user: self.user.clone(),
-                },
-                member: Member {
-                    kind: Kind::Device,
-                    key: device,
-                },
-            }],
-        )?;
+        let mut bytes = self.signed(&mut entries, vec![self.account_op()])?;
         let root = entries
             .first()
             .ok_or(seal::SealError::Malformed("an account with no root"))?
             .digest()?;
+        let rescue = rescuer(code, &root)?;
         let key = Key::fresh(entropy)?;
         let holder = key.holder()?;
         let recipient = *self.device.holder().public();
-        let members = seal::committed(&[Recipient {
-            member: Member {
-                kind: Kind::Device,
-                key: device,
+        let mut committed = vec![
+            Recipient {
+                member: Member {
+                    kind: Kind::Device,
+                    key: device,
+                },
+                recipient,
             },
-            recipient,
-        }])?;
+            rescue.clone(),
+        ];
+        committed.sort_by_key(|each| each.member.key);
+        let members = seal::committed(&committed)?;
         let (linked, link_wrap) = self.linking(entropy, &root, &key)?;
         let (label_nonce, label) = seal::label(entropy, &root, &key, &device, &self.label)?;
         bytes.extend(self.signed(
             &mut entries,
             vec![
+                Op::Add {
+                    member: rescue.member.clone(),
+                    recipient: None,
+                },
                 Op::Key {
                     id: *key.id(),
                     recipient: *holder.public(),
@@ -2150,24 +2188,17 @@ impl Keys {
             ],
         )?);
         let wrap = seal::wrap(entropy, &root, &recipient, &key)?;
-        self.counted.wrapped += 1;
-        let recipients = vec![KeyringRecipient {
-            kind: kind_byte(Kind::Device),
-            member: device,
-            recipient,
-        }];
-        let stored = bytes
+        let rescue_wrap = seal::wrap(entropy, &root, &rescue.recipient, &key)?;
+        self.counted.wrapped += 2;
+        let recipients: Vec<KeyringRecipient> = committed
             .iter()
-            .enumerate()
-            .map(|(at, entry)| KeyringEntry {
-                bytes: entry.clone(),
-                recipients: if at == 1 {
-                    recipients.clone()
-                } else {
-                    Vec::new()
-                },
+            .map(|each| KeyringRecipient {
+                kind: kind_byte(each.member.kind),
+                member: each.member.key,
+                recipient: each.recipient,
             })
             .collect();
+        let stored = keyed(&bytes, 2, &recipients);
         let own = KeyringWrap {
             root,
             key: *key.id(),
@@ -2177,6 +2208,13 @@ impl Keys {
         };
         let wraps = vec![
             Self::wrap_row(key.id(), Kind::Device, &device, &recipient, &wrap),
+            Self::wrap_row(
+                key.id(),
+                Kind::Recovery,
+                &rescue.member.key,
+                &rescue.recipient,
+                &rescue_wrap,
+            ),
             link_wrap,
         ];
         let tip = entries
@@ -4044,7 +4082,13 @@ impl Keys {
             && !rooting
             && self.found.as_ref().is_some_and(Vec::is_empty)
         {
-            moved |= self.root_account(entropy).is_ok();
+            match self.recovery.take() {
+                Some(code) => {
+                    moved |= self.root_account(entropy, &code).is_ok();
+                    self.recovering = None;
+                }
+                None => self.recovering = self.account_root().ok(),
+            }
         }
         self.prune();
         moved |= self.add(store, entropy).unwrap_or(false);
@@ -4064,6 +4108,35 @@ fn roots_of(value: &Value) -> Vec<Digest> {
             .collect(),
         _ => Vec::new(),
     }
+}
+
+/// The recovery member `code` derives in the account rooted at `root`, as its key is wrapped to it
+/// (docs/spec/sync/keys.yaml, Recovery).
+fn rescuer(code: &Code, root: &Digest) -> Result<Recipient, seal::SealError> {
+    let rescuer = code.member(root, Kind::Recovery)?;
+    Ok(Recipient {
+        member: Member {
+            kind: Kind::Recovery,
+            key: rescuer.key(),
+        },
+        recipient: *rescuer.holder().public(),
+    })
+}
+
+/// A record's entries as the store keeps them, the `Key` at `at` naming `recipients`.
+fn keyed(bytes: &[Vec<u8>], at: usize, recipients: &[KeyringRecipient]) -> Vec<KeyringEntry> {
+    bytes
+        .iter()
+        .enumerate()
+        .map(|(place, entry)| KeyringEntry {
+            bytes: entry.clone(),
+            recipients: if place == at {
+                recipients.to_vec()
+            } else {
+                Vec::new()
+            },
+        })
+        .collect()
 }
 
 /// docs/spec/sync/keys.yaml, Added: a user's membership row delivered deleted, `member`, and the
@@ -4319,8 +4392,9 @@ impl Bench {
     /// A root the keys could not sign.
     pub fn root(&mut self) -> Result<(), String> {
         self.keys.found = Some(Vec::new());
+        let code = Code::fresh(&mut self.entropy);
         self.keys
-            .root_account(&mut self.entropy)
+            .root_account(&mut self.entropy, &code)
             .map_err(|error| error.to_string())
     }
 
@@ -4475,11 +4549,22 @@ impl Bench {
     }
 
     /// One turn's advance over `store` as the core runs it: the account's root once `find`
-    /// answered none, each membership owed, each stale audience re-keyed, all kept in `store`.
+    /// answered none, each membership owed, each stale audience re-keyed, all kept in `store`; a
+    /// root waiting on its recovery code is answered a fresh one, as an empty slot is filled, and
+    /// advanced again, as the turn the core owes then is.
     ///
     /// # Errors
     /// A store that could not keep them.
     pub fn turn(&mut self, store: &EmbeddedStore) -> Result<bool, String> {
+        let moved = self
+            .keys
+            .advance(store, &mut self.entropy)
+            .map_err(|error| error.to_string())?;
+        let Some(root) = self.keys.recovering().copied() else {
+            return Ok(moved);
+        };
+        let code = Code::fresh(&mut self.entropy);
+        self.keys.recover(&root, &code);
         self.keys
             .advance(store, &mut self.entropy)
             .map_err(|error| error.to_string())

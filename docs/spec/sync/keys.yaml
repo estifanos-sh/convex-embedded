@@ -207,8 +207,8 @@ Slot:
     A device's key, the Ed25519 seed its endpoint and its keyrings' entries sign with, lives in its
     host's secret slot, one per deployment and principal (sync/auth/partitions.yaml, Principal),
     beside the store's own key, which its host reads and fills through the same slot, under a
-    digest of the kind `store`, before the store opens (storage/cipher.md, Key); it is named by a
-    digest of its kind `device`, the deployment (the origin of the URL the host's `start` names,
+    digest of the kind `store`, before the store opens (storage/cipher.md, Key); its slots are
+    named by a digest of their kind (`device` or `recovery`), the deployment (the origin of the URL the host's `start` names,
     as a URL's origin spells it: lowercase, its port in decimal and none where it is the scheme's
     default, so every spelling of one deployment names one slot) and the partition's key, and
     never in the store, so a clear or
@@ -218,7 +218,7 @@ Slot:
     asks for the slot of the deployment and partition the store stands in at the end of each turn
     that finds it started against a deployment and standing in a partition whose slot it has not
     read, the turn that takes the host's `start` included, so no other call is needed, and a
-    store never started holds no key; a slot that answers empty is filled once with a seed drawn
+    store never started holds no key; a `device` slot that answers empty is filled once with a seed drawn
     from the sealing stream (Entropy), the store holding the key only once the fill is written; a
     filled slot is never written again while a key its host holds opens it, and one that fails is not read again until the store
     stands in another deployment or partition, or opens again. An answer to a read the store has
@@ -254,7 +254,8 @@ Slot:
     access group, so there a reset clears the store slot alone. Nothing hands
     an endpoint its seed: it opens under the key its store holds, lent for the open. The seed is
     wiped as it drops, and so is every copy of it the system makes: the reply that carries a
-    `fill` and the input that carries a `slotted`, on each side of each edge they cross (the
+    `fill` and the input that carries a `slotted`, a recovery code's among them, on each side of
+    each edge they cross (the
     module's linear memory, the C ABI, JNI, Swift, Kotlin, C++ and JavaScript buffers), each
     written last so no later write moves it and leaves a copy behind. What no code here owns is not
     wiped: the copies inside ring's TLS signer and Ed25519 key, the Security framework's and the
@@ -264,8 +265,23 @@ Slot:
     module and the Swift library alike; an AES key in the Android Keystore wrapping it in the
     application's storage, React Native's module reaching the Kotlin library's through the host
     library's JNI; a non-extractable WebCrypto key in IndexedDB wrapping it in an OPFS file in a
-    browser; a file of mode 0600 beside the store on Node and Bun.
+    browser; a file of mode 0600 beside the store on Node and Bun. A slot is emptied by the host's
+    `empty`, which an absent slot answers as done (`errSecItemNotFound`, `ENOENT`, OPFS's
+    `NotFoundError`), a file's directory synced after; a `recovery` slot as Recovery says.
   from: [Entropy, sync/auth/partitions.Principal, principles.NoLoss]
+
+Recovery:
+  rule: >-
+    No log or store holds a recovery code. The device that roots its account reads its slot of
+    the kind `recovery` while it owes the root, whose digest it knows before the append, for the
+    root's signature is deterministic: a slot holding a code and the first 16 bytes of that root,
+    which a crash between the fill and the append leaves, is that code; one naming another root is
+    emptied, then filled; an empty one is filled with a code drawn from the sealing stream and that
+    root's first 16 bytes. Only once the fill is written does it append the root's record, with
+    the `Add` of the recovery member the code derives (Codes) after the `Root` and before the first
+    `Key`, whose members it commits to and which is wrapped to it; a read, fill or empty that fails
+    appends nothing and is not asked again until the store opens again or stands elsewhere.
+  from: [Codes, Slot, principles.NoLoss, principles.Events]
 
 Appended:
   rule: >-

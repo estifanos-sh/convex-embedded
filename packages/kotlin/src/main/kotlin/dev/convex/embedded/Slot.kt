@@ -104,6 +104,23 @@ internal class Slot(private val store: String) {
     }
   }
 
+  /** Removes the slot [name], synced to the disk before it returns; an absent slot is empty already. */
+  fun empty(name: String) {
+    val file = file(name)
+    try {
+      Os.remove(file.path)
+    } catch (error: ErrnoException) {
+      if (error.errno != OsConstants.ENOENT) throw IOException("the slot could not be removed", error)
+      return
+    }
+    val directory = Os.open(file.absoluteFile.parent, OsConstants.O_RDONLY, 0)
+    try {
+      Os.fsync(directory)
+    } finally {
+      Os.close(directory)
+    }
+  }
+
   /**
    * Removes every slot beside the store, its key's and each principal's, which a reset of the store
    * clears; a store with none is cleared.

@@ -33,7 +33,7 @@ public final class Session: @unchecked Sendable {
   private var closed = false
   private var followed: AnyCancellable?
 
-  private init(client: MobileConvexClient, device: Device) {
+  private init(client: MobileConvexClient, device: Host) {
     self.client = client
     current = CurrentValueSubject(Session.opened(device.shared.value))
     followed = device.shared.sink { [weak self] state in self?.follow(Session.opened(state)) }

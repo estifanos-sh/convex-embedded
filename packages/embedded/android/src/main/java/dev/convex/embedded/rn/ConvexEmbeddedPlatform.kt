@@ -184,6 +184,12 @@ class ConvexEmbeddedPlatform(private val context: ReactContext) {
     Library.settle(token, true, null, 0.0)
   }
 
+  /** Removes the slot [name] beside the store at [store]; an absent slot is empty already. */
+  fun slotEmpty(store: String, name: String, token: Long) = perform(token) {
+    Slot(store).empty(name)
+    Library.settle(token, true, null, 0.0)
+  }
+
   /** Removes every slot beside the store at [store], which a reset of that store clears. */
   fun slotClear(store: String, token: Long) = perform(token) {
     Slot(store).clear()

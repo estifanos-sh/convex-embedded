@@ -549,6 +549,10 @@ impl Core {
                 .slot
                 .slotted(op, secret, failure, &mut self.sealing, &mut self.outbox),
             CoreInput::Filled { op, failure } => self.slot.filled(op, failure, &mut self.outbox),
+            CoreInput::Emptied { op, failure } => {
+                self.slot
+                    .emptied(op, failure, &mut self.sealing, &mut self.outbox);
+            }
             _ => {}
         }
     }
@@ -566,7 +570,9 @@ impl Core {
             | CoreInput::Received { .. }
             | CoreInput::Writable { .. }
             | CoreInput::Unlinked { .. }) => self.peer(input),
-            input @ (CoreInput::Slotted { .. } | CoreInput::Filled { .. }) => {
+            input @ (CoreInput::Slotted { .. }
+            | CoreInput::Filled { .. }
+            | CoreInput::Emptied { .. }) => {
                 self.slotted(input);
             }
             input => self.take(now, input),
@@ -863,6 +869,12 @@ impl Core {
         self.coordinate();
         if self.phase == Phase::Open {
             self.slot.stand(&self.store, &mut self.outbox);
+            if let Some(root) = self.outbox.sealer.recovering()
+                && let Some(code) = self.slot.recover(&root, &self.store, &mut self.outbox)
+            {
+                self.outbox.sealer.recovered(&root, code);
+                step = Step::Busy;
+            }
             let turned = self.peers.turn(
                 &self.store,
                 &self.slot,

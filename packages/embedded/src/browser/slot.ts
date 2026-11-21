@@ -121,6 +121,16 @@ export class BrowserSlot implements Slot {
     await apart.move(root, this.path(name));
   }
 
+  async empty(name: string): Promise<void> {
+    const root = await navigator.storage.getDirectory();
+    try {
+      await root.removeEntry(this.path(name));
+    } catch (error) {
+      if (error instanceof Error && error.name === "NotFoundError") return;
+      throw unavailable(error);
+    }
+  }
+
   /** The slot file's bytes, none when it does not exist. */
   private async file(name: string): Promise<Uint8Array<ArrayBuffer> | undefined> {
     const root = await navigator.storage.getDirectory();

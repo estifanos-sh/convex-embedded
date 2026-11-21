@@ -1,4 +1,4 @@
-import { open, readFile, readdir, rename, rm, stat } from "node:fs/promises";
+import { open, readFile, readdir, rename, rm, stat, unlink } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 
 import { EmbeddedError } from "../lib/error";
@@ -49,6 +49,22 @@ export class FileSlot implements Slot {
       await file.close();
     }
     await rename(apart, path);
+    const directory = await open(dirname(path), "r");
+    try {
+      await directory.sync();
+    } finally {
+      await directory.close();
+    }
+  }
+
+  async empty(name: string): Promise<void> {
+    const path = this.path(name);
+    try {
+      await unlink(path);
+    } catch (error) {
+      if (absent(error)) return;
+      throw unavailable(error);
+    }
     const directory = await open(dirname(path), "r");
     try {
       await directory.sync();

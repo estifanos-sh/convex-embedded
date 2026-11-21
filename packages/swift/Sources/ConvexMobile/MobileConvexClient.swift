@@ -112,7 +112,7 @@ public final class MobileConvexClient: MobileConvexClientProtocol, @unchecked Se
 
   /// Opens one handle of the store's session, or closes one, returned once the core took it with
   /// the device the store runs on (docs/spec/sync/peers.yaml, Members).
-  func share(_ open: Bool) async throws -> Device {
+  func share(_ open: Bool) async throws -> Host {
     let device = try await opening.device()
     do {
       _ = try await device.ask { .session(call: $0, open: open) }
@@ -135,7 +135,7 @@ public final class MobileConvexClient: MobileConvexClientProtocol, @unchecked Se
     -> String
   {
     let landed = kind == .mutation ? handed.make() : nil
-    let device: Device
+    let device: Host
     let request: Wire.CallRequest
     do {
       device = try await opening.device()
@@ -227,7 +227,7 @@ private actor Opening {
   private let subscriber: WebSocketStateSubscriber?
   private let store: EmbeddedStore
   private let handed: Handed
-  private var opened: Task<Device, Error>?
+  private var opened: Task<Host, Error>?
   private var closed = false
 
   init(
@@ -240,7 +240,7 @@ private actor Opening {
     self.handed = handed
   }
 
-  func device() async throws -> Device {
+  func device() async throws -> Host {
     if closed {
       throw ClientError.EmbeddedError(
         msg: "method called after shutdown began", code: .closed, refusal: nil)
@@ -248,9 +248,9 @@ private actor Opening {
     if let opened { return try await opened.value }
     let (deployment, subscriber, store, handed) = (deployment, subscriber, store, handed)
     let opening = Task {
-      let device: Device
+      let device: Host
       do {
-        device = try await Device.open(store: store, deployment: deployment, handed: handed)
+        device = try await Host.open(store: store, deployment: deployment, handed: handed)
       } catch {
         throw MobileConvexClient.failure(error)
       }

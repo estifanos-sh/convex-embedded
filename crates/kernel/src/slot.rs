@@ -4,11 +4,16 @@
 //! partition whose slot it has not read, draws a seed from the sealing stream only when the slot
 //! answers empty, and has it written once. A slot that fails is not asked again until the store
 //! stands in another deployment or partition, or opens again.
+//!
+//! Beside it, the recovery code's slot of kind `recovery` (docs/spec/sync/keys.yaml, Recovery):
+//! read only while the keys owe the account's root, its 32 bytes the code and the first 16 of
+//! the root it was minted for, emptied when it names another root, and filled with a fresh code
+//! before the root's record is appended. Both share the one `op` their answers name.
 
 use binding::{CoreEffect, HostFailure, Writer};
-use seal::{Entropy, Seed};
+use seal::{CODE, Code, Entropy, Seed};
 use storage::EmbeddedStore;
-use value::{Domain, Hasher, Hex};
+use value::{Digest, Domain, Hasher, Hex};
 use zeroize::Zeroize as _;
 
 use crate::outbox::Outbox;
@@ -23,9 +28,9 @@ impl Owner {
     /// The slot's name: a digest of its kind, the deployment and the partition's key, so a
     /// principal two deployments share holds a key in each, and every host can file it under any
     /// name it stores.
-    fn name(&self) -> String {
+    fn name(&self, kind: &[u8]) -> String {
         let mut name = Hasher::new(Domain::SEAL_SLOT);
-        name.bytes(b"device")
+        name.bytes(kind)
             .bytes(self.deployment.as_bytes())
             .bytes(self.key.as_bytes());
         Hex::encode(&name.finish())
@@ -63,9 +68,56 @@ enum State {
     },
 }
 
+/// The recovery code's slot, for the account root `root`.
+#[derive(Default)]
+enum Recovery {
+    #[default]
+    Unread,
+    Reading {
+        op: u32,
+        root: Digest,
+        name: String,
+    },
+    /// It held a code of another root, which no account this device roots derives.
+    Emptying {
+        op: u32,
+        root: Digest,
+        name: String,
+    },
+    /// A fresh `code` written to it, its `fill` still to be released while `owed`.
+    Filling {
+        op: u32,
+        root: Digest,
+        name: String,
+        code: Code,
+        owed: bool,
+    },
+    Held {
+        root: Digest,
+        code: Code,
+    },
+    Failed {
+        root: Digest,
+    },
+}
+
+impl Recovery {
+    fn root(&self) -> Option<&Digest> {
+        match self {
+            Self::Unread => None,
+            Self::Reading { root, .. }
+            | Self::Emptying { root, .. }
+            | Self::Filling { root, .. }
+            | Self::Held { root, .. }
+            | Self::Failed { root } => Some(root),
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Slot {
     state: State,
+    recovery: Recovery,
     /// The op of the last `slot` or `fill` asked, which its answer names.
     op: u32,
     /// The public key the host was last told the store holds, none until it was told one.
@@ -117,9 +169,10 @@ impl Slot {
             self.op = self.op.wrapping_add(1);
             outbox.effect(&CoreEffect::Slot {
                 op: self.op,
-                name: owner.name(),
+                name: owner.name(b"device"),
             });
             self.state = State::Reading { op: self.op, owner };
+            self.recovery = Recovery::Unread;
         }
         let held = match &self.state {
             State::Held { owner, public, .. } if self.stands(owner, store) => Some(*public),
@@ -143,6 +196,10 @@ impl Slot {
         sealing: &mut Entropy,
         outbox: &mut Outbox,
     ) {
+        if matches!(self.recovery, Recovery::Reading { op: asked, .. } if asked == op) {
+            self.read(secret, failure, sealing, outbox);
+            return;
+        }
         let owner = match std::mem::take(&mut self.state) {
             State::Reading { op: asked, owner } if asked == op => owner,
             state => {
@@ -164,7 +221,7 @@ impl Slot {
                 self.op = self.op.wrapping_add(1);
                 self.state = State::Filling {
                     op: self.op,
-                    name: owner.name(),
+                    name: owner.name(b"device"),
                     owner,
                     seed: Seed::fresh(sealing),
                     owed: true,
@@ -176,6 +233,20 @@ impl Slot {
     /// The fill asked under `op` was written, or failed: a seed whose write failed is wiped, never
     /// used, so no key this device signs with is one its slot lost.
     pub(crate) fn filled(&mut self, op: u32, failure: Option<HostFailure>, outbox: &mut Outbox) {
+        if matches!(self.recovery, Recovery::Filling { op: asked, owed: false, .. } if asked == op)
+        {
+            if let Recovery::Filling { root, code, .. } = std::mem::take(&mut self.recovery) {
+                self.recovery = match failure {
+                    None => Recovery::Held { root, code },
+                    Some(failure) => {
+                        drop(code);
+                        trace(failure.message, outbox);
+                        Recovery::Failed { root }
+                    }
+                };
+            }
+            return;
+        }
         match std::mem::take(&mut self.state) {
             State::Filling {
                 op: asked,
@@ -194,20 +265,141 @@ impl Slot {
         }
     }
 
-    /// The room the `fill` still owed takes in a reply, 0 when none is.
+    /// The room the `fill`s still owed take in a reply, 0 when none is.
     pub(crate) fn owed(&self) -> usize {
-        match &self.state {
+        let device = match &self.state {
             State::Filling {
                 name, owed: true, ..
             } => 16 + name.len() + 32,
             _ => 0,
+        };
+        let recovery = match &self.recovery {
+            Recovery::Filling {
+                name, owed: true, ..
+            } => 16 + name.len() + 32,
+            _ => 0,
+        };
+        device + recovery
+    }
+
+    /// The recovery slot of the store's partition, wanted for the account root `root` the keys
+    /// owe: read once, and its code answered once it holds one minted for that root.
+    pub(crate) fn recover(
+        &mut self,
+        root: &Digest,
+        store: &EmbeddedStore,
+        outbox: &mut Outbox,
+    ) -> Option<&Code> {
+        let State::Held { owner, .. } = &self.state else {
+            return None;
+        };
+        if !self.stands(owner, store) {
+            return None;
         }
+        if self.recovery.root() != Some(root) {
+            let name = owner.name(b"recovery");
+            self.op = self.op.wrapping_add(1);
+            outbox.effect(&CoreEffect::Slot {
+                op: self.op,
+                name: name.clone(),
+            });
+            self.recovery = Recovery::Reading {
+                op: self.op,
+                root: *root,
+                name,
+            };
+        }
+        match &self.recovery {
+            Recovery::Held { code, .. } => Some(code),
+            _ => None,
+        }
+    }
+
+    /// The recovery slot read answered: a code minted for the root wanted is held, one of another
+    /// root emptied, and an empty slot filled with a fresh code.
+    fn read(
+        &mut self,
+        secret: Option<Vec<u8>>,
+        failure: Option<HostFailure>,
+        sealing: &mut Entropy,
+        outbox: &mut Outbox,
+    ) {
+        let Recovery::Reading { root, name, .. } = std::mem::take(&mut self.recovery) else {
+            return;
+        };
+        let mut secret = secret;
+        self.recovery = match (secret.as_deref(), failure) {
+            (_, Some(failure)) => {
+                trace(failure.message, outbox);
+                Recovery::Failed { root }
+            }
+            (Some(held), None) if held.len() == 32 && held.get(CODE..) == root.get(..32 - CODE) => {
+                let mut code = [0; CODE];
+                code.copy_from_slice(held.get(..CODE).unwrap_or(&[0; CODE]));
+                Recovery::Held {
+                    root,
+                    code: Code::new(code),
+                }
+            }
+            (Some(_), None) => {
+                self.op = self.op.wrapping_add(1);
+                outbox.effect(&CoreEffect::Empty {
+                    op: self.op,
+                    name: name.clone(),
+                });
+                Recovery::Emptying {
+                    op: self.op,
+                    root,
+                    name,
+                }
+            }
+            (None, None) => self.mint(root, name, sealing),
+        };
+        if let Some(secret) = secret.as_mut() {
+            secret.zeroize();
+        }
+    }
+
+    fn mint(&mut self, root: Digest, name: String, sealing: &mut Entropy) -> Recovery {
+        self.op = self.op.wrapping_add(1);
+        Recovery::Filling {
+            op: self.op,
+            root,
+            name,
+            code: Code::fresh(sealing),
+            owed: true,
+        }
+    }
+
+    /// The `empty` asked under `op` removed the slot, or failed: a stale recovery slot emptied is
+    /// filled with a fresh code.
+    pub(crate) fn emptied(
+        &mut self,
+        op: u32,
+        failure: Option<HostFailure>,
+        sealing: &mut Entropy,
+        outbox: &mut Outbox,
+    ) {
+        if !matches!(self.recovery, Recovery::Emptying { op: asked, .. } if asked == op) {
+            return;
+        }
+        let Recovery::Emptying { root, name, .. } = std::mem::take(&mut self.recovery) else {
+            return;
+        };
+        self.recovery = match failure {
+            None => self.mint(root, name, sealing),
+            Some(failure) => {
+                trace(failure.message, outbox);
+                Recovery::Failed { root }
+            }
+        };
     }
 
     /// Writes the `fill` still owed into `out`, last in its reply, which keeps [`Self::owed`] bytes
     /// of room for it: the seed's one copy outside the core is that reply, which no later write
     /// moves.
     pub(crate) fn release(&mut self, out: &mut Writer<'_>) {
+        self.release_recovery(out);
         let State::Filling {
             op,
             name,
@@ -227,6 +419,33 @@ impl Slot {
             op: *op,
             name: std::mem::take(name),
             secret: seed.bytes().to_vec(),
+        };
+        fill.encode(out);
+        if let CoreEffect::Fill { secret, .. } = &mut fill {
+            secret.zeroize();
+        }
+    }
+
+    fn release_recovery(&mut self, out: &mut Writer<'_>) {
+        let Recovery::Filling {
+            op,
+            root,
+            name,
+            code,
+            owed: owed @ true,
+        } = &mut self.recovery
+        else {
+            return;
+        };
+        *owed = false;
+        self.sealed = true;
+        let mut secret = Vec::with_capacity(32);
+        secret.extend_from_slice(code.bytes());
+        secret.extend_from_slice(root.get(..32 - CODE).unwrap_or_default());
+        let mut fill = CoreEffect::Fill {
+            op: *op,
+            name: std::mem::take(name),
+            secret,
         };
         fill.encode(out);
         if let CoreEffect::Fill { secret, .. } = &mut fill {
@@ -276,10 +495,14 @@ impl Slot {
     }
 
     fn fail(&mut self, owner: Owner, error: String, outbox: &mut Outbox) {
-        outbox.effect(&CoreEffect::Trace {
-            span: "slot".to_owned(),
-            error,
-        });
+        trace(error, outbox);
         self.state = State::Failed { owner };
     }
+}
+
+fn trace(error: String, outbox: &mut Outbox) {
+    outbox.effect(&CoreEffect::Trace {
+        span: "slot".to_owned(),
+        error,
+    });
 }

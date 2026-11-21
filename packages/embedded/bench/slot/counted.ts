@@ -8,6 +8,7 @@ import type { Slot } from "../../src/storage/slot";
 export class Counted implements Slot {
   reads = 0;
   writes = 0;
+  empties = 0;
   /** Reads and writes of the store key's slot. */
   stored = { reads: 0, writes: 0 };
   /** The milliseconds the host's slot spent in its reads and its writes. */
@@ -48,5 +49,10 @@ export class Counted implements Slot {
     } finally {
       this.writeMs += getTimerTime() - start;
     }
+  }
+
+  async empty(name: string): Promise<void> {
+    this.empties += 1;
+    await this.slot.empty(name);
   }
 }

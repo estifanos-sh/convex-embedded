@@ -23,12 +23,12 @@ func unboundedConfiguration() -> URLSessionConfiguration {
 /// socket, its reconnect backoff and its silence close, and closes the socket through `close`
 /// when one fires. Every method runs on the device's queue.
 final class Sockets {
-  private unowned let device: Device
+  private unowned let device: Host
   private var line: Line?
   private var early: Line?
   private var dialed = false
 
-  init(device: Device) {
+  init(device: Host) {
     self.device = device
   }
 
@@ -107,7 +107,7 @@ final class Sockets {
   }
 
   private func open(_ held: Line) {
-    Device.mark("connected")
+    Host.mark("connected")
     held.opened = true
     device.give(.connected(socket: held.socket))
     held.receive()
@@ -119,7 +119,7 @@ final class Sockets {
     guard let core = device.core else { return false }
     if !held.framed {
       held.framed = true
-      Device.mark("frame")
+      Host.mark("frame")
     }
     do {
       guard let unread = try core.frame(socket: held.socket, text: text) else { return true }

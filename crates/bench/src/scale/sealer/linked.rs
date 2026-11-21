@@ -33,6 +33,8 @@ struct Linked {
     /// showing that code once the deployment answered the root.
     shown: u64,
     labeled: u64,
+    /// The recovery members the first device's root record adds, and those its key is wrapped to.
+    recovery: u64,
     /// The entries a device appends when its log holds no link, a link deriving another member,
     /// and a link it shows.
     owed: u64,
@@ -97,6 +99,19 @@ fn first(entropy: &mut Entropy, linked: &mut Linked) -> Result<(), String> {
         u64::try_from(Value::Object(append.args.clone()).encode().len()).unwrap_or(u64::MAX);
     let verified = Log::verify(&log, &Nothing).map_err(fail)?;
     let root = *verified.root();
+    let rescuers: Vec<[u8; 32]> = verified
+        .members()
+        .filter(|member| member.kind == Kind::Recovery)
+        .map(|member| member.key)
+        .collect();
+    linked.recovery = u64::try_from(rescuers.len()).unwrap_or(u64::MAX)
+        + u64::try_from(
+            rescuers
+                .iter()
+                .filter(|rescuer| wrap_to(append, rescuer).is_ok())
+                .count(),
+        )
+        .unwrap_or(u64::MAX);
     let (key, _) = verified
         .unwrap(device.holder(), &wrap_to(append, &device.key())?)
         .map_err(fail)?;
@@ -298,8 +313,8 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
             "sealer: a first device's root record",
             "entries",
             linked.entries,
-            "= 4 (root, key, link, label), its link shown and its label opened",
-            linked.entries == 4 && linked.shown == 1 && linked.labeled == 1,
+            "= 5 (root, recovery, key, link, label), its link shown, its label opened, one recovery member wrapped the key",
+            linked.entries == 5 && linked.shown == 1 && linked.labeled == 1 && linked.recovery == 2,
         ),
         (
             "sealer: a link a device owes",
@@ -342,12 +357,13 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
         ));
     }
     lines.push(format!(
-        "sealer: links: a first device's root record {} entries, {} wraps, {} bytes encoded, its link shown {}, its label opened {}; owed with no link {}, with a link deriving another member {}, with a link it shows {}, with a spent link {}, after an unkeyed Reset {}; a Linked after that Reset taken {}; a removal ordered {}",
+        "sealer: links: a first device's root record {} entries, {} wraps, {} bytes encoded, its link shown {}, its label opened {}, recovery members and their wraps {}; owed with no link {}, with a link deriving another member {}, with a link it shows {}, with a spent link {}, after an unkeyed Reset {}; a Linked after that Reset taken {}; a removal ordered {}",
         linked.entries,
         linked.wraps,
         linked.bytes,
         linked.shown,
         linked.labeled,
+        linked.recovery,
         linked.owed,
         linked.sabotaged,
         linked.kept,
