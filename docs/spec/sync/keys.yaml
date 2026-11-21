@@ -274,12 +274,18 @@ Added:
     and while its account's newest generation is one the audience's wrap does not name or a re-key
     of its own account is unanswered, sealing to that audience waits for that answer while the
     deployment is reachable and refuses `EMBEDDED_PENDING` while it is not (fields/sealed.yaml,
-    Pending), so no value of this device's is sealed under a generation a removed member holds. A deployment that
-    withholds or refuses the `Remove` limits liveness, never confidentiality: the remover's writes
-    to that audience wait. It can keep the `Remove` from other members' devices, which go on
-    sealing under the generation the removed member holds until a read gives it them, as MLS's
-    delivery service can; a device removed from its account opens the generations its account's
-    audiences are wrapped to until each is re-keyed to the account's next generation.
+    Pending), so no value of this device's is sealed under a generation a removed member holds. A removal takes
+    effect for another member's device when that device learns of it. A deployment that withholds
+    or refuses the `Remove` makes the remover's own writes to that audience wait, a liveness limit
+    the remover's device knows it waits on; and it can keep the `Remove` from other members'
+    devices, which go on sealing under the generation the removed member holds until a read gives
+    them the `Remove`, a confidentiality limit those devices cannot detect, as MLS's delivery
+    service can impose. A device that holds a membership row's delete it did not make, delivered
+    while the audience's log still names that row's user a member, seals nothing to that audience
+    until the `Remove` is answered, waiting and refusing as a removal it owes does: the window is
+    only a device that learned of neither. A device removed from its account opens the generations
+    its account's audiences are wrapped to until each is re-keyed to the account's next
+    generation.
   from: [Keyring, Rooted, Generation, fields/sealed.Audience]
 
 Ordered:

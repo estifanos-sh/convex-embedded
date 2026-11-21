@@ -373,6 +373,9 @@ pub(crate) struct Keys {
     audiences: BTreeMap<(String, String), Audience>,
     /// The account roots each other user's directory row answered.
     users: BTreeMap<String, Option<Vec<Digest>>>,
+    /// docs/spec/sync/keys.yaml, Added: each user a membership row of an audience row named,
+    /// delivered deleted: until the audience's log removes the user, nothing is sealed to it.
+    deleted: BTreeSet<(String, String, String)>,
     /// The account root first seen for each other user, verified naming it: the one this device
     /// adds that user under and trusts an invitation of, whatever root the directory answers
     /// later, kept in the store (docs/spec/sync/keys.yaml, Appended, Trusted).
@@ -559,6 +562,7 @@ impl Keys {
             found: None,
             audiences: BTreeMap::new(),
             users: BTreeMap::new(),
+            deleted: BTreeSet::new(),
             pins: BTreeMap::new(),
             vouched: BTreeSet::new(),
             admitted: BTreeSet::new(),
@@ -1252,7 +1256,7 @@ impl Keys {
                 Unopened::Pending("keyring a member this device trusts admitted it to")
             });
         }
-        if owes(true) || held.ring.rekeying() {
+        if owes(true) || held.ring.rekeying() || self.unremoved(name, log) {
             return Err(wait("generation past its pending removal"));
         }
         let own = self.rings.get(&account);
@@ -1270,6 +1274,32 @@ impl Keys {
             return Err(wait("generation past its account's removed device"));
         }
         Ok(())
+    }
+
+    /// docs/spec/sync/keys.yaml, Added: the user of `table`'s audience row `row` whose membership
+    /// row was delivered deleted.
+    pub(crate) fn deleted(&mut self, table: &str, row: &str, user: &str) {
+        self.deleted
+            .insert((table.to_owned(), row.to_owned(), user.to_owned()));
+    }
+
+    /// Whether a user whose membership row of the audience `name` was delivered deleted is still
+    /// one of its log's members.
+    fn unremoved(&self, name: &(String, String), log: &Log) -> bool {
+        let named = Name::Audience {
+            table: name.0.clone(),
+            row: name.1.clone(),
+        };
+        let from = (name.0.clone(), name.1.clone(), String::new());
+        self.deleted
+            .range(from..)
+            .take_while(|(table, row, _)| *table == name.0 && *row == name.1)
+            .any(|(_, _, user)| {
+                self.rings.iter().any(|(root, ring)| {
+                    matches!(ring.name(), Some(Name::Account { user: each }) if each == user)
+                        && log.rooted(&named, root).is_ok()
+                })
+            })
     }
 
     /// docs/spec/sync/keys.yaml, Trusted: whether the member that admitted this account to `log`
@@ -3444,6 +3474,11 @@ impl Bench {
                 Unopened::Pending(what) => what.to_owned(),
                 Unopened::Forged => "forged".to_owned(),
             })
+    }
+
+    /// A membership row of `user` in the audience row `audience`, delivered deleted.
+    pub fn deleted(&mut self, audience: (&str, &str), user: &str) {
+        self.keys.deleted(audience.0, audience.1, user);
     }
 
     /// Opens `envelope`, sealed to the audience row `row` of `table` as `place`'s field.

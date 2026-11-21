@@ -878,6 +878,7 @@ impl Txn<'_> {
             committed,
             reroots,
             disclosed: FxHashSet::default(),
+            deleted: authoritative.deleted,
             kept: Vec::new(),
         })
     }
@@ -1165,6 +1166,7 @@ impl Txn<'_> {
         let mut committed = Vec::new();
         let mut reroots = Vec::new();
         let mut disclosed = FxHashSet::default();
+        let mut delivered = FxHashSet::default();
         self.hosted_numbers_note(&records)?;
         for mut record in records {
             if record.table == super::revision::REVISIONS {
@@ -1260,6 +1262,10 @@ impl Txn<'_> {
                     )?);
                     if deleted {
                         self.rev_delete_current(&record.table, &local_id)?;
+                        delivered.insert(RowKey {
+                            table: record.table.clone(),
+                            document_id: local_id.clone(),
+                        });
                     } else if existing.is_none() {
                         disclosed.insert(RowKey {
                             table: record.table.clone(),
@@ -1282,6 +1288,7 @@ impl Txn<'_> {
             committed,
             reroots,
             disclosed,
+            deleted: delivered,
             kept: Vec::new(),
         })
     }

@@ -208,6 +208,7 @@ impl Downloads {
             id: local_storage_id,
             fields: Vec::new(),
             paged: false,
+            deleted: false,
         }
     }
 }

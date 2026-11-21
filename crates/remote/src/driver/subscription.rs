@@ -529,6 +529,7 @@ impl PullLane {
                 id,
                 fields: Vec::new(),
                 paged: false,
+                deleted: false,
             });
         }
         if let Some(key) = apply.result_changed {
@@ -542,6 +543,7 @@ impl PullLane {
                 id: row.document_id.clone(),
                 fields: Vec::new(),
                 paged: false,
+                deleted: false,
             });
         }
         for commit in &apply.tailed {

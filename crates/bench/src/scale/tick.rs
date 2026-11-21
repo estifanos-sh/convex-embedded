@@ -20,6 +20,7 @@ fn turn(n: usize) -> RemoteTick {
             id: format!("{row:032x}"),
             fields: Vec::new(),
             paged: false,
+            deleted: false,
         }));
     }
     tick.rows_applied = n;

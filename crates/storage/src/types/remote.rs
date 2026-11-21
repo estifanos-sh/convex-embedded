@@ -643,6 +643,9 @@ pub struct AuthoritativeApplyResult {
     pub reroots: Vec<RetainedRevision>,
     /// docs/spec/queries/watches.yaml, Paged
     pub disclosed: FxHashSet<super::doc::RowKey>,
+    /// The rows a deployment's record delivered deleted, never one a settlement or a release
+    /// stopped holding (docs/spec/sync/keys.yaml, Added).
+    pub deleted: FxHashSet<super::doc::RowKey>,
     /// The rows a release kept as a held query lists them, unchanged: each still runs its
     /// table's readers again (docs/spec/queries/watches.yaml, `OwnWrites`).
     pub kept: Vec<super::doc::RowKey>,

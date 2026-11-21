@@ -13,7 +13,7 @@ use value::{Digest, Hex, Value};
 
 use super::{
     Account, Deployment, FIELD, MEMBERS, TABLE, audience, copied, decoded, deleted, encoded,
-    entry_answer, fail, number,
+    entry_answer, fail, number, writer,
 };
 use kernel::Sealing;
 
@@ -44,6 +44,10 @@ struct Attacked {
     waited: u64,
     unwaited: u64,
     ended: u64,
+    /// Another device of the remover's account, delivered the membership row's delete before the
+    /// `Remove`: sealed then, and once a read gave it the `Remove`.
+    unremoved: u64,
+    learned: u64,
 }
 
 impl Attacked {
@@ -61,6 +65,7 @@ impl Attacked {
             + self.misnamed
             + self.dropped
             + self.named
+            + self.unremoved
     }
 
     /// The controls: an invitee of an account it never added seals once the directory answers its
@@ -72,6 +77,7 @@ impl Attacked {
             && self.trusted == 1
             && self.regenerated == 1
             && self.roots == 2
+            && self.learned == 1
     }
 }
 
@@ -81,6 +87,7 @@ struct Vault {
     others: Vec<Account>,
     held: KeyringsHeld,
     deployment: Deployment,
+    key: Key,
 }
 
 /// An audience `row` the owner rooted with `n` members, as the owner's store and the deployment
@@ -98,7 +105,7 @@ fn vault(seed: Digest, row: &str, n: usize) -> Result<Vault, String> {
         other.held(&mut entropy, false, &mut held).map_err(fail)?;
     }
     let members: Vec<&Account> = others.iter().collect();
-    let (log, _) = audience(&mut entropy, row, &owner, &members, &mut held).map_err(fail)?;
+    let (log, key) = audience(&mut entropy, row, &owner, &members, &mut held).map_err(fail)?;
     let root = log
         .first()
         .ok_or("an audience with no root")?
@@ -116,6 +123,7 @@ fn vault(seed: Digest, row: &str, n: usize) -> Result<Vault, String> {
         others,
         held,
         deployment: Deployment { root, entries },
+        key,
     })
 }
 
@@ -445,9 +453,47 @@ fn pending(seed: Digest, n: usize, attacked: &mut Attacked) -> Result<(), String
     vault.deployment.served(&mut device);
     let last = device.remove((TABLE, "pending"), "member0")?;
     attacked.stuck = u64::from(!again) + u64::from(!last);
-    vault.deployment.appended(&mut device);
+    let mut wraps = Vec::new();
+    let mut answers = Vec::new();
+    for append in device.appends() {
+        if let Some(Value::Array(rows)) = append.args.get("wraps") {
+            wraps.extend(rows.iter().cloned());
+        }
+        answers.push(remote::KeyringAnswer::Appended {
+            id: append.id,
+            result: vault.deployment.append(&append.args),
+        });
+    }
+    device.answer(answers);
     attacked.regenerated = u64::from(sealed(&mut device, "pending") == Some(1));
-    let _ = &mut vault.entropy;
+
+    let other = vault.others.get(1).ok_or("an audience of one member")?;
+    let accounts: Vec<&Account> = std::iter::once(&vault.owner)
+        .chain(vault.others.iter())
+        .collect();
+    let mut observer = writer(
+        &mut vault.entropy,
+        (other, "member1"),
+        &vault.owner,
+        &accounts,
+        &vault.held,
+        (vault.deployment.root, &vault.key),
+    )?;
+    let before = sealed(&mut observer, "pending");
+    observer.deleted((TABLE, "pending"), "member0");
+    attacked.unremoved = u64::from(sealed(&mut observer, "pending").is_some());
+    vault.deployment.served(&mut observer);
+    let member = Hex::encode(&other.root().map_err(fail)?);
+    if let Some(wrap) = wraps
+        .into_iter()
+        .find(|wrap| wrap.get("member").and_then(Value::as_str) == Some(member.as_str()))
+    {
+        observer.answer(vec![remote::KeyringAnswer::Read {
+            key: format!("wrap:{}", Hex::encode(&vault.deployment.root)),
+            result: Ok(wrap),
+        }]);
+    }
+    attacked.learned = u64::from(before == Some(0) && sealed(&mut observer, "pending") == Some(1));
     Ok(())
 }
 
@@ -746,7 +792,7 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
     ));
     for (label, at) in [("n", &sizes.0), ("10n", &sizes.1)] {
         lines.push(format!(
-            "sealer: attacks at {label}: sealed under a forged root by its creator {}; an invitee of an account it never added sealed once the directory answered its inviter {}, again after a reopen {}, though it pinned another root for its inviter's user {}; a trusted invitation sealed {}; sealed with a removal owed {}, unanswered {}, errored {}, answered an inflated head {}; signing stuck after a read {}; sealed under the re-key once verified {}; signed on an unverified entry {}; Add of a deleted row {}, of an account added and removed since {}; sealed under an unverified ordinal {}; sender record dropped on an error {}; Named taken {}; roots of the removed user removed {}",
+            "sealer: attacks at {label}: sealed under a forged root by its creator {}; an invitee of an account it never added sealed once the directory answered its inviter {}, again after a reopen {}, though it pinned another root for its inviter's user {}; a trusted invitation sealed {}; sealed with a removal owed {}, unanswered {}, errored {}, answered an inflated head {}; signing stuck after a read {}; sealed under the re-key once verified {}; signed on an unverified entry {}; Add of a deleted row {}, of an account added and removed since {}; sealed under an unverified ordinal {}; sender record dropped on an error {}; Named taken {}; roots of the removed user removed {}; sealed by another device holding the membership delete before the Remove {}, once a read gave it {}",
             at.forged_creator,
             at.invited,
             at.reinvited,
@@ -765,6 +811,8 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
             at.dropped,
             at.named,
             at.roots,
+            at.unremoved,
+            at.learned,
         ));
     }
     lines.push(format!(

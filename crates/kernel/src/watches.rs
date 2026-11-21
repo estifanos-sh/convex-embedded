@@ -471,6 +471,7 @@ impl Watches {
                 id,
                 fields,
                 paged: written,
+                ..
             }) = event
             else {
                 continue;

@@ -418,6 +418,7 @@ impl Core {
                 match event {
                     TickEvent::Row(row) => {
                         self.hosted.mapped(&row.table, &row.id);
+                        self.outbox.sealer.changed(&self.store, row);
                         self.calls.landed();
                     }
                     TickEvent::Settlement(settlement) => {

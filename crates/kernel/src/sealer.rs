@@ -95,6 +95,9 @@ pub(crate) struct Sealer {
     /// A sealed file's read loaded for a key the deployment has not answered: its answer runs
     /// the watches again.
     file_waited: bool,
+    /// docs/spec/sync/keys.yaml, Added: each membership row this device was delivered, by table
+    /// and hosted id, and the audience row and user it names.
+    members: BTreeMap<(String, String), (String, String)>,
 }
 
 /// The refusal of a call whose sealed argument to the audience row `row` of `table` stayed
@@ -404,6 +407,49 @@ impl Sealer {
         unheld
     }
 
+    /// docs/spec/sync/keys.yaml, Added: a row a turn changed: a membership row this device holds
+    /// is noted, and one a deployment's record delivered deleted while the audience's log names
+    /// its user a member makes sealing to that audience wait for the `Remove`.
+    pub(crate) fn changed(&mut self, store: &EmbeddedStore, row: &remote::ChangedRow) {
+        let (table, id) = (row.table.as_str(), row.id.as_str());
+        let Some(readers) = self.readers.get(table) else {
+            return;
+        };
+        let held = hosted(store, table, id).unwrap_or_else(|| id.to_owned());
+        // A row a settlement or a release stops holding is no delete: only a deployment's record
+        // of one is (docs/spec/storage/ids.md, Settled).
+        if row.deleted {
+            let Some((audience, user)) = self.members.remove(&(table.to_owned(), held)) else {
+                return;
+            };
+            let row = hosted(store, &readers.table, &audience).unwrap_or(audience);
+            if let Some(keys) = self.keys.as_mut() {
+                keys.deleted(&readers.table, &row, &user);
+            }
+            return;
+        }
+        let Some(filed) = RowId::decode(id)
+            .and_then(|row| store.id().resolve(table, row).ok())
+            .map(|filing| filing.id().to_owned())
+        else {
+            return;
+        };
+        if let Ok(Some(doc)) = store.doc().image(table, &filed) {
+            let audience = doc.get(&readers.audience).and_then(Value::as_str);
+            let user = doc.get(&readers.field).and_then(Value::as_str);
+            self.member(table, &held, audience, user);
+        }
+    }
+
+    fn member(&mut self, table: &str, id: &str, audience: Option<&str>, user: Option<&str>) {
+        if let (Some(audience), Some(user)) = (audience, user) {
+            self.members.insert(
+                (table.to_owned(), id.to_owned()),
+                (audience.to_owned(), user.to_owned()),
+            );
+        }
+    }
+
     /// Whether `value` holds a document of a table with sealed fields, each opened in place.
     fn walk(
         &mut self,
@@ -423,11 +469,20 @@ impl Sealer {
                 }
             }
             Value::Object(object) => {
-                let table = object
-                    .get("_id")
-                    .and_then(Value::as_str)
-                    .and_then(|id| self.table_of(store, id));
-                if let Some(table) = table {
+                let id = object.get("_id").and_then(Value::as_str);
+                let table = id.and_then(|id| self.table_of(store, id));
+                if let (Some(table), Some(id)) = (&table, id)
+                    && let Some(readers) = self.readers.get(table)
+                {
+                    let audience = object.get(&readers.audience).and_then(Value::as_str);
+                    let user = object.get(&readers.field).and_then(Value::as_str);
+                    let (table, id) = (table.clone(), id.to_owned());
+                    let (audience, user) = (audience.map(str::to_owned), user.map(str::to_owned));
+                    self.member(&table, &id, audience.as_deref(), user.as_deref());
+                }
+                if let Some(table) = table
+                    && self.fields.contains_key(&table)
+                {
                     return self.document(store, &table, object, loading);
                 }
                 for (_, field) in object.iter_mut() {
@@ -439,17 +494,17 @@ impl Sealer {
         Ok(moved)
     }
 
-    /// The table with sealed fields `id` names a row of.
+    /// The table with sealed fields, or the membership table, `id` names a row of.
     fn table_of(&mut self, store: &EmbeddedStore, id: &str) -> Option<String> {
         match RowId::decode(id)? {
-            RowId::Minted { table, .. } => {
-                self.fields.contains_key(table).then(|| table.to_owned())
-            }
+            RowId::Minted { table, .. } => (self.fields.contains_key(table)
+                || self.readers.contains_key(table))
+            .then(|| table.to_owned()),
             RowId::Hosted { number, .. } => {
                 if let Some(table) = self.numbers.get(&number) {
                     return Some(table.clone());
                 }
-                for table in self.fields.keys() {
+                for table in self.fields.keys().chain(self.readers.keys()) {
                     if let Ok(Some(held)) = store.id().hosted().number(table) {
                         self.numbers.insert(held, table.clone());
                     }

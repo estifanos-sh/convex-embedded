@@ -2006,6 +2006,7 @@ impl RemoteDriver {
                             id: at.1,
                             fields: vec![at.2],
                             paged: false,
+                            deleted: false,
                         });
                     }
                 }
