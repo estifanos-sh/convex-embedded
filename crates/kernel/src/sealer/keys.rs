@@ -9,8 +9,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use seal::layout::{Entry, Kind, Member, Name, Op, Sender, Wrap};
 use seal::{Bound, Device, Entropy, HANDLE, Held, Holder, KEY_ID, Key, Log, Place, Recipient};
 use storage::{
-    EmbeddedStore, KeyringEntry, KeyringOwed, KeyringRecipient, KeyringSender, KeyringUnsent,
-    KeyringWrap, KeyringsHeld, StorageError,
+    EmbeddedStore, KeyringEntry, KeyringOwed, KeyringPin, KeyringRecipient, KeyringSender,
+    KeyringUnsent, KeyringWrap, KeyringsHeld, StorageError,
 };
 use value::{Digest, Hex, Object, Reader, RowId, Value, Writer};
 
@@ -377,8 +377,8 @@ pub(crate) struct Keys {
     /// The account roots each other user's directory row answered.
     users: BTreeMap<String, Option<Vec<Digest>>>,
     /// The account root first seen for each other user, verified naming it: the one this device
-    /// adds that user under, whatever root the directory answers later
-    /// (docs/spec/sync/keys.yaml, Appended).
+    /// adds that user under and trusts an invitation of, whatever root the directory answers
+    /// later, kept in the store (docs/spec/sync/keys.yaml, Appended, Trusted).
     pins: BTreeMap<String, Digest>,
     /// The accounts this device's own account admitted to an audience it verified
     /// (docs/spec/sync/keys.yaml, Trusted).
@@ -599,6 +599,9 @@ impl Keys {
         for wrap in held.wraps {
             wraps.entry(wrap.root).or_default().push(wrap);
         }
+        for pin in held.pins {
+            keys.pins.insert(pin.user, pin.root);
+        }
         let mut audiences = Vec::new();
         for (root, entries) in held.logs {
             let mut ring = Ring::default();
@@ -671,18 +674,23 @@ impl Keys {
         Ok(keys)
     }
 
-    /// docs/spec/sync/keys.yaml, Appended: pins each other user the held, verified account log
-    /// naming it that this device's account admitted to an audience, else the first naming it, in
-    /// the order the store holds them, however many name that user.
+    /// docs/spec/sync/keys.yaml, Appended: pins each other user the store holds no pin for to the
+    /// held, verified account log naming it that this device's account admitted to an audience,
+    /// else the first naming it, in the order the store holds them, however many name that user.
     fn pin_held(&mut self) {
         for vouched in [true, false] {
             for (root, ring) in &self.rings {
                 if let Some(Name::Account { user }) = ring.name()
                     && *user != self.user
+                    && !self.pins.contains_key(user)
                     && self.holdings.accounts.contains_key(root)
                     && (!vouched || self.vouched.contains(root))
                 {
-                    self.pins.entry(user.clone()).or_insert(*root);
+                    self.pins.insert(user.clone(), *root);
+                    self.unkept.pins.push(KeyringPin {
+                        user: user.clone(),
+                        root: *root,
+                    });
                 }
             }
         }
@@ -700,6 +708,7 @@ impl Keys {
                 .as_ref()
                 .is_some_and(|found| found.contains(root))
             || self.admitted.contains(root)
+            || self.pins.values().any(|pin| pin == root)
             || self
                 .users
                 .values()
@@ -794,6 +803,10 @@ impl Keys {
             });
             if let Some(root) = first {
                 self.pins.insert(user.clone(), *root);
+                self.unkept.pins.push(KeyringPin {
+                    user: user.clone(),
+                    root: *root,
+                });
             }
         }
     }
@@ -971,6 +984,17 @@ impl Keys {
                     self.admitted.insert(member.key);
                     if Some(*by) == own {
                         self.vouched.insert(member.key);
+                    }
+                    // docs/spec/sync/keys.yaml, Trusted: an invitation of this account by a user it
+                    // pins no root for asks the directory for that user, whose first answer pins it.
+                    if Some(member.key) == own
+                        && Some(*by) != own
+                        && let Some(Name::Account { user }) =
+                            self.rings.get(by).and_then(Ring::name)
+                        && *user != self.user
+                        && !self.pins.contains_key(user)
+                    {
+                        self.users.entry(user.clone()).or_insert(None);
                     }
                 }
             }
@@ -1193,8 +1217,8 @@ impl Keys {
 
     /// docs/spec/sync/keys.yaml, Trusted: whether the member that admitted this account to `log`
     /// is this account, or, for an audience this device's own commit did not join its account to,
-    /// one it trusts: one its own log `Pin`s, or one its own account admitted. A pin alone is not
-    /// trust: a held log the deployment answered pins its user at open.
+    /// one it trusts: one its own log `Pin`s, one its own account admitted, or the root this device
+    /// pins for the user it names.
     fn trusted(
         &self,
         name: &(String, String),
@@ -1214,8 +1238,13 @@ impl Keys {
                 && owed.table == name.0
                 && resolve(&owed.table, &owed.row).is_some_and(|row| row == name.1)
         });
+        let pinned = matches!(
+            self.rings.get(by).and_then(Ring::name),
+            Some(Name::Account { user }) if *user != self.user && self.pins.get(user) == Some(by)
+        );
         !joined
-            && (self.vouched.contains(by)
+            && (pinned
+                || self.vouched.contains(by)
                 || self
                     .holdings
                     .accounts
@@ -3186,6 +3215,7 @@ impl Keys {
             && self.unkept.cleared.is_empty()
             && self.unkept.unsent.is_empty()
             && self.unkept.sent.is_empty()
+            && self.unkept.pins.is_empty()
         {
             return Ok(());
         }

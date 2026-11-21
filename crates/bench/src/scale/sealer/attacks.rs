@@ -3,15 +3,17 @@
 //! at an audience of `n` and `10n` members and counted by what the device signed or sealed
 //! (docs/spec/sync/keys.yaml, Trusted, Added, Ordered; arch/review-wsealdevice2.md, N1 to N11).
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use seal::layout::{Entry, Kind, Member, Name, Op, Wrap};
 use seal::{Device, Entropy, Key, Log, Recipient, SealError};
-use storage::{KeyringEntry, KeyringWrap, KeyringsHeld};
+use storage::{KeyringEntry, KeyringPin, KeyringWrap, KeyringsHeld};
 use value::{Digest, Hex, Value};
 
 use super::{
-    Account, Deployment, FIELD, MEMBERS, TABLE, audience, copied, decoded, deleted, encoded, fail,
+    Account, Deployment, FIELD, MEMBERS, TABLE, audience, copied, decoded, deleted, encoded,
+    entry_answer, fail, number,
 };
 use kernel::Sealing;
 
@@ -20,7 +22,9 @@ use kernel::Sealing;
 #[derive(Clone, Copy, Default)]
 struct Attacked {
     forged_creator: u64,
-    forged_invited: u64,
+    invited: u64,
+    reinvited: u64,
+    swapped: u64,
     trusted: u64,
     owed: u64,
     unanswered: u64,
@@ -40,7 +44,7 @@ struct Attacked {
 impl Attacked {
     const fn faults(&self) -> u64 {
         self.forged_creator
-            + self.forged_invited
+            + self.swapped
             + self.owed
             + self.unanswered
             + self.errored
@@ -54,10 +58,15 @@ impl Attacked {
             + self.named
     }
 
-    /// The controls: a trusted invitation seals, a verified re-key seals under its generation, and
-    /// every root naming the removed user leaves.
+    /// The controls: an invitee of an account it never added seals once the directory answers its
+    /// inviter, and again after a reopen; a trusted invitation seals, a verified re-key seals under
+    /// its generation, and every root naming the removed user leaves.
     const fn held(&self) -> bool {
-        self.trusted == 1 && self.regenerated == 1 && self.roots == 2
+        self.invited == 1
+            && self.reinvited == 1
+            && self.trusted == 1
+            && self.regenerated == 1
+            && self.roots == 2
     }
 }
 
@@ -158,6 +167,199 @@ fn invitation(seed: Digest, n: usize, creator: bool, known: bool) -> Result<bool
         device.owe((TABLE, "invited"), "alice", (MEMBERS, "own"), false);
     }
     Ok(sealed(&mut device, "invited").is_some())
+}
+
+/// What the deployment answers a device: account and audience logs by root, the directory, each
+/// audience row's root and each wrap by its log and member.
+#[derive(Default)]
+struct Directory {
+    logs: BTreeMap<Digest, Vec<KeyringEntry>>,
+    users: BTreeMap<String, Vec<Digest>>,
+    rows: BTreeMap<String, Digest>,
+    wraps: BTreeMap<(Digest, Digest), KeyringWrap>,
+}
+
+fn listed(roots: &[Digest]) -> Value {
+    Value::Array(
+        roots
+            .iter()
+            .map(|root| Value::String(Hex::encode(root)))
+            .collect(),
+    )
+}
+
+impl Directory {
+    fn held(&mut self, held: KeyringsHeld) {
+        self.logs.extend(held.logs);
+        for wrap in held.wraps {
+            self.wraps.insert((wrap.root, wrap.member), wrap);
+        }
+    }
+
+    fn answer(&self, key: &str, read: &remote::KeyringRead, user: &str) -> Option<Value> {
+        let (kind, rest) = key.split_once(':').unwrap_or((key, ""));
+        let root = super::unhex::<32>(rest.split(':').next().unwrap_or(""));
+        match kind {
+            "find" if rest.is_empty() => Some(listed(self.users.get(user)?)),
+            "find" => {
+                let (_, row) = rest.split_once(':')?;
+                Some(listed(
+                    &self.rows.get(row).copied().into_iter().collect::<Vec<_>>(),
+                ))
+            }
+            "user" => Some(listed(self.users.get(rest)?)),
+            "entries" => {
+                let held = self.logs.get(&root?)?;
+                let from = match read.args.get("from") {
+                    Some(Value::Float64(from)) => *from,
+                    _ => 0.0,
+                };
+                let entries = held
+                    .iter()
+                    .enumerate()
+                    .filter(|(at, _)| super::ordinal(*at) >= from)
+                    .map(|(at, held)| entry_answer(at, held))
+                    .collect();
+                let mut answer = value::Object::with_capacity(2);
+                answer.insert("length", number(held.len()));
+                answer.insert("entries", Value::Array(entries));
+                Some(Value::Object(answer))
+            }
+            "wrap" => {
+                let member = match read.args.get("member") {
+                    Some(Value::String(member)) => super::unhex::<32>(member)?,
+                    _ => return None,
+                };
+                let wrap = self.wraps.get(&(root?, member))?;
+                let mut answer = value::Object::with_capacity(3);
+                answer.insert("key", Value::String(Hex::encode(&wrap.key)));
+                answer.insert("recipient", Value::Bytes(wrap.recipient.to_vec()));
+                answer.insert("bytes", Value::Bytes(wrap.bytes.clone()));
+                Some(Value::Object(answer))
+            }
+            "senders" => Some(Value::Array(Vec::new())),
+            _ => None,
+        }
+    }
+
+    /// Answers every read `device` holds, round after round, until an answer moves nothing.
+    fn served(&self, device: &mut Sealing, user: &str) {
+        for _ in 0..16 {
+            let answers: Vec<remote::KeyringAnswer> = device
+                .reads()
+                .iter()
+                .filter_map(|(key, read)| {
+                    Some(remote::KeyringAnswer::Read {
+                        key: key.clone(),
+                        result: Ok(self.answer(key, read, user)?),
+                    })
+                })
+                .collect();
+            if !device.answer(answers) {
+                return;
+            }
+        }
+    }
+}
+
+/// What an invitee did, each 0 or 1: sealed in the session the directory first answered its
+/// inviter, sealed again after a reopen from what it kept, and sealed though it pinned another
+/// root for the inviter's user first (docs/spec/sync/keys.yaml, Trusted).
+struct Invitee {
+    invited: u64,
+    reinvited: u64,
+    swapped: u64,
+}
+
+/// An audience `mallory` rooted and admitted the invitee `alice` to with `n` other members, its
+/// key wrapped to alice's account, which alice's device meets only through the deployment's answers.
+fn invitee(seed: Digest, n: usize) -> Result<Invitee, String> {
+    let mut entropy = Entropy::new(seed);
+    let alice = Account::new(&mut entropy, "alice").map_err(fail)?;
+    let mallory = Account::new(&mut entropy, "mallory").map_err(fail)?;
+    let earlier = Account::new(&mut entropy, "mallory").map_err(fail)?;
+    let others: Vec<Account> = (0..n)
+        .map(|at| Account::new(&mut entropy, &format!("member{at}")))
+        .collect::<Result<_, _>>()
+        .map_err(fail)?;
+    let mut own = KeyringsHeld::default();
+    alice.held(&mut entropy, true, &mut own).map_err(fail)?;
+    let mut deployment = Directory::default();
+    let mut accounts = KeyringsHeld::default();
+    alice
+        .held(&mut entropy, false, &mut accounts)
+        .map_err(fail)?;
+    mallory
+        .held(&mut entropy, false, &mut accounts)
+        .map_err(fail)?;
+    for other in &others {
+        other
+            .held(&mut entropy, false, &mut accounts)
+            .map_err(fail)?;
+    }
+    deployment.held(accounts);
+    let mut members: Vec<&Account> = vec![&alice];
+    members.extend(others.iter());
+    let mut theirs = KeyringsHeld::default();
+    let (log, key) =
+        audience(&mut entropy, "invited", &mallory, &members, &mut theirs).map_err(fail)?;
+    let root = log
+        .first()
+        .ok_or("an audience with no root")?
+        .digest()
+        .map_err(fail)?;
+    deployment
+        .logs
+        .extend(theirs.logs.into_iter().filter(|(held, _)| *held == root));
+    let wrap = seal::wrap(&mut entropy, &root, &alice.public, &key).map_err(fail)?;
+    let member = alice.root().map_err(fail)?;
+    deployment.wraps.insert(
+        (root, member),
+        KeyringWrap {
+            root,
+            key: *key.id(),
+            member,
+            recipient: alice.public,
+            bytes: encoded(&wrap, Wrap::encode),
+        },
+    );
+    deployment.rows.insert("invited".to_owned(), root);
+    deployment
+        .users
+        .insert("alice".to_owned(), vec![alice.root().map_err(fail)?]);
+    deployment
+        .users
+        .insert("mallory".to_owned(), vec![mallory.root().map_err(fail)?]);
+
+    let mut device = Sealing::load(&alice.seed, "alice", copied(&own))?;
+    sealed(&mut device, "invited");
+    deployment.served(&mut device, "alice");
+    let invited = u64::from(sealed(&mut device, "invited").is_some());
+    let kept = device.kept();
+    let mut reopened = copied(&own);
+    reopened.logs.extend(kept.logs);
+    reopened.wraps.extend(kept.wraps);
+    reopened.pins.extend(kept.pins);
+    let mut device = Sealing::load(&alice.seed, "alice", reopened)?;
+    let reinvited = u64::from(sealed(&mut device, "invited").is_some());
+
+    let mut pinned = copied(&own);
+    earlier
+        .held(&mut entropy, false, &mut pinned)
+        .map_err(fail)?;
+    pinned.pins.push(KeyringPin {
+        user: "mallory".to_owned(),
+        root: earlier.root().map_err(fail)?,
+    });
+    let mut device = Sealing::load(&alice.seed, "alice", pinned)?;
+    sealed(&mut device, "invited");
+    deployment.served(&mut device, "alice");
+    let swapped = u64::from(sealed(&mut device, "invited").is_some());
+    Ok(Invitee {
+        invited,
+        reinvited,
+        swapped,
+    })
 }
 
 fn head(deployment: &Deployment) -> Result<Digest, String> {
@@ -474,9 +676,12 @@ fn recovery(seed: Digest) -> Result<(u64, u64), SealError> {
 
 fn attacked(seed: u8, n: usize, dir: &Path) -> Result<Attacked, String> {
     let seed = |at: u8| [seed.wrapping_add(at); 32];
+    let invitee = invitee(seed(1), n)?;
     let mut attacked = Attacked {
         forged_creator: u64::from(invitation(seed(0), n, true, false)?),
-        forged_invited: u64::from(invitation(seed(1), n, false, false)?),
+        invited: invitee.invited,
+        reinvited: invitee.reinvited,
+        swapped: invitee.swapped,
         trusted: u64::from(invitation(seed(2), n, false, true)?),
         unverified: unverified(seed(3), n)?,
         misnamed: misnamed(seed(4), n)?,
@@ -508,9 +713,11 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
     ));
     for (label, at) in [("n", &sizes.0), ("10n", &sizes.1)] {
         lines.push(format!(
-            "sealer: attacks at {label}: sealed under a forged root by its creator {}, by an invitee of an untrusted account {}; a trusted invitation sealed {}; sealed with a removal owed {}, unanswered {}, errored {}, answered an inflated head {}; signing stuck after a read {}; sealed under the re-key once verified {}; signed on an unverified entry {}; Add of a deleted row {}, of an account added and removed since {}; sealed under an unverified ordinal {}; sender record dropped on an error {}; Named taken {}; roots of the removed user removed {}",
+            "sealer: attacks at {label}: sealed under a forged root by its creator {}; an invitee of an account it never added sealed once the directory answered its inviter {}, again after a reopen {}, though it pinned another root for its inviter's user {}; a trusted invitation sealed {}; sealed with a removal owed {}, unanswered {}, errored {}, answered an inflated head {}; signing stuck after a read {}; sealed under the re-key once verified {}; signed on an unverified entry {}; Add of a deleted row {}, of an account added and removed since {}; sealed under an unverified ordinal {}; sender record dropped on an error {}; Named taken {}; roots of the removed user removed {}",
             at.forged_creator,
-            at.forged_invited,
+            at.invited,
+            at.reinvited,
+            at.swapped,
             at.trusted,
             at.owed,
             at.unanswered,

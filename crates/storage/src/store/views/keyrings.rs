@@ -14,7 +14,7 @@ impl Keyrings<'_> {
 
     /// Keeps what the device verified or signed since, in one commit: each log's entries after
     /// those the partition holds of it, every wrap and sender record, and the owes and unsent
-    /// marks begun and ended.
+    /// marks begun and ended, and each pin taken.
     pub fn keep(&self, principal: &str, kept: &KeyringsHeld) -> Result<(), StorageError> {
         self.store.read(|txn| {
             txn.atomic(|| {
@@ -40,6 +40,9 @@ impl Keyrings<'_> {
                     }
                     for sent in &kept.sent {
                         keys.keyrings_unsent(principal, sent, false);
+                    }
+                    for pin in &kept.pins {
+                        keys.keyrings_pin(principal, pin);
                     }
                     Ok(())
                 })

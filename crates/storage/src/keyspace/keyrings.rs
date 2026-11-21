@@ -11,7 +11,9 @@
 //!   table `members` as its row `member`, owed until its `Add` or `Remove` is ordered, then kept
 //!   settled while a queued push still names the row (docs/spec/sync/keys.yaml, Added);
 //! - unsent: `[Keyrings][4][principal][root][key][sender]` → nothing: this device's own sender
-//!   record the deployment has not answered, sent again at each open.
+//!   record the deployment has not answered, sent again at each open;
+//! - pins: `[Keyrings][5][principal][user]` → the account root this device first took for
+//!   another user, never moved (docs/spec/sync/keys.yaml, Appended, Trusted).
 //!
 //! No key a wrap or a sender record holds is kept opened: the device unwraps them under its own
 //! key at each open, so a store copied without its slot opens nothing.
@@ -29,6 +31,7 @@ const WRAPS: u8 = 1;
 const SENDERS: u8 = 2;
 const OWED: u8 = 3;
 const UNSENT: u8 = 4;
+const PINS: u8 = 5;
 
 /// One member a generation was wrapped to, as a `Key` entry's members commitment covers it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -88,6 +91,13 @@ pub struct KeyringUnsent {
     pub sender: String,
 }
 
+/// The account root this device pinned for `user`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeyringPin {
+    pub user: String,
+    pub root: [u8; 32],
+}
+
 /// Everything a principal's partition holds of its keyrings: each log in entry order, by root.
 /// Kept, `cleared` and `sent` name the owes and unsent marks that end.
 #[derive(Default, Debug)]
@@ -99,6 +109,7 @@ pub struct KeyringsHeld {
     pub cleared: Vec<KeyringOwed>,
     pub unsent: Vec<KeyringUnsent>,
     pub sent: Vec<KeyringUnsent>,
+    pub pins: Vec<KeyringPin>,
 }
 
 #[cold]
@@ -212,6 +223,12 @@ impl Keys<'_> {
         }
     }
 
+    pub(crate) fn keyrings_pin(&mut self, principal: &str, pin: &KeyringPin) {
+        let key = self.keyrings(PINS, principal).text(&pin.user).into_bytes();
+        let record = Record::with_capacity(36).bytes(&pin.root);
+        self.write(key, record.into_bytes());
+    }
+
     /// Each entry under `tag` in `principal`'s partition, its key's fields past the partition.
     fn keyrings_visit(
         &self,
@@ -322,6 +339,13 @@ impl Keys<'_> {
                 root,
                 key,
                 sender: fields.text()?,
+            });
+            Ok(())
+        })?;
+        self.keyrings_visit(PINS, principal, &mut |mut fields, bytes| {
+            held.pins.push(KeyringPin {
+                user: fields.text()?,
+                root: root_of(Values::new(bytes).bytes()?)?,
             });
             Ok(())
         })?;

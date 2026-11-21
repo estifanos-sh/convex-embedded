@@ -32,6 +32,7 @@ const ledger = makeFunctionReference<"mutation">("vaults:ledger");
 const roster = makeFunctionReference<"query">("vaults:members");
 const list = makeFunctionReference<"query">("vaults:list");
 const named = makeFunctionReference<"query">("vaults:named");
+const vaultOf = makeFunctionReference<"query">("vaults:vault");
 const find = makeFunctionReference<"query">("_embedded/keyrings:find");
 const entriesOf = makeFunctionReference<"query">("_embedded/keyrings:entries");
 const wrapOf = makeFunctionReference<"query">("_embedded/keyrings:wrap");
@@ -784,6 +785,70 @@ export class SealedCheck {
       usage: filed,
     };
 
+    stage = "invitee";
+    // B's account was admitted by A's, which B's device never added: it pins A's account at the
+    // directory's first answer of A and seals into the vault, and A's device opens what B wrote
+    // (docs/spec/sync/keys.yaml, Trusted).
+    const guest = { owner: b.user, salary: 7 };
+    let invitee = "";
+    let stopVault = (): void => undefined;
+    await bounded(
+      new Promise<void>((resolve) => {
+        stopVault = b.device.watch<unknown>(
+          vaultOf,
+          { vault },
+          (row) => {
+            if (row !== null) resolve();
+          },
+          () => undefined,
+        );
+      }),
+    );
+    await bounded(b.device.idle());
+    const inviteeUsage = await measure(async () => {
+      try {
+        await b.device.mutation(write, { vault, n: scale, pay: guest });
+        invitee = "written";
+      } catch (error) {
+        invitee = code(error);
+      }
+      await bounded(b.device.idle());
+    });
+    stopVault();
+    const guestOpened =
+      invitee === "written" &&
+      (await bounded(
+        new Promise<boolean>((resolve) => {
+          const stop = a.device.watch<Secret[]>(
+            list,
+            { vault },
+            (rows) => {
+              const pay = record(rows.find((row) => row.n === scale)?.pay);
+              if (pay === undefined) return;
+              stop();
+              resolve(pay.owner === guest.owner && pay.salary === guest.salary);
+            },
+            () => undefined,
+          );
+        }),
+      ));
+    const guestStored = ((await holder.query(list, { vault })) as Secret[]).find(
+      (row) => row.n === scale,
+    );
+    const guestSealed =
+      guestStored?.pay instanceof ArrayBuffer &&
+      !new TextDecoder("latin1").decode(guestStored.pay).includes(b.user);
+    const inviteeWrote = {
+      answered: invitee,
+      pushes: inviteeUsage["embedded:push"]?.calls ?? 0,
+      opened: guestOpened,
+      sealed: guestSealed,
+    };
+    if (invitee !== "written" || !guestOpened || !guestSealed)
+      failures.push(
+        `invitee: the invitee's sealed write answered ${invitee}, ${guestOpened ? "opened" : "unopened"} by the inviter, ${guestSealed ? "sealed" : "unsealed"} on the deployment`,
+      );
+
     stage = "reopened";
     seen = "closing";
     await b.device.close();
@@ -888,6 +953,7 @@ export class SealedCheck {
       forwarded,
       removed,
       file,
+      invitee: inviteeWrote,
       perWrite: {
         sealed: push(sealed),
         plain: push(plain),

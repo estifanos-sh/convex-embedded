@@ -41,13 +41,21 @@ Trusted:
   rule: >-
     A device seals to an audience only when the member account whose device signed the root or
     `Add` that last admitted its account is its own account, or, for an audience no commit of its
-    own owes its own membership of, an account it trusts: one its account log `Pin`s, or one its own
-    account admitted to an audience it verified. Its own new audience is so rooted by itself: a
-    root the deployment answers for a row whose first membership this device's own commit inserted
-    is sealed under only when this account signed it. Any other log, an invitation from an account
-    it never admitted or a root no trusted member admitted it under, opens the values sealed to it
-    and seals none, refused `EMBEDDED_PENDING`, and adds or removes no member; trust in another
-    account is first use of the directory's answer for a user this device adds (Appended).
+    own owes its own membership of, an account it trusts: one its account log `Pin`s, one its own
+    account admitted to an audience it verified, or the root it pins for the user that account's
+    root names. An invitee trusts on first use: a device admitted by the account of a user it pins
+    no root for asks the directory for that user and pins the first root it answers (Appended),
+    and once that is the inviter's, seals into the audience and adds and removes its members as
+    any member does; a pin is kept in its store and never replaced, so a root a later answer or
+    another invitation names for that user is not trusted. Its own new audience is rooted by itself
+    alone: a root the deployment answers for a row whose first membership this device's own commit
+    inserted is sealed under only when this account signed it. Any other log, an invitation from a
+    root its user's pin is not or a root no trusted member admitted it under, opens the values
+    sealed to it and seals none, refused `EMBEDDED_PENDING`, and adds or removes no member. Trust
+    in another account is first use of the directory's answer: a directory that lies at its first
+    answer for a user, naming a root whose keys the deployment holds, is caught only by verifying
+    that account's fingerprint (`client.device.unlock` with its `Fingerprint`, which `Pin`s it,
+    and `verified: true`).
   from: [Rooted, Appended, principles.Authorization]
 
 Separated:
@@ -209,12 +217,15 @@ Appended:
     every generation, and the account logs of the members of a keyring it is a member of. Any
     signed-in user also finds a user's account root by that user and reads that account's log, a
     directory of public keys each device trusts on first use, so it can add
-    that user to an audience: a device pins the first root it verifies naming a user, and at open
-    the one its own account admitted to an audience, else the first its store holds verified naming
-    that user, in the store's order, however many it holds, and adds that user only under it; it
-    keeps an account log only when it is its own, the directory's answer for a user it adds, or one
-    a verified audience log admits, at the newest generation of that account's log, which it keeps reading as
-    long as it holds it, so a root the directory answers later is never taken; a signed-out caller reads nothing, and no membership, wrap or sender
+    that user to an audience: a device pins the first root the directory answers that it verifies
+    naming a user, for a user it adds or one whose account invited it (Trusted), and keeps each pin
+    in its store; at open it holds the pins its store keeps and pins each other user its store
+    holds a verified log naming to the one its own account admitted to an audience, else the first
+    its store holds verified naming that user, in the store's order, however many it holds, and
+    adds that user only under its pin; it keeps an account log only when it is its own, one it
+    pins, the directory's answer for a user it adds, or one a verified audience log admits, at the
+    newest generation of that account's log, which it keeps reading as long as it holds it, so a
+    root the directory answers later is never taken; a signed-out caller reads nothing, and no membership, wrap or sender
     record of another account's keyrings is disclosed. Each append and each read is one call into
     the component.
   from: [Keyring, Split, principles.Authorization, principles.Convex]

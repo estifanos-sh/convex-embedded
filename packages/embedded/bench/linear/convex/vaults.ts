@@ -112,6 +112,12 @@ export const list = replicated.query({
       .collect(),
 });
 
+/** The vault `vault`, which a member's device holds before it writes into it. */
+export const vault = replicated.query({
+  args: { vault: v.id("vaults") },
+  handler: async (ctx, { vault }) => await ctx.db.get("vaults", vault),
+});
+
 /** The vault of `run`, by its hosted id. */
 export const named = replicated.query({
   args: { run: v.string() },

@@ -19,6 +19,7 @@ const $transports = Transport.of($app, "vaults", [
   "remove",
   "touch",
   "uploadUrl",
+  "vault",
   "write",
 ]);
 
@@ -36,6 +37,7 @@ export const {
   remove,
   touch,
   uploadUrl,
+  vault,
   write,
 } = $transports;
 
