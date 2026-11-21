@@ -13,8 +13,9 @@ use super::meter::{End, Interval};
 
 /// What a watched query's run read, in the terms a commit's rows are matched against: a table read
 /// whole, the rows read by id, the collaborative fields disclosed, the scans with a leading
-/// equality, the windows of index keys a page or range read covered, and the minted ids it met
-/// with no lineage pair naming them, in order (docs/spec/storage/ids.md, Unnamed).
+/// equality, the windows of index keys a page or range read covered, and the ids it could not
+/// place, in order: a minted id no lineage pair names (docs/spec/storage/ids.md, Unnamed), or a
+/// hosted id of a table number the store has not learned (docs/spec/storage/ids.md, Unlanded).
 #[derive(Clone, PartialEq)]
 pub(crate) struct ReadSet {
     pub(crate) whole: Vec<String>,

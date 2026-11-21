@@ -50,7 +50,9 @@ A `get` of an unmapped minted id reads the row filed under it, staged by the run
 ## Unlanded
 
 Another replica's minted id whose row has not landed reads `null`, the query waiting on that id
-until the pull files the row or its pair is named (Unnamed).
+until the pull files the row or its pair is named (Unnamed). A hosted id whose table number the
+device has not learned reads `null` alike, recording one key on that id, no scan, and the query
+waits on it until a row is filed under it, whatever its table.
 
 ## Normalize
 

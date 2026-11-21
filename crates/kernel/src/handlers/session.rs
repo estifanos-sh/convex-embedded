@@ -623,6 +623,10 @@ impl<'a, 'e> Session<'a, 'e> {
         };
         let table = named.or(minted).or(numbered.as_deref()).unwrap_or("");
         if table.is_empty() {
+            // docs/spec/storage/ids.md, Unlanded
+            if !self.state.mutation {
+                self.state.tracker.unnamed(vec![id.to_owned()]);
+            }
             self.state.tracker.read_point(false, None);
             return Ok(Located::Answered(Value::Null));
         }

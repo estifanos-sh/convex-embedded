@@ -483,9 +483,10 @@ impl Deployment {
                     })
                     .collect();
                 Ok(Some(format!(
-                    r#"{{"type":"MutationResponse","requestId":{},"success":true,"result":{{"answers":[{}],"room":8192}}}}"#,
+                    r#"{{"type":"MutationResponse","requestId":{},"success":true,"result":{{"answers":[{}],"room":8192}},"ts":"{}"}}"#,
                     frame["requestId"].as_u64().unwrap_or(0),
-                    answers.join(",")
+                    answers.join(","),
+                    super::driver::timestamp(self.version + 1)
                 )))
             }
             _ => Ok(None),
@@ -5205,14 +5206,34 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
 }
 
 /// docs/spec/sync/pages.yaml, Echo: `n` watches of a hosted id no mapping names, one the id the
-/// deployment files the device's insert under, then the insert's settlement landing it. The runs
-/// the landing costs the watches, and the publications of the watch of the landed id.
-pub(super) fn landing(pack: &str, dir: &Path, n: u32) -> Result<(u64, u64), String> {
+/// deployment files the device's insert under, then the insert's settlement landing it while a
+/// held window lists its row, so the device keeps the row once that window answers past the
+/// insert's commit (docs/spec/sync/pages.yaml, Applied). The runs the landing costs the watches of
+/// ids, the publications of the watch of the landed id, and whether that id reads the row offline.
+pub(super) fn landing(pack: &str, dir: &Path, n: u32) -> Result<(u64, u64, u64), String> {
     let (mut driven, mut deployment, _) = identified(pack, dir, 0, true)?;
+    let at = READ + 2;
+    let landed_id = Deployment::id(at);
+    let holder = n + 2;
+    driven.drive(vec![CoreInput::Watch {
+        watch: holder,
+        provider: 0,
+        request: request(
+            CallKind::Query,
+            "watch:window",
+            &object(vec![
+                ("run", Value::String(RUN.to_owned())),
+                ("lo", Value::Float64(f64::from(at))),
+                ("hi", Value::Float64(f64::from(at + 1))),
+            ]),
+        ),
+        hosted: true,
+    }])?;
+    deployment.answer(&mut driven)?;
     let target = 1;
     for watch in target..=n + 1 {
         let id = if watch == target {
-            Deployment::id(0)
+            landed_id.clone()
         } else {
             Deployment::id(10_000 + watch)
         };
@@ -5227,7 +5248,7 @@ pub(super) fn landing(pack: &str, dir: &Path, n: u32) -> Result<(u64, u64), Stri
             hosted: false,
         }])?;
     }
-    deployment.inserts.push_back(0);
+    deployment.inserts.push_back(at);
     driven.call(
         CallKind::Mutation,
         "watch:seed",
@@ -5235,14 +5256,20 @@ pub(super) fn landing(pack: &str, dir: &Path, n: u32) -> Result<(u64, u64), Stri
             ("run", Value::String(RUN.to_owned())),
             ("count", Value::Float64(1.0)),
             ("bytes", Value::Float64(0.0)),
+            ("from", Value::Float64(f64::from(at))),
         ]),
     )?;
     let published = driven.published.as_ref().map_or_default(Vec::len);
-    let before = driven.core.watch_runs();
+    let from = driven.core.watch_causes().len();
     deployment.answer(&mut driven)?;
     if !deployment.inserts.is_empty() || deployment.mints.is_empty() {
         return Err("the device's insert never settled".to_owned());
     }
+    let held = driven.core.watch_of(holder);
+    let runs = driven.core.watch_causes()[from..]
+        .iter()
+        .filter(|(watch, _)| Some(*watch) != held)
+        .count();
     let landed = driven
         .published
         .iter()
@@ -5250,7 +5277,28 @@ pub(super) fn landing(pack: &str, dir: &Path, n: u32) -> Result<(u64, u64), Stri
         .skip(published)
         .filter(|publication| publication.subscribers.contains(&target))
         .count();
-    Ok((driven.core.watch_runs() - before, landed as u64))
+    deployment.count = at + 1;
+    let updates: Vec<String> = deployment
+        .windows
+        .iter()
+        .map(|(query, request)| {
+            format!(
+                r#"{{"type":"QueryUpdated","queryId":{query},"value":{},"logLines":[]}}"#,
+                deployment.window(request)
+            )
+        })
+        .collect();
+    deployment.transition(&mut driven, &updates)?;
+    driven.drive(vec![CoreInput::Network { online: false }])?;
+    deployment.answer(&mut driven)?;
+    let read = driven.call(
+        CallKind::Query,
+        "watch:get",
+        &object(vec![("id", Value::String(landed_id.clone()))]),
+    )?;
+    let kept =
+        read.is_some_and(|row| row.get("_id").and_then(Value::as_str) == Some(landed_id.as_str()));
+    Ok((runs as u64, landed as u64, u64::from(kept)))
 }
 
 /// A core offline that landed `n` rows of the deployment's `watch` table under hosted ids, for a

@@ -583,6 +583,7 @@ impl Readers {
                     .get(table)
                     .and_then(|held| held.get(row.id.as_str())),
             );
+            extend(into, self.unnamed.get(row.id.as_str()));
             if let Some(document) = &row.doc {
                 self.stab(table, document, into);
             }
