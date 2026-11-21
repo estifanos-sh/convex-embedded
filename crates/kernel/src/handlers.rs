@@ -662,6 +662,15 @@ impl Handlers {
         })
     }
 
+    /// Whether `name` declares a sealed argument, whose plaintext only the device's own run may
+    /// see (docs/spec/fields/sealed.yaml, Pending).
+    pub(crate) fn seals(&self, name: &str) -> bool {
+        self.registry
+            .get(canonical(name))
+            .and_then(|function| self.registry.declared(function).ok())
+            .is_some_and(|declared| !declared.sealed.is_empty())
+    }
+
     pub(crate) fn local(&self, name: &str) -> bool {
         self.registry
             .get(canonical(name))
@@ -787,10 +796,7 @@ impl Handlers {
         if seals && original && !declared.sealed.is_empty() {
             cx.sealer
                 .seal(store, cx.sealing, &declared.sealed, &mut args)
-                .map_err(|failure| Refused {
-                    unheld: failure.code.as_deref() == Some("EMBEDDED_PENDING"),
-                    fault: Box::new(failure),
-                })?;
+                .map_err(|failure| Refused::from(Box::new(failure)))?;
         }
         if let Some(validator) = &declared.args
             && let Some(refusal) = validator.refusal(&args, "args", &|table| {

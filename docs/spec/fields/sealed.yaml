@@ -92,7 +92,10 @@ Pending:
     A call whose sealed argument names an audience whose verified log, newest generation or own
     sender key the device does not hold refuses `EMBEDDED_PENDING`, online and offline alike,
     committing nothing, since plaintext has no home to wait in; the device asks for that keyring
-    then. A read whose sealed value's key the device does not hold loads while the deployment has
+    then. Such a call is never handed to the deployment, which would carry its plaintext: where a
+    device run would let the deployment decide a call (mutations/online.yaml, Unheld;
+    fields/disclosure.yaml, Forwarded), one with a sealed argument refuses with its device run's own
+    refusal instead. A read whose sealed value's key the device does not hold loads while the deployment has
     not answered for it, and refuses `EMBEDDED_PENDING` once the deployment answered that no
     keyring roots its row for this device's account, or none wraps its generation to it, online
     and offline alike: that answer is the event the wait ends on, and a wrap arriving later is the

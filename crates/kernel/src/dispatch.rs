@@ -168,7 +168,8 @@ impl Core {
     /// own refusal. A field the device holds only as a manifest, met by the handler or by the
     /// commit of a blind write, is the deployment's too: its run reads the field's value
     /// (docs/spec/fields/disclosure.yaml, Forwarded), as is a call naming a hosted row the store does
-    /// not hold (docs/spec/mutations/online.yaml, Unheld).
+    /// not hold (docs/spec/mutations/online.yaml, Unheld). A call with a sealed argument never is:
+    /// the request holds its plaintext (docs/spec/fields/sealed.yaml, Pending).
     fn decides(&self, request: &CallRequest, ran: &Ran) -> bool {
         const PENDING: Option<&str> = Some("EMBEDDED_PENDING");
         let deployment = ran.unheld
@@ -183,10 +184,9 @@ impl Core {
         deployment
             && !request.internal
             && request.job.is_none()
-            && self
-                .handlers
-                .as_ref()
-                .is_some_and(|handlers| handlers.replicated(&request.name))
+            && self.handlers.as_ref().is_some_and(|handlers| {
+                handlers.replicated(&request.name) && !handlers.seals(&request.name)
+            })
     }
 
     /// Hands the call `call` to the deployment, a barrier in the push queue: it is sent once the
