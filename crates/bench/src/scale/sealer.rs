@@ -13,10 +13,17 @@
 //! A removal re-keys every remaining member, linear in them once a removal: the `seal` row's
 //! `remove a member`.
 
+use std::collections::BTreeMap;
+use std::path::Path;
+
 use kernel::Sealing;
 use seal::layout::{Entry, Kind, Member, Name, Op, Sender, Wrap};
 use seal::{Device, Entropy, Key, Recipient, SealError};
-use storage::{KeyringEntry, KeyringRecipient, KeyringSender, KeyringWrap, KeyringsHeld};
+use storage::{
+    AuthoritativeRow, EmbeddedStore, KeyringEntry, KeyringRecipient, KeyringSender, KeyringWrap,
+    KeyringsHeld, Membership, RemoteMember, RemotePageWrite, RunEffects, RunFinish, RunPush,
+    RunRoom, RunStart, RunWrite, StorageError, StoreSchema, TableDef, TablePlacement,
+};
 use value::{Digest, Hex, Value, Writer};
 
 const TABLE: &str = "vaults";
@@ -36,10 +43,12 @@ fn fail(error: SealError) -> String {
     error.to_string()
 }
 
-/// An account of one device: its seed, its log and its newest key's public half.
+/// An account: its first device's seed, any devices it added, its log and its newest key's
+/// public half.
 struct Account {
     seed: Digest,
     device: Device,
+    others: Vec<(Digest, Device)>,
     log: Vec<Entry>,
     key: Key,
     public: [u8; 32],
@@ -47,9 +56,19 @@ struct Account {
 
 impl Account {
     fn new(entropy: &mut Entropy, user: &str) -> Result<Self, SealError> {
+        Self::with(entropy, user, 0)
+    }
+
+    /// An account whose first device added `others` more before its first key.
+    fn with(entropy: &mut Entropy, user: &str, others: usize) -> Result<Self, SealError> {
         let seed = entropy.draw();
         let device = Device::new(&seed)?;
-        let root = Entry::signed(
+        let mut added = Vec::with_capacity(others);
+        for _ in 0..others {
+            let seed = entropy.draw();
+            added.push((seed, Device::new(&seed)?));
+        }
+        let mut log = vec![Entry::signed(
             &device,
             [0; 32],
             Op::Root {
@@ -61,24 +80,50 @@ impl Account {
                     key: device.key(),
                 },
             },
-        )?;
+        )?];
+        for (_, other) in &added {
+            let prev = log
+                .last()
+                .ok_or(SealError::Malformed("an account with no root"))?
+                .digest()?;
+            log.push(Entry::signed(
+                &device,
+                prev,
+                Op::Add {
+                    member: Member {
+                        kind: Kind::Device,
+                        key: other.key(),
+                    },
+                    recipient: None,
+                },
+            )?);
+        }
         let key = Key::fresh(entropy)?;
         let public = *key.holder()?.public();
-        let members = seal::committed(&[Self::recipient(&device)])?;
-        let first = Entry::signed(
+        let mut recipients: Vec<Recipient> = std::iter::once(&device)
+            .chain(added.iter().map(|(_, other)| other))
+            .map(Self::recipient)
+            .collect();
+        recipients.sort_by_key(|each| each.member.key);
+        let prev = log
+            .last()
+            .ok_or(SealError::Malformed("an account with no root"))?
+            .digest()?;
+        log.push(Entry::signed(
             &device,
-            root.digest()?,
+            prev,
             Op::Key {
                 id: *key.id(),
                 recipient: public,
-                members,
+                members: seal::committed(&recipients)?,
                 prev: None,
             },
-        )?;
+        )?);
         Ok(Self {
             seed,
             device,
-            log: vec![root, first],
+            others: added,
+            log,
             key,
             public,
         })
@@ -110,18 +155,27 @@ impl Account {
     ) -> Result<(), SealError> {
         let root = self.root()?;
         let recipient = Self::recipient(&self.device);
+        let mut filed: Vec<KeyringRecipient> = std::iter::once(&self.device)
+            .chain(self.others.iter().map(|(_, other)| other))
+            .map(|device| {
+                let each = Self::recipient(device);
+                KeyringRecipient {
+                    kind: 0,
+                    member: each.member.key,
+                    recipient: each.recipient,
+                }
+            })
+            .collect();
+        filed.sort_by_key(|each| each.member);
+        let last = self.log.len() - 1;
         let entries = self
             .log
             .iter()
             .enumerate()
             .map(|(at, entry)| KeyringEntry {
                 bytes: encoded(entry, Entry::encode),
-                recipients: if at == 1 {
-                    vec![KeyringRecipient {
-                        kind: 0,
-                        member: recipient.member.key,
-                        recipient: recipient.recipient,
-                    }]
+                recipients: if at == last {
+                    filed.clone()
                 } else {
                     Vec::new()
                 },
@@ -1034,6 +1088,585 @@ fn removed(lines: &mut Vec<String>) -> Result<bool, String> {
     Ok(held)
 }
 
+const MEMBERS: &str = "vaultMembers";
+
+fn membership_schema() -> StoreSchema {
+    let table = |name: &str| {
+        std::sync::Arc::new(TableDef {
+            name: name.to_owned(),
+            placement: TablePlacement::Replicated,
+            columns: Vec::new(),
+            merge_fields: Vec::new(),
+            document: None,
+            indexes: Vec::new(),
+            search_indexes: Vec::new(),
+        })
+    };
+    StoreSchema {
+        hash: "0".repeat(64),
+        tables: vec![table(TABLE), table(MEMBERS)],
+    }
+}
+
+fn delivered(table: &str, id: &str, fields: &[(&str, &str)]) -> AuthoritativeRow {
+    let mut row = value::Object::new();
+    row.insert("_id", Value::String(id.to_owned()));
+    row.insert("_creationTime", Value::Float64(1.0));
+    for (name, text) in fields {
+        row.insert(*name, Value::String((*text).to_owned()));
+    }
+    AuthoritativeRow {
+        table: table.to_owned(),
+        local_document_id: None,
+        server_document_id: id.to_owned(),
+        plain_hash: "h".to_owned(),
+        row: Some(Value::Object(row)),
+        logical_clock: Some(1),
+        received_time: 1,
+    }
+}
+
+/// A store the deployment delivered the vault `vault` and `member`'s membership row `row` of it,
+/// which a push of this device then deleted and the deployment has not answered.
+fn deleted(
+    dir: &Path,
+    vault: &str,
+    row: &str,
+    member: &str,
+) -> Result<EmbeddedStore, StorageError> {
+    let path = crate::fixture::fresh(dir, "scale-sealer-crashed");
+    let inputs = crate::fixture::inputs::Inputs::open(&path)?;
+    let store = EmbeddedStore::open(
+        &path,
+        "selector",
+        "identity",
+        inputs.entropy,
+        crate::KEY,
+        inputs.now,
+    )?;
+    store.migration().prepare(&membership_schema())?;
+    let rows = vec![
+        delivered(TABLE, vault, &[]),
+        delivered(MEMBERS, row, &[("vault", vault), ("user", member)]),
+    ];
+    store.remote().page().write(RemotePageWrite {
+        withheld: Vec::new(),
+        subscription: "members".to_owned(),
+        members: Membership::Whole(
+            rows.iter()
+                .map(|row| RemoteMember {
+                    table: row.table.clone(),
+                    server_document_id: row.server_document_id.clone(),
+                })
+                .collect(),
+        ),
+        projections: rows,
+        holdings: Vec::new(),
+        files: Vec::new(),
+        received_time: 1,
+        results: Vec::new(),
+        kept: false,
+        stands: false,
+        observed: None,
+        read_at: None,
+        tails: Vec::new(),
+    })?;
+    store.run().start(RunStart {
+        device: false,
+        args: Some(Value::Object(value::Object::new())),
+        call: None,
+        push: Some(RunPush {
+            mutation_id: "removed".to_owned(),
+            function: "vaults:remove".to_owned(),
+            id_paths: Vec::new(),
+            schema_hash: "0".repeat(64),
+            module_graph_hash: "0".repeat(64),
+            handed: None,
+            declared: Vec::new(),
+        }),
+    })?;
+    store.run().write(
+        &RunWrite::Delete {
+            table: MEMBERS.to_owned(),
+            id: row.to_owned(),
+            root: true,
+        },
+        RunRoom {
+            read: usize::MAX,
+            written: usize::MAX,
+        },
+        &[],
+    )?;
+    store.run().finish(RunFinish::Returned {
+        result: None,
+        commit_ts: false,
+        effects: RunEffects::default(),
+        changes: false,
+    })?;
+    Ok(store)
+}
+
+/// What a membership delete its device committed and then closed on before its keys kept the
+/// removal left (docs/spec/sync/keys.yaml, Added, Ordered): the removals the open owed from the
+/// queued push, the `Remove` and `Key` entries its first open appended, and those a second open,
+/// the push still queued once the deployment ordered them, appended again.
+#[derive(Clone, Copy, Default)]
+struct Crashed {
+    owed: u64,
+    removes: u64,
+    keys: u64,
+    again: u64,
+}
+
+fn rekeys(appends: &[remote::KeyringAppend]) -> Result<(u64, u64), String> {
+    let (mut removes, mut keys) = (0, 0);
+    for append in appends {
+        let Some(Value::Array(entries)) = append.args.get("entries") else {
+            continue;
+        };
+        for bytes in entries {
+            let Value::Bytes(bytes) = bytes else {
+                continue;
+            };
+            match decoded(bytes)?.body.op {
+                Op::Remove { .. } => removes += 1,
+                Op::Key { .. } => keys += 1,
+                _ => {}
+            }
+        }
+    }
+    Ok((removes, keys))
+}
+
+fn crashed(seed: Digest, dir: &Path) -> Result<Crashed, String> {
+    let mut entropy = Entropy::new(seed);
+    let owner = Account::new(&mut entropy, "owner").map_err(fail)?;
+    let gone = Account::new(&mut entropy, "member0").map_err(fail)?;
+    let other = Account::new(&mut entropy, "member1").map_err(fail)?;
+    let vault = super::store::numbered_id(200, 0);
+    let row = super::store::numbered_id(201, 0);
+    let mut held = KeyringsHeld::default();
+    owner.held(&mut entropy, true, &mut held).map_err(fail)?;
+    gone.held(&mut entropy, false, &mut held).map_err(fail)?;
+    other.held(&mut entropy, false, &mut held).map_err(fail)?;
+    let (log, _) =
+        audience(&mut entropy, &vault, &owner, &[&gone, &other], &mut held).map_err(fail)?;
+    let root = log
+        .first()
+        .ok_or("an audience with no root")?
+        .digest()
+        .map_err(fail)?;
+    let entries = held
+        .logs
+        .iter()
+        .find(|(held, _)| *held == root)
+        .map(|(_, entries)| entries.clone())
+        .ok_or("the audience's log")?;
+    let store = deleted(dir, &vault, &row, "member0").map_err(|error| error.to_string())?;
+    let mut deployment = Deployment { root, entries };
+    let mut crashed = Crashed::default();
+
+    let mut device = Sealing::load(&owner.seed, "owner", copied(&held))?;
+    device.queued(&store, MEMBERS, "user", ("vault", TABLE));
+    crashed.owed = u64::try_from(device.owed()).unwrap_or(u64::MAX);
+    device.advance(&store)?;
+    let appends = device.appends();
+    (crashed.removes, crashed.keys) = rekeys(&appends)?;
+    let mut answers = Vec::with_capacity(appends.len());
+    for append in &appends {
+        answers.push(remote::KeyringAnswer::Appended {
+            id: append.id,
+            result: deployment.append(&append.args),
+        });
+    }
+    device.answer(answers);
+    let kept = device.kept();
+    let mut reopened = copied(&held);
+    reopened.logs = vec![(root, deployment.entries.clone())];
+    reopened.logs.extend(
+        held.logs
+            .iter()
+            .filter(|(held, _)| *held != root)
+            .map(|(held, entries)| (*held, entries.clone())),
+    );
+    reopened.wraps.extend(kept.wraps);
+    let mut again = Sealing::load(&owner.seed, "owner", reopened)?;
+    again.queued(&store, MEMBERS, "user", ("vault", TABLE));
+    again.advance(&store)?;
+    let (removes, keys) = rekeys(&again.appends())?;
+    crashed.again = removes + keys;
+    Ok(crashed)
+}
+
+/// The crashed removal row's gate and counted lines, and whether it holds.
+fn restarts(lines: &mut Vec<String>) -> Result<bool, String> {
+    let dir = std::env::temp_dir().join("device-harness");
+    let crashed = crashed([12; 32], &dir)?;
+    let held = crashed.owed == 1 && crashed.removes == 1 && crashed.keys == 1 && crashed.again == 0;
+    lines.push(super::gate(
+        "sealer: a removal across a crash before its keys kept it",
+        "re-keyed",
+        "entries",
+        (1, 1),
+        (crashed.removes + crashed.keys, crashed.again),
+        "= 2, then 0",
+        held,
+    ));
+    lines.push(format!(
+        "sealer: a removal across a crash: owed at open {}; Remove entries {}; Key entries {}; entries appended by a second open {}",
+        crashed.owed, crashed.removes, crashed.keys, crashed.again
+    ));
+    Ok(held)
+}
+
+fn unhex<const N: usize>(text: &str) -> Option<[u8; N]> {
+    let bytes = text.as_bytes();
+    if bytes.len() != 2 * N {
+        return None;
+    }
+    let mut out = [0; N];
+    for (at, pair) in bytes.as_chunks::<2>().0.iter().enumerate() {
+        let pair = std::str::from_utf8(pair).ok()?;
+        *out.get_mut(at)? = u8::from_str_radix(pair, 16).ok()?;
+    }
+    Some(out)
+}
+
+/// What removing a device of an account that reads `k` audiences cost and left
+/// (docs/spec/sync/keys.yaml, Generation): the appends, entries and wraps the account's own
+/// rotation and each audience's fresh generation carried, and how many of one value sealed to each
+/// audience after the removal the account's remaining device, another member's device and the
+/// removed device, holding its key of the account's older generation, opened.
+#[derive(Clone, Copy, Default)]
+struct Rotation {
+    appends: u64,
+    entries: u64,
+    wraps: u64,
+    remaining: u64,
+    member: u64,
+    removed: u64,
+}
+
+/// What a fake deployment holds of a rotation: each log ordered, and every wrap and sender
+/// record an append carried.
+struct Rotated {
+    logs: BTreeMap<Digest, Deployment>,
+    wraps: Vec<KeyringWrap>,
+    senders: Vec<KeyringSender>,
+}
+
+impl Rotated {
+    /// Each append `keys` signed, ordered against the log it extends, what it carried counted
+    /// into `rotation` when one is given.
+    fn ordered(
+        &mut self,
+        keys: &mut Sealing,
+        mut rotation: Option<&mut Rotation>,
+    ) -> Result<(), String> {
+        let appends = keys.appends();
+        let mut answers = Vec::with_capacity(appends.len());
+        for append in appends {
+            let root = match append.args.get("root") {
+                Some(Value::String(root)) => unhex::<32>(root).ok_or("an append's root")?,
+                _ => return Err("an append naming no root".to_owned()),
+            };
+            let entries = match append.args.get("entries") {
+                Some(Value::Array(entries)) => entries.len(),
+                _ => 0,
+            };
+            for wrap in match append.args.get("wraps") {
+                Some(Value::Array(wraps)) => wraps.as_slice(),
+                _ => &[],
+            } {
+                let text = |field: &str| wrap.get(field).and_then(Value::as_str);
+                let bytes = |field: &str| match wrap.get(field) {
+                    Some(Value::Bytes(bytes)) => Some(bytes.clone()),
+                    _ => None,
+                };
+                self.wraps.push(KeyringWrap {
+                    root,
+                    key: text("key").and_then(unhex).ok_or("a wrap's key")?,
+                    member: text("member").and_then(unhex).ok_or("a wrap's member")?,
+                    recipient: bytes("recipient")
+                        .and_then(|bytes| bytes.try_into().ok())
+                        .ok_or("a wrap's recipient")?,
+                    bytes: bytes("bytes").ok_or("a wrap's bytes")?,
+                });
+                if let Some(rotation) = rotation.as_deref_mut() {
+                    rotation.wraps += 1;
+                }
+            }
+            for sender in match append.args.get("senders") {
+                Some(Value::Array(senders)) => senders.as_slice(),
+                _ => &[],
+            } {
+                let text = |field: &str| sender.get(field).and_then(Value::as_str);
+                self.senders.push(KeyringSender {
+                    root,
+                    key: text("key").and_then(unhex).ok_or("a sender record's key")?,
+                    sender: text("sender").ok_or("a sender record's id")?.to_owned(),
+                    bytes: match sender.get("bytes") {
+                        Some(Value::Bytes(bytes)) => bytes.clone(),
+                        _ => return Err("a sender record's bytes".to_owned()),
+                    },
+                });
+            }
+            if let Some(rotation) = rotation.as_deref_mut()
+                && entries > 0
+            {
+                rotation.appends += 1;
+                rotation.entries += u64::try_from(entries).unwrap_or(u64::MAX);
+            }
+            let log = self.logs.get_mut(&root).ok_or("an append to no held log")?;
+            answers.push(remote::KeyringAnswer::Appended {
+                id: append.id,
+                result: log.append(&append.args),
+            });
+        }
+        keys.answer(answers);
+        Ok(())
+    }
+}
+
+/// `held`'s logs extended by what `kept` verified past them, and its wraps and sender records
+/// with `wraps` and `senders` of the members `members`.
+fn reopened(
+    held: &KeyringsHeld,
+    kept: &KeyringsHeld,
+    rotated: &Rotated,
+    members: &[Digest],
+) -> KeyringsHeld {
+    let mut logs: BTreeMap<Digest, Vec<KeyringEntry>> = held.logs.iter().cloned().collect();
+    for (root, entries) in &kept.logs {
+        logs.entry(*root)
+            .or_default()
+            .extend(entries.iter().cloned());
+    }
+    KeyringsHeld {
+        logs: logs.into_iter().collect(),
+        wraps: held
+            .wraps
+            .iter()
+            .chain(&rotated.wraps)
+            .filter(|wrap| members.contains(&wrap.member))
+            .cloned()
+            .collect(),
+        senders: held
+            .senders
+            .iter()
+            .chain(&rotated.senders)
+            .cloned()
+            .collect(),
+        ..KeyringsHeld::default()
+    }
+}
+
+fn opened(device: &mut Sealing, sealed: &[(String, Vec<u8>)]) -> u64 {
+    let opened = sealed
+        .iter()
+        .filter(|(row, envelope)| {
+            device
+                .open((TABLE, row), FIELD, envelope)
+                .is_ok_and(|plaintext| plaintext == b"after")
+        })
+        .count();
+    u64::try_from(opened).unwrap_or(u64::MAX)
+}
+
+/// docs/spec/sync/keys.yaml, Generation: device A of an account of three devices removes device D
+/// while the account reads `k` audiences, each shared with one other member's account; then A
+/// seals one value to each, and B, the other member's device and D try to open them.
+fn rotation(seed: Digest, k: usize) -> Result<Rotation, String> {
+    let mut entropy = Entropy::new(seed);
+    let owner = Account::with(&mut entropy, "owner", 2).map_err(fail)?;
+    let member = Account::new(&mut entropy, "member0").map_err(fail)?;
+    let [(b_seed, b), (d_seed, d)] = owner.others.as_slice() else {
+        return Err("an account of three devices".to_owned());
+    };
+    let own = owner.root().map_err(fail)?;
+    let other = member.root().map_err(fail)?;
+    let mut held = KeyringsHeld::default();
+    owner.held(&mut entropy, true, &mut held).map_err(fail)?;
+    member.held(&mut entropy, false, &mut held).map_err(fail)?;
+    for at in 0..k {
+        audience(&mut entropy, &row(at), &owner, &[&member], &mut held).map_err(fail)?;
+    }
+    let mut rotated = Rotated {
+        logs: held
+            .logs
+            .iter()
+            .map(|(root, entries)| {
+                (
+                    *root,
+                    Deployment {
+                        root: *root,
+                        entries: entries.clone(),
+                    },
+                )
+            })
+            .collect(),
+        wraps: Vec::new(),
+        senders: Vec::new(),
+    };
+    let wrapped = |entropy: &mut Entropy, device: &Device| -> Result<KeyringWrap, SealError> {
+        let recipient = *device.holder().public();
+        let wrap = seal::wrap(entropy, &own, &recipient, &owner.key)?;
+        Ok(KeyringWrap {
+            root: own,
+            key: *owner.key.id(),
+            member: device.key(),
+            recipient,
+            bytes: encoded(&wrap, Wrap::encode),
+        })
+    };
+    let old_d = wrapped(&mut entropy, d).map_err(fail)?;
+
+    let mut a = Sealing::load(&owner.seed, "owner", copied(&held))?;
+    let mut counted = Rotation::default();
+    a.revoke(&d.key())?;
+    rotated.ordered(&mut a, Some(&mut counted))?;
+    a.rotate()?;
+    rotated.ordered(&mut a, Some(&mut counted))?;
+    let mut sealed = Vec::with_capacity(k);
+    for at in 0..k {
+        let row = row(at);
+        let envelope = a.seal((TABLE, &row), FIELD, b"after")?;
+        sealed.push((row, envelope));
+    }
+    rotated.ordered(&mut a, None)?;
+    let kept = a.kept();
+
+    let mut b_held = reopened(&held, &kept, &rotated, &[own, b.key()]);
+    b_held
+        .wraps
+        .retain(|wrap| wrap.root != own || wrap.member == b.key());
+    let mut device_b = Sealing::load(b_seed, "owner", b_held)?;
+    counted.remaining = opened(&mut device_b, &sealed);
+
+    let mut m_held = reopened(&held, &kept, &rotated, &[other]);
+    let mut own_member = KeyringsHeld::default();
+    member
+        .held(&mut entropy, true, &mut own_member)
+        .map_err(fail)?;
+    m_held.wraps.extend(own_member.wraps);
+    let mut device_m = Sealing::load(&member.seed, "member0", m_held)?;
+    counted.member = opened(&mut device_m, &sealed);
+
+    let mut d_held = reopened(&held, &kept, &rotated, &[own]);
+    d_held.wraps.retain(|wrap| wrap.root != own);
+    d_held.wraps.push(old_d);
+    if let Some((_, entries)) = d_held.logs.iter_mut().find(|(root, _)| *root == own)
+        && let Some((_, before)) = held.logs.iter().find(|(root, _)| *root == own)
+    {
+        entries.clone_from(before);
+    }
+    let mut device_d = Sealing::load(d_seed, "owner", d_held)?;
+    counted.removed = opened(&mut device_d, &sealed);
+    Ok(counted)
+}
+
+/// The device removal row's gate and counted lines, and whether it holds.
+fn rotations(lines: &mut Vec<String>) -> Result<bool, String> {
+    let (n, m) = (3, 30);
+    let small = rotation([14; 32], n)?;
+    let large = rotation([14; 32], m)?;
+    let expected = |k: usize| u64::try_from(k).unwrap_or(u64::MAX);
+    let holds = |counted: &Rotation, k: usize| {
+        counted.appends == 1 + expected(k)
+            && counted.entries == 2 + expected(k)
+            && counted.remaining == expected(k)
+            && counted.member == expected(k)
+            && counted.removed == 0
+    };
+    let held = holds(&small, n) && holds(&large, m);
+    lines.push(super::gate(
+        "sealer: a device removed from an account reading k audiences",
+        "re-keyed",
+        "appends",
+        (expected(n), expected(m)),
+        (small.appends, large.appends),
+        "= 1 + audiences, the removed device opening none",
+        held,
+    ));
+    for (k, counted) in [(n, small), (m, large)] {
+        lines.push(format!(
+            "sealer: a device removed, {k} audiences: appends {}; entries {}; wraps {}; values opened by the remaining device {}, the other member {}, the removed device {} (of {k})",
+            counted.appends,
+            counted.entries,
+            counted.wraps,
+            counted.remaining,
+            counted.member,
+            counted.removed
+        ));
+    }
+    Ok(held)
+}
+
+/// docs/spec/sync/keys.yaml, Appended: a device reopened holding two verified account logs naming
+/// one user pins the first its store holds, and adds that user only under it: the pins it took,
+/// whether the pin is that first root, and whether the `Add` it signed names it.
+#[derive(Clone, Copy, Default)]
+struct Pinned {
+    pins: u64,
+    first: u64,
+    added: u64,
+}
+
+fn pinned(seed: Digest) -> Result<Pinned, String> {
+    let mut entropy = Entropy::new(seed);
+    let owner = Account::new(&mut entropy, "owner").map_err(fail)?;
+    let one = Account::new(&mut entropy, "member0").map_err(fail)?;
+    let two = Account::new(&mut entropy, "member0").map_err(fail)?;
+    let mut held = KeyringsHeld::default();
+    owner.held(&mut entropy, true, &mut held).map_err(fail)?;
+    one.held(&mut entropy, false, &mut held).map_err(fail)?;
+    two.held(&mut entropy, false, &mut held).map_err(fail)?;
+    audience(&mut entropy, "pinned", &owner, &[], &mut held).map_err(fail)?;
+    held.logs.sort_by_key(|(root, _)| *root);
+    let first = one.root().map_err(fail)?.min(two.root().map_err(fail)?);
+    let later = one.root().map_err(fail)?.max(two.root().map_err(fail)?);
+    let mut device = Sealing::load(&owner.seed, "owner", held)?;
+    let mut counted = Pinned::default();
+    let pin = device.pinned("member0");
+    counted.pins = u64::from(pin.is_some());
+    counted.first = u64::from(pin == Some(first));
+    device.add((TABLE, "pinned"), "member0", later, false)?;
+    for append in device.appends() {
+        let Some(Value::Array(entries)) = append.args.get("entries") else {
+            continue;
+        };
+        for bytes in entries {
+            let Value::Bytes(bytes) = bytes else {
+                continue;
+            };
+            if let Op::Add { member, .. } = decoded(bytes)?.body.op {
+                counted.added = u64::from(member.key == first);
+            }
+        }
+    }
+    Ok(counted)
+}
+
+/// The pinned row's gate and counted lines, and whether it holds.
+fn pins(lines: &mut Vec<String>) -> Result<bool, String> {
+    let pinned = pinned([13; 32])?;
+    let held = pinned.pins == 1 && pinned.first == 1 && pinned.added == 1;
+    lines.push(super::gate(
+        "sealer: a reopen holding two verified roots naming one user",
+        "pinned first",
+        "roots",
+        (1, 1),
+        (pinned.first, pinned.added),
+        "= 1, and its Add names it",
+        held,
+    ));
+    lines.push(format!(
+        "sealer: two roots naming one user: pins taken {}; pin is the first held {}; Add names it {}",
+        pinned.pins, pinned.first, pinned.added
+    ));
+    Ok(held)
+}
+
 /// What a device did with a member account it verified once that it must not, each 0 or 1
 /// (docs/spec/sync/keys.yaml, Appended, Generation): stop reading that account's log, wrap a new
 /// audience member to a generation its account replaced, or add a user under a root the directory
@@ -1063,8 +1696,15 @@ fn wrapped_to(appends: &[remote::KeyringAppend]) -> Vec<Vec<u8>> {
 fn followed(seed: Digest) -> Result<Followed, String> {
     let mut entropy = Entropy::new(seed);
     let owner = Account::new(&mut entropy, "owner").map_err(fail)?;
-    let member = Account::new(&mut entropy, "member").map_err(fail)?;
-    let swapped = Account::new(&mut entropy, "member").map_err(fail)?;
+    let one = Account::new(&mut entropy, "member").map_err(fail)?;
+    let two = Account::new(&mut entropy, "member").map_err(fail)?;
+    // docs/spec/sync/keys.yaml, Appended: the open pins the first root its store holds naming the
+    // user, so the member is that one and the swapped root the later.
+    let (member, swapped) = if one.root().map_err(fail)? < two.root().map_err(fail)? {
+        (one, two)
+    } else {
+        (two, one)
+    };
     let mut held = KeyringsHeld::default();
     owner.held(&mut entropy, true, &mut held).map_err(fail)?;
     member.held(&mut entropy, false, &mut held).map_err(fail)?;
@@ -1403,6 +2043,9 @@ pub(crate) fn run() -> Result<Vec<String>, String> {
     pass &= removed(&mut lines)?;
     pass &= follows(&mut lines)?;
     pass &= ends(&mut lines)?;
+    pass &= restarts(&mut lines)?;
+    pass &= pins(&mut lines)?;
+    pass &= rotations(&mut lines)?;
     for (name, unit, n, m, flat) in rows {
         let held = if flat { n == m } else { m <= 11 * n.max(1) };
         pass &= held;

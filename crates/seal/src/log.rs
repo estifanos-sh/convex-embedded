@@ -495,6 +495,14 @@ impl Log {
         self.length
     }
 
+    /// The members at the tip, in key order, which a `Key` of an account's log commits to.
+    pub fn members(&self) -> impl Iterator<Item = Member> + '_ {
+        self.members.iter().map(|(key, kind)| Member {
+            kind: *kind,
+            key: *key,
+        })
+    }
+
     /// The newest generation's id and public half, which a new member is wrapped to.
     #[must_use]
     pub fn key(&self) -> Option<(&[u8; KEY_ID], &[u8; 32])> {

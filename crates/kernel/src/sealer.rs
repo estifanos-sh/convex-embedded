@@ -169,41 +169,11 @@ impl Sealer {
     }
 
     /// docs/spec/sync/keys.yaml, Added: the memberships each push this device queued and the
-    /// deployment has not answered inserted, owed again at open, so a debt lasts exactly while its
-    /// record does (docs/spec/storage/outbox.md).
+    /// deployment has not answered inserted or deleted, owed again at open, so a debt lasts exactly
+    /// while its record does (docs/spec/storage/outbox.md).
     fn queued(&mut self, store: &EmbeddedStore) {
-        let Some(keys) = self.keys.as_mut() else {
-            return;
-        };
-        let envelope = store.remote().envelope();
-        let mut previous: Option<(i64, String)> = None;
-        while let Ok(Some(queued)) =
-            envelope.after(previous.as_ref().map(|(seq, id)| (*seq, id.as_str())))
-        {
-            let push = queued.push;
-            for insert in &push.inserts {
-                let Some(readers) = self.readers.get(&insert.table) else {
-                    continue;
-                };
-                let written = push.after_images.iter().find_map(|image| match image {
-                    storage::push::Image::Value {
-                        table,
-                        row_id,
-                        value,
-                        ..
-                    } if *table == insert.table && *row_id == insert.local_id => Some(value),
-                    _ => None,
-                });
-                let Some(doc) = written else {
-                    continue;
-                };
-                let audience = doc.get(&readers.audience).and_then(Value::as_str);
-                let user = doc.get(&readers.field).and_then(Value::as_str);
-                if let (Some(audience), Some(user)) = (audience, user) {
-                    keys.owe(&readers.table, audience, user, readers.verified, false);
-                }
-            }
-            previous = Some((push.commit_seq, push.mutation_id));
+        if let Some(keys) = self.keys.as_mut() {
+            queued(&self.readers, store, keys);
         }
     }
 
@@ -590,6 +560,70 @@ impl Sealer {
             Some(keys) => (keys.reads(), keys.appends()),
             None => (BTreeMap::new(), Vec::new()),
         }
+    }
+}
+
+/// docs/spec/sync/keys.yaml, Added: what `store`'s queued pushes owe `keys`: each membership row a
+/// push inserted, from its after-image, and each one a push deleted, from the row as it stood
+/// before, the image an earlier queued push left of it or the deployment's own copy.
+fn queued(readers: &BTreeMap<String, Readers>, store: &EmbeddedStore, keys: &mut Keys) {
+    let envelope = store.remote().envelope();
+    let mut images: BTreeMap<(String, String), Value> = BTreeMap::new();
+    let mut previous: Option<(i64, String)> = None;
+    let owe = |keys: &mut Keys, readers: &Readers, doc: &Value, removed: bool| {
+        let audience = doc.get(&readers.audience).and_then(Value::as_str);
+        let user = doc.get(&readers.field).and_then(Value::as_str);
+        if let (Some(audience), Some(user)) = (audience, user) {
+            keys.owe(&readers.table, audience, user, readers.verified, removed);
+        }
+    };
+    while let Ok(Some(queued)) =
+        envelope.after(previous.as_ref().map(|(seq, id)| (*seq, id.as_str())))
+    {
+        let push = queued.push;
+        for insert in &push.inserts {
+            let Some(readers) = readers.get(&insert.table) else {
+                continue;
+            };
+            let written = push.after_images.iter().find_map(|image| match image {
+                storage::push::Image::Value {
+                    table,
+                    row_id,
+                    value,
+                    ..
+                } if *table == insert.table && *row_id == insert.local_id => Some(value),
+                _ => None,
+            });
+            if let Some(doc) = written {
+                owe(keys, readers, doc, false);
+            }
+        }
+        for image in push.after_images {
+            match image {
+                storage::push::Image::Deleted { table, row_id } => {
+                    let Some(readers) = readers.get(&table) else {
+                        continue;
+                    };
+                    let before = match images.remove(&(table.clone(), row_id.clone())) {
+                        Some(doc) => Some(doc),
+                        None => store.remote().doc().base(&table, &row_id).ok().flatten(),
+                    };
+                    if let Some(doc) = before {
+                        owe(keys, readers, &doc, true);
+                    }
+                }
+                storage::push::Image::Value {
+                    table,
+                    row_id,
+                    value,
+                    ..
+                } if readers.contains_key(&table) => {
+                    images.insert((table, row_id), value);
+                }
+                storage::push::Image::Value { .. } => {}
+            }
+        }
+        previous = Some((push.commit_seq, push.mutation_id));
     }
 }
 
