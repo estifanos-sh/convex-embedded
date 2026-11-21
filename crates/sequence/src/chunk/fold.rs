@@ -1538,7 +1538,7 @@ fn rekey(
                             "a re-keyed chunk's items as many as its keys",
                         ));
                     }
-                    items.list.range(lo..hi).cloned().collect()
+                    items.list.slice(lo..hi).into()
                 },
             }),
             None => None,
@@ -1624,7 +1624,7 @@ pub fn cut(chunk: &Chunk, maps: &Maps, router: &Router) -> Result<Vec<Chunk>, Er
             if until > items.list.len() || from > until {
                 return Err(Error::mismatch("a chunk's items as many as its keys"));
             }
-            cut.list = items.list.range(from..until).cloned().collect();
+            cut.list = items.list.slice(from..until).into();
         }
         lo = until;
     }

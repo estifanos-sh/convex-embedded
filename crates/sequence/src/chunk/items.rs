@@ -481,7 +481,7 @@ fn decimal(text: &str) -> Option<u64> {
 }
 
 impl Weighed for Item {
-    fn bytes(&self) -> usize {
+    fn bytes(&self, _: Option<&Self>) -> usize {
         let mut out = Bytes::measure();
         self.write(&mut out, Names::Indexed)
             .map_or_default(|()| out.size())
@@ -489,9 +489,9 @@ impl Weighed for Item {
 }
 
 impl Weighed for Placed {
-    fn bytes(&self) -> usize {
+    fn bytes(&self, prev: Option<&Self>) -> usize {
         let mut out = Bytes::measure();
-        self.write(&mut out, None).map_or_default(|()| out.size())
+        self.write(&mut out, prev).map_or_default(|()| out.size())
     }
 }
 

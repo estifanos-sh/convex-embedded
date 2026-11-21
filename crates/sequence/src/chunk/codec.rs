@@ -347,7 +347,7 @@ impl Chunk {
                 let at = self.text.upper(router, &keys.key())?;
                 let lo = at.saturating_sub(1);
                 let hi = (at + 1).min(self.text.segs.len());
-                let segs: Vec<Seg> = self.text.segs.range(lo..hi).cloned().collect();
+                let segs: Vec<Seg> = self.text.segs.slice(lo..hi);
                 Some((lo, segs, self.text.segs.len()))
             }
             None => None,
@@ -391,7 +391,7 @@ impl Chunk {
         };
         let (lo, at) = (piece.index, piece.at);
         let window = journal.is_some().then(|| {
-            let segs: Vec<Seg> = self.text.segs.range(lo..last.index + 1).cloned().collect();
+            let segs: Vec<Seg> = self.text.segs.slice(lo..last.index + 1);
             (segs, self.text.segs.len())
         });
         if at >= self.listed()?.list.len() {
@@ -722,10 +722,20 @@ fn unlisted() -> crate::Error {
 }
 
 impl Weighed for Seg {
-    fn bytes(&self) -> usize {
+    fn bytes(&self, prev: Option<&Self>) -> usize {
         let mut out = Bytes::measure();
-        run(&mut out, &self.run, None, 1, Names::Indexed).map_or_default(|_| {
-            out.i64(self.off);
+        run(
+            &mut out,
+            &self.run,
+            prev.map(|prev| &*prev.run),
+            1,
+            Names::Indexed,
+        )
+        .map_or_default(|same| {
+            match prev.filter(|_| same) {
+                Some(prev) => out.i64(self.off - prev.end()),
+                None => out.i64(self.off),
+            }
             out.count(self.len);
             out.size() + self.text.len()
         })

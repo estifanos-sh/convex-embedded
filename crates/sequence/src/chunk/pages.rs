@@ -10,9 +10,36 @@ use std::rc::Rc;
 /// The page bound: the bytes a page holds at most, the bound a deployment's fold cuts a chunk at.
 pub const PAGE: usize = 4096;
 
-/// An element's bytes as a page holds it.
+/// An element's bytes as its chunk's codec spells it after `prev`, the element before it in its
+/// page: a page weighs what its elements encode to, so a chunk within the bound is one page.
 pub trait Weighed {
-    fn bytes(&self) -> usize;
+    fn bytes(&self, prev: Option<&Self>) -> usize;
+}
+
+/// The elements of a page to change, with room for `more`: a page another holds is copied once,
+/// at the size it is to grow to, rather than at its length and then again.
+#[expect(
+    clippy::rc_buffer,
+    reason = "a page's elements, held as `Page` holds them"
+)]
+fn own<T: Clone>(items: &mut Rc<Vec<T>>, more: usize) -> &mut Vec<T> {
+    if Rc::get_mut(items).is_none() {
+        let mut copy = Vec::with_capacity(items.len() + more);
+        copy.extend_from_slice(items);
+        *items = Rc::new(copy);
+    }
+    Rc::make_mut(items)
+}
+
+/// The bytes of `items` in order, each weighed after the one before it.
+fn weigh<T: Weighed>(items: &[T]) -> usize {
+    let mut prev = None;
+    let mut bytes = 0;
+    for item in items {
+        bytes += item.bytes(prev);
+        prev = Some(item);
+    }
+    bytes
 }
 
 /// The elements of a [`Pages`] in order.
@@ -57,32 +84,29 @@ impl<T> Clone for Page<T> {
 }
 
 #[derive(Debug)]
+/// No page is empty. The length is counted from the pages, so a chunk holding `Pages` is no larger
+/// than one holding a `Vec`: chunks and index chunks are copied by the value into a fold's maps.
 pub struct Pages<T> {
     pages: Vec<Page<T>>,
-    len: usize,
 }
 
 impl<T> Clone for Pages<T> {
     fn clone(&self) -> Self {
         Self {
             pages: self.pages.clone(),
-            len: self.len,
         }
     }
 }
 
 impl<T> Default for Pages<T> {
     fn default() -> Self {
-        Self {
-            pages: Vec::new(),
-            len: 0,
-        }
+        Self { pages: Vec::new() }
     }
 }
 
 impl<T: PartialEq> PartialEq for Pages<T> {
     fn eq(&self, other: &Self) -> bool {
-        self.len == other.len && self.iter().eq(other.iter())
+        self.len() == other.len() && self.iter().eq(other.iter())
     }
 }
 
@@ -94,14 +118,17 @@ impl<T: Clone + Weighed> From<Vec<T>> for Pages<T> {
     fn from(items: Vec<T>) -> Self {
         let mut cuts = Vec::new();
         let (mut n, mut bytes) = (0, 0);
+        let mut prev: Option<&T> = None;
         for item in &items {
-            let weight = item.bytes();
+            let weight = item.bytes(prev);
             if n > 0 && bytes + weight > PAGE {
                 cuts.push((n, bytes));
-                (n, bytes) = (0, 0);
+                (n, bytes) = (0, item.bytes(None));
+            } else {
+                bytes += weight;
             }
             n += 1;
-            bytes += weight;
+            prev = Some(item);
         }
         let mut pages = Self::default();
         if cuts.is_empty() {
@@ -109,6 +136,7 @@ impl<T: Clone + Weighed> From<Vec<T>> for Pages<T> {
             return pages;
         }
         cuts.push((n, bytes));
+        pages.pages.reserve_exact(cuts.len());
         let mut rest = items.into_iter();
         for (n, bytes) in cuts {
             pages.push_page(rest.by_ref().take(n).collect(), bytes);
@@ -119,7 +147,10 @@ impl<T: Clone + Weighed> From<Vec<T>> for Pages<T> {
 
 impl<T: Clone + Weighed> FromIterator<T> for Pages<T> {
     fn from_iter<I: IntoIterator<Item = T>>(iter: I) -> Self {
-        Self::from(iter.into_iter().collect::<Vec<T>>())
+        let iter = iter.into_iter();
+        let mut items = Vec::with_capacity(iter.size_hint().0);
+        items.extend(iter);
+        Self::from(items)
     }
 }
 
@@ -149,13 +180,13 @@ impl<'a, T> IntoIterator for &'a Pages<T> {
 
 impl<T> Pages<T> {
     #[must_use]
-    pub const fn len(&self) -> usize {
-        self.len
+    pub fn len(&self) -> usize {
+        self.pages.iter().map(|page| page.items.len()).sum()
     }
 
     #[must_use]
     pub const fn is_empty(&self) -> bool {
-        self.len == 0
+        self.pages.is_empty()
     }
 
     pub fn iter(&self) -> Iter<'_, T> {
@@ -170,8 +201,10 @@ impl<T> Pages<T> {
     {
         let mut out = Self::default();
         for part in parts {
+            if out.pages.is_empty() {
+                out.pages.reserve_exact(part.pages.len());
+            }
             out.pages.extend(part.pages.iter().cloned());
-            out.len += part.len;
         }
         out
     }
@@ -201,9 +234,6 @@ impl<T> Pages<T> {
 
     #[must_use]
     pub fn get(&self, index: usize) -> Option<&T> {
-        if index >= self.len {
-            return None;
-        }
         let (page, at) = self.locate(index);
         self.pages.get(page).and_then(|page| page.items.get(at))
     }
@@ -220,9 +250,29 @@ impl<T> Pages<T> {
 
     /// The elements `range` names, in order.
     pub fn range(&self, range: Range<usize>) -> impl Iterator<Item = &T> {
-        let to = range.end.min(self.len);
+        let to = range.end.min(self.len());
         let from = range.start.min(to);
-        self.iter().skip(from).take(to - from)
+        let (page, at) = self.locate(from);
+        self.pages
+            .get(page..)
+            .unwrap_or_default()
+            .iter()
+            .flat_map(|page| page.items.iter())
+            .skip(at)
+            .take(to - from)
+    }
+
+    /// The elements `range` names, copied.
+    #[must_use]
+    pub fn slice(&self, range: Range<usize>) -> Vec<T>
+    where
+        T: Clone,
+    {
+        let to = range.end.min(self.len());
+        let from = range.start.min(to);
+        let mut out = Vec::with_capacity(to - from);
+        out.extend(self.range(from..to).cloned());
+        out
     }
 
     /// The first index whose element `pred` answers false for, the elements answering true
@@ -255,7 +305,9 @@ impl<T> Pages<T> {
         if items.is_empty() {
             return;
         }
-        self.len += items.len();
+        if self.pages.is_empty() {
+            self.pages.reserve_exact(1);
+        }
         self.pages.push(Page {
             items: Rc::new(items),
             bytes,
@@ -269,7 +321,7 @@ impl<T: Clone + Weighed> Pages<T> {
     pub fn of(pages: Vec<Vec<T>>) -> Self {
         let mut out = Self::default();
         for page in pages {
-            let bytes = page.iter().map(Weighed::bytes).sum();
+            let bytes = weigh(&page);
             out.push_page(page, bytes);
         }
         out
@@ -277,12 +329,9 @@ impl<T: Clone + Weighed> Pages<T> {
 
     /// Element `index` changed by `change`, its page settled after.
     pub fn update<R>(&mut self, index: usize, change: impl FnOnce(&mut T) -> R) -> Option<R> {
-        if index >= self.len {
-            return None;
-        }
         let (page, at) = self.locate(index);
         let held = self.pages.get_mut(page)?;
-        let out = Rc::make_mut(&mut held.items).get_mut(at).map(change);
+        let out = own(&mut held.items, 0).get_mut(at).map(change);
         self.settle(page);
         out
     }
@@ -290,32 +339,57 @@ impl<T: Clone + Weighed> Pages<T> {
     /// Element `index` to change in place; its page is weighed again at the next write that
     /// reaches it.
     pub fn get_mut(&mut self, index: usize) -> Option<&mut T> {
-        if index >= self.len {
-            return None;
-        }
         let (page, at) = self.locate(index);
         let held = self.pages.get_mut(page)?;
-        Rc::make_mut(&mut held.items).get_mut(at)
+        own(&mut held.items, 0).get_mut(at)
     }
 
     pub fn last_mut(&mut self) -> Option<&mut T> {
         let held = self.pages.last_mut()?;
-        Rc::make_mut(&mut held.items).last_mut()
+        own(&mut held.items, 0).last_mut()
     }
 
     /// The elements from `at` on, taken out.
     #[must_use]
     pub fn split_off(&mut self, at: usize) -> Self {
-        let len = self.len;
-        Self::from(self.splice(at..len, []))
+        let (page, within) = self.locate(at);
+        let Some(held) = self.pages.get_mut(page) else {
+            return Self::default();
+        };
+        let from = if within == 0 {
+            page
+        } else if within >= held.items.len() {
+            page + 1
+        } else {
+            let items = own(&mut held.items, 0);
+            let rest = items.split_off(within);
+            held.bytes = weigh(items);
+            let bytes = weigh(&rest);
+            self.pages.insert(
+                page + 1,
+                Page {
+                    items: Rc::new(rest),
+                    bytes,
+                },
+            );
+            page + 1
+        };
+        let mut rest = Self {
+            pages: self.pages.split_off(from),
+        };
+        if let Some(last) = self.pages.len().checked_sub(1) {
+            self.settle(last);
+        }
+        rest.settle(0);
+        rest
     }
 
     /// Every element changed by `change`, each page settled after.
     pub fn each(&mut self, change: &mut dyn FnMut(&mut T)) {
         for page in &mut self.pages {
-            let items = Rc::make_mut(&mut page.items);
+            let items = own(&mut page.items, 0);
             items.iter_mut().for_each(&mut *change);
-            page.bytes = items.iter().map(Weighed::bytes).sum();
+            page.bytes = weigh(items);
         }
         let mut page = self.pages.len();
         while page > 0 {
@@ -325,37 +399,89 @@ impl<T: Clone + Weighed> Pages<T> {
     }
 
     pub fn insert(&mut self, index: usize, item: T) {
-        self.splice(index..index, [item]);
+        if self.pages.is_empty() {
+            self.push_page(vec![item], 0);
+            self.settle(0);
+            return;
+        }
+        let (page, at) = self.locate(index);
+        let last = page + 1 == self.pages.len();
+        if let Some(held) = self.pages.get_mut(page) {
+            if last && at >= held.items.len() {
+                let bytes = item.bytes(held.items.last());
+                if held.bytes + bytes > PAGE {
+                    let bytes = item.bytes(None);
+                    self.push_page(vec![item], bytes);
+                    return;
+                }
+            }
+            let each = own(&mut held.items, 1);
+            each.insert(at.min(each.len()), item);
+        }
+        self.settle(page);
+    }
+
+    /// `page` placed by pointer before element `at`, the page holding `at` cut there first.
+    pub fn graft(&mut self, at: usize, page: &Page<T>) {
+        if page.items.is_empty() {
+            return;
+        }
+        let (index, within) = self.locate(at);
+        let place = match self.pages.get_mut(index) {
+            None => 0,
+            Some(_) if within == 0 => index,
+            Some(held) if within >= held.items.len() => index + 1,
+            Some(held) => {
+                let items = own(&mut held.items, 0);
+                let rest = items.split_off(within);
+                held.bytes = weigh(items);
+                let bytes = weigh(&rest);
+                self.pages.insert(
+                    index + 1,
+                    Page {
+                        items: Rc::new(rest),
+                        bytes,
+                    },
+                );
+                index + 1
+            }
+        };
+        self.pages.insert(place, page.clone());
     }
 
     pub fn push(&mut self, item: T) {
-        let at = self.len;
+        let at = self.len();
         self.insert(at, item);
     }
 
     pub fn remove(&mut self, index: usize) -> Option<T> {
-        self.splice(index..index + 1, []).pop()
+        let (page, at) = self.locate(index);
+        let held = self.pages.get_mut(page)?;
+        if at >= held.items.len() {
+            return None;
+        }
+        let item = own(&mut held.items, 0).remove(at);
+        self.settle(page);
+        Some(item)
     }
 
-    /// The elements `range` names taken out, and `items` in their place; answers those taken.
-    pub fn splice(&mut self, range: Range<usize>, items: impl IntoIterator<Item = T>) -> Vec<T> {
-        let items: Vec<T> = items.into_iter().collect();
-        let to = range.end.min(self.len);
+    /// The elements `range` names replaced by `items`.
+    pub fn splice(&mut self, range: Range<usize>, items: impl IntoIterator<Item = T>) {
+        let mut items = items.into_iter().peekable();
+        let to = range.end.min(self.len());
         let from = range.start.min(to);
-        let mut taken = Vec::with_capacity(to - from);
         let mut left = to - from;
         while left > 0 {
             let (page, at) = self.locate(from);
             let Some(held) = self.pages.get_mut(page) else {
                 break;
             };
-            let each = Rc::make_mut(&mut held.items);
+            let each = own(&mut held.items, 0);
             let n = (each.len().saturating_sub(at)).min(left);
             if n == 0 {
                 break;
             }
-            taken.extend(each.drain(at..at + n));
-            self.len -= n;
+            each.drain(at..at + n);
             left -= n;
             if each.is_empty() {
                 self.pages.remove(page);
@@ -363,60 +489,66 @@ impl<T: Clone + Weighed> Pages<T> {
                 self.reweigh(page);
             }
         }
-        if !items.is_empty() && self.pages.is_empty() {
+        if items.peek().is_none() {
+            if !self.pages.is_empty() {
+                let (page, _) = self.locate(from);
+                self.settle(page);
+            }
+            return;
+        }
+        if self.pages.is_empty() {
+            self.pages.reserve_exact(1);
             self.pages.push(Page {
                 items: Rc::new(Vec::new()),
                 bytes: 0,
             });
         }
-        if self.pages.is_empty() {
-            return taken;
-        }
         let (page, at) = self.locate(from);
-        if !items.is_empty()
-            && let Some(held) = self.pages.get_mut(page)
-        {
-            self.len += items.len();
-            let each = Rc::make_mut(&mut held.items);
+        if let Some(held) = self.pages.get_mut(page) {
+            let each = own(&mut held.items, items.size_hint().0);
             let at = at.min(each.len());
             each.splice(at..at, items);
         }
         self.settle(page);
-        taken
     }
 
     fn reweigh(&mut self, page: usize) {
         if let Some(held) = self.pages.get_mut(page) {
-            held.bytes = held.items.iter().map(Weighed::bytes).sum();
+            held.bytes = weigh(&held.items);
         }
     }
 
     /// Page `page` under the bound: split at its middle by bytes past it, removed when empty,
-    /// joined with a neighbour when both together hold at most half the bound.
+    /// joined with a neighbour when both together hold at most half the bound. The right half of
+    /// a split keeps the room the page had, so pages grow as one vector does, each element copied
+    /// once a doubling, rather than the half copied exact and then again at its next insert.
     fn settle(&mut self, page: usize) {
         let Some(held) = self.pages.get_mut(page) else {
             return;
         };
-        held.bytes = held.items.iter().map(Weighed::bytes).sum();
+        held.bytes = weigh(&held.items);
         if held.items.is_empty() {
             self.pages.remove(page);
             return;
         }
         if held.bytes > PAGE && held.items.len() > 1 {
-            let items = Rc::make_mut(&mut held.items);
+            let items = own(&mut held.items, 0);
             let half = held.bytes / 2;
             let mut sum = 0;
             let mut cut = items.len() - 1;
+            let mut prev = None;
             for (at, item) in items.iter().enumerate() {
-                sum += item.bytes();
+                sum += item.bytes(prev);
+                prev = Some(item);
                 if sum >= half {
                     cut = (at + 1).min(items.len() - 1);
                     break;
                 }
             }
-            let rest = items.split_off(cut.max(1));
-            let left: usize = items.iter().map(Weighed::bytes).sum();
-            let right = held.bytes - left;
+            let mut rest = Vec::with_capacity(items.capacity());
+            rest.extend(items.drain(cut.max(1)..));
+            let left = weigh(items);
+            let right = weigh(&rest);
             held.bytes = left;
             self.pages.insert(
                 page + 1,
@@ -437,7 +569,11 @@ impl<T: Clone + Weighed> Pages<T> {
                 let b = self.pages.remove(right);
                 let bytes = b.bytes;
                 if let Some(a) = self.pages.get_mut(left) {
-                    Rc::make_mut(&mut a.items).extend(Rc::unwrap_or_clone(b.items));
+                    let each = own(&mut a.items, b.items.len());
+                    match Rc::try_unwrap(b.items) {
+                        Ok(items) => each.extend(items),
+                        Err(items) => each.extend_from_slice(&items),
+                    }
                     a.bytes += bytes;
                 }
                 return;

@@ -9,6 +9,7 @@
 //! moved: each document it replaced, the records whose fold read one, and every document those
 //! read, in counter order over the head. Nothing in the product reaches it yet.
 
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -22,6 +23,7 @@ use sequence::chunk::keyed::{Directory, Slots};
 use sequence::chunk::list;
 use sequence::chunk::map::{Map, Maps};
 use sequence::chunk::op::{Op, Row};
+use sequence::chunk::pages::Page;
 use sequence::chunk::router::{Entry, Router};
 use sequence::chunk::text::{Span, Text};
 use sequence::{Kind, Writer};
@@ -1013,24 +1015,14 @@ impl Containers {
             .copied()
             .filter(|number| view.ids.contains_key(number))
             .collect();
-        let mut cutting: FxHashMap<ItemId, Placed> = FxHashMap::default();
-        for number in &covered {
-            if let Some(ids) = view.ids.remove(number) {
-                for placed in ids.entries {
-                    cutting.insert(placed.id, placed);
-                }
-            }
-        }
         if covered.is_empty() {
             return Ok(());
         }
-        let mut cut: FxHashMap<Inc, Vec<Placed>> = FxHashMap::default();
-        for (id, placed) in cutting {
-            if !changed.contains(&(at, id)) {
-                let number = head.index.find(&id).map_err(crate::fields::engine)?;
-                cut.entry(number).or_default().push(placed);
-            }
-        }
+        let taken: Vec<Ids> = covered
+            .iter()
+            .filter_map(|number| view.ids.remove(number))
+            .collect();
+        let (mut cut, mut grafts) = routed(at, &taken, &head.index, changed)?;
         for number in numbers {
             let Some(standing) = head.ids.get(number) else {
                 continue;
@@ -1047,6 +1039,14 @@ impl Containers {
             }
             for placed in cut.remove(number).unwrap_or_default() {
                 ids.set(placed);
+            }
+            for page in grafts.remove(number).unwrap_or_default() {
+                if let Some(first) = page.items().first() {
+                    let at = ids
+                        .entries
+                        .partition_point(|placed| placed.id.order(&first.id) == Ordering::Less);
+                    ids.entries.graft(at, &page);
+                }
             }
             if ids != *standing {
                 view.ids.insert(*number, ids);
@@ -1880,6 +1880,52 @@ impl Containers {
         let floor = self.floor();
         self.retained = self.retained.split_off(&(floor + 1));
     }
+}
+
+/// Entries by the head's index chunk that takes them: one by one, and as whole pages.
+type Routed = (
+    FxHashMap<Inc, Vec<Placed>>,
+    FxHashMap<Inc, Vec<Page<Placed>>>,
+);
+
+/// Where the view's entries of `taken`, its index chunks a jump cut again, stand in the head's
+/// index: each page whose entries one head chunk holds and no `changed` item of container `at`
+/// falls among, whole, to be grafted by pointer, and the entries of every other page one by one,
+/// apart from the changed, which hold the head's.
+fn routed(
+    at: usize,
+    taken: &[Ids],
+    index: &Index,
+    changed: &FxHashSet<(usize, ItemId)>,
+) -> Result<Routed, StorageError> {
+    let mut moved: Vec<ItemId> = changed
+        .iter()
+        .filter(|(container, _)| *container == at)
+        .map(|(_, id)| *id)
+        .collect();
+    moved.sort_by(ItemId::order);
+    let mut cut: FxHashMap<Inc, Vec<Placed>> = FxHashMap::default();
+    let mut grafts: FxHashMap<Inc, Vec<Page<Placed>>> = FxHashMap::default();
+    for page in taken.iter().flat_map(|ids| ids.entries.parts()) {
+        let (Some(first), Some(last)) = (page.items().first(), page.items().last()) else {
+            continue;
+        };
+        let to = index.find(&first.id).map_err(crate::fields::engine)?;
+        let whole = to == index.find(&last.id).map_err(crate::fields::engine)?
+            && moved.partition_point(|id| id.order(&first.id) == Ordering::Less)
+                == moved.partition_point(|id| id.order(&last.id) != Ordering::Greater);
+        if whole {
+            grafts.entry(to).or_default().push(page.clone());
+            continue;
+        }
+        for placed in page.items() {
+            if !changed.contains(&(at, placed.id)) {
+                let number = index.find(&placed.id).map_err(crate::fields::engine)?;
+                cut.entry(number).or_default().push(placed.clone());
+            }
+        }
+    }
+    Ok((cut, grafts))
 }
 
 /// The index a fold reads `Who::OWN` as while the field's dictionary has given this writer none: the
