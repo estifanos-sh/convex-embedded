@@ -21,7 +21,7 @@ use super::codec::{Chunk, Patch};
 use super::directory::Seats;
 use super::items::{Hung, Ids, Index, Item, ItemId, Items, Kept, Node, Placed, Shelf, Then};
 use super::key::{El, Inc, Key, Run, author, resolve};
-use super::keyed::{Directory, Edit, Slots};
+use super::keyed::{Directory, Edit, Slots, Stood};
 use super::list::{self, Identity};
 use super::map::{Map, Maps, Moved};
 use super::marks::{self, Frame, Marks, Shown, Stretch};
@@ -349,6 +349,13 @@ pub struct Standing {
     pub parent: Option<ItemId>,
 }
 
+/// What takes a journaled record back: a text's chunks, a keyed container's steps.
+#[derive(Default)]
+pub struct Returned {
+    pub chunks: Vec<Chunk>,
+    pub steps: Vec<Vec<Stood>>,
+}
+
 /// What a record of a tree changed, as it stood before, so a record past Depth is put back whole:
 /// each change of a chunk in order, and each item's entry and what was kept for it before the
 /// record first changed them, by the index chunk that holds them.
@@ -357,6 +364,8 @@ struct Journal {
     patches: Vec<Patch>,
     /// A text's chunks as they stood before the record first changed each.
     chunks: FxHashMap<Inc, Chunk>,
+    /// A keyed container's entries each op replaced or removed, as they stood, an op to a step.
+    stood: Vec<Vec<Stood>>,
     entries: Vec<(Inc, ItemId, Option<Placed>, Option<Kept>)>,
     named: FxHashSet<ItemId>,
     changed: Vec<Inc>,
@@ -677,17 +686,24 @@ impl<'a> Fold<'a> {
         Ok(Some(too_deep(deepest, self.levels)))
     }
 
-    /// One record of a text folded as [`Fold::record`] folds it, answered beside its refusal with
-    /// each chunk it changed as it stood before it: what takes a text back over it.
+    /// One record of a text or keyed container folded as [`Fold::record`] folds it, answered
+    /// beside its refusal with what takes it back over the record: each text chunk the record
+    /// changed as it stood before it, each keyed op's replaced or removed entries as they stood.
     pub fn journaled(
         &mut self,
         ops: &[Op],
         names: &[u32],
-    ) -> Result<(Option<Error>, Vec<Chunk>), Error> {
+    ) -> Result<(Option<Error>, Returned), Error> {
         self.journal = Some(Journal::default());
         let refused = self.record(ops, names);
         let journal = self.journal.take().unwrap_or_default();
-        Ok((refused?, journal.chunks.into_values().collect()))
+        Ok((
+            refused?,
+            Returned {
+                chunks: journal.chunks.into_values().collect(),
+                steps: journal.stood,
+            },
+        ))
     }
 
     /// The text chunk `run` names as it stands, kept once a record while one is journaled.
@@ -722,6 +738,15 @@ impl<'a> Fold<'a> {
             .item(&self.router, &key, None)?
             .map(|item| item.clone());
         Ok((item.map(|item| Standing { key, item, parent }), kept))
+    }
+
+    /// Whether the fold holds `id`'s item, and what it keeps for the item's put: [`Fold::found`]
+    /// without the item's copy.
+    pub fn present(&mut self, id: &ItemId) -> Result<(bool, Option<Kept>), Error> {
+        let mut docs = FxHashSet::default();
+        let kept = self.shelf(id, &mut docs)?.awaits(id).cloned();
+        let here = self.locate(id, &mut docs)?.is_some();
+        Ok((here, kept))
     }
 
     /// One op of a record by a call whose table `names` gives each place its index, in commit order; a tree's folds by its

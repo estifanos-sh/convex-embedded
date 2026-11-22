@@ -1855,16 +1855,54 @@ impl Containers {
             folded?;
         }
         for (at, undo) in rest {
-            self.restore(at, undo)?;
+            let reached = self.reached(dot, at, undo.steps.len())?;
+            self.restore(at, undo, reached)?;
         }
         self.unnote(dot);
         Ok(())
     }
 
+    /// The name each of the first `steps` keyed ops of record `dot` in container `at` puts or
+    /// sums where none stands, in op order: the ops a put's name is derived from rather than kept
+    /// beside its undo.
+    fn reached(
+        &self,
+        dot: Dot,
+        at: usize,
+        steps: usize,
+    ) -> Result<Vec<Option<Vec<u8>>>, StorageError> {
+        if steps == 0 {
+            return Ok(Vec::new());
+        }
+        let address = self.addresses.get(at).ok_or_else(|| lost("container"))?;
+        let kind = self.kinds.get(at).ok_or_else(|| lost("container"))?;
+        let record = self.pending(dot).ok_or_else(|| lost("record"))?;
+        let mut out = Vec::with_capacity(steps);
+        for op in record
+            .edits
+            .iter()
+            .filter(|edited| edited.address == *address)
+            .flat_map(|edited| edited.ops.iter())
+        {
+            let sequence::chunk::op::Op::Keyed { path, edit } = op else {
+                return Err(lost("keyed op"));
+            };
+            out.push(
+                sequence::chunk::keyed::reaches(kind, path, edit).map_err(crate::fields::engine)?,
+            );
+        }
+        Ok(out)
+    }
+
     /// Container `at`'s kept drops and moves, keyed entries and text chunks `undo` holds, put
-    /// back in the view as they stood.
-    fn restore(&mut self, at: usize, undo: Undo) -> Result<(), StorageError> {
-        if undo.kept.is_empty() && undo.entries.is_empty() && undo.chunks.is_empty() {
+    /// back in the view as they stood; `reached` is [`Containers::reached`]'s.
+    fn restore(
+        &mut self,
+        at: usize,
+        undo: Undo,
+        reached: Vec<Option<Vec<u8>>>,
+    ) -> Result<(), StorageError> {
+        if undo.kept.is_empty() && undo.steps.is_empty() && undo.chunks.is_empty() {
             return Ok(());
         }
         let (Some(view), Some(head)) = (self.view.get_mut(at), self.head.get(at)) else {
@@ -1888,22 +1926,25 @@ impl Containers {
                 None => drop(ids.met(&id)),
             }
         }
-        for (name, value) in undo.entries {
-            let directory = if view.directory.shelves().is_empty() {
-                &head.directory
-            } else {
-                &view.directory
-            };
-            let number = directory.find(&name).map_err(crate::fields::engine)?;
-            let slots = view.slots.entry(number).or_insert_with(|| {
-                head.slots
-                    .get(&number)
-                    .cloned()
-                    .unwrap_or_else(|| Slots::new(number, Vec::new()))
-            });
-            match value {
-                Some(value) => drop(slots.put(name, value)),
-                None => drop(slots.take(&name)),
+        for (stood, reached) in undo.steps.into_iter().zip(reached).rev() {
+            let added = reached.filter(|name| stood.iter().all(|(held, _)| held != name));
+            for (name, value) in added.map(|name| (name, None)).into_iter().chain(stood) {
+                let directory = if view.directory.shelves().is_empty() {
+                    &head.directory
+                } else {
+                    &view.directory
+                };
+                let number = directory.find(&name).map_err(crate::fields::engine)?;
+                let slots = view.slots.entry(number).or_insert_with(|| {
+                    head.slots
+                        .get(&number)
+                        .cloned()
+                        .unwrap_or_else(|| Slots::new(number, Vec::new()))
+                });
+                match value {
+                    Some(value) => drop(slots.put(name, value)),
+                    None => drop(slots.take(&name)),
+                }
             }
         }
         for chunk in undo.chunks {

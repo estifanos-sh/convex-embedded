@@ -327,12 +327,12 @@ fn sets(item: &Item, now: &Value, ops: &mut Vec<Op>) {
 
 /// What takes a view back over one pending record's fold in one container, each as it stood
 /// before the record: a list's or a tree's ops and what it kept for each item's put, a keyed
-/// container's entries, a text's chunks (docs/spec/sync/peers.yaml, Placed).
+/// container's entries each op changed, a text's chunks (docs/spec/sync/peers.yaml, Placed).
 #[derive(Clone, Debug, Default)]
 pub(super) struct Undo {
     pub ops: Vec<Op>,
     pub kept: Vec<(ItemId, Option<Kept>)>,
-    pub entries: Vec<Stood>,
+    pub steps: Vec<Vec<Stood>>,
     pub chunks: Vec<Chunk>,
 }
 
@@ -349,17 +349,9 @@ pub(super) fn folded(
     let mut undo = Undo::default();
     match content {
         Content::Keyed => {
-            let mut seen = FxHashSet::default();
-            for op in ops {
-                for (name, value) in fold.entries(op)? {
-                    if seen.insert(name.clone()) {
-                        undo.entries.push((name, value));
-                    }
-                }
-            }
-            let refused = fold.record(ops, names)?;
-            if refused.is_some() {
-                undo.entries.clear();
+            let (refused, returned) = fold.journaled(ops, names)?;
+            if refused.is_none() {
+                undo.steps = returned.steps;
             }
             Ok((refused, undo))
         }
@@ -380,8 +372,19 @@ pub(super) fn folded(
             }
             let tree = content == Content::Tree;
             for (id, (before, kept)) in ids.iter().zip(was).rev() {
-                let (now, holds) = fold.found(id)?;
-                reverted(tree, *id, before.as_ref(), now.as_ref(), &mut undo.ops);
+                let (here, holds) = fold.present(id)?;
+                let now = match before {
+                    Some(_) if here => fold.found(id)?.0,
+                    _ => None,
+                };
+                reverted(
+                    tree,
+                    *id,
+                    before.as_ref(),
+                    now.as_ref(),
+                    here,
+                    &mut undo.ops,
+                );
                 if kept != holds {
                     undo.kept.push((*id, kept));
                 }
@@ -389,9 +392,9 @@ pub(super) fn folded(
             Ok((None, undo))
         }
         Content::Text | Content::Marks => {
-            let (refused, chunks) = fold.journaled(ops, names)?;
+            let (refused, returned) = fold.journaled(ops, names)?;
             if refused.is_none() {
-                undo.chunks = chunks;
+                undo.chunks = returned.chunks;
             }
             Ok((refused, undo))
         }
@@ -422,11 +425,15 @@ fn reverted(
     id: ItemId,
     was: Option<&Standing>,
     now: Option<&Standing>,
+    here: bool,
     ops: &mut Vec<Op>,
 ) {
     match (was, now) {
-        (None, None) => {}
-        (None, Some(_)) => ops.push(Op::Drop { id }),
+        (None, _) => {
+            if here {
+                ops.push(Op::Drop { id });
+            }
+        }
         (Some(was), None) => {
             let items = vec![was.item.clone()];
             let spans = vec![was.key.clone()];

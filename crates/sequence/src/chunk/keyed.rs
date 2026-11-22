@@ -116,7 +116,8 @@ pub struct Slot {
     pub value: Value,
 }
 
-/// One entry by its name, none where no value stands at it.
+/// An entry a keyed op changed, by its name, as it stood: a value it replaced or removed, none for
+/// a head it put.
 pub type Stood = (Vec<u8>, Option<Value>);
 
 /// A chunk of a keyed container: its entries in name order.
@@ -312,13 +313,13 @@ fn member(set: &[u8], value: &Value) -> Vec<u8> {
 }
 
 /// What a fold does at a keyed op's names: put each head where none stands, then its act.
-pub(super) struct Plan {
-    pub heads: Vec<(Vec<u8>, Value)>,
-    pub act: Act,
+pub(super) struct Plan<'a> {
+    pub heads: Vec<(Vec<u8>, &'a Value)>,
+    pub act: Act<'a>,
 }
 
-pub(super) enum Act {
-    Put(Vec<u8>, Value),
+pub(super) enum Act<'a> {
+    Put(Vec<u8>, &'a Value),
     /// A count's sum moved by its difference.
     Sum(Vec<u8>, i64),
     Take(Vec<u8>),
@@ -328,11 +329,11 @@ pub(super) enum Act {
 }
 
 /// A declared map's or set's head: it stands while the key does.
-const HEAD: Value = Value::Null;
+static HEAD: Value = Value::Null;
 
 /// The plan of `edit` at `path` in a container of `kind`: the heads of the declared maps above it
 /// and of the map or set it reaches, and what it does there.
-pub(super) fn plan(kind: &Kind, path: &[String], edit: &Edit) -> Result<Plan, Error> {
+pub(super) fn plan<'a>(kind: &Kind, path: &[String], edit: &'a Edit) -> Result<Plan<'a>, Error> {
     let mut heads = Vec::new();
     let mut at = Some(kind);
     for (depth, key) in path.iter().enumerate() {
@@ -340,7 +341,7 @@ pub(super) fn plan(kind: &Kind, path: &[String], edit: &Edit) -> Result<Plan, Er
             return Err(unkeyed("path through a key that is not a declared map"));
         };
         if depth > 0 {
-            heads.push((name(path.get(..depth).unwrap_or_default()), HEAD));
+            heads.push((name(path.get(..depth).unwrap_or_default()), &HEAD));
         }
         at = map.field(key);
     }
@@ -350,32 +351,41 @@ pub(super) fn plan(kind: &Kind, path: &[String], edit: &Edit) -> Result<Plan, Er
         (Some(Kind::Text | Kind::Rich | Kind::List(_) | Kind::Tree(_)), edit) => match edit {
             Edit::Unset if !path.is_empty() => Act::Strip(here),
             Edit::Reach if !path.is_empty() => {
-                heads.push((here, HEAD));
+                heads.push((here, &HEAD));
                 Act::None
             }
             _ => return Err(unkeyed("edit a nested container's key does not take")),
         },
-        (None | Some(Kind::Cell), Edit::Assign(value)) => Act::Put(here, value.clone()),
+        (None | Some(Kind::Cell), Edit::Assign(value)) => Act::Put(here, value),
         (_, Edit::Unset) if !path.is_empty() => Act::Strip(here),
         (Some(Kind::Count), Edit::Count(difference)) => Act::Sum(here, *difference),
         (Some(Kind::Count), Edit::Reach) if !path.is_empty() => Act::Sum(here, 0),
         (Some(Kind::Set), Edit::Add(value) | Edit::Remove(value)) => {
             let named = member(&here, value);
             if !path.is_empty() {
-                heads.push((here, HEAD));
+                heads.push((here, &HEAD));
             }
             match edit {
-                Edit::Add(_) => Act::Put(named, HEAD),
+                Edit::Add(_) => Act::Put(named, &HEAD),
                 _ => Act::Take(named),
             }
         }
         (Some(Kind::Map(_) | Kind::Set), Edit::Reach) if !path.is_empty() => {
-            heads.push((here, HEAD));
+            heads.push((here, &HEAD));
             Act::None
         }
         _ => return Err(unkeyed("edit its key does not take")),
     };
     Ok(Plan { heads, act })
+}
+
+/// The name `edit` at `path` in a container of `kind` puts or sums, which an op that finds none
+/// there adds.
+pub fn reaches(kind: &Kind, path: &[String], edit: &Edit) -> Result<Option<Vec<u8>>, Error> {
+    Ok(match plan(kind, path, edit)?.act {
+        Act::Put(name, _) | Act::Sum(name, _) => Some(name),
+        Act::Take(_) | Act::Strip(_) | Act::None => None,
+    })
 }
 
 /// A container of `kind`'s value, from its chunks in directory order: a key, a member or a map no

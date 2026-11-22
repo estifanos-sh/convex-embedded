@@ -26,24 +26,37 @@ fn unsummed() -> Error {
 }
 
 impl Fold<'_> {
-    /// One keyed op in commit order.
+    /// One keyed op in commit order. While a record is journaled, the entries the op replaces or
+    /// removes are kept as they stood: what takes a keyed container back over the op, beside the
+    /// heads it put, and the name it adds is [`reaches`]'s.
     pub(super) fn entry_op(&mut self, op: &Op) -> Result<(), Error> {
         let Op::Keyed { path, edit } = op else {
             return Err(unkinded(self.content));
         };
         let plan = plan(&self.kind, path, edit)?;
+        let keeping = self.journal.is_some();
+        let mut stood: Vec<Stood> = Vec::new();
         let mut docs = FxHashSet::default();
         for (name, head) in plan.heads {
             let number = self.directory.find(&name)?;
             let slots = self.load_slots(number, &mut docs)?;
-            if slots.get(&name).is_none() && slots.put(name, head) {
-                self.restocked.insert(number);
+            if slots.get(&name).is_none() {
+                if keeping {
+                    stood.push((name.clone(), None));
+                }
+                if slots.put(name, head.clone()) {
+                    self.restocked.insert(number);
+                }
             }
         }
         match plan.act {
             Act::Put(name, value) => {
                 let number = self.directory.find(&name)?;
-                if self.load_slots(number, &mut docs)?.put(name, value) {
+                let slots = self.load_slots(number, &mut docs)?;
+                if keeping && let Some(prior) = slots.get(&name) {
+                    stood.push((name.clone(), Some(prior.clone())));
+                }
+                if slots.put(name, value.clone()) {
                     self.restocked.insert(number);
                 }
             }
@@ -56,12 +69,19 @@ impl Fold<'_> {
                     Some(_) => return Err(unsummed()),
                 };
                 let sum = held.checked_add(difference).ok_or_else(unsummed)?;
+                if keeping && let Some(prior) = slots.get(&name) {
+                    stood.push((name.clone(), Some(prior.clone())));
+                }
                 if slots.put(name, Value::Int64(sum)) {
                     self.restocked.insert(number);
                 }
             }
             Act::Take(name) => {
-                if self.file(&name, &mut docs)?.take(&name) {
+                let slots = self.file(&name, &mut docs)?;
+                if keeping && let Some(prior) = slots.get(&name) {
+                    stood.push((name.clone(), Some(prior.clone())));
+                }
+                if slots.take(&name) {
                     self.restock_at(&name)?;
                 }
             }
@@ -69,6 +89,20 @@ impl Fold<'_> {
                 let mut number = self.directory.find(&prefix)?;
                 loop {
                     let slots = self.load_slots(number, &mut docs)?;
+                    if keeping {
+                        let from = slots
+                            .entries
+                            .partition_point(|slot| slot.name.as_slice() < prefix.as_slice());
+                        stood.extend(
+                            slots
+                                .entries
+                                .get(from..)
+                                .unwrap_or_default()
+                                .iter()
+                                .take_while(|slot| slot.name.starts_with(&prefix))
+                                .map(|slot| (slot.name.clone(), Some(slot.value.clone()))),
+                        );
+                    }
                     if slots.strip(&prefix) > 0 {
                         self.restocked.insert(number);
                     }
@@ -80,51 +114,11 @@ impl Fold<'_> {
             }
             Act::None => {}
         }
+        if let Some(journal) = self.journal.as_mut() {
+            journal.stood.push(stood);
+        }
         self.tally(docs);
         Ok(())
-    }
-
-    /// The entries `op` names as the fold holds them now, by name: what takes a keyed container
-    /// back over it.
-    pub fn entries(&mut self, op: &Op) -> Result<Vec<Stood>, Error> {
-        let Op::Keyed { path, edit } = op else {
-            return Err(unkinded(self.content));
-        };
-        let plan = plan(&self.kind, path, edit)?;
-        let mut docs = FxHashSet::default();
-        let mut names: Vec<Vec<u8>> = plan.heads.into_iter().map(|(name, _)| name).collect();
-        let mut out = Vec::new();
-        match plan.act {
-            Act::Put(name, _) | Act::Sum(name, _) | Act::Take(name) => names.push(name),
-            Act::Strip(prefix) => {
-                let mut number = self.directory.find(&prefix)?;
-                loop {
-                    let slots = self.load_slots(number, &mut docs)?;
-                    let from = slots
-                        .entries
-                        .partition_point(|slot| slot.name.as_slice() < prefix.as_slice());
-                    out.extend(
-                        slots
-                            .entries
-                            .get(from..)
-                            .unwrap_or_default()
-                            .iter()
-                            .take_while(|slot| slot.name.starts_with(&prefix))
-                            .map(|slot| (slot.name.clone(), Some(slot.value.clone()))),
-                    );
-                    let Some(after) = self.directory.after(number, &prefix) else {
-                        break;
-                    };
-                    number = after;
-                }
-            }
-            Act::None => {}
-        }
-        for name in names {
-            let value = self.file(&name, &mut docs)?.get(&name).cloned();
-            out.push((name, value));
-        }
-        Ok(out)
     }
 
     /// The chunk that holds `name`, read once a fold.
