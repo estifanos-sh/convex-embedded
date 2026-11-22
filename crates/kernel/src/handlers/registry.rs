@@ -230,7 +230,9 @@ impl Registry {
         self.hosted.get(name).copied()
     }
 
-    /// What a host routes a call by; a function's validators are the core's alone to check.
+    /// What a host routes a call by, and the arguments its trace shows only as `sealed`
+    /// (docs/spec/fields/sealed.yaml, Recorded); a function's validators are the core's alone to
+    /// check.
     pub(crate) fn placed(&self) -> Value {
         let Value::Array(items) = &self.described else {
             return Value::Array(Vec::new());
@@ -239,8 +241,8 @@ impl Registry {
             items
                 .iter()
                 .map(|item| {
-                    let mut placed = Object::with_capacity(3);
-                    for field in ["name", "kind", "placement"] {
+                    let mut placed = Object::with_capacity(4);
+                    for field in ["name", "kind", "placement", "sealed"] {
                         if let Some(value) = item.get(field) {
                             placed.insert(field, value.clone());
                         }

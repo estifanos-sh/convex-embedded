@@ -56,6 +56,7 @@ import {
 } from "./connection";
 import type { Shared } from "../storage/peer";
 import { Trace, type Attributes, type Live, type Span, type SpanEvent } from "./trace";
+import { KEYS } from "../runtime/keys";
 import { Once } from "../lib/once";
 import { UnsavedWarning } from "./unsaved";
 import type { Experimental } from "../../../../docs/spec/queries/pagination.yaml";
@@ -68,6 +69,7 @@ import type { Waits } from "../../../../docs/spec/storage/opfs.md";
 import type { Inflight } from "../../../../docs/spec/sync/status.yaml";
 import type { Manifest } from "../../../../docs/spec/fields/disclosure.yaml";
 import type { Clear } from "../../../../docs/spec/sync/auth/partitions.yaml";
+import type { Recorded } from "../../../../docs/spec/fields/sealed.yaml";
 
 /**
  * One traced unit of client or runtime work.
@@ -513,22 +515,28 @@ export class EmbeddedClient implements QuerySource {
     const target = reference(mutation, runner.local.configured);
     const name = functionName(target);
     const checked = this.args(arg);
-    return await this.record("mutation", name, checked, async (live) => {
-      const answered = runner.mutation(target, checked, { parent: live.id });
-      answered.catch(() => undefined);
-      if ((runner.hosted(name) ?? (await this.runner()).hosted(name)) !== true)
-        return await answered;
-      handedOff();
-      const lift =
-        optimisticUpdate === undefined
-          ? undefined
-          : this.queries.apply(optimisticUpdate, arg ?? {});
-      try {
-        return await answered;
-      } finally {
-        lift?.();
-      }
-    });
+    return await this.record(
+      "mutation",
+      name,
+      checked,
+      async (live) => {
+        const answered = runner.mutation(target, checked, { parent: live.id });
+        answered.catch(() => undefined);
+        if ((runner.hosted(name) ?? (await this.runner()).hosted(name)) !== true)
+          return await answered;
+        handedOff();
+        const lift =
+          optimisticUpdate === undefined
+            ? undefined
+            : this.queries.apply(optimisticUpdate, arg ?? {});
+        try {
+          return await answered;
+        } finally {
+          lift?.();
+        }
+      },
+      runner,
+    );
   }
 
   /**
@@ -930,20 +938,33 @@ export class EmbeddedClient implements QuerySource {
     }
   }
 
-  // Argument and result images are only rendered when someone observes the trace.
+  /**
+   * Argument and result images are only rendered when someone observes the trace, and never show
+   * a code or a sealed value ({@link Recorded}): a mutation's image waits for the runner to name
+   * its sealed arguments, and is never set if it cannot.
+   */
   private async record<T>(
     kind: "query" | "mutation" | "action" | "upload",
     name: string,
-    args: unknown,
+    args: Record<string, Value | undefined>,
     run: (live: Live) => Promise<T>,
+    runner?: Runner,
   ): Promise<T> {
     const observed = this.tracer.observed;
+    const keys = name.startsWith(`${KEYS}:`);
+    const named = observed && !keys && kind === "mutation" ? runner?.sealed(name) : undefined;
+    const image =
+      !observed || named !== undefined ? undefined : redacted(args, keys ? Object.keys(args) : []);
     return this.tracer.span(
       `client.${kind}`,
-      { function: name, ...(observed ? { args: debugText(args) } : {}) },
+      { function: name, ...(image === undefined ? {} : { args: image }) },
       async (live) => {
+        void named?.then(
+          (sealed) => live.set({ args: redacted(args, sealed) }),
+          () => undefined,
+        );
         const result = await run(live);
-        if (observed) live.set({ result_size: debugText(result).length });
+        if (observed && !keys) live.set({ result_size: debugText(result).length });
         return result;
       },
     );
@@ -1123,6 +1144,13 @@ function reference(ref: Ref<FunctionKind>, localConfigured: boolean): RuntimeRef
     );
   }
   return name;
+}
+
+/** `args`' image, each argument `sealed` names shown as `sealed` alone ({@link Recorded}). */
+function redacted(args: Record<string, Value | undefined>, sealed: readonly string[]): string {
+  const image: Record<string, Value | undefined> = { ...args };
+  for (const name of sealed) if (Object.hasOwn(image, name)) image[name] = "sealed";
+  return debugText(image);
 }
 
 function debugText(value: unknown): string {

@@ -180,6 +180,10 @@ export class CoreRunner implements Runner {
     return this.core.functions.hosted(name);
   }
 
+  sealed(name: string): Promise<readonly string[]> {
+    return Promise.resolve(this.core.functions.sealed(name));
+  }
+
   /** The request a call of `ref` is: its arguments' encoding, and what the store must stand as. */
   private request(
     kind: CallRequest["kind"],

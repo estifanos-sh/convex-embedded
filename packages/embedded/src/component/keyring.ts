@@ -9,6 +9,7 @@ import { type Entry, readEntry, readSender, readWrap } from "../lib/sealed";
 import type { Doc, Id, MutationCtx, QueryCtx } from "./server";
 import type {
   Appended,
+  Attributed,
   Keyring as Log,
   Retained,
   Succeeded,
@@ -94,7 +95,10 @@ export class Keyrings {
         throw refused(`an entry whose prev is not the head of keyring ${head.root}`);
       const { op } = entry.body;
       if (op.op === "named") throw refused("a `Named` entry, which no device writes");
-      if ((op.op === "linked" || op.op === "labeled") && head.user === undefined)
+      if (
+        (op.op === "linked" || op.op === "labeled" || op.op === "reset") &&
+        head.user === undefined
+      )
         throw refused(`a \`${op.op}\` entry in an audience, which only an account's log holds`);
       if (op.op === "succeeds" && length !== 1)
         throw refused("a `Succeeds` entry that is not its keyring's second");
@@ -106,17 +110,20 @@ export class Keyrings {
             : op.op === "reset"
               ? op.keep
               : undefined;
-      if (op.op === "reset") await joined.dismiss(head._id, entry.body.signer);
-      if (op.op === "remove") await joined.leave(head._id, op.member.key);
+      const moves =
+        member !== undefined &&
+        (op.op === "root" || (await this.#signs(head, call.principal, entry.body.signer)));
+      if (moves && op.op === "reset") await joined.dismiss(head._id, entry.body.signer);
+      if (moves && op.op === "remove") await joined.leave(head._id, op.member.key);
       const generation = op.op === "key" ? Hex.encode(op.id) : undefined;
       if (generation !== undefined && key !== undefined) superseded.add(key);
-      if (op.op === "remove" && key !== undefined)
+      if (moves && op.op === "remove" && key !== undefined)
         await this.#unwrap(ctx, head._id, key, Hex.encode(op.member.key));
       await ctx.db.insert("entries", {
         keyring: head._id,
         at: length,
         bytes,
-        ...(member === undefined ? {} : { member: Hex.encode(member), joined: op.op !== "remove" }),
+        ...(moves ? { member: Hex.encode(member), joined: op.op !== "remove" } : {}),
         ...(generation === undefined
           ? {}
           : {
@@ -387,6 +394,20 @@ export class Keyrings {
       .order("desc")
       .first();
     return last?.joined === true;
+  }
+
+  /**
+   * {@link Attributed}: whether `signer` is a member the caller is authenticated to sign as, read
+   * from what the component holds joined: in an account's log, whose user the caller is, one the
+   * log holds joined; in an audience, a device one of the caller's account logs holds joined.
+   */
+  async #signs(head: Head, principal: string, signer: Uint8Array): Promise<boolean> {
+    if (head.user !== undefined) return await this.#added(head, signer);
+    for await (const account of this.ctx.db
+      .query("keyrings")
+      .withIndex("by_user", (q) => q.eq("user", principal)))
+      if (await this.#added(account, signer)) return true;
+    return false;
   }
 
   /** Whether `root` is one of the caller's account roots. */

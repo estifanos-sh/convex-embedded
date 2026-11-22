@@ -9,6 +9,7 @@ import type { Trace } from "./trace";
 import type { OnUpdateCallback, OnUpdateErrorCallback, StopOnUpdate } from "./watch";
 import type { Stranded } from "../../../../docs/spec/runtime/tabs.yaml";
 import type { Taken } from "../../../../docs/spec/queries/watches.yaml";
+import type { Recorded } from "../../../../docs/spec/fields/sealed.yaml";
 
 export interface RunOptions {
   /** The call may name an internal function: it is the runtime's own. */
@@ -71,6 +72,11 @@ export interface Runner {
    * ({@link Stranded}). `undefined` while the runner has yet to load the application it serves.
    */
   hosted(name: string): boolean | undefined;
+  /**
+   * The arguments the function `name` calls declares `e.sealed`, as the core's pack describes
+   * them: the values a client's trace shows only as `sealed` ({@link Recorded}).
+   */
+  sealed(name: string): Promise<readonly string[]>;
   query(
     ref: FunctionReference,
     args?: Record<string, unknown>,
@@ -178,4 +184,5 @@ export const REPLAY_SAFE: ReadonlySet<RunnerPath> = new Set<RunnerPath>([
   "flush",
   "mutation",
   "query",
+  "sealed",
 ]);

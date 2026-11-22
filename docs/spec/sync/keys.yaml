@@ -319,7 +319,8 @@ Unlocked:
     (Labeled) and whether it is this one, answered as the state is. A read is held as any device
     read is and runs again when a keyring answer, a slot answer, an append this device signed, an
     act's end or the deployment's reachability moves what it reads, and a call that waits on
-    moves none of them. The state holds the codes: an application never logs it.
+    moves none of them. The state holds the codes: an application never logs it, and the client's
+    trace records none of the module's arguments or answers (fields/sealed.yaml, Recorded).
   from: [Keyring, Linked, Labeled, Recovery, Texts, Trusted, principles.Deterministic]
 
 Unlock:
@@ -356,10 +357,10 @@ Appended:
     The deployment stores and orders keyrings, and verifies no signature: members' devices verify.
     It admits an entry only at its keyring's head, its `prev` naming the head's digest, and refuses
     one whose `prev` names any other entry `EMBEDDED_INVALID_ARGUMENT`, writing nothing of its call,
-    a refusal no application sees: the device reads the log in its place (Ordered). A `Reset`
-    leaves joined only the recovery member that signs it and the device it keeps, found by one
-    indexed read of each member joined and never a walk of the log, so an `Add` of a device it
-    dropped is admitted again.
+    a refusal no application sees: the device reads the log in its place (Ordered). A `Reset` it
+    attributes (Attributed) leaves joined only the recovery member that signs it and the device it
+    keeps, found by one indexed read of each member joined and never a walk of the log, so an `Add`
+    of a device it dropped is admitted again.
     A root is appended only by its principal: an account's by the user it names, and an audience's
     by a user one of whose account roots it names as its member, and a row's audience roots form
     a chain: a second is admitted only when its second entry `Succeeds` the row's newest root and
@@ -383,6 +384,22 @@ Appended:
     record of another account's keyrings is disclosed. Each append and each read is one call into
     the component.
   from: [Keyring, Split, principles.Authorization, principles.Convex]
+
+Attributed:
+  rule: >-
+    The deployment checks no signature, so it moves which members a log holds joined only for an
+    entry it attributes to the caller through what it authenticates, the caller's user and the
+    members its own index holds joined: an entry of an account's log, whose user is the caller,
+    whose signer is a member that log holds joined at its place, the entries before it in the call
+    already written; an entry of an audience, whose caller is a member, whose signer is a device one
+    of the caller's account logs holds joined; and a root, whose principal Appended checks. An
+    `Add`, `Linked`, `Remove` or `Reset` it cannot attribute is stored at the head as any entry is,
+    and joins, removes, dismisses and unwraps no one, the members' devices verifying it deciding
+    what it is; a `Reset` in an audience, which only an account's log holds, is refused
+    `EMBEDDED_INVALID_ARGUMENT`. So a member forging a `Remove` or `Reset` no device of its own
+    signs locks no one out of what the deployment discloses.
+  from: [Appended, Keyring, principles.Authorization]
+  checked: [keyrings]
 
 Added:
   rule: >-

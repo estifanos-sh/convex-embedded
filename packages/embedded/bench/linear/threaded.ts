@@ -8,6 +8,7 @@ import { benchApplication } from "./application";
 import type { ThreadBundle } from "../../src/node/host";
 import type { DeviceWorkerData } from "./device-worker";
 import type { Breaks, Rerun, Speaks } from "./tamper";
+import type { Recorded } from "../recorded";
 
 /** What the main thread asks the bench's store thread over its probe port. */
 export type Asked =
@@ -112,6 +113,8 @@ export interface Instruments {
   readonly sent?: (garbled: boolean) => void;
   /** Counts the `watches` messages the store thread posts, which `Threaded.posted` waits on. */
   readonly watched?: SharedArrayBuffer;
+  /** Hears every span the client publishes and every call of its OpenTelemetry mirror. */
+  readonly recorded?: Recorded;
 }
 
 /** What crossed between the threads while counting (`Threaded.count`). */
@@ -151,6 +154,7 @@ export class Threaded {
     if (entry === undefined) throw new Error("the bench runs from an entry file");
     this.client = new EmbeddedClient({
       hosted: remote,
+      ...(instruments.recorded === undefined ? {} : { otel: instruments.recorded.otel }),
       runner: new ThreadRunner({
         application: () => Promise.resolve(benchApplication()),
         entry: build?.entry ?? new URL("device-worker.mjs", pathToFileURL(entry)),

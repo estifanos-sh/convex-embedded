@@ -13,9 +13,17 @@ import { Footprint } from "./linear/footprint";
 import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import { Marks } from "./marks";
+import { Recorded } from "./recorded";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
-import type { Call, Delivered, File, Pending, Served } from "../../../docs/spec/fields/sealed.yaml";
+import type {
+  Call,
+  Delivered,
+  File,
+  Pending,
+  Recorded as Traced,
+  Served,
+} from "../../../docs/spec/fields/sealed.yaml";
 import type { Added, Held, Unlock, Unlocked } from "../../../docs/spec/sync/keys.yaml";
 
 const signUp = makeFunctionReference<"mutation">("accounts:signUpWithUsernamePassword");
@@ -153,6 +161,10 @@ class Member {
  *     recovery code, each reading `unlocked` after; the device the reset dropped reads `locked`
  *     and rejoins by the reset device's new link code in exactly one keyring append; no frame
  *     either sends carries a code, and the deployment runs no `_embedded/keys` function.
+ * 17. `recorded` ({@link Traced}): every client above has its trace heard, as a shown devtools
+ *     panel hears it, and mirrored into an OpenTelemetry tracer; no span, attribute, event or
+ *     exported call holds a code typed into `_embedded/keys:unlock` or the outbox stage's sealed
+ *     plaintext, and both hold the plain control's argument.
  *
  * Counted, from the function log: the calls, documents and bytes the sealed writes and the plain
  * ones read and wrote, and the keyring calls each step cost. Waits end on their answers;
@@ -184,6 +196,7 @@ export class SealedCheck {
         }),
       ]);
 
+    const recorded = new Recorded();
     const members: Member[] = [];
     for (const name of ["a", "b", "c", "d"]) {
       const answer: unknown = await hosted.mutation(signUp, {
@@ -195,7 +208,9 @@ export class SealedCheck {
       const token = text(tokens?.accessToken) ?? unsigned();
       const refreshToken = text(tokens?.refreshToken) ?? unsigned();
       const user = text(tokens?.userId) ?? unsigned();
-      const device = new Replica(join(stores, `sealed-${run}-${name}`, "store.db"), url);
+      const device = new Replica(join(stores, `sealed-${run}-${name}`, "store.db"), url, {
+        recorded,
+      });
       await device.open(true);
       const member = new Member(hosted, name, user, token, refreshToken, device);
       const admitted = new Promise<boolean>((resolve) => device.auth(member.provider(), resolve));
@@ -564,7 +579,9 @@ export class SealedCheck {
     await bounded(a.device.mutation(add, { vault, user: d.user }));
     stopHeld();
     await a.device.close();
-    const reopenedWriter = new Replica(join(stores, `sealed-${run}-a`, "store.db"), url);
+    const reopenedWriter = new Replica(join(stores, `sealed-${run}-a`, "store.db"), url, {
+      recorded,
+    });
     await reopenedWriter.open(true);
     a.device = reopenedWriter;
     const restartedUsage = await measure(async () => {
@@ -897,7 +914,7 @@ export class SealedCheck {
     seen = "closing";
     await b.device.close();
     seen = "closed";
-    const reopened = new Replica(join(stores, `sealed-${run}-b`, "store.db"), url);
+    const reopened = new Replica(join(stores, `sealed-${run}-b`, "store.db"), url, { recorded });
     await reopened.open(true);
     seen = "opened";
     await reopened.online(false);
@@ -946,7 +963,10 @@ export class SealedCheck {
       });
       const tokens = record(record(answer)?.tokens);
       const unsigned = (): never => verdict.fail(`a sign-in answered ${JSON.stringify(answer)}`);
-      const device = new Replica(join(stores, `sealed-${run}-${name}`, "store.db"), url, { taps });
+      const device = new Replica(join(stores, `sealed-${run}-${name}`, "store.db"), url, {
+        taps,
+        recorded,
+      });
       await device.open(true);
       const member = new Member(
         hosted,
@@ -995,7 +1015,7 @@ export class SealedCheck {
     const ledgered = `outbox-${run}-plain`;
     const folder = join(stores, `sealed-${run}-a`);
     await a.device.close();
-    const offlineWriter = new Replica(join(folder, "store.db"), url);
+    const offlineWriter = new Replica(join(folder, "store.db"), url, { recorded });
     await offlineWriter.open(true);
     await offlineWriter.online(false);
     await bounded(new Promise<boolean>((resolve) => offlineWriter.auth(a.provider(), resolve)));
@@ -1103,6 +1123,22 @@ export class SealedCheck {
     await watcher.close();
     marks.close();
 
+    const traced = {
+      codes: recorded.count([...secrets, ...forms(resetLink)]),
+      plaintext: recorded.count([marker]),
+      control: recorded.count([ledgered]),
+      spans: recorded.devtools.length,
+      exported: recorded.exported.length,
+    };
+    const exposed =
+      traced.codes.devtools + traced.codes.otel + traced.plaintext.devtools + traced.plaintext.otel;
+    if (exposed !== 0)
+      failures.push(
+        `recorded: the trace holds a code or a sealed value: ${JSON.stringify(traced)}`,
+      );
+    if (traced.control.devtools === 0 || traced.control.otel === 0)
+      failures.push(`recorded: the trace holds no plain argument: ${JSON.stringify(traced)}`);
+
     const push = (usage: Record<string, Usage>): Usage | undefined => usage["embedded:push"];
     const row: Row = {
       browser: "node",
@@ -1136,6 +1172,7 @@ export class SealedCheck {
       file,
       invitee: inviteeWrote,
       keys,
+      recorded: traced,
       perWrite: {
         sealed: push(sealed),
         plain: push(plain),

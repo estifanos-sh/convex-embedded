@@ -86,7 +86,9 @@ private class Results<T>(private val deserializer: DeserializationStrategy<T>) :
         } catch (e: Throwable) {
             // Don't catch when https://github.com/mozilla/uniffi-rs/issues/2194 is fixed.
             val message = "error handling data from FFI"
-            Log.e("QuerySubscriber.onUpdate", message, e)
+            // A decoding failure's message quotes the answer's JSON, which may hold a code or a
+            // sealed value's plaintext (docs/spec/fields/sealed.yaml, Recorded).
+            Log.e("QuerySubscriber.onUpdate", "$message: ${e::class.java.name}")
             return { end(CancellationException(message, e)) }
         }
     }

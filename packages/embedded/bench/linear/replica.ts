@@ -61,6 +61,7 @@ export class Replica implements ReplicaPort {
     await mkdir(dirname(this.path), { recursive: true });
     const device = new Threaded(this.path, online ? this.url : undefined, this.instruments);
     device.client.trace.subscribe((span) => this.count(span));
+    this.instruments.recorded?.watch(device.client.trace);
     await device.client.open();
     this.device = device;
   }
