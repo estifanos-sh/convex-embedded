@@ -10,6 +10,16 @@ import type { Keyring } from "../../../../docs/spec/sync/keys.yaml";
 export class Joined {
   constructor(private readonly ctx: MutationCtx) {}
 
+  /** The members the keyring holds joined, one range. */
+  async members(keyring: Id<"keyrings">): Promise<Set<string>> {
+    const held = new Set<string>();
+    for await (const row of this.ctx.db
+      .query("entries")
+      .withIndex("by_keyring_and_joined", (q) => q.eq("keyring", keyring).eq("joined", true)))
+      if (row.member !== undefined) held.add(row.member);
+    return held;
+  }
+
   /** A `Remove` of `member`: the row that joined it no longer does. */
   async leave(keyring: Id<"keyrings">, member: Uint8Array): Promise<void> {
     const last = await this.ctx.db

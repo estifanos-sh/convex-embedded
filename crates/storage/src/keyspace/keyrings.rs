@@ -21,7 +21,12 @@
 //!   Added);
 //! - members: `[Keyrings][7][principal][members][member]` → the audience row and user the membership
 //!   row `member` of the membership table `members` named as this device last held it, so a delete
-//!   delivered after a restart still names its user.
+//!   delivered after a restart still names its user;
+//! - proposed: `[Keyrings][8][principal][root]` → this device's append to the audience log `root`
+//!   the deployment has not answered, as it sent it, each of its entries' recipients, and the owes
+//!   it settles: sent
+//!   again at the next open, so a restart signs nothing else on that tip (docs/spec/sync/keys.yaml,
+//!   Succeeded).
 //!
 //! No key a wrap or a sender record holds is kept opened: the device unwraps them under its own
 //! key at each open, so a store copied without its slot opens nothing.
@@ -42,6 +47,7 @@ const UNSENT: u8 = 4;
 const PINS: u8 = 5;
 const DELETED: u8 = 6;
 const MEMBERS: u8 = 7;
+const PROPOSED: u8 = 8;
 
 /// One member a generation was wrapped to, as a `Key` entry's members commitment covers it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -130,9 +136,20 @@ pub struct KeyringMember {
     pub user: String,
 }
 
+/// This device's unanswered append to the audience log `root`: its arguments as it sent them,
+/// value-encoded, its entries with the recipients a `Key` among them names, and the owes it
+/// settles once ordered.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeyringProposed {
+    pub root: [u8; 32],
+    pub append: Vec<u8>,
+    pub entries: Vec<KeyringEntry>,
+    pub owed: Vec<KeyringOwed>,
+}
+
 /// Everything a principal's partition holds of its keyrings: each log in entry order, by root.
-/// Kept, `cleared`, `sent`, `undeleted` and `unmembered` name the owes, unsent marks, pending
-/// deletes and membership rows that end.
+/// Kept, `cleared`, `sent`, `undeleted`, `unmembered` and `answered` name the owes, unsent marks,
+/// pending deletes, membership rows and unanswered appends that end.
 #[derive(Default, Debug)]
 pub struct KeyringsHeld {
     pub logs: Vec<([u8; 32], Vec<KeyringEntry>)>,
@@ -147,6 +164,8 @@ pub struct KeyringsHeld {
     pub undeleted: Vec<KeyringDeleted>,
     pub members: Vec<KeyringMember>,
     pub unmembered: Vec<KeyringMember>,
+    pub proposed: Vec<KeyringProposed>,
+    pub answered: Vec<[u8; 32]>,
 }
 
 #[cold]
@@ -158,6 +177,24 @@ fn malformed() -> StorageError {
 
 fn root_of(bytes: &[u8]) -> Result<[u8; 32], StorageError> {
     <[u8; 32]>::try_from(bytes).map_err(|_| malformed())
+}
+
+/// One entry's bytes and the recipients a `Key` entry's wraps went to, as a record holds them.
+fn entry_of(values: &mut Values<'_>) -> Result<KeyringEntry, StorageError> {
+    let bytes = values.bytes()?.to_vec();
+    let count = values.count()?;
+    let mut recipients = Vec::with_capacity(count);
+    for _ in 0..count {
+        let kind = u8::try_from(values.int()?).map_err(|_| malformed())?;
+        let member = root_of(values.bytes()?)?;
+        let recipient = root_of(values.bytes()?)?;
+        recipients.push(KeyringRecipient {
+            kind,
+            member,
+            recipient,
+        });
+    }
+    Ok(KeyringEntry { bytes, recipients })
 }
 
 /// What each held entry under one tag is handed: its key's fields past the partition, its bytes.
@@ -306,6 +343,45 @@ impl Keys<'_> {
         }
     }
 
+    pub(crate) fn keyrings_proposed(&mut self, principal: &str, proposed: &KeyringProposed) {
+        let key = self
+            .keyrings(PROPOSED, principal)
+            .fixed(&proposed.root)
+            .into_bytes();
+        let mut record = Record::with_capacity(proposed.append.len() + 8)
+            .bytes(&proposed.append)
+            .count(proposed.entries.len());
+        for entry in &proposed.entries {
+            record = record.bytes(&entry.bytes).count(entry.recipients.len());
+            for recipient in &entry.recipients {
+                record = record
+                    .int(i64::from(recipient.kind))
+                    .bytes(&recipient.member)
+                    .bytes(&recipient.recipient);
+            }
+        }
+        record = record.count(proposed.owed.len());
+        for owed in &proposed.owed {
+            record = record
+                .text(&owed.table)
+                .text(&owed.row)
+                .text(&owed.user)
+                .text(&owed.members)
+                .text(&owed.member)
+                .int(i64::from(owed.verified))
+                .int(i64::from(owed.removed))
+                .int(i64::try_from(owed.push).unwrap_or(i64::MAX))
+                .int(i64::try_from(owed.at).unwrap_or(i64::MAX))
+                .int(i64::from(owed.settled));
+        }
+        self.write(key, record.into_bytes());
+    }
+
+    pub(crate) fn keyrings_answered(&mut self, principal: &str, root: &[u8; 32]) {
+        let key = self.keyrings(PROPOSED, principal).fixed(root).into_bytes();
+        self.delete(key);
+    }
+
     /// Each entry under `tag` in `principal`'s partition, its key's fields past the partition.
     fn keyrings_visit(
         &self,
@@ -338,23 +414,7 @@ impl Keys<'_> {
         let mut held = KeyringsHeld::default();
         self.keyrings_visit(ENTRIES, principal, &mut |mut fields, bytes| {
             let root = root_of(fields.fixed(32)?)?;
-            let mut values = Values::new(bytes);
-            let entry = values.bytes()?.to_vec();
-            let mut recipients = Vec::with_capacity(values.count()?);
-            for _ in 0..recipients.capacity() {
-                let kind = u8::try_from(values.int()?).map_err(|_| malformed())?;
-                let member = root_of(values.bytes()?)?;
-                let recipient = root_of(values.bytes()?)?;
-                recipients.push(KeyringRecipient {
-                    kind,
-                    member,
-                    recipient,
-                });
-            }
-            let entry = KeyringEntry {
-                bytes: entry,
-                recipients,
-            };
+            let entry = entry_of(&mut Values::new(bytes))?;
             match held.logs.last_mut() {
                 Some((last, entries)) if *last == root => entries.push(entry),
                 _ => held.logs.push((root, vec![entry])),
@@ -428,8 +488,51 @@ impl Keys<'_> {
             });
             Ok(())
         })?;
+        self.keyrings_unanswered(principal, &mut held)?;
         self.keyrings_members(principal, &mut held)?;
         Ok(held)
+    }
+
+    /// The appends to an audience's log `principal`'s partition holds unanswered, into `held`.
+    fn keyrings_unanswered(
+        &self,
+        principal: &str,
+        held: &mut KeyringsHeld,
+    ) -> Result<(), StorageError> {
+        self.keyrings_visit(PROPOSED, principal, &mut |mut fields, bytes| {
+            let root = root_of(fields.fixed(32)?)?;
+            let mut values = Values::new(bytes);
+            let append = values.bytes()?.to_vec();
+            let count = values.count()?;
+            let mut entries = Vec::with_capacity(count);
+            for _ in 0..count {
+                entries.push(entry_of(&mut values)?);
+            }
+            let count = values.count()?;
+            let mut owed = Vec::with_capacity(count);
+            let number = |at: i64| u64::try_from(at).map_err(|_| malformed());
+            for _ in 0..count {
+                owed.push(KeyringOwed {
+                    table: values.text()?,
+                    row: values.text()?,
+                    user: values.text()?,
+                    members: values.text()?,
+                    member: values.text()?,
+                    verified: values.int()? != 0,
+                    removed: values.int()? != 0,
+                    push: number(values.int()?)?,
+                    at: number(values.int()?)?,
+                    settled: values.int()? != 0,
+                });
+            }
+            held.proposed.push(KeyringProposed {
+                root,
+                append,
+                entries,
+                owed,
+            });
+            Ok(())
+        })
     }
 
     /// The pending deletes and membership rows `principal`'s partition holds, into `held`.

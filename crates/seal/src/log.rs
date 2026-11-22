@@ -162,6 +162,10 @@ pub struct Log {
     /// Each account an audience admitted, last: the member account whose device signed its root or
     /// `Add`, and that entry's place (docs/spec/sync/keys.yaml, Trusted).
     admissions: BTreeMap<Digest, (Digest, u64)>,
+    /// Each member an audience admitted past its first `Key`, last: the device whose `Add` admitted
+    /// it, which a re-key carries only while its account holds it (docs/spec/sync/keys.yaml,
+    /// Anchored).
+    adders: BTreeMap<[u8; 32], [u8; 32]>,
     /// Each member an audience removed, last: the `Remove`'s place.
     removals: BTreeMap<Digest, u64>,
     /// The log an audience succeeds, at the length and tip its creator verified it to
@@ -256,6 +260,7 @@ impl Log {
             reached: BTreeMap::new(),
             joining,
             admissions: BTreeMap::new(),
+            adders: BTreeMap::new(),
             removals: BTreeMap::new(),
             succeeds: None,
             coded: None,
@@ -541,6 +546,7 @@ impl Log {
                 match account {
                     Some(by) => {
                         self.admissions.insert(member.key, (by, self.length));
+                        self.adders.insert(member.key, signer);
                     }
                     None => self.joining.push((member.key, signer, self.length)),
                 }
@@ -555,6 +561,7 @@ impl Log {
             }
             Op::Remove { member } if matches!(member.kind, Kind::Account | Kind::Sealer) => {
                 self.remove(member)?;
+                self.adders.remove(&member.key);
                 self.removals.insert(member.key, self.length);
             }
             Op::Key {
@@ -794,6 +801,20 @@ impl Log {
     #[must_use]
     pub fn admitted(&self, account: &Digest) -> Option<(&Digest, u64)> {
         self.admissions.get(account).map(|(by, at)| (by, *at))
+    }
+
+    /// The device whose `Add` past the audience's first `Key` admitted `member` last: none for a
+    /// member its root, or the entries its first `Key` admits, joined (docs/spec/sync/keys.yaml,
+    /// Anchored).
+    #[must_use]
+    pub fn adder(&self, member: &[u8; 32]) -> Option<&[u8; 32]> {
+        self.adders.get(member)
+    }
+
+    /// Whether `key` is a device of this account at its tip.
+    #[must_use]
+    pub fn device(&self, key: &[u8; 32]) -> bool {
+        self.members.get(key) == Some(&Kind::Device)
     }
 
     /// The log this audience succeeds, and the length and tip of it its creator verified

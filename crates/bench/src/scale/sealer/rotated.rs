@@ -272,6 +272,7 @@ struct Window {
     backdated: u64,
     held_verified: u64,
     fresh_verified: u64,
+    carried: u64,
 }
 
 /// The audience `root` of the deployment `rotated` past `signed`, each entry its device signs on
@@ -445,8 +446,19 @@ fn window(seed: Digest, k: usize, dir: &Path) -> Result<Window, String> {
     if a.seal((TABLE, &row(0)), FIELD, b"after").is_ok() {
         return Err("a seal before the re-key past a member's removed device".to_owned());
     }
+    let attacker_root = attacker.root().map_err(fail)?;
+    let wraps = |rotated: &Rotated| {
+        rotated
+            .wraps
+            .iter()
+            .filter(|wrap| wrap.root == root && wrap.member == attacker_root)
+            .count()
+    };
+    let before_rekey = wraps(&rotated);
     a.turn(&store)?;
     rotated.ordered(&mut a, None)?;
+    counted.carried =
+        u64::try_from(wraps(&rotated).saturating_sub(before_rekey)).unwrap_or(u64::MAX);
     let length = rotated
         .logs
         .get(&root)
@@ -456,6 +468,7 @@ fn window(seed: Digest, k: usize, dir: &Path) -> Result<Window, String> {
 }
 
 /// The rotated accounts' gates and counted lines, and whether they hold.
+#[expect(clippy::too_many_lines, reason = "one gate after another")]
 pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
     let dir = std::env::temp_dir().join("device-harness");
     let (n, m) = (3, 30);
@@ -517,6 +530,14 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
             "= 0: admitted, and the device's log not stalled past it",
             narrow.honest == 1 && wide.honest == 1 && narrow.stalled == 0 && wide.stalled == 0,
         ),
+        (
+            "sealer: a removed device's Add anchored before its Remove, then another member's re-key past the removal",
+            "wrapped",
+            (expected(n), expected(m)),
+            (narrow.carried, wide.carried),
+            "= 0: the re-key removes the member it added, signed before or backdated past its removal alike",
+            narrow.carried == 0 && wide.carried == 0,
+        ),
     ] {
         pass &= held;
         lines.push(super::super::gate(
@@ -547,8 +568,8 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
     }
     for (k, at) in [(n, narrow), (m, wide)] {
         lines.push(format!(
-            "sealer: a removed device's entries, audience of {k}: signed before its Remove admitted {}, the holder's log stalled {}, anchored past its Remove admitted afresh {}, backdated past its account's later anchor misjudged afresh {}; entries verified reading past the removal {}, verifying afresh {}",
-            at.honest, at.stalled, at.late, at.backdated, at.held_verified, at.fresh_verified,
+            "sealer: a removed device's entries, audience of {k}: signed before its Remove admitted {}, the holder's log stalled {}, anchored past its Remove admitted afresh {}, backdated past its account's later anchor misjudged afresh {}; entries verified reading past the removal {}, verifying afresh {}; the member it added wrapped by the re-key past the removal {}",
+            at.honest, at.stalled, at.late, at.backdated, at.held_verified, at.fresh_verified, at.carried,
         ));
     }
     Ok(pass)

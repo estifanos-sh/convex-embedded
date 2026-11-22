@@ -13,8 +13,8 @@ use seal::{
     Bound, Code, Device, Entropy, HANDLE, Held, Holder, KEY_ID, Key, Log, Place, Recipient,
 };
 use storage::{
-    EmbeddedStore, KeyringDeleted, KeyringEntry, KeyringOwed, KeyringPin, KeyringRecipient,
-    KeyringSender, KeyringUnsent, KeyringWrap, KeyringsHeld, StorageError,
+    EmbeddedStore, KeyringDeleted, KeyringEntry, KeyringOwed, KeyringPin, KeyringProposed,
+    KeyringRecipient, KeyringSender, KeyringUnsent, KeyringWrap, KeyringsHeld, StorageError,
 };
 use value::{Digest, Hex, Object, Reader, RowId, Value, Writer};
 
@@ -456,6 +456,8 @@ pub(crate) struct Keys {
     holdings: Holdings,
     /// Every account log held, verified or not yet.
     rings: BTreeMap<Digest, Ring>,
+    /// The roots of `rings`, by the user each names.
+    logs: BTreeMap<String, BTreeSet<Digest>>,
     account: Option<Account>,
     /// The deployment's answer of this user's own account roots.
     found: Option<Vec<Digest>>,
@@ -704,6 +706,7 @@ impl Keys {
             device,
             holdings: Holdings::default(),
             rings: BTreeMap::new(),
+            logs: BTreeMap::new(),
             account: None,
             found: None,
             audiences: BTreeMap::new(),
@@ -783,7 +786,8 @@ impl Keys {
             }
             ring.kept = ring.stored.len();
             match ring.name() {
-                Some(Name::Account { .. }) => {
+                Some(Name::Account { user }) => {
+                    keys.logs.entry(user.clone()).or_default().insert(root);
                     keys.rings.insert(root, ring);
                 }
                 Some(Name::Audience { table, row }) => {
@@ -840,17 +844,7 @@ impl Keys {
         for name in named {
             keys.open_audience(&name);
         }
-        for owed in held.owed {
-            if owed.settled {
-                keys.settled.insert(settled(&owed), owed);
-            } else {
-                if owed.user != keys.user {
-                    keys.users.entry(owed.user.clone()).or_insert(None);
-                }
-                keys.owed.insert(owing(&owed), owed);
-            }
-        }
-        keys.unkept.owed.clear();
+        keys.reowe_held(held.owed, held.proposed);
         keys.resend(
             held.unsent
                 .into_iter()
@@ -1901,11 +1895,8 @@ impl Keys {
         let mut roots = answered.clone().unwrap_or_default();
         roots.extend(self.pins.get(user).filter(|pin| !roots.contains(pin)));
         if roots.is_empty() {
-            self.counted.pruned += u64::try_from(self.rings.len()).unwrap_or(u64::MAX);
-            roots.extend(self.rings.iter().filter_map(|(root, ring)| {
-                matches!(ring.name(), Some(Name::Account { user: each }) if each == user)
-                    .then_some(*root)
-            }));
+            self.counted.pruned += 1;
+            roots.extend(self.logs.get(user).into_iter().flatten());
         }
         (answered.is_some() || !roots.is_empty()).then_some(roots)
     }
@@ -2429,11 +2420,157 @@ impl Keys {
         );
         call.insert("wraps", Value::Array(wraps));
         call.insert("senders", Value::Array(senders));
+        self.sent(call)
+    }
+
+    fn sent(&mut self, args: Object) -> u64 {
+        self.appended += 1;
         self.appends.push(remote::KeyringAppend {
             id: self.appended,
-            args: call,
+            args,
         });
         self.appended
+    }
+
+    /// docs/spec/sync/keys.yaml, Succeeded: this device's proposal on the audience log of `name`,
+    /// kept as it was sent, so a restart before its answer sends the same bytes on that tip again
+    /// and signs nothing else there.
+    fn hold(&mut self, name: &(String, String)) {
+        let Some(audience) = self.audiences.get(name) else {
+            return;
+        };
+        let (Some(root), Some(proposed)) = (audience.ring.root(), &audience.ring.proposed) else {
+            return;
+        };
+        let Some(append) = self.appends.iter().find(|append| append.id == proposed.id) else {
+            return;
+        };
+        self.unkept.answered.retain(|each| *each != root);
+        self.unkept.proposed.push(KeyringProposed {
+            root,
+            append: Value::Object(append.args.clone()).encode(),
+            entries: proposed.entries.clone(),
+            owed: proposed.owed.clone(),
+        });
+    }
+
+    /// The proposal on the audience log `root` ended: answered, or no longer on its tip.
+    fn answered_proposal(&mut self, root: Digest) {
+        self.unkept.proposed.retain(|each| each.root != root);
+        self.unkept.answered.push(root);
+    }
+
+    /// The owes and unanswered appends the store keeps, held again at an open: an append's owes
+    /// move back out of `owed` while it is sent again.
+    fn reowe_held(&mut self, owes: Vec<KeyringOwed>, proposed: Vec<KeyringProposed>) {
+        for owed in owes {
+            if owed.settled {
+                self.settled.insert(settled(&owed), owed);
+            } else {
+                if owed.user != self.user {
+                    self.users.entry(owed.user.clone()).or_insert(None);
+                }
+                self.owed.insert(owing(&owed), owed);
+            }
+        }
+        self.unkept.owed.clear();
+        for each in proposed {
+            self.restore(each);
+        }
+    }
+
+    /// docs/spec/sync/keys.yaml, Succeeded: an unanswered proposal the store kept sent again as it
+    /// was, while its audience's log is still at the tip it was signed on, the owes it settles
+    /// taken back from those the store keeps and the generation it opens from this account's wrap
+    /// of it; one whose tip has moved ends.
+    fn restore(&mut self, kept: KeyringProposed) {
+        let KeyringProposed {
+            root,
+            append,
+            entries,
+            owed,
+        } = kept;
+        let Ok(Value::Object(args)) = Value::decode(&append) else {
+            return self.answered_proposal(root);
+        };
+        let decoded: Vec<Entry> = entries
+            .iter()
+            .map_while(|entry| {
+                let mut input = Reader::new(&entry.bytes);
+                Entry::decode(&mut input).ok()
+            })
+            .collect();
+        let (Some(first), Some(last), true) = (
+            decoded.first(),
+            decoded.last(),
+            decoded.len() == entries.len(),
+        ) else {
+            return self.answered_proposal(root);
+        };
+        let (prev, tip) = (first.body.prev, last.digest());
+        let rekeys = decoded.iter().find_map(|entry| match &entry.body.op {
+            Op::Key { id, .. } => Some(*id),
+            _ => None,
+        });
+        let own = self
+            .account
+            .as_ref()
+            .and_then(|account| Some((account.root, &account.opened.as_ref()?.1)));
+        let rekeyed = rekeys.zip(own).and_then(|(id, (account, holder))| {
+            let Some(Value::Array(wraps)) = args.get("wraps") else {
+                return None;
+            };
+            let row = wraps.iter().find(|row| {
+                row.get("member")
+                    .and_then(Value::as_str)
+                    .and_then(fixed::<32>)
+                    == Some(account)
+            })?;
+            let recipient: [u8; 32] = row.get("recipient").and_then(bytes_of)?.try_into().ok()?;
+            let bytes = row.get("bytes").and_then(bytes_of)?;
+            let key = seal::unwrap(holder, &root, &id, &wrap_of(bytes)?).ok()?;
+            let opened = key.holder().ok()?;
+            Some((
+                key,
+                opened,
+                KeyringWrap {
+                    root,
+                    key: id,
+                    member: account,
+                    recipient,
+                    bytes: bytes.to_vec(),
+                },
+            ))
+        });
+        let Some(audience) = self.audience(&root) else {
+            return self.answered_proposal(root);
+        };
+        let verified = audience.ring.log.as_ref().map_or_default(Log::length);
+        let (Ok(tip), true) = (
+            tip,
+            audience.ring.settled(verified) && audience.ring.tip() == Some(prev),
+        ) else {
+            return self.answered_proposal(root);
+        };
+        let length = audience.ring.length() + u64::try_from(entries.len()).unwrap_or(u64::MAX);
+        let owed: Vec<Owed> = owed
+            .iter()
+            .filter_map(|each| self.owed.remove(&owing(each)))
+            .collect();
+        let id = self.sent(args);
+        self.proposals.insert(id, root);
+        if let Some(audience) = self.audience(&root) {
+            audience.ring.proposed = Some(Proposed {
+                id,
+                prev,
+                tip,
+                length,
+                entries,
+                owed,
+                rekeyed,
+                rekeys: rekeys.is_some(),
+            });
+        }
     }
 
     /// Appends this device's sender record `unsent`, `bytes`, again until the deployment answers.
@@ -2658,6 +2795,7 @@ impl Keys {
                     .insert(root, Log::verify(&ring.entries, &Holdings::default())?);
                 ring.kept = ring.stored.len();
                 self.rings.insert(root, ring);
+                self.logs.entry(self.user.clone()).or_default().insert(root);
                 self.unkept.logs.push((root, entries));
             }
             self.unkept.wraps.push(wrap);
@@ -2946,6 +3084,7 @@ impl Keys {
                 rekeys: false,
             });
         }
+        self.hold(name);
         Ok(())
     }
 
@@ -3059,13 +3198,20 @@ impl Keys {
             .tip()
             .ok_or(seal::SealError::Malformed("a tip"))?;
         let held = audience.ring.length();
+        let undone: Vec<Member> = log
+            .members()
+            .filter(|member| {
+                member.key != own
+                    && !removed.contains(&member.key)
+                    && unvouched(log, &self.holdings, &member.key)
+            })
+            .collect();
         let mut recipients = Vec::with_capacity(audience.ring.named.len());
-        for member in audience
-            .ring
-            .named
-            .iter()
-            .filter(|member| !removed.contains(member) && log.rooted(named, member).is_ok())
-        {
+        for member in audience.ring.named.iter().filter(|member| {
+            !removed.contains(member)
+                && !undone.iter().any(|each| each.key == **member)
+                && log.rooted(named, member).is_ok()
+        }) {
             if self.rings.get(member).is_some_and(|ring| ring.split) {
                 return Ok(false);
             }
@@ -3088,12 +3234,12 @@ impl Keys {
         let link = seal::link(entropy, &root, &key, older)?;
         let mut ops: Vec<Op> = removed
             .iter()
-            .map(|key| Op::Remove {
-                member: Member {
-                    kind: Kind::Account,
-                    key: *key,
-                },
+            .map(|key| Member {
+                kind: Kind::Account,
+                key: *key,
             })
+            .chain(undone)
+            .map(|member| Op::Remove { member })
             .collect();
         ops.push(Op::Key {
             id: *key.id(),
@@ -3169,6 +3315,7 @@ impl Keys {
                 rekeys: true,
             });
         }
+        self.hold(name);
         Ok(true)
     }
 
@@ -4292,6 +4439,9 @@ impl Keys {
         let Some(root) = self.proposals.remove(&id) else {
             return false;
         };
+        if self.roots.contains_key(&root) {
+            self.answered_proposal(root);
+        }
         let ring = match self.roots.get(&root) {
             Some(name) => match self
                 .audiences
@@ -4427,7 +4577,12 @@ impl Keys {
         if let Some(read) = read {
             ring.behind = ring.behind.min(read.max(ring.length()));
         }
-        named || kept > 0 || (stalled && ring.behind <= ring.length())
+        let moved = named || kept > 0 || (stalled && ring.behind <= ring.length());
+        let named = ring.name().cloned();
+        if let Some(Name::Account { user }) = named {
+            self.logs.entry(user).or_default().insert(root);
+        }
+        moved
     }
 
     /// docs/spec/sync/keys.yaml, Succeeded: the successor the deployment names of the audience
@@ -4806,6 +4961,19 @@ fn gone(store: &EmbeddedStore, table: &str, id: &str) -> bool {
             .doc()
             .base(table, filing.id())
             .is_ok_and(|base| base.is_none())
+}
+
+/// docs/spec/sync/keys.yaml, Anchored: whether a device its account's log as held no longer holds
+/// admitted `member` past the audience's first `Key`, which a re-key then removes: no anchor tells
+/// an `Add` it signed before its removal from one backdated after.
+fn unvouched(log: &Log, holdings: &Holdings, member: &Digest) -> bool {
+    let (Some(device), Some((by, _))) = (log.adder(member), log.admitted(member)) else {
+        return false;
+    };
+    holdings
+        .accounts
+        .get(by)
+        .is_some_and(|account| !account.device(device))
 }
 
 /// The ordinal of the generation `id` among the log's `Key` entries.

@@ -11,7 +11,7 @@ use seal::layout::Op;
 use storage::{
     EmbeddedStore, KeyringsHeld, Membership, RemoteMember, RemotePageWrite, StorageError,
 };
-use value::Digest;
+use value::{Digest, Value};
 
 use super::attacks::vault;
 use super::{
@@ -321,12 +321,13 @@ struct Dead {
     removed: u64,
 }
 
-/// docs/spec/sync/keys.yaml, Added: member0's device deleted `k` membership rows of the vault whose
-/// inserting devices never appended their `Add`, and the deployment answered the membership table
-/// with none of them; it takes two turns, then the owner's device adds one of those users.
-fn dead(seed: Digest, k: usize, dir: &Path) -> Result<Dead, String> {
-    let vault_row = super::super::store::numbered_id(234, k);
-    let mut v = vault(seed, &vault_row, 10)?;
+/// docs/spec/sync/keys.yaml, Added: member0's device, holding the account logs of a vault of
+/// `members`, deleted `k` membership rows of it whose inserting devices never appended their `Add`,
+/// and the deployment answered the membership table with none of them; it takes two turns, then the
+/// owner's device adds one of those users.
+fn dead(seed: Digest, (k, members): (usize, usize), dir: &Path) -> Result<Dead, String> {
+    let vault_row = super::super::store::numbered_id(234, k * 1000 + members);
+    let mut v = vault(seed, &vault_row, members)?;
     let ghost = Account::new(&mut v.entropy, "ghost0").map_err(fail)?;
     ghost
         .held(&mut v.entropy, false, &mut v.held)
@@ -358,7 +359,7 @@ fn dead(seed: Digest, k: usize, dir: &Path) -> Result<Dead, String> {
         (root, &v.key),
     )?;
     let store = (|| -> Result<EmbeddedStore, StorageError> {
-        let store = blank(dir, &format!("scale-sealer-dead-{k}"))?;
+        let store = blank(dir, &format!("scale-sealer-dead-{k}-{members}"))?;
         let rows = vec![delivered(TABLE, &vault_row, &[])];
         store.remote().page().write(RemotePageWrite {
             withheld: Vec::new(),
@@ -416,12 +417,87 @@ fn dead(seed: Digest, k: usize, dir: &Path) -> Result<Dead, String> {
     Ok(counted)
 }
 
+/// What a device restarting mid-append sends on the tip it signed on: the entries of its first
+/// signing, and those of the append its restart sent apart from them.
+#[derive(Clone, Copy, Default)]
+struct Restarted {
+    signed: u64,
+    resent: u64,
+    apart: u64,
+}
+
+/// The bytes of every entry `device`'s appends since it was last asked carry, in order.
+fn signed(device: &mut Sealing) -> Vec<Vec<u8>> {
+    device
+        .appends()
+        .iter()
+        .filter_map(|append| match append.args.get("entries") {
+            Some(Value::Array(entries)) => Some(entries.clone()),
+            _ => None,
+        })
+        .flatten()
+        .filter_map(|entry| match entry {
+            Value::Bytes(bytes) => Some(bytes),
+            _ => None,
+        })
+        .collect()
+}
+
+/// arch/review-seal-3.md, M4 (docs/spec/sync/keys.yaml, Succeeded): the owner's device owes
+/// member0's removal from a vault of `n`, signs its `Remove` and fresh generation, and restarts
+/// before the deployment answers the append; the restarted device sends it again.
+fn restarted(seed: Digest, n: usize, dir: &Path) -> Result<Restarted, String> {
+    let vault_row = super::super::store::numbered_id(236, n);
+    let member_row = super::super::store::numbered_id(237, n);
+    let v = vault(seed, &vault_row, n)?;
+    let store = stocked(
+        dir,
+        &format!("scale-sealer-restarted-{n}"),
+        (&vault_row, &member_row, "member0"),
+        &v.held,
+    )?;
+    let mut first = Sealing::reopen(&v.owner.seed, "owner", &store, [1; 32])?;
+    first.owe(
+        (TABLE, vault_row.as_str()),
+        "member0",
+        (MEMBERS, &member_row),
+        true,
+    );
+    first.turn(&store)?;
+    let before = signed(&mut first);
+    drop(first);
+    let mut again = Sealing::reopen(&v.owner.seed, "owner", &store, [2; 32])?;
+    again.turn(&store)?;
+    let after = signed(&mut again);
+    let apart = before
+        .iter()
+        .zip(&after)
+        .filter(|(before, after)| before != after)
+        .count()
+        + before.len().abs_diff(after.len());
+    let count = |n: usize| u64::try_from(n).unwrap_or(u64::MAX);
+    Ok(Restarted {
+        signed: count(before.len()),
+        resent: count(after.len()),
+        apart: count(apart),
+    })
+}
+
 /// The delayed adds' gates and counted lines, and whether they hold.
+#[expect(clippy::too_many_lines, reason = "one gate after another")]
 pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
     let dir = std::env::temp_dir().join("device-harness");
     let (small, large) = (delayed([40; 32], 10, &dir)?, delayed([41; 32], 100, &dir)?);
     let (behind, far) = (lagging([42; 32], 10, &dir)?, lagging([43; 32], 100, &dir)?);
-    let (few, many) = (dead([44; 32], 10, &dir)?, dead([45; 32], 100, &dir)?);
+    let (few, many) = (
+        dead([44; 32], (10, 10), &dir)?,
+        dead([45; 32], (100, 10), &dir)?,
+    );
+    let wide = dead([46; 32], (10, 100), &dir)?;
+    let (restart, restarts) = (
+        restarted([47; 32], 10, &dir)?,
+        restarted([48; 32], 100, &dir)?,
+    );
     let mut pass = true;
     for (item, unit, at, bound, held) in [
         (
@@ -457,6 +533,25 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
                 && few.removed == 1
                 && many.removed == 1,
         ),
+        (
+            "sealer: n removals owed of users whose Add never came, the first turn, at 10n users and at 10n account logs held",
+            "looked at",
+            (many.first, wide.first),
+            "<= 2 an owe at n and 10n users and at 10n account logs: the owe, and at most one lookup of its user's accounts",
+            few.first <= 20 && many.first <= 200 && wide.first <= 20,
+        ),
+        (
+            "sealer: a device restarting mid-append, its Remove and fresh generation of an audience of n sent again",
+            "apart",
+            (restart.apart, restarts.apart),
+            "= 0: the bytes it first signed on that tip resent, so its two sends are one entry each, no equivocation",
+            restart.apart == 0
+                && restarts.apart == 0
+                && restart.signed == 2
+                && restarts.signed == 2
+                && restart.resent == 2
+                && restarts.resent == 2,
+        ),
     ] {
         pass &= held;
         lines.push(super::super::gate(
@@ -482,9 +577,15 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
         behind.removed,
         far.removed,
     ));
-    for (k, at) in [(10, few), (100, many)] {
+    for (n, at) in [(10, restart), (100, restarts)] {
         lines.push(format!(
-            "sealer: {k} removals owed of users whose Add never came: owes and deletes looked at, the first turn {}, the next {}; still owed {}, kept pending {}; Removes appended once one user's Add was ordered {}",
+            "sealer: a restart mid-append, audience of {n}: entries signed {}, sent again {}, apart from those first signed {}",
+            at.signed, at.resent, at.apart,
+        ));
+    }
+    for (k, members, at) in [(10, 10, few), (100, 10, many), (10, 100, wide)] {
+        lines.push(format!(
+            "sealer: {k} removals owed of users whose Add never came, account logs of {members} members held: owes and deletes looked at, the first turn {}, the next {}; still owed {}, kept pending {}; Removes appended once one user's Add was ordered {}",
             at.first, at.next, at.owed, at.pending, at.removed,
         ));
     }

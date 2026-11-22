@@ -43,8 +43,8 @@ pub use keyspace::book::{Addresses, Member};
 #[cfg(feature = "bench")]
 pub use keyspace::documents::keyed;
 pub use keyspace::keyrings::{
-    KeyringDeleted, KeyringEntry, KeyringMember, KeyringOwed, KeyringPin, KeyringRecipient,
-    KeyringSender, KeyringUnsent, KeyringWrap, KeyringsHeld,
+    KeyringDeleted, KeyringEntry, KeyringMember, KeyringOwed, KeyringPin, KeyringProposed,
+    KeyringRecipient, KeyringSender, KeyringUnsent, KeyringWrap, KeyringsHeld,
 };
 pub use keyspace::schedules::SCHEDULED_FUNCTIONS;
 pub use keyspace::session::{Chain, Prior, Rank};

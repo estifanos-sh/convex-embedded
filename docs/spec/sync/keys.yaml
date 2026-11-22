@@ -134,7 +134,12 @@ Anchored:
     entry where it held its account's log before its removal is refused once the audience is
     re-keyed past the removal or holds an entry of its account anchored past it, and until then is
     read as signed before its removal, as a device that has not yet read its own removal signs, a
-    limit no signature lifts.
+    limit no signature lifts. So a re-key carries no member on that reading: it removes, in its
+    append, each member an `Add` past the audience's first `Key` admitted whose signer the log of
+    that `Add`'s account, as the re-keying device holds it, no longer holds a device, for no anchor
+    tells an `Add` signed before its signer's removal from one backdated after it; a removed
+    device's `Add` holds no generation past the re-key, and a member it added honestly is added
+    again only as a member's device inserts its membership row (Added).
   from: [Keyring, Generation, principles.Authorization, principles.Deterministic]
 
 Recipient:
@@ -176,8 +181,11 @@ Succeeded:
     it extends an entry another device signed there, or its device also signed the kept entry at
     its place on the same `prev`. An honest member's losing concurrent append, its own entries on
     the kept tip's `prev` that the deployment ordered another's in place of, is so held against no
-    one, though a deployment replays it; a device that signed two entries on one `prev`, as one
-    restarting mid-append and signing its batch again may, is held against all the same. The deployment answers the old
+    one, though a deployment replays it; a device that signed two entries on one `prev` is held
+    against all the same. A device never does so by restarting: its store keeps each append to an
+    audience's log the deployment has not answered as it sent it, with the owes it settles, and an
+    open sends those bytes again while the log's tip is the one they were signed on, signing nothing
+    else there, so its two sends are one entry (Ordered). The deployment answers the old
     log's reads naming its successor, and a device holding the old log adopts it only when its
     `Succeeds` names that log at the length and tip this device verified it to, its creator is a
     member there whom this device trusts (Trusted), and every account its entries before its first
@@ -547,7 +555,9 @@ Ordered:
     refused read of the device's own account roots nothing until an answer of it arrives. Each
     membership a device owes and each of its own sender records stays in its store until the
     deployment answers its append successfully, and is owed or sent again at each open, so a
-    restart loses neither (principles.NoLoss): a membership from each queued push's images as the
+    restart loses neither (principles.NoLoss), and each of its appends to an audience's log until
+    the deployment answers it, sent again as it was while the log's tip is the one it was signed
+    on (Succeeded): a membership from each queued push's images as the
     queue holds them whole, one its device already settled owed no more by the membership row,
     whether a removal, the user it names and the push that owed it, so every later move of one row, back to an earlier user included, is owed, and a sender record from the bytes the store holds of it, whether or
     not its audience's log verifies at that open; a sender record an append's error answered is sent

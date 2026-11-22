@@ -57,6 +57,20 @@ export const entriesValidator = v.object({
 
 type Append = Infer<typeof appendValidator>;
 type Head = Doc<"keyrings">;
+/**
+ * What one append wrote or read that its later checks would read again: each member its entries
+ * moved, whether joined; the members the keyring held joined, read as one range the first time a
+ * member the call did not move is asked of; whether each signer of an audience's entries signs for
+ * the caller, read from account logs the call does not write; the generations it keys; the members
+ * it filed a wrap of the newest to.
+ */
+type Known = {
+  members: Map<string, boolean>;
+  joined: Set<string> | undefined;
+  signers: Map<string, boolean>;
+  fresh: Set<string>;
+  wrapped: Set<string>;
+};
 
 const ZERO = "0".repeat(64);
 
@@ -90,6 +104,13 @@ export class Keyrings {
     let tip = head.head;
     const superseded = new Set<string>();
     const joined = new Joined(ctx);
+    const known: Known = {
+      members: new Map(),
+      joined: undefined,
+      signers: new Map(),
+      fresh: new Set(),
+      wrapped: new Set(),
+    };
     for (const { entry, bytes, digest } of entries) {
       if (Hex.encode(entry.body.prev) !== tip)
         throw refused(`an entry whose prev is not the head of keyring ${head.root}`);
@@ -112,11 +133,18 @@ export class Keyrings {
               : undefined;
       const attributed =
         (member !== undefined || op.op === "key") &&
-        (op.op === "root" || (await this.#signs(head, call.principal, entry.body.signer)));
+        (op.op === "root" ||
+          (await this.#signs(head, call.principal, entry.body.signer, known, joined)));
       const moves = member !== undefined && attributed;
-      if (moves && op.op === "reset") await joined.dismiss(head._id, entry.body.signer);
+      if (moves && op.op === "reset") {
+        await joined.dismiss(head._id, entry.body.signer);
+        known.members.clear();
+        known.joined = undefined;
+      }
       if (moves && op.op === "remove") await joined.leave(head._id, op.member.key);
+      if (moves) known.members.set(Hex.encode(member), op.op !== "remove");
       const generation = op.op === "key" && attributed ? Hex.encode(op.id) : undefined;
+      if (generation !== undefined) known.fresh.add(generation);
       if (generation !== undefined && key !== undefined) superseded.add(key);
       if (moves && op.op === "remove" && key !== undefined)
         await this.#unwrap(ctx, head._id, key, Hex.encode(op.member.key));
@@ -129,7 +157,7 @@ export class Keyrings {
           ? {}
           : {
               key: generation,
-              recipients: (await this.#present(head, generation, call.wraps)).map(
+              recipients: (await this.#present(head, generation, call.wraps, known, joined)).map(
                 ({ kind, member, recipient }) => ({ kind, member, recipient }),
               ),
             }),
@@ -139,8 +167,8 @@ export class Keyrings {
       length += 1;
     }
     for (const old of superseded) await this.#drop(ctx, head._id, old);
-    for (const wrap of await this.#present(head, key, call.wraps))
-      await this.#wrap(ctx, head, key, wrap);
+    for (const wrap of await this.#present(head, key, call.wraps, known, joined))
+      await this.#wrap(ctx, head, key, wrap, known);
     for (const sender of call.senders) await this.#sender(ctx, head._id, sender);
     if (entries.length > 0)
       await ctx.db.patch("keyrings", head._id, {
@@ -153,12 +181,15 @@ export class Keyrings {
 
   /**
    * {@link Retained}: the wraps of `key` to members the log holds at this place, the entries
-   * before it in the call already written; a wrap to anyone else is filed nowhere.
+   * before it in the call already written, those `known` read from the call itself; a wrap to
+   * anyone else is filed nowhere.
    */
   async #present(
     head: Head,
     key: string | undefined,
     wraps: Array<Infer<typeof wrapValidator>>,
+    known: Known,
+    joined: Joined,
   ): Promise<Array<Infer<typeof wrapValidator>>> {
     const present = [];
     for (const wrap of wraps) {
@@ -167,7 +198,8 @@ export class Keyrings {
         continue;
       }
       const member = Hex.decode(wrap.member);
-      if (member !== undefined && (await this.#added(head, member))) present.push(wrap);
+      if (member !== undefined && (await this.#holds(head, Hex.encode(member), known, joined)))
+        present.push(wrap);
     }
     return present;
   }
@@ -385,6 +417,18 @@ export class Keyrings {
     return false;
   }
 
+  /**
+   * Whether the keyring holds `member` joined at this place in the call: as the call's entries
+   * left it, or as the keyring held it, its joined members read once as one range
+   * ({@link Keyring}), so a generation wrapped to every member costs one read, not one a member.
+   */
+  async #holds(head: Head, member: string, known: Known, joined: Joined): Promise<boolean> {
+    const moved = known.members.get(member);
+    if (moved !== undefined) return moved;
+    known.joined ??= await joined.members(head._id);
+    return known.joined.has(member);
+  }
+
   /** Whether the keyring's newest entry about `member` joins it. */
   async #added(head: Head, member: Uint8Array): Promise<boolean> {
     const last = await this.ctx.db
@@ -402,13 +446,27 @@ export class Keyrings {
    * from what the component holds joined: in an account's log, whose user the caller is, one the
    * log holds joined; in an audience, a device one of the caller's account logs holds joined.
    */
-  async #signs(head: Head, principal: string, signer: Uint8Array): Promise<boolean> {
-    if (head.user !== undefined) return await this.#added(head, signer);
+  async #signs(
+    head: Head,
+    principal: string,
+    signer: Uint8Array,
+    known: Known,
+    joined: Joined,
+  ): Promise<boolean> {
+    const device = Hex.encode(signer);
+    if (head.user !== undefined) return await this.#holds(head, device, known, joined);
+    const held = known.signers.get(device);
+    if (held !== undefined) return held;
+    let signs = false;
     for await (const account of this.ctx.db
       .query("keyrings")
       .withIndex("by_user", (q) => q.eq("user", principal)))
-      if (await this.#added(account, signer)) return true;
-    return false;
+      if (await this.#added(account, signer)) {
+        signs = true;
+        break;
+      }
+    known.signers.set(device, signs);
+    return signs;
   }
 
   /** Whether `root` is one of the caller's account roots. */
@@ -431,23 +489,31 @@ export class Keyrings {
       await ctx.db.delete("wraps", wrap._id);
   }
 
+  /**
+   * A generation's wrap, one a member: a generation the call itself keys holds no wrap but those
+   * the call files, so only an older one's are read for a second.
+   */
   async #wrap(
     ctx: MutationCtx,
     head: Head,
     key: string | undefined,
     wrap: Infer<typeof wrapValidator>,
+    known: Known,
   ): Promise<void> {
     if (wrap.key !== key) throw refused(`a wrap of a generation not the newest of ${head.root}`);
     Keyrings.#decoded(wrap.bytes, readWrap, "a wrap");
     if (Hex.decode(wrap.member)?.length !== 32 || wrap.recipient.byteLength !== 32)
       throw refused("a wrap's member or recipient is not 32 bytes");
-    const held = await ctx.db
-      .query("wraps")
-      .withIndex("by_keyring_and_key_and_member", (q) =>
-        q.eq("keyring", head._id).eq("key", wrap.key).eq("member", wrap.member),
-      )
-      .unique();
-    if (held !== null) throw refused(`a second wrap to ${wrap.member} of ${head.root}`);
+    const second = known.fresh.has(wrap.key)
+      ? known.wrapped.has(wrap.member)
+      : (await ctx.db
+          .query("wraps")
+          .withIndex("by_keyring_and_key_and_member", (q) =>
+            q.eq("keyring", head._id).eq("key", wrap.key).eq("member", wrap.member),
+          )
+          .unique()) !== null;
+    if (second) throw refused(`a second wrap to ${wrap.member} of ${head.root}`);
+    known.wrapped.add(wrap.member);
     await ctx.db.insert("wraps", { keyring: head._id, ...wrap });
   }
 
