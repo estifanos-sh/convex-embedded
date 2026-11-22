@@ -432,9 +432,8 @@ impl Keys<'_> {
     }
 
     /// Writes `frame` under its author and counter with the author's chain through it, from
-    /// `prior` where the member knows it; answers the frame's encoding's length and the chain.
-    /// Writes `author`'s frame with what this member knows of it: the chain before it, and the
-    /// author's signature, which `sign` gives from the frame's bytes.
+    /// `prior` where the member knows it, and the author's signature, which `sign` gives from the
+    /// frame's bytes; answers the frame's encoding's length and the chain.
     pub(crate) fn session_frame_write(
         &mut self,
         identity: &str,

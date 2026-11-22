@@ -132,9 +132,6 @@ impl Session {
         std::mem::take(&mut self.pending)
     }
 
-    /// docs/spec/sync/peers.yaml, Dialed: dials each of `wanted` this end holds no link and no
-    /// dial to, at its book addresses, and through the relay when its home relay is this
-    /// endpoint's.
     /// docs/spec/sync/peers.yaml, Signed: the directory's members, whose keys sign their frames.
     pub(crate) fn listed(&mut self, wanted: &BTreeMap<[u8; 32], Member>) {
         self.links.listed(
@@ -145,6 +142,9 @@ impl Session {
         );
     }
 
+    /// docs/spec/sync/peers.yaml, Dialed: dials each of `wanted` this end holds no link and no
+    /// dial to, at its book addresses, and through the relay when its home relay is this
+    /// endpoint's.
     pub(crate) fn dial(
         &mut self,
         store: &EmbeddedStore,

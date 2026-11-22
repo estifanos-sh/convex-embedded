@@ -798,7 +798,11 @@ fn run(config: &Run) -> Out<serde_json::Value> {
                 .encode();
                 for to in 2..config.members {
                     if open.contains(&(1, to)) {
-                        pipes.entry((1, to)).or_default().push_back(bytes);
+                        let pipe = pipes.entry((1, to)).or_default();
+                        pipe.push_back(bytes.clone());
+                        if config.equivocate == Equivocate::Signed {
+                            pipe.push_back(bytes);
+                        }
                         equivocated = true;
                         equivocated_at = Some(last);
                         break;
@@ -1367,7 +1371,7 @@ pub(super) fn run_case(arguments: &[String]) -> Out<()> {
                 line["signed"]["forged"] == 0 || line["refused"].as_u64().unwrap_or_default() == 0
             }
             "identity" => {
-                line["signed"]["equivocated"] == 0
+                line["signed"]["equivocated"] != 1
                     || line["refused"] != 0
                     || line["signed"]["shown"] != 0
                     || line["signed"]["viewsElsewhere"] != 1

@@ -498,6 +498,27 @@ impl Links {
         self.verdict(store, verdict, None)
     }
 
+    /// docs/spec/sync/peers.yaml, Signed: takes back the frame held at `(author, counter)`, whose
+    /// author signed another at it, and sends the verdict round once, however often the other
+    /// arrives.
+    fn equivocated(
+        &mut self,
+        store: &EmbeddedStore,
+        author: u32,
+        counter: u64,
+    ) -> Result<(), StorageError> {
+        if let Some(held) = store.session().frame(author, counter)?
+            && store
+                .session()
+                .verdict(&held)?
+                .is_some_and(|(rejected, _)| rejected)
+        {
+            return Ok(());
+        }
+        self.counts.equivocated += 1;
+        self.rejected(store, author, counter)
+    }
+
     /// The links in the tree, by their peers' keys.
     #[must_use]
     pub fn tree(&self) -> Vec<Key> {
@@ -1154,8 +1175,7 @@ impl Links {
         let placed = store.session().place(&taken, &given, &signatures)?;
         self.counts.duplicates += placed.skipped as u64;
         for (author, counter) in &placed.forked {
-            self.counts.equivocated += 1;
-            self.rejected(store, *author, *counter)?;
+            self.equivocated(store, *author, *counter)?;
         }
         let mut rows = Vec::new();
         let mut known = false;
