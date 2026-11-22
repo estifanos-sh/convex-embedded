@@ -13,7 +13,7 @@ use sequence::Kind;
 use sequence::chunk::fold::{Bound, Content, Edited, Fold};
 use sequence::chunk::key::Inc;
 use serde_json::{Value, json};
-use storage::held::{Containers, Docs, Field, Head, Mutation};
+use storage::held::{Containers, Docs, Dot, Field, Head, Mutation};
 use storage::{EmbeddedStore, FieldAt};
 use value::{Limits, Object, Writer as Bytes};
 
@@ -409,7 +409,7 @@ fn row(name: &str, writes: usize) -> Out<Value> {
             let heads = hosted.fold(&records)?;
             field.jump(heads, Some(OWN)).map_err(held)?;
             for (counter, _) in &sent {
-                field.forget(*counter);
+                field.forget(Dot::own(*counter));
                 folded += 1;
             }
             let (refold, freshened) = crate::HEAP.measure(|| field.freshen());
@@ -632,7 +632,7 @@ impl Typist {
             self.device.jump(heads, Some(self.writer)).map_err(held)?;
 
             for counter in self.committed.drain(..) {
-                self.device.forget(counter);
+                self.device.forget(Dot::own(counter));
             }
         }
         if take {
@@ -886,7 +886,7 @@ fn shared(name: &str, keystrokes: usize, late: bool, lazy: bool) -> Out<Value> {
             device.jump(heads.clone(), Some(writer)).map_err(held)?;
             for (who, counter, _) in &records {
                 if *who == writer {
-                    device.forget(*counter);
+                    device.forget(Dot::own(*counter));
                 }
             }
             if lazy && rounds % 3 != 0 {

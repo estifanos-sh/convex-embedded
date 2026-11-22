@@ -797,7 +797,7 @@ fn run(config: &Run) -> Out<serde_json::Value> {
                             admitted_in.entry((author, counter)).or_insert(round);
                         }
                     }
-                    Effect::Resolve { .. } => {}
+                    Effect::Resolve { .. } | Effect::Pending { .. } => {}
                     Effect::Held { rows } => {
                         tally.holds += 1;
                         for (table, row) in rows {
@@ -821,7 +821,6 @@ fn run(config: &Run) -> Out<serde_json::Value> {
                             }
                         }
                     }
-                    Effect::Pending { .. } => {}
                 }
             }
         }

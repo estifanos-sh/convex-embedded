@@ -30,7 +30,7 @@ use remote::held::{Admission, Chunks, Fields, Held, Page, Status, Transition};
 use sequence::Kind;
 use sequence::chunk::fold::Edited;
 use serde_json::{Value as Json, json};
-use storage::held::{Containers, Field, Mutation, Phase, reindexed};
+use storage::held::{Containers, Dot, Field, Mutation, Phase, reindexed};
 use storage::{FieldAt, PlacedHeld};
 use value::{Object, Value};
 
@@ -488,21 +488,23 @@ fn land(
         released.landing_refolds += containers.folds.records - before;
         let before = containers.folds.records;
         for pushed in batch.iter().filter(|pushed| pushed.author == me) {
-            containers.forget(pushed.counter);
+            containers.forget(Dot::own(pushed.counter));
             released.own += 1;
         }
         containers.read().map_err(held)?;
         released.own_refolds += containers.folds.records - before;
         let before = containers.folds.records;
         for pushed in batch.iter().filter(|pushed| pushed.author != me) {
-            containers.retract(pushed.author, pushed.counter);
+            containers.forget(Dot::member(pushed.author, pushed.counter));
             released.placed += 1;
         }
         for pushed in refused {
             if pushed.author == me {
                 member.field.refuse(pushed.counter).map_err(held)?;
             } else {
-                member.containers()?.retract(pushed.author, pushed.counter);
+                member
+                    .containers()?
+                    .forget(Dot::member(pushed.author, pushed.counter));
                 released.placed += 1;
             }
         }
@@ -1215,7 +1217,7 @@ fn dangling(name: &str) -> Out<Json> {
         .ok_or("an own record")?;
     let shown = field.read().map_err(held)?;
     let stood = field.stands(own).map_err(held)?;
-    field.retract(0, counter);
+    field.forget(Dot::member(0, counter)).map_err(held)?;
     let retracted = field.read().map_err(held)?;
     field
         .mint(8, writer(1), storage::held::Pair::default())
@@ -1272,7 +1274,156 @@ fn dangling(name: &str) -> Out<Json> {
     }))
 }
 
+/// How the record a live client saw leaves pending.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Left {
+    OwnRefused,
+    PlacedRefused,
+    PlacedFolded,
+}
+
+impl Left {
+    const ALL: [Self; 3] = [Self::OwnRefused, Self::PlacedRefused, Self::PlacedFolded];
+
+    const fn name(self) -> &'static str {
+        match self {
+            Self::OwnRefused => "own refused",
+            Self::PlacedRefused => "placed refused",
+            Self::PlacedFolded => "placed folded",
+        }
+    }
+}
+
+/// docs/spec/fields/base.yaml, Device; docs/spec/sync/peers.yaml, Released: a live client saw a
+/// record, its own or another member's, which then leaves pending, refused or folded. Its next
+/// whole value, written against the version it saw, runs as the kernel runs it, on the rebased
+/// argument when the window is not empty, and must re-author nothing of the record. The field
+/// starts with a value, so every landing replaces chunks the head held.
+fn rebased(name: &str, left: Left) -> Out<Json> {
+    let kind = kind_of(name);
+    let start = if name == "count" {
+        Value::Float64(5.0)
+    } else {
+        Value::Array(vec![Value::Int64(9)])
+    };
+    let mut field = Field::seed(&kind, Some(&start)).map_err(held)?;
+    field.name(Some(1));
+    let add = |field: &mut Field| -> Out<i64> {
+        let written = match field.read().map_err(held)? {
+            Value::Float64(sum) => Value::Float64(sum + 3.0),
+            Value::Array(mut values) => {
+                values.push(Value::Int64(1));
+                Value::Array(values)
+            }
+            other => return Err(format!("rebase {name}: an unexpected view {other:?}")),
+        };
+        let version = field.sequence();
+        field
+            .write(&written, version, 0, Mutation::default())
+            .map_err(held)?
+            .ok_or_else(|| "a record".to_owned())
+    };
+    let dot = if left == Left::OwnRefused {
+        Dot::own(add(&mut field)?)
+    } else {
+        let mut by = Field::seed(&kind, Some(&start)).map_err(held)?;
+        by.name(Some(0));
+        let counter = add(&mut by)?;
+        by.stamped(counter, 1);
+        let rows = by
+            .framed(counter, 0)
+            .map_err(held)?
+            .ok_or("a framed record")?;
+        field.decide(0, None).map_err(held)?;
+        field
+            .place((0, writer(0)), counter, 1, 6, &rows)
+            .map_err(held)?;
+        Dot::member(0, counter)
+    };
+    let version = field.sequence();
+    let seen = field.read().map_err(held)?;
+    field.ack(0, version).map_err(held)?;
+    match left {
+        Left::OwnRefused => field.refuse(dot.counter).map_err(held)?,
+        Left::PlacedRefused => field.forget(dot).map_err(held)?,
+        Left::PlacedFolded => {
+            field.index(0, 0);
+            let containers = field.containers_mut().ok_or("a kind")?;
+            let edits = containers
+                .foreign
+                .get(&dot)
+                .map(|record| record.edits.clone())
+                .ok_or("a placed record")?;
+            let heads = Hosted::new(containers).fold(&[(0, dot.counter, edits)])?;
+            containers.jump(heads, None).map_err(held)?;
+            field.forget(dot).map_err(held)?;
+        }
+    }
+    let (written, kept, expected) = match (name, &seen) {
+        ("count", Value::Float64(sum)) => {
+            let kept = if left == Left::PlacedFolded {
+                *sum
+            } else {
+                5.0
+            };
+            (
+                Value::Float64(sum + 1.0),
+                Value::Float64(kept),
+                Value::Float64(kept + 1.0),
+            )
+        }
+        (_, Value::Array(values)) => {
+            let mut written = values.clone();
+            written.push(Value::Int64(2));
+            let mut expected = if left == Left::PlacedFolded {
+                values.clone()
+            } else {
+                vec![Value::Int64(9)]
+            };
+            let kept = Value::Array(expected.clone());
+            expected.push(Value::Int64(2));
+            (Value::Array(written), kept, Value::Array(expected))
+        }
+        _ => return Err(format!("rebase {name}: an unexpected view {seen:?}")),
+    };
+    let after_left = field.read().map_err(held)?;
+    let window = field.window(version, 0);
+    let (argument, at) = if window > 0 {
+        let rebased = field.rebase(&written, version, 0).map_err(held)?;
+        (rebased, field.sequence())
+    } else {
+        (written, version)
+    };
+    field
+        .write(&argument, at, 0, Mutation::default())
+        .map_err(held)?;
+    let after = field.read().map_err(held)?;
+    Ok(json!({
+        "held": "rebase",
+        "kind": name,
+        "case": left.name(),
+        "seen": format!("{seen:?}"),
+        "leftShows": format!("{after_left:?}"),
+        "window": window,
+        "after": format!("{after:?}"),
+        "expected": format!("{expected:?}"),
+        "wrongLeft": usize::from(after_left != kept),
+        "wrongAfter": usize::from(after != expected),
+    }))
+}
+
 pub(super) fn released(red: &mut Vec<String>) -> Out<()> {
+    for name in ["count", "list"] {
+        for left in Left::ALL {
+            let line = rebased(name, left)?;
+            println!("{line}");
+            for key in ["wrongLeft", "wrongAfter"] {
+                if line[key] != json!(0) {
+                    red.push(format!("rebase {name} {}: {key}", left.name()));
+                }
+            }
+        }
+    }
     for name in ["list", "set", "tree"] {
         let line = dangling(name)?;
         println!("{line}");

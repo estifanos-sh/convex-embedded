@@ -8,7 +8,7 @@ use sequence::{Kind, Writer};
 use value::Value;
 
 use super::flush::{Flush, Stored, Writing};
-use super::record::{Mutation, Pair, Phase};
+use super::record::{Dot, Mutation, Pair, Phase};
 use super::{Chars, Containers, Saved};
 use crate::error::StorageError;
 
@@ -228,12 +228,17 @@ impl Field {
         }
     }
 
-    /// A folded record leaves pending: the head holds it now.
-    pub fn forget(&mut self, counter: i64) -> Result<(), StorageError> {
+    /// docs/spec/sync/peers.yaml, Released: the record `dot` leaves pending, folded, or, for
+    /// another member's, refused, which its status cannot tell apart. A text holds no other
+    /// member's record.
+    pub fn forget(&mut self, dot: Dot) -> Result<(), StorageError> {
         match self {
-            Self::Text(chars) => chars.forget(counter),
+            Self::Text(chars) => match dot.owned() {
+                Some(counter) => chars.forget(counter),
+                None => Ok(()),
+            },
             Self::Kinds(containers) => {
-                containers.forget(counter);
+                containers.forget(dot);
                 Ok(())
             }
         }
@@ -245,7 +250,7 @@ impl Field {
         match self {
             Self::Text(chars) => chars.refuse(counter).map(drop),
             Self::Kinds(containers) => {
-                containers.refuse(counter);
+                containers.forget(Dot::own(counter));
                 Ok(())
             }
         }
@@ -451,13 +456,6 @@ impl Field {
     pub fn index(&mut self, place: u32, index: u32) {
         if let Self::Kinds(containers) = self {
             containers.index(place, index);
-        }
-    }
-
-    /// docs/spec/sync/peers.yaml, Released: member `author`'s record `counter` leaves the view.
-    pub fn retract(&mut self, author: u32, counter: i64) {
-        if let Self::Kinds(containers) = self {
-            containers.retract(author, counter);
         }
     }
 

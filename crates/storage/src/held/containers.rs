@@ -340,7 +340,8 @@ pub struct Containers {
     /// Each container a jump replaced since the view's last fold as it stood then: its router,
     /// index, directory and maps, and each document a jump replaced as it stood.
     was: Vec<Option<Docs>>,
-    /// The records the deployment folded since the view's last fold, in counter order.
+    /// The records that left pending since the view's last fold, own and placed, folded or
+    /// refused.
     landed: Vec<Pending>,
     pub own: Option<u32>,
     pub counter: i64,
@@ -862,8 +863,9 @@ impl Containers {
         Ok(())
     }
 
-    /// What the jumps since the view's last fold moved under it. The records the deployment
-    /// folded since are folded again over the head as it stood then (`was`): a document they
+    /// What the jumps since the view's last fold moved under it. The records that left pending
+    /// since, folded or refused, are folded again over the head as it stood then (`was`): a
+    /// document they
     /// read or a jump replaced that they leave as the head holds it now, which no pending record
     /// before one of them read, stands in the view as it is (every pending record that read it
     /// folded after them already); any other folds again. An index is compared entry by entry,
@@ -877,7 +879,8 @@ impl Containers {
             .iter()
             .map(|before| before.clone().unwrap_or_default())
             .collect();
-        let records: Vec<&Pending> = landed.iter().collect();
+        let mut records: Vec<&Pending> = landed.iter().collect();
+        records.sort_by_key(|record| self.rank(record));
         let mut traced = Vec::new();
         if !records.is_empty() {
             self.fold_into(&was, &[], &mut over, &records, &mut traced, None)?;
@@ -1608,19 +1611,38 @@ impl Containers {
         Ok(())
     }
 
-    /// A folded record leaves pending: the head holds it now. A live client that can name a
-    /// version before the landing still bases on it.
-    pub fn forget(&mut self, counter: i64) {
-        let Some(record) = self.records.remove(&counter) else {
-            return;
-        };
-        self.unsaved_records.insert(Dot::own(counter));
-        self.unnote(Dot::own(counter));
+    /// docs/spec/sync/peers.yaml, Released: a record leaves pending, this device's own or another
+    /// member's, folded by the deployment or refused there. The view folds again only what the
+    /// head left unlike the record's fold over it, and the record joins the landing at the
+    /// current sequence, so every live client that saw it still bases on it, and its window
+    /// names the leave (docs/spec/fields/base.yaml, Device). A placed record held out of the view
+    /// leaves nothing behind. Answers the record, whose revision is the caller's to keep on a
+    /// refusal (docs/spec/mutations/revisions.yaml).
+    pub fn forget(&mut self, dot: Dot) -> Option<Pending> {
+        let record = match dot.place {
+            Place::Own => self.records.remove(&dot.counter),
+            Place::Member(_) => self.foreign.remove(&dot),
+        }?;
+        self.unsaved_records.insert(dot);
+        if record.hidden {
+            return Some(record);
+        }
+        self.unnote(dot);
         self.unrank(&record);
         self.landed.push(record.clone());
-        if let Some((_, landing)) = self.retained.iter_mut().next_back() {
-            landing.folded.push(record);
+        if self
+            .retained
+            .last_key_value()
+            .is_none_or(|(sequence, _)| *sequence != self.sequence)
+        {
+            self.sequence += 1;
+            self.retained.insert(self.sequence, Landing::default());
         }
+        if let Some((_, landing)) = self.retained.iter_mut().next_back() {
+            landing.folded.push(record.clone());
+        }
+        self.collect();
+        Some(record)
     }
 
     /// This member's place while a session is open: its unindexed writer folds under the
@@ -1933,32 +1955,6 @@ impl Containers {
                 self.stale = true;
             }
         }
-    }
-
-    /// docs/spec/sync/peers.yaml, Released: member `author`'s record `counter` leaves the view,
-    /// folded by the deployment or refused there, and the view folds again what it read.
-    pub fn retract(&mut self, author: u32, counter: i64) {
-        let dot = Dot {
-            place: Place::Member(author),
-            counter,
-        };
-        if let Some(record) = self.foreign.remove(&dot) {
-            self.unrank(&record);
-            self.unsaved_records.insert(dot);
-            let reads = self.unnote(dot);
-            self.dirty.extend(reads);
-        }
-    }
-
-    /// A record the deployment refused leaves the view; its revision is the caller's to keep
-    /// (docs/spec/mutations/revisions.yaml).
-    pub fn refuse(&mut self, counter: i64) -> Option<Pending> {
-        let record = self.records.remove(&counter)?;
-        self.unsaved_records.insert(Dot::own(counter));
-        self.unrank(&record);
-        let reads = self.unnote(Dot::own(counter));
-        self.dirty.extend(reads);
-        Some(record)
     }
 
     /// C2 for a field whose records are keyed when written: the first `limit` unsent records,

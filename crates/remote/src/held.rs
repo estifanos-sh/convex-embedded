@@ -1615,17 +1615,12 @@ fn forget_folded(name: &str, holding: &mut Holding, held: &mut Field) -> Out<Vec
     let mut settled = Vec::with_capacity(own.len());
     for dot in done {
         holding.pending.remove(&dot);
-        match dot.place {
-            Place::Own => {
-                held.forget(dot.counter)?;
-                settled.push(Settled::Folded {
-                    field: name.to_owned(),
-                    counter: dot.counter,
-                });
-            }
-            // docs/spec/sync/peers.yaml, Released: folded, the chunks landed carry it; refused,
-            // they never will.
-            Place::Member(author) => held.retract(author, dot.counter),
+        held.forget(dot)?;
+        if let Some(counter) = dot.owned() {
+            settled.push(Settled::Folded {
+                field: name.to_owned(),
+                counter,
+            });
         }
     }
     Ok(settled)
