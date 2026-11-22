@@ -428,7 +428,9 @@ export default defineSchema({
    * A keyring's head ({@link Appended}): its root entry's digest, the name the root gives it (an
    * account's user, an audience's table and row), its tip's digest and length, and its newest
    * generation's id, the one its wraps are held for ({@link Retained}), and the audience root
-   * that succeeds it ({@link Succeeded}). Digests and ids are lowercase hex.
+   * that succeeds it ({@link Succeeded}). An audience's `members` counts the `Root` and the `Add`s
+   * it admitted less the `Remove`s of members it held ({@link Bounded}). Digests and ids are
+   * lowercase hex.
    */
   keyrings: defineTable({
     root: v.string(),
@@ -439,6 +441,7 @@ export default defineSchema({
     length: v.number(),
     key: v.optional(v.string()),
     successor: v.optional(v.string()),
+    members: v.optional(v.number()),
   })
     .index("by_root", ["root"])
     .index("by_user", ["user"])

@@ -271,6 +271,13 @@ impl Sealer {
         self.keys = Keys::load(partition, user, seed, held).ok();
         if let Some(keys) = self.keys.as_mut() {
             keys.label(&self.label);
+            for ((table, id), (audience, user)) in &self.members {
+                if let Some(readers) = self.readers.get(table) {
+                    let row =
+                        hosted(store, &readers.table, audience).unwrap_or_else(|| audience.clone());
+                    keys.delivered(&readers.table, &row, user, id);
+                }
+            }
         }
         self.queued(store);
         self.keys.is_some()
@@ -697,6 +704,20 @@ impl Sealer {
         self.readers
             .get(table)
             .map(|readers| [readers.field.clone(), readers.audience.clone()])
+    }
+
+    /// docs/spec/sync/keys.yaml, Bounded: whether the audience row `audience` of the membership
+    /// table `table`'s audience table already holds the most members.
+    pub(crate) fn crowded(&self, table: &str, audience: &str) -> bool {
+        let (Some(readers), Some(keys), Some(store)) = (
+            self.readers.get(table),
+            self.keys.as_ref(),
+            self.store.as_ref(),
+        ) else {
+            return false;
+        };
+        let row = hosted(store, &readers.table, audience).unwrap_or_else(|| audience.to_owned());
+        keys.crowded(&readers.table, &row)
     }
 
     /// Whether this device holds no keys to owe a membership's `Add` or `Remove` to, so a write to

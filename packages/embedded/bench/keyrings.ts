@@ -8,9 +8,11 @@ import { type FunctionReference, makeFunctionReference } from "convex/server";
 
 import { Hasher, Hex } from "../src/lib/digest";
 import { Domain } from "../src/lib/domain";
+import { LIMITS } from "../src/lib/limits";
 import { record, text } from "../src/lib/record";
 import { type Kind, type Op, writeEntry } from "../src/lib/sealed";
 import { Writer } from "../src/lib/writer";
+import { Calls } from "./linear/convex/calls";
 import { Footprint } from "./linear/footprint";
 import type { Row } from "./linear/measure";
 import { Marks } from "./marks";
@@ -31,6 +33,8 @@ const ROTATIONS = 10;
 /** The lengths of the account logs a Reset's reads are counted at. */
 const RESET_SHORT = 100;
 const RESET_LONG = 1000;
+/** The members one append adds when it builds an audience, whose user time stays within a second. */
+const CHUNK = 1000;
 /** The entries a padding append carries: past a few hundred it overruns a function's second. */
 const PADDING = 100;
 /** The ratio of a per-member cost at 10N over N past which an op is not linear in members. */
@@ -50,6 +54,8 @@ type Wrapped = {
 };
 type Usage = {
   calls: number;
+  /** The most queries one call's transaction made, as Convex counts them. */
+  queries: number;
   read: number;
   written: number;
   readBytes: number;
@@ -195,6 +201,102 @@ class Account {
 export class KeyringsCheck {
   constructor(private readonly setting: Setting) {}
 
+  /**
+   * {@link Bounded}: an audience of {@link LIMITS.audienceMembers} members, none of them an
+   * account, is created, rotated and has a member removed and another added within Convex's index
+   * ranges, and an `Add` past it is refused `limitExceeded`, writing nothing.
+   */
+  async crowd(
+    owner: Account,
+    usage: (op: () => Promise<void>) => Promise<Usage>,
+    run: string,
+    failures: string[],
+  ): Promise<Record<string, unknown>> {
+    const bound = LIMITS.audienceMembers;
+    const ring = new Ring();
+    ring.signer = owner.device;
+    const fresh = () => ({ root: Hex.encode(random(32)), public: random(32) });
+    const named = [
+      { root: owner.root, public: owner.public },
+      ...Array.from({ length: bound - 1 }, fresh),
+    ];
+    const add = (each: { root: string; public: Uint8Array }): Op => ({
+      op: "add",
+      member: { kind: "account", key: Hex.decode(each.root) ?? ZERO },
+      recipient: each.public,
+    });
+    const wrapped = (each: { root: string; public: Uint8Array }) =>
+      ring.wrap("account", each.root, each.public);
+    const wraps = () => named.map(wrapped);
+    const send = (entries: ArrayBuffer[], held: Wrapped[], root = ring.root) =>
+      owner.client.mutation(append, {
+        ...(root === "" ? {} : { root }),
+        entries,
+        wraps: held,
+        senders: [],
+      });
+    const held = async (): Promise<number> =>
+      Number(
+        record(await owner.client.query(entries, { root: ring.root, from: 0, count: 1 }))?.length,
+      );
+    const measured: Record<string, Usage> = {};
+    try {
+      measured.create = await usage(async () => {
+        const chained = ring.chain(
+          {
+            op: "root",
+            name: { kind: "audience", table: "teams", row: `${run}-bound` },
+            member: { kind: "account", key: Hex.decode(owner.root) ?? ZERO },
+          },
+          ...named.slice(1, CHUNK).map(add),
+        );
+        chained.push(...ring.chain(ring.rekey()));
+        await send(chained, named.slice(0, CHUNK).map(wrapped), "");
+        for (let from = CHUNK; from < named.length; from += CHUNK) {
+          const next = named.slice(from, from + CHUNK);
+          await send(ring.chain(...next.map(add)), next.map(wrapped));
+        }
+      });
+      measured.rotate = await usage(async () => {
+        await send(ring.chain(ring.rekey()), wraps());
+      });
+      const gone = named.pop();
+      measured.remove = await usage(async () => {
+        const chained = ring.chain({
+          op: "remove",
+          member: { kind: "account", key: Hex.decode(gone?.root ?? "") ?? ZERO },
+        });
+        chained.push(...ring.chain(ring.rekey()));
+        await send(chained, wraps());
+      });
+      const joined = fresh();
+      named.push(joined);
+      measured.add = await usage(async () => {
+        await send(ring.chain(add(joined)), [ring.wrap("account", joined.root, joined.public)]);
+      });
+    } catch (error) {
+      failures.push(`${bound}: an audience at the bound failed: ${String(error)}`);
+      return measured;
+    }
+    for (const [name, each] of Object.entries(measured))
+      if (each.queries > LIMITS.indexRanges)
+        failures.push(`${bound}: ${name} made ${each.queries} queries, past ${LIMITS.indexRanges}`);
+    const before = await held();
+    const past = fresh();
+    measured.past = await usage(async () => {
+      try {
+        await send(ring.chain(add(past)), [ring.wrap("account", past.root, past.public)]);
+        failures.push(`${bound}: an Add past the bound was answered`);
+      } catch (error) {
+        if (!String(error).includes("limitExceeded"))
+          failures.push(`${bound}: an Add past the bound failed otherwise: ${String(error)}`);
+      }
+    });
+    if ((await held()) !== before)
+      failures.push(`${bound}: an Add past the bound left ${await held()} entries, not ${before}`);
+    return measured;
+  }
+
   async run(): Promise<void> {
     const { url, scale, out } = this.setting;
     const verdict = new Verdict(out, scale, "keyrings");
@@ -207,6 +309,8 @@ export class KeyringsCheck {
     const failures: string[] = [];
     const measured: Record<string, unknown>[] = [];
     const perMember: Array<Record<string, number>> = [];
+    const queries: Array<Record<string, number>> = [];
+    let last: { owner: Account; usage: (op: () => Promise<void>) => Promise<Usage> } | undefined;
 
     for (const members of [scale, 10 * scale]) {
       const accounts: Account[] = [];
@@ -486,6 +590,65 @@ export class KeyringsCheck {
             `a Reset reads ${long.resetRead} documents at ${long.length} entries and ${short.resetRead} at ${short.length}: it reads the log`,
           );
         measured.push({ reset: grown });
+
+        const ring = owner.ring;
+        const [dropped, rec, keep, mid, later, last] = Array.from({ length: 6 }, () => random(32));
+        const device = (key: Uint8Array | undefined): Op => ({
+          op: "add",
+          member: { kind: "device", key: key ?? ZERO },
+        });
+        const send = async (chained: ArrayBuffer[], wraps: Wrapped[] = []): Promise<void> => {
+          await owner.client.mutation(append, {
+            root: ring.root,
+            entries: chained,
+            wraps,
+            senders: [],
+          });
+        };
+        const joinedAs = async (member: Uint8Array | undefined): Promise<string | undefined> =>
+          text(
+            record(
+              await owner.client.query(wrap, {
+                root: ring.root,
+                member: Hex.encode(member ?? ZERO),
+              }),
+            )?.key,
+          );
+        const signedBy = (signer: Uint8Array | undefined, ...ops: Op[]): ArrayBuffer[] => {
+          ring.signer = signer;
+          return ring.chain(...ops);
+        };
+        await send(signedBy(owner.device, device(dropped), device(rec)));
+        const call = [
+          ...signedBy(
+            rec,
+            { op: "reset", keep },
+            device(mid),
+            { op: "remove", member: { kind: "device", key: mid } },
+            device(mid),
+          ),
+          ...signedBy(keep, device(later)),
+          ...signedBy(owner.device, device(last)),
+        ];
+        await send(call);
+        const gave = ring.rekey();
+        await send(signedBy(mid, gave), [ring.wrap("device", Hex.encode(mid), random(32))]);
+        const first = ring.key === undefined ? undefined : Hex.encode(ring.key);
+        const ignored = [dropped, last].map((signer) => signedBy(signer, ring.rekey()));
+        ring.key = first === undefined ? undefined : Hex.decode(first);
+        for (const chained of ignored) await send(chained);
+        const held = await joinedAs(mid);
+        if (first === undefined || held !== first)
+          failures.push(
+            `${members}: a Reset, a Remove and an Add of one device in one call left it ${held === undefined ? "holding no wrap" : "not the signer of the generation it keyed"}, or a device the Reset dismissed or an Add signed by one keyed a generation: ${held ?? "no wrap"} for ${first ?? "none"}`,
+          );
+        await send(signedBy(later, ring.rekey()), [
+          ring.wrap("device", Hex.encode(later), random(32)),
+        ]);
+        const lastKey = ring.key === undefined ? undefined : Hex.encode(ring.key);
+        if ((await joinedAs(later)) !== lastKey)
+          failures.push(`${members}: a device added after a Reset in its call keyed no generation`);
+        ring.signer = owner.device;
       }
 
       await refused("an entry whose prev is not the head", () =>
@@ -578,6 +741,12 @@ export class KeyringsCheck {
         read,
       };
       measured.push({ members, ops, held, entries: audience.length, unchanged });
+      last = { owner, usage };
+      queries.push({
+        create: create.queries,
+        remove: remove.queries - (remaining.length + 1),
+        rotate: rotate.queries - remaining.length,
+      });
       // Last, since a deployment that admits it dismisses every member.
       await refused("a `Reset` in an audience", () =>
         forger.client.mutation(append, {
@@ -611,6 +780,20 @@ export class KeyringsCheck {
         if (!(ratio <= LINEAR))
           failures.push(`${name} at 10N is ${ratio.toFixed(2)}x N's, past ${LINEAR}x: not linear`);
       }
+    const [fewer, more] = queries;
+    if (fewer !== undefined && more !== undefined) {
+      if (!((more.create ?? 0) <= LINEAR * (fewer.create ?? 0)))
+        failures.push(
+          `create makes ${fewer.create} queries at ${scale} members and ${more.create} at ${10 * scale}: its queries grow with the audience`,
+        );
+      for (const name of ["remove", "rotate"])
+        if (!((more[name] ?? 0) <= (fewer[name] ?? 0)))
+          failures.push(
+            `${name} makes ${fewer[name]} queries beyond one a member at ${scale} members and ${more[name]} at ${10 * scale}: its other queries grow with the audience`,
+          );
+    }
+    if (last !== undefined)
+      measured.push({ bound: await this.crowd(last.owner, last.usage, run, failures) });
     marks.close();
     const row: Row = {
       browser: "node",
@@ -676,12 +859,27 @@ export class KeyringsCheck {
    * bytes they read and wrote: the log reports a component call's usage within its caller's.
    */
   static used(this: void, marks: Marks, since: number, until: number): Usage {
-    const used: Usage = { calls: 0, read: 0, written: 0, readBytes: 0, writtenBytes: 0 };
+    const used: Usage = {
+      calls: 0,
+      queries: 0,
+      read: 0,
+      written: 0,
+      readBytes: 0,
+      writtenBytes: 0,
+    };
     for (const event of marks.lines(since)) {
       if (Number(event.timestamp) >= until) continue;
       if (!String(event.identifier).startsWith("_embedded/keyrings")) continue;
       const stats = record(event.usageStats) ?? {};
       used.calls += 1;
+      for (const line of Array.isArray(event.logLines) ? event.logLines : []) {
+        const messages = record(line)?.messages;
+        const parts = Array.isArray(messages)
+          ? messages.map((part) => String(part).replace(/^'|'$/g, ""))
+          : [];
+        if (parts[0] === Calls.MARK && parts[2]?.endsWith("keyrings/append"))
+          used.queries = Math.max(used.queries, Number(parts[7]));
+      }
       used.read += Number(stats.databaseReadDocuments ?? 0);
       used.written += Number(stats.databaseWriteDocuments ?? 0);
       used.readBytes += Number(stats.databaseReadBytes ?? 0);

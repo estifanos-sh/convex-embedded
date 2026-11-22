@@ -16,7 +16,7 @@ use storage::{
     EmbeddedStore, KeyringDeleted, KeyringEntry, KeyringOwed, KeyringPin, KeyringProposed,
     KeyringRecipient, KeyringSender, KeyringUnsent, KeyringWrap, KeyringsHeld, StorageError,
 };
-use value::{Digest, Hex, Object, Reader, RowId, Value, Writer};
+use value::{Digest, Hex, Limits, Object, Reader, RowId, Value, Writer};
 
 pub(crate) use acts::{Listed, Moved, Read, Status, Wanted};
 
@@ -471,6 +471,10 @@ pub(crate) struct Keys {
     deleted: BTreeMap<(String, String, String), Deleted>,
     /// The pending deletes whose user's accounts are not yet known, by user, audience table and row.
     unknown: BTreeSet<(String, String, String)>,
+    /// docs/spec/sync/keys.yaml, Anchored: the membership rows this device holds live, by audience
+    /// and user, the rows of each: a member a re-key removes for an unvouched `Add` is added again
+    /// while one is held.
+    rows: BTreeMap<(String, String, String), BTreeSet<String>>,
     /// The pending deletes whose user the audience's log added at or past the length it held when
     /// the delete was delivered: each owes the `Remove` the delete's writer may never append.
     unadded: BTreeSet<(String, String, String)>,
@@ -713,6 +717,7 @@ impl Keys {
             users: BTreeMap::new(),
             deleted: BTreeMap::new(),
             unknown: BTreeSet::new(),
+            rows: BTreeMap::new(),
             unadded: BTreeSet::new(),
             pruning: BTreeSet::new(),
             named: BTreeSet::new(),
@@ -1814,6 +1819,7 @@ impl Keys {
     /// row `member` was delivered deleted, its directory row asked for so its accounts are known,
     /// kept pending whether or not the log has read its `Add` yet.
     pub(crate) fn deleted(&mut self, table: &str, row: &str, user: &str, member: &str) {
+        self.unrow(table, row, user, member);
         let at = self
             .audiences
             .get(&(table.to_owned(), row.to_owned()))
@@ -1862,12 +1868,26 @@ impl Keys {
     /// pending, for the user is a member again.
     pub(crate) fn delivered(&mut self, table: &str, row: &str, user: &str, member: &str) {
         let key = (table.to_owned(), row.to_owned(), user.to_owned());
+        self.rows
+            .entry(key.clone())
+            .or_default()
+            .insert(member.to_owned());
         if self
             .deleted
             .get(&key)
             .is_some_and(|deleted| deleted.member != member)
         {
             self.undelete(key);
+        }
+    }
+
+    fn unrow(&mut self, table: &str, row: &str, user: &str, member: &str) {
+        let key = (table.to_owned(), row.to_owned(), user.to_owned());
+        if let Some(rows) = self.rows.get_mut(&key) {
+            rows.remove(member);
+            if rows.is_empty() {
+                self.rows.remove(&key);
+            }
         }
     }
 
@@ -2974,7 +2994,14 @@ impl Keys {
             }
         }
         for (name, members) in rooting {
-            let (members, owed): (Vec<Joining>, Vec<Owed>) = members.into_iter().unzip();
+            let (mut members, mut owed): (Vec<Joining>, Vec<Owed>) = members.into_iter().unzip();
+            let room = Limits::AUDIENCE_MEMBERS - 1;
+            if owed.len() > room {
+                members.truncate(room);
+                for dropped in owed.split_off(room) {
+                    self.pay(dropped);
+                }
+            }
             self.root_audience(entropy, &name, account, &members, owed, None)?;
             moved = true;
         }
@@ -3010,6 +3037,12 @@ impl Keys {
         let Some(audience) = self.audiences.get(name) else {
             return Ok(());
         };
+        if self.crowded(&name.0, &name.1) {
+            if let Some(owed) = owed {
+                self.pay(owed);
+            }
+            return Ok(());
+        }
         let verified = audience.ring.log.as_ref().map_or_default(Log::length);
         if !audience.ring.settled(verified) {
             self.reowe(owed.into_iter().collect());
@@ -3206,6 +3239,13 @@ impl Keys {
                     && unvouched(log, &self.holdings, &member.key)
             })
             .collect();
+        let users = self.owners(&undone);
+        let (readd, undone): (Vec<Member>, Vec<Member>) = undone.into_iter().partition(|member| {
+            users.get(&member.key).is_some_and(|user| {
+                let key = (name.0.clone(), name.1.clone(), user.clone());
+                self.rows.contains_key(&key) && !self.deleted.contains_key(&key)
+            })
+        });
         let mut recipients = Vec::with_capacity(audience.ring.named.len());
         for member in audience.ring.named.iter().filter(|member| {
             !removed.contains(member)
@@ -3239,8 +3279,21 @@ impl Keys {
                 key: *key,
             })
             .chain(undone)
+            .chain(readd.iter().cloned())
             .map(|member| Op::Remove { member })
             .collect();
+        for member in &readd {
+            let (_, public) = self
+                .holdings
+                .accounts
+                .get(&member.key)
+                .and_then(Log::key)
+                .ok_or(seal::SealError::Malformed("a member account's key"))?;
+            ops.push(Op::Add {
+                member: member.clone(),
+                recipient: Some(*public),
+            });
+        }
         ops.push(Op::Key {
             id: *key.id(),
             recipient: *holder.public(),
@@ -3317,6 +3370,29 @@ impl Keys {
         }
         self.hold(name);
         Ok(true)
+    }
+
+    /// docs/spec/sync/keys.yaml, Bounded: whether the audience `table` row `row`'s verified log
+    /// already names the most members one re-key carries.
+    pub(crate) fn crowded(&self, table: &str, row: &str) -> bool {
+        self.audiences
+            .get(&(table.to_owned(), row.to_owned()))
+            .and_then(|audience| audience.ring.log.as_ref())
+            .is_some_and(|log| log.count() >= Limits::AUDIENCE_MEMBERS)
+    }
+
+    /// The user each of `members` names, by the account logs held.
+    fn owners(&self, members: &[Member]) -> BTreeMap<Digest, String> {
+        if members.is_empty() {
+            return BTreeMap::new();
+        }
+        let keys: BTreeSet<Digest> = members.iter().map(|member| member.key).collect();
+        self.logs
+            .iter()
+            .flat_map(|(user, roots)| roots.iter().map(move |root| (*root, user)))
+            .filter(|(root, _)| keys.contains(root))
+            .map(|(root, user)| (root, user.clone()))
+            .collect()
     }
 
     /// docs/spec/sync/keys.yaml, Generation: each audience this account is a member of whose
@@ -5321,6 +5397,11 @@ impl Bench {
             at,
             settled: false,
         });
+    }
+
+    /// The membership row `member` of `user` in the audience row `audience`, delivered live.
+    pub fn deliver(&mut self, audience: (&str, &str), user: &str, member: &str) {
+        self.keys.delivered(audience.0, audience.1, user, member);
     }
 
     /// Removes `user`, whose account log the keys hold, from the audience row `row` of `table`:

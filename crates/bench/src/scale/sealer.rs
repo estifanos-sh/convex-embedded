@@ -28,6 +28,7 @@ use storage::{
 use value::{Digest, Hex, Value, Writer};
 
 mod attacks;
+mod crowded;
 mod delayed;
 mod linked;
 mod moved;
@@ -2797,7 +2798,7 @@ pub(crate) fn run() -> Result<Vec<String>, String> {
     pass &= moved::run(&mut lines)? & rotated::run(&mut lines)?;
     pass &= resent::run(&mut lines)? & walks::run(&mut lines)?;
     pass &= readded::run(&mut lines)? & unlocked::run(&mut lines)?;
-    pass &= texts::run(&mut lines);
+    pass &= crowded::run(&mut lines)? & texts::run(&mut lines);
     for (name, unit, n, m, flat) in rows {
         let held = if flat { n == m } else { m <= 11 * n.max(1) };
         pass &= held;

@@ -26,6 +26,7 @@ impl Limits {
     pub const FILE_READ_BYTES: usize = 16_777_216;
     pub const FUNCTION_ARGUMENT_BYTES: usize = 16_777_216;
     pub const FUNCTION_RESULT_BYTES: usize = 16_777_216;
+    pub const AUDIENCE_MEMBERS: usize = 4_063;
     pub const SEARCH_RESULTS: usize = 1_024;
     pub const SEARCH_FILTERS: usize = 8;
     pub const SETTLE_DOCUMENTS_READ: usize = 256;

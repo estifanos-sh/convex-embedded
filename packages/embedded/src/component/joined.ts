@@ -20,8 +20,8 @@ export class Joined {
     return held;
   }
 
-  /** A `Remove` of `member`: the row that joined it no longer does. */
-  async leave(keyring: Id<"keyrings">, member: Uint8Array): Promise<void> {
+  /** A `Remove` of `member`: the row that joined it no longer does; whether one did. */
+  async leave(keyring: Id<"keyrings">, member: Uint8Array): Promise<boolean> {
     const last = await this.ctx.db
       .query("entries")
       .withIndex("by_keyring_and_member_and_at", (q) =>
@@ -29,7 +29,9 @@ export class Joined {
       )
       .order("desc")
       .first();
-    if (last?.joined === true) await this.ctx.db.patch("entries", last._id, { joined: false });
+    if (last?.joined !== true) return false;
+    await this.ctx.db.patch("entries", last._id, { joined: false });
+    return true;
   }
 
   /** A `Reset` signed by `signer`: every member but the signer leaves, one read each. */

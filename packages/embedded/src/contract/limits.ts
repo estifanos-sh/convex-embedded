@@ -68,6 +68,14 @@ export const LIMITS_DECLARATION = {
    * state/limits, "Function return value size"): what bounds a feed answer.
    */
   functionResultBytes: 16_777_216,
+  /**
+   * The members an audience's keyring holds (docs/spec/sync/keys.yaml, Bounded): the most whose
+   * removal and re-key one Convex mutation carries. Convex reads each document it writes that
+   * already exists, so the re-key's delete of every remaining member's wrap spends one of a
+   * transaction's `indexRanges` a member, and the call's other reads 33 more, measured on a
+   * preview (`bench/keyrings.ts`): `indexRanges - 33`.
+   */
+  audienceMembers: 4063,
   /** The rows a search ranks and the filters it takes (convex-backend `MAX_CANDIDATE_REVISIONS`). */
   searchResults: 1024,
   searchFilters: 8,

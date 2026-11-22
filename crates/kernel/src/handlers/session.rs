@@ -149,6 +149,11 @@ impl<'a> Document<'a> {
         self.fields.iter().any(|(held, _)| *held == name)
     }
 
+    fn text(&self, name: &str) -> Option<String> {
+        let (_, bytes) = self.fields.iter().find(|(held, _)| *held == name)?;
+        Value::decode(bytes).ok()?.as_str().map(str::to_owned)
+    }
+
     fn first(&self) -> Option<&str> {
         self.fields.first().map(|(name, _)| *name)
     }
@@ -752,6 +757,27 @@ impl<'a, 'e> Session<'a, 'e> {
 
     /// docs/spec/sync/keys.yaml, Added: a membership write this device owes an entry for, refused
     /// while the deployment would decide the call or before this device holds its keys.
+    /// docs/spec/sync/keys.yaml, Bounded: a membership write naming an audience whose log already
+    /// holds the most members one Convex mutation can re-key, refused `limitExceeded`.
+    fn crowded(&self, def: &TableDef, fields: &Document<'_>) -> Result<(), Fault> {
+        let Some([_, audience]) = self.env.sealer.named(&def.name) else {
+            return Ok(());
+        };
+        let full = fields
+            .text(&audience)
+            .is_some_and(|row| self.env.sealer.crowded(&def.name, &row));
+        if full {
+            return Err(typed(StorageError::Inadmissible(
+                storage::Refusal::LimitExceeded,
+                format!(
+                    "an audience of more than {} members",
+                    Limits::AUDIENCE_MEMBERS
+                ),
+            )));
+        }
+        Ok(())
+    }
+
     fn owing(&mut self, table: &str, write: &str) -> Result<(), Fault> {
         self.state.members = true;
         if self.state.forwarded {
@@ -799,6 +825,7 @@ impl<'a, 'e> Session<'a, 'e> {
             return Ok(());
         }
         self.owing(&def.name, "a write to")?;
+        self.crowded(def, fields)?;
         if !self
             .state
             .moved
@@ -1269,6 +1296,7 @@ impl<'a, 'e> Session<'a, 'e> {
                     "an insert into {table} before this device holds its keys"
                 ))));
             }
+            self.crowded(&def, &fields)?;
         }
         let id = self.env.ids.fresh(table);
         let write = RunWrite::Insert {

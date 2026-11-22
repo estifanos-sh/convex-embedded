@@ -2,7 +2,8 @@ import { v, type Infer } from "convex/values";
 
 import { Hasher, Hex } from "../lib/digest";
 import { Domain } from "../lib/domain";
-import { EmbeddedError, hostedError } from "../lib/error";
+import { EmbeddedError, hostedError, inadmissible } from "../lib/error";
+import { LIMITS } from "../lib/limits";
 import { Reader } from "../lib/reader";
 import { Joined } from "./joined";
 import { type Entry, readEntry, readSender, readWrap } from "../lib/sealed";
@@ -10,6 +11,7 @@ import type { Doc, Id, MutationCtx, QueryCtx } from "./server";
 import type {
   Appended,
   Attributed,
+  Bounded,
   Keyring as Log,
   Retained,
   Succeeded,
@@ -83,7 +85,10 @@ const ZERO = "0".repeat(64);
 export class Keyrings {
   constructor(private readonly ctx: QueryCtx) {}
 
-  /** {@link Appended}: one call's entries, wraps and sender records, all of them or none. */
+  /**
+   * {@link Appended}: one call's entries, wraps and sender records, all of them or none, an
+   * audience's members counted against {@link Bounded}.
+   */
   async append(ctx: MutationCtx, call: Append): Promise<Infer<typeof headValidator>> {
     const entries = call.entries.map((bytes) => Keyrings.#entry(bytes));
     const first = entries[0];
@@ -101,6 +106,7 @@ export class Keyrings {
     )
       return { root: head.root, head: head.head, length: head.length };
     let { length, key } = head;
+    let members = head.members ?? 0;
     let tip = head.head;
     const superseded = new Set<string>();
     const joined = new Joined(ctx);
@@ -141,7 +147,16 @@ export class Keyrings {
         known.members.clear();
         known.joined = undefined;
       }
-      if (moves && op.op === "remove") await joined.leave(head._id, op.member.key);
+      if (moves && op.op === "remove" && (await joined.leave(head._id, op.member.key)))
+        members -= 1;
+      if (moves && (op.op === "root" || op.op === "add") && head.user === undefined) {
+        members += 1;
+        if (members > LIMITS.audienceMembers)
+          throw inadmissible(
+            "limitExceeded",
+            `an audience of more than ${LIMITS.audienceMembers} members`,
+          );
+      }
       if (moves) known.members.set(Hex.encode(member), op.op !== "remove");
       const generation = op.op === "key" && attributed ? Hex.encode(op.id) : undefined;
       if (generation !== undefined) known.fresh.add(generation);
@@ -175,6 +190,7 @@ export class Keyrings {
         head: tip,
         length,
         ...(key === undefined ? {} : { key }),
+        ...(head.user === undefined ? { members } : {}),
       });
     return { root: head.root, head: tip, length };
   }

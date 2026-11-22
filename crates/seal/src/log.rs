@@ -887,6 +887,12 @@ impl Log {
         self.length
     }
 
+    /// How many members the log holds at the tip.
+    #[must_use]
+    pub fn count(&self) -> usize {
+        self.members.len()
+    }
+
     /// The members at the tip, in key order, which a `Key` of an account's log commits to.
     pub fn members(&self) -> impl Iterator<Item = Member> + '_ {
         self.members.iter().map(|(key, kind)| Member {

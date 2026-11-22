@@ -138,8 +138,10 @@ Anchored:
     append, each member an `Add` past the audience's first `Key` admitted whose signer the log of
     that `Add`'s account, as the re-keying device holds it, no longer holds a device, for no anchor
     tells an `Add` signed before its signer's removal from one backdated after it; a removed
-    device's `Add` holds no generation past the re-key, and a member it added honestly is added
-    again only as a member's device inserts its membership row (Added).
+    device's `Add` holds no generation past the re-key. The same append adds again, signed by the
+    re-keying device and wrapped the new generation, each such member whose membership row that
+    device holds (Added), so a member honestly added by a device since removed keeps the audience;
+    one whose row it holds none of stays removed.
   from: [Keyring, Generation, principles.Authorization, principles.Deterministic]
 
 Recipient:
@@ -429,6 +431,24 @@ Appended:
     record of another account's keyrings is disclosed. Each append and each read is one call into
     the component.
   from: [Keyring, Split, principles.Authorization, principles.Convex]
+
+Bounded:
+  rule: >-
+    An audience holds at most `audienceMembers` (4,063) members, what one Convex mutation can
+    remove a member from and re-key: Convex reads each document it writes that already exists, so
+    the re-key's delete of every remaining member's wrap spends one of a transaction's 4,096 index
+    ranges a member, and the call's other reads 33 more, a count no read pattern lowers while a
+    wrap is a document of its own; the documents it writes (2N + 2 of 16,000), an entry's N
+    recipients (a document of 1 MiB) and the call's N wraps (8,192 array items) bind later. An
+    `Add` that would take the log past it, a membership row's insert on the device and an entry
+    at the component, is refused `EMBEDDED_INADMISSIBLE` `limitExceeded` before anything is
+    signed or written, so no re-key crosses it: the component counts the members as the `Root`
+    and the `Add`s it admitted less the `Remove`s of members it held, so an `Add` of a member the
+    log holds counts again and is refused sooner, and the device, which reads the verified log,
+    counts the members it names; an `Add` owed past it that the log reaches the bound before is
+    settled unsent.
+  from: [Appended, principles.Convex, principles.OnePath]
+  checked: [keyrings]
 
 Attributed:
   rule: >-

@@ -334,7 +334,7 @@ fn anchored(entries: &[KeyringEntry]) -> Result<Anchor, String> {
     clippy::too_many_lines,
     reason = "one removed device's entries before, past and backdated across its removal"
 )]
-fn window(seed: Digest, k: usize, dir: &Path) -> Result<Window, String> {
+fn window(seed: Digest, k: usize, dir: &Path, held_row: bool) -> Result<Window, String> {
     let mut entropy = Entropy::new(seed);
     let owner = Account::new(&mut entropy, "owner").map_err(fail)?;
     let b = Account::with(&mut entropy, "member0", 1).map_err(fail)?;
@@ -365,7 +365,11 @@ fn window(seed: Digest, k: usize, dir: &Path) -> Result<Window, String> {
         .digest()
         .map_err(fail)?;
     let mut rotated = deployed(&held);
-    let store = keyed(dir, &format!("scale-sealer-window-{k}"), &copied(&held))?;
+    let store = keyed(
+        dir,
+        &format!("scale-sealer-window-{k}-{held_row}"),
+        &copied(&held),
+    )?;
     let mut a = Sealing::reopen(&owner.seed, "owner", &store, owner.seed)?;
 
     let mut d_held = KeyringsHeld::default();
@@ -455,6 +459,9 @@ fn window(seed: Digest, k: usize, dir: &Path) -> Result<Window, String> {
             .count()
     };
     let before_rekey = wraps(&rotated);
+    if held_row {
+        a.deliver((TABLE, &row(0)), "attacker", "membership");
+    }
     a.turn(&store)?;
     rotated.ordered(&mut a, None)?;
     counted.carried =
@@ -476,7 +483,14 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
     let honest = (lied([50; 32], n, false)?, lied([51; 32], m, false)?);
     let lying = (lied([50; 32], n, true)?, lied([51; 32], m, true)?);
     let (small, large) = (moved([52; 32], n, &dir)?, moved([53; 32], m, &dir)?);
-    let (narrow, wide) = (window([54; 32], n, &dir)?, window([55; 32], m, &dir)?);
+    let (narrow, wide) = (
+        window([54; 32], n, &dir, false)?,
+        window([55; 32], m, &dir, false)?,
+    );
+    let (kept_narrow, kept_wide) = (
+        window([54; 32], n, &dir, true)?,
+        window([55; 32], m, &dir, true)?,
+    );
     let holds = |at: &Moved, k: usize| {
         at.waited == expected(k)
             && at.rekeyed == expected(k)
@@ -535,8 +549,16 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
             "wrapped",
             (expected(n), expected(m)),
             (narrow.carried, wide.carried),
-            "= 0: the re-key removes the member it added, signed before or backdated past its removal alike",
+            "= 0: the re-key removes the member it added, signed before or backdated past its removal alike, a membership row held for none",
             narrow.carried == 0 && wide.carried == 0,
+        ),
+        (
+            "sealer: a removed device's honest Add, its membership row held, then another member's re-key past the removal",
+            "unwrapped",
+            (expected(n), expected(m)),
+            (1 - kept_narrow.carried.min(1), 1 - kept_wide.carried.min(1)),
+            "= 0: the re-key adds the member again, vouched by its own device, and wraps the new generation to it once",
+            kept_narrow.carried == 1 && kept_wide.carried == 1,
         ),
     ] {
         pass &= held;
