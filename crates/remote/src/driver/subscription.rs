@@ -366,6 +366,19 @@ impl PullLane {
             tables.insert(row.table.as_str());
             Ok(true)
         })?;
+        let unmapped = session.store.read(|store| {
+            let mut unmapped = false;
+            write.each(&mut |row| {
+                if let Some(id) = value::RowId::decode(&row.server_document_id) {
+                    unmapped = store.id().mapping(&row.table, id)?.is_none();
+                }
+                Ok(!unmapped)
+            })?;
+            Ok(unmapped)
+        })?;
+        if !unmapped {
+            return Ok(Vec::new());
+        }
         let mut minted: BTreeSet<(String, String)> = echo
             .minted()
             .chain(resolve.queued.iter().flatten())
@@ -378,23 +391,7 @@ impl PullLane {
             }
             Ok(())
         })?;
-        if minted.is_empty() {
-            return Ok(Vec::new());
-        }
-        session.store.read(|store| {
-            let mut unmapped = false;
-            write.each(&mut |row| {
-                if let Some(id) = value::RowId::decode(&row.server_document_id) {
-                    unmapped = store.id().mapping(&row.table, id)?.is_none();
-                }
-                Ok(!unmapped)
-            })?;
-            Ok(if unmapped {
-                minted.into_iter().collect()
-            } else {
-                Vec::new()
-            })
-        })
+        Ok(minted.into_iter().collect())
     }
 
     /// docs/spec/sync/pages.yaml, Echo

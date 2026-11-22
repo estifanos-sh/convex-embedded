@@ -1140,6 +1140,7 @@ pub(super) fn run_case(arguments: &[String]) -> Out<()> {
         "reject" => Some(reject()?),
         "forged" => Some(forged()?),
         "verdicts" => Some(verdicts()?),
+        "unfiled" => Some(unfiled()?),
         "stranded" => Some(stranded()?),
         "shared" => Some(shared()?),
         _ => None,
@@ -1939,6 +1940,130 @@ fn forged() -> Out<serde_json::Value> {
         },
         "mapping": { "interim": interim, "answered": answered },
     }))
+}
+
+/// docs/spec/sync/pages.yaml, Echo: the lookup of a table's placed foreign inserts no pair files
+/// yet costs those rows alone. At `n` and `10n` rows member 1 placed from member 2's inserts, the
+/// entries `unfiled_in` visits per call while all are unfiled (what a resolve names), and after
+/// the deployment's answer filed every one (none).
+fn unfiled() -> Out<serde_json::Value> {
+    const CALLS: u64 = 4;
+    let mut sizes = Vec::new();
+    for n in [200_u64, 2000] {
+        let (dir, store) = kept(&format!("unfiled-{n}"), 1)?;
+        let inserts: Vec<_> = (1..=n)
+            .map(|at| {
+                let minted = id(DOCS, 1000 + at);
+                super::effects::authored((2, at, at), &[], &[], Some((&minted, 1.0)))
+            })
+            .collect();
+        store.session().place(&inserts, &[]).map_err(fail)?;
+        let visits = |store: &storage::EmbeddedStore| -> Out<(u64, usize)> {
+            let before = storage::UNFILED.load(std::sync::atomic::Ordering::Relaxed);
+            let mut named = 0;
+            for _ in 0..CALLS {
+                named = store.session().unfiled_in(DOCS).map_err(fail)?.len();
+            }
+            let after = storage::UNFILED.load(std::sync::atomic::Ordering::Relaxed);
+            Ok(((after - before) / CALLS, named))
+        };
+        let open = visits(&store)?;
+        let pairs: Vec<(String, String, String)> = (1..=n)
+            .map(|at| {
+                (
+                    DOCS.to_owned(),
+                    id(DOCS, 1000 + at),
+                    super::effects::hosted(5000 + at),
+                )
+            })
+            .collect();
+        store.session().adopt(&pairs).map_err(fail)?;
+        let filed = visits(&store)?;
+        drop(store);
+        std::fs::remove_dir_all(&dir).ok();
+        sizes.push(json!({
+            "n": n,
+            "visitsUnfiled": open.0,
+            "named": open.1,
+            "visitsFiled": filed.0,
+            "namedFiled": filed.1,
+        }));
+    }
+    let owned = own_deletes(100)?;
+    let held = owned == 0
+        && sizes.iter().all(|size| {
+            size["visitsUnfiled"] == size["n"]
+                && size["named"] == size["n"]
+                && size["visitsFiled"] == 0
+                && size["namedFiled"] == 0
+        });
+    Ok(json!({ "case": "unfiled", "held": held, "sizes": sizes, "ownDeleteWrites": owned }))
+}
+
+/// `m` of member 0's own deletes of rows the deployment answered: the unfiled-row entries they
+/// delete, none, since no such row was ever a foreign insert.
+fn own_deletes(m: u64) -> Out<u64> {
+    let (dir, store) = kept("unfiled-own", 0)?;
+    let rows: Vec<(String, f64)> = (1..=m)
+        .map(|at| (super::effects::hosted(8000 + at), 1.0))
+        .collect();
+    store
+        .remote()
+        .page()
+        .write(super::effects::answer("docs", 1, &rows))
+        .map_err(fail)?;
+    let before = storage::UNFILED_DELETES.load(std::sync::atomic::Ordering::Relaxed);
+    for (at, (row, _)) in rows.iter().enumerate() {
+        store
+            .run()
+            .start(storage::RunStart {
+                device: false,
+                args: Some(Value::Object(Object::new())),
+                call: None,
+                push: Some(storage::RunPush {
+                    mutation_id: format!("own-delete-{at}"),
+                    function: "docs:remove".to_owned(),
+                    id_paths: Vec::new(),
+                    schema_hash: "0".repeat(64),
+                    module_graph_hash: "0".repeat(64),
+                    handed: None,
+                    declared: Vec::new(),
+                }),
+            })
+            .map_err(fail)?;
+        store
+            .run()
+            .write(
+                &storage::RunWrite::Delete {
+                    table: DOCS.to_owned(),
+                    id: row.clone(),
+                    root: true,
+                },
+                storage::RunRoom {
+                    read: usize::MAX,
+                    written: usize::MAX,
+                },
+                &[],
+            )
+            .map_err(fail)?;
+        store
+            .run()
+            .finish(storage::RunFinish::Returned {
+                result: None,
+                commit_ts: false,
+                effects: storage::RunEffects::default(),
+                changes: false,
+            })
+            .map_err(fail)?;
+    }
+    let deletes = storage::UNFILED_DELETES.load(std::sync::atomic::Ordering::Relaxed) - before;
+    let held = store.session().held(0).map_err(fail)?;
+    drop(store);
+    std::fs::remove_dir_all(&dir).ok();
+    if held == 0 {
+        return Err("the own deletes placed no cell".to_owned());
+    }
+    Ok(deletes)
 }
 
 /// Member `store`'s own record writing `row`'s slug 5, as `(commit_seq, counter)`.

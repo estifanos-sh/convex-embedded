@@ -364,8 +364,16 @@ impl Txn<'_> {
                         }
                     }
                     Image::Deleted { table, row_id } => {
-                        for (field, _) in keys.session_row_cells(&identity, table, row_id)? {
+                        for (field, cell) in keys.session_row_cells(&identity, table, row_id)? {
                             keys.session_cell_delete(&identity, table, row_id, &field)?;
+                            if field == ROW {
+                                keys.session_unfiled_release(
+                                    &identity,
+                                    table,
+                                    row_id,
+                                    (cell.did, cell.order.author),
+                                )?;
+                            }
                         }
                         keys.session_cell_write(
                             &identity,
@@ -764,8 +772,16 @@ impl Txn<'_> {
         staged.present = false;
         staged.changed = true;
         self.driver.keys(&mut |keys| {
-            for (field, _) in &cells {
+            for (field, cell) in &cells {
                 keys.session_cell_delete(&identity, table, id, field)?;
+                if field == ROW {
+                    keys.session_unfiled_release(
+                        &identity,
+                        table,
+                        id,
+                        (cell.did, cell.order.author),
+                    )?;
+                }
             }
             keys.session_cell_write(&identity, table, id, ROW, &deleted)
         })
@@ -1082,7 +1098,16 @@ impl Txn<'_> {
                     }
                     self.session_restore(staged, (table, row_id), field, cell)?;
                     self.driver.keys(&mut |keys| {
-                        keys.session_cell_delete(&identity, table, row_id, field)
+                        keys.session_cell_delete(&identity, table, row_id, field)?;
+                        if field == ROW {
+                            keys.session_unfiled_release(
+                                &identity,
+                                table,
+                                row_id,
+                                (cell.did, cell.order.author),
+                            )?;
+                        }
+                        Ok(())
                     })?;
                 }
             }
@@ -1108,6 +1133,7 @@ impl Txn<'_> {
                 .keys(&mut |keys| keys.session_row_cells(&identity, table, row_id))?;
             let staged = self.session_staged(&mut rows, table, row_id)?;
             for (field, cell) in cells {
+                let previous = (cell.did, cell.order.author);
                 let kept = if field == ROW {
                     match cell.kept(&|rank| !own(rank)) {
                         Some(cell) if cell.did == Did::Deleted && staged.present => {
@@ -1149,9 +1175,16 @@ impl Txn<'_> {
                 } else {
                     Some(cell)
                 };
-                self.driver.keys(&mut |keys| match &kept {
-                    Some(kept) => keys.session_cell_write(&identity, table, row_id, &field, kept),
-                    None => keys.session_cell_delete(&identity, table, row_id, &field),
+                self.driver.keys(&mut |keys| {
+                    if field == ROW && kept.as_ref().is_none_or(|kept| kept.did != Did::Inserted) {
+                        keys.session_unfiled_release(&identity, table, row_id, previous)?;
+                    }
+                    match &kept {
+                        Some(kept) => {
+                            keys.session_cell_write(&identity, table, row_id, &field, kept)
+                        }
+                        None => keys.session_cell_delete(&identity, table, row_id, &field),
+                    }
                 })?;
             }
         }
@@ -1216,7 +1249,9 @@ impl Txn<'_> {
                     continue;
                 };
                 match self.id_hosted(table, hosted)? {
-                    Some(mapping) if mapping.local_id == *minted => {}
+                    Some(mapping) if mapping.local_id == *minted => self
+                        .driver
+                        .keys(&mut |keys| keys.session_unfiled_delete(&identity, table, minted))?,
                     Some(_) => {
                         let staged = self.session_staged(&mut rows, table, minted)?;
                         staged.present = false;
@@ -1231,18 +1266,24 @@ impl Txn<'_> {
                             for (field, _) in keys.session_row_cells(&identity, table, minted)? {
                                 keys.session_cell_delete(&identity, table, minted, &field)?;
                             }
+                            keys.session_unfiled_delete(&identity, table, minted)?;
                             keys.session_cell_write(&identity, table, minted, ROW, &adopted)
                         })?;
                     }
-                    None => self.id_write(&IdMapping {
-                        table: table.clone(),
-                        local_id: minted.clone(),
-                        mapping: IdMappingContent::Mapped {
-                            convex_id: hosted.clone(),
-                        },
-                        created_time: now,
-                        updated_time: now,
-                    })?,
+                    None => {
+                        self.id_write(&IdMapping {
+                            table: table.clone(),
+                            local_id: minted.clone(),
+                            mapping: IdMappingContent::Mapped {
+                                convex_id: hosted.clone(),
+                            },
+                            created_time: now,
+                            updated_time: now,
+                        })?;
+                        self.driver.keys(&mut |keys| {
+                            keys.session_unfiled_delete(&identity, table, minted)
+                        })?;
+                    }
                 }
             }
             self.session_commit(rows)
@@ -1280,18 +1321,13 @@ impl Txn<'_> {
         &self,
         table: &str,
     ) -> Result<Vec<(String, String)>, StorageError> {
-        let Some(head) = self.session_head()? else {
-            return Ok(Vec::new());
-        };
         let identity = self.identity_key.read();
         self.driver.keys(&mut |keys| {
-            let mut unfiled = Vec::new();
-            for (minted, cell) in keys.session_inserted(&identity, table)? {
-                if cell.order.author != head.me && !Self::filed(keys, &identity, table, &minted)? {
-                    unfiled.push((table.to_owned(), minted));
-                }
-            }
-            Ok(unfiled)
+            Ok(keys
+                .session_unfiled_rows(&identity, table)?
+                .into_iter()
+                .map(|minted| (table.to_owned(), minted))
+                .collect())
         })
     }
 
@@ -1459,6 +1495,7 @@ impl Txn<'_> {
             None => None,
         };
         for (field, cell) in cells {
+            let previous = (cell.did, cell.order.author);
             let kept = if field == ROW {
                 match (cell.did, row.as_ref()) {
                     (Did::Deleted, Some(Value::Object(answered))) => {
@@ -1508,9 +1545,14 @@ impl Txn<'_> {
                 None
             };
             overlaid |= kept.as_ref().is_some_and(|kept| kept.did == Did::Deleted);
-            self.driver.keys(&mut |keys| match &kept {
-                Some(kept) => keys.session_cell_write(&identity, table, id, &field, kept),
-                None => keys.session_cell_delete(&identity, table, id, &field),
+            self.driver.keys(&mut |keys| {
+                if field == ROW && kept.as_ref().is_none_or(|kept| kept.did != Did::Inserted) {
+                    keys.session_unfiled_release(&identity, table, id, previous)?;
+                }
+                match &kept {
+                    Some(kept) => keys.session_cell_write(&identity, table, id, &field, kept),
+                    None => keys.session_cell_delete(&identity, table, id, &field),
+                }
             })?;
         }
         Ok(overlaid)

@@ -17,6 +17,9 @@
 //!   and `[SessionFields][identity][table][row][field][2][writer][counter]` → nothing: another
 //!   writer's row held pending whose record a verdict named rejected, asked of the deployment's
 //!   log until the member answers it (docs/spec/fields/log.yaml, Spent);
+//! - unfiled: `[SessionUnfiled][identity][table][row]` → nothing: a row another member inserted
+//!   that this member placed and no pair files yet, so the rows a resolve names are read alone
+//!   (docs/spec/sync/pages.yaml, Echo);
 //! - unasked: `[SessionUnasked][identity][table][row][field][writer][counter]` → nothing: another
 //!   writer's row filed pending since the last link opened, asked of the log at the next, so an
 //!   open costs the rows placed since the one before (Principle 7).
@@ -512,6 +515,34 @@ impl Keys<'_> {
     ) -> Result<(), StorageError> {
         let key = self.cell_key(identity, table, row, field)?.into_bytes();
         self.write(key, cell.encode());
+        if field == ROW {
+            let foreign = cell.did == Did::Inserted
+                && self
+                    .session_head(identity)?
+                    .is_some_and(|head| head.me != cell.order.author);
+            if foreign {
+                self.session_unfiled_write(identity, table, row)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The row cell, of `(did, author)`, goes: a foreign insert leaves the unfiled index with it, and no
+    /// other cell touches the index.
+    pub(crate) fn session_unfiled_release(
+        &mut self,
+        identity: &str,
+        table: &str,
+        row: &str,
+        (did, author): (Did, u32),
+    ) -> Result<(), StorageError> {
+        let foreign = did == Did::Inserted
+            && self
+                .session_head(identity)?
+                .is_some_and(|head| head.me != author);
+        if foreign {
+            self.session_unfiled_delete(identity, table, row)?;
+        }
         Ok(())
     }
 
@@ -561,31 +592,57 @@ impl Keys<'_> {
     }
 
     /// Every cell of the partition, by table and row and then field.
-    /// The rows of `table` a session's insert placed, with their own cells.
-    pub(crate) fn session_inserted(
+    /// The rows of `table` another member inserted that this member placed and no pair files yet.
+    pub(crate) fn session_unfiled_rows(
         &self,
         identity: &str,
         table: &str,
-    ) -> Result<Vec<(String, Cell)>, StorageError> {
-        let prefix = self.tabled(Table::SessionCells, identity, table)?;
+    ) -> Result<Vec<String>, StorageError> {
+        let prefix = self.tabled(Table::SessionUnfiled, identity, table)?;
         let mut out = Vec::new();
         self.range(
             prefix,
             None,
             lsm::Order::Asc,
             usize::MAX,
-            &mut |mut fields, bytes| {
-                let row = read_id(&mut fields, table)?;
-                if fields.text()? == ROW {
-                    let cell = Cell::decode(bytes)?;
-                    if cell.did == Did::Inserted {
-                        out.push((row, cell));
-                    }
-                }
+            &mut |mut key, _| {
+                #[cfg(feature = "bench")]
+                crate::UNFILED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                out.push(read_id(&mut key, table)?);
                 Ok(true)
             },
         )?;
         Ok(out)
+    }
+
+    fn unfiled_key(&self, identity: &str, table: &str, row: &str) -> Result<Vec<u8>, StorageError> {
+        Ok(self
+            .rowed(Table::SessionUnfiled, identity, table, row)?
+            .into_bytes())
+    }
+
+    pub(crate) fn session_unfiled_write(
+        &mut self,
+        identity: &str,
+        table: &str,
+        row: &str,
+    ) -> Result<(), StorageError> {
+        let key = self.unfiled_key(identity, table, row)?;
+        self.write(key, Vec::new());
+        Ok(())
+    }
+
+    pub(crate) fn session_unfiled_delete(
+        &mut self,
+        identity: &str,
+        table: &str,
+        row: &str,
+    ) -> Result<(), StorageError> {
+        let key = self.unfiled_key(identity, table, row)?;
+        #[cfg(feature = "bench")]
+        crate::UNFILED_DELETES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.delete(key);
+        Ok(())
     }
 
     pub(crate) fn session_cells(
@@ -850,6 +907,7 @@ impl Keys<'_> {
             Table::SessionCells,
             Table::SessionFields,
             Table::SessionUnasked,
+            Table::SessionUnfiled,
         ] {
             let prefix = self.scoped(table, identity)?;
             self.clear(&prefix);

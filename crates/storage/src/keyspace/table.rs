@@ -113,6 +113,7 @@ pub(crate) enum Table {
     Keyrings = 121,
     SessionFields = 122,
     SessionUnasked = 123,
+    SessionUnfiled = 124,
 }
 
 impl Table {
@@ -126,7 +127,7 @@ impl Table {
     ];
 
     /// Every table a generation holds.
-    pub(crate) const GENERATION: [Self; 66] = [
+    pub(crate) const GENERATION: [Self; 67] = [
         Self::Meta,
         Self::Mutations,
         Self::Revs,
@@ -192,6 +193,7 @@ impl Table {
         Self::SessionCells,
         Self::SessionFields,
         Self::SessionUnasked,
+        Self::SessionUnfiled,
         Self::Keyrings,
     ];
 
@@ -203,7 +205,7 @@ impl Table {
     /// cells stand on the rows the copy carries; and of `Counts`
     /// and `Meta`, only the upload count, the identity state and its results' confirmation. Nothing else of a generation
     /// outlives a schema change.
-    pub(crate) const CARRIED: [Self; 46] = [
+    pub(crate) const CARRIED: [Self; 47] = [
         Self::FieldMeta,
         Self::FieldBases,
         Self::FieldHeld,
@@ -247,6 +249,7 @@ impl Table {
         Self::SessionCells,
         Self::SessionFields,
         Self::SessionUnasked,
+        Self::SessionUnfiled,
         Self::Keyrings,
         Self::Counts,
         Self::Meta,

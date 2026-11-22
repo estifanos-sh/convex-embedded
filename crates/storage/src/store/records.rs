@@ -1166,6 +1166,7 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
             )?;
             keys.session_ask_write(place, &sequence::Writer([1; sequence::WRITER]), 9)?;
         }
+        Table::SessionUnfiled => keys.session_unfiled_write(IDENTITY, TABLE, ROW)?,
         Table::SessionUnasked => {
             let place = crate::keyspace::fields::Place {
                 identity: IDENTITY,

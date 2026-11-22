@@ -77,7 +77,7 @@
 //!   harness's cases against the real store (docs/spec/sync/peers.yaml, Effects): one view, no
 //!   re-run, no write unplaced, no stamp inversion and no `Date.now` a peer's clock moved; frame
 //!   and field row bytes a report (`chunk/effects.rs`).
-//! - `chunk link <topology|heal|carry|lanes|restart|partial|removed|identity|reject|shared> [seeds]`
+//! - `chunk link <topology|heal|carry|lanes|restart|partial|removed|identity|reject|shared|unfiled> [seeds]`
 //!   runs the link machine (`remote::link`) over every member's real store and FIFO pipes, the
 //!   deployment admitting in counter order: one view, no causal violation, no record carried with
 //!   every lane up, every record admitted once as lanes rise, every record pushed after every
