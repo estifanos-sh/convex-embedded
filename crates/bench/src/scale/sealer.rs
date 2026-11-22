@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use kernel::Sealing;
-use seal::layout::{Entry, Kind, Member, Name, Op, Sender, Wrap};
+use seal::layout::{Anchor, Entry, Kind, Member, Name, Op, Sender, Wrap};
 use seal::{Device, Entropy, Key, Recipient, SealError};
 use storage::{
     AuthoritativeRow, EmbeddedStore, KeyringEntry, KeyringRecipient, KeyringSender, KeyringWrap,
@@ -85,6 +85,7 @@ impl Account {
         let mut log = vec![Entry::signed(
             &device,
             [0; 32],
+            None,
             Op::Root {
                 name: Name::Account {
                     user: user.to_owned(),
@@ -103,6 +104,7 @@ impl Account {
             log.push(Entry::signed(
                 &device,
                 prev,
+                None,
                 Op::Add {
                     member: Member {
                         kind: Kind::Device,
@@ -126,6 +128,7 @@ impl Account {
         log.push(Entry::signed(
             &device,
             prev,
+            None,
             Op::Key {
                 id: *key.id(),
                 recipient: public,
@@ -147,6 +150,7 @@ impl Account {
         log.push(Entry::signed(
             &device,
             prev,
+            None,
             Op::Linked {
                 key: link.key(),
                 nonce,
@@ -171,6 +175,19 @@ impl Account {
             },
             recipient: *device.holder().public(),
         }
+    }
+
+    /// Its log's place as its devices sign an audience entry (docs/spec/sync/keys.yaml, Anchored).
+    fn anchor(&self) -> Result<Anchor, SealError> {
+        Ok(Anchor {
+            length: u32::try_from(self.log.len())
+                .map_err(|_| SealError::Malformed("an account log's length"))?,
+            tip: self
+                .log
+                .last()
+                .ok_or(SealError::Malformed("an account with no root"))?
+                .digest()?,
+        })
     }
 
     fn root(&self) -> Result<Digest, SealError> {
@@ -317,7 +334,12 @@ fn audience_with(
             Some(last) => last.digest()?,
             None => [0; 32],
         };
-        log.push(Entry::signed(&owner.device, prev, op)?);
+        log.push(Entry::signed(
+            &owner.device,
+            prev,
+            Some(owner.anchor()?),
+            op,
+        )?);
     }
     let root = log
         .first()
@@ -463,6 +485,7 @@ fn size(seed: Digest, n: usize) -> Result<Counted, String> {
     let joined = Entry::signed(
         &owner.device,
         tip,
+        Some(owner.anchor().map_err(fail)?),
         Op::Add {
             member: Member {
                 kind: Kind::Account,
@@ -849,6 +872,10 @@ fn substitute(
     ]
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "each forged answer and planted entry, anchored as a member's device signs it"
+)]
 fn forged(seed: Digest) -> Result<Forged, String> {
     let mut entropy = Entropy::new(seed);
     let owner = Account::new(&mut entropy, "owner").map_err(fail)?;
@@ -911,6 +938,7 @@ fn forged(seed: Digest) -> Result<Forged, String> {
     let planted = Entry::signed(
         &carol.device,
         tip,
+        Some(carol.anchor().map_err(fail)?),
         Op::Add {
             member: Member {
                 kind: Kind::Account,
@@ -1036,6 +1064,7 @@ fn lost(seed: Digest, dir: &Path) -> Result<Lost, String> {
     let fork = Entry::signed(
         &owner.device,
         before,
+        Some(owner.anchor().map_err(fail)?),
         Op::Named {
             row: "elsewhere".to_owned(),
         },
@@ -2431,6 +2460,7 @@ fn followed(seed: Digest) -> Result<Followed, String> {
     let unlinked = Entry::signed(
         &member.device,
         tip,
+        None,
         Op::Remove {
             member: Member {
                 kind: Kind::Link,
@@ -2442,6 +2472,7 @@ fn followed(seed: Digest) -> Result<Followed, String> {
     let rekey = Entry::signed(
         &member.device,
         unlinked.digest().map_err(fail)?,
+        None,
         Op::Key {
             id: *fresh.id(),
             recipient: public,

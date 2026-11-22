@@ -226,6 +226,8 @@ export class EmbeddedClient implements QuerySource {
     observe: (observed) => this.forward(observed),
   });
   private forwarding: { runner: EmbeddedRunner; stop: (() => void) | undefined } | undefined;
+  /** The fields the runner's schema seals, which an answer's size is never recorded beside. */
+  private seals: { runner: Runner; fields: Promise<ReadonlySet<string>> } | undefined;
 
   /**
    * Observes every diagnostic span this client and its runtime produce: each span reaches a
@@ -451,7 +453,13 @@ export class EmbeddedClient implements QuerySource {
     const target = reference(query, runner.local.configured);
     const name = functionName(target);
     const checked = this.args(args[0]);
-    return await this.record("query", name, checked, async () => runner.query(target, checked));
+    return await this.record(
+      "query",
+      name,
+      checked,
+      async () => runner.query(target, checked),
+      runner,
+    );
   }
 
   /**
@@ -562,7 +570,13 @@ export class EmbeddedClient implements QuerySource {
     const target = reference(action, runner.local.configured);
     const name = functionName(target);
     const checked = this.args(args[0]);
-    return await this.record("action", name, checked, async () => runner.action(target, checked));
+    return await this.record(
+      "action",
+      name,
+      checked,
+      async () => runner.action(target, checked),
+      runner,
+    );
   }
 
   /** Stores a blob behind a local upload URL a mutation minted with `generateUploadUrl`. */
@@ -941,7 +955,8 @@ export class EmbeddedClient implements QuerySource {
   /**
    * Argument and result images are only rendered when someone observes the trace, and never show
    * a code or a sealed value ({@link Recorded}): a mutation's image waits for the runner to name
-   * its sealed arguments, and is never set if it cannot.
+   * its sealed arguments, and is never set if it cannot; an answer's size waits for the fields its
+   * schema seals, and is never set beside a document holding one.
    */
   private async record<T>(
     kind: "query" | "mutation" | "action" | "upload",
@@ -964,10 +979,33 @@ export class EmbeddedClient implements QuerySource {
           () => undefined,
         );
         const result = await run(live);
-        if (observed && !keys) live.set({ result_size: debugText(result).length });
+        if (observed && !keys) {
+          const fields =
+            runner === undefined
+              ? new Set<string>()
+              : await this.sealed(runner).catch(() => undefined);
+          if (fields !== undefined && !holdsSealed(result, fields))
+            live.set({ result_size: debugText(result).length });
+        }
         return result;
       },
     );
+  }
+
+  private sealed(runner: Runner): Promise<ReadonlySet<string>> {
+    if (this.seals?.runner !== runner)
+      this.seals = {
+        runner,
+        fields: runner.schema
+          .read()
+          .then(
+            (tables) =>
+              new Set(
+                tables.flatMap((table) => (table.sealedFields ?? []).map(({ field }) => field)),
+              ),
+          ),
+      };
+    return this.seals.fields;
   }
 
   private forward(observed: boolean): void {
@@ -1151,6 +1189,20 @@ function redacted(args: Record<string, Value | undefined>, sealed: readonly stri
   const image: Record<string, Value | undefined> = { ...args };
   for (const name of sealed) if (Object.hasOwn(image, name)) image[name] = "sealed";
   return debugText(image);
+}
+
+/**
+ * Whether `value` carries a document, an object whose `_id` is a string, holding a field of
+ * `fields`: its size would give that value's plaintext length ({@link Recorded}).
+ */
+function holdsSealed(value: unknown, fields: ReadonlySet<string>): boolean {
+  if (fields.size === 0 || typeof value !== "object" || value === null) return false;
+  if (value instanceof ArrayBuffer || ArrayBuffer.isView(value)) return false;
+  if (Array.isArray(value)) return value.some((each) => holdsSealed(each, fields));
+  const document = "_id" in value && typeof value._id === "string";
+  return Object.entries(value).some(
+    ([key, each]) => (document && fields.has(key)) || holdsSealed(each, fields),
+  );
 }
 
 function debugText(value: unknown): string {

@@ -676,7 +676,7 @@ impl Keys {
         let prev = ring.tip().ok_or(seal::SealError::Malformed("a tip"))?;
         let held = ring.length();
         let mut entries: Vec<Entry> = ring.entries.last().cloned().into_iter().collect();
-        let bytes = self.signed(&mut entries, ops)?;
+        let bytes = self.signed(&mut entries, None, ops)?;
         self.proposed(root, prev, held, &entries, bytes, wraps, None)
     }
 
@@ -757,6 +757,7 @@ impl Keys {
         let added = Entry::signed(
             link,
             prev,
+            None,
             Op::Add {
                 member: Member {
                     kind: Kind::Device,
@@ -779,7 +780,7 @@ impl Keys {
             let (nonce, sealed) = seal::label(entropy, root, &key, &device, &self.label)?;
             ops.push(Op::Labeled { nonce, sealed });
         }
-        bytes.extend(self.signed(&mut entries, ops)?);
+        bytes.extend(self.signed(&mut entries, None, ops)?);
         let recipient = *self.device.holder().public();
         let own = seal::wrap(entropy, root, &recipient, &key)?;
         self.counted.wrapped += 1;
@@ -845,8 +846,8 @@ impl Keys {
             kind: Kind::Recovery,
             key: rescue.key(),
         };
-        let reset = Entry::signed(rescue, prev, Op::Reset { keep: device })?;
-        let removed = Entry::signed(rescue, reset.digest()?, Op::Remove { member: gone })?;
+        let reset = Entry::signed(rescue, prev, None, Op::Reset { keep: device })?;
+        let removed = Entry::signed(rescue, reset.digest()?, None, Op::Remove { member: gone })?;
         let mut bytes = vec![
             encoded(&reset, Entry::encode),
             encoded(&removed, Entry::encode),
@@ -894,7 +895,7 @@ impl Keys {
             let (nonce, sealed) = seal::label(entropy, root, &key, &device, &self.label)?;
             ops.push(Op::Labeled { nonce, sealed });
         }
-        bytes.extend(self.signed(&mut entries, ops)?);
+        bytes.extend(self.signed(&mut entries, None, ops)?);
         let own = seal::wrap(entropy, root, &recipient, &key)?;
         let rescued = seal::wrap(entropy, root, next.holder().public(), &key)?;
         self.counted.wrapped += 2;

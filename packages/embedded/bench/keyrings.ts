@@ -188,8 +188,9 @@ class Account {
  * refused, a second device's `Add` of a member already added is answered and writes nothing
  * ({@link Added}), a removed member reads no wrap, any user reads an account's log, and each op's documents per
  * member at 10N stay within {@link LINEAR} of N's. A member's `Remove` of the joined member signed
- * by no device of its own leaves that member reading the entries and its wrap, and a `Reset` in an
- * audience is refused ({@link Attributed}).
+ * by no device of its own leaves that member reading the entries and its wrap, so does its `Key`
+ * signed so, which moves no current generation, and a `Reset` in an audience is refused
+ * ({@link Attributed}).
  */
 export class KeyringsCheck {
   constructor(private readonly setting: Setting) {}
@@ -373,6 +374,25 @@ export class KeyringsCheck {
         failures.push(
           `${members}: a member's Remove of another signed by no device of its own moved it: ${JSON.stringify(unchanged)}`,
         );
+      const keyed = audience.key;
+      const forgedKey = await usage(async () => {
+        audience.signer = random(32);
+        const chained = audience.chain(audience.rekey());
+        audience.signer = owner.device;
+        audience.key = keyed;
+        await forger.client.mutation(append, {
+          root: audience.root,
+          entries: chained,
+          wraps: [],
+          senders: [],
+        });
+      });
+      const rekeyed = await KeyringsCheck.joined(joining, audience);
+      console.log(`check keyrings: ${members}: after a forged Key ${JSON.stringify(rekeyed)}`);
+      if (!rekeyed.reads || !rekeyed.wrapped)
+        failures.push(
+          `${members}: a member's Key signed by no device of its own moved the current generation: ${JSON.stringify(rekeyed)}`,
+        );
 
       const remaining = [owner, ...rest];
       const remove = await usage(async () => {
@@ -545,7 +565,18 @@ export class KeyringsCheck {
         failures.push(
           `${members}: the audience holds ${wraps} wraps after ${ROTATIONS} rotations, not one each of ${remaining.length} members`,
         );
-      const ops = { account, create, sender, add, duplicate, forged, remove, rotate, read };
+      const ops = {
+        account,
+        create,
+        sender,
+        add,
+        duplicate,
+        forged,
+        forgedKey,
+        remove,
+        rotate,
+        read,
+      };
       measured.push({ members, ops, held, entries: audience.length, unchanged });
       // Last, since a deployment that admits it dismisses every member.
       await refused("a `Reset` in an audience", () =>

@@ -14,6 +14,9 @@ import type { Keyring } from "../../../../docs/spec/sync/keys.yaml";
  * record's keyring, generation and sender key, are the row's columns its signature or HPKE info
  * binds, so the layouts carry none of them twice. An audience's `Add` of an account after its first
  * `Key` names the account generation it is wrapped to, signed, so no wrap row decides who signs.
+ * Every audience entry, and no account entry, carries its signer's `Anchor`: the length and tip of
+ * its account's log as the signer held it when it signed, so a verifier tells an entry signed
+ * before the signer's `Remove` from one signed after it.
  */
 export const SEAL_DECLARATION = {
   root: "Entry",
@@ -40,7 +43,8 @@ export const SEAL_DECLARATION = {
         succeeds: { root: "b32", length: "u32", tip: "b32" },
       },
     },
-    Body: { fields: { prev: "b32", signer: "b32", op: "Op" } },
+    Anchor: { fields: { length: "u32", tip: "b32" } },
+    Body: { fields: { prev: "b32", signer: "b32", anchor: "Anchor?", op: "Op" } },
     Entry: { fields: { body: "Body", signature: "b64" } },
     Wrap: { fields: { enc: "b32", sealed: "b48" } },
     Sender: { fields: { signer: "b32", writer: "b16", wrap: "Wrap", signature: "b64" } },

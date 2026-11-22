@@ -25,9 +25,14 @@ export type Op =
   | { op: "linked"; key: Uint8Array; nonce: Uint8Array; sealed: Uint8Array }
   | { op: "labeled"; nonce: Uint8Array; sealed: Uint8Array }
   | { op: "succeeds"; root: Uint8Array; length: number; tip: Uint8Array };
+export interface Anchor {
+  length: number;
+  tip: Uint8Array;
+}
 export interface Body {
   prev: Uint8Array;
   signer: Uint8Array;
+  anchor?: Anchor;
   op: Op;
 }
 export interface Entry {
@@ -285,16 +290,33 @@ export function readOp(input: Reader): Op {
     }
   }
 }
+export function writeAnchor(out: Writer, value: Anchor): void {
+  out.u32(value.length);
+  out.raw(value.tip);
+}
+export function readAnchor(input: Reader): Anchor {
+  const $length = input.u32();
+  const $tip = input.take(32);
+  const result: Anchor = { length: $length, tip: $tip };
+  return result;
+}
 export function writeBody(out: Writer, value: Body): void {
   out.raw(value.prev);
   out.raw(value.signer);
+  if (value.anchor === undefined || value.anchor === null) out.byte(0);
+  else {
+    out.byte(1);
+    writeAnchor(out, value.anchor);
+  }
   writeOp(out, value.op);
 }
 export function readBody(input: Reader): Body {
   const $prev = input.take(32);
   const $signer = input.take(32);
+  const $anchor = input.bool() ? readAnchor(input) : undefined;
   const $op = readOp(input);
   const result: Body = { prev: $prev, signer: $signer, op: $op };
+  if ($anchor !== undefined) result.anchor = $anchor;
   return result;
 }
 export function writeEntry(out: Writer, value: Entry): void {

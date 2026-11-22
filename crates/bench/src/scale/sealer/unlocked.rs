@@ -256,6 +256,7 @@ fn reset(entropy: &mut Entropy, others: usize) -> Result<Acted, String> {
         let added = Entry::signed(
             &device,
             deployment.head()?,
+            None,
             Op::Add {
                 member: seal::layout::Member {
                     kind: Kind::Device,
@@ -431,6 +432,7 @@ fn confirm(entropy: &mut Entropy, others: usize) -> Result<Acted, String> {
         let pin = Entry::signed(
             &device,
             deployment.head()?,
+            None,
             Op::Pin {
                 root: entropy.draw(),
             },

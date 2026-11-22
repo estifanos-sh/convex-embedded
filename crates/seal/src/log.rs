@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use value::{Digest, Domain, Hasher, Limits, Writer};
 
 use crate::key::{KEY_ID, strong, verify};
-use crate::layout::{Body, Entry, Kind, Link, Member, Name, Op, Sender, Wrap};
+use crate::layout::{Anchor, Body, Entry, Kind, Link, Member, Name, Op, Sender, Wrap};
 use crate::{Device, Entropy, Holder, Key, Message, SealError, agreement, unwrap, wrap};
 
 /// What an entry's and a sender record's signatures are made under, apart from every other use of
@@ -33,6 +33,8 @@ pub trait Held {
 struct Generation {
     id: [u8; KEY_ID],
     recipient: [u8; 32],
+    /// An account's: the length of its log once its `Key` joined it.
+    at: u64,
     /// The previous generation's secret sealed under this one, past the first.
     link: Option<Link>,
     /// An account's: the devices it admits. An audience's: the devices found so far of the
@@ -45,10 +47,11 @@ struct Generation {
 }
 
 impl Generation {
-    fn new(id: [u8; KEY_ID], recipient: [u8; 32], link: Option<Link>) -> Self {
+    fn new(id: [u8; KEY_ID], recipient: [u8; 32], at: u64, link: Option<Link>) -> Self {
         Self {
             id,
             recipient,
+            at,
             link,
             signers: BTreeMap::new(),
             accounts: BTreeMap::new(),
@@ -76,16 +79,31 @@ impl Generation {
         self.sealers.contains(signer) || self.account(held, signer).is_some()
     }
 
-    /// The member account an audience entry's signer signs for.
+    /// The member account an audience entry's signer signs for; while none is found and an
+    /// account it is wrapped to is held shorter than the entry's anchor, without the generation
+    /// it is wrapped at, that account's log is waited for (docs/spec/sync/keys.yaml, Anchored).
     fn admitted(
         &self,
         held: &dyn Held,
         members: &BTreeMap<[u8; 32], Kind>,
         signer: &[u8; 32],
+        anchor: &Anchor,
     ) -> Result<Digest, SealError> {
         match self.account(held, signer) {
             Some(account) if members.get(&account) == Some(&Kind::Account) => Ok(account),
-            _ => Err(SealError::unadmitted("an audience entry's signer")),
+            Some(_) => Err(SealError::unadmitted("an audience entry's signer")),
+            None => {
+                let behind = self.accounts.iter().find(|(account, recipient)| {
+                    wrapped_at(held, account, recipient).is_none()
+                        && held
+                            .account(account)
+                            .is_some_and(|log| log.length < u64::from(anchor.length))
+                });
+                Err(behind.map_or_else(
+                    || SealError::unadmitted("an audience entry's signer"),
+                    |(account, _)| SealError::behind(*account),
+                ))
+            }
         }
     }
 
@@ -124,12 +142,20 @@ pub struct Log {
     ids: BTreeMap<[u8; KEY_ID], usize>,
     publics: BTreeMap<[u8; 32], usize>,
     spent: BTreeSet<[u8; 32]>,
+    /// An account's: each entry's digest by its place, and each device's spans of membership, the
+    /// place of the entry adding it and of the one removing it (docs/spec/sync/keys.yaml, Anchored).
+    tips: Vec<Digest>,
+    tenure: BTreeMap<[u8; 32], Vec<(u64, u64)>>,
     /// A `Reset` no `Key` has followed yet: no `Linked` or `Labeled` until one does
     /// (docs/spec/sync/keys.yaml, Linked, Labeled).
     unkeyed: bool,
     pins: BTreeSet<Digest>,
-    /// An audience's signers before its first `Key`, each admitted under that key's generation.
-    pending: Vec<[u8; 32]>,
+    /// An audience's signers before its first `Key`, each with its entry's anchor, admitted under
+    /// that key's generation.
+    pending: Vec<([u8; 32], Anchor)>,
+    /// An audience's: the length of each member account's log its entries' anchors have reached
+    /// (docs/spec/sync/keys.yaml, Anchored).
+    reached: BTreeMap<Digest, u64>,
     /// An audience's members joined before its first `Key`: each with its joining entry's signer
     /// and place, admitted once that key names the signer's account.
     joining: Vec<(Digest, [u8; 32], u64)>,
@@ -167,9 +193,19 @@ impl Log {
     /// # Errors
     /// An entry out of place, unsigned, past a bound, or signed by a device the log's rules refuse.
     pub fn verify(entries: &[Entry], held: &dyn Held) -> Result<Self, SealError> {
-        let (first, rest) = entries
-            .split_first()
+        let first = entries
+            .first()
             .ok_or_else(|| SealError::malformed("an empty log"))?;
+        let mut log = Self::open(first)?;
+        log.extend(entries, held)?;
+        Ok(log)
+    }
+
+    /// A log of its root alone, the entries past it each verified by [`Self::extend`].
+    ///
+    /// # Errors
+    /// A first entry that is no root, unsigned, past a bound, or one its signer may not make.
+    pub fn open(first: &Entry) -> Result<Self, SealError> {
         let Op::Root { name, member } = &first.body.op else {
             return Err(SealError::unadmitted(
                 "a log whose first entry is not its root",
@@ -182,10 +218,13 @@ impl Log {
         first.check()?;
         let mut pending = Vec::new();
         let mut joining = Vec::new();
-        match (name, member.kind) {
-            (Name::Account { .. }, Kind::Device) if first.body.signer == member.key => {}
-            (Name::Audience { .. }, Kind::Account) => {
-                pending.push(first.body.signer);
+        let mut tenure = BTreeMap::new();
+        match (name, member.kind, &first.body.anchor) {
+            (Name::Account { .. }, Kind::Device, None) if first.body.signer == member.key => {
+                tenure.insert(member.key, vec![(0, u64::MAX)]);
+            }
+            (Name::Audience { .. }, Kind::Account, Some(anchor)) => {
+                pending.push((first.body.signer, anchor.clone()));
                 joining.push((member.key, first.body.signer, 0));
             }
             _ => return Err(SealError::unadmitted("a root its signer may not make")),
@@ -194,7 +233,12 @@ impl Log {
             return Err(SealError::unadmitted("a weak signer"));
         }
         let root = first.digest()?;
-        let mut log = Self {
+        let tips = if tenure.is_empty() {
+            Vec::new()
+        } else {
+            vec![root]
+        };
+        Ok(Self {
             root,
             name: name.clone(),
             tip: root,
@@ -204,29 +248,28 @@ impl Log {
             ids: BTreeMap::new(),
             publics: BTreeMap::new(),
             spent: BTreeSet::new(),
+            tips,
+            tenure,
             unkeyed: false,
             pins: BTreeSet::new(),
             pending,
+            reached: BTreeMap::new(),
             joining,
             admissions: BTreeMap::new(),
             removals: BTreeMap::new(),
             succeeds: None,
             coded: None,
             labels: BTreeMap::new(),
-        };
-        for entry in rest {
-            log.append(entry, held, false)?;
-        }
-        Ok(log)
+        })
     }
 
     /// Extends a kept log by an answer of it whole: an answer that does not hold this log's tip at
-    /// its length, or that orders past it an audience entry of a device its account's log as held
-    /// has removed, is a split, raised and never replacing it (docs/spec/sync/keys.yaml, Split,
-    /// Generation).
+    /// its length is a split, raised and never replacing it (docs/spec/sync/keys.yaml, Split). The
+    /// entries before one it refuses or waits on are kept.
     ///
     /// # Errors
-    /// A split, or an entry past the tip [`Self::verify`] refuses.
+    /// A split, an entry past the tip [`Self::verify`] refuses, or one whose anchor waits on an
+    /// account log (`Behind`).
     pub fn extend(&mut self, answer: &[Entry], held: &dyn Held) -> Result<(), SealError> {
         let kept = usize::try_from(self.length).map_err(|_| SealError::split())?;
         let tip = answer
@@ -237,14 +280,14 @@ impl Log {
             return Err(SealError::split());
         }
         for entry in &answer[kept..] {
-            self.append(entry, held, true)?;
+            self.append(entry, held)?;
         }
         Ok(())
     }
 
     /// Every check an entry's op makes runs before it changes the log, so an entry refused leaves
     /// it as it was (docs/spec/sync/keys.yaml, Split).
-    fn append(&mut self, entry: &Entry, held: &dyn Held, fenced: bool) -> Result<(), SealError> {
+    fn append(&mut self, entry: &Entry, held: &dyn Held) -> Result<(), SealError> {
         if entry.body.prev != self.tip {
             return Err(SealError::unadmitted("an entry out of place"));
         }
@@ -252,8 +295,14 @@ impl Log {
         entry.check()?;
         let tip = entry.digest()?;
         match self.name {
-            Name::Account { .. } => self.own(entry)?,
-            Name::Audience { .. } => self.audience(entry, held, fenced)?,
+            Name::Account { .. } => {
+                if entry.body.anchor.is_some() {
+                    return Err(SealError::malformed("an account entry's anchor"));
+                }
+                self.own(entry)?;
+                self.tips.push(tip);
+            }
+            Name::Audience { .. } => self.audience(entry, held)?,
         }
         self.tip = tip;
         self.length += 1;
@@ -328,17 +377,7 @@ impl Log {
             {
                 self.remove(member)?;
             }
-            (Op::Reset { keep }, Kind::Recovery) => {
-                if !strong(keep) || *keep == signer {
-                    return Err(SealError::unadmitted("a reset's kept device"));
-                }
-                self.members = BTreeMap::from([(signer, Kind::Recovery), (*keep, Kind::Device)]);
-                self.coded = None;
-                self.unkeyed = true;
-                if let Some(generation) = self.generations.last_mut() {
-                    generation.signers.insert(*keep, self.root);
-                }
-            }
+            (Op::Reset { keep }, Kind::Recovery) => self.reset(&signer, keep)?,
             (
                 Op::Key {
                     id,
@@ -356,6 +395,33 @@ impl Log {
         Ok(())
     }
 
+    /// An account's `Reset` by its recovery member `signer`: every member but it and the device
+    /// it keeps leaves, no `Linked` or `Labeled` until the next `Key`.
+    fn reset(&mut self, signer: &[u8; 32], keep: &[u8; 32]) -> Result<(), SealError> {
+        if !strong(keep) || keep == signer {
+            return Err(SealError::unadmitted("a reset's kept device"));
+        }
+        let place = self.length;
+        for (key, kind) in &self.members {
+            if *kind == Kind::Device && key != keep {
+                close(&mut self.tenure, key, place);
+            }
+        }
+        if self.members.get(keep) != Some(&Kind::Device) {
+            self.tenure
+                .entry(*keep)
+                .or_default()
+                .push((place, u64::MAX));
+        }
+        self.members = BTreeMap::from([(*signer, Kind::Recovery), (*keep, Kind::Device)]);
+        self.coded = None;
+        self.unkeyed = true;
+        if let Some(generation) = self.generations.last_mut() {
+            generation.signers.insert(*keep, self.root);
+        }
+        Ok(())
+    }
+
     /// An account's `Key`: a fresh generation committing to every member its place holds.
     fn rotate(
         &mut self,
@@ -367,7 +433,7 @@ impl Log {
         self.linked(prev)?;
         self.fresh(id, recipient)?;
         let mut commitment = Hasher::new(Domain::SEAL_MEMBERS);
-        let mut generation = Generation::new(*id, *recipient, prev.cloned());
+        let mut generation = Generation::new(*id, *recipient, self.length + 1, prev.cloned());
         for (key, kind) in &self.members {
             if *kind == Kind::Device {
                 generation.signers.insert(*key, self.root);
@@ -391,34 +457,78 @@ impl Log {
         Ok(())
     }
 
-    /// An audience's entry: signed by a device its newest generation admits for an account still a
-    /// member (docs/spec/sync/keys.yaml, Generation); entries before its first `Key` are admitted
-    /// under that key's generation.
-    /// The member account an audience entry's signer signs for at the newest generation, none
-    /// before the first; `fenced`, past the tip a device held, refused once the log it holds of
-    /// that account has removed the signer (docs/spec/sync/keys.yaml, Generation).
+    /// The member account an audience entry's signer signs for at the newest generation, its
+    /// anchor admitted there; none before the first (docs/spec/sync/keys.yaml, Generation).
     fn signer(
         &self,
         held: &dyn Held,
         signer: &[u8; 32],
-        fenced: bool,
+        anchor: &Anchor,
     ) -> Result<Option<Digest>, SealError> {
         let Some(generation) = self.generations.last() else {
             return Ok(None);
         };
-        let account = generation.admitted(held, &self.members, signer)?;
-        match held.account(&account) {
-            Some(log) if fenced && log.members.get(signer) != Some(&Kind::Device) => Err(
-                SealError::unadmitted("an entry of a device its account removed"),
-            ),
-            _ => Ok(Some(account)),
+        let account = generation.admitted(held, &self.members, signer, anchor)?;
+        let reached = self.reached.get(&account).copied();
+        anchored(held, generation, reached, &account, signer, anchor)?;
+        Ok(Some(account))
+    }
+
+    /// docs/spec/sync/keys.yaml, Anchored: whether `device` was a device of this account at the
+    /// prefix `anchor` names, which must be one this log holds.
+    fn anchors(&self, anchor: &Anchor, device: &[u8; 32]) -> Result<(), SealError> {
+        let length = u64::from(anchor.length);
+        if length > self.length {
+            return Err(SealError::behind(self.root));
+        }
+        let tip = usize::try_from(length)
+            .ok()
+            .and_then(|length| length.checked_sub(1))
+            .and_then(|at| self.tips.get(at));
+        if tip != Some(&anchor.tip) {
+            return Err(SealError::forged("an entry's anchor"));
+        }
+        let member = self.tenure.get(device).is_some_and(|spans| {
+            spans
+                .iter()
+                .any(|(from, until)| *from < length && length <= *until)
+        });
+        if member {
+            Ok(())
+        } else {
+            Err(SealError::unadmitted(
+                "an entry signed after its signer's removal",
+            ))
         }
     }
 
-    fn audience(&mut self, entry: &Entry, held: &dyn Held, fenced: bool) -> Result<(), SealError> {
+    /// This account's log as a device holds it, which each audience entry it signs is anchored to
+    /// (docs/spec/sync/keys.yaml, Anchored).
+    #[must_use]
+    pub fn anchor(&self) -> Option<Anchor> {
+        Some(Anchor {
+            length: u32::try_from(self.length).ok()?,
+            tip: self.tip,
+        })
+    }
+
+    fn reach(&mut self, account: Digest, anchor: &Anchor) {
+        let reached = self.reached.entry(account).or_default();
+        *reached = (*reached).max(u64::from(anchor.length));
+    }
+
+    /// An audience's entry: signed by a device its newest generation admits for an account still a
+    /// member, at an anchor that account's log admits (docs/spec/sync/keys.yaml, Generation,
+    /// Anchored); entries before its first `Key` are admitted under that key's generation.
+    fn audience(&mut self, entry: &Entry, held: &dyn Held) -> Result<(), SealError> {
         let signer = entry.body.signer;
+        let anchor = entry
+            .body
+            .anchor
+            .as_ref()
+            .ok_or_else(|| SealError::malformed("an audience entry's anchor"))?;
         let newest = self.generations.len().checked_sub(1);
-        let account = self.signer(held, &signer, fenced)?;
+        let account = self.signer(held, &signer, anchor)?;
         match &entry.body.op {
             Op::Add { member, recipient }
                 if matches!(member.kind, Kind::Account | Kind::Sealer) =>
@@ -452,58 +562,25 @@ impl Log {
                 recipient,
                 members,
                 prev,
-            } => {
-                self.linked(prev.as_ref())?;
-                self.fresh(id, recipient)?;
-                let recipients = held
-                    .recipients(id)
-                    .ok_or_else(|| SealError::unadmitted("a key whose recipients are not held"))?;
-                let mut commitment = Hasher::new(Domain::SEAL_MEMBERS);
-                let mut generation = Generation::new(*id, *recipient, prev.clone());
-                let mut counted = 0;
-                let mut last: Option<&Recipient> = None;
-                for each in recipients {
-                    if last.is_some_and(|last| order(last) >= order(each)) {
-                        return Err(SealError::malformed("recipients out of order"));
-                    }
-                    last = Some(each);
-                    if self.members.get(&each.member.key) != Some(&Kind::Account)
-                        || each.member.kind != Kind::Account
-                    {
-                        continue;
-                    }
-                    counted += 1;
-                    commit(&mut commitment, each);
-                    generation.wrap(held, &each.member.key, &each.recipient);
-                }
-                let accounts = self
-                    .members
-                    .values()
-                    .filter(|kind| **kind == Kind::Account)
-                    .count();
-                if counted != accounts || commitment.finish() != *members {
-                    return Err(SealError::forged("a key's members"));
-                }
-                generation.sealers = self
-                    .members
-                    .iter()
-                    .filter(|(_, kind)| **kind == Kind::Sealer)
-                    .map(|(key, _)| *key)
-                    .collect();
-                if self.generations.is_empty() {
-                    self.first(&mut generation, held, &signer)?;
-                }
-                self.push(generation);
-            }
+            } => self.rekey(
+                held,
+                (&signer, anchor),
+                (id, recipient, members),
+                prev.as_ref(),
+            )?,
             // docs/spec/sync/keys.yaml, Succeeded: only an audience's second entry, signed by its
             // root's signer.
             Op::Succeeds { root, length, tip }
-                if self.length == 1 && self.pending.first() == Some(&signer) =>
+                if self.length == 1
+                    && self.pending.first().map(|(first, _)| first) == Some(&signer) =>
             {
                 self.succeeds = Some((*root, *length, *tip));
             }
             // docs/spec/sync/keys.yaml, Keyring: no device writes `Named`, so none is admitted.
             _ => return Err(SealError::unadmitted("an audience entry")),
+        }
+        if let Some(account) = account {
+            self.reach(account, anchor);
         }
         if let Some((generation, account)) = newest
             .and_then(|at| self.generations.get_mut(at))
@@ -512,22 +589,97 @@ impl Log {
             generation.signers.insert(signer, account);
         }
         if self.generations.is_empty() {
-            self.pending.push(signer);
+            self.pending.push((signer, anchor.clone()));
         }
         Ok(())
     }
 
-    /// The first `Key`, signed by `signer`, admits every entry before it: each signer's account,
-    /// and so who admitted each member before it (docs/spec/sync/keys.yaml, Trusted).
+    /// An audience's `Key`: a fresh generation wrapped to every member account, its recipients
+    /// committed to; the first admits every entry before it.
+    fn rekey(
+        &mut self,
+        held: &dyn Held,
+        signed: (&[u8; 32], &Anchor),
+        key: (&[u8; KEY_ID], &[u8; 32], &Digest),
+        prev: Option<&Link>,
+    ) -> Result<(), SealError> {
+        let (id, recipient, members) = key;
+        self.linked(prev)?;
+        self.fresh(id, recipient)?;
+        let recipients = held
+            .recipients(id)
+            .ok_or_else(|| SealError::unadmitted("a key whose recipients are not held"))?;
+        let mut commitment = Hasher::new(Domain::SEAL_MEMBERS);
+        let mut generation = Generation::new(*id, *recipient, 0, prev.cloned());
+        let mut counted = 0;
+        let mut last: Option<&Recipient> = None;
+        for each in recipients {
+            if last.is_some_and(|last| order(last) >= order(each)) {
+                return Err(SealError::malformed("recipients out of order"));
+            }
+            last = Some(each);
+            if self.members.get(&each.member.key) != Some(&Kind::Account)
+                || each.member.kind != Kind::Account
+            {
+                continue;
+            }
+            counted += 1;
+            commit(&mut commitment, each);
+            generation.wrap(held, &each.member.key, &each.recipient);
+        }
+        let accounts = self
+            .members
+            .values()
+            .filter(|kind| **kind == Kind::Account)
+            .count();
+        if counted != accounts || commitment.finish() != *members {
+            return Err(SealError::forged("a key's members"));
+        }
+        generation.sealers = self
+            .members
+            .iter()
+            .filter(|(_, kind)| **kind == Kind::Sealer)
+            .map(|(key, _)| *key)
+            .collect();
+        if self.generations.is_empty() {
+            self.first(&mut generation, held, signed)?;
+        }
+        self.push(generation);
+        Ok(())
+    }
+
+    /// The first `Key`, signed by `signer` at `anchor`, admits every entry before it: each
+    /// signer's account at its anchor, and so who admitted each member before it
+    /// (docs/spec/sync/keys.yaml, Trusted, Anchored).
     fn first(
         &mut self,
         generation: &mut Generation,
         held: &dyn Held,
-        signer: &[u8; 32],
+        signed: (&[u8; 32], &Anchor),
     ) -> Result<(), SealError> {
-        for signer in self.pending.iter().chain([signer]) {
-            let account = generation.admitted(held, &self.members, signer)?;
-            generation.signers.insert(*signer, account);
+        let mut reached = BTreeMap::new();
+        let mut admitted = Vec::with_capacity(self.pending.len() + 1);
+        for (signer, anchor) in self
+            .pending
+            .iter()
+            .map(|(signer, anchor)| (signer, anchor))
+            .chain([signed])
+        {
+            let account = generation.admitted(held, &self.members, signer, anchor)?;
+            anchored(
+                held,
+                generation,
+                reached.get(&account).copied(),
+                &account,
+                signer,
+                anchor,
+            )?;
+            reached.insert(account, u64::from(anchor.length));
+            admitted.push((*signer, account));
+        }
+        self.reached = reached;
+        for (signer, account) in admitted {
+            generation.signers.insert(signer, account);
         }
         for (member, signer, at) in &self.joining {
             if let Some(by) = generation.signers.get(signer) {
@@ -562,6 +714,12 @@ impl Log {
             return Err(SealError::unadmitted("a member added twice"));
         }
         self.members.insert(member.key, member.kind);
+        if member.kind == Kind::Device && matches!(self.name, Name::Account { .. }) {
+            self.tenure
+                .entry(member.key)
+                .or_default()
+                .push((self.length, u64::MAX));
+        }
         if member.kind == Kind::Device
             && let Some(generation) = self.generations.last_mut()
         {
@@ -575,6 +733,9 @@ impl Log {
             return Err(SealError::unadmitted("a removal of no member"));
         }
         self.members.remove(&member.key);
+        if member.kind == Kind::Device {
+            close(&mut self.tenure, &member.key, self.length);
+        }
         if self
             .coded
             .as_ref()
@@ -800,6 +961,48 @@ impl Log {
     }
 }
 
+/// docs/spec/sync/keys.yaml, Anchored: an audience entry `signer` signed for `account` names a
+/// prefix of that account's log in which it is a device, never shorter than the place of the
+/// account generation `generation` is wrapped at, nor than the length an earlier entry's anchor of
+/// that account `reached`.
+fn anchored(
+    held: &dyn Held,
+    generation: &Generation,
+    reached: Option<u64>,
+    account: &Digest,
+    signer: &[u8; 32],
+    anchor: &Anchor,
+) -> Result<(), SealError> {
+    let log = held
+        .account(account)
+        .filter(|log| log.root == *account)
+        .ok_or_else(|| SealError::unadmitted("an audience entry's signer"))?;
+    log.anchors(anchor, signer)?;
+    let length = u64::from(anchor.length);
+    let keyed = generation
+        .accounts
+        .get(account)
+        .and_then(|recipient| wrapped_at(held, account, recipient))
+        .map_or_default(|wrapped| wrapped.at);
+    if length < keyed || reached.is_some_and(|reached| length < reached) {
+        return Err(SealError::unadmitted(
+            "an anchor behind its account's place in the log",
+        ));
+    }
+    Ok(())
+}
+
+/// Ends `device`'s current span of membership at `place`.
+fn close(tenure: &mut BTreeMap<[u8; 32], Vec<(u64, u64)>>, device: &[u8; 32], place: u64) {
+    if let Some(span) = tenure
+        .get_mut(device)
+        .and_then(|spans| spans.last_mut())
+        .filter(|span| span.1 == u64::MAX)
+    {
+        span.1 = place;
+    }
+}
+
 const fn order(recipient: &Recipient) -> ([u8; 32], u8) {
     (recipient.member.key, recipient.member.kind as u8)
 }
@@ -869,15 +1072,23 @@ fn sender_message(
 }
 
 impl Entry {
-    /// An entry `device` signs at `prev`, its op's names bounded.
+    /// An entry `device` signs at `prev`, its op's names bounded: an audience's anchored to the
+    /// device's account log as it holds it, an account's anchored to none
+    /// (docs/spec/sync/keys.yaml, Anchored).
     ///
     /// # Errors
     /// A name past Convex's bounds, `limitExceeded`.
-    pub fn signed(device: &Device, prev: Digest, op: Op) -> Result<Self, SealError> {
+    pub fn signed(
+        device: &Device,
+        prev: Digest,
+        anchor: Option<Anchor>,
+        op: Op,
+    ) -> Result<Self, SealError> {
         bounded(&op)?;
         let body = Body {
             prev,
             signer: device.key(),
+            anchor,
             op,
         };
         let signature = device.sign(&Message::new(SIGNED_ENTRY, &mut |out| body.encode(out))?);

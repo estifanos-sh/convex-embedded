@@ -167,6 +167,7 @@ fn owing(entropy: &mut Entropy, linked: &mut Linked) -> Result<(), String> {
     let sabotage = Entry::signed(
         &account.device,
         prev,
+        None,
         Op::Linked {
             key: other,
             nonce,
@@ -203,6 +204,7 @@ fn spent(entropy: &mut Entropy, linked: &mut Linked) -> Result<(), String> {
     let add = Entry::signed(
         &link,
         tip(&account.log)?,
+        None,
         Op::Add {
             member: Member {
                 kind: Kind::Device,
@@ -225,6 +227,7 @@ fn spent(entropy: &mut Entropy, linked: &mut Linked) -> Result<(), String> {
     let recovered = Entry::signed(
         &account.device,
         tip(&log)?,
+        None,
         Op::Add {
             member: Member {
                 kind: Kind::Recovery,
@@ -238,6 +241,7 @@ fn spent(entropy: &mut Entropy, linked: &mut Linked) -> Result<(), String> {
     let reset = Entry::signed(
         &recovery,
         tip(&log)?,
+        None,
         Op::Reset {
             keep: account.device.key(),
         },
@@ -254,6 +258,7 @@ fn spent(entropy: &mut Entropy, linked: &mut Linked) -> Result<(), String> {
         Entry::signed(
             &account.device,
             tip(&log)?,
+            None,
             Op::Linked {
                 key: fresh,
                 nonce,

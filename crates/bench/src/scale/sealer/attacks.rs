@@ -501,6 +501,7 @@ fn unreadable(vault: &mut Vault) -> Result<KeyringEntry, String> {
     let entry = Entry::signed(
         &signer.device,
         head(&vault.deployment)?,
+        Some(signer.anchor().map_err(fail)?),
         Op::Add {
             member: Member {
                 kind: Kind::Account,
@@ -539,6 +540,7 @@ fn misnamed(seed: Digest, n: usize) -> Result<u64, String> {
     let entry = Entry::signed(
         &signer.device,
         prev,
+        Some(signer.anchor().map_err(fail)?),
         Op::Key {
             id: *key.id(),
             recipient: *key.holder().map_err(fail)?.public(),
@@ -653,6 +655,7 @@ fn named(seed: Digest, n: usize) -> Result<u64, String> {
     let entry = Entry::signed(
         &vault.owner.device,
         head(&vault.deployment)?,
+        Some(vault.owner.anchor().map_err(fail)?),
         Op::Named {
             row: "another".to_owned(),
         },
@@ -710,6 +713,7 @@ fn recovery(seed: Digest) -> Result<(u64, u64), SealError> {
     let mut log = vec![Entry::signed(
         &device,
         [0; 32],
+        None,
         Op::Root {
             name: Name::Account {
                 user: "thief".to_owned(),
@@ -730,6 +734,7 @@ fn recovery(seed: Digest) -> Result<(u64, u64), SealError> {
         log.push(Entry::signed(
             &device,
             prev,
+            None,
             Op::Add {
                 member: Member {
                     kind: Kind::Recovery,

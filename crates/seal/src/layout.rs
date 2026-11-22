@@ -272,9 +272,30 @@ impl Op {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct Anchor {
+    pub length: u32,
+    pub tip: [u8; 32],
+}
+
+impl Anchor {
+    pub fn encode(&self, out: &mut Writer) {
+        out.u32(self.length);
+        out.raw(&self.tip);
+    }
+
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self {
+            length: input.u32()?,
+            tip: input.array::<32>()?,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct Body {
     pub prev: [u8; 32],
     pub signer: [u8; 32],
+    pub anchor: Option<Anchor>,
     pub op: Op,
 }
 
@@ -282,6 +303,9 @@ impl Body {
     pub fn encode(&self, out: &mut Writer) {
         out.raw(&self.prev);
         out.raw(&self.signer);
+        out.option(self.anchor.as_ref(), &mut |out, v0| {
+            v0.encode(out);
+        });
         self.op.encode(out);
     }
 
@@ -289,6 +313,7 @@ impl Body {
         Ok(Self {
             prev: input.array::<32>()?,
             signer: input.array::<32>()?,
+            anchor: input.option(&mut |input| Anchor::decode(input))?,
             op: Op::decode(input)?,
         })
     }

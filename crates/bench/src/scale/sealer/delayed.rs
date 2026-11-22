@@ -308,11 +308,120 @@ fn lagging(seed: Digest, n: usize, dir: &Path) -> Result<Lagging, String> {
     })
 }
 
+/// What `k` removals member0's device owes of users whose `Add` never came, their membership rows
+/// gone from the deployment, left: the owed memberships and pending deletes its first turn and its
+/// next looked at, the removals still owed and the deletes kept pending after them, and the
+/// `Remove`s it appended once the log ordered an `Add` of one of those users.
+#[derive(Clone, Copy, Default)]
+struct Dead {
+    first: u64,
+    next: u64,
+    owed: u64,
+    pending: u64,
+    removed: u64,
+}
+
+/// docs/spec/sync/keys.yaml, Added: member0's device deleted `k` membership rows of the vault whose
+/// inserting devices never appended their `Add`, and the deployment answered the membership table
+/// with none of them; it takes two turns, then the owner's device adds one of those users.
+fn dead(seed: Digest, k: usize, dir: &Path) -> Result<Dead, String> {
+    let vault_row = super::super::store::numbered_id(234, k);
+    let mut v = vault(seed, &vault_row, 10)?;
+    let ghost = Account::new(&mut v.entropy, "ghost0").map_err(fail)?;
+    ghost
+        .held(&mut v.entropy, false, &mut v.held)
+        .map_err(fail)?;
+    let root = v.deployment.root;
+    let mut rotated = Rotated {
+        logs: BTreeMap::from([(
+            root,
+            Deployment {
+                root,
+                entries: v.deployment.entries.clone(),
+            },
+        )]),
+        wraps: Vec::new(),
+        senders: Vec::new(),
+    };
+    let audience = (TABLE, vault_row.as_str());
+    let accounts: Vec<&Account> = std::iter::once(&v.owner)
+        .chain(v.others.iter())
+        .chain(std::iter::once(&ghost))
+        .collect();
+    let deleter = v.others.first().ok_or("an audience of no members")?;
+    let held = member(
+        &mut v.entropy,
+        deleter,
+        Some(&v.owner),
+        &accounts,
+        &v.held,
+        (root, &v.key),
+    )?;
+    let store = (|| -> Result<EmbeddedStore, StorageError> {
+        let store = blank(dir, &format!("scale-sealer-dead-{k}"))?;
+        let rows = vec![delivered(TABLE, &vault_row, &[])];
+        store.remote().page().write(RemotePageWrite {
+            withheld: Vec::new(),
+            subscription: "vaults".to_owned(),
+            members: Membership::Whole(
+                rows.iter()
+                    .map(|row| RemoteMember {
+                        table: row.table.clone(),
+                        server_document_id: row.server_document_id.clone(),
+                    })
+                    .collect(),
+            ),
+            projections: rows,
+            holdings: Vec::new(),
+            files: Vec::new(),
+            received_time: 1,
+            results: Vec::new(),
+            kept: false,
+            stands: false,
+            observed: None,
+            read_at: None,
+            tails: Vec::new(),
+        })?;
+        store.keyrings().keep("bench", &held)?;
+        Ok(store)
+    })()
+    .map_err(|error| error.to_string())?;
+    let mut removing = Sealing::reopen(&deleter.seed, "member0", &store, deleter.seed)?;
+    for at in 0..k {
+        let row = super::super::store::numbered_id(235, at);
+        removing.owe(audience, &format!("ghost{at}"), (MEMBERS, &row), true);
+    }
+    let walked = |device: &Sealing| device.owing() + device.pruned();
+    let mut counted = Dead::default();
+    let before = walked(&removing);
+    removing.turn(&store)?;
+    counted.first = walked(&removing) - before;
+    let before = walked(&removing);
+    removing.turn(&store)?;
+    counted.next = walked(&removing) - before;
+    counted.owed = u64::try_from(removing.owed()).unwrap_or(u64::MAX);
+    counted.pending = u64::try_from(removing.pending()).unwrap_or(u64::MAX);
+    rotated.ordered(&mut removing, None)?;
+
+    let mut late = Sealing::load(&v.owner.seed, "owner", copied(&v.held))?;
+    late.add(audience, "ghost0", ghost.root().map_err(fail)?, false)?;
+    rotated.ordered(&mut late, None)?;
+    if let Some(log) = rotated.logs.get(&root) {
+        log.served(&mut removing);
+    }
+    let before = removes(&rotated, &root)?;
+    removing.turn(&store)?;
+    rotated.ordered(&mut removing, None)?;
+    counted.removed = removes(&rotated, &root)? - before;
+    Ok(counted)
+}
+
 /// The delayed adds' gates and counted lines, and whether they hold.
 pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
     let dir = std::env::temp_dir().join("device-harness");
     let (small, large) = (delayed([40; 32], 10, &dir)?, delayed([41; 32], 100, &dir)?);
     let (behind, far) = (lagging([42; 32], 10, &dir)?, lagging([43; 32], 100, &dir)?);
+    let (few, many) = (dead([44; 32], 10, &dir)?, dead([45; 32], 100, &dir)?);
     let mut pass = true;
     for (item, unit, at, bound, held) in [
         (
@@ -335,6 +444,18 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
             (behind.exposed, far.exposed),
             "= 0: nothing sealed under a generation the deleted user holds, and the Remove appended",
             behind.exposed == 0 && far.exposed == 0 && behind.removed == 1 && far.removed == 1,
+        ),
+        (
+            "sealer: n removals owed of users whose Add never came, their rows gone from the deployment, the turn after",
+            "looked at",
+            (few.next, many.next),
+            "= 0: each kept a pending delete its log's moves look at, and the Remove appended once an Add is ordered",
+            few.next == 0
+                && many.next == 0
+                && few.owed == 0
+                && many.owed == 0
+                && few.removed == 1
+                && many.removed == 1,
         ),
     ] {
         pass &= held;
@@ -361,5 +482,11 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
         behind.removed,
         far.removed,
     ));
+    for (k, at) in [(10, few), (100, many)] {
+        lines.push(format!(
+            "sealer: {k} removals owed of users whose Add never came: owes and deletes looked at, the first turn {}, the next {}; still owed {}, kept pending {}; Removes appended once one user's Add was ordered {}",
+            at.first, at.next, at.owed, at.pending, at.removed,
+        ));
+    }
     Ok(pass)
 }

@@ -110,12 +110,13 @@ export class Keyrings {
             : op.op === "reset"
               ? op.keep
               : undefined;
-      const moves =
-        member !== undefined &&
+      const attributed =
+        (member !== undefined || op.op === "key") &&
         (op.op === "root" || (await this.#signs(head, call.principal, entry.body.signer)));
+      const moves = member !== undefined && attributed;
       if (moves && op.op === "reset") await joined.dismiss(head._id, entry.body.signer);
       if (moves && op.op === "remove") await joined.leave(head._id, op.member.key);
-      const generation = op.op === "key" ? Hex.encode(op.id) : undefined;
+      const generation = op.op === "key" && attributed ? Hex.encode(op.id) : undefined;
       if (generation !== undefined && key !== undefined) superseded.add(key);
       if (moves && op.op === "remove" && key !== undefined)
         await this.#unwrap(ctx, head._id, key, Hex.encode(op.member.key));

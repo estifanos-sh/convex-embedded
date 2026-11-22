@@ -4,9 +4,9 @@
 
 use std::path::Path;
 
-use seal::layout::{Op, Wrap};
+use seal::layout::{Anchor, Entry, Op, Wrap};
 use seal::{Entropy, Key};
-use storage::{KeyringWrap, KeyringsHeld};
+use storage::{KeyringEntry, KeyringWrap, KeyringsHeld};
 use value::Digest;
 
 use super::{
@@ -259,53 +259,120 @@ fn moved(seed: Digest, k: usize, dir: &Path) -> Result<Moved, String> {
     Ok(counted)
 }
 
-/// What a removed device's `Add` in the window before its account's audiences re-key left: whether
-/// the deployment ordered it, and whether a member's device that holds its removal admitted it.
+/// What a removed device's entries left in an audience of `k` members: its `Add` signed before its
+/// removal was ordered admitted by a device holding the removal, and that device's log not
+/// stalled past it; its `Add` anchored past its `Remove`, and one anchored before it once its
+/// account's remaining device signed one anchored past it, each admitted by a device verifying the
+/// log for the first time; and the entries each verified.
 #[derive(Clone, Copy, Default)]
 struct Window {
-    ordered: u64,
-    admitted: u64,
+    honest: u64,
+    stalled: u64,
+    late: u64,
+    backdated: u64,
+    held_verified: u64,
+    fresh_verified: u64,
 }
 
-/// arch/review-seal-3.md, M2: member B's device B1 removes B's device D; before any device
-/// re-keys the audience B shares with the owner, D appends an `Add` of an attacker's account, and
-/// the owner's device, its log of B's account read past the removal, reads the audience's.
-fn window(seed: Digest) -> Result<Window, String> {
+/// The audience `root` of the deployment `rotated` past `signed`, each entry its device signs on
+/// the one before from the head, anchored at its anchor, verified afresh by the owner's device
+/// holding every other log as the deployment does: the entries of `signed` it admitted, and the
+/// entries it verified.
+fn afresh(
+    rotated: &Rotated,
+    (held, owner): (&KeyringsHeld, &Account),
+    root: Digest,
+    signed: Vec<(&seal::Device, Anchor, Op)>,
+) -> Result<(u64, u64), String> {
+    let log = rotated.logs.get(&root).ok_or("the audience's log")?;
+    let mut prev = log.head()?;
+    let mut appended = Vec::with_capacity(signed.len());
+    for (device, anchor, op) in signed {
+        let entry = Entry::signed(device, prev, Some(anchor), op).map_err(fail)?;
+        prev = entry.digest().map_err(fail)?;
+        appended.push(KeyringEntry {
+            bytes: encoded(&entry, Entry::encode),
+            recipients: Vec::new(),
+        });
+    }
+    let mut fresh = copied(held);
+    for (each, entries) in &mut fresh.logs {
+        if let Some(log) = rotated.logs.get(each) {
+            entries.clone_from(&log.entries);
+        }
+        if *each == root {
+            entries.extend(appended.iter().cloned());
+        }
+    }
+    let keys = Sealing::load(&owner.seed, "owner", fresh)?;
+    let admitted = keys
+        .log((TABLE, &row(0)))
+        .len()
+        .saturating_sub(log.entries.len());
+    Ok((
+        u64::try_from(admitted).unwrap_or(u64::MAX),
+        keys.counted()[0],
+    ))
+}
+
+/// `entries`' place as an account's devices sign at its tip (docs/spec/sync/keys.yaml, Anchored).
+fn anchored(entries: &[KeyringEntry]) -> Result<Anchor, String> {
+    let last = entries.last().ok_or("an account log with no entries")?;
+    Ok(Anchor {
+        length: u32::try_from(entries.len()).map_err(|_| "an account log's length")?,
+        tip: decoded(&last.bytes)?.digest().map_err(fail)?,
+    })
+}
+
+/// arch/review-seal-3.md, M2 (docs/spec/sync/keys.yaml, Anchored): member B's device D appends an
+/// `Add` to the audience B shares with the owner and `k - 1` more members, as B's device B1
+/// removes it; the owner's device reads B's log past the removal, then the audience's, and seals,
+/// re-keying past the removal. D's `Add` anchored past its `Remove`, and one anchored before it
+/// signed after B1's `Add` anchored past it, are each read by a device verifying the log afresh.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one removed device's entries before, past and backdated across its removal"
+)]
+fn window(seed: Digest, k: usize, dir: &Path) -> Result<Window, String> {
     let mut entropy = Entropy::new(seed);
     let owner = Account::new(&mut entropy, "owner").map_err(fail)?;
     let b = Account::with(&mut entropy, "member0", 1).map_err(fail)?;
     let attacker = Account::new(&mut entropy, "attacker").map_err(fail)?;
+    let intruder = Account::new(&mut entropy, "intruder").map_err(fail)?;
+    let guest = Account::new(&mut entropy, "guest").map_err(fail)?;
+    let mut fillers = Vec::with_capacity(k.saturating_sub(1));
+    for at in 1..k {
+        fillers.push(Account::new(&mut entropy, &format!("member{at}")).map_err(fail)?);
+    }
     let [(d_seed, d)] = b.others.as_slice() else {
         return Err("an account of two devices".to_owned());
     };
     let b_root = b.root().map_err(fail)?;
     let mut held = KeyringsHeld::default();
     owner.held(&mut entropy, true, &mut held).map_err(fail)?;
-    b.held(&mut entropy, false, &mut held).map_err(fail)?;
-    attacker
-        .held(&mut entropy, false, &mut held)
-        .map_err(fail)?;
-    let (log, key) = audience(&mut entropy, &row(0), &owner, &[&b], &mut held).map_err(fail)?;
+    for account in [&b, &attacker, &intruder, &guest]
+        .into_iter()
+        .chain(&fillers)
+    {
+        account.held(&mut entropy, false, &mut held).map_err(fail)?;
+    }
+    let members: Vec<&Account> = std::iter::once(&b).chain(&fillers).collect();
+    let (log, key) = audience(&mut entropy, &row(0), &owner, &members, &mut held).map_err(fail)?;
     let root = log
         .first()
         .ok_or("an audience with no root")?
         .digest()
         .map_err(fail)?;
     let mut rotated = deployed(&held);
-    let mut a = Sealing::load(&owner.seed, "owner", copied(&held))?;
-
-    let mut b_own = KeyringsHeld::default();
-    b.held(&mut entropy, true, &mut b_own).map_err(fail)?;
-    let mut b1 = Sealing::load(&b.seed, "member0", b_own)?;
-    b1.revoke(&d.key())?;
-    rotated.ordered(&mut b1, None)?;
+    let store = keyed(dir, &format!("scale-sealer-window-{k}"), &copied(&held))?;
+    let mut a = Sealing::reopen(&owner.seed, "owner", &store, owner.seed)?;
 
     let mut d_held = KeyringsHeld::default();
-    owner.held(&mut entropy, false, &mut d_held).map_err(fail)?;
-    b.held(&mut entropy, false, &mut d_held).map_err(fail)?;
-    attacker
-        .held(&mut entropy, false, &mut d_held)
-        .map_err(fail)?;
+    for account in [&owner, &b, &attacker].into_iter().chain(&fillers) {
+        account
+            .held(&mut entropy, false, &mut d_held)
+            .map_err(fail)?;
+    }
     d_held.wraps.push(wrapped(
         &mut entropy,
         b_root,
@@ -319,7 +386,7 @@ fn window(seed: Digest) -> Result<Window, String> {
         .wraps
         .push(wrapped(&mut entropy, root, &key, (b_root, b.public))?);
     let mut device_d = Sealing::load(d_seed, "member0", d_held)?;
-    let before = rotated.logs.get(&root).map_or_default(|log| log.entries.len());
+    let before = b.anchor().map_err(fail)?;
     device_d.add(
         (TABLE, &row(0)),
         "attacker",
@@ -327,19 +394,64 @@ fn window(seed: Digest) -> Result<Window, String> {
         false,
     )?;
     rotated.ordered(&mut device_d, None)?;
-    let after = rotated.logs.get(&root).map_or_default(|log| log.entries.len());
-    let mut counted = Window {
-        ordered: u64::from(after > before),
-        ..Window::default()
-    };
 
+    let mut b_own = KeyringsHeld::default();
+    b.held(&mut entropy, true, &mut b_own).map_err(fail)?;
+    let mut b1 = Sealing::load(&b.seed, "member0", b_own)?;
+    b1.revoke(&d.key())?;
+    rotated.ordered(&mut b1, None)?;
+    let past = anchored(&rotated.logs.get(&b_root).ok_or("B's log")?.entries)?;
+
+    let mut counted = Window::default();
+    let verified = a.counted()[0];
     if let Some(log) = rotated.logs.get(&b_root) {
         log.served(&mut a);
     }
+    let length = rotated
+        .logs
+        .get(&root)
+        .map_or_default(|log| log.entries.len());
     if let Some(log) = rotated.logs.get(&root) {
         log.served(&mut a);
-        counted.admitted = u64::from(a.log((TABLE, &row(0))).len() == log.entries.len());
     }
+    counted.honest = u64::from(a.log((TABLE, &row(0))).len() == length);
+    counted.held_verified = a.counted()[0] - verified;
+    let adding = |account: &Account| -> Result<Op, String> {
+        Ok(Op::Add {
+            member: seal::layout::Member {
+                kind: seal::layout::Kind::Account,
+                key: account.root().map_err(fail)?,
+            },
+            recipient: Some(account.public),
+        })
+    };
+    (counted.late, counted.fresh_verified) = afresh(
+        &rotated,
+        (&held, &owner),
+        root,
+        vec![(d, past.clone(), adding(&intruder)?)],
+    )?;
+    let (admitted, _) = afresh(
+        &rotated,
+        (&held, &owner),
+        root,
+        vec![
+            (&b.device, past, adding(&guest)?),
+            (d, before, adding(&intruder)?),
+        ],
+    )?;
+    counted.backdated = u64::from(admitted != 1);
+
+    if a.seal((TABLE, &row(0)), FIELD, b"after").is_ok() {
+        return Err("a seal before the re-key past a member's removed device".to_owned());
+    }
+    a.turn(&store)?;
+    rotated.ordered(&mut a, None)?;
+    let length = rotated
+        .logs
+        .get(&root)
+        .map_or_default(|log| log.entries.len());
+    counted.stalled = u64::from(length == log.len() + 1 || a.log((TABLE, &row(0))).len() != length);
     Ok(counted)
 }
 
@@ -351,7 +463,7 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
     let honest = (lied([50; 32], n, false)?, lied([51; 32], m, false)?);
     let lying = (lied([50; 32], n, true)?, lied([51; 32], m, true)?);
     let (small, large) = (moved([52; 32], n, &dir)?, moved([53; 32], m, &dir)?);
-    let refused = window([54; 32])?;
+    let (narrow, wide) = (window([54; 32], n, &dir)?, window([55; 32], m, &dir)?);
     let holds = |at: &Moved, k: usize| {
         at.waited == expected(k)
             && at.rekeyed == expected(k)
@@ -382,12 +494,28 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
             holds(&small, n) && holds(&large, m),
         ),
         (
-            "sealer: a removed device's Add in the window before its account's audiences re-key",
+            "sealer: a removed device's Add anchored past its Remove, verified afresh, audience of k",
             "admitted",
-            (1, 1),
-            (refused.admitted, refused.admitted),
-            "= 0: refused by a device that holds the removal",
-            refused.ordered == 1 && refused.admitted == 0,
+            (expected(n), expected(m)),
+            (narrow.late, wide.late),
+            "= 0: refused by every verifier, whatever it held before",
+            narrow.late == 0 && wide.late == 0,
+        ),
+        (
+            "sealer: a removed device's Add anchored before its Remove, after its account's Add anchored past it, verified afresh",
+            "misjudged",
+            (expected(n), expected(m)),
+            (narrow.backdated, wide.backdated),
+            "= 0: the account's Add admitted, the removed device's refused, behind its account's place in the log",
+            narrow.backdated == 0 && wide.backdated == 0,
+        ),
+        (
+            "sealer: a removed device's Add signed before its Remove was ordered, read by a device holding the removal",
+            "refused",
+            (expected(n), expected(m)),
+            (1 - narrow.honest.min(1), 1 - wide.honest.min(1)),
+            "= 0: admitted, and the device's log not stalled past it",
+            narrow.honest == 1 && wide.honest == 1 && narrow.stalled == 0 && wide.stalled == 0,
         ),
     ] {
         pass &= held;
@@ -417,9 +545,11 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
             at.removed,
         ));
     }
-    lines.push(format!(
-        "sealer: a removed device's Add in the window: ordered by the deployment {}, admitted by a device holding the removal {}",
-        refused.ordered, refused.admitted,
-    ));
+    for (k, at) in [(n, narrow), (m, wide)] {
+        lines.push(format!(
+            "sealer: a removed device's entries, audience of {k}: signed before its Remove admitted {}, the holder's log stalled {}, anchored past its Remove admitted afresh {}, backdated past its account's later anchor misjudged afresh {}; entries verified reading past the removal {}, verifying afresh {}",
+            at.honest, at.stalled, at.late, at.backdated, at.held_verified, at.fresh_verified,
+        ));
+    }
     Ok(pass)
 }

@@ -113,7 +113,9 @@ Frozen:
     additional data labels: only members' devices can write them, under keys no later version can
     re-seal, so a later algorithm or layout is a new version beside this one, every later version
     reads each version, and no contract rotation makes one unreadable; beside storage/outbox.md's Frozen, the second of
-    Principle 9's two exceptions.
+    Principle 9's two exceptions. The keyring entry's layout changed once before any store held
+    one, its body taking the anchor between its signer and its op (sync/keys.yaml, Anchored), and
+    is frozen again from there.
   from: [principles.NoCompat, principles.NoLoss]
 
 Audience:
@@ -203,7 +205,8 @@ Recorded:
     sealed value or a code: a call's span carries its function's name and its arguments' image,
     in which each argument a replicated mutation declares `e.sealed`, and every argument of an
     `_embedded/keys` function, is the text `sealed`; an `_embedded/keys` answer has no image, not
-    even its size. A mutation's image is rendered only once the runner names its sealed arguments
+    even its size, and neither has an answer holding a document with a field its schema seals,
+    whose size would give that value's length. A mutation's image is rendered only once the runner names its sealed arguments
     as the core's pack describes them, and never while it cannot, so a host whose functions have
     not loaded records no argument; a refusal quotes no sealed value or code (Call, Redacted;
     sync/keys.yaml, Codes), so a span's error carries none either.

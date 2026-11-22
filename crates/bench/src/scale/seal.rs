@@ -11,7 +11,7 @@
 
 use std::collections::BTreeMap;
 
-use seal::layout::{Entry, Kind, Link, Member, Name, Op, Sender, Wrap};
+use seal::layout::{Anchor, Entry, Kind, Link, Member, Name, Op, Sender, Wrap};
 use seal::{
     Bound, Code, Device, Entropy, HANDLE, Held, KEY_ID, Key, Log, Place, Recipient, SealError,
 };
@@ -79,11 +79,33 @@ impl Acts {
     }
 
     fn entry(&mut self, device: &Device, log: &mut Vec<Entry>, op: Op) -> Result<(), SealError> {
+        self.signed(device, None, log, op)
+    }
+
+    /// An audience's entry, anchored to its signer's account log (docs/spec/sync/keys.yaml,
+    /// Anchored).
+    fn audience(
+        &mut self,
+        device: &Device,
+        anchor: Anchor,
+        log: &mut Vec<Entry>,
+        op: Op,
+    ) -> Result<(), SealError> {
+        self.signed(device, Some(anchor), log, op)
+    }
+
+    fn signed(
+        &mut self,
+        device: &Device,
+        anchor: Option<Anchor>,
+        log: &mut Vec<Entry>,
+        op: Op,
+    ) -> Result<(), SealError> {
         let prev = match log.last() {
             Some(last) => last.digest()?,
             None => [0; 32],
         };
-        let entry = Entry::signed(device, prev, op)?;
+        let entry = Entry::signed(device, prev, anchor, op)?;
         self.count.sign += 1;
         self.count.bytes(entry.size());
         log.push(entry);
@@ -199,6 +221,19 @@ struct Account {
 }
 
 impl Account {
+    /// Its log's place as its devices sign an audience entry (docs/spec/sync/keys.yaml, Anchored).
+    fn anchor(&self) -> Result<Anchor, SealError> {
+        Ok(Anchor {
+            length: u32::try_from(self.log.len())
+                .map_err(|_| SealError::malformed("an account log's length"))?,
+            tip: self
+                .log
+                .last()
+                .ok_or_else(|| SealError::malformed("an account with no log"))?
+                .digest()?,
+        })
+    }
+
     fn root(&self) -> Result<Digest, SealError> {
         self.log
             .first()
@@ -485,8 +520,9 @@ impl Audience {
     ) -> Result<Self, SealError> {
         let signer = &members[0].devices[0];
         let mut log = Vec::new();
-        acts.entry(
+        acts.audience(
             signer,
+            members[0].anchor()?,
             &mut log,
             Op::Root {
                 name: Name::Audience {
@@ -500,8 +536,9 @@ impl Audience {
             },
         )?;
         for member in &members[1..] {
-            acts.entry(
+            acts.audience(
                 signer,
+                members[0].anchor()?,
                 &mut log,
                 Op::Add {
                     member: Member {
@@ -515,7 +552,7 @@ impl Audience {
         let root = log[0].digest()?;
         let recipients = Self::recipients(members)?;
         let (key, op) = acts.key(&root, None, &recipients)?;
-        acts.entry(signer, &mut log, op)?;
+        acts.audience(signer, members[0].anchor()?, &mut log, op)?;
         let mut wraps = BTreeMap::new();
         for each in &recipients {
             wraps.insert(each.member.key, acts.wrap(&root, &each.recipient, &key)?);
@@ -533,13 +570,13 @@ impl Audience {
     fn rekey(
         &mut self,
         acts: &mut Acts,
-        signer: &Device,
+        (signer, anchor): (&Device, Anchor),
         members: &[&Account],
     ) -> Result<(), SealError> {
         let root = self.root()?;
         let recipients = Self::recipients(members)?;
         let (key, op) = acts.key(&root, Some(&self.key), &recipients)?;
-        acts.entry(signer, &mut self.log, op)?;
+        acts.audience(signer, anchor, &mut self.log, op)?;
         acts.count.appends += 1;
         self.wraps.clear();
         for each in &recipients {
@@ -711,8 +748,9 @@ fn team(seed: Digest, members: usize, writers: usize, notes: usize) -> Result<Si
         1,
     )?;
     let mut log = team.log.clone();
-    acts.entry(
+    acts.audience(
         creator,
+        accounts[0].anchor()?,
         &mut log,
         Op::Add {
             member: Member {
@@ -730,8 +768,9 @@ fn team(seed: Digest, members: usize, writers: usize, notes: usize) -> Result<Si
     kept.extend(&log, &held)?;
     let early = acts.sender(&joiner.devices[0], &root, (&generation.0, &generation.1))?;
     let mut bare = team.log.clone();
-    acts.entry(
+    acts.audience(
         creator,
+        accounts[0].anchor()?,
         &mut bare,
         Op::Add {
             member: Member {
@@ -810,8 +849,13 @@ fn team(seed: Digest, members: usize, writers: usize, notes: usize) -> Result<Si
         kind: Kind::Account,
         key: joiner.root()?,
     };
-    acts.entry(creator, &mut team.log, Op::Remove { member: remove })?;
-    team.rekey(&mut acts, creator, &everyone)?;
+    acts.audience(
+        creator,
+        accounts[0].anchor()?,
+        &mut team.log,
+        Op::Remove { member: remove },
+    )?;
+    team.rekey(&mut acts, (creator, accounts[0].anchor()?), &everyone)?;
     out.push(("remove a member", acts.count));
     held.recipients
         .insert(*team.key.id(), team.recipients.clone());
@@ -822,7 +866,7 @@ fn team(seed: Digest, members: usize, writers: usize, notes: usize) -> Result<Si
     let gone = accounts[0].revoke(&mut acts)?;
     let everyone: Vec<&Account> = accounts.iter().collect();
     let signer = &accounts[0].devices[0];
-    team.rekey(&mut acts, signer, &everyone)?;
+    team.rekey(&mut acts, (signer, accounts[0].anchor()?), &everyone)?;
     out.push(("remove a device", acts.count));
     let creator = held
         .accounts
@@ -909,8 +953,9 @@ fn team(seed: Digest, members: usize, writers: usize, notes: usize) -> Result<Si
         kind: Kind::Sealer,
         key: sealer.key(),
     };
-    acts.entry(
+    acts.audience(
         signer,
+        accounts[0].anchor()?,
         &mut team.log,
         Op::Add {
             member: named.clone(),
@@ -919,8 +964,13 @@ fn team(seed: Digest, members: usize, writers: usize, notes: usize) -> Result<Si
     )?;
     kept.extend(&team.log, &held)?;
     let record_before = acts.sender(&sealer, &root, (&generation.0, &generation.1))?;
-    acts.entry(signer, &mut team.log, Op::Remove { member: named })?;
-    team.rekey(&mut acts, signer, &everyone)?;
+    acts.audience(
+        signer,
+        accounts[0].anchor()?,
+        &mut team.log,
+        Op::Remove { member: named },
+    )?;
+    team.rekey(&mut acts, (signer, accounts[0].anchor()?), &everyone)?;
     held.recipients
         .insert(*team.key.id(), team.recipients.clone());
     kept.extend(&team.log, &held)?;
@@ -958,8 +1008,9 @@ fn team(seed: Digest, members: usize, writers: usize, notes: usize) -> Result<Si
         ),
     ));
     let mut forked = team.log[..kept_length - 1].to_vec();
-    acts.entry(
+    acts.audience(
         &accounts[0].devices[0],
+        accounts[0].anchor()?,
         &mut forked,
         Op::Named {
             row: "k57a2rxtq5ah8sx7cn1n6jd2hd7rprh2".to_owned(),
@@ -975,6 +1026,7 @@ fn team(seed: Digest, members: usize, writers: usize, notes: usize) -> Result<Si
             Entry::signed(
                 &accounts[0].devices[0],
                 [0; 32],
+                Some(accounts[0].anchor()?),
                 Op::Named {
                     row: "k".repeat(38)
                 }
@@ -1008,8 +1060,9 @@ fn team(seed: Digest, members: usize, writers: usize, notes: usize) -> Result<Si
 
     let (reused_key, reused) = first;
     let mut again = team.log.clone();
-    acts.entry(
+    acts.audience(
         &accounts[0].devices[0],
+        accounts[0].anchor()?,
         &mut again,
         Op::Key {
             id: reused_key.0,
@@ -1033,8 +1086,12 @@ fn team(seed: Digest, members: usize, writers: usize, notes: usize) -> Result<Si
         row: row.to_owned(),
     };
     let mut puppet = Vec::new();
-    acts.entry(
+    acts.audience(
         &forger,
+        Anchor {
+            length: 1,
+            tip: [0; 32],
+        },
         &mut puppet,
         Op::Root {
             name: named.clone(),
@@ -1059,7 +1116,15 @@ fn team(seed: Digest, members: usize, writers: usize, notes: usize) -> Result<Si
     }];
     let (forged_key, op) = acts.key(&forged_root, None, &wrapped)?;
     held.recipients.insert(*forged_key.id(), wrapped);
-    acts.entry(&forger, &mut puppet, op)?;
+    acts.audience(
+        &forger,
+        Anchor {
+            length: 1,
+            tip: [0; 32],
+        },
+        &mut puppet,
+        op,
+    )?;
     let forging = forged_log.extend(&puppet, &held);
     refusals.push((
         "a non-member's first key refused, its keyring left with no key",
@@ -1083,8 +1148,9 @@ fn team(seed: Digest, members: usize, writers: usize, notes: usize) -> Result<Si
             .is_ok(),
     ));
     let sealer = acts.device()?;
-    acts.entry(
+    acts.audience(
         device,
+        accounts[1].anchor()?,
         &mut team.log,
         Op::Add {
             member: Member {
@@ -1102,7 +1168,11 @@ fn team(seed: Digest, members: usize, writers: usize, notes: usize) -> Result<Si
     acts.count = Count::default();
     accounts[2].recover(&mut acts)?;
     let everyone: Vec<&Account> = accounts.iter().collect();
-    team.rekey(&mut acts, &accounts[2].devices[0], &everyone)?;
+    team.rekey(
+        &mut acts,
+        (&accounts[2].devices[0], accounts[2].anchor()?),
+        &everyone,
+    )?;
     out.push(("recover on a new phone", acts.count));
     held.accounts
         .get_mut(&accounts[2].root()?)
@@ -1332,7 +1402,7 @@ fn relay(seed: Digest, devices: usize, exchanges: usize) -> Result<Sized, SealEr
     a.revoke(&mut acts)?;
     let signer = &a.devices[0];
     for exchange in &mut all {
-        exchange.rekey(&mut acts, signer, &[&a, &b])?;
+        exchange.rekey(&mut acts, (signer, a.anchor()?), &[&a, &b])?;
     }
     let revoke = acts.count;
     let root = a.root()?;
