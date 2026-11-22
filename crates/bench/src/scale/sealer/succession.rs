@@ -308,11 +308,16 @@ impl Chain {
 
 /// The vault's audience log as `forger`'s device rewrote its tip: an answer that holds another
 /// entry at the kept tip's place, splitting the log (docs/spec/sync/keys.yaml, Split).
-fn split(device: &mut Sealing, vault: &Vault, forger: &Account) -> Result<(), String> {
+fn split(
+    device: &mut Sealing,
+    vault: &Vault,
+    forger: &Account,
+    named: Option<[u8; 32]>,
+) -> Result<(), String> {
     let entries = &vault.deployment.entries;
     let tip = entries.len() - 1;
     let prev = decoded(&entries[tip - 1].bytes)?.digest().map_err(fail)?;
-    let apart = Entry::signed(
+    let mut apart = Entry::signed(
         &forger.device,
         prev,
         Op::Add {
@@ -324,6 +329,9 @@ fn split(device: &mut Sealing, vault: &Vault, forger: &Account) -> Result<(), St
         },
     )
     .map_err(fail)?;
+    if let Some(named) = named {
+        apart.body.signer = named;
+    }
     let mut answered: Vec<Value> = entries
         .iter()
         .enumerate()
@@ -422,8 +430,8 @@ fn race(seed: Digest, n: usize, at: &mut Succeeded) -> Result<(), String> {
         .map_err(|error| format!("the owner sealed nothing before the split: {error}"))?;
     chain.served(&mut owner, "owner");
 
-    split(&mut a, &vault, forger)?;
-    split(&mut b, &vault, forger)?;
+    split(&mut a, &vault, forger, None)?;
+    split(&mut b, &vault, forger, None)?;
     at.before = u64::from(sealed(&mut a, ROW).is_some());
     at.waited = u64::from(waits(&mut a, ROW));
     a.reroot()?;
@@ -609,6 +617,52 @@ fn refused(seed: Digest, n: usize, at: &mut Succeeded) -> Result<(), String> {
     Ok(())
 }
 
+/// arch/review-seal-3.md, M4: member0's device answered a split whose entry in its tip's place
+/// names member1's device as its signer, though another device signed it: whether member0's
+/// successor adds member1, and whether it adds the device that did sign a split's entry.
+fn evidence(seed: Digest, n: usize) -> Result<(u64, u64), String> {
+    let vault = vault(seed, ROW, n)?;
+    let accounts: Vec<&Account> = std::iter::once(&vault.owner)
+        .chain(vault.others.iter())
+        .collect();
+    let [first, second, .., forger] = vault.others.as_slice() else {
+        return Err("an audience of fewer than three members".to_owned());
+    };
+    let mut entropy = seal::Entropy::new(seed);
+    let mut added = [0; 2];
+    for (at, named) in [Some(second.device.key()), None].into_iter().enumerate() {
+        let held = member(
+            &mut entropy,
+            first,
+            Some(&vault.owner),
+            &accounts,
+            &vault.held,
+            (vault.deployment.root, &vault.key),
+        )?;
+        let mut device = Sealing::load(&first.seed, "member0", held)?;
+        split(&mut device, &vault, forger, named)?;
+        device.reroot()?;
+        let wanted = if named.is_some() { second } else { forger };
+        let wanted = wanted.root().map_err(fail)?;
+        for append in appended(&mut device) {
+            let Some(Value::Array(entries)) = append.args.get("entries") else {
+                continue;
+            };
+            for bytes in entries {
+                let Value::Bytes(bytes) = bytes else {
+                    continue;
+                };
+                if let Op::Add { member, .. } = decoded(bytes)?.body.op
+                    && member.key == wanted
+                {
+                    added[at] += 1;
+                }
+            }
+        }
+    }
+    Ok((added[0], added[1]))
+}
+
 fn succeeded(seed: u8, n: usize) -> Result<Succeeded, String> {
     let mut at = Succeeded::default();
     race([seed; 32], n, &mut at)?;
@@ -650,6 +704,21 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
         "= 0, and the trusted control 1",
         refused == (0, 0) && controls,
     ));
+    let forged = (evidence([94; 32], 10)?, evidence([95; 32], 100)?);
+    let kept = forged.0 == (1, 0) && forged.1 == (1, 0);
+    lines.push(super::super::gate(
+        "sealer: a split's evidence naming a member's device it was not signed by",
+        "dropped",
+        "members",
+        (10, 100),
+        (1 - forged.0.0.min(1), 1 - forged.1.0.min(1)),
+        "= 0: the named member added to the successor, the device that signed apart left out",
+        kept,
+    ));
+    lines.push(format!(
+        "sealer: forged split evidence: the named member added to the successor n {} 10n {}; the signer of real evidence added n {} 10n {}",
+        forged.0.0, forged.1.0, forged.0.1, forged.1.1,
+    ));
     for (label, at) in [("n", &sizes.0), ("10n", &sizes.1)] {
         lines.push(format!(
             "sealer: succession at {label}: the split device sealed before its successor {}, waited online {}, sealed under the row's next generation once answered {}; its successor's append {} entries, {} adds, {} wraps, {} bytes encoded; racing appends {} and {}, roots {}, devices sealing under the one successor {}; old and new values the unsplit device opened {}; taken: not on the kept tip {}, adding a non-member {}, by an untrusted creator {}, with no Succeeds {}; the trusted control {}",
@@ -672,5 +741,5 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
             at.trusted,
         ));
     }
-    Ok(held && refused == (0, 0) && controls)
+    Ok(held && refused == (0, 0) && controls && kept)
 }

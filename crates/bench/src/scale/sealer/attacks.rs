@@ -476,7 +476,7 @@ fn pending(seed: Digest, n: usize, attacked: &mut Attacked) -> Result<(), String
         (vault.deployment.root, &vault.key),
     )?;
     let before = sealed(&mut observer, "pending");
-    observer.deleted((TABLE, "pending"), "member0");
+    observer.deleted((TABLE, "pending"), "member0", "");
     attacked.unremoved = u64::from(sealed(&mut observer, "pending").is_some());
     vault.deployment.served(&mut observer);
     let member = Hex::encode(&other.root().map_err(fail)?);

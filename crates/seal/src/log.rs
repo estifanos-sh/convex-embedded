@@ -215,13 +215,15 @@ impl Log {
             labels: BTreeMap::new(),
         };
         for entry in rest {
-            log.append(entry, held)?;
+            log.append(entry, held, false)?;
         }
         Ok(log)
     }
 
     /// Extends a kept log by an answer of it whole: an answer that does not hold this log's tip at
-    /// its length is a split, raised and never replacing it (docs/spec/sync/keys.yaml, Split).
+    /// its length, or that orders past it an audience entry of a device its account's log as held
+    /// has removed, is a split, raised and never replacing it (docs/spec/sync/keys.yaml, Split,
+    /// Generation).
     ///
     /// # Errors
     /// A split, or an entry past the tip [`Self::verify`] refuses.
@@ -235,14 +237,14 @@ impl Log {
             return Err(SealError::split());
         }
         for entry in &answer[kept..] {
-            self.append(entry, held)?;
+            self.append(entry, held, true)?;
         }
         Ok(())
     }
 
     /// Every check an entry's op makes runs before it changes the log, so an entry refused leaves
     /// it as it was (docs/spec/sync/keys.yaml, Split).
-    fn append(&mut self, entry: &Entry, held: &dyn Held) -> Result<(), SealError> {
+    fn append(&mut self, entry: &Entry, held: &dyn Held, fenced: bool) -> Result<(), SealError> {
         if entry.body.prev != self.tip {
             return Err(SealError::unadmitted("an entry out of place"));
         }
@@ -251,7 +253,7 @@ impl Log {
         let tip = entry.digest()?;
         match self.name {
             Name::Account { .. } => self.own(entry)?,
-            Name::Audience { .. } => self.audience(entry, held)?,
+            Name::Audience { .. } => self.audience(entry, held, fenced)?,
         }
         self.tip = tip;
         self.length += 1;
@@ -392,13 +394,31 @@ impl Log {
     /// An audience's entry: signed by a device its newest generation admits for an account still a
     /// member (docs/spec/sync/keys.yaml, Generation); entries before its first `Key` are admitted
     /// under that key's generation.
-    fn audience(&mut self, entry: &Entry, held: &dyn Held) -> Result<(), SealError> {
+    /// The member account an audience entry's signer signs for at the newest generation, none
+    /// before the first; `fenced`, past the tip a device held, refused once the log it holds of
+    /// that account has removed the signer (docs/spec/sync/keys.yaml, Generation).
+    fn signer(
+        &self,
+        held: &dyn Held,
+        signer: &[u8; 32],
+        fenced: bool,
+    ) -> Result<Option<Digest>, SealError> {
+        let Some(generation) = self.generations.last() else {
+            return Ok(None);
+        };
+        let account = generation.admitted(held, &self.members, signer)?;
+        match held.account(&account) {
+            Some(log) if fenced && log.members.get(signer) != Some(&Kind::Device) => Err(
+                SealError::unadmitted("an entry of a device its account removed"),
+            ),
+            _ => Ok(Some(account)),
+        }
+    }
+
+    fn audience(&mut self, entry: &Entry, held: &dyn Held, fenced: bool) -> Result<(), SealError> {
         let signer = entry.body.signer;
         let newest = self.generations.len().checked_sub(1);
-        let account = match self.generations.last() {
-            Some(generation) => Some(generation.admitted(held, &self.members, &signer)?),
-            None => None,
-        };
+        let account = self.signer(held, &signer, fenced)?;
         match &entry.body.op {
             Op::Add { member, recipient }
                 if matches!(member.kind, Kind::Account | Kind::Sealer) =>
@@ -706,6 +726,22 @@ impl Log {
         self.pins.contains(root)
     }
 
+    /// The ordinal among the log's `Key` entries of the generation `id`.
+    #[must_use]
+    pub fn ordinal(&self, id: &[u8; KEY_ID]) -> Option<u32> {
+        u32::try_from(*self.ids.get(id)?).ok()
+    }
+
+    /// The public half of `account`'s generation that the audience's generation `id` is wrapped
+    /// to, as its verified `Key` or a signed `Add` names it (docs/spec/sync/keys.yaml, Recipient).
+    #[must_use]
+    pub fn recipient(&self, id: &[u8; KEY_ID], account: &Digest) -> Option<&[u8; 32]> {
+        self.generations
+            .get(*self.ids.get(id)?)?
+            .accounts
+            .get(account)
+    }
+
     /// The generation an envelope names by its ordinal among the log's `Key` entries: its id and
     /// public half (docs/spec/fields/sealed.yaml, Envelope).
     #[must_use]
@@ -865,7 +901,12 @@ impl Entry {
         Ok(Domain::SEAL_ENTRY.hash(spelled.bytes()))
     }
 
-    fn check(&self) -> Result<(), SealError> {
+    /// Verifies the entry's signature strictly, by the signer its body names
+    /// (docs/spec/sync/keys.yaml, Strict).
+    ///
+    /// # Errors
+    /// A signature that does not verify.
+    pub fn check(&self) -> Result<(), SealError> {
         verify(
             &self.body.signer,
             &Message::new(SIGNED_ENTRY, &mut |out| self.body.encode(out))?,

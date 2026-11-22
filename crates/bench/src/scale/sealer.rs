@@ -28,13 +28,16 @@ use storage::{
 use value::{Digest, Hex, Value, Writer};
 
 mod attacks;
+mod delayed;
 mod linked;
 mod moved;
 mod readded;
 mod resent;
+mod rotated;
 mod succession;
 mod texts;
 mod unlocked;
+mod walks;
 
 const TABLE: &str = "vaults";
 const FIELD: (&str, &str) = ("secrets", "salary");
@@ -2759,9 +2762,9 @@ pub(crate) fn run() -> Result<Vec<String>, String> {
     pass &= rotations(&mut lines)?;
     pass &= attacks::run(&mut lines)?;
     pass &= succession::run(&mut lines)?;
-    pass &= linked::run(&mut lines)?;
-    pass &= moved::run(&mut lines)?;
-    pass &= resent::run(&mut lines)?;
+    pass &= linked::run(&mut lines)? & delayed::run(&mut lines)?;
+    pass &= moved::run(&mut lines)? & rotated::run(&mut lines)?;
+    pass &= resent::run(&mut lines)? & walks::run(&mut lines)?;
     pass &= readded::run(&mut lines)? & unlocked::run(&mut lines)?;
     pass &= texts::run(&mut lines);
     for (name, unit, n, m, flat) in rows {

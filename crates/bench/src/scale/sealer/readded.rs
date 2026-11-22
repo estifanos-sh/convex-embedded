@@ -97,7 +97,7 @@ fn readded(seed: Digest, n: usize, dir: &Path) -> Result<Readded, String> {
     )?;
     let mut observer = Sealing::reopen(&other_seed, "member1", &store, other_seed)?;
     observer.keep(&store)?;
-    observer.deleted((TABLE, "readded"), "member0");
+    observer.deleted((TABLE, "readded"), "member0", "");
     let mut observer = restart(observer, &other_seed, "member1", &store, [1; 32])?;
     let restarted = sealed(&mut observer, "readded");
     let mut counted = Readded {
@@ -158,9 +158,13 @@ fn unknown(seed: Digest, n: usize, dir: &Path) -> Result<Unknown, String> {
     )?;
     let mut device = Sealing::reopen(&other_seed, "member1", &store, other_seed)?;
     for at in 0..n {
-        device.deleted((TABLE, &format!("elsewhere{at}")), &format!("invited{at}"));
+        device.deleted(
+            (TABLE, &format!("elsewhere{at}")),
+            &format!("invited{at}"),
+            "",
+        );
     }
-    device.deleted((TABLE, "unknown"), "invited");
+    device.deleted((TABLE, "unknown"), "invited", "");
     device.turn(&store)?;
     let before = device.pruned();
     device.turn(&store)?;

@@ -482,7 +482,7 @@ impl Sealer {
         at: u32,
         handle: [u8; HANDLE],
     ) -> Result<Audiences, Unread> {
-        let own = self.keys.as_ref().and_then(|keys| keys.own(at, handle));
+        let own = self.keys.as_mut().and_then(|keys| keys.own(at, handle));
         if let Some(audience) = own {
             let places = self
                 .fields
