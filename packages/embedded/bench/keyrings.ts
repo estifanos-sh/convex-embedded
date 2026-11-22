@@ -10,7 +10,7 @@ import { Hasher, Hex } from "../src/lib/digest";
 import { Domain } from "../src/lib/domain";
 import { LIMITS } from "../src/lib/limits";
 import { record, text } from "../src/lib/record";
-import { type Kind, type Op, writeEntry } from "../src/lib/sealed";
+import { type Kind, type Member, type Op, writeEntry } from "../src/lib/sealed";
 import { Writer } from "../src/lib/writer";
 import { Calls } from "./linear/convex/calls";
 import { Footprint } from "./linear/footprint";
@@ -320,6 +320,7 @@ export class KeyringsCheck {
         failures.push(`${bound}: the worst re-key failed: ${String(error)}`);
       }
       Object.assign(measured, await this.unattributed(owner, usage, run, failures));
+      Object.assign(measured, await this.edges(owner, usage, run, failures));
     } catch (error) {
       failures.push(`${bound}: an audience at the bound failed: ${String(error)}`);
       return measured;
@@ -399,6 +400,104 @@ export class KeyringsCheck {
       await send(ring.chain(add({ root: Hex.encode(random(32)) })), []);
     } catch (error) {
       failures.push(`${bound}: unattributed Adds at the bound failed: ${String(error)}`);
+    }
+    return measured;
+  }
+
+  /**
+   * {@link Bounded}: a device the component must not trust forms two calls the honest sealer never
+   * sends. A `Remove` of a member and an unattributed `Add` of it in one call leaves the member
+   * named, so the audience holds as many members as the log names and an `Add` past the bound is
+   * refused `limitExceeded`; and an audience's `Remove`s of every member but the owner, with no
+   * `Key` in the call, fit Convex's index ranges, the wraps they take back read as one range.
+   */
+  async edges(
+    owner: Account,
+    usage: (op: () => Promise<void>) => Promise<Usage>,
+    run: string,
+    failures: string[],
+  ): Promise<Record<string, Usage>> {
+    const bound = LIMITS.audienceMembers;
+    const measured: Record<string, Usage> = {};
+    const account = (root: string): Member => ({
+      kind: "account",
+      key: Hex.decode(root) ?? ZERO,
+    });
+    const open = async (ring: Ring, row: string, members: string[]) => {
+      ring.signer = owner.device;
+      const chained = ring.chain(
+        {
+          op: "root",
+          name: { kind: "audience", table: "teams", row: `${run}-${row}` },
+          member: account(owner.root),
+        },
+        ...members.map((root): Op => ({
+          op: "add",
+          member: account(root),
+          recipient: random(32),
+        })),
+      );
+      chained.push(...ring.chain(ring.rekey()));
+      await owner.client.mutation(append, {
+        entries: chained,
+        wraps: [owner.root, ...members].map((root) => ring.wrap("account", root, random(32))),
+        senders: [],
+      });
+    };
+    const send = (ring: Ring, entries: ArrayBuffer[]) =>
+      owner.client.mutation(append, { root: ring.root, entries, wraps: [], senders: [] });
+    try {
+      const ghost = new Ring();
+      const member = Hex.encode(random(32));
+      await open(ghost, "ghost", [member]);
+      measured.ghost = await usage(async () => {
+        ghost.signer = owner.device;
+        const chained = ghost.chain({ op: "remove", member: account(member) });
+        ghost.signer = random(32);
+        chained.push(...ghost.chain({ op: "add", member: account(member), recipient: random(32) }));
+        await send(ghost, chained);
+        const others = Array.from({ length: bound - 2 }, (): Op => ({
+          op: "add",
+          member: account(Hex.encode(random(32))),
+          recipient: random(32),
+        }));
+        await send(ghost, ghost.chain(...others));
+        const { tip, length } = ghost;
+        try {
+          await send(
+            ghost,
+            ghost.chain({
+              op: "add",
+              member: account(Hex.encode(random(32))),
+              recipient: random(32),
+            }),
+          );
+          failures.push(
+            `${bound}: a member removed and added again by another device was not counted`,
+          );
+        } catch (error) {
+          if (!String(error).includes("limitExceeded"))
+            failures.push(`${bound}: the ghost's extra Add failed otherwise: ${String(error)}`);
+        }
+        ghost.tip = tip;
+        ghost.length = length;
+      });
+    } catch (error) {
+      failures.push(`${bound}: the ghost member call failed: ${String(error)}`);
+    }
+    try {
+      const ring = new Ring();
+      const members = Array.from({ length: bound - 1 }, () => Hex.encode(random(32)));
+      await open(ring, "keyless", members);
+      measured.keyless = await usage(async () => {
+        ring.signer = owner.device;
+        await send(
+          ring,
+          ring.chain(...members.map((root): Op => ({ op: "remove", member: account(root) }))),
+        );
+      });
+    } catch (error) {
+      failures.push(`${bound}: removing every member with no Key failed: ${String(error)}`);
     }
     return measured;
   }

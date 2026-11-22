@@ -115,6 +115,11 @@ export class Keyrings {
     const named = new Named(ctx, head._id, joined, rooting);
     const deferred = new Map<string, string | undefined>();
     const readded = Keyrings.#readded(entries);
+    const release = async (member: string, held: string | undefined) => {
+      if (await named.remove(member)) members -= 1;
+      if (held !== undefined) unwrapped.push({ key: held, member });
+      known.members.set(member, false);
+    };
     const known: Known = {
       members: new Map(),
       joined: undefined,
@@ -153,6 +158,10 @@ export class Keyrings {
       if (hex !== undefined && audience && (op.op === "root" || op.op === "add")) {
         if (attributed && deferred.delete(hex)) known.members.set(hex, true);
         else {
+          if (deferred.has(hex)) {
+            await release(hex, deferred.get(hex));
+            deferred.delete(hex);
+          }
           fields = { member: hex };
           if (await named.add(hex, attributed)) {
             members += 1;
@@ -204,14 +213,15 @@ export class Keyrings {
       tip = digest;
       length += 1;
     }
-    for (const [member, held] of deferred) {
-      if (await named.remove(member)) members -= 1;
-      if (held !== undefined) unwrapped.push({ key: held, member });
-      known.members.set(member, false);
+    for (const [member, held] of deferred) await release(member, held);
+    const filed = new Map<string, Map<string, Id<"wraps">>>();
+    for (const { key: held, member } of unwrapped) {
+      if (superseded.has(held) || known.fresh.has(held)) continue;
+      const rows = filed.get(held) ?? (await this.#filed(ctx, head._id, held));
+      filed.set(held, rows);
+      const wrap = rows.get(member);
+      if (wrap !== undefined) await ctx.db.delete("wraps", wrap);
     }
-    for (const { key: held, member } of unwrapped)
-      if (!superseded.has(held) && !known.fresh.has(held))
-        await this.#unwrap(ctx, head._id, held, member);
     for (const old of superseded) await this.#drop(ctx, head._id, old);
     for (const wrap of await this.#present(head, key, call.wraps, known, joined))
       await this.#wrap(ctx, head, key, wrap, known);
@@ -251,20 +261,21 @@ export class Keyrings {
     return present;
   }
 
-  /** {@link Retained}: a removed member's wrap of the generation it was removed from goes. */
-  async #unwrap(
+  /**
+   * {@link Retained}: the wraps of a generation, one range whatever the members removed from it,
+   * so each wrap that goes costs its delete alone ({@link Bounded}).
+   */
+  async #filed(
     ctx: MutationCtx,
     keyring: Id<"keyrings">,
     key: string,
-    member: string,
-  ): Promise<void> {
-    const wrap = await ctx.db
+  ): Promise<Map<string, Id<"wraps">>> {
+    const rows = new Map<string, Id<"wraps">>();
+    for await (const wrap of ctx.db
       .query("wraps")
-      .withIndex("by_keyring_and_key_and_member", (q) =>
-        q.eq("keyring", keyring).eq("key", key).eq("member", member),
-      )
-      .unique();
-    if (wrap !== null) await ctx.db.delete("wraps", wrap._id);
+      .withIndex("by_keyring_and_key_and_member", (q) => q.eq("keyring", keyring).eq("key", key)))
+      rows.set(wrap.member, wrap._id);
+    return rows;
   }
 
   /**
