@@ -107,11 +107,30 @@ fn hex(key: &[u8; 32]) -> String {
     Digest(*key).hex()
 }
 
+/// `value` as Convex's JSON writes an int64, which a plain number is not.
+fn integer(value: i64) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let bytes = value.to_le_bytes();
+    let mut text = String::new();
+    for chunk in bytes.chunks(3) {
+        let word = chunk.iter().enumerate().fold(0_u32, |word, (at, byte)| {
+            word | u32::from(*byte) << (16 - 8 * at)
+        });
+        for at in 0..=chunk.len() {
+            text.push(char::from(ALPHABET[(word >> (18 - 6 * at) & 63) as usize]));
+        }
+        text.extend(std::iter::repeat_n('=', 3 - chunk.len()));
+    }
+    format!(r#"{{"$integer":"{text}"}}"#)
+}
+
 /// The deployment's directory: its rows by key, the directory read the core holds, and the row
 /// writes it took.
 #[derive(Default)]
 struct Directory {
     rows: BTreeMap<String, Option<String>>,
+    /// Each listed key's index: one past the principal's highest, kept while the key is listed.
+    indexes: BTreeMap<String, i64>,
     socket: u32,
     query: Option<u64>,
     version: (u64, u64),
@@ -123,17 +142,29 @@ struct Directory {
 }
 
 impl Directory {
-    fn answer(&self) -> String {
+    fn answer(&mut self) -> String {
+        self.indexes.retain(|key, _| self.rows.contains_key(key));
+        for key in self.rows.keys() {
+            if !self.indexes.contains_key(key) {
+                let next = self.indexes.values().max().map_or(1, |highest| highest + 1);
+                self.indexes.insert(key.clone(), next);
+            }
+        }
         let rows = self
             .rows
             .iter()
-            .map(|(key, relay)| match relay {
-                Some(relay) => format!(r#"{{"key":"{key}","relay":"{relay}"}}"#),
-                None => format!(r#"{{"key":"{key}"}}"#),
+            .map(|(key, relay)| {
+                let index = integer(self.indexes.get(key).copied().unwrap_or_default());
+                match relay {
+                    Some(relay) => {
+                        format!(r#"{{"key":"{key}","index":{index},"relay":"{relay}"}}"#)
+                    }
+                    None => format!(r#"{{"key":"{key}","index":{index}}}"#),
+                }
             })
             .collect::<Vec<_>>()
             .join(",");
-        format!(r#"{{"principal":"{SIGNED_OUT}","directory":[{rows}]}}"#)
+        format!(r#"{{"principal":"{SIGNED_OUT}","directory":[{rows}],"relays":[]}}"#)
     }
 
     fn transition(&mut self, query_set: u64, updates: &[(u64, String)]) -> String {
@@ -210,7 +241,8 @@ impl Directory {
     fn moved(&mut self) -> Option<String> {
         let query = self.query?;
         let set = self.version.0;
-        Some(self.transition(set, &[(query, self.answer())]))
+        let answer = self.answer();
+        Some(self.transition(set, &[(query, answer)]))
     }
 }
 
