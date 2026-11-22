@@ -710,10 +710,11 @@ impl Sealer {
     /// held before the commit deleted it, which it removes; a row the deployment delivered never
     /// reaches this, and a write to a row the deployment filed is no insert, unless it moved the
     /// row to another user or audience than `moved` holds it named before: then it removes the
-    /// row as it was and adds it as it is.
+    /// row as it was and adds it as it is; each owed by the queued push `pushed` names.
     pub(crate) fn committed(
         &mut self,
         store: &EmbeddedStore,
+        pushed: Option<&str>,
         rows: &[binding::WatchedDoc],
         removed: &[(String, Value)],
         moved: &[(String, String, Value)],
@@ -721,6 +722,15 @@ impl Sealer {
         let Some(keys) = self.keys.as_mut() else {
             return;
         };
+        if removed.is_empty()
+            && moved.is_empty()
+            && !rows.iter().any(|row| self.readers.contains_key(&row.table))
+        {
+            return;
+        }
+        let push = pushed
+            .and_then(|mutation| store.remote().envelope().seq(mutation).ok().flatten())
+            .map_or_default(i64::cast_unsigned);
         for (table, id, before) in moved {
             let Some(readers) = self.readers.get(table) else {
                 continue;
@@ -732,8 +742,8 @@ impl Sealer {
             if let Some(after) = after
                 && readers.moves(before, after)
             {
-                owe(keys, store, readers, (table, id), before, true);
-                owe(keys, store, readers, (table, id), after, false);
+                owe(keys, store, readers, (table, id), before, (true, push));
+                owe(keys, store, readers, (table, id), after, (false, push));
             }
         }
         for (table, doc) in removed {
@@ -741,7 +751,7 @@ impl Sealer {
                 continue;
             };
             if let Some(member) = doc.get("_id").and_then(Value::as_str) {
-                owe(keys, store, readers, (table, member), doc, true);
+                owe(keys, store, readers, (table, member), doc, (true, push));
             }
         }
         for row in rows {
@@ -752,7 +762,14 @@ impl Sealer {
                 continue;
             }
             if let Some(doc) = &row.doc {
-                owe(keys, store, readers, (&row.table, &row.id), doc, false);
+                owe(
+                    keys,
+                    store,
+                    readers,
+                    (&row.table, &row.id),
+                    doc,
+                    (false, push),
+                );
             }
         }
     }
@@ -952,24 +969,26 @@ impl Sealer {
 fn queued(readers: &BTreeMap<String, Readers>, store: &EmbeddedStore, keys: &mut Keys) {
     let envelope = store.remote().envelope();
     let mut images: BTreeMap<(String, String), Value> = BTreeMap::new();
-    let mut named: BTreeSet<(bool, String, String)> = BTreeSet::new();
+    let mut named: BTreeSet<(bool, String, String, u64)> = BTreeSet::new();
     let mut previous: Option<(i64, String)> = None;
-    let mut owing = |keys: &mut Keys, table: &str, member: &str, doc: &Value, removed: bool| {
+    let mut owing = |keys: &mut Keys, table: &str, member: &str, doc: &Value, owed: (bool, u64)| {
         let Some(readers) = readers.get(table) else {
             return;
         };
         let Some(user) = doc.get(&readers.field).and_then(Value::as_str) else {
             return;
         };
-        named.insert((removed, member.to_owned(), user.to_owned()));
-        if !keys.settles(removed, member, user) {
-            owe(keys, store, readers, (table, member), doc, removed);
+        let (removed, push) = owed;
+        named.insert((removed, member.to_owned(), user.to_owned(), push));
+        if !keys.settles(removed, member, user, push) {
+            owe(keys, store, readers, (table, member), doc, owed);
         }
     };
     while let Ok(Some(queued)) =
         envelope.whole(previous.as_ref().map(|(seq, id)| (*seq, id.as_str())))
     {
         let push = queued.push;
+        let seq = push.commit_seq.cast_unsigned();
         let inserted: BTreeSet<(&str, &str)> = push
             .inserts
             .iter()
@@ -989,7 +1008,7 @@ fn queued(readers: &BTreeMap<String, Readers>, store: &EmbeddedStore, keys: &mut
                 _ => None,
             });
             if let Some(doc) = written {
-                owing(keys, &insert.table, &insert.local_id, doc, false);
+                owing(keys, &insert.table, &insert.local_id, doc, (false, seq));
             }
         }
         for image in push.after_images {
@@ -1003,7 +1022,7 @@ fn queued(readers: &BTreeMap<String, Readers>, store: &EmbeddedStore, keys: &mut
                         None => store.remote().doc().base(&table, &row_id).ok().flatten(),
                     };
                     if let Some(doc) = before {
-                        owing(keys, &table, &row_id, &doc, true);
+                        owing(keys, &table, &row_id, &doc, (true, seq));
                     }
                 }
                 storage::push::Image::Value {
@@ -1020,8 +1039,8 @@ fn queued(readers: &BTreeMap<String, Readers>, store: &EmbeddedStore, keys: &mut
                         if let (Some(before), Some(readers)) = (before, readers.get(&table))
                             && readers.moves(&before, &value)
                         {
-                            owing(keys, &table, &row_id, &before, true);
-                            owing(keys, &table, &row_id, &value, false);
+                            owing(keys, &table, &row_id, &before, (true, seq));
+                            owing(keys, &table, &row_id, &value, (false, seq));
                         }
                     }
                     images.insert((table, row_id), value);
@@ -1035,15 +1054,15 @@ fn queued(readers: &BTreeMap<String, Readers>, store: &EmbeddedStore, keys: &mut
 }
 
 /// docs/spec/sync/keys.yaml, Added: the membership `doc`, the row `member` of its membership table,
-/// owed to `keys` as an `Add` of the user it names, or with `removed` its `Remove`, from the
-/// length of the audience's log this device holds now.
+/// owed to `keys` by the queued push of commit sequence `push` as an `Add` of the user it names,
+/// or with `removed` its `Remove`, from the length of the audience's log this device holds now.
 fn owe(
     keys: &mut Keys,
     store: &EmbeddedStore,
     readers: &Readers,
     member: (&str, &str),
     doc: &Value,
-    removed: bool,
+    (removed, push): (bool, u64),
 ) {
     let audience = doc.get(&readers.audience).and_then(Value::as_str);
     let user = doc.get(&readers.field).and_then(Value::as_str);
@@ -1059,6 +1078,7 @@ fn owe(
         removed,
         members: member.0.to_owned(),
         member: member.1.to_owned(),
+        push,
         at,
         settled: false,
     });

@@ -5,11 +5,12 @@
 //!   `Key` entry's wraps went to: its kind, member and X25519 recipient;
 //! - wraps: `[Keyrings][1][principal][root][key][member]` → the recipient and the wrap's bytes;
 //! - senders: `[Keyrings][2][principal][root][key][sender]` → the sender record's bytes;
-//! - owed: `[Keyrings][3][principal][removed][table][row][user][members][member]` → whether the
-//!   membership is `verified`, the audience log's length when it was owed, and whether it is
+//! - owed: `[Keyrings][3][principal][removed][table][row][user][members][member][push]` → whether
+//!   the membership is `verified`, the audience log's length when it was owed, and whether it is
 //!   settled: a membership this device's own commit inserted into or deleted from the membership
-//!   table `members` as its row `member`, owed until its `Add` or `Remove` is ordered, then kept
-//!   settled while a queued push still names the row (docs/spec/sync/keys.yaml, Added);
+//!   table `members` as its row `member`, in the queued push of commit sequence `push`, owed until
+//!   its `Add` or `Remove` is ordered, then kept settled while that push is queued
+//!   (docs/spec/sync/keys.yaml, Added, Ordered);
 //! - unsent: `[Keyrings][4][principal][root][key][sender]` → nothing: this device's own sender
 //!   record the deployment has not answered, sent again at each open;
 //! - pins: `[Keyrings][5][principal][user]` → the account root this device first took for
@@ -77,8 +78,9 @@ pub struct KeyringSender {
 }
 
 /// A membership this device owes its audience's keyring: an `Add` of `user`, or its `Remove`, from
-/// the row `member` of the membership table `members`; `at` is the audience log's length the
-/// device held when it owed it, and a settled one is ordered already.
+/// the row `member` of the membership table `members`, by the commit sequence `push` of the queued
+/// push that owed it (0 for none); `at` is the audience log's length the device held when it owed
+/// it, and a settled one is ordered already.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct KeyringOwed {
     pub table: String,
@@ -88,6 +90,7 @@ pub struct KeyringOwed {
     pub removed: bool,
     pub members: String,
     pub member: String,
+    pub push: u64,
     pub at: u64,
     pub settled: bool,
 }
@@ -225,6 +228,7 @@ impl Keys<'_> {
             .text(&owed.user)
             .text(&owed.members)
             .text(&owed.member)
+            .ordinal(owed.push)
     }
 
     pub(crate) fn keyrings_owe(&mut self, principal: &str, owed: &KeyringOwed) {
@@ -391,6 +395,7 @@ impl Keys<'_> {
             let user = fields.text()?;
             let members = fields.text()?;
             let member = fields.text()?;
+            let push = fields.ordinal()?;
             let mut values = Values::new(bytes);
             held.owed.push(KeyringOwed {
                 table,
@@ -400,6 +405,7 @@ impl Keys<'_> {
                 removed,
                 members,
                 member,
+                push,
                 at: u64::try_from(values.int()?).map_err(|_| malformed())?,
                 settled: values.int()? != 0,
             });

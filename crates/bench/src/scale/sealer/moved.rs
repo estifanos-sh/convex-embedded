@@ -214,6 +214,96 @@ fn twice(seed: Digest, dir: &Path) -> Result<Twice, String> {
     })
 }
 
+/// What `k` queued moves of one membership row back and forth between two users left, the device
+/// restarted after each was ordered and the process ending before its keys kept the last: whether
+/// the owner's next value is sealed under a generation the user the last move removed holds, the
+/// `Add`s of the last user the last open appended, the entries every move appended, and the
+/// memberships each open owed again from its queue at most.
+#[derive(Default)]
+struct Returned {
+    exposed: u64,
+    added: u64,
+    entries: u64,
+    owed: u64,
+}
+
+/// docs/spec/sync/keys.yaml, Added, Ordered: `member0`'s membership row moved to `member2`, back,
+/// and so on, `k` queued pushes in all; each open owes the queue's newest push, the deployment
+/// orders what it appends, and the device keeps it, but for the last, which the process ends
+/// before keeping.
+fn returns(seed: Digest, dir: &Path, k: usize) -> Result<Returned, String> {
+    let mut entropy = Entropy::new(seed);
+    let owner = Account::new(&mut entropy, "owner").map_err(fail)?;
+    let first = Account::new(&mut entropy, "member0").map_err(fail)?;
+    let other = Account::new(&mut entropy, "member1").map_err(fail)?;
+    let second = Account::new(&mut entropy, "member2").map_err(fail)?;
+    let vault = super::super::store::numbered_id(215, 0);
+    let row = super::super::store::numbered_id(216, 0);
+    let mut held = KeyringsHeld::default();
+    owner.held(&mut entropy, true, &mut held).map_err(fail)?;
+    for account in [&first, &other, &second] {
+        account.held(&mut entropy, false, &mut held).map_err(fail)?;
+    }
+    let (log, _) =
+        audience(&mut entropy, &vault, &owner, &[&first, &other], &mut held).map_err(fail)?;
+    let root = log
+        .first()
+        .ok_or("an audience with no root")?
+        .digest()
+        .map_err(fail)?;
+    let entries = held
+        .logs
+        .iter()
+        .find(|(held, _)| *held == root)
+        .map(|(_, entries)| entries.clone())
+        .ok_or("the audience's log")?;
+    let named = |at: usize| if at % 2 == 0 { "member2" } else { "member0" };
+    let store = queued_write(dir, &vault, &row, "member0", Wrote::Patched(named(0)))
+        .map_err(|error| error.to_string())?;
+    store
+        .keyrings()
+        .keep("bench", &copied(&held))
+        .map_err(|error| error.to_string())?;
+    let mut deployment = Deployment { root, entries };
+    let (last, removed) = if k % 2 == 1 {
+        (&second, &first)
+    } else {
+        (&first, &second)
+    };
+    let last_root = last.root().map_err(fail)?;
+    let before = deployment.entries.len();
+    let mut counted = Returned::default();
+    for at in 1..=k {
+        if at > 1 {
+            queue(
+                &store,
+                &format!("moved{at}"),
+                (&vault, &row),
+                Wrote::Patched(named(at - 1)),
+            )
+            .map_err(|error| error.to_string())?;
+        }
+        let drawn = [u8::try_from(at % 251).unwrap_or(0).wrapping_add(1); 32];
+        let mut device = Sealing::reopen(&owner.seed, "owner", &store, drawn)?;
+        device.queued(&store, MEMBERS, "user", ("vault", TABLE));
+        counted.owed = counted
+            .owed
+            .max(u64::try_from(device.owed()).unwrap_or(u64::MAX));
+        let added = drained(&mut device, &store, &mut deployment, &last_root)?;
+        if at < k {
+            device.keep(&store)?;
+            continue;
+        }
+        counted.added = added;
+        let sealed =
+            super::attacks::sealed(&mut device, &vault).ok_or("the owner's value unsealed")?;
+        counted.exposed =
+            u64::from(holds(&deployment, &removed.root().map_err(fail)?)?.contains(&sealed));
+    }
+    counted.entries = u64::try_from(deployment.entries.len() - before).unwrap_or(u64::MAX);
+    Ok(counted)
+}
+
 /// The queued memberships' gates and counted lines, and whether they hold.
 pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
     let dir = std::env::temp_dir().join("device-harness");
@@ -222,6 +312,7 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
     let inserted = super::super::store::numbered_id(212, 0);
     let added = opened([19; 32], &dir, Wrote::Inserted(&inserted, "member2"))?;
     let twice = twice([20; 32], &dir)?;
+    let returned = [3, 4, 10, 100].map(|k| (k, returns([26; 32], &dir, k)));
     let kept = same.removes + same.keys + same.adds;
     let entries = moved.removes + moved.keys + moved.adds;
     let patched = moved.removes == 1 && moved.keys == 1 && moved.adds == 1 && kept == 0;
@@ -254,6 +345,33 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
         "= 0 sealed to the row's removed user, and 1 add of its last",
         crossed,
     ));
+    let mut back = true;
+    for (k, counted) in returned {
+        let counted = counted?;
+        let count = u64::try_from(k).unwrap_or(u64::MAX);
+        let held = counted.exposed == 0
+            && counted.added == 1
+            && counted.entries == 3 * count
+            && counted.owed == 2;
+        back &= held;
+        lines.push(super::super::gate(
+            format!("sealer: {k} queued moves of one membership row back and forth across a crash"),
+            "sealed",
+            "values",
+            (1, 1),
+            (counted.exposed, counted.added),
+            "= 0 sealed to the user the last move removed, and 1 add of its last",
+            held,
+        ));
+        lines.push(format!(
+            "sealer: {k} moves back and forth across a crash: sealed to the removed user {}, added the last {}, entries {} ({} a move), owed again at an open at most {}",
+            counted.exposed,
+            counted.added,
+            counted.entries,
+            counted.entries / count,
+            counted.owed
+        ));
+    }
     lines.push(format!(
         "sealer: queued memberships at open: a patch from one user to another removes {}, keys {}, adds {}; a patch to the same user {kept} entries; an insert adds {}, removes {}, keys {}; two moves across a crash sealed to the removed user {}, added the last {}",
         moved.removes,
@@ -265,5 +383,5 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
         twice.exposed,
         twice.added
     ));
-    Ok(patched && insert && crossed)
+    Ok(patched && insert && crossed && back)
 }

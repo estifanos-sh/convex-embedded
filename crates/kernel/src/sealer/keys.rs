@@ -409,9 +409,10 @@ impl Audience {
 /// (docs/spec/sync/keys.yaml, Added), kept in the store until its entry is ordered.
 type Owed = KeyringOwed;
 
-/// One owed membership: whether a removal, then its audience, user and membership row; removals
-/// sort first, so a row deleted and another inserted in one push leaves the user a member.
-type Owing = (bool, String, String, String, String, String);
+/// One owed membership: whether a removal, then its audience, user, membership row and the push
+/// that owed it; removals sort first, so a row deleted and another inserted in one push leaves the
+/// user a member.
+type Owing = (bool, String, String, String, String, String, u64);
 
 fn owing(owed: &Owed) -> Owing {
     (
@@ -421,6 +422,20 @@ fn owing(owed: &Owed) -> Owing {
         owed.user.clone(),
         owed.members.clone(),
         owed.member.clone(),
+        owed.push,
+    )
+}
+
+/// What an open owes no more: a membership row's settled entry, by whether a removal, the row, the
+/// user it names and the push that owed it.
+type Settled = (bool, String, String, u64);
+
+fn settled(owed: &Owed) -> Settled {
+    (
+        owed.removed,
+        owed.member.clone(),
+        owed.user.clone(),
+        owed.push,
     )
 }
 
@@ -463,10 +478,9 @@ pub(crate) struct Keys {
     /// Account logs verified past what the store keeps, kept once an audience admits them.
     unanchored: BTreeSet<Digest>,
     owed: BTreeMap<Owing, Owed>,
-    /// Each membership row whose entry the deployment ordered while a queued push still names it,
-    /// by whether a removal and the user it names: owed no more at an open
-    /// (docs/spec/sync/keys.yaml, Ordered).
-    settled: BTreeMap<(bool, String, String), Owed>,
+    /// Each membership row whose entry the deployment ordered while the queued push that owed it
+    /// is queued: owed no more at an open (docs/spec/sync/keys.yaml, Ordered).
+    settled: BTreeMap<Settled, Owed>,
     /// Each audience by its root, once one is held or answered.
     roots: BTreeMap<Digest, (String, String)>,
     /// The audiences a log's verification waits on an account log for, by that account.
@@ -791,10 +805,12 @@ impl Keys {
         }
         for owed in held.owed {
             if owed.settled {
-                keys.settled
-                    .insert((owed.removed, owed.member.clone(), owed.user.clone()), owed);
+                keys.settled.insert(settled(&owed), owed);
             } else {
-                keys.owe(owed);
+                if owed.user != keys.user {
+                    keys.users.entry(owed.user.clone()).or_insert(None);
+                }
+                keys.owed.insert(owing(&owed), owed);
             }
         }
         keys.unkept.owed.clear();
@@ -2054,17 +2070,35 @@ impl Keys {
 
     /// docs/spec/sync/keys.yaml, Added: `owed.user` joins, or leaves, the audience row `owed.row`
     /// of `owed.table`, by the id this device holds it under, once the deployment filed the row and
-    /// this device holds both; a removal from a membership row whose `Add` is still owed settles
-    /// that `Add` unappended.
+    /// this device holds both; a removal from a membership row whose `Add` that push or an earlier
+    /// one still owes settles that `Add` unappended.
     pub(crate) fn owe(&mut self, owed: Owed) {
         if owed.user != self.user {
             self.users.entry(owed.user.clone()).or_insert(None);
         }
         if owed.removed {
-            let mut added = owing(&owed);
-            added.0 = true;
-            if let Some(cancelled) = self.owed.remove(&added) {
-                self.pay(cancelled);
+            let mut from = owing(&owed);
+            from.0 = true;
+            from.6 = 0;
+            let cancelled: Vec<Owing> = self
+                .owed
+                .range(from..)
+                .map(|(key, _)| key)
+                .take_while(|key| {
+                    key.0
+                        && key.1 == owed.table
+                        && key.2 == owed.row
+                        && key.3 == owed.user
+                        && key.4 == owed.members
+                        && key.5 == owed.member
+                        && key.6 <= owed.push
+                })
+                .cloned()
+                .collect();
+            for key in cancelled {
+                if let Some(cancelled) = self.owed.remove(&key) {
+                    self.pay(cancelled);
+                }
             }
         }
         let key = owing(&owed);
@@ -2081,14 +2115,15 @@ impl Keys {
             .map_or_default(Log::length)
     }
 
-    /// Whether a membership row this device already settled is named, so an open owes it no more.
-    pub(crate) fn settles(&self, removed: bool, member: &str, user: &str) -> bool {
+    /// Whether a membership row the queued push `push` owes this device already settled, so an
+    /// open owes it no more.
+    pub(crate) fn settles(&self, removed: bool, member: &str, user: &str, push: u64) -> bool {
         self.settled
-            .contains_key(&(removed, member.to_owned(), user.to_owned()))
+            .contains_key(&(removed, member.to_owned(), user.to_owned(), push))
     }
 
     /// Clears every settled membership row no queued push names any more.
-    pub(crate) fn sweep(&mut self, named: &BTreeSet<(bool, String, String)>) {
+    pub(crate) fn sweep(&mut self, named: &BTreeSet<Settled>) {
         let settled = std::mem::take(&mut self.settled);
         for (key, owed) in settled {
             if named.contains(&key) {
@@ -2111,17 +2146,16 @@ impl Keys {
     fn pay(&mut self, mut owed: Owed) {
         self.owed.remove(&owing(&owed));
         owed.settled = true;
-        self.settled.insert(
-            (owed.removed, owed.member.clone(), owed.user.clone()),
-            owed.clone(),
-        );
+        self.settled.insert(settled(&owed), owed.clone());
         self.unkept.owed.push(owed);
     }
 
     /// docs/spec/sync/keys.yaml, Added: this device's `Remove` of `removed`'s user ordered at a
-    /// log of `length`, each `Add` of that user it still owes the audience from the length the
-    /// removal was owed at is owed from past it, so a row deleted and another of the user inserted,
-    /// or one moved away and back, adds the user again rather than settling as removed after it.
+    /// log of `length`, each `Add` of that user the removal's push or a later one still owes the
+    /// audience is owed from past it, whatever length the log had when each was owed, so a row
+    /// deleted and another of the user inserted, or one moved away and back, adds the user again
+    /// rather than settling as removed after it; one an earlier push owes stays removed, as in
+    /// queue order.
     fn readd(&mut self, removed: &Owed, length: u64) {
         let from: Owing = (
             true,
@@ -2130,11 +2164,12 @@ impl Keys {
             removed.user.clone(),
             String::new(),
             String::new(),
+            0,
         );
         for (_, owed) in self.owed.range_mut(from..).take_while(|(key, _)| {
             key.0 && key.1 == removed.table && key.2 == removed.row && key.3 == removed.user
         }) {
-            if owed.at == removed.at && owed.at < length {
+            if owed.push >= removed.push && owed.at < length {
                 owed.at = length;
                 self.unkept.owed.push(owed.clone());
             }
@@ -4338,6 +4373,8 @@ type Stated = (bool, Option<String>, Option<String>, String);
 pub struct Bench {
     keys: Keys,
     entropy: Entropy,
+    /// The pushes `owe` stood for so far, each its own, in call order.
+    pushed: u64,
 }
 
 #[cfg(feature = "bench")]
@@ -4348,12 +4385,20 @@ impl Bench {
     /// A seed that is not a device key.
     pub fn load(seed: &[u8; 32], user: &str, held: KeyringsHeld) -> Result<Self, String> {
         let seed = seal::Seed::take(seed.to_vec()).ok_or("a seed of 32 bytes")?;
+        let pushed = held
+            .owed
+            .iter()
+            .map(|owed| owed.push)
+            .filter(|push| *push < u64::MAX)
+            .max()
+            .unwrap_or(0);
         let mut keys = Keys::load("bench".to_owned(), user.to_owned(), &seed, held)
             .map_err(|error| error.to_string())?;
         keys.label("Bench");
         Ok(Self {
             keys,
             entropy: Entropy::new(*seed.bytes()),
+            pushed,
         })
     }
 
@@ -4606,10 +4651,12 @@ impl Bench {
         self.keys.account.is_some()
     }
 
-    /// `user` owed to the audience row `row` of `table`, as a commit inserting its membership row
-    /// `member` of `members` owes, or with `removed` as one deleting it.
+    /// `user` owed to the audience row `row` of `table`, as a push after every one before it
+    /// inserting its membership row `member` of `members` owes, or with `removed` as one deleting
+    /// it.
     pub fn owe(&mut self, audience: (&str, &str), user: &str, member: (&str, &str), removed: bool) {
         let at = self.keys.length(audience.0, Some(audience.1.to_owned()));
+        self.pushed = self.pushed.saturating_add(1);
         self.keys.owe(Owed {
             table: audience.0.to_owned(),
             row: audience.1.to_owned(),
@@ -4618,13 +4665,15 @@ impl Bench {
             removed,
             members: member.0.to_owned(),
             member: member.1.to_owned(),
+            push: self.pushed,
             at,
             settled: false,
         });
     }
 
     /// Removes `user`, whose account log the keys hold, from the audience row `row` of `table`:
-    /// its `Remove`, a fresh generation, and a wrap to each remaining member.
+    /// its `Remove`, a fresh generation, and a wrap to each remaining member, as one removal a push
+    /// after every one `owe` stood for owes, however many times it is signed again.
     ///
     /// # Errors
     /// A removal the keys could not sign.
@@ -4638,6 +4687,7 @@ impl Bench {
             removed: true,
             members: String::new(),
             member: String::new(),
+            push: u64::MAX,
             at: 0,
             settled: false,
         };

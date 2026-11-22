@@ -396,6 +396,7 @@ impl Core {
     fn landed(&mut self, commit: &Commit) -> u64 {
         self.outbox.sealer.committed(
             &self.store,
+            commit.pushed.as_deref(),
             &commit.change.rows,
             &commit.removed,
             &commit.moved,

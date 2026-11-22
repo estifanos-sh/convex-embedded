@@ -2,8 +2,9 @@
 //! whose `Remove` was ordered, then added again, is sealed to again; a delete delivered before a
 //! restart still holds sealing back after it, until the log removes the user; a delete of a user
 //! the directory answers no account for holds nothing back, and a turn looks only at what moved;
-//! and a member whose removal and addition one queue owes at one length seals again
-//! (docs/spec/sync/keys.yaml, Added).
+//! and a member whose removal and addition one queue owes seals again, whether or not the log grew
+//! between them or the device restarted before either was appended (docs/spec/sync/keys.yaml,
+//! Added).
 
 use std::path::Path;
 
@@ -177,14 +178,23 @@ fn unknown(seed: Digest, n: usize, dir: &Path) -> Result<Unknown, String> {
     Ok(counted)
 }
 
-/// One membership a device's own commits owe, in their order: the membership row (`row`, the one
-/// the store holds, or another inserted), the user it names, and whether it is the row's removal.
-type Owe<'a> = (&'a str, &'a str, bool);
+/// One step of a device's own commits, in their order.
+#[derive(Clone, Copy)]
+enum Step<'a> {
+    /// A membership owed by a push of its own: the membership row (`row`, the one the store holds,
+    /// or another inserted), the user it names, and whether it is the row's removal.
+    Owe(&'a str, &'a str, bool),
+    /// The audience's log grown by one entry, `member2`'s `Add`, ordered before what is owed is
+    /// appended.
+    Grown,
+    /// The device restarted: its turn kept, its keys dropped and opened from the store.
+    Restarted,
+}
 
-/// What `member0`'s removal and addition at one length left once the owner's device appended
-/// what `owes` owe, each ordered as the deployment orders it: the `Remove` entries the log holds,
-/// and whether `member0`'s device seals to the audience again.
-fn rejoined(seed: Digest, dir: &Path, owes: &[Owe<'_>]) -> Result<(u64, u64), String> {
+/// What `member0`'s removal and addition left once the owner's device appended what `steps` owe,
+/// each ordered as the deployment orders it: the `Remove` entries the log holds, and whether
+/// `member0`'s device seals to the audience again.
+fn rejoined(seed: Digest, dir: &Path, steps: &[Step<'_>]) -> Result<(u64, u64), String> {
     let mut entropy = seal::Entropy::new(seed);
     let owner = Account::new(&mut entropy, "owner").map_err(fail)?;
     let rejoining = Account::new(&mut entropy, "member0").map_err(fail)?;
@@ -218,17 +228,37 @@ fn rejoined(seed: Digest, dir: &Path, owes: &[Owe<'_>]) -> Result<(u64, u64), St
         .ok_or("the audience's log")?;
     let store = queued_write(dir, &vault, &row, "member0", Wrote::Patched("member0"))
         .map_err(|error| error.to_string())?;
+    store
+        .keyrings()
+        .keep("bench", &copied(&held))
+        .map_err(|error| error.to_string())?;
     let mut deployment = Deployment { root, entries };
-    let mut device = Sealing::load(&owner.seed, "owner", copied(&held))?;
-    for (member, user, removed) in owes {
-        let member = if *member == "row" {
-            row.as_str()
-        } else {
-            member
-        };
-        device.owe((TABLE, &vault), user, (MEMBERS, member), *removed);
-    }
+    let mut device = Sealing::reopen(&owner.seed, "owner", &store, owner.seed)?;
     let mut wraps = Vec::new();
+    for step in steps {
+        match *step {
+            Step::Owe(member, user, removed) => {
+                let member = if member == "row" {
+                    row.as_str()
+                } else {
+                    member
+                };
+                device.owe((TABLE, &vault), user, (MEMBERS, member), removed);
+            }
+            Step::Grown => {
+                device.add(
+                    (TABLE, &vault),
+                    "member2",
+                    moved.root().map_err(fail)?,
+                    false,
+                )?;
+                wraps.extend(ordered(&mut deployment, &mut device));
+            }
+            Step::Restarted => {
+                device = restart(device, &owner.seed, "owner", &store, [2; 32])?;
+            }
+        }
+    }
     loop {
         device.advance(&store)?;
         let made = ordered(&mut deployment, &mut device);
@@ -263,25 +293,116 @@ fn rejoined(seed: Digest, dir: &Path, owes: &[Owe<'_>]) -> Result<(u64, u64), St
 /// The `Remove`s a queue's owes appended, and whether the user they removed sealed again.
 type Rejoined = (u64, u64);
 
-/// A membership row deleted and another of its user inserted in one queue, and one moved to another
-/// user and back: what each removes and seals.
-fn queues(dir: &Path) -> Result<(Rejoined, Rejoined), String> {
-    let reinserted = rejoined(
-        [24; 32],
-        dir,
-        &[("row", "member0", true), ("inserted", "member0", false)],
-    )?;
-    let returned = rejoined(
-        [25; 32],
-        dir,
-        &[
-            ("row", "member0", true),
-            ("row", "member2", false),
-            ("row", "member2", true),
-            ("row", "member0", false),
-        ],
-    )?;
-    Ok((reinserted, returned))
+/// What each queue of a user's removal and addition removed and sealed.
+struct Queues {
+    reinserted: Rejoined,
+    returned: Rejoined,
+    grown: Rejoined,
+    restarted: Rejoined,
+}
+
+/// A membership row deleted and another of its user inserted in one queue; one moved to another
+/// user and back; a row deleted, the log grown, and another of its user inserted; and the move
+/// away and back across a restart before any was appended: what each removes and seals.
+fn queues(dir: &Path) -> Result<Queues, String> {
+    let moved = [
+        Step::Owe("row", "member0", true),
+        Step::Owe("row", "member2", false),
+        Step::Owe("row", "member2", true),
+        Step::Owe("row", "member0", false),
+    ];
+    let mut restarted = moved.to_vec();
+    restarted.push(Step::Restarted);
+    Ok(Queues {
+        reinserted: rejoined(
+            [24; 32],
+            dir,
+            &[
+                Step::Owe("row", "member0", true),
+                Step::Owe("inserted", "member0", false),
+            ],
+        )?,
+        returned: rejoined([25; 32], dir, &moved)?,
+        grown: rejoined(
+            [26; 32],
+            dir,
+            &[
+                Step::Owe("row", "member0", true),
+                Step::Grown,
+                Step::Owe("inserted", "member0", false),
+            ],
+        )?,
+        restarted: rejoined([27; 32], dir, &restarted)?,
+    })
+}
+
+/// The gates and counted line of a user's removal and addition one queue owes, and whether they
+/// hold.
+fn queued(lines: &mut Vec<String>, dir: &Path) -> Result<bool, String> {
+    let Queues {
+        reinserted,
+        returned,
+        grown,
+        restarted,
+    } = queues(dir)?;
+    let mut pass = true;
+    for (item, unit, scale, at, bound, held) in [
+        (
+            "sealer: a membership row deleted and another of its user inserted, one queue",
+            "sealed",
+            (1, 1),
+            (reinserted.1, reinserted.1),
+            "= 1: the user, removed once, seals again",
+            reinserted == (1, 1),
+        ),
+        (
+            "sealer: a membership row moved to another user and back, one queue",
+            "sealed",
+            (1, 1),
+            (returned.1, returned.1),
+            "= 1: the user, removed once, seals again",
+            returned == (1, 1),
+        ),
+        (
+            "sealer: a membership row deleted, the log grown, another of its user inserted",
+            "sealed",
+            (1, 1),
+            (grown.1, grown.1),
+            "= 1: the user, removed once, seals again",
+            grown == (1, 1),
+        ),
+        (
+            "sealer: a membership row moved to another user and back across a restart",
+            "sealed",
+            (1, 1),
+            (restarted.1, restarted.1),
+            "= 1: the user, removed once, seals again",
+            restarted == (1, 1),
+        ),
+    ] {
+        pass &= held;
+        lines.push(super::super::gate(
+            item.to_owned(),
+            unit,
+            unit,
+            scale,
+            at,
+            bound,
+            held,
+        ));
+    }
+    lines.push(format!(
+        "sealer: a removal and an addition of one user: delete then reinsert removes {} seals {}; moved away and back removes {} seals {}; the log grown between removes {} seals {}; moved away and back across a restart removes {} seals {}",
+        reinserted.0,
+        reinserted.1,
+        returned.0,
+        returned.1,
+        grown.0,
+        grown.1,
+        restarted.0,
+        restarted.1
+    ));
+    Ok(pass)
 }
 
 /// The pending deletes' gates and counted lines, and whether they hold.
@@ -291,8 +412,7 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
     let m = readded([22; 32], 100, &dir)?;
     let few = unknown([23; 32], 10, &dir)?;
     let many = unknown([23; 32], 100, &dir)?;
-    let (reinserted, returned) = queues(&dir)?;
-    let mut pass = true;
+    let mut pass = queued(lines, &dir)?;
     for (item, unit, scale, at, bound, held) in [
         (
             "sealer: a member added again after its removal",
@@ -334,22 +454,6 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
             "= 1 once answered, refused before",
             few.sealed == 1 && many.sealed == 1 && few.waited == 1 && many.waited == 1,
         ),
-        (
-            "sealer: a membership row deleted and another of its user inserted, one queue",
-            "sealed",
-            (1, 1),
-            (reinserted.1, reinserted.1),
-            "= 1: the user, removed once, seals again",
-            reinserted == (1, 1),
-        ),
-        (
-            "sealer: a membership row moved to another user and back, one queue",
-            "sealed",
-            (1, 1),
-            (returned.1, returned.1),
-            "= 1: the user, removed once, seals again",
-            returned == (1, 1),
-        ),
     ] {
         pass &= held;
         lines.push(super::super::gate(
@@ -369,10 +473,6 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
     lines.push(format!(
         "sealer: deletes of users with no account: an idle turn over 11 pending visited {}, over 101 visited {}; refused before the directory answered n {} 10n {}; sealed once it answered none n {} 10n {}",
         few.visited, many.visited, few.waited, many.waited, few.sealed, many.sealed
-    ));
-    lines.push(format!(
-        "sealer: a removal and an addition of one user owed at one length: delete then reinsert removes {} seals {}; moved away and back removes {} seals {}",
-        reinserted.0, reinserted.1, returned.0, returned.1
     ));
     Ok(pass)
 }
