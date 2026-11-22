@@ -338,8 +338,12 @@ impl Peers {
         }
         if self.session.is_none()
             && let Some((key, index)) = member
+            && let Some(seed) = slot.seed(store).filter(|seed| seed.key() == key)
+            && let Some(seed) = seal::Seed::take(seed.bytes().to_vec())
         {
-            self.session = Some(Session::open(store, key, index, self.lane)?);
+            let mut session = Session::open(store, seed, index, self.lane)?;
+            session.listed(&self.wanted);
+            self.session = Some(session);
             self.redial = true;
         }
         for call in self.owed.drain(..) {
@@ -383,6 +387,9 @@ impl Peers {
         if self.stale || self.opened {
             self.stale = false;
             self.derive(store, outbox)?;
+            if let Some(session) = &mut self.session {
+                session.listed(&self.wanted);
+            }
         }
         self.stand(store, slot, runtime, outbox)?;
         if let Some(session) = &mut self.session {

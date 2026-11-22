@@ -8,7 +8,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use value::{Object, Value, Writer};
 
 use super::{CommitOptions, CommitResult, CommitSource, RowKey, StorageError, Txn};
-use crate::keyspace::session::{Base, Cell, Chain, Did, Head, Prior, ROW, Rank};
+use crate::keyspace::session::{Base, Cell, Chain, Did, Head, Prior, ROW, Rank, Signature};
 use crate::push::{Frame, HeldRow, HeldWrite, Image, Need};
 use crate::types::{IdMapping, IdMappingContent};
 
@@ -279,7 +279,7 @@ impl Txn<'_> {
                 };
                 keys.session_frame_delete(&identity, Rank::UNASSIGNED, frame.counter)?;
                 frame.author = me;
-                keys.session_frame_write(&identity, &frame, None)?;
+                keys.session_frame_write(&identity, &frame, None, &mut |_| None)?;
                 let (inserts, unsets) = (Inserts::new(&frame), Unsets::new(&frame));
                 for (at, image) in frame.images.iter().enumerate() {
                     let (table, row_id, fields) = match image {
@@ -358,7 +358,7 @@ impl Txn<'_> {
             counter: frame.counter,
         };
         self.driver.keys(&mut |keys| {
-            let (bytes, _) = keys.session_frame_write(&identity, frame, None)?;
+            let (bytes, _) = keys.session_frame_write(&identity, frame, None, &mut |_| None)?;
             let (inserts, unsets) = (Inserts::new(frame), Unsets::new(frame));
             for (at, image) in frame.images.iter().enumerate() {
                 match image {
@@ -448,8 +448,13 @@ impl Txn<'_> {
 
     /// docs/spec/sync/peers.yaml, Stamp: marks this member's frame `counter` sent, giving it the
     /// stamp one past every stamp the member has given or placed, in the commit that marks it,
-    /// and answers the frame as it goes on a link; a frame already sent keeps its stamp.
-    pub(super) fn session_send(&self, counter: u64) -> Result<Option<Frame>, StorageError> {
+    /// and answers the frame as it goes on a link; a frame already sent keeps its stamp. The
+    /// stamped frame keeps the signature `sign` gives of its bytes (Signed).
+    pub(super) fn session_send(
+        &self,
+        counter: u64,
+        sign: &mut dyn FnMut(&[u8]) -> Signature,
+    ) -> Result<Option<Frame>, StorageError> {
         self.atomic(|| {
             let mut head = self.session_head()?.ok_or_else(closed)?;
             let identity = self.identity_key.read();
@@ -472,7 +477,7 @@ impl Txn<'_> {
                     },
                     None => Some(Prior::First),
                 };
-                keys.session_frame_write(&identity, &frame, prior)?;
+                keys.session_frame_write(&identity, &frame, prior, &mut |bytes| Some(sign(bytes)))?;
                 let (inserts, unsets) = (Inserts::new(&frame), Unsets::new(&frame));
                 let unsent = Rank {
                     stamp: Rank::UNSENT,
@@ -634,6 +639,17 @@ impl Txn<'_> {
             .keys(&mut |keys| keys.session_frames(&identity, author, after))
     }
 
+    /// The author's signature of its frame `counter`, where this member holds the frame signed.
+    pub(super) fn session_signature(
+        &self,
+        author: u32,
+        counter: u64,
+    ) -> Result<Option<Signature>, StorageError> {
+        let identity = self.identity_key.read();
+        self.driver
+            .keys(&mut |keys| keys.session_signature(&identity, author, counter))
+    }
+
     /// The author's chain through its frame `counter`, where this member holds the frame and
     /// knows the chain.
     pub(super) fn session_chain(
@@ -654,6 +670,7 @@ impl Txn<'_> {
         &self,
         frames: &[Frame],
         given: &[Given],
+        signatures: &[Signature],
     ) -> Result<Placed, StorageError> {
         self.atomic(|| {
             let mut head = self.session_head()?.ok_or_else(closed)?;
@@ -665,9 +682,16 @@ impl Txn<'_> {
                 .collect();
             let mut fielded = Vec::new();
             let mut holding = Vec::new();
-            for frame in frames {
+            for (at, frame) in frames.iter().enumerate() {
                 let prior = priors.get(&(frame.author, frame.counter)).copied();
-                if self.session_frame_place(&mut head, &mut rows, &mut placed, frame, prior)? {
+                let signature = signatures.get(at).copied();
+                if self.session_frame_place(
+                    &mut head,
+                    &mut rows,
+                    &mut placed,
+                    frame,
+                    (prior, signature),
+                )? {
                     if !frame.fields.is_empty() {
                         fielded.push(frame);
                     }
@@ -711,15 +735,16 @@ impl Txn<'_> {
     }
 
     /// Skips a frame only where the member holds it, so an author's frames reaching it out of
-    /// counter order each place; one held whose chain differs from the arriving one's is forked.
-    /// Answers whether it placed the frame.
+    /// counter order each place; one held whose chain differs from the arriving one's is forked,
+    /// unless this member authored the one it holds (docs/spec/sync/peers.yaml, Signed). Answers
+    /// whether it placed the frame, with the author's signature beside it.
     fn session_frame_place(
         &self,
         head: &mut Head,
         rows: &mut Rows,
         placed: &mut Placed,
         frame: &Frame,
-        given: Option<Prior>,
+        (given, signature): (Option<Prior>, Option<Signature>),
     ) -> Result<bool, StorageError> {
         let identity = self.identity_key.read();
         let prior = match given {
@@ -746,7 +771,7 @@ impl Txn<'_> {
                 }
                 _ => held != *frame,
             };
-            if forked {
+            if forked && frame.author != head.me {
                 placed.forked.push((frame.author, frame.counter));
             }
             return Ok(false);
@@ -755,8 +780,10 @@ impl Txn<'_> {
             placed.skipped += 1;
             return Ok(false);
         }
-        self.driver
-            .keys(&mut |keys| keys.session_frame_write(&identity, frame, prior).map(drop))?;
+        self.driver.keys(&mut |keys| {
+            keys.session_frame_write(&identity, frame, prior, &mut |_| signature)
+                .map(drop)
+        })?;
         head.stamp = head.stamp.max(frame.stamp);
         placed.frames += 1;
         let order = Rank {

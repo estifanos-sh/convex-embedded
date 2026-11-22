@@ -4085,6 +4085,7 @@ dependencies = [
  "base64 0.23.1",
  "lz4_flex 0.14.2",
  "rustc-hash",
+ "seal",
  "sequence",
  "storage",
  "thiserror 2.0.21",

@@ -189,6 +189,7 @@ impl Carries {
                     },
                 )?;
                 let bound = bind(store, &mut envelope)?;
+                envelope.chain = store.session().chain(record.author, envelope.counter + 1)?;
                 Ok((envelope, bound))
             });
             let Ok((mut envelope, true)) = bound else {

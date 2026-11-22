@@ -83,6 +83,8 @@ impl Domain {
     pub const DIRECTORY: Self = Self::new(b"convex-embedded/sync/directory\0");
     /// An author's running digest through its session frames: the last one's, then the frame.
     pub const SESSION_CHAIN: Self = Self::new(b"convex-embedded/sync/session-chain\0");
+    /// What a device key signs for each session frame it authors: the frame's bytes.
+    pub const SESSION_FRAME: Self = Self::new(b"convex-embedded/sync/session-frame\0");
     /// A sealing key's id, which commits to its secret.
     pub const SEAL_KEY: Self = Self::new(b"convex-embedded/seal/key\0");
     /// A keyring's log entry, which the next entry's `prev` names.
@@ -140,6 +142,7 @@ impl Domain {
         ("AUTHOR", Self::AUTHOR),
         ("DIRECTORY", Self::DIRECTORY),
         ("SESSION_CHAIN", Self::SESSION_CHAIN),
+        ("SESSION_FRAME", Self::SESSION_FRAME),
         ("SEAL_KEY", Self::SEAL_KEY),
         ("SEAL_ENTRY", Self::SEAL_ENTRY),
         ("SEAL_MEMBERS", Self::SEAL_MEMBERS),

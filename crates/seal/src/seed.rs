@@ -48,6 +48,34 @@ impl Seed {
             .fixed(&signing.verifying_key().to_bytes());
         signing.sign(&digest.finish()).to_bytes()
     }
+
+    /// docs/spec/sync/peers.yaml, Signed: the seed's signature of a session frame it authors,
+    /// over the frame's bytes.
+    #[must_use]
+    pub fn framed(&self, frame: &[u8]) -> [u8; 64] {
+        use ed25519_dalek::Signer as _;
+        let signing = ed25519_dalek::SigningKey::from_bytes(&self.0);
+        signing.sign(&frame_digest(frame)).to_bytes()
+    }
+}
+
+fn frame_digest(frame: &[u8]) -> [u8; 32] {
+    let mut digest = Hasher::new(Domain::SESSION_FRAME);
+    digest.bytes(frame);
+    digest.finish()
+}
+
+/// docs/spec/sync/peers.yaml, Signed: whether `signature` is the device key `key`'s of the session
+/// frame `frame`, verified strictly (docs/spec/sync/keys.yaml, Strict).
+#[must_use]
+pub fn framed_by(key: &[u8; 32], frame: &[u8], signature: &[u8; 64]) -> bool {
+    ed25519_dalek::VerifyingKey::from_bytes(key).is_ok_and(|key| {
+        key.verify_strict(
+            &frame_digest(frame),
+            &ed25519_dalek::Signature::from_bytes(signature),
+        )
+        .is_ok()
+    })
 }
 
 impl Drop for Seed {

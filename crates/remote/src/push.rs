@@ -88,6 +88,9 @@ pub struct PushEnvelope {
     /// hosted ids rewrites in `written`; the settlement addresses the device's rows by them.
     pub local_images: Vec<(String, String)>,
     pub revision_checkpoints: Vec<RevisionCheckpoint>,
+    /// docs/spec/sync/peers.yaml, Signed: the author's session chain through the record's frame,
+    /// where the pushing end holds it, which the author's admission keeps.
+    pub chain: Option<storage::Chain>,
 }
 
 impl PushEnvelope {
@@ -168,6 +171,7 @@ impl PushEnvelope {
                 .enumerate()
                 .map(RevisionCheckpoint::decode)
                 .collect(),
+            chain: None,
             mutation_id: push.mutation_id,
             logical_fingerprint: push.logical_fingerprint,
             commit_seq: push.commit_seq,
@@ -190,8 +194,11 @@ impl PushEnvelope {
     /// it wrote logs, and what its claim names. The answer carries only the rows the deployment's
     /// run wrote, so the entry names none.
     pub(crate) fn pushed(&self) -> Json<'_> {
-        Json::Object(vec![
-            ("args", Json::Value(&self.args)),
+        let mut entry = vec![("args", Json::Value(&self.args))];
+        if let Some(chain) = self.chain {
+            entry.push(("chain", Json::Owned(Value::Bytes(chain.to_vec()))));
+        }
+        entry.extend([
             ("clock", Json::Owned(count(self.clock))),
             ("counter", Json::Owned(count(self.counter))),
             (
@@ -250,7 +257,8 @@ impl PushEnvelope {
             ),
             ("schedules", ordinals(self.local_schedule_ids.len())),
             ("uploads", ordinals(self.uploads)),
-        ])
+        ]);
+        Json::Object(entry)
     }
 
     /// docs/spec/mutations/admission.yaml, Asked: the record by its counter and seed, whose
@@ -282,8 +290,11 @@ impl PushEnvelope {
     /// `why` it travels so, which the deployment refuses without running it, spending the counter,
     /// so the device archives the record as it archives any refusal.
     fn stub<'a>(&'a self, why: (&'static str, Json<'a>)) -> Json<'a> {
-        let mut entry = vec![
-            ("args", Json::Owned(Value::Object(value::Object::default()))),
+        let mut entry = vec![("args", Json::Owned(Value::Object(value::Object::default())))];
+        if let Some(chain) = self.chain {
+            entry.push(("chain", Json::Owned(Value::Bytes(chain.to_vec()))));
+        }
+        entry.extend([
             ("clock", Json::Owned(count(self.clock))),
             ("counter", Json::Owned(count(self.counter))),
             ("fields", Json::List(Vec::new())),
@@ -301,7 +312,7 @@ impl PushEnvelope {
             ("revisionCheckpoints", Json::List(Vec::new())),
             ("schedules", Json::List(Vec::new())),
             ("uploads", Json::List(Vec::new())),
-        ];
+        ]);
         entry.push(why);
         Json::Object(entry)
     }

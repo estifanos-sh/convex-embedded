@@ -29,7 +29,8 @@
 //!   committed nanoseconds after the time every page answered at (`commits.rs`), a write its
 //!   answer does not carry (`blind.rs`, alone as `blind`), a record's insert a page carries
 //!   before its answer (`adopted.rs`, alone as `adopted`), the push calls a record stream
-//!   makes beside unrelated turns (`batching.rs`, alone as `batching`), and after a call that
+//!   makes beside unrelated turns (`batching.rs`, alone as `batching`), the bytes a framed
+//!   record's push entry adds (`stated.rs`, alone as `stated`), and after a call that
 //!   failed, in halves (`alone.rs`, alone as `alone`), and the held fields' share of a turn
 //!   (`turns.rs`, alone as `driver turns`) with a page past its field's chunk answer
 //!   (`behind.rs`);
@@ -194,6 +195,8 @@ mod slotted;
 mod stand;
 #[cfg(not(target_arch = "wasm32"))]
 mod standing;
+#[cfg(not(target_arch = "wasm32"))]
+mod stated;
 #[cfg(not(target_arch = "wasm32"))]
 mod stays;
 #[cfg(not(target_arch = "wasm32"))]
@@ -499,6 +502,13 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             verdict(
                 alone::run(dir).map_err(storage::StorageError::Invariant),
                 "a failed call's records cost more calls than its halvings bound",
+            )
+        }),
+        #[cfg(not(target_arch = "wasm32"))]
+        Some("stated") => stores(args, &|dir| {
+            verdict(
+                stated::run(dir).map_err(storage::StorageError::Invariant),
+                "a framed record's push adds more than its chain",
             )
         }),
         #[cfg(not(target_arch = "wasm32"))]

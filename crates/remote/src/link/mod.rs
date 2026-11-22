@@ -29,7 +29,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use rustc_hash::FxHashMap;
 use storage::push::{Frame, Image, Push};
-use storage::{EmbeddedStore, Given, Prior, StorageError};
+use storage::{EmbeddedStore, Given, Prior, Signature, StorageError};
 
 use self::tree::Key;
 use self::wire::{Entry, Message, Note, Replica, Verdict};
@@ -104,6 +104,11 @@ pub struct Counts {
     pub pushed: u64,
     /// Frames of a device the account log removed, dropped as they arrived.
     pub exiled: u64,
+    /// docs/spec/sync/peers.yaml, Signed: frames whose signature is not their author's directory
+    /// key's, each refusing its link, and counters at which two signed frames of one author
+    /// differ, each refusing both.
+    pub forged: u64,
+    pub equivocated: u64,
     /// Records custody and the push walk looked at.
     pub custody_visits: u64,
     pub push_visits: u64,
@@ -285,6 +290,7 @@ impl Up {
 struct Waiting {
     frame: Frame,
     given: Option<Given>,
+    signature: Signature,
     past: Barrier,
 }
 
@@ -305,6 +311,10 @@ fn travels(push: &Push) -> bool {
 pub struct Links {
     me: u32,
     key: Key,
+    /// docs/spec/sync/peers.yaml, Signed: the seed this end signs its frames with, and the
+    /// directory's key of each author index, which every frame placed here is signed by.
+    seed: seal::Seed,
+    signers: BTreeMap<u32, Key>,
     lane: bool,
     ends: BTreeMap<u32, Link>,
     /// Every end's last note of each of its links.
@@ -368,9 +378,10 @@ impl Links {
     pub fn open(
         store: &EmbeddedStore,
         me: u32,
-        key: Key,
+        seed: seal::Seed,
         lane: bool,
     ) -> Result<Self, StorageError> {
+        let key = seed.key();
         let vector = store.session().vector()?;
         let mut held = BTreeMap::new();
         for (author, counter) in &vector {
@@ -383,6 +394,8 @@ impl Links {
         Ok(Self {
             me,
             key,
+            seed,
+            signers: BTreeMap::from([(me, key)]),
             lane,
             ends: BTreeMap::new(),
             notes: BTreeMap::new(),
@@ -601,6 +614,17 @@ impl Links {
         self.retree(store)
     }
 
+    /// docs/spec/sync/peers.yaml, Signed: whether `signature` is, over the frame's bytes, the
+    /// key the directory gives the frame's author.
+    fn signed(&self, frame: &Frame, signature: &Signature) -> bool {
+        let Some(key) = self.signers.get(&frame.author) else {
+            return false;
+        };
+        let mut bytes = value::Writer::new();
+        frame.encode(&mut bytes);
+        seal::framed_by(key, &bytes.finish(), signature)
+    }
+
     /// Whether the account log removed the device `author` names.
     fn exiled(&self, author: u32) -> bool {
         self.authors
@@ -691,7 +715,11 @@ impl Links {
         counter: u64,
         push: Push,
     ) -> Result<(), StorageError> {
-        let Some(frame) = store.session().send(counter)? else {
+        let seed = &self.seed;
+        let Some(frame) = store
+            .session()
+            .send(counter, &mut |bytes| seed.framed(bytes))?
+        else {
             return Ok(());
         };
         let replica = Replica {
@@ -747,6 +775,13 @@ impl Links {
             self.push();
         }
         Ok(())
+    }
+
+    /// docs/spec/sync/peers.yaml, Signed: the directory's key of each author index, this end's
+    /// own included, as the directory last answered them.
+    pub fn listed(&mut self, signers: BTreeMap<u32, Key>) {
+        self.signers = signers;
+        self.signers.insert(self.me, self.key);
     }
 
     /// The deployment admitted `author`'s records through `counter`.
@@ -831,7 +866,19 @@ impl Links {
                 Message::Frame { frame, .. } if self.exiled(frame.author) => {
                     self.counts.exiled += 1;
                 }
-                Message::Frame { prior, frame, past } => {
+                Message::Frame {
+                    signature, frame, ..
+                } if !self.signed(&frame, &signature) => {
+                    self.counts.forged += 1;
+                    ended = Some(Some(Refusal::Identity));
+                    break;
+                }
+                Message::Frame {
+                    prior,
+                    signature,
+                    frame,
+                    past,
+                } => {
                     let given = prior.map(|prior| Given {
                         author: frame.author,
                         counter: frame.counter,
@@ -845,7 +892,12 @@ impl Links {
                         self.counts.off_tree += 1;
                     }
                     if let Some(open) = self.ends.get_mut(&link) {
-                        open.waiting.push(Waiting { frame, given, past });
+                        open.waiting.push(Waiting {
+                            frame,
+                            given,
+                            signature,
+                            past,
+                        });
                         arrived = true;
                     }
                 }
@@ -1097,14 +1149,13 @@ impl Links {
         ready: Vec<Waiting>,
     ) -> Result<(), StorageError> {
         let given: Vec<Given> = ready.iter().filter_map(|waiting| waiting.given).collect();
+        let signatures: Vec<Signature> = ready.iter().map(|waiting| waiting.signature).collect();
         let taken: Vec<Frame> = ready.into_iter().map(|waiting| waiting.frame).collect();
-        let placed = store.session().place(&taken, &given)?;
+        let placed = store.session().place(&taken, &given, &signatures)?;
         self.counts.duplicates += placed.skipped as u64;
-        if !placed.forked.is_empty() {
-            if let Some(link) = link {
-                self.refuse(link, Refusal::Identity);
-            }
-            return Ok(());
+        for (author, counter) in &placed.forked {
+            self.counts.equivocated += 1;
+            self.rejected(store, *author, *counter)?;
         }
         let mut rows = Vec::new();
         let mut known = false;
@@ -1657,7 +1708,11 @@ impl Links {
             let asked = take.iter().any(|(of, _)| of == author);
             for (mut frame, _) in store.session().frames(*author, held)? {
                 if *author == self.me && frame.stamp == 0 {
-                    match store.session().send(frame.counter)? {
+                    let seed = &self.seed;
+                    match store
+                        .session()
+                        .send(frame.counter, &mut |bytes| seed.framed(bytes))?
+                    {
                         Some(sent) => frame = sent,
                         None => continue,
                     }
@@ -1723,10 +1778,19 @@ impl Links {
                     None => None,
                 }
             };
+            let Some(signature) = store.session().signature(frame.author, frame.counter)? else {
+                continue;
+            };
             open.sent.insert(frame.author, frame.counter);
             let decided = store.session().verdict(&frame)?;
             let (author, counter) = (frame.author, frame.counter);
-            let bytes = Message::Frame { prior, frame, past }.encode();
+            let bytes = Message::Frame {
+                prior,
+                signature,
+                frame,
+                past,
+            }
+            .encode();
             self.counts.frames += 1;
             self.counts.frame_bytes += bytes.len() as u64;
             out.extend_from_slice(&bytes);

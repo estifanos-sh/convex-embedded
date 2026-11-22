@@ -70,12 +70,33 @@ fn framed(device: &Device, me: u32, sent: Sent) -> Result<(Sent, Frame), Failed>
         .find(|(author, _)| *author == me)
         .map(|(_, counter)| counter)
         .ok_or_else(|| failed("the keystroke queued no frame"))?;
+    let seed = seed(me)?;
     let frame = device
         .store
         .session()
-        .send(counter)?
+        .send(counter, &mut |bytes| seed.framed(bytes))?
         .ok_or_else(|| failed("the keystroke's frame is gone"))?;
     Ok((sent, frame))
+}
+
+/// Author `me`'s seed, whose key signs its frames.
+fn seed(me: u32) -> Result<seal::Seed, Failed> {
+    seal::Seed::take(vec![u8::try_from(me).unwrap_or(u8::MAX); 32]).ok_or_else(|| failed("a seed"))
+}
+
+/// The links of author `me`, the directory naming the key of every author `signers` names.
+fn links(
+    store: &storage::EmbeddedStore,
+    me: u32,
+    signers: &[u32],
+) -> Result<remote::link::Links, Failed> {
+    let mut links = remote::link::Links::open(store, me, seed(me)?, true)?;
+    let mut listed = std::collections::BTreeMap::new();
+    for signer in signers {
+        listed.insert(*signer, seed(*signer)?.key());
+    }
+    links.listed(listed);
+    Ok(links)
 }
 
 fn row(sent: &Sent) -> Result<&Row, Failed> {
@@ -112,7 +133,7 @@ impl World {
             other
                 .store
                 .session()
-                .place(std::slice::from_ref(&frame), &[])?;
+                .place(std::slice::from_ref(&frame), &[], &[])?;
             other.feed(vec![(&base, false)])?;
         }
         Ok(Self {
@@ -186,7 +207,7 @@ fn placing(
                 other
                     .store
                     .session()
-                    .place(std::slice::from_ref(frame), &[])
+                    .place(std::slice::from_ref(frame), &[], &[])
             });
             let placed = placed?;
             allocated += usage.allocated;
@@ -262,7 +283,7 @@ fn p3(dir: &Path, k: usize) -> Result<bool, Failed> {
         after.others[0]
             .store
             .session()
-            .place(std::slice::from_ref(frame), &[])?;
+            .place(std::slice::from_ref(frame), &[], &[])?;
     }
     let rows = after.stamp(&typed)?;
     after.others[0].feed(rows.iter().map(|row| (row, false)).collect())?;
@@ -274,10 +295,11 @@ fn p3(dir: &Path, k: usize) -> Result<bool, Failed> {
     before.others[0].feed(rows.iter().map(|row| (row, false)).collect())?;
     let mut skipped = 0;
     for (_, frame) in &typed {
-        let placed = before.others[0]
-            .store
-            .session()
-            .place(std::slice::from_ref(frame), &[])?;
+        let placed =
+            before.others[0]
+                .store
+                .session()
+                .place(std::slice::from_ref(frame), &[], &[])?;
         skipped += usize::from(placed.fields == 0);
     }
     let fed_first = before.others[0].value()? == before.author.value()? && skipped == k;
@@ -288,7 +310,7 @@ fn p3(dir: &Path, k: usize) -> Result<bool, Failed> {
         resolved.others[0]
             .store
             .session()
-            .place(std::slice::from_ref(frame), &[])?;
+            .place(std::slice::from_ref(frame), &[], &[])?;
     }
     let mut rows = resolved.stamp(&typed)?;
     let last = rows.pop().ok_or_else(|| failed("no keystroke"))?;
@@ -327,7 +349,7 @@ fn p3(dir: &Path, k: usize) -> Result<bool, Failed> {
         refused.others[0]
             .store
             .session()
-            .place(std::slice::from_ref(frame), &[])?;
+            .place(std::slice::from_ref(frame), &[], &[])?;
     }
     let rows = refused.stamp(&typed)?;
     let mut fed: Vec<(&Row, bool)> = rows.iter().map(|row| (row, false)).collect();
@@ -379,7 +401,7 @@ fn ordered(
             other
                 .store
                 .session()
-                .place(std::slice::from_ref(frame), &[])?;
+                .place(std::slice::from_ref(frame), &[], &[])?;
         }
     }
     let (waiting, woken) = other.store.session().waiting()?;
@@ -440,7 +462,7 @@ fn p7(dir: &Path) -> Result<bool, Failed> {
             let placed = unlanded
                 .store
                 .session()
-                .place(std::slice::from_ref(frame), &[])?;
+                .place(std::slice::from_ref(frame), &[], &[])?;
             waits += placed.waits;
             early += placed.fields;
         }
@@ -473,7 +495,7 @@ fn p8(dir: &Path) -> Result<bool, Failed> {
                 world.others[0]
                     .store
                     .session()
-                    .place(std::slice::from_ref(frame), &[])?;
+                    .place(std::slice::from_ref(frame), &[], &[])?;
             }
         }
         let (waiting, _) = world.others[0].store.session().waiting()?;
@@ -484,7 +506,7 @@ fn p8(dir: &Path) -> Result<bool, Failed> {
         let placed = other
             .store
             .session()
-            .place(std::slice::from_ref(&typed[lost].1), &[])?;
+            .place(std::slice::from_ref(&typed[lost].1), &[], &[])?;
         let (after, woken) = other.store.session().waiting()?;
         let same = other.value()? == world.author.value()?;
         let pass = waiting == k - lost - 1
@@ -526,7 +548,7 @@ fn p10(dir: &Path) -> Result<bool, Failed> {
         world.others[0]
             .store
             .session()
-            .place(std::slice::from_ref(frame), &[])?;
+            .place(std::slice::from_ref(frame), &[], &[])?;
     }
     let last = typed.last().map_or_default(|(_, frame)| frame.counter);
     let shown = text_of(world.others[0].value()?);
@@ -723,7 +745,7 @@ fn chained(
         other
             .store
             .session()
-            .place(std::slice::from_ref(&frame_s), &[])?;
+            .place(std::slice::from_ref(&frame_s), &[], &[])?;
     }
     let at = u32::try_from(text.chars().count()).unwrap_or(u32::MAX);
     let d = match shape {
@@ -736,7 +758,7 @@ fn chained(
     world.others[1]
         .store
         .session()
-        .place(std::slice::from_ref(&frame_d), &[])?;
+        .place(std::slice::from_ref(&frame_d), &[], &[])?;
     let shown = world.others[1].value()?;
     let d2 = retexted(shown.as_ref(), &format!("{}e", text_of(shown.clone())));
     let (sent_d2, frame_d2) = argued(&mut world.others[1], 3, d2)?;
@@ -782,7 +804,7 @@ fn chained(
     world.others[0]
         .store
         .session()
-        .place(std::slice::from_ref(&frame_d2), &[])?;
+        .place(std::slice::from_ref(&frame_d2), &[], &[])?;
 
     if answer_first {
         decide(&mut world.others[1], fate, &logged_s, frame_s.counter)?;
@@ -962,7 +984,7 @@ fn p11(dir: &Path, k: usize) -> Result<bool, Failed> {
         dropped.others[0]
             .store
             .session()
-            .place(std::slice::from_ref(frame), &[])?;
+            .place(std::slice::from_ref(frame), &[], &[])?;
     }
     dropped.others[0].store.session().close()?;
     let gone = text_of(dropped.others[0].value()?) == BASE;
@@ -973,7 +995,7 @@ fn p11(dir: &Path, k: usize) -> Result<bool, Failed> {
         kept.others[0]
             .store
             .session()
-            .place(std::slice::from_ref(frame), &[])?;
+            .place(std::slice::from_ref(frame), &[], &[])?;
     }
     let own = format!("{}!", text_of(kept.others[0].value()?));
     let (sent, _) = argued(&mut kept.others[0], 2, rich(&own))?;
@@ -1035,15 +1057,15 @@ fn p12(dir: &Path) -> Result<bool, Failed> {
     world.others[0]
         .store
         .session()
-        .place(std::slice::from_ref(&frame_s), &[])?;
+        .place(std::slice::from_ref(&frame_s), &[], &[])?;
     let shown = text_of(world.others[0].value()?) == format!("{BASE}S");
-    let (a, b) = ([1_u8; 32], [2_u8; 32]);
-    let mut author = remote::link::Links::open(&world.author.store, 1, a, true)?;
+    let (a, b) = (seed(1)?.key(), seed(2)?.key());
+    let mut author = links(&world.author.store, 1, &[1, 2])?;
     author.settled(&world.author.store, frame_s.counter, true, Vec::new())?;
     author.effects().for_each(drop);
     let before = world.others[0].store.fields().asking(8)?.len();
     author.opened(&world.author.store, 7, b, true)?;
-    let mut member = remote::link::Links::open(&world.others[0].store, 2, b, true)?;
+    let mut member = links(&world.others[0].store, 2, &[1, 2])?;
     member.opened(&world.others[0].store, 7, a, true)?;
     let hello = sent(&mut member, 7);
     author.received(&world.author.store, 7, &hello)?;

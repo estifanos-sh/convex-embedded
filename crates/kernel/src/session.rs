@@ -47,15 +47,16 @@ pub(crate) struct Session {
 }
 
 impl Session {
-    /// The link machine of the member `key`, whose author index the directory assigned is `me`,
-    /// over the store's session, which frames under `me` already.
+    /// The link machine of the member whose seed is `seed`, whose author index the directory
+    /// assigned is `me`, over the store's session, which frames under `me` already.
     pub(crate) fn open(
         store: &EmbeddedStore,
-        key: [u8; 32],
+        seed: seal::Seed,
         me: u32,
         lane: bool,
     ) -> Result<Self, StorageError> {
-        let mut links = Links::open(store, me, key, lane)?;
+        let key = seed.key();
+        let mut links = Links::open(store, me, seed, lane)?;
         links.carries();
         Ok(Self {
             links,
@@ -134,6 +135,16 @@ impl Session {
     /// docs/spec/sync/peers.yaml, Dialed: dials each of `wanted` this end holds no link and no
     /// dial to, at its book addresses, and through the relay when its home relay is this
     /// endpoint's.
+    /// docs/spec/sync/peers.yaml, Signed: the directory's members, whose keys sign their frames.
+    pub(crate) fn listed(&mut self, wanted: &BTreeMap<[u8; 32], Member>) {
+        self.links.listed(
+            wanted
+                .iter()
+                .map(|(key, member)| (member.index, *key))
+                .collect(),
+        );
+    }
+
     pub(crate) fn dial(
         &mut self,
         store: &EmbeddedStore,

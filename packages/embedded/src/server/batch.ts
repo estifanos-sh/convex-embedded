@@ -17,6 +17,7 @@ import type { Carried, Forward as ForwardLaw } from "../../../../docs/spec/sync/
 import type { Holding, Lowered, Unlanded, Written } from "../../../../docs/spec/fields/log.yaml";
 import type { Principal } from "../../../../docs/spec/sync/auth/partitions.yaml";
 import type { Framed, Seated as SeatedLaw } from "../../../../docs/spec/mutations/nested.yaml";
+import type { Signed } from "../../../../docs/spec/sync/peers.yaml";
 
 /**
  * A runtime identity as every request carries it. The contract id is any string here, so a
@@ -97,7 +98,7 @@ export type HeldCall = Infer<typeof heldCallValidator>;
 
 export type { HeldAnswer } from "../component/sequenced/answers";
 
-/** {@link Run}, {@link Files} */
+/** {@link Run}, {@link Files}, {@link Signed} */
 export const pushedValidator = v.object({
   functionName: v.string(),
   args: v.any(),
@@ -124,6 +125,8 @@ export const pushedValidator = v.object({
   files: v.array(v.object({ ordinal: v.number(), storageId: v.string(), frame: frameValidator })),
   revisionCheckpoints: v.array(checkpointValidator),
   oversize: v.optional(v.number()),
+  /** The author's session chain through the record's frame. */
+  chain: v.optional(v.bytes()),
   /**
    * Set on a record a call carrying it alone the deployment failed untyped: why, as Convex
    * answered its device. It travels as the same stub and is refused `EMBEDDED_REJECTED` with that

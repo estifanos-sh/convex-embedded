@@ -50,6 +50,7 @@ export const refuse = mutation({
     envelope: envelopeValidator,
     clock: v.number(),
     minted: v.number(),
+    chain: v.optional(v.bytes()),
     rows: v.array(v.bytes()),
     acked: v.number(),
     error: errorValidator,

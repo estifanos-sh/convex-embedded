@@ -30,6 +30,7 @@ import type {
 } from "../../../../../docs/spec/mutations/admission.yaml";
 import type { Admitted } from "../../../../../docs/spec/mutations/replay.yaml";
 import type { Pushed as PushedLaw } from "../../../../../docs/spec/sync/reset.md";
+import type { Signed } from "../../../../../docs/spec/sync/peers.yaml";
 
 export interface Claimed {
   readonly writer: ArrayBuffer;
@@ -40,6 +41,8 @@ export interface Claimed {
   readonly envelope: Envelope;
   readonly clock: number;
   readonly minted: number;
+  /** {@link Signed} */
+  readonly chain?: ArrayBuffer | undefined;
   readonly rows: readonly ArrayBuffer[];
 }
 
@@ -321,7 +324,7 @@ export class Replicas {
     fields: readonly Committed[] = [],
     verdicts: readonly HeldAnswer[] = [],
   ): Promise<Answered> {
-    const { envelope, rows, clock, minted, acked, identity, root } = this.claimed;
+    const { envelope, rows, clock, minted, chain, acked, identity, root } = this.claimed;
     const counter = envelope.mutationId;
     const receipt: Receipt = {
       counter,
@@ -339,13 +342,17 @@ export class Replicas {
     const held = {
       readyThrough: counter,
       clock: clock + minted,
+      chain,
       ...(retires ? { acked } : {}),
     };
     if (this.row === null) {
       await this.db.insert("admissions", {
         writer: hex,
         ...(identity === undefined ? {} : { identity }),
-        ...held,
+        readyThrough: held.readyThrough,
+        clock: held.clock,
+        ...(chain === undefined ? {} : { chain }),
+        ...(retires ? { acked } : {}),
       });
       await Ancestry.file(this.db, root, this.writer);
     } else this.#settled = this.owner.owe(this.row, held);

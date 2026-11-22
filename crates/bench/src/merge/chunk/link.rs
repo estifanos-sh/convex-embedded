@@ -113,9 +113,20 @@ struct Run {
     /// Lanes down: none, member 0's, or every member's until the last quarter.
     lanes: Lanes,
     /// Member 1 sends a second frame at one of its counters to member 2.
-    equivocate: bool,
+    equivocate: Equivocate,
     churn: Churn,
     seed: u64,
+}
+
+/// docs/spec/sync/peers.yaml, Signed: the second frame member 1 sends at one of its counters.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Equivocate {
+    No,
+    /// Its bytes changed under the first frame's signature: forged, its link refused.
+    Forged,
+    /// Signed by member 1's key, as a copy of its device would: both frames refused, the link
+    /// kept.
+    Signed,
 }
 
 /// What happens to the members beside their links.
@@ -144,11 +155,33 @@ enum Lanes {
     AllDown,
 }
 
+/// Member `member`'s seed, whose key its frames are signed under.
+fn seed(member: usize) -> Out<seal::Seed> {
+    let mut seed = vec![0_u8; 32];
+    seed[0] = 0xce;
+    seed[1] = u8::try_from(member).unwrap_or(u8::MAX);
+    seal::Seed::take(seed).ok_or_else(|| "a seed".to_owned())
+}
+
+static KEYS: std::sync::LazyLock<Vec<[u8; 32]>> = std::sync::LazyLock::new(|| {
+    (0..=usize::from(u8::MAX))
+        .map(|member| seed(member).map_or([0; 32], |seed| seed.key()))
+        .collect()
+});
+
 fn key(member: usize) -> [u8; 32] {
-    let mut key = [0_u8; 32];
-    key[0] = 0xce;
-    key[1] = u8::try_from(member).unwrap_or(u8::MAX);
-    key
+    KEYS.get(member).copied().unwrap_or_default()
+}
+
+/// The links of member `member`, author `me`, the directory naming every member's key.
+fn member_links(store: &storage::EmbeddedStore, me: u32, member: usize, lane: bool) -> Out<Links> {
+    let mut links = Links::open(store, me, seed(member)?, lane).map_err(fail)?;
+    links.listed(
+        (0..=u8::MAX)
+            .map(|member| (u32::from(member), key(usize::from(member))))
+            .collect(),
+    );
+    Ok(links)
 }
 
 /// The outbox record its frame came from, as the push wire carries it: its args are empty, its
@@ -415,7 +448,7 @@ fn run(config: &Run) -> Out<serde_json::Value> {
             Lanes::AuthorDown | Lanes::AuthorBack => me != 0,
             Lanes::AllDown => false,
         };
-        let mut links = Links::open(&member.store, member.me, key(me), lane).map_err(fail)?;
+        let mut links = member_links(&member.store, member.me, me, lane)?;
         links.carries();
         floors(&mut links, config.members);
         peers.push(Peer { member, links });
@@ -445,6 +478,8 @@ fn run(config: &Run) -> Out<serde_json::Value> {
     let mut round = 0_usize;
     let mut refused_links = BTreeSet::new();
     let mut equivocated = false;
+    let mut equivocated_at = None;
+    let mut equivocated_rows: BTreeSet<String> = BTreeSet::new();
     let mut quiet = 0;
     let mut seen: Vec<BTreeMap<u32, u64>> = vec![BTreeMap::new(); config.members];
     let mut by_carry: Vec<BTreeSet<(u32, u64)>> = vec![BTreeSet::new(); config.members];
@@ -500,8 +535,7 @@ fn run(config: &Run) -> Out<serde_json::Value> {
             }
             let peer = peers.get_mut(*who).ok_or("a peer")?;
             let store = &peer.member.store;
-            peer.links =
-                Links::open(store, peer.member.me, key(*who), lane(*who, round)).map_err(fail)?;
+            peer.links = member_links(store, peer.member.me, *who, lane(*who, round))?;
             peer.links.carries();
             let ready = deployment
                 .ready
@@ -524,7 +558,7 @@ fn run(config: &Run) -> Out<serde_json::Value> {
             pipes.clear();
             for (me, peer) in peers.iter_mut().enumerate().skip(1) {
                 let store = &peer.member.store;
-                peer.links = Links::open(store, peer.member.me, key(me), false).map_err(fail)?;
+                peer.links = member_links(store, peer.member.me, me, false)?;
                 peer.links.carries();
                 floors(&mut peer.links, config.members);
                 let ready = deployment
@@ -725,7 +759,7 @@ fn run(config: &Run) -> Out<serde_json::Value> {
                 authored_at.insert((peer.member.me, queued), round);
             }
         }
-        if config.equivocate && !equivocated && round == third {
+        if config.equivocate != Equivocate::No && !equivocated && round == third {
             let author = peers.get(1).ok_or("a peer")?;
             let vector = author.member.store.session().vector().map_err(fail)?;
             let last = vector
@@ -737,8 +771,27 @@ fn run(config: &Run) -> Out<serde_json::Value> {
                     table: DOCS.to_owned(),
                     row_id: id(DOCS, 2),
                 });
+                for image in &forged.images {
+                    let (Image::Value { row_id, .. } | Image::Deleted { row_id, .. }) = image;
+                    equivocated_rows.insert(row_id.clone());
+                }
+                let signature = match config.equivocate {
+                    Equivocate::Signed => {
+                        let mut bytes = Writer::new();
+                        forged.encode(&mut bytes);
+                        seed(1)?.framed(&bytes.finish())
+                    }
+                    _ => author
+                        .member
+                        .store
+                        .session()
+                        .signature(1, last)
+                        .map_err(fail)?
+                        .ok_or("a signed frame")?,
+                };
                 let bytes = remote::link::wire::Message::Frame {
                     prior: None,
+                    signature,
                     frame: forged,
                     past: Vec::new(),
                 }
@@ -747,6 +800,7 @@ fn run(config: &Run) -> Out<serde_json::Value> {
                     if open.contains(&(1, to)) {
                         pipes.entry((1, to)).or_default().push_back(bytes);
                         equivocated = true;
+                        equivocated_at = Some(last);
                         break;
                     }
                 }
@@ -921,6 +975,7 @@ fn run(config: &Run) -> Out<serde_json::Value> {
         }
     }
     let mut views = BTreeSet::new();
+    let mut elsewhere = BTreeSet::new();
     let mut frames = 0_u64;
     let mut duplicates = 0_u64;
     let mut carried = 0_u64;
@@ -932,6 +987,9 @@ fn run(config: &Run) -> Out<serde_json::Value> {
     let mut hello_bytes = 0_u64;
     let mut held_records = 0_u64;
     let mut off_tree = 0_u64;
+    let mut forged = 0_u64;
+    let mut equivocated = 0_u64;
+    let mut equivocated_shown = 0_usize;
     let mut visits = [0_u64; 5];
     let mut trees: BTreeSet<(u32, [u8; 32])> = BTreeSet::new();
     let linked: BTreeSet<([u8; 32], [u8; 32])> = open
@@ -943,6 +1001,14 @@ fn run(config: &Run) -> Out<serde_json::Value> {
     let mut removed_linked = 0_usize;
     for peer in &peers {
         let me = peer.member.me as usize;
+        if config.equivocate == Equivocate::Signed
+            && me != 1
+            && let Some(at) = equivocated_at
+            && let Some(frame) = peer.member.store.session().frame(1, at).map_err(fail)?
+        {
+            let decided = peer.member.store.session().verdict(&frame).map_err(fail)?;
+            equivocated_shown += usize::from(decided.is_none_or(|(rejected, _)| !rejected));
+        }
         hidden += linked.difference(&peer.links.linked()).count();
         if (config.churn == Churn::Remove) && me != REMOVED {
             let vector = peer.member.store.session().vector().map_err(fail)?;
@@ -966,6 +1032,12 @@ fn run(config: &Run) -> Out<serde_json::Value> {
         };
         if !left {
             views.insert(peer.member.view(&ids)?);
+            let unequivocated: BTreeSet<(&'static str, u64)> = ids
+                .iter()
+                .filter(|(table, number)| !equivocated_rows.contains(&id(table, *number)))
+                .copied()
+                .collect();
+            elsewhere.insert(peer.member.view(&unequivocated)?);
         }
         let counts = peer.links.counts;
         frames += counts.frames;
@@ -978,6 +1050,8 @@ fn run(config: &Run) -> Out<serde_json::Value> {
         hello_bytes += counts.hello_bytes;
         duplicates += counts.duplicates;
         off_tree += counts.off_tree;
+        forged += counts.forged;
+        equivocated += counts.equivocated;
         for (sum, visit) in visits.iter_mut().zip([
             counts.custody_visits,
             counts.push_visits,
@@ -1074,6 +1148,13 @@ fn run(config: &Run) -> Out<serde_json::Value> {
         "catchUp": latency.catch_up,
         "windowMax": latency.window,
     });
+    let signed = json!({
+        "forged": forged,
+        "equivocated": equivocated,
+        "shown": equivocated_shown,
+        "rows": equivocated_rows.len(),
+        "viewsElsewhere": elsewhere.len(),
+    });
     Ok(json!({
         "shape": config.shape.name(),
         "members": config.members,
@@ -1126,6 +1207,7 @@ fn run(config: &Run) -> Out<serde_json::Value> {
         }),
         "holds": tally.holds,
         "refused": tally.refused,
+        "signed": signed,
         "visits": visited,
         "deployment": pushes,
     }))
@@ -1164,7 +1246,7 @@ pub(super) fn run_case(arguments: &[String]) -> Out<()> {
         shape: Shape::Mesh,
         partition: false,
         lanes: Lanes::Up,
-        equivocate: false,
+        equivocate: Equivocate::No,
         churn: Churn::None,
         seed: 1,
     };
@@ -1262,11 +1344,15 @@ pub(super) fn run_case(arguments: &[String]) -> Out<()> {
                     });
                 }
             }
-            "identity" => runs.push(Run {
-                members: 4,
-                equivocate: true,
-                ..base
-            }),
+            "identity" => {
+                for equivocate in [Equivocate::Forged, Equivocate::Signed] {
+                    runs.push(Run {
+                        members: 4,
+                        equivocate,
+                        ..base
+                    });
+                }
+            }
             "alone" => {}
             other => return Err(format!("chunk link: no case {other}")),
         }
@@ -1277,7 +1363,15 @@ pub(super) fn run_case(arguments: &[String]) -> Out<()> {
         let line = run(config)?;
         visited.push((config.records, line["visits"].clone()));
         let red = match case {
-            "identity" => line["refused"].as_u64().unwrap_or_default() == 0,
+            "identity" if config.equivocate == Equivocate::Forged => {
+                line["signed"]["forged"] == 0 || line["refused"].as_u64().unwrap_or_default() == 0
+            }
+            "identity" => {
+                line["signed"]["equivocated"] == 0
+                    || line["refused"] != 0
+                    || line["signed"]["shown"] != 0
+                    || line["signed"]["viewsElsewhere"] != 1
+            }
             "removed" => {
                 line["removedPlaced"] != 0
                     || line["removedLinked"] != 0
@@ -1401,7 +1495,7 @@ fn non_member() -> Out<serde_json::Value> {
     };
     let member = Member::open(&dir, 0, &effects)?;
     member.store.session().open(0).map_err(fail)?;
-    let mut links = Links::open(&member.store, 0, key(0), true).map_err(fail)?;
+    let mut links = member_links(&member.store, 0, 0, true)?;
     links
         .opened(&member.store, 9, key(9), false)
         .map_err(fail)?;
@@ -1460,7 +1554,7 @@ fn pushed(links: &mut Links, key: (u32, u64)) -> u64 {
 fn early() -> Out<serde_json::Value> {
     let (dir, member) = one("early")?;
     let store = &member.store;
-    let mut links = Links::open(store, 0, key(0), true).map_err(fail)?;
+    let mut links = member_links(store, 0, 0, true)?;
     links.opened(store, 1, key(1), true).map_err(fail)?;
     links.effects().for_each(drop);
     let frame = Frame {
@@ -1530,6 +1624,7 @@ fn adopt() -> Out<serde_json::Value> {
                 super::effects::authored((1, 2, 2), &[], &[], Some((&later, 2.0))),
             ],
             &[],
+            &[],
         )
         .map_err(fail)?;
     store
@@ -1558,6 +1653,7 @@ fn adopt() -> Out<serde_json::Value> {
                 &[],
                 None,
             )],
+            &[],
             &[],
         )
         .map_err(fail)?;
@@ -1630,7 +1726,7 @@ fn ranks() -> Out<serde_json::Value> {
         for frame in frames {
             store
                 .session()
-                .place(std::slice::from_ref(frame), &[])
+                .place(std::slice::from_ref(frame), &[], &[])
                 .map_err(fail)?;
         }
         store
@@ -1823,10 +1919,10 @@ fn forged() -> Out<serde_json::Value> {
     let (_, counter) = own(&store, &row)?;
     let frame = store
         .session()
-        .send(counter)
+        .send(counter, &mut |_| [0; 64])
         .map_err(fail)?
         .ok_or("the own frame")?;
-    let mut links = Links::open(&store, 0, key(0), true).map_err(fail)?;
+    let mut links = member_links(&store, 0, 0, true)?;
     for (link, far) in [(9, [9; 32]), (1, [4; 32])] {
         links.opened(&store, link, far, true).map_err(fail)?;
     }
@@ -1877,9 +1973,9 @@ fn forged() -> Out<serde_json::Value> {
     let insert = super::effects::authored((2, 1, 1), &[], &[], Some((&minted, 1.0)));
     store
         .session()
-        .place(std::slice::from_ref(&insert), &[])
+        .place(std::slice::from_ref(&insert), &[], &[])
         .map_err(fail)?;
-    let mut links = Links::open(&store, 1, key(1), true).map_err(fail)?;
+    let mut links = member_links(&store, 1, 1, true)?;
     links.opened(&store, 9, [9; 32], true).map_err(fail)?;
     links.effects().for_each(drop);
     let mut asked = Vec::new();
@@ -1959,7 +2055,7 @@ fn unfiled() -> Out<serde_json::Value> {
                 super::effects::authored((2, at, at), &[], &[], Some((&minted, 1.0)))
             })
             .collect();
-        store.session().place(&inserts, &[]).map_err(fail)?;
+        store.session().place(&inserts, &[], &[]).map_err(fail)?;
         let visits = |store: &storage::EmbeddedStore| -> Out<(u64, usize)> {
             let before = storage::UNFILED.load(std::sync::atomic::Ordering::Relaxed);
             let mut named = 0;
@@ -2156,23 +2252,23 @@ fn reject() -> Out<serde_json::Value> {
             .map_err(fail)?;
         member
             .session()
-            .place(std::slice::from_ref(&peer), &[])
+            .place(std::slice::from_ref(&peer), &[], &[])
             .map_err(fail)?;
     }
     let (seq, counter) = own(&store, &row)?;
     let frame = store
         .session()
-        .send(counter)
+        .send(counter, &mut |_| [0; 64])
         .map_err(fail)?
         .ok_or("the own frame")?;
     other
         .session()
-        .place(std::slice::from_ref(&frame), &[])
+        .place(std::slice::from_ref(&frame), &[], &[])
         .map_err(fail)?;
     for member in [&store, &other] {
         member
             .session()
-            .place(std::slice::from_ref(&after), &[])
+            .place(std::slice::from_ref(&after), &[], &[])
             .map_err(fail)?;
     }
     let pending = [shows(&store, &row)?, shows(&other, &row)?];
@@ -2197,7 +2293,7 @@ fn reject() -> Out<serde_json::Value> {
             observed: None,
         })
         .map_err(fail)?;
-    let mut links = Links::open(&store, 0, key(0), true).map_err(fail)?;
+    let mut links = member_links(&store, 0, 0, true)?;
     links
         .settled(&store, counter, true, Vec::new())
         .map_err(fail)?;
@@ -2210,7 +2306,7 @@ fn reject() -> Out<serde_json::Value> {
     for member in [&store, &other] {
         member
             .session()
-            .place(std::slice::from_ref(&below), &[])
+            .place(std::slice::from_ref(&below), &[], &[])
             .map_err(fail)?;
     }
     let shown = [shows(&store, &row)?, shows(&other, &row)?];
@@ -2313,7 +2409,7 @@ fn resolved(store: &storage::EmbeddedStore, asked: &[(String, String)], hosted: 
 /// member 0's answer.
 fn verdicts() -> Out<serde_json::Value> {
     use remote::link::wire::Verdict;
-    let keys = ([1_u8; 32], [2_u8; 32]);
+    let keys = (key(0), key(1));
     let mut rows = Vec::new();
     let mut held = true;
     for k in [100_u64, 1000] {
@@ -2342,13 +2438,13 @@ fn verdicts() -> Out<serde_json::Value> {
                     )
                 })
                 .collect();
-            store.session().place(&frames, &[]).map_err(fail)?;
+            store.session().place(&frames, &[], &[]).map_err(fail)?;
             Ok((dir, store))
         };
         let (one_dir, one) = open("one", 0)?;
         let (two_dir, two) = open("two", 1)?;
-        let mut first = Links::open(&one, 0, keys.0, true).map_err(fail)?;
-        let mut second = Links::open(&two, 1, keys.1, true).map_err(fail)?;
+        let mut first = member_links(&one, 0, 0, true)?;
+        let mut second = member_links(&two, 1, 1, true)?;
         for (links, store) in [(&mut first, &one), (&mut second, &two)] {
             links.opened(store, 9, [9; 32], true).map_err(fail)?;
             links.effects().for_each(drop);
@@ -2371,8 +2467,8 @@ fn verdicts() -> Out<serde_json::Value> {
 
         let (one_dir, one) = open("away-one", 0)?;
         let (two_dir, two) = open("away-two", 1)?;
-        let mut first = Links::open(&one, 0, keys.0, true).map_err(fail)?;
-        let mut second = Links::open(&two, 1, keys.1, true).map_err(fail)?;
+        let mut first = member_links(&one, 0, 0, true)?;
+        let mut second = member_links(&two, 1, 1, true)?;
         first.opened(&one, 9, [9; 32], true).map_err(fail)?;
         first.effects().for_each(drop);
         for counter in 1..=k {
@@ -2438,10 +2534,9 @@ fn verdicts() -> Out<serde_json::Value> {
         let (dir, store) = kept(&format!("verdicts-{name}"), me)?;
         store
             .session()
-            .place(std::slice::from_ref(&insert), &[])
+            .place(std::slice::from_ref(&insert), &[], &[])
             .map_err(fail)?;
-        let mut links =
-            Links::open(&store, me, [u8::try_from(me).unwrap_or(0) + 1; 32], true).map_err(fail)?;
+        let mut links = member_links(&store, me, usize::try_from(me).map_err(fail)?, true)?;
         links.opened(&store, 9, [9; 32], true).map_err(fail)?;
         links.effects().for_each(drop);
         ends.push((dir, store, links));
@@ -2523,7 +2618,7 @@ fn stranded() -> Out<serde_json::Value> {
     let (dir, member) = one("stranded")?;
     let store = &member.store;
     let row = super::effects::hosted(1);
-    let mut links = Links::open(store, 0, key(0), true).map_err(fail)?;
+    let mut links = member_links(store, 0, 0, true)?;
     for far in [1, 2] {
         links
             .opened(store, far, key(far as usize), true)
@@ -2538,14 +2633,21 @@ fn stranded() -> Out<serde_json::Value> {
             open,
         })
     };
-    let frame = |(author, counter, stamp): (u32, u64, u64), past: Vec<(u32, u64)>| Message::Frame {
-        prior: (counter == 1).then_some(storage::Prior::First),
-        frame: wrote(
+    let frame = |(author, counter, stamp): (u32, u64, u64), past: Vec<(u32, u64)>| {
+        let frame = wrote(
             (author, counter, stamp),
             &row,
             &[("slug", Value::Float64(counter as f64))],
-        ),
-        past,
+        );
+        let mut bytes = Writer::new();
+        frame.encode(&mut bytes);
+        let signature = seed(author as usize).map_or([0; 64], |seed| seed.framed(&bytes.finish()));
+        Message::Frame {
+            prior: (counter == 1).then_some(storage::Prior::First),
+            signature,
+            frame,
+            past,
+        }
     };
     let feed = |links: &mut Links, link: u32, messages: Vec<Message>| -> Out<()> {
         let bytes: Vec<u8> = messages.iter().flat_map(Message::encode).collect();
@@ -2646,7 +2748,7 @@ fn alone() -> Out<serde_json::Value> {
         let member = Member::open(&dir, u32::try_from(me).map_err(fail)?, &config)?;
         member.base(2, false, true)?;
         member.store.session().open(member.me).map_err(fail)?;
-        let mut links = Links::open(&member.store, member.me, key(me), true).map_err(fail)?;
+        let mut links = member_links(&member.store, member.me, me, true)?;
         links.carries();
         floors(&mut links, 2);
         peers.push(Peer { member, links });
@@ -2872,7 +2974,7 @@ fn shared() -> Out<serde_json::Value> {
         let member = Member::open(&dir, u32::try_from(me).map_err(fail)?, &config)?;
         member.base(2, false, false)?;
         member.store.session().open(member.me).map_err(fail)?;
-        let mut links = Links::open(&member.store, member.me, key(me), up).map_err(fail)?;
+        let mut links = member_links(&member.store, member.me, me, up)?;
         floors(&mut links, 2);
         peers.push(Peer { member, links });
     }

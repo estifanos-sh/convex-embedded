@@ -33,10 +33,10 @@ import type {
 } from "../../../../docs/spec/fields/log.yaml";
 import type { Unwritten } from "../../../../docs/spec/fields/kinds.yaml";
 import type { Appended, Retained, Succeeded } from "../../../../docs/spec/sync/keys.yaml";
-import type { Members } from "../../../../docs/spec/sync/peers.yaml";
+import type { Members, Signed } from "../../../../docs/spec/sync/peers.yaml";
 import { recipientValidator } from "./keyring";
 
-/** {@link Protocol}, {@link Cursor}, {@link Root}, {@link Paged}, {@link Keyed}, {@link Whole}, {@link Rendered}, {@link Shown}, {@link Unwritten}, {@link Control}, {@link Fence}, {@link Counter}, {@link Clock}, {@link Bound}, {@link Resend}, {@link Carried}, {@link Appended}, {@link Retained}, {@link Succeeded}, {@link Members}, {@link Retired} */
+/** {@link Protocol}, {@link Cursor}, {@link Root}, {@link Paged}, {@link Keyed}, {@link Whole}, {@link Rendered}, {@link Shown}, {@link Unwritten}, {@link Control}, {@link Fence}, {@link Counter}, {@link Clock}, {@link Bound}, {@link Resend}, {@link Carried}, {@link Appended}, {@link Retained}, {@link Succeeded}, {@link Members}, {@link Signed}, {@link Retired} */
 export default defineSchema({
   fieldLog: defineTable({
     field: v.string(),
@@ -173,8 +173,8 @@ export default defineSchema({
     .index("by_root", ["root"])
     .index("by_hex", ["hex"]),
   /**
-   * Each writer's admission: its cursor, its clock and the
-   * counter its device last acknowledged. A replica's writer is its device's; a field's hosted
+   * Each writer's admission: its cursor, its clock, the counter its device last acknowledged,
+   * and its session chain at its cursor. A replica's writer is its device's; a field's hosted
    * writer has one too.
    */
   admissions: defineTable({
@@ -182,6 +182,11 @@ export default defineSchema({
     /** Absent signed out, and for a hosted writer, whose namespace no replica id derives. */
     identity: v.optional(v.string()),
     readyThrough: v.number(),
+    /**
+     * The author's session chain through its frame at `readyThrough`, as that record's push
+     * stated it: absent where the push stated none.
+     */
+    chain: v.optional(v.bytes()),
     /** The least clock the replica's next record may mint from: its ids are never reused. */
     clock: v.number(),
     /** The newest counter its device acknowledged: its receipts through it are retired. */

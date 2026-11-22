@@ -479,6 +479,7 @@ export class Mutation {
       } satisfies Pushed),
       clock: pushed.clock,
       minted: pushed.minted,
+      ...(pushed.chain === undefined ? {} : { chain: pushed.chain }),
       rows: pushed.fields.map(({ row }) => row),
       acked: replay.acked,
       epoch: replay.epoch,

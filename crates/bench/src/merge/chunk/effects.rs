@@ -739,7 +739,11 @@ fn session(config: &Config, retract: bool) -> Out<serde_json::Value> {
             let frames: Vec<Frame> = list.iter().map(|(_, frame)| (**frame).clone()).collect();
             let member = members.get_mut(to).ok_or("a member")?;
             member.time(round)?;
-            let placed = member.store.session().place(&frames, &[]).map_err(fail)?;
+            let placed = member
+                .store
+                .session()
+                .place(&frames, &[], &[])
+                .map_err(fail)?;
             for frame in &frames {
                 member.seen = member.seen.max((frame.stamp, frame.author, frame.counter));
                 for image in &frame.images {
@@ -786,7 +790,7 @@ fn session(config: &Config, retract: bool) -> Out<serde_json::Value> {
             let frame = member
                 .store
                 .session()
-                .send(queued)
+                .send(queued, &mut |_| [0; 64])
                 .map_err(fail)?
                 .ok_or("a queued frame that sends nothing")?;
             let order = (frame.stamp, frame.author, frame.counter);
@@ -1092,6 +1096,7 @@ fn landed() -> Out<serde_json::Value> {
                 authored((2, 3, 7), &[], &[], Some((&minted, 6.0))),
                 authored((2, 4, 8), &[], &[], Some((&first, 7.0))),
             ],
+            &[],
             &[],
         )
         .map_err(fail)?;

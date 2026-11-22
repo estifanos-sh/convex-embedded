@@ -262,6 +262,7 @@ export class Push {
           envelope: Envelopes.of(deployment, replicaId, runtime.contractId, { ...pushed, args }),
           clock: pushed.clock,
           minted: pushed.minted,
+          ...(pushed.chain === undefined ? {} : { chain: pushed.chain }),
           rows: pushed.fields.map(({ row }) => row),
           acked,
           error,

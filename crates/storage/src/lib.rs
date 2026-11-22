@@ -47,7 +47,7 @@ pub use keyspace::keyrings::{
     KeyringRecipient, KeyringSender, KeyringUnsent, KeyringWrap, KeyringsHeld,
 };
 pub use keyspace::schedules::SCHEDULED_FUNCTIONS;
-pub use keyspace::session::{Chain, Prior, Rank};
+pub use keyspace::session::{Chain, Prior, Rank, Signature};
 /// Bytes one bounded step of store work moves, which a reader of many rows pages its reads by:
 /// what one maintenance step of the engine does.
 pub use lsm::STEP;

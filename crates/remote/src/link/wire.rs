@@ -2,7 +2,7 @@
 //! stream, its length first. `hello` is frozen; every other message is the wire contract's.
 
 use storage::push::{FieldRow, Frame, HeldWrite, Image, Insert, Need, Push, Unset};
-use storage::{Chain, Prior};
+use storage::{Chain, Prior, Signature};
 use value::{Reader, Refusal, Writer};
 
 /// What an end holds of one author: its last counter and its chain through that frame, where it
@@ -53,11 +53,13 @@ pub enum Message {
         vector: Vec<Entry>,
     },
     /// An effect frame, with what its author's chain stood at before it where the far end may not
-    /// hold the frame before it, and its barrier: each author's counter, below the frame's stamp,
+    /// hold the frame before it, its author's signature of it (docs/spec/sync/peers.yaml, Signed),
+    /// and its barrier: each author's counter, below the frame's stamp,
     /// the sender holds and does not know the far end holds or will hold before it, which the far
     /// end holds before it places the frame (docs/spec/sync/peers.yaml, Link).
     Frame {
         prior: Option<Prior>,
+        signature: Signature,
         frame: Frame,
         past: Vec<(u32, u64)>,
     },
@@ -161,11 +163,13 @@ impl Message {
             }
             Self::Frame {
                 prior: given,
+                signature,
                 frame,
                 past,
             } => {
                 out.u64(1);
                 prior(out, *given, !past.is_empty());
+                out.raw(signature);
                 frame.encode(out);
                 if !past.is_empty() {
                     pairs(out, past);
@@ -244,13 +248,19 @@ impl Message {
                     1 => Some(Prior::First),
                     _ => Some(Prior::After(input.array::<8>()?)),
                 };
+                let signature = input.array::<64>()?;
                 let frame = Frame::decode(&mut input)?;
                 let past = if tag >= 3 {
                     decode_pairs(&mut input)?
                 } else {
                     Vec::new()
                 };
-                Self::Frame { prior, frame, past }
+                Self::Frame {
+                    prior,
+                    signature,
+                    frame,
+                    past,
+                }
             }
             2 => Self::Verdict(Verdict {
                 author: input.u32()?,

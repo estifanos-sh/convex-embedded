@@ -273,15 +273,16 @@ fn peered(dir: &Path, k: u64) -> Result<[i64; 5], String> {
     };
     store
         .session()
-        .place(&[frame], &[])
+        .place(&[frame], &[], &[])
         .map_err(|error| error.to_string())?;
     let (hosted, forged) = (
         super::store::convex_id(HOSTED),
         super::store::convex_id(HOSTED + 1),
     );
     deployment.mints.insert(minted.clone(), hosted.clone());
+    let seed = seal::Seed::take(vec![1; 32]).ok_or("a seed")?;
     let mut links =
-        remote::link::Links::open(&store, 0, [1; 32], true).map_err(|error| error.to_string())?;
+        remote::link::Links::open(&store, 0, seed, true).map_err(|error| error.to_string())?;
     links
         .opened(&store, 9, [9; 32], true)
         .map_err(|error| error.to_string())?;

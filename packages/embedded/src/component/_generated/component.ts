@@ -648,6 +648,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               step: { digest: string; row?: ArrayBuffer };
             }>;
             bump: Array<{ rowId: string; table: string }>;
+            chain?: ArrayBuffer;
             clock: number;
             effects?: {
               inserts: Array<{ id: string; ordinal: number; table: string }>;
@@ -1726,6 +1727,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "internal",
         {
           acked: number;
+          chain?: ArrayBuffer;
           clock: number;
           envelope: {
             args: any;

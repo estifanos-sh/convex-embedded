@@ -393,14 +393,53 @@ Chain:
     counter, which the far end compares with its own at that counter; a frame is sent with the chain
     before it only where the far end's vector does not end at the frame before it, so a live stream
     carries none, and a frame arriving at an `(author, counter)` the end holds is compared too. Two
-    different frames at one `(author, counter)` close the link `EMBEDDED_PEER_REFUSED` with reason
-    `identity`; a chain the end cannot know, its frame reached out of order with none given, is
-    compared with nothing.
+    different frames at one `(author, counter)`, each its author's signed frame, are an
+    equivocation (Signed); a chain the end cannot know, its frame reached out of order with none
+    given, is compared with nothing. The chain stays the deployment's verifier: each record's push
+    states its author's chain through the record's frame where the pushing end holds it (8 bytes),
+    and the author's admission keeps the chain at its `readyThrough`, written in the patch that
+    moves it, so no read joins the push.
   from: [Link, errors/codes.PeerRefused, principles.Authorization]
   source:
     - name: Kleppmann, Making CRDTs Byzantine Fault Tolerant (2022)
       what: a hash chain over an author's operations makes two operations at one position detectable
       url: https://martin.kleppmann.com/papers/bft-crdt-papoc22.pdf
+
+Signed:
+  rule: >-
+    Every frame is signed by its author's device key over its bytes (Ed25519, domain
+    `sync/session-frame`), when the frame takes its stamp (Stamp); the signature is kept beside the
+    frame and goes with it on every link, so a relayer forwards what the author signed, and an end
+    verifies each frame as it arrives, strictly, against the key the directory gives the frame's
+    author index, before it waits or places: one verification a frame received. A frame whose
+    signature is not that key's, or whose author the directory does not name, closes its link
+    `EMBEDDED_PEER_REFUSED` with reason `identity`, placing nothing of it. Two different frames
+    each validly signed at one `(author, counter)` are an equivocation, which a copy of a device
+    restored from a backup makes as surely as a forger, for they share the key: the end refuses
+    both, taking back the one it placed as the author's verdict `rejected` would (Released) and
+    sending that verdict round once, places neither, and keeps the link, whose relayer only
+    forwarded what the author signed. A member's own frame is never refused so: it keeps what it
+    wrote, and the other frame is not placed. Interim, pending the copy's identity after its
+    rotation (sync/reclaim.Rotate): an equivocated author's later frames are not held, each
+    placed as it arrives; a restored copy, sharing the original's author index, stays out of the
+    session until that identity is settled, its frames at the original's counters refused.
+  from:
+    [
+      Link,
+      Chain,
+      Released,
+      Members,
+      errors/codes.PeerRefused,
+      sync/keys.Slot,
+      sync/keys.Strict,
+      sync/reclaim.Rotate,
+      principles.Authorization,
+      principles.NoLoss,
+    ]
+  source:
+    - name: RFC 8032, Edwards-Curve Digital Signature Algorithm
+      what: Ed25519 signatures, verified strictly
+      url: https://www.rfc-editor.org/rfc/rfc8032
 
 Gated:
   rule: >-

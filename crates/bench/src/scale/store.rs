@@ -1252,7 +1252,7 @@ fn sessioned(dir: &Path, n: usize, session: bool) -> Result<EmbeddedStore, Stora
             let frames: Vec<_> = (start..(start + BATCH).min(n))
                 .map(|k| frame(k, n))
                 .collect();
-            store.session().place(&frames, &[])?;
+            store.session().place(&frames, &[], &[])?;
         }
     }
     Ok(store)
@@ -1263,7 +1263,7 @@ fn placing(dir: &Path, n: usize) -> Result<Cost, StorageError> {
     let store = sessioned(dir, n, true)?;
     let frames: Vec<_> = (n..n + BATCH).map(|k| frame(k, n)).collect();
     let cost = Cost::of(&store, &mut |store| {
-        store.session().place(&frames, &[]).map(drop)
+        store.session().place(&frames, &[], &[]).map(drop)
     })?;
     Ok(cost.per(BATCH as u64))
 }
@@ -1331,7 +1331,7 @@ fn wide(dir: &Path, n: usize) -> Result<u64, StorageError> {
         unset: Vec::new(),
     };
     let before = storage::COMPARED.load(std::sync::atomic::Ordering::Relaxed);
-    store.session().place(&[frame], &[])?;
+    store.session().place(&[frame], &[], &[])?;
     Ok(storage::COMPARED.load(std::sync::atomic::Ordering::Relaxed) - before)
 }
 

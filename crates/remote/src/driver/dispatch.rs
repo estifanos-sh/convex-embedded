@@ -1272,6 +1272,9 @@ impl PushLane {
             if !bind(store, &mut envelope)? {
                 break;
             }
+            if let Some(me) = store.session().member()? {
+                envelope.chain = store.session().chain(me, envelope.counter + 1)?;
+            }
             if limit
                 .through
                 .is_some_and(|through| envelope.counter > through)

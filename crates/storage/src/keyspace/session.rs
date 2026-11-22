@@ -223,23 +223,39 @@ pub(crate) enum Wait {
     Dot(sequence::Writer, u64),
 }
 
-/// A held frame's record: whether its chain is known, the chain, and the frame.
+/// A frame's signature by its author's device key (docs/spec/sync/peers.yaml, Signed).
+pub type Signature = [u8; 64];
+
+/// A held frame's record: its flags, the chain, the author's signature, and the frame.
 /// A frame record's first byte: the author's chain through it is known.
 const KNOWN: u8 = 1;
 /// A frame record's first byte: a verdict named the record rejected (docs/spec/sync/peers.yaml,
 /// Released).
 const REJECTED: u8 = 2;
+/// A frame record's first byte: the record holds its author's signature of the frame.
+const SIGNED: u8 = 4;
+/// Where a frame record's frame begins: past its flags, chain and signature.
+const FRAMED: usize = 73;
 
 fn chained(bytes: &[u8]) -> Result<(Frame, Option<Chain>), StorageError> {
     let mut input = Reader::new(bytes);
     let flags = input.byte().map_err(|_| corrupt("a chain"))?;
     let chain = input.array::<8>().map_err(|_| corrupt("a chain"))?;
-    if flags & !(KNOWN | REJECTED) != 0 {
+    input.array::<64>().map_err(|_| corrupt("a signature"))?;
+    if flags & !(KNOWN | REJECTED | SIGNED) != 0 {
         return Err(corrupt("a chain"));
     }
     let chain = (flags & KNOWN != 0).then_some(chain);
     let frame = Frame::decode(&mut input).map_err(|_| corrupt("a frame"))?;
     Ok((frame, chain))
+}
+
+fn signed(bytes: &[u8]) -> Result<Option<Signature>, StorageError> {
+    let mut input = Reader::new(bytes);
+    let flags = input.byte().map_err(|_| corrupt("a chain"))?;
+    input.array::<8>().map_err(|_| corrupt("a chain"))?;
+    let signature = input.array::<64>().map_err(|_| corrupt("a signature"))?;
+    Ok((flags & SIGNED != 0).then_some(signature))
 }
 
 #[cold]
@@ -417,11 +433,14 @@ impl Keys<'_> {
 
     /// Writes `frame` under its author and counter with the author's chain through it, from
     /// `prior` where the member knows it; answers the frame's encoding's length and the chain.
+    /// Writes `author`'s frame with what this member knows of it: the chain before it, and the
+    /// author's signature, which `sign` gives from the frame's bytes.
     pub(crate) fn session_frame_write(
         &mut self,
         identity: &str,
         frame: &Frame,
         prior: Option<Prior>,
+        sign: &mut dyn FnMut(&[u8]) -> Option<Signature>,
     ) -> Result<(usize, Option<Chain>), StorageError> {
         let key = self
             .frame_key(identity, frame.author, frame.counter)?
@@ -429,18 +448,43 @@ impl Keys<'_> {
         let mut measured = Writer::measure();
         frame.encode(&mut measured);
         let length = measured.size();
-        let mut out = Writer::with_capacity(length + 9);
+        let mut out = Writer::with_capacity(length + FRAMED);
         out.byte(0);
-        out.raw(&[0; 8]);
+        out.raw(&[0; FRAMED - 1]);
         frame.encode(&mut out);
         let mut bytes = out.finish();
-        let chain = prior.map(|prior| prior.chain(bytes.get(9..).unwrap_or_default()));
-        if let (Some(chain), Some(head)) = (chain, bytes.get_mut(..9)) {
-            head[0] = KNOWN;
-            head[1..].copy_from_slice(&chain);
+        let framed = bytes.get(FRAMED..).unwrap_or_default();
+        let chain = prior.map(|prior| prior.chain(framed));
+        let signature = sign(framed);
+        let mut flags = 0;
+        if let (Some(chain), Some(head)) = (chain, bytes.get_mut(1..9)) {
+            flags |= KNOWN;
+            head.copy_from_slice(&chain);
+        }
+        if let (Some(signature), Some(head)) = (signature, bytes.get_mut(9..FRAMED)) {
+            flags |= SIGNED;
+            head.copy_from_slice(&signature);
+        }
+        if let Some(head) = bytes.first_mut() {
+            *head = flags;
         }
         self.write(key, bytes);
         Ok((length, chain))
+    }
+
+    /// The author's signature of its frame `counter`, where this member holds the frame signed:
+    /// one point read.
+    pub(crate) fn session_signature(
+        &self,
+        identity: &str,
+        author: u32,
+        counter: u64,
+    ) -> Result<Option<Signature>, StorageError> {
+        let mut found = Ok(None);
+        self.read_with(self.frame_key(identity, author, counter)?, &mut |bytes| {
+            found = signed(bytes);
+        })?;
+        found
     }
 
     /// Marks `author`'s frame `counter` rejected; nothing where the member holds no such frame.

@@ -1,5 +1,5 @@
 use super::scoped;
-use crate::keyspace::session::Chain;
+use crate::keyspace::session::{Chain, Signature};
 use crate::push::Frame;
 use crate::store::StorageError;
 use crate::store::session::{Decided, Given, Placed};
@@ -25,8 +25,12 @@ impl Session<'_> {
     }
 
     /// docs/spec/sync/peers.yaml, Stamp
-    pub fn send(&self, counter: u64) -> Result<Option<Frame>, StorageError> {
-        self.store.read(|txn| txn.session_send(counter))
+    pub fn send(
+        &self,
+        counter: u64,
+        sign: &mut dyn FnMut(&[u8]) -> Signature,
+    ) -> Result<Option<Frame>, StorageError> {
+        self.store.read(|txn| txn.session_send(counter, sign))
     }
 
     /// docs/spec/sync/peers.yaml, Tree: the generation of this member's next link note, a stamp
@@ -73,8 +77,21 @@ impl Session<'_> {
     }
 
     /// docs/spec/sync/peers.yaml, Placed
-    pub fn place(&self, frames: &[Frame], given: &[Given]) -> Result<Placed, StorageError> {
-        self.store.read(|txn| txn.session_place(frames, given))
+    pub fn place(
+        &self,
+        frames: &[Frame],
+        given: &[Given],
+        signatures: &[Signature],
+    ) -> Result<Placed, StorageError> {
+        self.store
+            .read(|txn| txn.session_place(frames, given, signatures))
+    }
+
+    /// docs/spec/sync/peers.yaml, Signed: the author's signature of its frame `counter`, which
+    /// goes with the frame on every link.
+    pub fn signature(&self, author: u32, counter: u64) -> Result<Option<Signature>, StorageError> {
+        self.store
+            .read(|txn| txn.session_signature(author, counter))
     }
 
     /// docs/spec/sync/peers.yaml, Link: `author`'s frames this member holds past `after`, in

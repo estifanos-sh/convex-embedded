@@ -175,6 +175,11 @@ export const DIGEST_DECLARATION = {
     hash: "sha256",
     about: "An author's running digest through its session frames: the last one's, then the frame.",
   },
+  sessionFrame: {
+    path: "sync/session-frame",
+    hash: "sha256",
+    about: "What a device key signs for each session frame it authors: the frame's bytes.",
+  },
 
   sealKey: {
     path: "seal/key",
