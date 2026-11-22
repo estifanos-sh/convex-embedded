@@ -13,6 +13,7 @@ import type * as _embedded_contract from "../_embedded/contract.js";
 import type * as _embedded_documents from "../_embedded/documents.js";
 import type * as _embedded_files from "../_embedded/files.js";
 import type * as _embedded_keyrings from "../_embedded/keyrings.js";
+import type * as _embedded_keys from "../_embedded/keys.js";
 import type * as _embedded_local from "../_embedded/local.js";
 import type * as _embedded_meta from "../_embedded/meta.js";
 import type * as _embedded_rev from "../_embedded/rev.js";
@@ -49,6 +50,7 @@ const fullApi: ApiFromModules<{
   "_embedded/documents": typeof _embedded_documents;
   "_embedded/files": typeof _embedded_files;
   "_embedded/keyrings": typeof _embedded_keyrings;
+  "_embedded/keys": typeof _embedded_keys;
   "_embedded/local": typeof _embedded_local;
   "_embedded/meta": typeof _embedded_meta;
   "_embedded/rev": typeof _embedded_rev;

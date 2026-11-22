@@ -6,9 +6,11 @@
 //! stands in another deployment or partition, or opens again.
 //!
 //! Beside it, the recovery code's slot of kind `recovery` (docs/spec/sync/keys.yaml, Recovery):
-//! read only while the keys owe the account's root, its 32 bytes the code and the first 16 of
-//! the root it was minted for, emptied when it names another root, and filled with a fresh code
-//! before the root's record is appended. Both share the one `op` their answers name.
+//! read while the keys owe the account's root or a reset, and once an open on the device that
+//! added the account's current recovery member, its 32 bytes the code and the first 16 of the
+//! root it was minted for; emptied when it names another root, then filled with a fresh code
+//! where one is owed, and emptied when the shown code is typed back or the device leaves its
+//! account. Both share the one `op` their answers name.
 
 use binding::{CoreEffect, HostFailure, Writer};
 use seal::{CODE, Code, Entropy, Seed};
@@ -66,6 +68,12 @@ enum State {
     Failed {
         owner: Owner,
     },
+    /// The device left its account: the slot of `owner` is emptied under `op`, and the next read
+    /// finds it absent and fills a fresh device's seed (docs/spec/sync/keys.yaml, Leave).
+    Leaving {
+        op: u32,
+        owner: Owner,
+    },
 }
 
 /// The recovery code's slot, for the account root `root`.
@@ -73,16 +81,19 @@ enum State {
 enum Recovery {
     #[default]
     Unread,
+    /// Asked under `op`; with `mint`, an empty slot is filled with a fresh code.
     Reading {
         op: u32,
         root: Digest,
         name: String,
+        mint: bool,
     },
-    /// It held a code of another root, which no account this device roots derives.
+    /// It held a code of another root, or the code a reset replaces, emptied before `mint`.
     Emptying {
         op: u32,
         root: Digest,
         name: String,
+        mint: bool,
     },
     /// A fresh `code` written to it, its `fill` still to be released while `owed`.
     Filling {
@@ -96,19 +107,44 @@ enum Recovery {
         root: Digest,
         code: Code,
     },
+    /// The shown code was typed back: its slot is emptied under `op`, and kept shown should the
+    /// host fail it.
+    Forgetting {
+        op: u32,
+        root: Digest,
+        code: Code,
+    },
+    Absent {
+        root: Digest,
+    },
     Failed {
         root: Digest,
     },
+    /// Emptied with the device's slot as the device leaves its account.
+    Leaving {
+        op: u32,
+    },
+}
+
+/// What an `emptied` answer ended for the keys.
+pub(crate) enum Emptied {
+    Nothing,
+    /// The shown recovery code's slot, or the failure that kept it.
+    Forgot(Option<String>),
+    /// Both slots of a device that left its account, or the failure of one.
+    Left(Result<(), String>),
 }
 
 impl Recovery {
     fn root(&self) -> Option<&Digest> {
         match self {
-            Self::Unread => None,
+            Self::Unread | Self::Leaving { .. } => None,
             Self::Reading { root, .. }
             | Self::Emptying { root, .. }
             | Self::Filling { root, .. }
             | Self::Held { root, .. }
+            | Self::Forgetting { root, .. }
+            | Self::Absent { root }
             | Self::Failed { root } => Some(root),
         }
     }
@@ -128,6 +164,8 @@ pub(crate) struct Slot {
     /// Whether the reply of the turn under way holds the seed of a `fill`, which every edge that
     /// carries it wipes once it read it; cleared as each turn begins.
     pub(crate) sealed: bool,
+    /// The failure of either of a leaving device's two slots, answered once both did.
+    failed_leaving: Option<String>,
 }
 
 impl Slot {
@@ -143,6 +181,7 @@ impl Slot {
             State::Reading { owner, .. }
             | State::Filling { owner, .. }
             | State::Held { owner, .. }
+            | State::Leaving { owner, .. }
             | State::Failed { owner } => Some(owner),
         }
     }
@@ -159,7 +198,7 @@ impl Slot {
     /// filled twice. Run at the end of every turn, after everything that can move the store.
     pub(crate) fn stand(&mut self, store: &EmbeddedStore, outbox: &mut Outbox) {
         if let Some(deployment) = &self.deployment
-            && !matches!(self.state, State::Filling { .. })
+            && !matches!(self.state, State::Filling { .. } | State::Leaving { .. })
             && !self.owner().is_some_and(|owner| self.stands(owner, store))
         {
             let owner = Owner {
@@ -282,12 +321,15 @@ impl Slot {
         device + recovery
     }
 
-    /// The recovery slot of the store's partition, wanted for the account root `root` the keys
-    /// owe: read once, and its code answered once it holds one minted for that root.
+    /// The recovery slot of the store's partition, wanted for the account root `root`: read once,
+    /// and its code answered once it holds one minted for that root; with `mint`, as the keys owe
+    /// a root or a reset, an empty slot is filled with a fresh code.
     pub(crate) fn recover(
         &mut self,
         root: &Digest,
+        mint: bool,
         store: &EmbeddedStore,
+        sealing: &mut Entropy,
         outbox: &mut Outbox,
     ) -> Option<&Code> {
         let State::Held { owner, .. } = &self.state else {
@@ -307,12 +349,90 @@ impl Slot {
                 op: self.op,
                 root: *root,
                 name,
+                mint,
             };
         }
+        if mint && let Recovery::Absent { root } = self.recovery {
+            let name = owner.name(b"recovery");
+            self.recovery = self.mint(root, name, sealing);
+        }
         match &self.recovery {
-            Recovery::Held { code, .. } => Some(code),
+            Recovery::Held { code, .. } | Recovery::Forgetting { code, .. } => Some(code),
             _ => None,
         }
+    }
+
+    /// The code the recovery slot holds for `root`, the one a reset's typed code derived, emptied
+    /// and replaced by a fresh one.
+    pub(crate) fn renew(&mut self, root: &Digest, outbox: &mut Outbox) {
+        let (State::Held { owner, .. }, Recovery::Held { root: held, .. }) =
+            (&self.state, &self.recovery)
+        else {
+            return;
+        };
+        if held != root {
+            return;
+        }
+        let name = owner.name(b"recovery");
+        self.op = self.op.wrapping_add(1);
+        outbox.effect(&CoreEffect::Empty {
+            op: self.op,
+            name: name.clone(),
+        });
+        self.recovery = Recovery::Emptying {
+            op: self.op,
+            root: *root,
+            name,
+            mint: true,
+        };
+    }
+
+    /// The shown code for `root`, typed back, emptied from its slot.
+    pub(crate) fn forget(&mut self, root: &Digest, outbox: &mut Outbox) {
+        let State::Held { owner, .. } = &self.state else {
+            return;
+        };
+        if !matches!(&self.recovery, Recovery::Held { root: held, .. } if held == root) {
+            return;
+        }
+        let name = owner.name(b"recovery");
+        let Recovery::Held { root, code } = std::mem::take(&mut self.recovery) else {
+            return;
+        };
+        self.op = self.op.wrapping_add(1);
+        outbox.effect(&CoreEffect::Empty { op: self.op, name });
+        self.recovery = Recovery::Forgetting {
+            op: self.op,
+            root,
+            code,
+        };
+    }
+
+    /// docs/spec/sync/keys.yaml, Leave: the device's slot and its recovery slot emptied, each
+    /// under its own `op`; the device's seed is wiped once its slot answers.
+    pub(crate) fn leave(&mut self, outbox: &mut Outbox) {
+        if matches!(self.state, State::Leaving { .. }) {
+            return;
+        }
+        let owner = match std::mem::take(&mut self.state) {
+            State::Held { owner, .. } => owner,
+            state => {
+                self.state = state;
+                return;
+            }
+        };
+        self.op = self.op.wrapping_add(1);
+        outbox.effect(&CoreEffect::Empty {
+            op: self.op,
+            name: owner.name(b"recovery"),
+        });
+        self.recovery = Recovery::Leaving { op: self.op };
+        self.op = self.op.wrapping_add(1);
+        outbox.effect(&CoreEffect::Empty {
+            op: self.op,
+            name: owner.name(b"device"),
+        });
+        self.state = State::Leaving { op: self.op, owner };
     }
 
     /// The recovery slot read answered: a code minted for the root wanted is held, one of another
@@ -324,7 +444,10 @@ impl Slot {
         sealing: &mut Entropy,
         outbox: &mut Outbox,
     ) {
-        let Recovery::Reading { root, name, .. } = std::mem::take(&mut self.recovery) else {
+        let Recovery::Reading {
+            root, name, mint, ..
+        } = std::mem::take(&mut self.recovery)
+        else {
             return;
         };
         let mut secret = secret;
@@ -351,9 +474,11 @@ impl Slot {
                     op: self.op,
                     root,
                     name,
+                    mint,
                 }
             }
-            (None, None) => self.mint(root, name, sealing),
+            (None, None) if mint => self.mint(root, name, sealing),
+            (None, None) => Recovery::Absent { root },
         };
         if let Some(secret) = secret.as_mut() {
             secret.zeroize();
@@ -372,27 +497,78 @@ impl Slot {
     }
 
     /// The `empty` asked under `op` removed the slot, or failed: a stale recovery slot emptied is
-    /// filled with a fresh code.
+    /// filled with a fresh code where one is owed; a shown code's ends its confirmation; and a
+    /// leaving device's two end its leaving once both answered.
     pub(crate) fn emptied(
         &mut self,
         op: u32,
         failure: Option<HostFailure>,
         sealing: &mut Entropy,
         outbox: &mut Outbox,
-    ) {
-        if !matches!(self.recovery, Recovery::Emptying { op: asked, .. } if asked == op) {
-            return;
+    ) -> Emptied {
+        let failure = failure.map(|failure| failure.message);
+        if matches!(self.state, State::Leaving { op: asked, .. } if asked == op) {
+            self.state = State::Unread;
+            return self.left(failure, outbox);
         }
-        let Recovery::Emptying { root, name, .. } = std::mem::take(&mut self.recovery) else {
-            return;
-        };
-        self.recovery = match failure {
-            None => self.mint(root, name, sealing),
-            Some(failure) => {
-                trace(failure.message, outbox);
-                Recovery::Failed { root }
+        match std::mem::take(&mut self.recovery) {
+            Recovery::Leaving { op: asked } if asked == op => {
+                self.recovery = Recovery::Unread;
+                self.left(failure, outbox)
             }
-        };
+            Recovery::Forgetting {
+                op: asked,
+                root,
+                code,
+            } if asked == op => {
+                self.recovery = match &failure {
+                    None => {
+                        drop(code);
+                        Recovery::Absent { root }
+                    }
+                    Some(_) => Recovery::Held { root, code },
+                };
+                Emptied::Forgot(failure)
+            }
+            Recovery::Emptying {
+                op: asked,
+                root,
+                name,
+                mint,
+            } if asked == op => {
+                self.recovery = match failure {
+                    None if mint => self.mint(root, name, sealing),
+                    None => Recovery::Absent { root },
+                    Some(failure) => {
+                        trace(failure, outbox);
+                        Recovery::Failed { root }
+                    }
+                };
+                Emptied::Nothing
+            }
+            recovery => {
+                self.recovery = recovery;
+                Emptied::Nothing
+            }
+        }
+    }
+
+    /// One of a leaving device's two slots answered: its leaving ends once neither is still
+    /// emptying, failed if either failed.
+    fn left(&mut self, failure: Option<String>, outbox: &mut Outbox) -> Emptied {
+        if let Some(failure) = failure {
+            self.failed_leaving.get_or_insert_with(|| failure.clone());
+            trace(failure, outbox);
+        }
+        if matches!(self.state, State::Leaving { .. })
+            || matches!(self.recovery, Recovery::Leaving { .. })
+        {
+            return Emptied::Nothing;
+        }
+        Emptied::Left(match self.failed_leaving.take() {
+            Some(failure) => Err(failure),
+            None => Ok(()),
+        })
     }
 
     /// Writes the `fill` still owed into `out`, last in its reply, which keeps [`Self::owed`] bytes

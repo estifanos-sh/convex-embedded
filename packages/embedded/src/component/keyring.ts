@@ -101,7 +101,9 @@ export class Keyrings {
           ? op.member.key
           : op.op === "linked"
             ? op.key
-            : undefined;
+            : op.op === "reset"
+              ? op.keep
+              : undefined;
       const generation = op.op === "key" ? Hex.encode(op.id) : undefined;
       if (generation !== undefined && key !== undefined) superseded.add(key);
       if (op.op === "remove" && key !== undefined)

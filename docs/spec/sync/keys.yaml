@@ -57,8 +57,8 @@ Trusted:
     sealed to it and seals none, refused `EMBEDDED_PENDING`, and adds or removes no member. Trust
     in another account is first use of the directory's answer: a directory that lies at its first
     answer for a user, naming a root whose keys the deployment holds, is caught only by verifying
-    that account's fingerprint (`client.device.unlock` with its `Fingerprint`, which `Pin`s it,
-    and `verified: true`).
+    that account's fingerprint (`keys.unlock` with its fingerprint's text, which `Pin`s it, and
+    `verified: true`).
   from: [Rooted, Appended, principles.Authorization]
 
 Separated:
@@ -156,9 +156,9 @@ Codes:
     Ed25519 seed HKDF-SHA256 expands from it, salted by its account's root, under its kind's label
     (`convex-embedded/seal/link-code\0`, `convex-embedded/seal/recovery-code\0`), so a code derives
     a member of one account alone and its text says nothing of its kind. A locked device's
-    `unlock(code)` derives both against the verified log its deployment serves and joins by the
-    current link member it finds, unspent, or resets by the current recovery member; one finding
-    neither is refused `EMBEDDED_INVALID_ARGUMENT`, never quoting the code.
+    `keys.unlock` of a code derives both against the verified log its deployment serves and joins
+    by the current link member it finds, unspent, or resets by the current recovery member; one
+    finding neither is refused `EMBEDDED_INVALID_ARGUMENT`, never quoting the code.
   from: [Keyring, Separated, principles.Authorization, principles.Typed]
   source:
     - name: HMAC-based Extract-and-Expand Key Derivation Function (RFC 5869)
@@ -167,18 +167,17 @@ Codes:
 
 Texts:
   rule: >-
-    A code's text is its 128 bits after the spare bits `10`, so its first symbol is a letter from
-    G to Q, as 26 Crockford base32 symbols in groups of 7, 7, 6 and 6 joined by `-`, decoded in
-    either case with Crockford's aliases (`O` for 0, `I` and `L` for 1) and its separators
-    dropped; its QR payload is `EMBEDDED-CODE:` and the 26 symbols. A fingerprint is its account's
-    root: its text is the root's first 128 bits as 40 decimal digits in 8 groups of 5 joined by
-    spaces, so matching it needs a second preimage of 128 bits, and its QR payload is
-    `EMBEDDED-FINGERPRINT:` and the whole root as 52 symbols, the last 4 bits zero. A code's text
-    holds a letter and a fingerprint's none, and their payloads' prefixes differ, so a value
-    decodes as one of them alone, and one with another length, a lead other than `10`, nonzero
-    padding or digits past 128 bits decodes as neither.
+    A code and a fingerprint each have one text, which a QR carries as it is. A code's text is its
+    128 bits after the spare bits `10`, so its first symbol is a letter from G to Q, as 26
+    Crockford base32 symbols in groups of 7, 7, 6 and 6 joined by `-`, decoded in either case with
+    Crockford's aliases (`O` for 0, `I` and `L` for 1) and every `-` and whitespace, newlines
+    among them, dropped as a separator, as a fingerprint's are. A fingerprint is
+    its account's root: its text is the root's first 128 bits as 40 decimal digits in 8 groups of
+    5 joined by spaces, so matching it needs a second preimage of 128 bits. A code's text holds a
+    letter and a fingerprint's none, so a value decodes as one of them alone, and one with another
+    length, a lead other than `10`, nonzero padding, digits past 128 bits or any prefix decodes as
+    neither.
   from: [Codes]
-
 Linked:
   rule: >-
     An account's link code lives in its own log: a `Linked{key, nonce, sealed}` entry names the link
@@ -202,7 +201,7 @@ Labeled:
     `Labeled{nonce, sealed}` it signs, its host's label as a codec string, Padmé-padded and sealed
     AES-256-GCM-SIV under the generation newest at its place, the additional data its label
     `convex-embedded/seal/labeled\0`, the root, that generation's id and the signer; a second is
-    refused, and so is one before the log's first `Key`. `client.device` names a device by its
+    refused, and so is one before the log's first `Key`. `keys.devices` names a device by its
     label opened, the empty string while its log holds none, and the label is that device's own
     claim; it is sealed because any signed-in user reads an account's log (Appended).
   from: [Keyring, Appended, fields/sealed.Padded, principles.Authorization]
@@ -294,8 +293,52 @@ Recovery:
     root's first 16 bytes. Only once the fill is written does it append the root's record, with
     the `Add` of the recovery member the code derives (Codes) after the `Root` and before the first
     `Key`, whose members it commits to and which is wrapped to it; a read, fill or empty that fails
-    appends nothing and is not asked again until the store opens again or stands elsewhere.
+    appends nothing and is not asked again until the store opens again or stands elsewhere. A
+    reset mints the same way, on its kept device, before its record: a slot holding the code the
+    reset was typed with is emptied, then filled. The device that signed the `Add` of its
+    account's current recovery member reads the slot once each open and shows the code it holds
+    for that root; an absent slot there is never filled, and no other device reads it. The shown
+    code typed back is its confirmation: the slot is emptied, and `recovery` is `null` once the
+    host answers, or the code stays shown and the call is refused `EMBEDDED_STORAGE`.
   from: [Codes, Slot, principles.NoLoss, principles.Events]
+
+Unlocked:
+  rule: >-
+    The generated device-only module `_embedded/keys`, beside `_embedded/keyrings`, is the one
+    surface of a device's own keys, called by name from every host and answered by the core: no
+    host port and no type of its own. `keys.state` is `unlocked` once this device holds its
+    account's newest generation and the verified log names it, with the link code it shows (Linked),
+    the recovery code its slot holds (Recovery), its account's fingerprint (Texts) and the users
+    a verified membership is owed to whose root its log pins none of (Trusted); `locked`, with the
+    fingerprint of the account its user's log roots, once that log is verified and does not admit
+    it; and loading while either is unanswered. `keys.devices` is the verified log's devices, each
+    its key in hex, its label (Labeled) and whether it is this one. A read is held as any device
+    read is and runs again when a keyring answer, a slot answer or an act moves what it reads. The
+    state holds the codes: an application never logs it.
+  from: [Keyring, Linked, Labeled, Recovery, Texts, Trusted, principles.Deterministic]
+
+Unlock:
+  rule: >-
+    `keys.unlock({ value })` decodes its text once (Texts), and its kind and the device's state
+    decide the one act it starts: a locked device's link code joins (Linked) and its recovery code
+    resets (Reset by its recovery member, Recovery); an unlocked device's shown recovery code
+    confirms it (Recovery); and an unlocked device's text of a fingerprint of another user's
+    account it holds `Pin`s that root (Trusted). The call waits until the act ends: the deployment
+    orders and this device verifies the append, the host answers the slot, or the act is refused.
+    Any other value is refused `EMBEDDED_INVALID_ARGUMENT`, never quoting it; an act the
+    deployment's answer is owed to, offline, is refused `EMBEDDED_PENDING`; a schema sealing no
+    field is refused `EMBEDDED_DEFINITION`. No code leaves the device: the deployment receives
+    only the entries and wraps the act signs.
+  from: [Unlocked, Codes, Ordered, principles.Typed, principles.Events]
+
+Leave:
+  rule: >-
+    `keys.remove({ device })` on another device of the account appends its `Remove`, the link's,
+    a fresh generation and the next link (Linked) and waits until the log no longer names it. On
+    this device it appends the `Remove` of itself alone, then empties its `device` slot and its
+    `recovery` slot (Slot), and the call ends once both are emptied; the keys are let go, and the
+    next stand of the store finds an empty slot and fills a fresh device's seed, locked.
+  from: [Unlocked, Linked, Slot, principles.NoLoss]
 
 Appended:
   rule: >-

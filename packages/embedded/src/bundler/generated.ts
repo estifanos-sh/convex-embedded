@@ -20,6 +20,8 @@ const SETTLE = "_settle";
 const ANALYSIS = "schema";
 /** The module of a keyring's appends and reads (docs/spec/sync/keys.yaml, Appended). */
 const KEYRINGS = "keyrings";
+/** The device-only module of the device's own keys (docs/spec/sync/keys.yaml, Unlocked). */
+const KEYS = "keys";
 
 /** What the generated contract names of one bundle: its manifest, device-only modules and hash. */
 export interface GeneratedGraph {
@@ -261,6 +263,42 @@ export const { append, entries, wrap, senders, find } = new Keyrings(${mount.ref
 `,
     );
     sources.set(
+      this.project.buildersPath(KEYS),
+      `${HEADER}
+import { makeFunctionReference } from "convex/server";
+
+/**
+ * The device's own keys, which the device alone answers: its state holds the account's link and
+ * recovery codes, so never log it.
+ */
+export const state = makeFunctionReference<
+  "query",
+  Record<string, never>,
+  {
+    kind: "locked" | "unlocked";
+    link: string | null;
+    recovery: string | null;
+    fingerprint: string;
+    unverified: string[];
+  }
+>("_embedded/keys:state");
+
+export const devices = makeFunctionReference<
+  "query",
+  Record<string, never>,
+  Array<{ device: string; name: string; current: boolean }>
+>("_embedded/keys:devices");
+
+export const unlock = makeFunctionReference<"mutation", { value: string }, null>(
+  "_embedded/keys:unlock",
+);
+
+export const remove = makeFunctionReference<"mutation", { device: string }, null>(
+  "_embedded/keys:remove",
+);
+`,
+    );
+    sources.set(
       analysis,
       `${HEADER}
 export const analysis =
@@ -287,7 +325,7 @@ export const analysis =
       throw new EmbeddedDefinitionError(
         `the replicated module ${ANALYSIS} would generate its builders where the schema's analysis lives: rename it`,
       );
-    for (const reserved of [CONTRACT, LOCAL, KEYRINGS])
+    for (const reserved of [CONTRACT, LOCAL, KEYRINGS, KEYS])
       if (modules.includes(reserved))
         throw new EmbeddedDefinitionError(
           `the replicated module ${reserved} would generate its builders where the generated ${reserved} lives: rename it`,

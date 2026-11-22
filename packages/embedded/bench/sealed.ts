@@ -16,9 +16,12 @@ import { Marks } from "./marks";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
 import type { Call, Delivered, File, Pending, Served } from "../../../docs/spec/fields/sealed.yaml";
-import type { Added, Held } from "../../../docs/spec/sync/keys.yaml";
+import type { Added, Held, Unlock, Unlocked } from "../../../docs/spec/sync/keys.yaml";
 
 const signUp = makeFunctionReference<"mutation">("accounts:signUpWithUsernamePassword");
+const signIn = makeFunctionReference<"mutation">("accounts:signInWithUsernamePassword");
+const keysState = makeFunctionReference<"query">("_embedded/keys:state");
+const keysUnlock = makeFunctionReference<"mutation">("_embedded/keys:unlock");
 const refresh = makeFunctionReference<"mutation">("accounts:refreshSession");
 const create = makeFunctionReference<"mutation">("vaults:create");
 const add = makeFunctionReference<"mutation">("vaults:add");
@@ -144,6 +147,11 @@ class Member {
  *     plaintext and spans 16 B more per 64 KiB chunk, a 22-byte header and `last`; B's device
  *     serves its URL opened under its own content type, its `_storage` row the envelope's; C is
  *     refused `EMBEDDED_PENDING`.
+ * 16. `keys` ({@link Unlocked}, {@link Unlock}): A's first device shows its link and recovery
+ *     codes through `_embedded/keys:state`; a fresh device of A, signed in anew, reads `locked`
+ *     and joins by the link code through `_embedded/keys:unlock`, then one more resets by the
+ *     recovery code, each reading `unlocked` after; no frame either sends carries a code, and the
+ *     deployment runs no `_embedded/keys` function.
  *
  * Counted, from the function log: the calls, documents and bytes the sealed writes and the plain
  * ones read and wrote, and the keyring calls each step cost. Waits end on their answers;
@@ -907,6 +915,80 @@ export class SealedCheck {
       );
     await reopened.destroy();
 
+    stage = "keys";
+    seen = "reading the first device's codes";
+    const stated = async (device: Replica, kind: string): Promise<Record<string, unknown>> => {
+      const state = record(await bounded(device.query(keysState, {})));
+      if (state?.kind !== kind)
+        failures.push(`keys: a device read ${String(state?.kind)}, not ${kind}`);
+      return state ?? {};
+    };
+    const shownState = await stated(a.device, "unlocked");
+    const linkCode = text(shownState.link);
+    const recoveryCode = text(shownState.recovery);
+    if (linkCode === undefined) failures.push("keys: the first device shows no link code");
+    if (recoveryCode === undefined) failures.push("keys: the first device shows no recovery code");
+    const forms = (code: string | undefined): string[] =>
+      code === undefined ? [] : [code, code.replaceAll("-", ""), code.toLowerCase()];
+    const secrets = [...forms(linkCode), ...forms(recoveryCode)];
+    const keysSent = { frames: 0, quoted: 0 };
+    const taps = {
+      sent: (frame: string) => {
+        keysSent.frames += 1;
+        if (secrets.some((secret) => frame.includes(secret))) keysSent.quoted += 1;
+      },
+    };
+    const signedIn = async (name: string): Promise<Member> => {
+      const answer: unknown = await hosted.mutation(signIn, {
+        username: `sealed-${run}-a`,
+        password: `sealed-${run}-password`,
+      });
+      const tokens = record(record(answer)?.tokens);
+      const unsigned = (): never => verdict.fail(`a sign-in answered ${JSON.stringify(answer)}`);
+      const device = new Replica(join(stores, `sealed-${run}-${name}`, "store.db"), url, { taps });
+      await device.open(true);
+      const member = new Member(
+        hosted,
+        name,
+        text(tokens?.userId) ?? unsigned(),
+        text(tokens?.accessToken) ?? unsigned(),
+        text(tokens?.refreshToken) ?? unsigned(),
+        device,
+      );
+      const admitted = new Promise<boolean>((resolve) => device.auth(member.provider(), resolve));
+      if (!(await bounded(admitted))) verdict.fail(`${name} was not admitted`);
+      return member;
+    };
+    const keysUsage: Record<string, Usage> = {};
+    const tally = (usage: Record<string, Usage>): void => {
+      for (const [name, each] of Object.entries(usage)) {
+        const into = (keysUsage[name] ??= {
+          calls: 0,
+          read: 0,
+          written: 0,
+          readBytes: 0,
+          writtenBytes: 0,
+        });
+        into.calls += each.calls;
+        into.read += each.read;
+        into.written += each.written;
+        into.readBytes += each.readBytes;
+        into.writtenBytes += each.writtenBytes;
+      }
+    };
+    seen = "joining by the link code";
+    const joiner = await signedIn("a-joined");
+    await stated(joiner.device, "locked");
+    tally(
+      await measure(async () => {
+        await bounded(joiner.device.mutation(keysUnlock, { value: linkCode ?? "" }));
+      }),
+    );
+    const joined = await stated(joiner.device, "unlocked");
+    const keysJoined = { link: text(joined.link) !== undefined && text(joined.link) !== linkCode };
+    if (!keysJoined.link) failures.push("keys: the joined device shows no fresh link code");
+    await joiner.device.destroy();
+
     stage = "outbox";
     const marker = `outbox-${run}-secret`;
     const ledgered = `outbox-${run}-plain`;
@@ -959,6 +1041,33 @@ export class SealedCheck {
     if (holds(relayed))
       failures.push("outbox: the device action's unsent sealed write holds its plaintext");
     await offlineWriter.destroy();
+
+    stage = "keys";
+    seen = "resetting by the recovery code";
+    const resetter = await signedIn("a-reset");
+    await stated(resetter.device, "locked");
+    tally(
+      await measure(async () => {
+        await bounded(resetter.device.mutation(keysUnlock, { value: recoveryCode ?? "" }));
+      }),
+    );
+    const reset = await stated(resetter.device, "unlocked");
+    const keysReset = {
+      recovery: text(reset.recovery) !== undefined && text(reset.recovery) !== recoveryCode,
+    };
+    if (!keysReset.recovery) failures.push("keys: the reset device shows no fresh recovery code");
+    await resetter.device.destroy();
+    const keysRun = Object.keys(keysUsage).filter((name) => name.startsWith("_embedded/keys"));
+    if (keysSent.quoted !== 0)
+      failures.push(`keys: ${keysSent.quoted} of ${keysSent.frames} frames sent carry a code`);
+    if (keysRun.length !== 0) failures.push(`keys: the deployment ran ${keysRun.join(", ")}`);
+    const keys = {
+      sent: keysSent,
+      deploymentRuns: keysRun.length,
+      joined: keysJoined,
+      reset: keysReset,
+      usage: keysUsage,
+    };
     for (const member of [c]) await member.device.destroy();
     await watcher.close();
     marks.close();
@@ -995,6 +1104,7 @@ export class SealedCheck {
       forged: { builders, rows: forgedRows },
       file,
       invitee: inviteeWrote,
+      keys,
       perWrite: {
         sealed: push(sealed),
         plain: push(plain),

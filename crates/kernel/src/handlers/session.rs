@@ -34,6 +34,8 @@ pub(crate) struct Env<'a> {
     /// The keyrings a membership insert is judged by, and the keys a sealed file's URL is opened
     /// under (docs/spec/fields/sealed.yaml, Served).
     pub(crate) sealer: &'a mut crate::sealer::Sealer,
+    /// The sealing stream, which a key the device's own act mints is drawn from.
+    pub(crate) sealing: &'a mut seal::Entropy,
 }
 
 /// An effect the handler awaits, which the core performs and completes.
@@ -88,6 +90,7 @@ pub(crate) mod op {
     pub(crate) const FILE_STORE: u32 = 33;
     pub(crate) const FILE_GET: u32 = 34;
     pub(crate) const SIGN_JWT: u32 = 35;
+    pub(crate) const KEYS: u32 = 36;
 }
 
 /// A page the store answered that is not its rows.
@@ -444,6 +447,7 @@ impl<'a, 'e> Session<'a, 'e> {
             op::REVISION => self.revision(argument)?,
             op::FILE_STORE => self.file_store(argument)?,
             op::FILE_GET => self.file_get(argument)?,
+            op::KEYS => self.keys(argument)?,
             op::SIGN_JWT => {
                 return Err(unsupported(
                     "ctx.auth.signJwt() signs with the deployment's key, which a device does not hold: sign the token in a mutation the deployment runs.",

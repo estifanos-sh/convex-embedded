@@ -34,6 +34,7 @@ mod readded;
 mod resent;
 mod succession;
 mod texts;
+mod unlocked;
 
 const TABLE: &str = "vaults";
 const FIELD: (&str, &str) = ("secrets", "salary");
@@ -571,6 +572,8 @@ impl Deployment {
                     .filter_map(|wrap| {
                         Some(KeyringRecipient {
                             kind: match wrap.get("kind").and_then(Value::as_str)? {
+                                "link" => 1,
+                                "recovery" => 2,
                                 "account" => 3,
                                 _ => 0,
                             },
@@ -2721,7 +2724,7 @@ pub(crate) fn run() -> Result<Vec<String>, String> {
     pass &= linked::run(&mut lines)?;
     pass &= moved::run(&mut lines)?;
     pass &= resent::run(&mut lines)?;
-    pass &= readded::run(&mut lines)?;
+    pass &= readded::run(&mut lines)? & unlocked::run(&mut lines)?;
     pass &= texts::run(&mut lines);
     for (name, unit, n, m, flat) in rows {
         let held = if flat { n == m } else { m <= 11 * n.max(1) };

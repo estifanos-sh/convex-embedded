@@ -27,11 +27,21 @@ struct Count {
     sign: u64,
     verify: u64,
     aead: u64,
+    /// The host `empty`s an act asks of a device's slots (docs/spec/sync/keys.yaml, Recovery,
+    /// Leave).
+    empties: u64,
 }
 
 impl Count {
     fn bytes(&mut self, bytes: usize) {
         self.bytes += u64::try_from(bytes).unwrap_or(u64::MAX);
+    }
+
+    fn text(&self) -> String {
+        format!(
+            "bytes {} appends {} scalar {} sign {} verify {} aead {} empties {}",
+            self.bytes, self.appends, self.scalar, self.sign, self.verify, self.aead, self.empties
+        )
     }
 
     fn verifies(&mut self, entries: usize) {
@@ -1107,6 +1117,7 @@ fn team(seed: Digest, members: usize, writers: usize, notes: usize) -> Result<Si
     acts.count = Count::default();
     let shown = &accounts[2].recovering;
     let confirmed = shown.bytes() == Code::new(*shown.bytes()).bytes();
+    acts.count.empties += 1;
     out.push(("confirm recovery", acts.count));
     refusals.push((
         "a recovery code confirmed only as shown",
@@ -1129,6 +1140,7 @@ fn team(seed: Digest, members: usize, writers: usize, notes: usize) -> Result<Si
         },
     )?;
     acts.count.appends += 1;
+    acts.count.empties += 2;
     out.push(("remove the current device", acts.count));
     Log::verify(&leaving.log, &Holdings::default())?;
     refusals.extend(codes(&mut acts)?);
@@ -1608,6 +1620,7 @@ pub(crate) fn run() -> Result<Vec<String>, String> {
             ("sign", at.sign, at_m.sign),
             ("verify", at.verify, at_m.verify),
             ("aead", at.aead, at_m.aead),
+            ("empties", at.empties, at_m.empties),
         ] {
             let held = if flat { n == m } else { m <= 20 * n.max(1) };
             pass &= held;
@@ -1622,19 +1635,9 @@ pub(crate) fn run() -> Result<Vec<String>, String> {
             ));
         }
         lines.push(format!(
-            "seal: {name}: n bytes {} appends {} scalar {} sign {} verify {} aead {}; 10n bytes {} appends {} scalar {} sign {} verify {} aead {}",
-            at.bytes,
-            at.appends,
-            at.scalar,
-            at.sign,
-            at.verify,
-            at.aead,
-            at_m.bytes,
-            at_m.appends,
-            at_m.scalar,
-            at_m.sign,
-            at_m.verify,
-            at_m.aead
+            "seal: {name}: n {}; 10n {}",
+            at.text(),
+            at_m.text()
         ));
     }
     for (unit, n, m) in [

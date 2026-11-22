@@ -404,6 +404,8 @@ pub(crate) struct State {
     pub(crate) moved: Vec<(String, String, Value)>,
     /// The run is a device-only function's.
     pub(crate) device: bool,
+    /// The run's `_embedded/keys` act waits on an answer, which runs it again once it lands.
+    pub(crate) keyed: bool,
     pub(crate) meter: Meter,
     pub(crate) tracker: Tracker,
     pub(crate) pins: Pins,
@@ -456,6 +458,7 @@ impl State {
             removed: Vec::new(),
             moved: Vec::new(),
             device: placement == Placement::Local,
+            keyed: false,
             meter: Meter::new(placement == Placement::Replicated),
             tracker: Tracker::default(),
             pins: grant.pins,

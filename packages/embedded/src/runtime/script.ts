@@ -3,6 +3,7 @@ import { Context } from "./context/context";
 import { refusal } from "./context/values";
 import type { Globals } from "./globals/globals";
 import { devtools, DEVTOOLS } from "./devtools";
+import { Keys, KEYS } from "./keys";
 import { type Hosted, Registry } from "./registry";
 
 /**
@@ -23,7 +24,7 @@ export class Script {
     const registry = new Registry(
       files,
       (file) => natives.evaluate(file),
-      { [DEVTOOLS]: devtools },
+      { [DEVTOOLS]: devtools, [KEYS]: new Keys(this.globals.port).module },
       hosted,
     );
     const commitTs = commitTsPlaceholder;

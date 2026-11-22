@@ -13,6 +13,7 @@ mod carry;
 pub(crate) mod convert;
 pub(crate) mod cursor;
 pub(crate) mod ids;
+mod keys;
 mod meter;
 
 /// `meter_probe` in `lib.rs`.
@@ -1045,6 +1046,7 @@ impl Handlers {
             entropy,
             now: cx.now,
             sealer: cx.sealer,
+            sealing: cx.sealing,
         };
         let mut session = Session::new(&mut env, state);
         let run = Run {
@@ -1204,7 +1206,10 @@ impl Handlers {
                 return Ran::threw(typed(StorageError::Pending(name.to_owned())), state.members);
             }
             Some(Finished::Returned(bytes)) => bytes,
-            Some(Finished::Threw(failed)) if loading(cx.store, loads, &failed) => {
+            Some(Finished::Threw(failed))
+                if loading(cx.store, loads, &failed)
+                    || state.keyed && failed.code.as_deref() == Some("EMBEDDED_PENDING") =>
+            {
                 failure(cx);
                 return Ran {
                     loading: true,
@@ -1618,6 +1623,7 @@ impl Handlers {
             entropy,
             now: cx.now,
             sealer: cx.sealer,
+            sealing: cx.sealing,
         };
         let mut session = Session::new(&mut env, &mut active.state);
         let now = Now {

@@ -92,6 +92,12 @@ export const Op = {
   fileGet: 34,
   /** `1.0/signJwt`: `{ claims, expiresInSeconds }`, which no device holds the key to answer. */
   signJwt: 35,
+  /**
+   * The device's keys, which `_embedded/keys` alone asks, synchronous: `{ step: "state" }` and
+   * `{ step: "devices" }` to what its queries return, `{ step: "unlock", value }` and
+   * `{ step: "remove", device }` to `null` once the act they start ends.
+   */
+  keys: 36,
 } as const;
 
 /** The effects an action awaits, each answered by the core with [`Engine::complete`]. */

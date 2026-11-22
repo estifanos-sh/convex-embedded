@@ -1,0 +1,102 @@
+//! The port's `keys` operation, which the generated module `_embedded/keys` alone calls: its
+//! queries read the device's keys, and its mutations start or continue the one act they wait on
+//! (docs/spec/sync/keys.yaml, Unlocked, Unlock, Leave). The codes it reads and returns never leave
+//! the device: no step reaches the deployment but the keyring appends the act signs.
+
+use value::{Hex, Object, Value};
+
+use super::registry::Placement;
+use super::session::{Fault, Session, fault, text, typed};
+use crate::sealer::{self, Listed, Moved, Status};
+
+impl Session<'_, '_> {
+    pub(super) fn keys(&mut self, argument: &Value) -> Result<Value, Fault> {
+        let local = self
+            .state
+            .top()
+            .is_some_and(|frame| frame.placement == Placement::Local);
+        if !local {
+            return Err(fault(
+                "EMBEDDED_DEFINITION",
+                "_embedded/keys runs on the device alone",
+            ));
+        }
+        self.state.tracker.table(sealer::KEYS);
+        match text(argument, "step").unwrap_or("") {
+            "state" => match self.env.sealer.status().map_err(Box::new)? {
+                Some(status) => Ok(stated(status)),
+                None => Err(self.waits()),
+            },
+            "devices" => match self.env.sealer.devices().map_err(Box::new)? {
+                Some(devices) => Ok(Value::Array(devices.into_iter().map(listed).collect())),
+                None => Err(self.waits()),
+            },
+            "unlock" => {
+                let value = text(argument, "value").unwrap_or("");
+                let moved = self.env.sealer.unlock(self.env.sealing, value);
+                self.moved(moved)
+            }
+            "remove" => {
+                let device = text(argument, "device").unwrap_or("");
+                let moved = self.env.sealer.remove(self.env.sealing, device);
+                self.moved(moved)
+            }
+            _ => Err(fault("EMBEDDED_INVARIANT", "no keys step")),
+        }
+    }
+
+    /// A read the keys answer once the deployment or the host does: held unpublished.
+    fn waits(&mut self) -> Fault {
+        self.state.tracker.waiting = true;
+        typed(storage::StorageError::Pending(
+            "the device's keys".to_owned(),
+        ))
+    }
+
+    fn moved(&mut self, moved: Moved) -> Result<Value, Fault> {
+        match moved {
+            Moved::Done => Ok(Value::Null),
+            Moved::Waits => {
+                self.state.keyed = true;
+                Err(typed(storage::StorageError::Pending(
+                    "the device's keys".to_owned(),
+                )))
+            }
+            Moved::Refused(code, message) => Err(fault(code, &message)),
+        }
+    }
+}
+
+fn stated(status: Status) -> Value {
+    let mut out = Object::new();
+    out.insert(
+        "kind",
+        Value::String(
+            if status.unlocked {
+                "unlocked"
+            } else {
+                "locked"
+            }
+            .to_owned(),
+        ),
+    );
+    out.insert("link", status.link.map_or(Value::Null, Value::String));
+    out.insert(
+        "recovery",
+        status.recovery.map_or(Value::Null, Value::String),
+    );
+    out.insert("fingerprint", Value::String(status.fingerprint));
+    out.insert(
+        "unverified",
+        Value::Array(status.unverified.into_iter().map(Value::String).collect()),
+    );
+    Value::Object(out)
+}
+
+fn listed(device: Listed) -> Value {
+    let mut out = Object::new();
+    out.insert("device", Value::String(Hex::encode(&device.device)));
+    out.insert("name", Value::String(device.name));
+    out.insert("current", Value::Boolean(device.current));
+    Value::Object(out)
+}

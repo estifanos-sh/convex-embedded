@@ -50,7 +50,7 @@ struct Linked {
     ordered: u64,
 }
 
-fn entries(append: &remote::KeyringAppend) -> Result<Vec<Entry>, String> {
+pub(super) fn entries(append: &remote::KeyringAppend) -> Result<Vec<Entry>, String> {
     let Some(Value::Array(entries)) = append.args.get("entries") else {
         return Err("an append with no entries".to_owned());
     };

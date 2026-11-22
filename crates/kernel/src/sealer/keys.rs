@@ -4,6 +4,8 @@
 //! generation key is opened once under the device key and kept only in memory, as is each sender
 //! key once a value names it.
 
+mod acts;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use seal::layout::{Entry, Kind, Member, Name, Op, Sender, Wrap};
@@ -15,6 +17,8 @@ use storage::{
     KeyringSender, KeyringUnsent, KeyringWrap, KeyringsHeld, StorageError,
 };
 use value::{Digest, Hex, Object, Reader, RowId, Value, Writer};
+
+pub(crate) use acts::{Listed, Moved, Status, Wanted};
 
 const ENTRIES: &str = "_embedded/keyrings:entries";
 const WRAP: &str = "_embedded/keyrings:wrap";
@@ -493,6 +497,16 @@ pub(crate) struct Keys {
     label: String,
     /// The account tip at which this device last found a link it shows, none since it moved.
     shows: Option<Digest>,
+    /// The one act a call of `_embedded/keys` started, which that call waits on.
+    act: Option<acts::Act>,
+    /// The code the recovery slot holds for an account root, as it last answered.
+    slotted: Option<(Digest, Code)>,
+    /// Each device's label opened, which its own entry fixes once (docs/spec/sync/keys.yaml,
+    /// Labeled).
+    labels: BTreeMap<[u8; 32], String>,
+    /// Whether this device added the current recovery member of its account, at the tip it found
+    /// so (docs/spec/sync/keys.yaml, Recovery).
+    minter: Option<(Digest, bool)>,
     /// Counted work at open (docs/spec/sync/keys.yaml, Held).
     pub(crate) counted: Counted,
 }
@@ -662,6 +676,10 @@ impl Keys {
             unkept: KeyringsHeld::default(),
             label: String::new(),
             shows: None,
+            act: None,
+            slotted: None,
+            labels: BTreeMap::new(),
+            minter: None,
             counted: Counted::default(),
         }
     }
@@ -2771,13 +2789,6 @@ impl Keys {
     /// `device`, the `Remove` of the link it knew, a fresh generation of the account linked to the
     /// one it replaces and wrapped to every remaining member, and the next link sealed under it,
     /// in one append; each audience the account reads is re-keyed once the deployment orders it.
-    #[cfg_attr(
-        not(feature = "bench"),
-        expect(
-            dead_code,
-            reason = "`client.device.remove` (S4) is its product caller"
-        )
-    )]
     #[expect(
         clippy::too_many_lines,
         reason = "one removal, the account's fresh generation and every remaining member's wrap, as one append carries them"
@@ -3328,6 +3339,7 @@ impl Keys {
                 );
             }
         }
+        self.act_reads(&mut reads);
         reads
     }
 
@@ -3635,6 +3647,9 @@ impl Keys {
                 audience.wrapped = true;
                 true
             }
+            "link" | "rescue" => {
+                fixed::<32>(rest).is_some_and(|root| self.act_wrapped(&root, &Value::Null))
+            }
             _ => false,
         }
     }
@@ -3719,6 +3734,9 @@ impl Keys {
             }
             "entries" => fixed::<32>(rest).is_some_and(|root| self.entries_answered(root, value)),
             "wrap" => fixed::<32>(rest).is_some_and(|root| self.wrap_answered(root, value)),
+            "link" | "rescue" => {
+                fixed::<32>(rest).is_some_and(|root| self.act_wrapped(&root, value))
+            }
             "senders" => {
                 let mut parts = rest.split(':');
                 match (
@@ -4398,6 +4416,32 @@ impl Bench {
             .map_err(|error| error.to_string())
     }
 
+    /// Roots this user's account under the recovery code `code`, as a turn does once its slot
+    /// was filled with it.
+    ///
+    /// # Errors
+    /// A root the keys could not sign.
+    pub fn root_with(&mut self, code: [u8; seal::CODE]) -> Result<(), String> {
+        self.keys.found = Some(Vec::new());
+        self.keys
+            .root_account(&mut self.entropy, &Code::new(code))
+            .map_err(|error| error.to_string())
+    }
+
+    /// The answer of `find` for this user: the account roots its directory names.
+    pub fn found(&mut self, roots: &[[u8; 32]]) -> bool {
+        let value = Value::Array(
+            roots
+                .iter()
+                .map(|root| Value::String(Hex::encode(root)))
+                .collect(),
+        );
+        self.keys.took(vec![remote::KeyringAnswer::Read {
+            key: "find".to_owned(),
+            result: Ok(value),
+        }])
+    }
+
     /// The account root the keys pinned for `user`, if any.
     #[must_use]
     pub fn pinned(&self, user: &str) -> Option<[u8; 32]> {
@@ -4589,6 +4633,73 @@ impl Bench {
     /// Takes the deployment's answers as a keyring turn does, with no store to keep them in.
     pub fn answer(&mut self, answers: Vec<remote::KeyringAnswer>) -> bool {
         self.keys.took(answers)
+    }
+
+    /// `keys.unlock` of `text`: whether its act ended, or the code it was refused.
+    ///
+    /// # Errors
+    /// The refusal's code and message.
+    pub fn unlock(&mut self, text: &str) -> Result<bool, String> {
+        Self::ended(self.keys.unlock(&mut self.entropy, text, true))
+    }
+
+    /// `keys.remove` of the device `device`, in hex: whether its act ended.
+    ///
+    /// # Errors
+    /// The refusal's code and message.
+    pub fn leave(&mut self, device: &str) -> Result<bool, String> {
+        Self::ended(self.keys.leave(&mut self.entropy, device, true))
+    }
+
+    fn ended(moved: Moved) -> Result<bool, String> {
+        match moved {
+            Moved::Done => Ok(true),
+            Moved::Waits => Ok(false),
+            Moved::Refused(code, message) => Err(format!("{code}: {message}")),
+        }
+    }
+
+    /// `keys.state` as `(unlocked, link, recovery, fingerprint)`, none while it loads.
+    #[must_use]
+    pub fn state(&self) -> Option<(bool, Option<String>, Option<String>, String)> {
+        self.keys.status().map(|status| {
+            (
+                status.unlocked,
+                status.link,
+                status.recovery,
+                status.fingerprint,
+            )
+        })
+    }
+
+    /// What the recovery slot is asked: `mint`, `show`, `renew`, `forget` or `leave`.
+    pub fn slot(&mut self) -> Option<&'static str> {
+        self.keys.recovery_wanted().map(|wanted| match wanted {
+            Wanted::Mint(_) => "mint",
+            Wanted::Show(_) => "show",
+            Wanted::Renew(_) => "renew",
+            Wanted::Forget(_) => "forget",
+            Wanted::Leave => "leave",
+        })
+    }
+
+    /// The recovery slot answered `code` for the account root `root`.
+    pub fn slotted(&mut self, root: &Digest, code: Option<[u8; seal::CODE]>) {
+        let code = code.map(Code::new);
+        if let Some(code) = &code {
+            self.keys.recover(root, code);
+        }
+        self.keys.slotted(root, code.as_ref());
+    }
+
+    /// The shown recovery code's slot answered its `empty`.
+    pub fn forgot(&mut self) {
+        self.keys.forgot(None);
+    }
+
+    /// Both slots of a device that removed itself answered their `empty`.
+    pub fn left(&mut self) {
+        self.keys.left(Ok(()));
     }
 
     /// The audience row `row`'s log as the keys hold it: each entry's bytes, in order.

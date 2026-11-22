@@ -1,0 +1,1058 @@
+//! The device's own keys as the generated module `_embedded/keys` reads and moves them
+//! (docs/spec/sync/keys.yaml, Unlocked, Unlock, Leave): whether this device holds its account's
+//! keys, the account's link, recovery code and fingerprint, and its devices; and the one act a
+//! call of `unlock` or `remove` starts, which that call waits on until the deployment answers it.
+
+use seal::layout::{Entry, Kind, Member, Op, Wrap};
+use seal::{Code, Device, Entropy, Fingerprint, Key, Log, Recipient};
+use storage::{KeyringEntry, KeyringRecipient, KeyringWrap};
+use value::{Digest, Hex};
+
+use super::{Keys, Proposed, encoded, fixed, kind_byte, wrap_of};
+
+/// What `keys.state` answers once the keys know it.
+pub(crate) struct Status {
+    pub(crate) unlocked: bool,
+    pub(crate) link: Option<String>,
+    pub(crate) recovery: Option<String>,
+    pub(crate) fingerprint: String,
+    pub(crate) unverified: Vec<String>,
+}
+
+/// One device of the account, as `keys.devices` lists it.
+pub(crate) struct Listed {
+    pub(crate) device: [u8; 32],
+    pub(crate) name: String,
+    pub(crate) current: bool,
+}
+
+/// The wrap of the newest generation a code's member holds, as the deployment answered it: asked,
+/// none, or held.
+pub(super) enum Asked {
+    Asking,
+    Answered(Option<Wrap>),
+}
+
+/// The one act a call of `unlock` or `remove` started, which every later run of that call reads
+/// until it ends.
+pub(super) enum Act {
+    /// docs/spec/sync/keys.yaml, Linked: this locked device joins the account `root` through its
+    /// link member, whose wrap of the newest generation it reads, then appends the record.
+    Join {
+        root: Digest,
+        link: Device,
+        wrap: Asked,
+        appended: Option<u64>,
+    },
+    /// docs/spec/sync/keys.yaml, Recovery: this locked device starts the account `root` over through
+    /// its recovery member, whose wrap it reads, under the fresh code its recovery slot holds.
+    Reset {
+        root: Digest,
+        rescue: Device,
+        wrap: Asked,
+        fresh: Option<Code>,
+        appended: Option<u64>,
+    },
+    /// The recovery code this device shows, typed back: its slot emptied.
+    Confirm { failed: Option<String> },
+    /// docs/spec/sync/keys.yaml, Trusted: the account `root` another user holds, pinned by this
+    /// account's log.
+    Pin { root: Digest },
+    /// Another device of this account removed (docs/spec/sync/keys.yaml, Linked).
+    Revoke { device: [u8; 32] },
+    /// This device removed from its account, then both its slots emptied (docs/spec/sync/keys.yaml,
+    /// Leave).
+    Leave {
+        appended: Option<u64>,
+        left: Option<Result<(), String>>,
+    },
+}
+
+/// How a run of `unlock` or `remove` ends.
+pub(crate) enum Moved {
+    Done,
+    /// The act waits on an answer the deployment or the host still owes, which runs the call again.
+    Waits,
+    Refused(&'static str, String),
+}
+
+/// What the recovery slot is asked this turn (docs/spec/sync/keys.yaml, Recovery).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Wanted {
+    /// Read, filled with a fresh code while empty: the root this device owes, or the reset it signs.
+    Mint(Digest),
+    /// Read only: the account whose current recovery member this device added.
+    Show(Digest),
+    /// The code it holds, the typed one, replaced by a fresh one.
+    Renew(Digest),
+    /// Emptied: the shown code was typed back.
+    Forget(Digest),
+    /// The device slot and the recovery slot emptied: this device left its account.
+    Leave,
+}
+
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn refused(code: &'static str, message: &str) -> Moved {
+    Moved::Refused(code, message.to_owned())
+}
+
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn unknown() -> Moved {
+    refused(
+        "EMBEDDED_INVALID_ARGUMENT",
+        "keys.unlock: the value is no link or recovery code of this account, no recovery code this device shows, and no fingerprint of an account it holds",
+    )
+}
+
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn offline() -> Moved {
+    refused(
+        "EMBEDDED_PENDING",
+        "the deployment is out of reach, which answers the account's log",
+    )
+}
+
+impl Keys {
+    /// The root of the account this device holds keys of, or, locked, of the first verified log
+    /// the deployment answered for its user.
+    fn own_root(&self) -> Option<Digest> {
+        if let Some(account) = &self.account {
+            return Some(account.root);
+        }
+        self.found
+            .iter()
+            .flatten()
+            .find(|root| self.holdings.accounts.contains_key(*root))
+            .copied()
+    }
+
+    /// Whether this device holds its account's newest generation and its verified log names it.
+    fn unlocked(&self) -> bool {
+        let device = self.device.key();
+        self.account.as_ref().is_some_and(|account| {
+            account.opened.is_some()
+                && self
+                    .holdings
+                    .accounts
+                    .get(&account.root)
+                    .is_some_and(|log| {
+                        log.members()
+                            .any(|member| member.kind == Kind::Device && member.key == device)
+                    })
+        })
+    }
+
+    /// docs/spec/sync/keys.yaml, Unlocked: none while the keys still wait on an answer that
+    /// decides it.
+    pub(crate) fn status(&self) -> Option<Status> {
+        let root = self.own_root()?;
+        if self.unlocked() {
+            return Some(Status {
+                unlocked: true,
+                link: self.shown().map(|code| code.text()),
+                recovery: self
+                    .slotted
+                    .as_ref()
+                    .filter(|(held, _)| *held == root)
+                    .map(|(_, code)| code.text()),
+                fingerprint: Fingerprint::new(&root).text(),
+                unverified: self.unverified(),
+            });
+        }
+        let waiting = self.account.as_ref().is_some_and(|account| {
+            account.opened.is_none()
+                && !self.account_wrapped
+                && self
+                    .holdings
+                    .accounts
+                    .get(&account.root)
+                    .is_some_and(|log| log.members().any(|member| member.key == self.device.key()))
+        });
+        if waiting {
+            return None;
+        }
+        Some(Status {
+            unlocked: false,
+            link: None,
+            recovery: None,
+            fingerprint: Fingerprint::new(&root).text(),
+            unverified: Vec::new(),
+        })
+    }
+
+    /// The users a verified membership is owed to whose account root this account's log pins
+    /// none of (docs/spec/sync/keys.yaml, Trusted).
+    fn unverified(&self) -> Vec<String> {
+        let own = self
+            .account
+            .as_ref()
+            .and_then(|account| self.holdings.accounts.get(&account.root));
+        let mut users: Vec<String> = self
+            .owed
+            .values()
+            .filter(|owed| owed.verified && !owed.removed && owed.user != self.user)
+            .filter(|owed| {
+                self.pins
+                    .get(&owed.user)
+                    .is_none_or(|root| !own.is_some_and(|log| log.pinned(root)))
+            })
+            .map(|owed| owed.user.clone())
+            .collect();
+        users.dedup();
+        users
+    }
+
+    /// docs/spec/sync/keys.yaml, Labeled: the devices of this account's verified log, each named
+    /// by its label opened, the empty string while it holds none this device opens.
+    pub(crate) fn devices(&mut self) -> Option<Vec<Listed>> {
+        let root = self.own_root()?;
+        let log = self.holdings.accounts.get(&root)?;
+        let device = self.device.key();
+        let members: Vec<[u8; 32]> = log
+            .members()
+            .filter(|member| member.kind == Kind::Device)
+            .map(|member| member.key)
+            .collect();
+        let mut keys: Vec<(u32, Key)> = Vec::new();
+        if let Some((newest, _)) = self
+            .account
+            .as_ref()
+            .and_then(|account| account.opened.as_ref())
+            && let Some(mut at) = log.newest()
+            && log.generation(at).is_some_and(|(id, _)| id == newest.id())
+        {
+            let oldest = members
+                .iter()
+                .filter(|member| !self.labels.contains_key(*member))
+                .filter_map(|member| log.label(member).map(|label| label.generation))
+                .min()
+                .unwrap_or(at);
+            let mut key = newest.clone();
+            keys.push((at, key.clone()));
+            while at > oldest {
+                let Some(older) = log.generation(at - 1).map(|(id, _)| *id) else {
+                    break;
+                };
+                let Some(opened) = log
+                    .link(at)
+                    .and_then(|link| seal::unlink(&root, &key, link, &older).ok())
+                else {
+                    break;
+                };
+                key = opened;
+                at -= 1;
+                keys.push((at, key.clone()));
+            }
+        }
+        for member in &members {
+            if self.labels.contains_key(member) {
+                continue;
+            }
+            let opened = log.label(member).and_then(|label| {
+                let (_, key) = keys.iter().find(|(at, _)| *at == label.generation)?;
+                seal::unlabel(&root, key, member, &label.nonce, &label.sealed).ok()
+            });
+            if let Some(name) = opened {
+                self.labels.insert(*member, name);
+            }
+        }
+        Some(
+            members
+                .into_iter()
+                .map(|member| Listed {
+                    name: self.labels.get(&member).cloned().unwrap_or_default(),
+                    current: member == device,
+                    device: member,
+                })
+                .collect(),
+        )
+    }
+
+    /// docs/spec/sync/keys.yaml, Unlock: the act `text` names, started or continued: a link code
+    /// on a locked device joins, a recovery code there resets, the recovery code this device shows
+    /// confirms it, and another account's fingerprint pins that account.
+    pub(crate) fn unlock(&mut self, entropy: &mut Entropy, text: &str, online: bool) -> Moved {
+        if self.act.is_none() {
+            match self.start(text) {
+                Ok(act) => self.act = Some(act),
+                Err(Moved::Waits) if !online => return offline(),
+                Err(moved) => return moved,
+            }
+        }
+        self.step(entropy, online)
+    }
+
+    /// docs/spec/sync/keys.yaml, Leave: this account's device `device` removed, this device's own
+    /// removal emptying both its slots.
+    pub(crate) fn leave(&mut self, entropy: &mut Entropy, device: &str, online: bool) -> Moved {
+        if self.act.is_none() {
+            let Some(device) = fixed::<32>(device) else {
+                return refused(
+                    "EMBEDDED_INVALID_ARGUMENT",
+                    "keys.remove: the device is no device of this account",
+                );
+            };
+            let current = device == self.device.key();
+            if !self.unlocked() && (!current || self.account.is_none()) {
+                return refused(
+                    "EMBEDDED_INVALID_ARGUMENT",
+                    "keys.remove: this device holds no keys of its account",
+                );
+            }
+            let named = self.own_root().is_some_and(|root| {
+                self.holdings.accounts.get(&root).is_some_and(|log| {
+                    log.members()
+                        .any(|member| member.kind == Kind::Device && member.key == device)
+                })
+            });
+            if !named && !current {
+                return refused(
+                    "EMBEDDED_INVALID_ARGUMENT",
+                    "keys.remove: the device is no device of this account",
+                );
+            }
+            self.act = Some(if current {
+                Act::Leave {
+                    appended: None,
+                    left: None,
+                }
+            } else {
+                Act::Revoke { device }
+            });
+        }
+        self.step(entropy, online)
+    }
+
+    /// The act `text` starts, decoded once: never quoting it in a refusal.
+    fn start(&self, text: &str) -> Result<Act, Moved> {
+        if let Some(fingerprint) = Fingerprint::decode(text) {
+            let own = self.own_root();
+            let named = self
+                .rings
+                .iter()
+                .filter(|(root, ring)| {
+                    Some(**root) != own
+                        && matches!(ring.name(), Some(seal::layout::Name::Account { user }) if *user != self.user)
+                        && self.holdings.accounts.contains_key(*root)
+                })
+                .find(|(root, _)| fingerprint.names(root));
+            return match (named, self.unlocked()) {
+                (Some((root, _)), true) => Ok(Act::Pin { root: *root }),
+                _ => Err(unknown()),
+            };
+        }
+        let Some(code) = Code::decode(text) else {
+            return Err(unknown());
+        };
+        if self.unlocked() {
+            let member = |code: &Code, root: &Digest| {
+                code.member(root, Kind::Recovery)
+                    .map(|member| member.key())
+                    .ok()
+            };
+            return match &self.slotted {
+                Some((root, shown))
+                    if member(shown, root)
+                        .is_some_and(|shown| Some(shown) == member(&code, root)) =>
+                {
+                    Ok(Act::Confirm { failed: None })
+                }
+                _ => Err(unknown()),
+            };
+        }
+        for root in self.found.iter().flatten() {
+            let Some(log) = self.holdings.accounts.get(root) else {
+                continue;
+            };
+            let link = code.member(root, Kind::Link).map_err(|_| unknown())?;
+            if log
+                .coded()
+                .is_some_and(|coded| coded.key == link.key() && !log.spent(&coded.key))
+            {
+                return Ok(Act::Join {
+                    root: *root,
+                    link,
+                    wrap: Asked::Asking,
+                    appended: None,
+                });
+            }
+            let rescue = code.member(root, Kind::Recovery).map_err(|_| unknown())?;
+            if log
+                .members()
+                .any(|member| member.kind == Kind::Recovery && member.key == rescue.key())
+            {
+                return Ok(Act::Reset {
+                    root: *root,
+                    rescue,
+                    wrap: Asked::Asking,
+                    fresh: None,
+                    appended: None,
+                });
+            }
+        }
+        let answered = self.found.as_ref().is_some_and(|found| {
+            found
+                .iter()
+                .all(|root| self.holdings.accounts.contains_key(root))
+        });
+        Err(if answered || self.blind {
+            unknown()
+        } else {
+            Moved::Waits
+        })
+    }
+
+    /// Advances the act under way and answers how the call stands; an act that ended is let go.
+    fn step(&mut self, entropy: &mut Entropy, online: bool) -> Moved {
+        let Some(mut act) = self.act.take() else {
+            return Moved::Done;
+        };
+        let moved = self.advance_act(&mut act, entropy);
+        let hosted = match &act {
+            Act::Confirm { .. } => true,
+            Act::Leave { .. } => !self.named_here(),
+            _ => false,
+        };
+        match moved {
+            Moved::Waits if !online && !hosted => offline(),
+            Moved::Waits => {
+                self.act = Some(act);
+                Moved::Waits
+            }
+            moved => moved,
+        }
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one match over every act, each the few steps its record takes"
+    )]
+    fn advance_act(&mut self, act: &mut Act, entropy: &mut Entropy) -> Moved {
+        let device = self.device.key();
+        match act {
+            Act::Join {
+                root,
+                link,
+                wrap,
+                appended,
+            } => {
+                if self.unlocked() {
+                    return Moved::Done;
+                }
+                let root = *root;
+                if appended.is_some_and(|id| self.proposals.contains_key(&id))
+                    || !self.settled(&root)
+                {
+                    return Moved::Waits;
+                }
+                let Some(log) = self.holdings.accounts.get(&root) else {
+                    return Moved::Waits;
+                };
+                if !log
+                    .coded()
+                    .is_some_and(|coded| coded.key == link.key() && !log.spent(&coded.key))
+                {
+                    return unknown();
+                }
+                let held = match wrap {
+                    Asked::Asking => return Moved::Waits,
+                    Asked::Answered(None) => return unknown(),
+                    Asked::Answered(Some(held)) => held.clone(),
+                };
+                match self.join_account(entropy, &root, link, &held) {
+                    Ok(id) => {
+                        *appended = Some(id);
+                        Moved::Waits
+                    }
+                    Err(_) => unknown(),
+                }
+            }
+            Act::Reset {
+                root,
+                rescue,
+                wrap,
+                fresh,
+                appended,
+            } => {
+                if self.unlocked() && appended.is_some() {
+                    return Moved::Done;
+                }
+                let root = *root;
+                if appended.is_some_and(|id| self.proposals.contains_key(&id))
+                    || !self.settled(&root)
+                {
+                    return Moved::Waits;
+                }
+                let Some(log) = self.holdings.accounts.get(&root) else {
+                    return Moved::Waits;
+                };
+                if !log
+                    .members()
+                    .any(|member| member.kind == Kind::Recovery && member.key == rescue.key())
+                {
+                    return unknown();
+                }
+                let held = match wrap {
+                    Asked::Asking => return Moved::Waits,
+                    Asked::Answered(None) => return unknown(),
+                    Asked::Answered(Some(held)) => held.clone(),
+                };
+                if fresh.is_none() {
+                    *fresh = self
+                        .slotted
+                        .take_if(|(held, code)| {
+                            *held == root
+                                && code
+                                    .member(&root, Kind::Recovery)
+                                    .is_ok_and(|member| member.key() != rescue.key())
+                        })
+                        .map(|(_, code)| code);
+                }
+                let Some(code) = fresh.as_ref() else {
+                    return Moved::Waits;
+                };
+                match self.reset_account(entropy, &root, rescue, &held, code) {
+                    Ok(id) => {
+                        self.slotted = Some((root, Code::new(*code.bytes())));
+                        *appended = Some(id);
+                        Moved::Waits
+                    }
+                    Err(_) => unknown(),
+                }
+            }
+            Act::Confirm { failed } => match failed.take() {
+                Some(failure) => Moved::Refused("EMBEDDED_STORAGE", failure),
+                None if self.slotted.is_none() => Moved::Done,
+                None => Moved::Waits,
+            },
+            Act::Pin { root } => {
+                let root = *root;
+                let Some(own) = self.account.as_ref().map(|account| account.root) else {
+                    return unknown();
+                };
+                let pinned = self
+                    .holdings
+                    .accounts
+                    .get(&own)
+                    .is_some_and(|log| log.pinned(&root));
+                if pinned {
+                    return Moved::Done;
+                }
+                if !self.settled(&own) {
+                    return Moved::Waits;
+                }
+                match self.propose(&own, vec![Op::Pin { root }], Vec::new()) {
+                    Ok(_) => Moved::Waits,
+                    Err(_) => unknown(),
+                }
+            }
+            Act::Revoke { device: gone } => {
+                let gone = *gone;
+                let Some(own) = self.account.as_ref().map(|account| account.root) else {
+                    return unknown();
+                };
+                let named = self.holdings.accounts.get(&own).is_some_and(|log| {
+                    log.members()
+                        .any(|member| member.kind == Kind::Device && member.key == gone)
+                });
+                if !named {
+                    return Moved::Done;
+                }
+                if !self.settled(&own) || self.stale() {
+                    return Moved::Waits;
+                }
+                match self.revoke(entropy, &gone) {
+                    Ok(_) => Moved::Waits,
+                    Err(_) => unknown(),
+                }
+            }
+            Act::Leave { appended, left } => {
+                if let Some(left) = left.take() {
+                    return match left {
+                        Ok(()) => Moved::Done,
+                        Err(failure) => Moved::Refused("EMBEDDED_STORAGE", failure),
+                    };
+                }
+                let Some(own) = self.account.as_ref().map(|account| account.root) else {
+                    return Moved::Waits;
+                };
+                let named = self.holdings.accounts.get(&own).is_some_and(|log| {
+                    log.members()
+                        .any(|member| member.kind == Kind::Device && member.key == device)
+                });
+                if !named || appended.is_some_and(|id| self.proposals.contains_key(&id)) {
+                    return Moved::Waits;
+                }
+                if !self.settled(&own) {
+                    return Moved::Waits;
+                }
+                let member = Member {
+                    kind: Kind::Device,
+                    key: device,
+                };
+                match self.propose(&own, vec![Op::Remove { member }], Vec::new()) {
+                    Ok(id) => {
+                        *appended = Some(id);
+                        Moved::Waits
+                    }
+                    Err(_) => unknown(),
+                }
+            }
+        }
+    }
+
+    /// Whether this device may sign on the account log `root` now.
+    fn settled(&self, root: &Digest) -> bool {
+        let verified = self.holdings.accounts.get(root).map_or_default(Log::length);
+        self.rings
+            .get(root)
+            .is_some_and(|ring| ring.settled(verified))
+    }
+
+    /// Appends `ops`, signed by this device, to the account log `root` with `wraps`.
+    fn propose(
+        &mut self,
+        root: &Digest,
+        ops: Vec<Op>,
+        wraps: Vec<value::Value>,
+    ) -> Result<u64, seal::SealError> {
+        let ring = self
+            .rings
+            .get(root)
+            .ok_or(seal::SealError::Malformed("an account log"))?;
+        let prev = ring.tip().ok_or(seal::SealError::Malformed("a tip"))?;
+        let held = ring.length();
+        let mut entries: Vec<Entry> = ring.entries.last().cloned().into_iter().collect();
+        let bytes = self.signed(&mut entries, ops)?;
+        self.proposed(root, prev, held, &entries, bytes, wraps, None)
+    }
+
+    /// Files the entries `bytes`, signed past `prev` on the account log `root` `held` long, as
+    /// this device's proposal, and appends them.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one proposal: the log, its place, the entries as signed and as bytes, the wraps and the generation they open"
+    )]
+    fn proposed(
+        &mut self,
+        root: &Digest,
+        prev: Digest,
+        held: u64,
+        entries: &[Entry],
+        bytes: Vec<Vec<u8>>,
+        wraps: Vec<value::Value>,
+        keyed: Option<(usize, Vec<KeyringRecipient>)>,
+    ) -> Result<u64, seal::SealError> {
+        let tip = entries
+            .last()
+            .ok_or(seal::SealError::Malformed("an append"))?
+            .digest()?;
+        let mut keyed = keyed;
+        let stored = bytes
+            .iter()
+            .enumerate()
+            .map(|(index, entry)| KeyringEntry {
+                bytes: entry.clone(),
+                recipients: match keyed.take_if(|(at, _)| *at == index) {
+                    Some((_, recipients)) => recipients,
+                    None => Vec::new(),
+                },
+            })
+            .collect();
+        let length = held + u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+        let appended = self.append(Some(root), bytes, wraps, Vec::new());
+        self.proposals.insert(appended, *root);
+        if let Some(ring) = self.rings.get_mut(root) {
+            ring.proposed = Some(Proposed {
+                id: appended,
+                prev,
+                tip,
+                length,
+                entries: stored,
+                owed: Vec::new(),
+                rekeyed: None,
+                rekeys: false,
+            });
+        }
+        Ok(appended)
+    }
+
+    /// docs/spec/sync/keys.yaml, Linked: the link member's `Add` of this device, then this
+    /// device's `Remove` of the link, its `Linked` of the next and its `Labeled`, the newest
+    /// generation, opened through the link's `wrap`, wrapped to itself and the next link.
+    fn join_account(
+        &mut self,
+        entropy: &mut Entropy,
+        root: &Digest,
+        link: &Device,
+        wrap: &Wrap,
+    ) -> Result<u64, seal::SealError> {
+        let log = self
+            .holdings
+            .accounts
+            .get(root)
+            .ok_or(seal::SealError::Malformed("an account log"))?;
+        let (key, _) = log.unwrap(link.holder(), wrap)?;
+        let labeled = log.label(&self.device.key()).is_none();
+        let ring = self
+            .rings
+            .get(root)
+            .ok_or(seal::SealError::Malformed("an account log"))?;
+        let prev = ring.tip().ok_or(seal::SealError::Malformed("a tip"))?;
+        let held = ring.length();
+        let device = self.device.key();
+        let added = Entry::signed(
+            link,
+            prev,
+            Op::Add {
+                member: Member {
+                    kind: Kind::Device,
+                    key: device,
+                },
+                recipient: None,
+            },
+        )?;
+        let mut bytes = vec![encoded(&added, Entry::encode)];
+        let mut entries = vec![added];
+        let mut ops = vec![Op::Remove {
+            member: Member {
+                kind: Kind::Link,
+                key: link.key(),
+            },
+        }];
+        let (linked, link_wrap) = self.linking(entropy, root, &key)?;
+        ops.push(linked);
+        if labeled {
+            let (nonce, sealed) = seal::label(entropy, root, &key, &device, &self.label)?;
+            ops.push(Op::Labeled { nonce, sealed });
+        }
+        bytes.extend(self.signed(&mut entries, ops)?);
+        let recipient = *self.device.holder().public();
+        let own = seal::wrap(entropy, root, &recipient, &key)?;
+        self.counted.wrapped += 1;
+        let wraps = vec![
+            Self::wrap_row(key.id(), Kind::Device, &device, &recipient, &own),
+            link_wrap,
+        ];
+        self.account_wraps
+            .entry(*root)
+            .or_default()
+            .push(KeyringWrap {
+                root: *root,
+                key: *key.id(),
+                member: device,
+                recipient,
+                bytes: encoded(&own, Wrap::encode),
+            });
+        self.proposed(root, prev, held, &entries, bytes, wraps, None)
+    }
+
+    /// docs/spec/sync/keys.yaml, Recovery: the recovery member's `Reset` keeping this device and its
+    /// own `Remove`, then this device's `Add` of the recovery member `code` derives, a fresh
+    /// generation linked to the newest its `wrap` opens and committed to both, the next link and
+    /// its `Labeled`, the generation wrapped to itself, the recovery member and the link.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one reset record: the recovery member's two entries, this device's four, and three wraps"
+    )]
+    fn reset_account(
+        &mut self,
+        entropy: &mut Entropy,
+        root: &Digest,
+        rescue: &Device,
+        wrap: &Wrap,
+        code: &Code,
+    ) -> Result<u64, seal::SealError> {
+        let log = self
+            .holdings
+            .accounts
+            .get(root)
+            .ok_or(seal::SealError::Malformed("an account log"))?;
+        let (older, _) = log.unwrap(rescue.holder(), wrap)?;
+        let labeled = log.label(&self.device.key()).is_none();
+        let ring = self
+            .rings
+            .get(root)
+            .ok_or(seal::SealError::Malformed("an account log"))?;
+        let prev = ring.tip().ok_or(seal::SealError::Malformed("a tip"))?;
+        let held = ring.length();
+        let device = self.device.key();
+        let gone = Member {
+            kind: Kind::Recovery,
+            key: rescue.key(),
+        };
+        let reset = Entry::signed(rescue, prev, Op::Reset { keep: device })?;
+        let removed = Entry::signed(rescue, reset.digest()?, Op::Remove { member: gone })?;
+        let mut bytes = vec![
+            encoded(&reset, Entry::encode),
+            encoded(&removed, Entry::encode),
+        ];
+        let mut entries = vec![reset, removed];
+        let next = code.member(root, Kind::Recovery)?;
+        let recipient = *self.device.holder().public();
+        let mut committed = vec![
+            Recipient {
+                member: Member {
+                    kind: Kind::Device,
+                    key: device,
+                },
+                recipient,
+            },
+            Recipient {
+                member: Member {
+                    kind: Kind::Recovery,
+                    key: next.key(),
+                },
+                recipient: *next.holder().public(),
+            },
+        ];
+        committed.sort_by_key(|each| each.member.key);
+        let key = Key::fresh(entropy)?;
+        let holder = key.holder()?;
+        let mut ops = vec![
+            Op::Add {
+                member: Member {
+                    kind: Kind::Recovery,
+                    key: next.key(),
+                },
+                recipient: None,
+            },
+            Op::Key {
+                id: *key.id(),
+                recipient: *holder.public(),
+                members: seal::committed(&committed)?,
+                prev: Some(seal::link(entropy, root, &key, &older)?),
+            },
+        ];
+        let (linked, link_wrap) = self.linking(entropy, root, &key)?;
+        ops.push(linked);
+        if labeled {
+            let (nonce, sealed) = seal::label(entropy, root, &key, &device, &self.label)?;
+            ops.push(Op::Labeled { nonce, sealed });
+        }
+        bytes.extend(self.signed(&mut entries, ops)?);
+        let own = seal::wrap(entropy, root, &recipient, &key)?;
+        let rescued = seal::wrap(entropy, root, next.holder().public(), &key)?;
+        self.counted.wrapped += 2;
+        let wraps = vec![
+            Self::wrap_row(key.id(), Kind::Device, &device, &recipient, &own),
+            Self::wrap_row(
+                key.id(),
+                Kind::Recovery,
+                &next.key(),
+                next.holder().public(),
+                &rescued,
+            ),
+            link_wrap,
+        ];
+        self.account_wraps
+            .entry(*root)
+            .or_default()
+            .push(KeyringWrap {
+                root: *root,
+                key: *key.id(),
+                member: device,
+                recipient,
+                bytes: encoded(&own, Wrap::encode),
+            });
+        let filed = committed
+            .iter()
+            .map(|each| KeyringRecipient {
+                kind: kind_byte(each.member.kind),
+                member: each.member.key,
+                recipient: each.recipient,
+            })
+            .collect();
+        let appended = self.proposed(root, prev, held, &entries, bytes, wraps, Some((3, filed)))?;
+        let wrap = KeyringWrap {
+            root: *root,
+            key: *key.id(),
+            member: device,
+            recipient,
+            bytes: encoded(&own, Wrap::encode),
+        };
+        if let Some(proposed) = self
+            .rings
+            .get_mut(root)
+            .and_then(|ring| ring.proposed.as_mut())
+        {
+            proposed.rekeyed = Some((key, holder, wrap));
+            proposed.rekeys = true;
+        }
+        Ok(appended)
+    }
+
+    /// The wrap reads the act under way waits on: the link member's, or the recovery member's.
+    pub(super) fn act_reads(
+        &self,
+        reads: &mut std::collections::BTreeMap<String, remote::KeyringRead>,
+    ) {
+        let (kind, root, member) = match &self.act {
+            Some(Act::Join { root, link, .. }) => ("link", root, link.key()),
+            Some(Act::Reset { root, rescue, .. }) => ("rescue", root, rescue.key()),
+            _ => return,
+        };
+        let hex = Hex::encode(root);
+        reads.insert(
+            format!("{kind}:{hex}"),
+            super::read(
+                super::WRAP,
+                super::args(&[
+                    ("root", super::text(&hex)),
+                    ("member", super::text(&Hex::encode(&member))),
+                ]),
+            ),
+        );
+    }
+
+    /// The deployment answered the wrap the act under way reads, of the account `root`.
+    pub(super) fn act_wrapped(&mut self, root: &Digest, value: &value::Value) -> bool {
+        let answered = Asked::Answered(
+            value
+                .get("bytes")
+                .and_then(super::bytes_of)
+                .and_then(wrap_of),
+        );
+        match &mut self.act {
+            Some(Act::Join { root: at, wrap, .. } | Act::Reset { root: at, wrap, .. })
+                if at == root =>
+            {
+                *wrap = answered;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// How many appends this device has signed, which an act moved when it grew.
+    pub(crate) const fn appends_signed(&self) -> u64 {
+        self.appended
+    }
+
+    /// What the recovery slot is asked this turn.
+    pub(crate) fn recovery_wanted(&mut self) -> Option<Wanted> {
+        match &self.act {
+            Some(Act::Leave { left: None, .. }) if !self.named_here() => {
+                return Some(Wanted::Leave);
+            }
+            Some(Act::Confirm { failed: None }) => {
+                return self.slotted.as_ref().map(|(root, _)| Wanted::Forget(*root));
+            }
+            Some(Act::Reset {
+                root,
+                rescue,
+                fresh: None,
+                ..
+            }) => {
+                let stale = self.slotted.as_ref().is_some_and(|(held, code)| {
+                    held == root
+                        && code
+                            .member(root, Kind::Recovery)
+                            .is_ok_and(|member| member.key() == rescue.key())
+                });
+                return Some(if stale {
+                    Wanted::Renew(*root)
+                } else {
+                    Wanted::Mint(*root)
+                });
+            }
+            _ => {}
+        }
+        if let Some(root) = self.recovering() {
+            return Some(Wanted::Mint(*root));
+        }
+        let root = self.account.as_ref()?.root;
+        (self.unlocked() && self.minted(&root)).then_some(Wanted::Show(root))
+    }
+
+    /// Whether this device's verified log still names it a device.
+    fn named_here(&self) -> bool {
+        let device = self.device.key();
+        self.account.as_ref().is_some_and(|account| {
+            self.holdings
+                .accounts
+                .get(&account.root)
+                .is_some_and(|log| {
+                    log.members()
+                        .any(|member| member.kind == Kind::Device && member.key == device)
+                })
+        })
+    }
+
+    /// docs/spec/sync/keys.yaml, Recovery: whether this device signed the `Add` of the account
+    /// `root`'s current recovery member, so its recovery slot holds that member's code.
+    fn minted(&mut self, root: &Digest) -> bool {
+        let Some(log) = self.holdings.accounts.get(root) else {
+            return false;
+        };
+        let tip = *log.tip();
+        if let Some((at, minted)) = self.minter
+            && at == tip
+        {
+            return minted;
+        }
+        let current = log
+            .members()
+            .find(|member| member.kind == Kind::Recovery)
+            .map(|member| member.key);
+        let device = self.device.key();
+        let minted = current.is_some_and(|current| {
+            self.rings.get(root).is_some_and(|ring| {
+                ring.entries.iter().any(|entry| {
+                    entry.body.signer == device
+                        && matches!(&entry.body.op, Op::Add { member, .. } if member.kind == Kind::Recovery && member.key == current)
+                })
+            })
+        });
+        self.minter = Some((tip, minted));
+        minted
+    }
+
+    /// The recovery slot answered `code` for the account root `root`, or holds none.
+    pub(crate) fn slotted(&mut self, root: &Digest, code: Option<&Code>) -> bool {
+        let held = self
+            .slotted
+            .as_ref()
+            .filter(|(at, _)| at == root)
+            .map(|(_, code)| *code.bytes());
+        if held == code.map(|code| *code.bytes()) {
+            return false;
+        }
+        self.slotted = code.map(|code| (*root, Code::new(*code.bytes())));
+        true
+    }
+
+    /// The shown recovery code's slot was emptied, or failed to be.
+    pub(crate) fn forgot(&mut self, failure: Option<String>) {
+        if let Some(Act::Confirm { failed }) = &mut self.act {
+            match failure {
+                None => self.slotted = None,
+                Some(failure) => *failed = Some(failure),
+            }
+        }
+    }
+
+    /// This device's slots were emptied after its removal, or one failed to be.
+    pub(crate) fn left(&mut self, result: Result<(), String>) {
+        if let Some(Act::Leave { left, .. }) = &mut self.act {
+            *left = Some(result);
+        }
+    }
+
+    /// Whether this device's removal of itself ended its slots, so its keys are let go.
+    pub(crate) const fn leaving(&self) -> bool {
+        matches!(
+            self.act,
+            Some(Act::Leave {
+                left: Some(Ok(())),
+                ..
+            })
+        )
+    }
+}

@@ -20,6 +20,11 @@ pub(crate) use files::{Opening, Unread};
 #[cfg(feature = "bench")]
 pub use keys::Bench;
 use keys::{Keys, Unopened};
+pub(crate) use keys::{Listed, Moved, Status, Wanted};
+
+/// The table key a read of `_embedded/keys` is tracked under, which a move of what it reads
+/// changes (docs/spec/sync/keys.yaml, Unlocked).
+pub(crate) const KEYS: &str = "_keys";
 
 /// A sealed field as the schema declares it.
 struct Field {
@@ -115,6 +120,12 @@ pub(crate) struct Sealer {
     deletes: Vec<KeyringDeleted>,
     /// The host's label of this device its last `start` named.
     label: String,
+    /// What `_embedded/keys` reads moved since the watches last heard (docs/spec/sync/keys.yaml,
+    /// Unlocked).
+    restated: bool,
+    /// This device's removal of itself emptied its slots and let its keys go: the call that
+    /// asked it is done.
+    left: bool,
 }
 
 /// The refusal of a call whose sealed argument to the audience row `row` of `table` stayed
@@ -150,6 +161,16 @@ fn sealed(reason: &str, message: &str) -> Failure {
     let mut failure = Failure::coded("EMBEDDED_SEALED", message);
     failure.refusal = Some(reason.to_owned());
     failure
+}
+
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn keyless() -> Failure {
+    Failure::coded(
+        "EMBEDDED_DEFINITION",
+        "_embedded/keys: the schema seals no field, so this device holds no keys",
+    )
 }
 
 #[cold]
@@ -770,20 +791,106 @@ impl Sealer {
         let answered = keys.answered(store, answers)?;
         let advanced = keys.advance(store, entropy)?;
         self.keyed |= answered || advanced;
+        self.restated |= answered || advanced;
         Ok(answered || advanced)
     }
 
-    /// The account root the keys owe and hold no recovery code for (docs/spec/sync/keys.yaml,
-    /// Recovery).
-    pub(crate) fn recovering(&self) -> Option<value::Digest> {
-        self.keys.as_ref()?.recovering().copied()
+    /// docs/spec/sync/keys.yaml, Unlocked: what `keys.state` answers, none while it waits on an
+    /// answer.
+    pub(crate) fn status(&self) -> Result<Option<Status>, Failure> {
+        if !self.sealing() {
+            return Err(keyless());
+        }
+        Ok(self.keys.as_ref().and_then(Keys::status))
     }
 
-    /// The recovery code the slot answered for the account root `root`.
-    pub(crate) fn recovered(&mut self, root: &value::Digest, code: &seal::Code) {
-        if let Some(keys) = self.keys.as_mut() {
-            keys.recover(root, code);
+    /// What `keys.devices` answers, none while it waits on an answer.
+    pub(crate) fn devices(&mut self) -> Result<Option<Vec<Listed>>, Failure> {
+        if !self.sealing() {
+            return Err(keyless());
         }
+        Ok(self.keys.as_mut().and_then(Keys::devices))
+    }
+
+    /// docs/spec/sync/keys.yaml, Unlock: the act `text` names, started or continued.
+    pub(crate) fn unlock(&mut self, entropy: &mut Entropy, text: &str) -> Moved {
+        let online = self.online;
+        self.moving(|keys| keys.unlock(entropy, text, online))
+    }
+
+    /// docs/spec/sync/keys.yaml, Leave: this account's device `device` removed.
+    pub(crate) fn remove(&mut self, entropy: &mut Entropy, device: &str) -> Moved {
+        if std::mem::take(&mut self.left) {
+            return Moved::Done;
+        }
+        let online = self.online;
+        self.moving(|keys| keys.leave(entropy, device, online))
+    }
+
+    fn moving(&mut self, act: impl FnOnce(&mut Keys) -> Moved) -> Moved {
+        if !self.sealing() {
+            return Moved::Refused("EMBEDDED_DEFINITION", keyless().message);
+        }
+        let Some(keys) = self.keys.as_mut() else {
+            return if self.online || self.keying {
+                Moved::Waits
+            } else {
+                Moved::Refused(
+                    "EMBEDDED_PENDING",
+                    "this device holds no keys of its account yet".to_owned(),
+                )
+            };
+        };
+        let before = keys.appends_signed();
+        let moved = act(keys);
+        let signed = keys.appends_signed() != before;
+        self.keyed |= signed;
+        self.restated |= signed || !matches!(moved, Moved::Waits);
+        moved
+    }
+
+    /// What the recovery slot is asked this turn (docs/spec/sync/keys.yaml, Recovery).
+    pub(crate) fn recovery_wanted(&mut self) -> Option<Wanted> {
+        self.keys.as_mut()?.recovery_wanted()
+    }
+
+    /// The recovery slot holds `code` for the account root `root`, or none.
+    pub(crate) fn slotted(&mut self, root: &value::Digest, code: Option<&seal::Code>) {
+        if let Some(keys) = self.keys.as_mut() {
+            if let Some(code) = code {
+                keys.recover(root, code);
+            }
+            if keys.slotted(root, code) {
+                self.restated = true;
+            }
+        }
+    }
+
+    /// The shown recovery code's slot was emptied, or failed to be.
+    pub(crate) fn forgot(&mut self, failure: Option<String>) {
+        if let Some(keys) = self.keys.as_mut() {
+            keys.forgot(failure);
+            self.restated = true;
+        }
+    }
+
+    /// This device's slots were emptied after its removal: its keys are let go, and the next held
+    /// seed is a fresh device's.
+    pub(crate) fn left(&mut self, result: Result<(), String>) {
+        let Some(keys) = self.keys.as_mut() else {
+            return;
+        };
+        keys.left(result);
+        if keys.leaving() {
+            self.keys = None;
+            self.left = true;
+        }
+        self.restated = true;
+    }
+
+    /// Whether what `_embedded/keys` reads moved since this was last asked.
+    pub(crate) fn restated(&mut self) -> bool {
+        std::mem::take(&mut self.restated)
     }
 
     /// Whether a keyring answer moved since this was last asked.

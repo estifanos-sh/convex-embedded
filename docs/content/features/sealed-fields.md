@@ -147,6 +147,50 @@ Seal `{ owner, salary }`, not `salary`. A value moved to another row then names 
 which application code can detect. The same holds for any plain field a sealed value relies on:
 put it inside the sealed value too, and compare the two.
 
+## Your device's keys
+
+A device reads sealed values only once it holds its account's keys. The bundler generates
+`convex/_embedded/keys.ts` beside `_embedded/keyrings.ts`: two queries and two mutations the device
+answers itself. Call them like any other function. Swift, Kotlin and React Native call them by
+name (`_embedded/keys:state`).
+
+```ts
+import { useMutation, useQuery } from "convex/react";
+import * as keys from "../convex/_embedded/keys";
+
+const state = useQuery(keys.state);
+const devices = useQuery(keys.devices);
+const unlock = useMutation(keys.unlock);
+const remove = useMutation(keys.remove);
+```
+
+- **`keys.state`** is `undefined` while it loads. Then it is `{ kind, link, recovery, fingerprint,
+  unverified }`. The `kind` is `"unlocked"` once this device holds the keys, and `"locked"` when
+  the account exists but has not admitted this device. An unlocked device shows `link`, the code
+  that adds another device, and `recovery`, the code that starts the account over. The device that
+  minted the recovery code shows it until it is typed back. `fingerprint` names the account.
+  `unverified` lists the users whose fingerprints this account has not checked.
+- **`keys.devices`** lists the account's devices: `{ device, name, current }`.
+- **`keys.unlock({ value })`** takes any of these texts, and the text decides what it does:
+  - A link code, on a locked device, adds this device.
+  - A recovery code, on a locked device, starts the account over on this device alone and shows a
+    fresh recovery code.
+  - The shown recovery code, typed back, confirms it has been written down, and `recovery` becomes
+    `null`.
+  - Another user's fingerprint, read from their device, pins their account.
+
+  Anything else is refused `EMBEDDED_INVALID_ARGUMENT`, and the message never quotes the value.
+
+- **`keys.remove({ device })`** removes a device. Removing the current device empties both of its
+  slots. The device is then locked under a fresh key.
+
+A code is 26 letters and digits in four groups (`H2K9QWX-...`). A fingerprint is 40 digits in eight
+groups of five. A QR code carries the same text. Neither a code nor a fingerprint ever reaches
+the deployment.
+
+**Never log `keys.state`.** It holds the link and recovery codes, and either one opens the account
+on a new device.
+
 ## What the deployment still learns
 
 The deployment learns metadata: who wrote, to which audience, and when. It learns each value's

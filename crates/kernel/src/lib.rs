@@ -550,8 +550,14 @@ impl Core {
                 .slotted(op, secret, failure, &mut self.sealing, &mut self.outbox),
             CoreInput::Filled { op, failure } => self.slot.filled(op, failure, &mut self.outbox),
             CoreInput::Emptied { op, failure } => {
-                self.slot
-                    .emptied(op, failure, &mut self.sealing, &mut self.outbox);
+                match self
+                    .slot
+                    .emptied(op, failure, &mut self.sealing, &mut self.outbox)
+                {
+                    slot::Emptied::Forgot(failure) => self.outbox.sealer.forgot(failure),
+                    slot::Emptied::Left(left) => self.outbox.sealer.left(left),
+                    slot::Emptied::Nothing => {}
+                }
             }
             _ => {}
         }
@@ -871,6 +877,39 @@ impl Core {
         }
     }
 
+    /// What the recovery slot is asked this turn, asked, and what it holds handed to the keys; a
+    /// move of what `_embedded/keys` reads runs its watches and its waiting calls again, and owes
+    /// the next turn (docs/spec/sync/keys.yaml, Recovery, Unlocked).
+    fn recovery(&mut self) -> bool {
+        match self.outbox.sealer.recovery_wanted() {
+            Some(wanted @ (sealer::Wanted::Mint(root) | sealer::Wanted::Show(root))) => {
+                let mint = matches!(wanted, sealer::Wanted::Mint(_));
+                let code = self.slot.recover(
+                    &root,
+                    mint,
+                    &self.store,
+                    &mut self.sealing,
+                    &mut self.outbox,
+                );
+                self.outbox.sealer.slotted(&root, code);
+            }
+            Some(sealer::Wanted::Renew(root)) => self.slot.renew(&root, &mut self.outbox),
+            Some(sealer::Wanted::Forget(root)) => self.slot.forget(&root, &mut self.outbox),
+            Some(sealer::Wanted::Leave) => self.slot.leave(&mut self.outbox),
+            None => {}
+        }
+        if !self.outbox.sealer.restated() {
+            return false;
+        }
+        let change = binding::WatchChange {
+            tables: vec![sealer::KEYS.to_owned()],
+            rows: Vec::new(),
+        };
+        self.watches.commit(&change, &mut self.outbox);
+        self.calls.landed();
+        true
+    }
+
     /// The reply that ends a turn whose step is `step`: the effects the outbox released, the
     /// device key's slot asked or told last, and its owed `fill` after them.
     fn reply(&mut self, mut step: Step) -> Vec<u8> {
@@ -883,10 +922,7 @@ impl Core {
         self.coordinate();
         if self.phase == Phase::Open {
             self.slot.stand(&self.store, &mut self.outbox);
-            if let Some(root) = self.outbox.sealer.recovering()
-                && let Some(code) = self.slot.recover(&root, &self.store, &mut self.outbox)
-            {
-                self.outbox.sealer.recovered(&root, code);
+            if self.recovery() {
                 step = Step::Busy;
             }
             let turned = self.peers.turn(

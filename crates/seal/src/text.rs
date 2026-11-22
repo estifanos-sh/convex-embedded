@@ -1,25 +1,20 @@
-//! The text and QR forms of a code and a fingerprint (docs/spec/sync/keys.yaml, Texts): a code's
-//! text is its 128 bits after the spare bits `10`, so its first symbol is a letter from G to Q,
-//! as 26 Crockford base32 symbols in groups of 7, 7, 6 and 6 joined by `-`; its QR payload is
-//! `EMBEDDED-CODE:` and the 26 symbols. A fingerprint is an account root: its text is the first
-//! 128 bits as 40 decimal digits in 8 groups of 5 joined by spaces; its QR payload is
-//! `EMBEDDED-FINGERPRINT:` and all 256 bits as 52 symbols, the last 4 bits zero. A code's text
-//! holds a letter and a fingerprint's none, and their prefixes differ, so a value decodes as one
-//! of them alone.
+//! The one text of a code and of a fingerprint (docs/spec/sync/keys.yaml, Texts): a code's text
+//! is its 128 bits after the spare bits `10`, so its first symbol is a letter from G to Q, as 26
+//! Crockford base32 symbols in groups of 7, 7, 6 and 6 joined by `-`. A fingerprint is an
+//! account root: its text is the first 128 bits as 40 decimal digits in 8 groups of 5 joined by
+//! spaces. A code's text holds a letter and a fingerprint's none, so a value decodes as one of
+//! them alone; a QR carries the same text.
 
 use value::Digest;
 
 use crate::code::{CODE, Code};
 
 const SYMBOLS: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
-const CODE_QR: &str = "EMBEDDED-CODE:";
-const FINGERPRINT_QR: &str = "EMBEDDED-FINGERPRINT:";
 /// A code's symbols, its groups, and the two spare bits before its 128.
 const CODE_SYMBOLS: usize = 26;
 const CODE_GROUPS: [usize; 4] = [7, 7, 6, 6];
 const SPARE: u32 = 0b10;
 const DIGITS: usize = 40;
-const FINGERPRINT_SYMBOLS: usize = 52;
 
 /// `bytes` after `lead`'s `bits` bits, as Crockford symbols, the last padded with zero bits.
 fn encode(lead: u32, bits: u32, bytes: &[u8]) -> Vec<u8> {
@@ -93,7 +88,7 @@ fn decode<const N: usize>(symbols: &[u8], lead: u32, bits: u32) -> Option<[u8; N
 /// `text` without the separators a person or a scanner adds: `-`, spaces and tabs.
 fn compact(text: &str) -> Vec<u8> {
     text.bytes()
-        .filter(|byte| !matches!(byte, b'-' | b' ' | b'\t'))
+        .filter(|byte| *byte != b'-' && !byte.is_ascii_whitespace())
         .collect()
 }
 
@@ -116,22 +111,10 @@ impl Code {
         text
     }
 
-    /// This code's QR payload: `EMBEDDED-CODE:` and its 26 symbols.
-    #[must_use]
-    pub fn qr(&self) -> String {
-        let mut qr = String::with_capacity(CODE_QR.len() + CODE_SYMBOLS);
-        qr.push_str(CODE_QR);
-        for each in encode(SPARE, 2, self.bytes()) {
-            qr.push(char::from(each));
-        }
-        qr
-    }
-
-    /// The code `text` spells, as text or as a QR payload, none for anything else.
+    /// The code `text` spells, none for anything else.
     #[must_use]
     pub fn decode(text: &str) -> Option<Self> {
-        let text = text.trim();
-        let symbols = compact(text.strip_prefix(CODE_QR).unwrap_or(text));
+        let symbols = compact(text);
         if symbols.len() != CODE_SYMBOLS {
             return None;
         }
@@ -139,30 +122,25 @@ impl Code {
     }
 }
 
-/// An account's fingerprint: its root, whole from a QR payload, or its first 128 bits alone from
-/// the digits a person reads out.
+/// An account's fingerprint: the first 128 bits of its root, which the digits a person reads out
+/// spell.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Fingerprint {
     prefix: [u8; 16],
-    rest: Option<[u8; 16]>,
 }
 
 impl Fingerprint {
     #[must_use]
     pub fn new(root: &Digest) -> Self {
-        let (prefix, rest) = root.split_at(16);
-        Self {
-            prefix: prefix.try_into().unwrap_or_default(),
-            rest: rest.try_into().ok(),
-        }
+        let mut prefix = [0; 16];
+        prefix.copy_from_slice(root.get(..16).unwrap_or(&[0; 16]));
+        Self { prefix }
     }
 
-    /// Whether this is the fingerprint of the account rooted at `root`: its first 128 bits, and
-    /// the rest where this one holds them.
+    /// Whether this is the fingerprint of the account rooted at `root`.
     #[must_use]
     pub fn names(&self, root: &Digest) -> bool {
-        let named = Self::new(root);
-        named.prefix == self.prefix && self.rest.is_none_or(|rest| named.rest == Some(rest))
+        root.get(..16) == Some(&self.prefix[..])
     }
 
     /// The 40 digits, in 8 groups of 5 joined by spaces.
@@ -184,33 +162,9 @@ impl Fingerprint {
         text
     }
 
-    /// The QR payload: `EMBEDDED-FINGERPRINT:` and the root's 52 symbols, none from a fingerprint
-    /// decoded from its digits, which hold only its first 128 bits.
-    #[must_use]
-    pub fn qr(&self) -> Option<String> {
-        let rest = self.rest?;
-        let mut root = [0; 32];
-        root.get_mut(..16)?.copy_from_slice(&self.prefix);
-        root.get_mut(16..)?.copy_from_slice(&rest);
-        let mut qr = String::with_capacity(FINGERPRINT_QR.len() + FINGERPRINT_SYMBOLS);
-        qr.push_str(FINGERPRINT_QR);
-        for each in encode(0, 0, &root) {
-            qr.push(char::from(each));
-        }
-        Some(qr)
-    }
-
-    /// The fingerprint `text` spells, as its 40 digits or as a QR payload, none for anything else.
+    /// The fingerprint `text` spells as its 40 digits, none for anything else.
     #[must_use]
     pub fn decode(text: &str) -> Option<Self> {
-        let text = text.trim();
-        if let Some(payload) = text.strip_prefix(FINGERPRINT_QR) {
-            let symbols = compact(payload);
-            return (symbols.len() == FINGERPRINT_SYMBOLS)
-                .then(|| decode::<32>(&symbols, 0, 0))
-                .flatten()
-                .map(|root| Self::new(&root));
-        }
         let digits = compact(text);
         if digits.len() != DIGITS {
             return None;
@@ -226,7 +180,6 @@ impl Fingerprint {
         }
         Some(Self {
             prefix: number.to_be_bytes(),
-            rest: None,
         })
     }
 }
