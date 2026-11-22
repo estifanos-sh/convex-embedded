@@ -121,6 +121,11 @@ impl Chars {
     /// at offsets `0..n` of run `[Inc(1)]`, cut by the fold's own re-key, which every device and
     /// the deployment build alike when no chunk is stored.
     pub fn seed(value: &str) -> Result<Self, StorageError> {
+        Self::born(value, &BOUND)
+    }
+
+    /// [`Chars::seed`] under the bound the deployment's first state is cut by.
+    pub fn born(value: &str, bound: &Bound) -> Result<Self, StorageError> {
         let run: Run = Rc::from([El::Inc(1)].as_slice());
         let segs = if value.is_empty() {
             Vec::new()
@@ -140,7 +145,7 @@ impl Chars {
         fold.chunk(1).map_err(crate::fields::engine)?;
         let mut next = 1;
         let folded = fold
-            .finish(&BOUND, &mut next, 0)
+            .finish(bound, &mut next, 0)
             .map_err(crate::fields::engine)?;
         let mut chunks = folded.chunks;
         chunks.sort_by_key(|chunk| folded.router.rank(chunk.inc).unwrap_or(usize::MAX));

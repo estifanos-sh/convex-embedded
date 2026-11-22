@@ -103,6 +103,8 @@ pub(super) struct Config {
     pub(super) range: bool,
     /// The deleted-char anchor: a correction's insert minted after the last char it deletes.
     pub(super) anchor: bool,
+    /// The bound the deployment's first state and every fold are cut under, and each device's seed.
+    pub(super) bound: Bound,
 }
 
 impl Config {
@@ -140,6 +142,7 @@ impl Config {
         pusher: false,
         range: false,
         anchor: false,
+        bound: BOUND,
     };
 }
 
@@ -1010,11 +1013,16 @@ impl World {
             seed_ids.push(id);
             text.push(id_char(id));
         }
-        let deployment = Deployment::new(&text, BOUND, seed.wrapping_mul(7919).wrapping_add(13))?;
+        let deployment = Deployment::new(
+            &text,
+            config.bound,
+            seed.wrapping_mul(7919).wrapping_add(13),
+        )?;
         let mut devices = Vec::new();
         let mut ledger = Ledger::default();
         for index in 0..config.devices {
-            let field = Field::Text(Chars::seed(&text).map_err(|error| held(&error))?);
+            let field =
+                Field::Text(Chars::born(&text, &config.bound).map_err(|error| held(&error))?);
             let mut driver = Held::new(writer(index + 1));
             driver.controls = config.controls;
             driver.hold(FIELD);
@@ -2511,6 +2519,11 @@ fn reopened(n: usize, seed: u32) -> Out<(Failures, Option<usize>)> {
         handler: Handler::Write,
         seed: 200,
         light: true,
+        bound: Bound {
+            bytes: usize::MAX,
+            chars: 128,
+            runs: Bound::RUNS,
+        },
         ..Config::BASE
     };
     let mut world = World::new(config, seed)?;
@@ -2521,7 +2534,7 @@ fn reopened(n: usize, seed: u32) -> Out<(Failures, Option<usize>)> {
     device.held.hold(FIELD);
     device.fields.insert(
         FIELD.to_owned(),
-        Field::Text(Chars::seed(&unseen).map_err(|error| held(&error))?),
+        Field::Text(Chars::born(&unseen, &config.bound).map_err(|error| held(&error))?),
     );
     device.offline = true;
     device.delivered = 0;
@@ -2558,6 +2571,49 @@ fn reopened(n: usize, seed: u32) -> Out<(Failures, Option<usize>)> {
                 .position(|(a, b)| a != b)
         });
     Ok((world.judge(), parted))
+}
+
+/// docs/spec/fields/merge.yaml, Born: a value's first state cut under the production bound by the
+/// device (`Chars::born`) and by the deployment's first state (`Container::new`) stands in the same
+/// incarnations of the same chars. Three values past the bound: plain chars, non-BMP chars (four
+/// bytes each) and a mix of both. Answers the cuts matched of the values.
+fn born() -> Out<()> {
+    let plain: String = (0..3000).map(id_char).collect();
+    let emoji: String = (0..1500)
+        .map(|k| char::from_u32(0x1_F600 + k % 80).unwrap_or('?'))
+        .collect();
+    let mixed: String = (0..3000)
+        .map(|k| if k % 3 == 0 { '\u{1F680}' } else { id_char(k) })
+        .collect();
+    let mut matched = 0;
+    for (name, value) in [("plain", plain), ("emoji", emoji), ("mixed", mixed)] {
+        let deployment = Container::new(&value, storage::held::BOUND, Control::None)?;
+        let device = Chars::born(&value, &storage::held::BOUND).map_err(|error| held(&error))?;
+        let cut = |router: &sequence::chunk::router::Router| -> Vec<(u32, u32)> {
+            router
+                .entries()
+                .iter()
+                .map(|entry| (entry.inc, entry.chars))
+                .collect()
+        };
+        let theirs = cut(&deployment.router);
+        let ours = cut(&device.view.router);
+        let same = theirs == ours && theirs.len() > 1 && device.render() == value;
+        matched += usize::from(same);
+        println!(
+            "{}",
+            serde_json::json!({"driver": "born", "value": name, "chars": value.chars().count(), "bytes": value.len(), "deploymentChunks": theirs.len(), "deviceChunks": ours.len(), "same": same})
+        );
+    }
+    println!(
+        "{}",
+        serde_json::json!({"driver": "born", "matched": matched, "of": 3})
+    );
+    if matched == 3 {
+        Ok(())
+    } else {
+        Err(format!("chunk driver born: {matched} of 3 cuts matched"))
+    }
 }
 
 /// The reopen gate: every seed's returning device shows the head, its keys the head's, nothing
@@ -2608,12 +2664,13 @@ pub(super) fn run(arguments: &[String]) -> Out<()> {
         [case, n] if case == "fold" => fold(n.parse().map_err(|_| "chunk driver fold: n".to_owned())?),
         [case, ..] if case == "order" => order(control("anchor")),
         [case, ..] if case == "drain" => drain(control("unlined")),
+        [case] if case == "born" => born(),
         [case, seeds] if case == "reopen" => reopen(
             seeds
                 .parse()
                 .map_err(|_| "chunk driver reopen: seeds".to_owned())?,
         ),
-        _ => Err("usage: chunk driver contract <seeds> [control] | stale [digest] | flip | resend | job | fold <n> | order [anchor] | drain [unlined] | reopen <seeds> | kernel [open|once]".to_owned()),
+        _ => Err("usage: chunk driver contract <seeds> [control] | stale [digest] | flip | resend | job | fold <n> | order [anchor] | drain [unlined] | reopen <seeds> | born | kernel [open|once]".to_owned()),
     }
 }
 
