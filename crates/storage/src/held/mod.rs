@@ -10,6 +10,7 @@ mod base;
 mod call;
 mod containers;
 mod field;
+mod fine;
 mod flush;
 pub(crate) mod paged;
 mod record;

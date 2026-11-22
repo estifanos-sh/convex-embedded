@@ -11,7 +11,9 @@
 //!
 //! Counted beside it: the bytes of a record's rows as a frame carries them, the bytes a
 //! placement allocates, and the records a release folds again, an own record's beside a placed
-//! one's, at N and 10N records.
+//! one's, at N and 10N records. A release folds again only the pending records that read what it
+//! replaced, so its count per release at 10N is within [`GROWTH`] of its count at N
+//! (docs/spec/principles.yaml, Cost).
 //!
 //! `chunk held release` drives the held state (`remote::held::Held`) of a member holding another
 //! member's placed record of a count, a set and a map through its author's status: logged and
@@ -37,6 +39,10 @@ use value::{Object, Value};
 use super::heldkinds::{Hosted, answered};
 use super::world::{Out, Random, writer};
 use crate::HEAP;
+
+/// What a count per release may grow by from N to 10N records: a linear total is flat per
+/// release, a quadratic one grows tenfold.
+const GROWTH: f64 = 1.5;
 
 const KINDS: [&str; 5] = ["set", "count", "map", "list", "tree"];
 
@@ -1115,6 +1121,7 @@ pub(super) fn run(
             if size.is_some_and(|size| size != members) {
                 continue;
             }
+            let mut first: Option<(f64, f64)> = None;
             for records in [1000, 10_000] {
                 if count.is_some_and(|count| count != records) {
                     continue;
@@ -1150,6 +1157,24 @@ pub(super) fn run(
                 }
                 if line["refolds/placedRelease"].as_f64() > line["refolds/ownRelease"].as_f64() {
                     wrong.push("a placed release folds more than an own one".to_owned());
+                }
+                let releases = (
+                    line["refolds/ownRelease"].as_f64().unwrap_or(f64::NAN),
+                    line["refolds/placedRelease"].as_f64().unwrap_or(f64::NAN),
+                );
+                match first {
+                    None => first = Some(releases),
+                    Some((own, placed)) => {
+                        for (what, small, large) in
+                            [("own", own, releases.0), ("placed", placed, releases.1)]
+                        {
+                            if large.is_nan() || large > small * GROWTH {
+                                wrong.push(format!(
+                                    "a {what} release folds {large} records again against {small} at a tenth of the records"
+                                ));
+                            }
+                        }
+                    }
                 }
                 if !wrong.is_empty() {
                     red.push(format!(

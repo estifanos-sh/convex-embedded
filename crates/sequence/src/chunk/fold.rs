@@ -12,7 +12,9 @@
 //! last committed move stands, an op on an item the list does not hold is no work, and a set
 //! assigns or unsets one key of the item, as a Convex patch does a field.
 
-use rustc_hash::{FxHashMap, FxHashSet};
+use std::hash::Hasher;
+
+use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
 use value::{Object, Value};
 
 use crate::error::Error;
@@ -267,7 +269,8 @@ pub trait Chunks {
 }
 
 /// A document an op read: a chunk, an index chunk, a map or a keyed chunk, each by its number;
-/// or, as [`Fold::traced`] names what it read of an index chunk, one entry by its item's id.
+/// or, as [`Fold::traced`] names what it read of an index chunk, one entry by its item's id, and
+/// of a keyed chunk, one name by its hash or every name under a prefix.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum Doc {
     Chunk(Inc),
@@ -275,6 +278,27 @@ pub enum Doc {
     Map(Inc),
     Slots(Inc),
     Entry(ItemId),
+    /// An entry the fold wrote, beside the [`Doc::Entry`] it read.
+    Item(ItemId),
+    Name(u64, Touch),
+    Scan,
+}
+
+/// A name as [`Doc::Name`] keys it: a collision only joins two names' readers, which folds more.
+#[must_use]
+pub fn labeled(name: &[u8]) -> u64 {
+    let mut hasher = FxHasher::default();
+    hasher.write(name);
+    hasher.finish()
+}
+
+/// What an op does to the name it reads: overwrites it whatever it held, adds to it, or reads it
+/// to decide. Two adds commute; every other pair of ops on one name stands in rank order.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum Touch {
+    Put,
+    Sum,
+    Read,
 }
 
 /// Where a fold writes a chunk again as new incarnations: past `bytes` or `chars` in two, past
@@ -925,6 +949,7 @@ impl<'a> Fold<'a> {
             journal.changed.push(number);
         }
         self.shelf(id, docs)?;
+        self.trace(Doc::Item(*id));
         let ids = self
             .ids
             .get_mut(&number)
@@ -1324,6 +1349,7 @@ impl<'a> Fold<'a> {
                 Doc::Ids(_) | Doc::Entry(_) => 0,
                 Doc::Chunk(_) | Doc::Slots(_) => 1,
                 Doc::Map(_) => 2,
+                Doc::Name(..) | Doc::Scan | Doc::Item(_) => continue,
             };
             if let Some(count) = self.parts.get_mut(part) {
                 *count += 1;
