@@ -28,6 +28,11 @@ const find = makeFunctionReference<"query">("_embedded/keyrings:find");
 
 /** Rotations after the removal: the wraps held after them are one a member, never one a rotation. */
 const ROTATIONS = 10;
+/** The lengths of the account logs a Reset's reads are counted at. */
+const RESET_SHORT = 100;
+const RESET_LONG = 1000;
+/** The entries a padding append carries: past a few hundred it overruns a function's second. */
+const PADDING = 100;
 /** The ratio of a per-member cost at 10N over N past which an op is not linear in members. */
 const LINEAR = 1.5;
 const ZERO = new Uint8Array(32);
@@ -64,12 +69,17 @@ class Ring {
   tip: Uint8Array = ZERO;
   length = 0;
   key: Uint8Array | undefined;
+  /** The key that signs the entries chained next, a fresh one apiece while none is named. */
+  signer: Uint8Array | undefined;
 
   /** `ops` as entries chained from the tip, which they advance. */
   chain(...ops: Op[]): ArrayBuffer[] {
     return ops.map((op) => {
       const out = new Writer();
-      writeEntry(out, { body: { prev: this.tip, signer: random(32), op }, signature: SIGNATURE });
+      writeEntry(out, {
+        body: { prev: this.tip, signer: this.signer ?? random(32), op },
+        signature: SIGNATURE,
+      });
       const bytes = out.finish();
       this.tip = new Hasher(Domain.SEAL_ENTRY).fixed(bytes).finish();
       if (this.length === 0) this.root = Hex.encode(this.tip);
@@ -349,6 +359,71 @@ export class KeyringsCheck {
             senders: [],
           });
       });
+
+      if (members === scale) {
+        const grown: Array<Record<string, number>> = [];
+        for (const [each, length] of [
+          [joining, RESET_SHORT],
+          [removed, RESET_LONG],
+        ] as const) {
+          const ring = each.ring;
+          const dropped = random(32);
+          const signer = random(32);
+          const pad = (count: number): Op[] =>
+            Array.from({ length: count }, () => ({ op: "pin", root: random(32) }));
+          for (let left = length - ring.length - 2; left > 0; left -= PADDING)
+            await each.client.mutation(append, {
+              root: ring.root,
+              entries: ring.chain(...pad(Math.min(left, PADDING))),
+              wraps: [],
+              senders: [],
+            });
+          await each.client.mutation(append, {
+            root: ring.root,
+            entries: ring.chain({ op: "add", member: { kind: "device", key: dropped } }),
+            wraps: [],
+            senders: [],
+          });
+          const before = ring.length;
+          ring.signer = signer;
+          const resetting = ring.chain(
+            { op: "reset", keep: random(32) },
+            { op: "remove", member: { kind: "recovery", key: signer } },
+          );
+          ring.signer = undefined;
+          const reset = await usage(async () => {
+            await each.client.mutation(append, {
+              root: ring.root,
+              entries: resetting,
+              wraps: [],
+              senders: [],
+            });
+          });
+          const rejoin = await usage(async () => {
+            await each.client.mutation(append, {
+              root: ring.root,
+              entries: ring.chain({ op: "add", member: { kind: "device", key: dropped } }),
+              wraps: [],
+              senders: [],
+            });
+          });
+          const held = Number(
+            record(await each.client.query(entries, { root: ring.root, from: 0, count: 1 }))
+              ?.length,
+          );
+          if (held !== before + 3)
+            failures.push(
+              `${members}: after a Reset a dropped device's Add left ${held - before - 2} entries, not 1`,
+            );
+          grown.push({ length, resetRead: reset.read, rejoinRead: rejoin.read });
+        }
+        const [short, long] = grown;
+        if (short !== undefined && long !== undefined && long.resetRead > short.resetRead)
+          failures.push(
+            `a Reset reads ${long.resetRead} documents at ${long.length} entries and ${short.resetRead} at ${short.length}: it reads the log`,
+          );
+        measured.push({ reset: grown });
+      }
 
       const refused = async (what: string, call: () => Promise<unknown>): Promise<void> => {
         try {

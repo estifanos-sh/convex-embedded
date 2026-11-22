@@ -440,7 +440,8 @@ export default defineSchema({
     .index("by_table_and_row_and_successor", ["table", "row", "successor"]),
   /**
    * A keyring's entries in log order, each its frozen bytes beside what the deployment read of
-   * them: the member a `Root`, `Add` or `Remove` names and whether it joined, and a `Key`'s
+   * them: the member a `Root`, `Add` or `Remove` names and whether it joined (true on the one
+   * row of each member still in the log), and a `Key`'s
    * generation id with the recipients its members commitment covers ({@link Retained}).
    */
   entries: defineTable({
@@ -454,6 +455,7 @@ export default defineSchema({
   })
     .index("by_keyring_and_at", ["keyring", "at"])
     .index("by_keyring_and_member_and_at", ["keyring", "member", "at"])
+    .index("by_keyring_and_joined", ["keyring", "joined"])
     .index("by_keyring_and_key", ["keyring", "key"]),
   /** The newest generation's wrap to one member, by the member's key ({@link Retained}). */
   wraps: defineTable({

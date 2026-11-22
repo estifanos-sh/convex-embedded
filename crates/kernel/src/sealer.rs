@@ -20,7 +20,7 @@ pub(crate) use files::{Opening, Unread};
 #[cfg(feature = "bench")]
 pub use keys::Bench;
 use keys::{Keys, Unopened};
-pub(crate) use keys::{Listed, Moved, Status, Wanted};
+pub(crate) use keys::{Listed, Moved, Read, Status, Wanted};
 
 /// The table key a read of `_embedded/keys` is tracked under, which a move of what it reads
 /// changes (docs/spec/sync/keys.yaml, Unlocked).
@@ -791,25 +791,58 @@ impl Sealer {
         let answered = keys.answered(store, answers)?;
         let advanced = keys.advance(store, entropy)?;
         self.keyed |= answered || advanced;
-        self.restated |= answered || advanced;
         Ok(answered || advanced)
     }
 
     /// docs/spec/sync/keys.yaml, Unlocked: what `keys.state` answers, none while it waits on an
-    /// answer.
+    /// answer the deployment or the slot may still give, refused `EMBEDDED_PENDING` once neither
+    /// can.
     pub(crate) fn status(&self) -> Result<Option<Status>, Failure> {
         if !self.sealing() {
             return Err(keyless());
         }
-        Ok(self.keys.as_ref().and_then(Keys::status))
+        let answerable = self.answerable();
+        match self.keys.as_ref() {
+            Some(keys) => Self::read(keys.status(answerable)),
+            None => Self::read(Read::<Status>::of(None, answerable)),
+        }
     }
 
-    /// What `keys.devices` answers, none while it waits on an answer.
+    /// What `keys.devices` answers, as `keys.state` does.
     pub(crate) fn devices(&mut self) -> Result<Option<Vec<Listed>>, Failure> {
         if !self.sealing() {
             return Err(keyless());
         }
-        Ok(self.keys.as_mut().and_then(Keys::devices))
+        let answerable = self.answerable();
+        match self.keys.as_mut() {
+            Some(keys) => Self::read(keys.devices(answerable)),
+            None => Self::read(Read::<Vec<Listed>>::of(None, answerable)),
+        }
+    }
+
+    fn read<T>(read: Read<T>) -> Result<Option<T>, Failure> {
+        match read {
+            Read::Held(held) => Ok(Some(held)),
+            Read::Loading => Ok(None),
+            Read::Pending => Err(pending(
+                "the device's keys, which only the deployment answers",
+            )),
+        }
+    }
+
+    /// Whether the deployment or the device key's slot may still answer what the keys wait on.
+    fn answerable(&self) -> bool {
+        self.online || self.keying
+    }
+
+    /// The deployment's reachability or the slot's answer moved, which what `_embedded/keys`
+    /// reads depends on.
+    pub(crate) fn reached(&mut self, online: bool, keying: bool) {
+        if self.online != online || self.keying != keying {
+            self.restated = true;
+        }
+        self.online = online;
+        self.keying = keying;
     }
 
     /// docs/spec/sync/keys.yaml, Unlock: the act `text` names, started or continued.
@@ -843,9 +876,7 @@ impl Sealer {
         };
         let before = keys.appends_signed();
         let moved = act(keys);
-        let signed = keys.appends_signed() != before;
-        self.keyed |= signed;
-        self.restated |= signed || !matches!(moved, Moved::Waits);
+        self.keyed |= keys.appends_signed() != before;
         moved
     }
 
@@ -860,9 +891,7 @@ impl Sealer {
             if let Some(code) = code {
                 keys.recover(root, code);
             }
-            if keys.slotted(root, code) {
-                self.restated = true;
-            }
+            keys.slotted(root, code);
         }
     }
 
@@ -870,7 +899,6 @@ impl Sealer {
     pub(crate) fn forgot(&mut self, failure: Option<String>) {
         if let Some(keys) = self.keys.as_mut() {
             keys.forgot(failure);
-            self.restated = true;
         }
     }
 
@@ -890,7 +918,8 @@ impl Sealer {
 
     /// Whether what `_embedded/keys` reads moved since this was last asked.
     pub(crate) fn restated(&mut self) -> bool {
-        std::mem::take(&mut self.restated)
+        let keys = self.keys.as_mut().is_some_and(Keys::restated);
+        std::mem::take(&mut self.restated) | keys
     }
 
     /// Whether a keyring answer moved since this was last asked.

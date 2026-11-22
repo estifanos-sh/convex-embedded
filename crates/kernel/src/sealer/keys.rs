@@ -18,7 +18,7 @@ use storage::{
 };
 use value::{Digest, Hex, Object, Reader, RowId, Value, Writer};
 
-pub(crate) use acts::{Listed, Moved, Status, Wanted};
+pub(crate) use acts::{Listed, Moved, Read, Status, Wanted};
 
 const ENTRIES: &str = "_embedded/keyrings:entries";
 const WRAP: &str = "_embedded/keyrings:wrap";
@@ -514,6 +514,10 @@ pub(crate) struct Keys {
     /// Whether this device added the current recovery member of its account, at the tip it found
     /// so (docs/spec/sync/keys.yaml, Recovery).
     minter: Option<(Digest, bool)>,
+    /// What `_embedded/keys` reads moved since the watches last heard (docs/spec/sync/keys.yaml,
+    /// Unlocked), and how many times it did.
+    restatements: u64,
+    heard: u64,
     /// Counted work at open (docs/spec/sync/keys.yaml, Held).
     pub(crate) counted: Counted,
 }
@@ -529,6 +533,9 @@ pub(crate) struct Counted {
     pub(crate) succeeded: u64,
     /// Pending deletes, and account logs scanned for their users, a turn looked at.
     pub(crate) pruned: u64,
+    /// The generations this device took as its account's newest, each once however many ways
+    /// it could learn of it.
+    pub(crate) adopted: u64,
 }
 
 const fn kind_byte(kind: Kind) -> u8 {
@@ -692,6 +699,8 @@ impl Keys {
             slotted: None,
             labels: BTreeMap::new(),
             minter: None,
+            restatements: 0,
+            heard: 0,
             counted: Counted::default(),
         }
     }
@@ -1030,6 +1039,7 @@ impl Keys {
             });
         if opened.is_some() {
             self.counted.unwrapped += 1;
+            self.counted.adopted += 1;
         }
         match self.account.as_mut().filter(|account| account.root == root) {
             Some(account) => {
@@ -3607,6 +3617,7 @@ impl Keys {
             }
             self.settle();
             self.anchor();
+            self.restate();
         }
         moved
     }
@@ -3665,13 +3676,22 @@ impl Keys {
                     audience.wrap = Some(wrap.clone());
                     self.unkept.wraps.push(wrap);
                 }
-            } else if let Some(root) = account
-                && let Some(own) = self.account.as_mut().filter(|own| own.root == root)
-            {
-                if let Some(before) = own.opened.replace((key, holder)) {
-                    own.older.insert(*before.1.public(), before);
+            } else if let Some(root) = account {
+                let own = self.account.get_or_insert(Account {
+                    root,
+                    opened: None,
+                    older: BTreeMap::new(),
+                });
+                if own.root == root {
+                    self.counted.adopted += 1;
+                    let public = *holder.public();
+                    if let Some(before) = own.opened.replace((key, holder))
+                        && *before.1.public() != public
+                    {
+                        own.older.insert(*before.1.public(), before);
+                    }
+                    self.unkept.wraps.push(wrap);
                 }
-                self.unkept.wraps.push(wrap);
             }
         }
     }
@@ -4205,6 +4225,9 @@ impl Keys {
         moved |= self.relink(entropy).unwrap_or(false);
         moved |= self.reroot(entropy).unwrap_or(false);
         self.keep(store)?;
+        if moved {
+            self.restate();
+        }
         Ok(moved)
     }
 }
@@ -4303,6 +4326,10 @@ fn ordinal(log: &Log, id: &[u8; KEY_ID]) -> Option<u32> {
         .map_while(|at| log.generation(at).map(|(each, _)| (at, each)))
         .find_map(|(at, each)| (each == id).then_some(at))
 }
+
+/// `keys.state` as `(unlocked, link, recovery, fingerprint)`.
+#[cfg(feature = "bench")]
+type Stated = (bool, Option<String>, Option<String>, String);
 
 /// docs/spec/sync/keys.yaml, Held: the keys as `bench scale sealer` drives them, with no store and
 /// no deployment: loaded from what a store holds, a log extended by the entries an answer adds, a
@@ -4786,15 +4813,39 @@ impl Bench {
 
     /// `keys.state` as `(unlocked, link, recovery, fingerprint)`, none while it loads.
     #[must_use]
-    pub fn state(&self) -> Option<(bool, Option<String>, Option<String>, String)> {
-        self.keys.status().map(|status| {
-            (
+    pub fn state(&self) -> Option<Stated> {
+        self.state_when(true).ok().flatten()
+    }
+
+    /// `keys.state` while the deployment is reachable (`answerable`) or not: none while it loads,
+    /// and `EMBEDDED_PENDING` where nothing can answer it.
+    ///
+    /// # Errors
+    /// The refusal's code.
+    pub fn state_when(&self, answerable: bool) -> Result<Option<Stated>, String> {
+        match self.keys.status(answerable) {
+            Read::Held(status) => Ok(Some((
                 status.unlocked,
                 status.link,
                 status.recovery,
                 status.fingerprint,
-            )
-        })
+            ))),
+            Read::Loading => Ok(None),
+            Read::Pending => Err("EMBEDDED_PENDING".to_owned()),
+        }
+    }
+
+    /// The generations this device took as its account's newest.
+    #[must_use]
+    pub const fn adopted(&self) -> u64 {
+        self.keys.counted.adopted
+    }
+
+    /// How many times what `_embedded/keys` reads moved: an answer, an append signed, a slot's
+    /// answer or an act ending.
+    #[must_use]
+    pub const fn restatements(&self) -> u64 {
+        self.keys.restatements()
     }
 
     /// What the recovery slot is asked: `mint`, `show`, `renew`, `forget` or `leave`.

@@ -511,9 +511,13 @@ impl Deployment {
     fn joined(&self, member: &Digest) -> Result<bool, String> {
         let mut joined = false;
         for held in &self.entries {
-            match decoded(&held.bytes)?.body.op {
+            let entry = decoded(&held.bytes)?;
+            match entry.body.op {
                 Op::Add { member: added, .. } if added.key == *member => joined = true,
                 Op::Remove { member: removed } if removed.key == *member => joined = false,
+                Op::Reset { keep } => {
+                    joined = keep == *member || (joined && entry.body.signer == *member);
+                }
                 _ => {}
             }
         }

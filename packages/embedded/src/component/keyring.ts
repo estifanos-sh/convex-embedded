@@ -4,6 +4,7 @@ import { Hasher, Hex } from "../lib/digest";
 import { Domain } from "../lib/domain";
 import { EmbeddedError, hostedError } from "../lib/error";
 import { Reader } from "../lib/reader";
+import { Joined } from "./joined";
 import { type Entry, readEntry, readSender, readWrap } from "../lib/sealed";
 import type { Doc, Id, MutationCtx, QueryCtx } from "./server";
 import type {
@@ -87,6 +88,7 @@ export class Keyrings {
     let { length, key } = head;
     let tip = head.head;
     const superseded = new Set<string>();
+    const joined = new Joined(ctx);
     for (const { entry, bytes, digest } of entries) {
       if (Hex.encode(entry.body.prev) !== tip)
         throw refused(`an entry whose prev is not the head of keyring ${head.root}`);
@@ -104,6 +106,8 @@ export class Keyrings {
             : op.op === "reset"
               ? op.keep
               : undefined;
+      if (op.op === "reset") await joined.dismiss(head._id, entry.body.signer);
+      if (op.op === "remove") await joined.leave(head._id, op.member.key);
       const generation = op.op === "key" ? Hex.encode(op.id) : undefined;
       if (generation !== undefined && key !== undefined) superseded.add(key);
       if (op.op === "remove" && key !== undefined)

@@ -313,10 +313,13 @@ Unlocked:
     the recovery code its slot holds (Recovery), its account's fingerprint (Texts) and the users
     a verified membership is owed to whose root its log pins none of (Trusted); `locked`, with the
     fingerprint of the account its user's log roots, once that log is verified and does not admit
-    it; and loading while either is unanswered. `keys.devices` is the verified log's devices, each
-    its key in hex, its label (Labeled) and whether it is this one. A read is held as any device
-    read is and runs again when a keyring answer, a slot answer or an act moves what it reads. The
-    state holds the codes: an application never logs it.
+    it; and loading while either is unanswered and the deployment or the slot may still answer it,
+    refused `EMBEDDED_PENDING` once neither can, a device that holds no keys of its account being
+    offline. `keys.devices` is the verified log's devices, each its key in hex, its label
+    (Labeled) and whether it is this one, answered as the state is. A read is held as any device
+    read is and runs again when a keyring answer, a slot answer, an append this device signed, an
+    act's end or the deployment's reachability moves what it reads, and a call that waits on
+    moves none of them. The state holds the codes: an application never logs it.
   from: [Keyring, Linked, Labeled, Recovery, Texts, Trusted, principles.Deterministic]
 
 Unlock:
@@ -325,7 +328,13 @@ Unlock:
     decide the one act it starts: a locked device's link code joins (Linked) and its recovery code
     resets (Reset by its recovery member, Recovery); an unlocked device's shown recovery code
     confirms it (Recovery); and an unlocked device's text of a fingerprint of another user's
-    account it holds `Pin`s that root (Trusted). The call waits until the act ends: the deployment
+    account it holds `Pin`s that root (Trusted). A reset is one append: the recovery member's
+    `Reset` and its own `Remove`, then this device's `Add` of the recovery member the fresh code
+    derives, a `Key` linked to the generation that member's wrap opens, the next link and this
+    device's `Labeled`, the generation wrapped to this device, the new recovery member and the
+    link; a join is one append likewise. This device takes the generation its append opens once, when
+    the log orders and verifies the append, and keeps its wrap in its store, so a restart offline
+    opens it. The call waits until the act ends: the deployment
     orders and this device verifies the append, the host answers the slot, or the act is refused.
     Any other value is refused `EMBEDDED_INVALID_ARGUMENT`, never quoting it; an act the
     deployment's answer is owed to, offline, is refused `EMBEDDED_PENDING`; a schema sealing no
@@ -347,7 +356,10 @@ Appended:
     The deployment stores and orders keyrings, and verifies no signature: members' devices verify.
     It admits an entry only at its keyring's head, its `prev` naming the head's digest, and refuses
     one whose `prev` names any other entry `EMBEDDED_INVALID_ARGUMENT`, writing nothing of its call,
-    a refusal no application sees: the device reads the log in its place (Ordered).
+    a refusal no application sees: the device reads the log in its place (Ordered). A `Reset`
+    leaves joined only the recovery member that signs it and the device it keeps, found by one
+    indexed read of each member joined and never a walk of the log, so an `Add` of a device it
+    dropped is admitted again.
     A root is appended only by its principal: an account's by the user it names, and an audience's
     by a user one of whose account roots it names as its member, and a row's audience roots form
     a chain: a second is admitted only when its second entry `Succeeds` the row's newest root and

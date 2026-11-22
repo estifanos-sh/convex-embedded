@@ -64,7 +64,7 @@ pub(super) fn entries(append: &remote::KeyringAppend) -> Result<Vec<Entry>, Stri
 }
 
 /// The wrap an append makes to `member`.
-fn wrap_to(append: &remote::KeyringAppend, member: &[u8; 32]) -> Result<Wrap, String> {
+pub(super) fn wrap_to(append: &remote::KeyringAppend, member: &[u8; 32]) -> Result<Wrap, String> {
     let Some(Value::Array(wraps)) = append.args.get("wraps") else {
         return Err("an append with no wraps".to_owned());
     };

@@ -4,7 +4,7 @@
 //! call of `unlock` or `remove` starts, which that call waits on until the deployment answers it.
 
 use seal::layout::{Entry, Kind, Member, Op, Wrap};
-use seal::{Code, Device, Entropy, Fingerprint, Key, Log, Recipient};
+use seal::{Code, Device, Entropy, Fingerprint, Holder, Key, Log, Recipient};
 use storage::{KeyringEntry, KeyringRecipient, KeyringWrap};
 use value::{Digest, Hex};
 
@@ -17,6 +17,25 @@ pub(crate) struct Status {
     pub(crate) recovery: Option<String>,
     pub(crate) fingerprint: String,
     pub(crate) unverified: Vec<String>,
+}
+
+/// What a read of the keys answers: held, loading while the deployment or the host may still
+/// answer what decides it, or, with neither to come, refused `EMBEDDED_PENDING`
+/// (docs/spec/sync/keys.yaml, Unlocked).
+pub(crate) enum Read<T> {
+    Held(T),
+    Loading,
+    Pending,
+}
+
+impl<T> Read<T> {
+    pub(crate) fn of(held: Option<T>, answerable: bool) -> Self {
+        match held {
+            Some(held) => Self::Held(held),
+            None if answerable => Self::Loading,
+            None => Self::Pending,
+        }
+    }
 }
 
 /// One device of the account, as `keys.devices` lists it.
@@ -150,7 +169,11 @@ impl Keys {
 
     /// docs/spec/sync/keys.yaml, Unlocked: none while the keys still wait on an answer that
     /// decides it.
-    pub(crate) fn status(&self) -> Option<Status> {
+    pub(crate) fn status(&self, answerable: bool) -> Read<Status> {
+        Read::of(self.stated(), answerable)
+    }
+
+    fn stated(&self) -> Option<Status> {
         let root = self.own_root()?;
         if self.unlocked() {
             return Some(Status {
@@ -210,7 +233,11 @@ impl Keys {
 
     /// docs/spec/sync/keys.yaml, Labeled: the devices of this account's verified log, each named
     /// by its label opened, the empty string while it holds none this device opens.
-    pub(crate) fn devices(&mut self) -> Option<Vec<Listed>> {
+    pub(crate) fn devices(&mut self, answerable: bool) -> Read<Vec<Listed>> {
+        Read::of(self.listed(), answerable)
+    }
+
+    fn listed(&mut self) -> Option<Vec<Listed>> {
         let root = self.own_root()?;
         let log = self.holdings.accounts.get(&root)?;
         let device = self.device.key();
@@ -278,6 +305,20 @@ impl Keys {
     /// on a locked device joins, a recovery code there resets, the recovery code this device shows
     /// confirms it, and another account's fingerprint pins that account.
     pub(crate) fn unlock(&mut self, entropy: &mut Entropy, text: &str, online: bool) -> Moved {
+        let before = self.appended;
+        let moved = self.unlocking(entropy, text, online);
+        self.moved(before, moved)
+    }
+
+    /// A call restates what it reads when it signed an append or ended, never when it waits on.
+    fn moved(&mut self, before: u64, moved: Moved) -> Moved {
+        if self.appended != before || !matches!(moved, Moved::Waits) {
+            self.restate();
+        }
+        moved
+    }
+
+    fn unlocking(&mut self, entropy: &mut Entropy, text: &str, online: bool) -> Moved {
         if self.act.is_none() {
             match self.start(text) {
                 Ok(act) => self.act = Some(act),
@@ -291,6 +332,12 @@ impl Keys {
     /// docs/spec/sync/keys.yaml, Leave: this account's device `device` removed, this device's own
     /// removal emptying both its slots.
     pub(crate) fn leave(&mut self, entropy: &mut Entropy, device: &str, online: bool) -> Moved {
+        let before = self.appended;
+        let moved = self.leaving_by(entropy, device, online);
+        self.moved(before, moved)
+    }
+
+    fn leaving_by(&mut self, entropy: &mut Entropy, device: &str, online: bool) -> Moved {
         if self.act.is_none() {
             let Some(device) = fixed::<32>(device) else {
                 return refused(
@@ -698,7 +745,7 @@ impl Keys {
             .accounts
             .get(root)
             .ok_or(seal::SealError::Malformed("an account log"))?;
-        let (key, _) = log.unwrap(link.holder(), wrap)?;
+        let (key, holder) = log.unwrap(link.holder(), wrap)?;
         let labeled = log.label(&self.device.key()).is_none();
         let ring = self
             .rings
@@ -740,17 +787,28 @@ impl Keys {
             Self::wrap_row(key.id(), Kind::Device, &device, &recipient, &own),
             link_wrap,
         ];
-        self.account_wraps
-            .entry(*root)
-            .or_default()
-            .push(KeyringWrap {
-                root: *root,
-                key: *key.id(),
-                member: device,
-                recipient,
-                bytes: encoded(&own, Wrap::encode),
-            });
-        self.proposed(root, prev, held, &entries, bytes, wraps, None)
+        let wrap = KeyringWrap {
+            root: *root,
+            key: *key.id(),
+            member: device,
+            recipient,
+            bytes: encoded(&own, Wrap::encode),
+        };
+        let appended = self.proposed(root, prev, held, &entries, bytes, wraps, None)?;
+        self.adopting(root, (key, holder, wrap));
+        Ok(appended)
+    }
+
+    /// The generation the proposal on the account log `root` opens, and this device's wrap of it,
+    /// taken once the log orders and verifies the proposal (docs/spec/sync/keys.yaml, Ordered).
+    fn adopting(&mut self, root: &Digest, opened: (Key, Holder, KeyringWrap)) {
+        if let Some(proposed) = self
+            .rings
+            .get_mut(root)
+            .and_then(|ring| ring.proposed.as_mut())
+        {
+            proposed.rekeyed = Some(opened);
+        }
     }
 
     /// docs/spec/sync/keys.yaml, Recovery: the recovery member's `Reset` keeping this device and its
@@ -851,16 +909,6 @@ impl Keys {
             ),
             link_wrap,
         ];
-        self.account_wraps
-            .entry(*root)
-            .or_default()
-            .push(KeyringWrap {
-                root: *root,
-                key: *key.id(),
-                member: device,
-                recipient,
-                bytes: encoded(&own, Wrap::encode),
-            });
         let filed = committed
             .iter()
             .map(|each| KeyringRecipient {
@@ -877,12 +925,12 @@ impl Keys {
             recipient,
             bytes: encoded(&own, Wrap::encode),
         };
+        self.adopting(root, (key, holder, wrap));
         if let Some(proposed) = self
             .rings
             .get_mut(root)
             .and_then(|ring| ring.proposed.as_mut())
         {
-            proposed.rekeyed = Some((key, holder, wrap));
             proposed.rekeys = true;
         }
         Ok(appended)
@@ -1025,6 +1073,7 @@ impl Keys {
             return false;
         }
         self.slotted = code.map(|code| (*root, code.clone()));
+        self.restate();
         true
     }
 
@@ -1035,6 +1084,7 @@ impl Keys {
                 None => self.slotted = None,
                 Some(failure) => *failed = Some(failure),
             }
+            self.restate();
         }
     }
 
@@ -1042,7 +1092,23 @@ impl Keys {
     pub(crate) fn left(&mut self, result: Result<(), String>) {
         if let Some(Act::Leave { left, .. }) = &mut self.act {
             *left = Some(result);
+            self.restate();
         }
+    }
+
+    pub(super) fn restate(&mut self) {
+        self.restatements += 1;
+    }
+
+    /// Whether what `_embedded/keys` reads moved since this was last asked.
+    pub(crate) fn restated(&mut self) -> bool {
+        std::mem::replace(&mut self.heard, self.restatements) != self.restatements
+    }
+
+    /// How many times what `_embedded/keys` reads moved.
+    #[cfg(feature = "bench")]
+    pub(crate) const fn restatements(&self) -> u64 {
+        self.restatements
     }
 
     /// Whether this device's removal of itself ended its slots, so its keys are let go.

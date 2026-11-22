@@ -24,6 +24,48 @@ struct Acted {
     ended: u64,
     /// Appends whose bytes hold the code typed, which no append may.
     quoted: u64,
+    /// What `_embedded/keys` reads moved over the act, and how often a call that waited on moved
+    /// it with nothing new to wait on.
+    restated: u64,
+    idle: u64,
+    /// The generations the device took as its account's newest, and the wraps it kept in its
+    /// store for them.
+    adopted: u64,
+    kept: u64,
+    /// The payload the appends carry as the entries and wraps encode, apart from the call's
+    /// own fields, and what else the call encodes: ids as hex text, recipients, kinds, and the
+    /// framing (field names, tags and lengths).
+    payload: u64,
+    hexed: u64,
+    recipients: u64,
+    kinds: u64,
+    /// The appends the device of the account a reset dropped signs to join it again.
+    rejoined: u64,
+}
+
+impl Acted {
+    /// What the call's bytes hold beyond the payload, the hex ids, the recipients and the kinds:
+    /// its field names, tags and lengths.
+    fn framing(&self) -> u64 {
+        self.bytes
+            .saturating_sub(self.payload + self.hexed + self.recipients + self.kinds)
+    }
+}
+
+fn text(value: &Value) -> &str {
+    match value {
+        Value::String(text) => text,
+        _ => "",
+    }
+}
+
+/// The length of the byte or text field `name` of `row`.
+fn wrapped(row: &value::Object, name: &str) -> usize {
+    match row.get(name) {
+        Some(Value::Bytes(bytes)) => bytes.len(),
+        Some(Value::String(text)) => text.len(),
+        _ => 0,
+    }
 }
 
 fn count(appends: &[remote::KeyringAppend], code: Option<&[u8]>, acted: &mut Acted) {
@@ -40,7 +82,40 @@ fn count(appends: &[remote::KeyringAppend], code: Option<&[u8]>, acted: &mut Act
         acted.quoted += u64::from(
             code.is_some_and(|code| args.windows(code.len()).any(|window| window == code)),
         );
+        acted.hexed += u64::try_from(wrapped(&append.args, "root")).unwrap_or(u64::MAX);
+        for field in ["entries", "wraps"] {
+            if let Some(Value::Array(items)) = append.args.get(field) {
+                for item in items {
+                    let (bytes, hexed, recipient, kind) = match item {
+                        Value::Bytes(bytes) => (bytes.len(), 0, 0, 0),
+                        Value::Object(row) => (
+                            wrapped(row, "bytes"),
+                            wrapped(row, "key") + wrapped(row, "member"),
+                            wrapped(row, "recipient"),
+                            row.get("kind").map_or_default(|kind| text(kind).len()),
+                        ),
+                        _ => (0, 0, 0, 0),
+                    };
+                    acted.payload += u64::try_from(bytes).unwrap_or(u64::MAX);
+                    acted.hexed += u64::try_from(hexed).unwrap_or(u64::MAX);
+                    acted.recipients += u64::try_from(recipient).unwrap_or(u64::MAX);
+                    acted.kinds += u64::try_from(kind).unwrap_or(u64::MAX);
+                }
+            }
+        }
     }
+}
+
+/// Reruns of the waiting call `again` that move nothing the device reads.
+fn idle(
+    keys: &mut Sealing,
+    again: &mut dyn FnMut(&mut Sealing) -> Result<bool, String>,
+) -> Result<u64, String> {
+    let before = keys.restatements();
+    for _ in 0..3 {
+        again(keys)?;
+    }
+    Ok(keys.restatements() - before)
 }
 
 /// The deployment's log of `account` as a store holds it.
@@ -118,9 +193,11 @@ fn join(entropy: &mut Entropy, others: usize) -> Result<Acted, String> {
     }
     let text = code.text();
     let mut acted = Acted::default();
+    let started = keys.restatements();
     if keys.unlock(&text)? {
         return Err("a join that waited on no wrap".to_owned());
     }
+    acted.idle += idle(&mut keys, &mut |keys| keys.unlock(&text))?;
     let asked = format!("link:{}", Hex::encode(&root));
     if !keys.reads().contains_key(&asked) {
         return Err("a join that read no link wrap".to_owned());
@@ -134,6 +211,7 @@ fn join(entropy: &mut Entropy, others: usize) -> Result<Acted, String> {
         result: Ok(Value::Object(answer)),
     }]);
     keys.unlock(&text)?;
+    acted.idle += idle(&mut keys, &mut |keys| keys.unlock(&text))?;
     let appends = keys.appends();
     count(&appends, Some(code.bytes()), &mut acted);
     for append in &appends {
@@ -146,7 +224,191 @@ fn join(entropy: &mut Entropy, others: usize) -> Result<Acted, String> {
     ordered(&mut deployment, &mut keys, appends);
     acted.ended =
         u64::from(keys.unlock(&text)? && keys.state().is_some_and(|(unlocked, ..)| unlocked));
+    acted.restated = keys.restatements() - started;
+    acted.adopted = keys.adopted();
+    acted.kept = u64::try_from(keys.kept().wraps.len()).unwrap_or(u64::MAX);
     Ok(acted)
+}
+
+/// A fresh device of an account of `others + 1` devices, which lost them all, resetting it by
+/// the recovery code its first device showed: locked, then unlocked, its log holding one record.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one reset as its caller drives it: the account, the wrap read, the slot, the record, the order"
+)]
+fn reset(entropy: &mut Entropy, others: usize) -> Result<Acted, String> {
+    let seed = entropy.draw();
+    let mut first = Sealing::load(&seed, "owner", KeyringsHeld::default())?;
+    let code = Code::fresh(entropy);
+    first.root_with(*code.bytes())?;
+    let appends = first.appends();
+    let append = appends.first().ok_or("no account root appended")?;
+    let mut deployment = rooted(append)?;
+    let root = deployment.root;
+    let rescue = code.member(&root, Kind::Recovery).map_err(fail)?;
+    let wrap = super::linked::wrap_to(append, &rescue.key())?;
+    first.answer(vec![remote::KeyringAnswer::Appended {
+        id: append.id,
+        result: deployment.answer(),
+    }]);
+    let device = Device::new(&seed).map_err(fail)?;
+    for _ in 0..others {
+        let added = Entry::signed(
+            &device,
+            deployment.head()?,
+            Op::Add {
+                member: seal::layout::Member {
+                    kind: Kind::Device,
+                    key: Device::new(&entropy.draw()).map_err(fail)?.key(),
+                },
+                recipient: None,
+            },
+        )
+        .map_err(fail)?;
+        deployment.entries.push(storage::KeyringEntry {
+            bytes: encoded(&added, Entry::encode),
+            recipients: Vec::new(),
+        });
+    }
+    let fresh = entropy.draw();
+    let mut keys = Sealing::load(&fresh, "owner", KeyringsHeld::default())?;
+    keys.found(&[root]);
+    deployment.served(&mut keys);
+    if keys.state().is_none_or(|(unlocked, ..)| unlocked) {
+        return Err("a fresh device not locked".to_owned());
+    }
+    let text = code.text();
+    let mut acted = Acted::default();
+    let started = keys.restatements();
+    if keys.unlock(&text)? {
+        return Err("a reset that waited on no wrap".to_owned());
+    }
+    acted.idle += idle(&mut keys, &mut |keys| keys.unlock(&text))?;
+    let asked = format!("rescue:{}", Hex::encode(&root));
+    if !keys.reads().contains_key(&asked) {
+        return Err("a reset that read no recovery wrap".to_owned());
+    }
+    let mut answer = value::Object::with_capacity(3);
+    answer.insert("key", Value::String(Hex::encode(&[0; 32])));
+    answer.insert("recipient", Value::Bytes(rescue.holder().public().to_vec()));
+    answer.insert("bytes", Value::Bytes(encoded(&wrap, Wrap::encode)));
+    keys.answer(vec![remote::KeyringAnswer::Read {
+        key: asked,
+        result: Ok(Value::Object(answer)),
+    }]);
+    keys.unlock(&text)?;
+    if keys.slot() != Some("mint") {
+        return Err("a reset that asked no fresh recovery code".to_owned());
+    }
+    acted.idle += idle(&mut keys, &mut |keys| keys.unlock(&text))?;
+    let minted = Code::fresh(entropy);
+    keys.slotted(&root, Some(*minted.bytes()));
+    keys.unlock(&text)?;
+    acted.idle += idle(&mut keys, &mut |keys| keys.unlock(&text))?;
+    let appends = keys.appends();
+    count(&appends, Some(code.bytes()), &mut acted);
+    let reset = appends
+        .first()
+        .map(|append| remote::KeyringAppend {
+            id: append.id,
+            args: append.args.clone(),
+        })
+        .ok_or("a reset that appended nothing")?;
+    for append in &appends {
+        let args = Value::Object(append.args.clone()).encode();
+        acted.quoted += u64::from(
+            args.windows(text.len())
+                .any(|window| window == text.as_bytes())
+                || args
+                    .windows(minted.bytes().len())
+                    .any(|window| window == minted.bytes()),
+        );
+    }
+    ordered(&mut deployment, &mut keys, appends);
+    acted.ended = u64::from(
+        keys.unlock(&text)?
+            && keys
+                .state()
+                .is_some_and(|(unlocked, _, recovery, _)| unlocked && recovery.is_some()),
+    );
+    acted.restated = keys.restatements() - started;
+    acted.adopted = keys.adopted();
+    acted.kept = u64::try_from(keys.kept().wraps.len()).unwrap_or(u64::MAX);
+    let again = rejoin(&mut deployment, &seed, &keys, &reset)?;
+    acted.rejoined = again;
+    acted.ended &= u64::from(again == 1);
+    Ok(acted)
+}
+
+/// The first device of the account, which the reset dropped, joining it again by the link the
+/// reset's device shows: the one append of its `Add`, admitted again as the component does after
+/// a `Reset`.
+fn rejoin(
+    deployment: &mut Deployment,
+    seed: &value::Digest,
+    keys: &Sealing,
+    reset: &remote::KeyringAppend,
+) -> Result<u64, String> {
+    let root = deployment.root;
+    let text = keys
+        .state()
+        .and_then(|(_, link, ..)| link)
+        .ok_or("no link shown after a reset")?;
+    let code = Code::decode(&text).ok_or("a link text")?;
+    let link = code.member(&root, Kind::Link).map_err(fail)?;
+    let wrap = super::linked::wrap_to(reset, &link.key())?;
+    let mut again = Sealing::load(seed, "owner", KeyringsHeld::default())?;
+    again.found(&[root]);
+    deployment.served(&mut again);
+    if again.state().is_none_or(|(unlocked, ..)| unlocked) {
+        return Err("a device the reset dropped not locked".to_owned());
+    }
+    again
+        .unlock(&text)
+        .map_err(|e| format!("rejoin start: {e}"))?;
+    let mut answer = value::Object::with_capacity(3);
+    answer.insert("key", Value::String(Hex::encode(&[0; 32])));
+    answer.insert("recipient", Value::Bytes(link.holder().public().to_vec()));
+    answer.insert("bytes", Value::Bytes(encoded(&wrap, Wrap::encode)));
+    again.answer(vec![remote::KeyringAnswer::Read {
+        key: format!("link:{}", Hex::encode(&root)),
+        result: Ok(Value::Object(answer)),
+    }]);
+    let mut signed = 0;
+    let mut ended = false;
+    for _ in 0..4 {
+        ended = again.unlock(&text)?;
+        if ended {
+            break;
+        }
+        let appends = again.appends();
+        signed += u64::try_from(appends.len()).unwrap_or(u64::MAX);
+        ordered(deployment, &mut again, appends);
+    }
+    Ok(if ended { signed } else { 0 })
+}
+
+/// A device that holds no keys, its account's log held or not, asked its state with no session:
+/// loading while a session may answer, `EMBEDDED_PENDING` once none can; and the device that holds
+/// its keys answering as ever.
+fn offline(entropy: &mut Entropy, others: usize) -> Result<Acted, String> {
+    let account = Account::with(entropy, "owner", others).map_err(fail)?;
+    let mut held = KeyringsHeld::default();
+    account.held(entropy, false, &mut held).map_err(fail)?;
+    let seed = entropy.draw();
+    let fresh = Sealing::load(&seed, "owner", copied(&held))?;
+    let loading = fresh.state_when(true) == Ok(None);
+    let refused = fresh.state_when(false) == Err("EMBEDDED_PENDING".to_owned());
+    let mut own = KeyringsHeld::default();
+    account.held(entropy, true, &mut own).map_err(fail)?;
+    let device = Sealing::load(&account.seed, "owner", own)?;
+    let holding = device
+        .state_when(false)
+        .is_ok_and(|state| state.is_some_and(|(unlocked, ..)| unlocked));
+    Ok(Acted {
+        ended: u64::from(loading && refused && holding),
+        ..Acted::default()
+    })
 }
 
 /// The first device of an account showing the recovery code it minted, then that code typed back,
@@ -241,6 +503,10 @@ fn leave(entropy: &mut Entropy, others: usize) -> Result<Acted, String> {
 }
 
 /// The acts' gates and counted lines, and whether they hold.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one table of acts, each gated on the same counts"
+)]
 pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
     let mut entropy = Entropy::new([23; 32]);
     let mut pass = true;
@@ -250,7 +516,17 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
             join as fn(&mut Entropy, usize) -> Result<Acted, String>,
             "flat: the link's Add, the link's Remove, the next Linked, the Labeled, 2 wraps",
         ),
+        (
+            "reset a device",
+            reset,
+            "flat: the recovery member's Reset and Remove, then the device's Add, Key, Linked and Labeled, 3 wraps; one generation adopted",
+        ),
         ("confirm recovery", confirm, "flat: 0 appends, 1 empty"),
+        (
+            "keys offline",
+            offline as fn(&mut Entropy, usize) -> Result<Acted, String>,
+            "flat: loading online and EMBEDDED_PENDING offline for a device holding no keys, answered offline for one holding them",
+        ),
         (
             "remove the current device",
             leave,
@@ -265,6 +541,10 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
             ("bytes", at.bytes, at_m.bytes),
             ("appends", at.appends, at_m.appends),
             ("empties", at.empties, at_m.empties),
+            ("restatements", at.restated, at_m.restated),
+            ("payload bytes", at.payload, at_m.payload),
+            ("rejoin appends", at.rejoined, at_m.rejoined),
+            ("framing bytes", at.framing(), at_m.framing()),
         ] {
             let held = n == m && at.ended == 1 && at_m.ended == 1;
             pass &= held;
@@ -278,6 +558,39 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
                 held,
             ));
         }
+        let idled = at.idle + at_m.idle;
+        pass &= idled == 0;
+        lines.push(super::super::gate(
+            format!("sealer: keys, {name}, idle restatements"),
+            "restatements",
+            "devices",
+            (2, 11),
+            (at.idle, at_m.idle),
+            "= 0: a call that waits on moves nothing it reads",
+            idled == 0,
+        ));
+        let adopted = at.adopted == at_m.adopted && at.adopted <= 1;
+        pass &= adopted;
+        lines.push(super::super::gate(
+            format!("sealer: keys, {name}, generations adopted"),
+            "generations",
+            "devices",
+            (2, 11),
+            (at.adopted, at_m.adopted),
+            "<= 1: one adoption of the generation an act opens",
+            adopted,
+        ));
+        let kept = at.kept == at_m.kept && (at.adopted == 0 || at.kept == 1);
+        pass &= kept;
+        lines.push(super::super::gate(
+            format!("sealer: keys, {name}, wraps kept"),
+            "wraps",
+            "devices",
+            (2, 11),
+            (at.kept, at_m.kept),
+            "= generations adopted: the wrap each opens is kept, so a restart offline opens it",
+            kept,
+        ));
         let quoted = at.quoted + at_m.quoted;
         pass &= quoted == 0;
         lines.push(super::super::gate(
@@ -290,9 +603,9 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
             quoted == 0,
         ));
         lines.push(format!(
-            "sealer: keys, {name}: at 2 devices {} entries, {} wraps, {} bytes in {} appends, {} empties, ended {}; at 11 devices {} entries, {} wraps, {} bytes in {} appends, {} empties, ended {}",
-            at.entries, at.wraps, at.bytes, at.appends, at.empties, at.ended,
-            at_m.entries, at_m.wraps, at_m.bytes, at_m.appends, at_m.empties, at_m.ended,
+            "sealer: keys, {name}: at 2 devices {} entries, {} wraps, {} bytes ({} of entries and wraps, {} of ids as hex text, {} of recipients, {} of kinds, {} of framing) in {} appends, {} empties, {} restatements, {} adopted, ended {}; at 11 devices {} entries, {} wraps, {} bytes ({} of entries and wraps, {} of ids as hex text, {} of recipients, {} of kinds, {} of framing) in {} appends, {} empties, {} restatements, {} adopted, ended {}",
+            at.entries, at.wraps, at.bytes, at.payload, at.hexed, at.recipients, at.kinds, at.framing(), at.appends, at.empties, at.restated, at.adopted, at.ended,
+            at_m.entries, at_m.wraps, at_m.bytes, at_m.payload, at_m.hexed, at_m.recipients, at_m.kinds, at_m.framing(), at_m.appends, at_m.empties, at_m.restated, at_m.adopted, at_m.ended,
         ));
     }
     Ok(pass)

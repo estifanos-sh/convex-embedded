@@ -877,8 +877,7 @@ impl Core {
         // refuses what waited on a key instead of loading it.
         let ended =
             (self.outbox.sealer.keying && !keying) || (self.outbox.sealer.online && !online);
-        self.outbox.sealer.keying = keying;
-        self.outbox.sealer.online = online;
+        self.outbox.sealer.reached(online, keying);
         if loaded || ended {
             self.outbox.unsealed();
             self.calls.landed();

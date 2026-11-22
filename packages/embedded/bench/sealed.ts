@@ -150,8 +150,9 @@ class Member {
  * 16. `keys` ({@link Unlocked}, {@link Unlock}): A's first device shows its link and recovery
  *     codes through `_embedded/keys:state`; a fresh device of A, signed in anew, reads `locked`
  *     and joins by the link code through `_embedded/keys:unlock`, then one more resets by the
- *     recovery code, each reading `unlocked` after; no frame either sends carries a code, and the
- *     deployment runs no `_embedded/keys` function.
+ *     recovery code, each reading `unlocked` after; the device the reset dropped reads `locked`
+ *     and rejoins by the reset device's new link code in exactly one keyring append; no frame
+ *     either sends carries a code, and the deployment runs no `_embedded/keys` function.
  *
  * Counted, from the function log: the calls, documents and bytes the sealed writes and the plain
  * ones read and wrote, and the keyring calls each step cost. Waits end on their answers;
@@ -987,7 +988,7 @@ export class SealedCheck {
     const joined = await stated(joiner.device, "unlocked");
     const keysJoined = { link: text(joined.link) !== undefined && text(joined.link) !== linkCode };
     if (!keysJoined.link) failures.push("keys: the joined device shows no fresh link code");
-    await joiner.device.destroy();
+    await joiner.device.close();
 
     stage = "outbox";
     const marker = `outbox-${run}-secret`;
@@ -1056,6 +1057,35 @@ export class SealedCheck {
       recovery: text(reset.recovery) !== undefined && text(reset.recovery) !== recoveryCode,
     };
     if (!keysReset.recovery) failures.push("keys: the reset device shows no fresh recovery code");
+    const resetLink = text(reset.link);
+    if (resetLink === undefined) failures.push("keys: the reset device shows no link code");
+    seen = "rejoining the device the reset dropped";
+    const dropped = await signedIn("a-joined");
+    let stopLocked = (): void => undefined;
+    await bounded(
+      new Promise<void>((resolve) => {
+        stopLocked = dropped.device.watch<Record<string, unknown>>(
+          keysState,
+          {},
+          (state) => {
+            if (state.kind === "locked") resolve();
+          },
+          () => undefined,
+        );
+      }),
+    );
+    stopLocked();
+    const rejoin = await measure(async () => {
+      await bounded(dropped.device.mutation(keysUnlock, { value: resetLink ?? "" }));
+    });
+    tally(rejoin);
+    await stated(dropped.device, "unlocked");
+    const rejoined = Object.entries(rejoin)
+      .filter(([name]) => name.endsWith("keyrings:append"))
+      .reduce((calls, [, each]) => calls + each.calls, 0);
+    if (rejoined !== 1)
+      failures.push(`keys: the device the reset dropped rejoined in ${rejoined} appends, not 1`);
+    await dropped.device.destroy();
     await resetter.device.destroy();
     const keysRun = Object.keys(keysUsage).filter((name) => name.startsWith("_embedded/keys"));
     if (keysSent.quoted !== 0)
@@ -1066,6 +1096,7 @@ export class SealedCheck {
       deploymentRuns: keysRun.length,
       joined: keysJoined,
       reset: keysReset,
+      rejoinAppends: rejoined,
       usage: keysUsage,
     };
     for (const member of [c]) await member.device.destroy();
