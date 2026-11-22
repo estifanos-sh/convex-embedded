@@ -65,6 +65,41 @@ pub enum Phase {
     Sent,
 }
 
+/// Whose record a held field holds: this device's own, or a session member's by its place
+/// (docs/spec/sync/peers.yaml, Placed). Counters are each author's own, so a record is named by
+/// its place and counter together.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Place {
+    Own,
+    Member(u32),
+}
+
+/// A record's identity: its author's place and its counter there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Dot {
+    pub place: Place,
+    pub counter: i64,
+}
+
+impl Dot {
+    #[must_use]
+    pub const fn own(counter: i64) -> Self {
+        Self {
+            place: Place::Own,
+            counter,
+        }
+    }
+
+    /// Its counter, when it is this device's own record.
+    #[must_use]
+    pub const fn owned(self) -> Option<i64> {
+        match self.place {
+            Place::Own => Some(self.counter),
+            Place::Member(_) => None,
+        }
+    }
+}
+
 /// The pushed mutation whose commit made a record: its id and time, which a `rejected` revision of
 /// its write names (docs/spec/mutations/revisions.yaml, Origin).
 #[derive(Clone, Debug, Default, PartialEq)]

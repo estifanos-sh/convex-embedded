@@ -25,7 +25,7 @@ use sequence::chunk::op::Op;
 use sequence::chunk::router::Router;
 use sequence::chunk::text::Span;
 use storage::held::{
-    Cell, Chars, Containers, Field, Head, Mutation, Phase, ROW_BOUND, Saved, State,
+    Cell, Chars, Containers, Dot, Field, Head, Mutation, Phase, Place, ROW_BOUND, Saved, State,
 };
 pub use storage::held::{Pair, Version};
 use value::{Reader, Value};
@@ -309,7 +309,7 @@ struct Holding {
     /// committed by then is in those chunks exactly when that status shows it folded, whichever
     /// of the record's answer and the chunks lands first.
     landed: Option<(Writer, u64, Option<Status>)>,
-    pending: BTreeMap<i64, Pending>,
+    pending: BTreeMap<Dot, Pending>,
     /// A refusal asked for the chunks again (§2.5).
     ask: bool,
 }
@@ -470,7 +470,7 @@ impl Held {
             };
             let under = record.writer.unwrap_or(writer);
             holding.pending.insert(
-                record.counter,
+                Dot::own(record.counter),
                 Pending {
                     writer: under,
                     ts: 0,
@@ -940,7 +940,7 @@ impl Held {
                             let folded = landed.then_some(holding.chunked);
                             holding
                                 .pending
-                                .insert(*counter, Pending { writer, ts, folded });
+                                .insert(Dot::own(*counter), Pending { writer, ts, folded });
                             if landed {
                                 done.insert(name.clone());
                             }
@@ -1082,13 +1082,14 @@ impl Held {
                 continue;
             };
             for (counter, code) in &marker.flipped {
-                let judged = holding.pending.get(counter).is_some_and(|pending| {
+                let dot = Dot::own(*counter);
+                let judged = holding.pending.get(&dot).is_some_and(|pending| {
                     pending.writer == marker.writer && (unbound || pending.ts <= ts)
                 });
                 if !judged {
                     continue;
                 }
-                holding.pending.remove(counter);
+                holding.pending.remove(&dot);
                 settled.extend(refused(fields, &marker.field, *counter, *code)?);
             }
             self.revised.insert(marker.id);
@@ -1098,14 +1099,14 @@ impl Held {
             let Some(holding) = self.fields.get_mut(name) else {
                 continue;
             };
-            for (counter, pending) in &mut holding.pending {
+            for (dot, pending) in &mut holding.pending {
                 if pending.writer != *writer || pending.folded.is_some() {
                     continue;
                 }
                 if !unbound && pending.ts > ts {
                     continue;
                 }
-                if folds(status.as_ref(), *counter) {
+                if folds(status.as_ref(), dot.counter) {
                     pending.folded = Some(at);
                 }
             }
@@ -1264,7 +1265,13 @@ impl Held {
         for (name, holding) in &mut self.fields {
             let held = field(fields, name)?;
             if resend {
-                for counter in std::mem::take(&mut holding.pending).into_keys() {
+                let own: Vec<i64> = holding
+                    .pending
+                    .keys()
+                    .filter_map(|dot| dot.owned())
+                    .collect();
+                holding.pending.retain(|dot, _| dot.place != Place::Own);
+                for counter in own {
                     held.keep(counter);
                     self.next += 1;
                     self.order.insert(self.next, (name.clone(), counter));
@@ -1319,16 +1326,16 @@ impl Held {
             .collect();
         let mut seq = self.next;
         for (name, holding) in &self.fields {
-            for counter in holding.pending.keys() {
+            for counter in holding.pending.keys().filter_map(|dot| dot.owned()) {
                 seq += 1;
-                order.push((seq, name.clone(), *counter));
+                order.push((seq, name.clone(), counter));
             }
         }
         order.sort_by_key(|(seq, name, counter)| {
             let pending = self
                 .fields
                 .get(name)
-                .is_some_and(|holding| holding.pending.contains_key(counter));
+                .is_some_and(|holding| holding.pending.contains_key(&Dot::own(*counter)));
             (!pending, *seq)
         });
         Ok(Durable {
@@ -1454,11 +1461,11 @@ fn landing(
     holding.chunked = at;
     if let Some((writer, status)) = read {
         holding.landed = Some((writer, ts, status));
-        for (counter, pending) in &mut holding.pending {
+        for (dot, pending) in &mut holding.pending {
             if pending.writer == writer
                 && pending.folded.is_none()
                 && (unbound || pending.ts <= ts)
-                && folds(status.as_ref(), *counter)
+                && folds(status.as_ref(), dot.counter)
             {
                 pending.folded = Some(at);
             }
@@ -1477,7 +1484,7 @@ fn folds(status: Option<&Status>, counter: i64) -> bool {
 
 /// Forgets every pending record of the field folded into chunks that have landed.
 fn forget_folded(name: &str, holding: &mut Holding, held: &mut Field) -> Out<Vec<Settled>> {
-    let done: Vec<i64> = holding
+    let done: Vec<Dot> = holding
         .pending
         .iter()
         .filter(|(_, pending)| {
@@ -1485,19 +1492,22 @@ fn forget_folded(name: &str, holding: &mut Holding, held: &mut Field) -> Out<Vec
                 .folded
                 .is_some_and(|folded| folded <= holding.chunked)
         })
-        .map(|(counter, _)| *counter)
+        .map(|(dot, _)| *dot)
         .collect();
-    if let Some(chars) = held.chars_mut().filter(|_| !done.is_empty()) {
-        unhead_unfolded(chars, &done)?;
+    let own: Vec<i64> = done.iter().filter_map(|dot| dot.owned()).collect();
+    if let Some(chars) = held.chars_mut().filter(|_| !own.is_empty()) {
+        unhead_unfolded(chars, &own)?;
     }
-    let mut settled = Vec::with_capacity(done.len());
-    for counter in done {
-        holding.pending.remove(&counter);
-        held.forget(counter)?;
-        settled.push(Settled::Folded {
-            field: name.to_owned(),
-            counter,
-        });
+    let mut settled = Vec::with_capacity(own.len());
+    for dot in done {
+        holding.pending.remove(&dot);
+        if let Some(counter) = dot.owned() {
+            held.forget(counter)?;
+            settled.push(Settled::Folded {
+                field: name.to_owned(),
+                counter,
+            });
+        }
     }
     Ok(settled)
 }
