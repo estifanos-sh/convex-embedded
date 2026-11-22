@@ -29,6 +29,7 @@ import {
   rowsRequestValidator,
 } from "./page";
 import { Principal } from "./principal";
+import { Relays } from "./relays";
 import type { Diverged } from "../../../../docs/spec/sync/drift.yaml";
 import type { Members } from "../../../../docs/spec/sync/peers.yaml";
 import type { Split } from "../../../../docs/spec/queries/pagination.yaml";
@@ -207,7 +208,12 @@ export class Pull {
     }
     if (args.kind === "directory") {
       const principal = (await Principal.open(ctx))?.key;
-      const relays = [...this.installation.relays];
+      const relays = Relays.decode(process.env.CONVEX_EMBEDDED_RELAYS);
+      if (relays === undefined)
+        throw hostedError(
+          "EMBEDDED_DEFINITION",
+          "CONVEX_EMBEDDED_RELAYS lists a relay that is no http or https URL.",
+        );
       if (principal === undefined) return { principal: null, directory: [], relays };
       return {
         principal,

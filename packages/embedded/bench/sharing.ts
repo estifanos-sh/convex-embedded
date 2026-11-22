@@ -65,7 +65,7 @@ function less(after: Tapped, before: Tapped): Tapped {
  * session of its store open, write one sheet's plain name (`structured:rename`), each write the
  * name with one more mark ({@link Members}). A page has no UDP socket, so every link is dialed by
  * key through the relay the deployment's directory names ({@link Dialed}): `run.ts` stands up a
- * stock relay behind a counting hop and builds the page with it as `peers.relays`, and the frames
+ * stock relay behind a counting hop and sets it as the deployment's `CONVEX_EMBEDDED_RELAYS`, and the frames
  * the hop carried are read from `run.ts` over its channel.
  *
  * Each device holds the sheet through a watch kept open for the whole run, as an app showing it

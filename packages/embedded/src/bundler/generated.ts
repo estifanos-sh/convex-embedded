@@ -10,7 +10,6 @@ import type { EmbeddedFunctionManifest, EmbeddedFunctionManifestEntry } from "./
 import { Mount } from "./mount";
 import { CONTRACT, LOCAL, type Project } from "./project";
 import type { Analysis } from "../../../../docs/engineering/size.yaml";
-import type { Members } from "../../../../docs/spec/sync/peers.yaml";
 
 const SOURCE_EXTENSION = /\.([mc]?)(?:tsx?|jsx?)$/;
 const SETTLE = "_settle";
@@ -75,10 +74,9 @@ export class Generated {
   }
 
   /**
-   * TypeScript source for the generated contract module, its manifest carrying `relays`, the relay
-   * URLs the deployment hands its devices with the directory ({@link Members}).
+   * TypeScript source for the generated contract module.
    */
-  render(relays: readonly string[] = []): string {
+  render(): string {
     const { graph } = this;
     const localModules = Object.entries(graph.localModules)
       .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
@@ -102,7 +100,7 @@ ${
   stamped
     ? `const entries = ${manifest};
 
-export const embeddedManifest = /* @__PURE__ */ stampManifest(entries, analysis, ${JSON.stringify(relays)});`
+export const embeddedManifest = /* @__PURE__ */ stampManifest(entries, analysis);`
     : `export const embeddedManifest = ${manifest};`
 }
 
@@ -359,8 +357,8 @@ export const analysis =
    * `convex/embedded.ts` exports none of the functions that keep its versions; if a generated file
    * cannot be replaced.
    */
-  async write(relays: readonly string[] = []): Promise<void> {
-    await Generated.#replace(this.path, this.render(relays));
+  async write(): Promise<void> {
+    await Generated.#replace(this.path, this.render());
     await Generated.#replace(this.project.localPath, this.local());
     const replicated = this.#replicated();
     const mount = replicated.length === 0 ? undefined : await Mount.open(this.project.embeddedPath);

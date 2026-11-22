@@ -388,7 +388,7 @@ const nodeRunners = (): string => join(workspace.package, "node_modules/.cache/l
  * the checks' Node build, which drives each device's browser, and the page each device serves
  * (`bench/tabs.config.ts`), whose directory it answers.
  */
-const pageBuild = async (relays: readonly string[] = []): Promise<string> => {
+const pageBuild = async (): Promise<string> => {
   await workspace.must(workspace.vp, ["pack"], { cwd: workspace.package });
   await workspace.build("wasm");
   await deviceArtifacts();
@@ -397,7 +397,6 @@ const pageBuild = async (relays: readonly string[] = []): Promise<string> => {
   });
   await workspace.must(workspace.vp, ["build", "--config", "bench/tabs.config.ts"], {
     cwd: workspace.package,
-    env: workspace.environment({ EMBEDDED_BENCH_RELAYS: relays.join(",") }),
   });
   return join(workspace.package, "node_modules/.cache/tabs-build");
 };
@@ -862,8 +861,8 @@ const deploy = async (
  */
 /**
  * The relay the browser `shared` check's devices link through: a stock relay
- * (`bench endpoint relay`) behind a counting hop ({@link Tap}), whose URL the page is built with
- * as `peers.relays` before the deploy writes it into the deployment's directory.
+ * (`bench endpoint relay`) behind a counting hop ({@link Tap}), whose URL the deployment's
+ * `CONVEX_EMBEDDED_RELAYS` names, which its directory hands each device.
  */
 const relayVenue = async (): Promise<{ tap: Tap; close: () => void }> => {
   await workspace.cargo("-p", "bench", "--release", "--features", "endpoint");
@@ -1026,7 +1025,7 @@ const backendRace = async (
     browsers === undefined
       ? { CONVEX_EMBEDDED_NATIVE: await nodeBuild(heap) }
       : {
-          EMBEDDED_CHECKS_PAGE: await pageBuild(relay === undefined ? [] : [relay.tap.url]),
+          EMBEDDED_CHECKS_PAGE: await pageBuild(),
         };
   // The devices' stores are this race's alone: another race of the checkout beside it never
   // removes a store a device still reopens.
@@ -1060,6 +1059,12 @@ const backendRace = async (
     names.includes("foreign") && cloud === undefined ? await foreignVenue() : undefined;
   try {
     project = await deploy(backend);
+    if (relay !== undefined)
+      await workspace.must(
+        workspace.bin("convex"),
+        ["env", "set", "CONVEX_EMBEDDED_RELAYS", relay.tap.url],
+        { cwd: project, env: workspace.environment(backend.env) },
+      );
     if (plain !== undefined) plainProject = await deploy(plain);
     const empty = join(project, "empty.zip");
     writeFileSync(empty, EMPTY_ZIP);

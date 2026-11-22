@@ -98,8 +98,9 @@ signed-in user's other devices as it lands, before the deployment answers; `stat
 `watchState()` (the current value first) read where it stands, `.open(links:refused:)` with the
 links whose handshake completed and the `PeerRefusal` of the latest refused link, or `.closed`
 after `close()`. A session finds the user's devices on the local network through Bonjour and
-reaches the rest through the relays the adapters' `peers.relays` names (`GenerateConvexEmbedded`
-takes them as `--relay <url>`). iOS asks the user before an app uses the local network, so the
+reaches the rest through the relays the deployment's `CONVEX_EMBEDDED_RELAYS` environment variable
+names (`npx convex env set CONVEX_EMBEDDED_RELAYS https://relay.example`, several
+comma-separated). iOS asks the user before an app uses the local network, so the
 app's `Info.plist` names why and the service the session advertises:
 
 ```xml

@@ -80,10 +80,10 @@ and store.
 
 `Session.open(client)` from `/peer` opens a session of the store, which shares each write with
 the signed-in user's other devices as it lands, before the deployment answers. A page has no UDP
-and no local discovery, so the worker links every member through a relay of the adapter's
-`peers.relays` (`convexEmbedded({ peers: { relays: ["https://relay.example"] } })`), which the
-deployment's directory hands every device; with none listed, a browser's session links to
-nobody.
+and no local discovery, so the worker links every member through a relay named by the deployment's
+`CONVEX_EMBEDDED_RELAYS` environment variable (`npx convex env set CONVEX_EMBEDDED_RELAYS
+https://relay.example`, several comma-separated), which the deployment's directory hands every
+device; with it unset, a browser's session links to nobody.
 
 ## Further reading
 

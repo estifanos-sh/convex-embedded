@@ -3,7 +3,6 @@ import path from "node:path";
 import { Application, type ApplicationInput } from "./application";
 import { Bundle } from "./bundle";
 import type { Project } from "./project";
-import { Relays } from "./relays";
 import { ShellWorker } from "./shell";
 import {
   MODULE_ENTRY,
@@ -48,16 +47,12 @@ export class Plugin implements Bundler {
   readonly shell = new ShellWorker();
   private state: State = { kind: "idle" };
   private settled: Promise<void> = Promise.resolve();
-  private readonly relays: readonly string[];
 
-  /** @throws `EMBEDDED_DEFINITION` when a relay is no http or https URL. */
   constructor(
     private readonly input: ApplicationInput,
     root: string,
     private readonly signingKey?: string,
-    relays: readonly string[] = [],
   ) {
-    this.relays = new Relays(relays).urls;
     this.application = new Application(input, root);
   }
 
@@ -191,11 +186,11 @@ export class Plugin implements Bundler {
       const opened = await Bundle.open(project);
       if (!current()) return undefined;
       // The device bundle the compile builds imports the contract, which a fresh project lacks.
-      await opened.generated.write(this.relays);
+      await opened.generated.write();
       if (!current()) return undefined;
       await opened.compile(this.signingKey);
       if (!current()) return undefined;
-      await opened.generated.write(this.relays);
+      await opened.generated.write();
       if (!current()) return undefined;
       this.state = { bundle: opened, kind: "ready" };
       return opened;

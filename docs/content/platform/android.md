@@ -103,8 +103,9 @@ signed-in user's other devices as it lands, before the deployment answers; `stat
 completed and the `PeerRefusal` of the latest refused link, or `SessionState.Closed` after
 `close()`. A session advertises on the local network through `NsdManager` and finds the user's
 devices there from API 34 (below it the device is found by them, and dials them through a relay),
-and reaches the rest through the relays `peers.relays` names: the extension's `relays`, which
-`generateConvexEmbedded` writes. The library's manifest asks for nothing more than `INTERNET` and
+and reaches the rest through the relays the deployment's `CONVEX_EMBEDDED_RELAYS` environment
+variable names (`npx convex env set CONVEX_EMBEDDED_RELAYS https://relay.example`, several
+comma-separated). The library's manifest asks for nothing more than `INTERNET` and
 `ACCESS_NETWORK_STATE`.
 
 The notes demo's Android app, `demos/notes/android`, is a Jetpack Compose app built this way:

@@ -21,9 +21,6 @@ export default defineConfig({
       local: fileURLToPath(new URL("./linear/local", import.meta.url)),
       schema,
       pack: { signingKey },
-      // The relays `run.ts` stood up for the `shared` check, which the deployment's directory
-      // hands each device.
-      peers: { relays: (process.env.EMBEDDED_BENCH_RELAYS ?? "").split(",").filter(Boolean) },
     }),
   ],
   resolve: { alias: aliases },

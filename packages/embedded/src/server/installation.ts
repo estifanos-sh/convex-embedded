@@ -9,8 +9,6 @@ import type { Placements } from "./query";
 import { Walk } from "../schema/id";
 import type { Kind } from "../sequence/schema";
 import { Kinds } from "./kinds";
-import { decodeRelays } from "../schema/stamp";
-import type { Members } from "../../../../docs/spec/sync/peers.yaml";
 
 /** A membership table's `e.readers` field, as the store schema declares it. */
 type Readers = NonNullable<StoreTables["tables"][number]["readers"]>;
@@ -127,11 +125,6 @@ export class Installation {
     this.component = component;
     this.manifest = manifest;
     this.#schema = schema;
-  }
-
-  /** The relay URLs the bundler stamped the manifest with ({@link Members}). */
-  get relays(): readonly string[] {
-    return decodeRelays(this.manifest);
   }
 
   private get derived(): Derived {

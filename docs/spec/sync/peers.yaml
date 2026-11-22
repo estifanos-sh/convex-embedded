@@ -134,7 +134,12 @@ Members:
     is refused for colliding. The book keeps this device's own. While no directory answer has
     named it, a session's frames take the index the directory never assigns, and the answer that
     names it gives every one of them, none sent, the assigned index: a session opens at its call,
-    never waiting on the directory, and every write made after it is shared.
+    never waiting on the directory, and every write made after it is shared. The same answer carries
+    the relays a device links through when no local path exists: the http or https URLs of the
+    deployment's `CONVEX_EMBEDDED_RELAYS` environment variable, comma-separated, read whenever the
+    answer is made, so setting it needs no deploy of the application and no new build of a device.
+    The variable unset or blank lists none, and a session links on the local network only; an entry
+    that is no http or https URL refuses the answer `EMBEDDED_DEFINITION`.
   from:
     [
       principles.Authorization,

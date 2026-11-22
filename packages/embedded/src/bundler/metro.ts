@@ -51,15 +51,6 @@ export interface ConvexEmbeddedMetroOptions extends Layout {
      */
     signingKey?: string;
   };
-  /** How the application's devices reach each other in a session. */
-  peers?: {
-    /**
-     * The iroh relay URLs (https://...) this application's devices link through when no LAN path
-     * exists, written into the application's generated code the deployment runs and handed to every
-     * device with the directory. None listed: a session links on the local network only.
-     */
-    relays?: readonly string[];
-  };
 }
 
 interface MetroResolverContext {
@@ -359,13 +350,8 @@ export async function withConvexEmbedded<Config extends MetroConfigShape>(
   config: Config,
   options: ConvexEmbeddedMetroOptions = {},
 ): Promise<Config> {
-  const { pack, peers, ...input } = options;
-  const plugin = new Plugin(
-    input,
-    config.projectRoot ?? process.cwd(),
-    pack?.signingKey,
-    peers?.relays,
-  );
+  const { pack, ...input } = options;
+  const plugin = new Plugin(input, config.projectRoot ?? process.cwd(), pack?.signingKey);
   const cache = path.join(plugin.application.root, "node_modules", ".cache", "convex-embedded");
   const live = await Live.open(plugin, cache, installedResolver(config.resolver?.resolveRequest));
   const resolveRequest: MetroResolveRequest = (context, moduleName, platform) =>
