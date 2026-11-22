@@ -1044,6 +1044,7 @@ pub(super) fn authored(
             .collect(),
         fields: Vec::new(),
         held: Vec::new(),
+        writer: None,
         images,
         unset: Vec::new(),
     }

@@ -590,7 +590,9 @@ impl Txn<'_> {
                     .needs
                     .sort_unstable_by_key(|need| (need.author, need.counter));
                 frame.needs.dedup();
-                frame.held = super::session::held(&frame.images, &push.record.held)?;
+                let framed = self.held_framed(&push.record.held, frame.author)?;
+                frame.held = super::session::held(&frame.images, &push.record.held, framed)?;
+                frame.writer = self.held_writer(&frame.held)?;
                 self.session_queued(&frame, &before)?;
             }
             self.write_push_envelope(push, &options.mutation, &result)?;

@@ -158,6 +158,17 @@ export class Answers {
     return row.through === undefined ? { counter } : { counter, through: row.through };
   }
 
+  /** The push through which the writer's admission is decided, none before its first. */
+  async ready(writer: string): Promise<number | undefined> {
+    const ready = (await this.reads.admission(writer))?.readyThrough ?? -1;
+    return ready < 0 ? undefined : ready;
+  }
+
+  /** The index the field's dictionary gives the writer, none before its first fold there. */
+  async index(field: string, writer: string): Promise<number | undefined> {
+    return (await this.reads.name(field, writer))?.index;
+  }
+
   markers(writer: string): Promise<Doc<"chunkMarkers">[]> {
     return this.reads.markers(writer);
   }

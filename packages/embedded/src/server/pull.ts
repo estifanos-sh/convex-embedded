@@ -82,6 +82,7 @@ const pullRequestValidator = v.union(
     runtime: runtimeRequestValidator,
     writer: v.string(),
     field: v.string(),
+    record: v.optional(v.number()),
   }),
   v.object({ kind: v.literal("markers"), runtime: runtimeRequestValidator, writer: v.string() }),
   /** {@link Members} */
@@ -136,6 +137,8 @@ const pullReturnsValidator = v.union(
   startedValidator,
   v.object({
     status: v.union(v.null(), v.object({ counter: v.number(), through: v.optional(v.number()) })),
+    ready: v.optional(v.number()),
+    index: v.optional(v.number()),
   }),
   v.object({
     markers: v.array(
@@ -236,12 +239,11 @@ export class Pull {
     currentRuntime(args.runtime);
     if (args.kind === "chunks") return await this.chunks(ctx, args);
     if (args.kind === "status")
-      return {
-        status: await ctx.runQuery(component.chunks.status, {
-          writer: args.writer,
-          field: args.field,
-        }),
-      };
+      return await ctx.runQuery(component.chunks.status, {
+        writer: args.writer,
+        field: args.field,
+        ...(args.record === undefined ? {} : { record: args.record }),
+      });
     if (args.kind === "markers")
       return {
         markers: (await ctx.runQuery(component.chunks.markers, { writer: args.writer })).map(

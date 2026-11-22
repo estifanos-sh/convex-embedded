@@ -53,6 +53,13 @@ Placed:
     keeps the minted id's cell as adopted: a later write or delete its author's frames make to the
     minted id places nothing and holds no cell, the deployment's answers to the author's records
     carrying it.
+    A held field's record (a set, count, map, keyed list or tree) goes in the frame as the rows it
+    was keyed into when written, its writers spelled as names (fields/ids.yaml, Named): place 0 its
+    author, place `1 + m` member `m`. A member folds every record over the deployment's copy in
+    rank order, `(stamp, author, counter)`, its own unsent records above every placed one, so a
+    record placed below one already folded takes back those above it, newest first, and folds them
+    again over it: every member holds one view whatever order the frames reached it in. Each placed
+    record is kept with the field's saved state, and a reopen folds it again.
   from:
     [
       Effects,
@@ -333,7 +340,20 @@ Released:
     committed value holds; a dependent of a refused row of another member is held out until its
     own answer, two renders, as an own chain's; deletes and marks on a refused or re-minted row of
     another member do not carry over to what lands in its place; and the escape's duplicate
-    (Return) stays for inserts alone.
+    (Return) stays for inserts alone. A held field's placed record is pending on its author's
+    status of the field, read with the push the frame counted (Stamp): it is released once that
+    status shows it folded, or, where the writer holds no unfolded row, its push decided; released
+    at a transition whose chunks are current, the chunks that carry it land in the transition that
+    takes it out, and a refused one leaves at the status's transition. The frame names the writer
+    and the push its author's record goes in, as its author's store holds them at the commit that
+    frames it, so a writer rotated before that commit is the one asked. The status names the push
+    its writer is decided through, and a member keeps the latest it read of each author: a frame
+    of a push at or below it is decided, its record already in the chunks or refused, and is not
+    placed; one past it is placed, for no chunks the member holds can carry it; and one whose
+    author's status the member has not read is held out of the view until that status answers it,
+    then placed or released by it. A record moved to a fresh writer after its frame went
+    (sync/reclaim.Rotate) is never decided under the writer its frame names: it stays placed, and
+    shows twice once the fresh writer's push lands, until its author's session closes (Closed).
   from:
     [
       Placed,
@@ -436,7 +456,11 @@ Return:
     standing on a field-log row that record's frame placed here, is pushed once that record is
     admitted, or once its author has left the link set with no record of it here; an own record
     whose field rows stand on such a row waits too while the member holds the row unanswered, for
-    only the member's own answer lowers it (fields/log.Lowered). A record pushed past such an
+    only the member's own answer lowers it (fields/log.Lowered). An own held record whose fold read
+    a document a held record another member's frame placed had read, placed before it, waits, and
+    every later own record with it, while that record stays placed here, so the deployment folds
+    what it stands on first; the wait ends on that record's status (Released), each record waiting
+    only on what its author saw, so no two wait on each other. A record pushed past such an
     absent author lands what its run wrote, and that author's record, pushed by its author or by an
     end that holds it and reaches no member, is answered from its receipt beside it, writing nothing
     (mutations/admission.yaml, Resend): nothing is lost, and the duplicate push is the escape's one
@@ -496,6 +520,20 @@ Carried:
       principles.Events,
       principles.NoLoss,
     ]
+
+Indexed:
+  rule: >-
+    A member's writer the field's dictionary has not indexed is held under one index past every
+    index the dictionary gives, `2^31 + m` for member `m`, on every member alike, its own
+    included. The status a member reads for a placed record names its author's writer's index
+    once the deployment folded a record of it in the field, and the member's own chunks name its
+    own; from then on every record the member holds names that writer by that index, as the
+    deployment's chunks do, and its view folds again once. An own record naming a member by its
+    held index waits as Return's held record does, so the status names the index first; once that
+    member's records it saw are released, a refused one included, it is pushed as it stands, and
+    the deployment's fold applies what it names as the member that pushes it shows it, a child
+    under a refused node unseen on both.
+  from: [Placed, Released, fields/ids.Named, principles.OnePath, principles.Events]
 
 Held:
   rule: >-

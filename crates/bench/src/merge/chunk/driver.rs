@@ -11,8 +11,8 @@
 //! is a unique scalar, so the oracle reads identities.
 
 use remote::held::{
-    Answer, Call, Chunks, Code, Controls, Durable, Fields, Held, Marker, Page, Pair, Resumed,
-    Settled, Shape, Status, Transition, Verdict, Version,
+    Admission, Answer, Call, Chunks, Code, Controls, Durable, Fields, Held, Marker, Page, Pair,
+    Resumed, Settled, Shape, Status, Transition, Verdict, Version,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use sequence::Writer;
@@ -880,10 +880,13 @@ impl Deployment {
                 .chunks
                 .push((name.clone(), self.chunks(*version, device.held.writer)));
         }
-        for (writer, name) in &wanted.status {
-            transition
-                .status
-                .push((*writer, name.clone(), self.status(*writer)));
+        for (writer, name, _) in &wanted.status {
+            transition.status.push((
+                *writer,
+                name.clone(),
+                self.status(*writer),
+                Admission::default(),
+            ));
         }
         for marker in &self.markers {
             if wanted.markers.contains(&marker.writer) {

@@ -132,6 +132,12 @@ impl Fields<'_> {
             .read(|txn| Ok(!txn.fields_needs(fields)?.is_empty()))
     }
 
+    /// docs/spec/sync/peers.yaml, Return: whether a held record of `held` stands on a record
+    /// another member's frame placed, still placed.
+    pub fn held_stands(&self, held: &[crate::push::HeldRow]) -> Result<bool, StorageError> {
+        self.store.read(|txn| txn.held_stands(held))
+    }
+
     /// docs/spec/fields/log.yaml, Spent: a link opened; answers how many rows of other members
     /// it asks the deployment's log of.
     pub fn reask(&self) -> Result<usize, StorageError> {

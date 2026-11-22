@@ -1,0 +1,235 @@
+//! A session's writers in a held field (docs/spec/sync/peers.yaml, Placed): a member the field's
+//! dictionary has not indexed is held under one index past every index the dictionary gives,
+//! `MEMBER + place`, its place in the session, on every member alike, its own included, so every
+//! member orders two members' keys at one position as every other does. A frame spells them as
+//! names (docs/spec/fields/ids.yaml, Named): place 0 its author, place `1 + m` member `m`.
+
+use sequence::chunk::fold::Edited;
+use sequence::chunk::items::ItemId;
+use sequence::chunk::key::{Author, El, Run, Who};
+use sequence::chunk::op::{Op, Row};
+use sequence::chunk::text::Span;
+use value::{Reader, Refusal, Writer as Bytes};
+
+use crate::error::StorageError;
+
+/// The first index a session's member is held under. The dictionary indexes writers from 0 in
+/// the order the deployment admits them, so it never reaches the top half of the indexes, and
+/// `u32::MAX` stays a container field's unindexed own writer.
+const MEMBER: u32 = 1 << 31;
+
+/// The index member `place` of the session is held under.
+pub(super) const fn index(place: u32) -> u32 {
+    MEMBER.saturating_add(place)
+}
+
+/// The writer member `place` of the session is held as.
+#[must_use]
+pub(super) const fn member(place: u32) -> Who {
+    Who::Index(index(place))
+}
+
+/// The session place an index holds, when it is one.
+const fn place(who: Who) -> Option<u32> {
+    match who {
+        Who::Index(index) if index >= MEMBER && index < u32::MAX => Some(index - MEMBER),
+        Who::Index(_) | Who::Named(_) => None,
+    }
+}
+
+/// `ops` as a frame of member `me` spells them, its own writer, by name or by its member index,
+/// place 0 and member `m` place `1 + m`, and how many names the spelling takes: one past the
+/// highest place it names.
+fn spelled(ops: &[Op], me: u32) -> (Vec<Op>, u32) {
+    let mut out = ops.to_vec();
+    let mut places = 1;
+    for op in &mut out {
+        rename(op, &mut |who| {
+            let who = match place(who) {
+                Some(at) if at == me => Who::OWN,
+                Some(at) => Who::Named(at.saturating_add(1)),
+                None => who,
+            };
+            if let Who::Named(at) = who {
+                places = places.max(at.saturating_add(1));
+            }
+            who
+        });
+    }
+    (out, places)
+}
+
+/// The ops of a frame `author` sent, held: its place 0 as the author's member index, or as this
+/// device's own writer for none, and place `1 + m` as member `m`'s.
+pub(super) fn unspelled(ops: &[Op], author: Option<u32>) -> Result<Vec<Op>, StorageError> {
+    let mut out = ops.to_vec();
+    let mut bad = false;
+    for op in &mut out {
+        rename(op, &mut |who| match who {
+            Who::Named(0) => author.map_or(Who::OWN, member),
+            Who::Named(at) => member(at - 1),
+            Who::Index(index) if index >= MEMBER => {
+                bad = true;
+                who
+            }
+            Who::Index(_) => who,
+        });
+    }
+    if bad {
+        return Err(misspelled());
+    }
+    Ok(out)
+}
+
+/// `edits` as a frame of member `me` carries them, and as a held record keeps them, `me` the
+/// record's author: `uv(edits) (uv(address) str* u32(places) lp(row))*`, each row spelling its
+/// writers against a table of `places` names.
+pub(super) fn written(edits: &[Edited], me: u32) -> Result<Vec<u8>, StorageError> {
+    let mut out = Bytes::new();
+    out.count(edits.len());
+    for edited in edits {
+        out.count(edited.address.len());
+        for key in &edited.address {
+            out.str(key);
+        }
+        let (ops, places) = spelled(&edited.ops, me);
+        out.u32(places);
+        out.bytes(&Row { ops }.encode(places).map_err(crate::fields::engine)?);
+    }
+    Ok(out.finish())
+}
+
+/// The edits [`written`] wrote, still spelled.
+pub(super) fn read(bytes: &[u8]) -> Result<Vec<Edited>, Refusal> {
+    let mut reader = Reader::new(bytes);
+    let edits = read_from(&mut reader)?;
+    reader.finish()?;
+    Ok(edits)
+}
+
+pub(super) fn read_from(reader: &mut Reader<'_>) -> Result<Vec<Edited>, Refusal> {
+    let n = reader.count()?;
+    let mut edits = Vec::with_capacity(n.min(reader.rest().len()));
+    for _ in 0..n {
+        let keys = reader.count()?;
+        let mut address = Vec::with_capacity(keys.min(reader.rest().len()));
+        for _ in 0..keys {
+            address.push(reader.str()?);
+        }
+        let places = reader.u32()?;
+        let ops = Row::decode(reader.slice()?, places)?.ops;
+        edits.push(Edited { address, ops });
+    }
+    Ok(edits)
+}
+
+/// `ops` with member `place`'s index put as the dictionary's `index`, and whether any named it.
+pub(super) fn indexed(ops: &mut [Op], place: u32, index: u32) -> bool {
+    let from = member(place);
+    let mut renamed = false;
+    for op in ops {
+        rename(op, &mut |who| {
+            if who == from {
+                renamed = true;
+                Who::Index(index)
+            } else {
+                who
+            }
+        });
+    }
+    renamed
+}
+
+/// `edits` with member `place`'s index put as the dictionary's `index`, as its author pushes them
+/// once a status named it (docs/spec/sync/peers.yaml, Indexed).
+pub fn reindexed(edits: &mut [Edited], place: u32, index: u32) {
+    for edited in edits {
+        indexed(&mut edited.ops, place, index);
+    }
+}
+
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn misspelled() -> StorageError {
+    StorageError::Invariant("a frame's row names a member by index".to_owned())
+}
+
+/// `op` with every writer it names put through `who`: each key's authors and each item's.
+pub(super) fn rename(op: &mut Op, who: &mut dyn FnMut(Who) -> Who) {
+    let mut id = |id: &mut ItemId| id.author.who = who(id.author.who);
+    match op {
+        Op::Insert { spans, .. } | Op::Delete { spans } | Op::Mark { spans, .. } => {
+            for span in spans {
+                run(span, &mut id);
+            }
+        }
+        Op::Put { spans, items } => {
+            for span in spans {
+                run(span, &mut id);
+            }
+            for item in items.iter_mut() {
+                id(&mut item.id);
+            }
+        }
+        Op::Nest {
+            parent,
+            spans,
+            items,
+        } => {
+            parent.iter_mut().for_each(&mut id);
+            for span in spans {
+                run(span, &mut id);
+            }
+            for item in items.iter_mut() {
+                id(&mut item.id);
+            }
+        }
+        Op::Drop { id: item } | Op::Set { id: item, .. } => id(item),
+        Op::Move { id: item, span } => {
+            id(item);
+            run(span, &mut id);
+        }
+        Op::Hang {
+            id: item,
+            parent,
+            span,
+        } => {
+            id(item);
+            parent.iter_mut().for_each(&mut id);
+            run(span, &mut id);
+        }
+        Op::Keyed { .. } => {}
+        Op::Ahead(inner) => rename(inner, who),
+    }
+}
+
+/// `span`'s run with each author put through `who`, by way of an item id's author.
+fn run(span: &mut Span, who: &mut dyn FnMut(&mut ItemId)) {
+    let mut renamed = |author: &Author| {
+        let mut id = ItemId {
+            author: *author,
+            counter: 0,
+        };
+        who(&mut id);
+        id.author
+    };
+    let mut changed = false;
+    for element in span.run.iter() {
+        if let El::At(_, author) = element {
+            changed |= renamed(author) != *author;
+        }
+    }
+    if !changed {
+        return;
+    }
+    let run: Run = span
+        .run
+        .iter()
+        .map(|element| match element {
+            El::At(position, author) => El::At(*position, renamed(author)),
+            other => other.clone(),
+        })
+        .collect();
+    span.run = run;
+}

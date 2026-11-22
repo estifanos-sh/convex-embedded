@@ -5,7 +5,8 @@
 //! - docs: `[FieldHeldDocs]…[container][doc][number]` → each container's router, index and
 //!   directory, and its chunks, maps, id index chunks and keyed chunks, each in the codec as the
 //!   deployment sent it;
-//! - records: `[FieldHeldRecords]…[counter]` → a pending record as its row holds it.
+//! - records: `[FieldHeldRecords]…[place][counter]` → a pending record as its row holds it, by its
+//!   dot: place 0 this device's own, `1 + m` session member `m`'s.
 
 use super::Keys;
 use super::documents::read_id;
@@ -13,7 +14,7 @@ use super::fields::{FieldPlace, Place};
 use super::names::Kind;
 use super::table::Table;
 use crate::error::StorageError;
-use crate::held::{Doc, Flush, Stored};
+use crate::held::{Doc, Dot, Flush, Place as Author, Stored};
 
 impl Keys<'_> {
     fn held_doc_key(
@@ -45,8 +46,15 @@ impl Keys<'_> {
                 None => self.delete(key),
             }
         }
-        for (counter, bytes) in &flush.records {
-            let key = self.place(Table::FieldHeldRecords, place)?.int(*counter);
+        for (dot, bytes) in &flush.records {
+            let author = match dot.place {
+                Author::Own => 0,
+                Author::Member(member) => u64::from(member) + 1,
+            };
+            let key = self
+                .place(Table::FieldHeldRecords, place)?
+                .ordinal(author)
+                .int(dot.counter);
             match bytes {
                 Some(bytes) => self.write(key, bytes.clone()),
                 None => self.delete(key),
@@ -93,7 +101,20 @@ impl Keys<'_> {
             lsm::Order::Asc,
             usize::MAX,
             &mut |mut fields, value| {
-                stored.records.push((fields.int()?, value.to_vec()));
+                let author = match fields.ordinal()? {
+                    0 => Author::Own,
+                    member => Author::Member(
+                        u32::try_from(member - 1).map_err(|_| unheld("a held record's place"))?,
+                    ),
+                };
+                let counter = fields.int()?;
+                stored.records.push((
+                    Dot {
+                        place: author,
+                        counter,
+                    },
+                    value.to_vec(),
+                ));
                 Ok(true)
             },
         )?;

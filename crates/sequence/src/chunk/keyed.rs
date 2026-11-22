@@ -116,6 +116,9 @@ pub struct Slot {
     pub value: Value,
 }
 
+/// One entry by its name, none where no value stands at it.
+pub type Stood = (Vec<u8>, Option<Value>);
+
 /// A chunk of a keyed container: its entries in name order.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Slots {

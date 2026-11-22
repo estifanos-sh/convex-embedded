@@ -1230,6 +1230,7 @@ fn frame(k: usize, n: usize) -> storage::push::Frame {
         inserts: Vec::new(),
         fields: Vec::new(),
         held: Vec::new(),
+        writer: None,
         images: vec![storage::push::Image::Value {
             table: NOTES.to_owned(),
             row_id: note((k * 7_919) % n),
@@ -1325,6 +1326,7 @@ fn wide(dir: &Path, n: usize) -> Result<u64, StorageError> {
             .collect(),
         fields: Vec::new(),
         held: Vec::new(),
+        writer: None,
         images,
         unset: Vec::new(),
     };

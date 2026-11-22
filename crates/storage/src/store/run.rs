@@ -1363,6 +1363,7 @@ impl Txn<'_> {
                         inserts: Vec::new(),
                         fields: Vec::new(),
                         held: Vec::new(),
+                        writer: None,
                         images: Vec::new(),
                         unset: Vec::new(),
                     },

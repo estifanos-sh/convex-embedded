@@ -474,6 +474,9 @@ pub(crate) struct PushLane {
     pub(crate) asked: Option<u64>,
     /// The first counter an asked answer did not admit: from it on, every record is pushed.
     unasked: Option<u64>,
+    /// docs/spec/sync/peers.yaml, Released: the held records placement filed since the held
+    /// state last took them.
+    placed: Vec<storage::PlacedHeld>,
 }
 
 impl PushLane {
@@ -670,12 +673,50 @@ impl PushLane {
             .is_none_or(|held| held.writer != writer && !held.succeeds(writer))
         {
             self.held = Some(Self::resumed(session, writer)?);
+            self.placed.extend(Self::placed_held(session)?);
         }
         let Some(held) = self.held.as_mut() else {
             return Ok(tick);
         };
+        if !self.placed.is_empty() {
+            held.placed(std::mem::take(&mut self.placed));
+        }
         told(&mut tick, self.watch.turn(session, held, paged)?);
         Ok(tick)
+    }
+
+    /// docs/spec/sync/peers.yaml, Released: the records placement filed, which the held state
+    /// takes at its next turn.
+    pub(crate) fn place(&mut self, held: Vec<storage::PlacedHeld>) {
+        self.placed.extend(held);
+    }
+
+    /// The records placed in the store's held fields as it opened: each waits on its author's
+    /// push again.
+    fn placed_held(session: &Session) -> RemoteResult<Vec<storage::PlacedHeld>> {
+        session.store.read(|store| {
+            Ok(store
+                .fields()
+                .held(&[], |holds| {
+                    Ok(holds
+                        .fields
+                        .iter()
+                        .flat_map(|(name, field)| {
+                            field
+                                .placed()
+                                .into_iter()
+                                .map(|(author, counter, writer, frame)| storage::PlacedHeld {
+                                    field: name.clone(),
+                                    author,
+                                    counter,
+                                    writer,
+                                    record: frame.saturating_sub(1),
+                                })
+                        })
+                        .collect::<Vec<_>>())
+                })?
+                .0)
+        })
     }
 
     /// The held records of the call that went answer `answer`, what they settled and the commits

@@ -27,6 +27,7 @@ import { Capabilities } from "./sequenced/capabilities";
 import { Replicas } from "./sequenced/replicas";
 import { Stamp } from "./stamp";
 import type { Holding } from "../../../../docs/spec/fields/log.yaml";
+import type { Indexed, Released } from "../../../../docs/spec/sync/peers.yaml";
 
 const rowValidator = v.object({
   field: v.string(),
@@ -359,11 +360,28 @@ export const chunks = query({
   },
 });
 
+/** The writer's status of the field; asked for a member's placed record, the writer's index in
+ * the field's dictionary ({@link Indexed}) and the push its admission is decided through
+ * ({@link Released}). */
 export const status = query({
-  args: { writer: v.string(), field: v.string() },
-  returns: v.union(v.null(), statusValidator),
-  handler: async (ctx, args) =>
-    (await new Answers(new ConvexReads(ctx)).status(args.writer, args.field)) ?? null,
+  args: { writer: v.string(), field: v.string(), record: v.optional(v.number()) },
+  returns: v.object({
+    status: v.union(v.null(), statusValidator),
+    ready: v.optional(v.number()),
+    index: v.optional(v.number()),
+  }),
+  handler: async (ctx, args) => {
+    const answers = new Answers(new ConvexReads(ctx));
+    const status = (await answers.status(args.writer, args.field)) ?? null;
+    if (args.record === undefined) return { status };
+    const index = await answers.index(args.field, args.writer);
+    const ready = await answers.ready(args.writer);
+    return {
+      status,
+      ...(ready === undefined ? {} : { ready }),
+      ...(index === undefined ? {} : { index }),
+    };
+  },
 });
 
 export const markers = query({

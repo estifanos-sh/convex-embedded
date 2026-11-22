@@ -309,6 +309,7 @@ pub struct HeldWrite {
     pub name: String,
     pub counter: i64,
     pub argument: Option<String>,
+    pub rows: Vec<u8>,
 }
 
 impl HeldWrite {
@@ -319,6 +320,7 @@ impl HeldWrite {
         out.option(self.argument.as_ref(), &mut |out, v0| {
             out.str(v0);
         });
+        out.bytes(&self.rows);
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
@@ -327,6 +329,7 @@ impl HeldWrite {
             name: input.str()?,
             counter: input.i64()?,
             argument: input.option(&mut |input| input.str())?,
+            rows: input.bytes()?,
         })
     }
 }
@@ -340,6 +343,7 @@ pub struct Frame {
     pub inserts: Vec<Insert>,
     pub fields: Vec<FieldRow>,
     pub held: Vec<HeldWrite>,
+    pub writer: Option<Vec<u8>>,
     pub images: Vec<Image>,
     pub unset: Vec<Unset>,
 }
@@ -361,6 +365,9 @@ impl Frame {
         out.list(&self.held, &mut |out, v0| {
             v0.encode(out);
         });
+        out.option(self.writer.as_ref(), &mut |out, v0| {
+            out.bytes(v0);
+        });
         out.list(&self.images, &mut |out, v0| {
             v0.encode(out);
         });
@@ -378,6 +385,7 @@ impl Frame {
             inserts: input.list(&mut |input| Insert::decode(input))?,
             fields: input.list(&mut |input| FieldRow::decode(input))?,
             held: input.list(&mut |input| HeldWrite::decode(input))?,
+            writer: input.option(&mut |input| input.bytes())?,
             images: input.list(&mut |input| Image::decode(input))?,
             unset: input.list(&mut |input| Unset::decode(input))?,
         })

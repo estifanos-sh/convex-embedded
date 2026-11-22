@@ -131,6 +131,16 @@ impl Code {
     }
 }
 
+/// What a status read for a member's placed record answers beside the status: the record its
+/// writer's pushes are decided through, none before its first (docs/spec/sync/peers.yaml,
+/// Released), and the writer's index in the field's dictionary (docs/spec/sync/peers.yaml,
+/// Indexed).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Admission {
+    pub ready: Option<u64>,
+    pub index: Option<u32>,
+}
+
 /// The results of one transition of the session, every one valid at its version (Convex's
 /// `Transition`): the page's pairs, the open chunk subscriptions' answers, the status queries'
 /// and the markers'.
@@ -139,8 +149,13 @@ pub struct Transition {
     pub ts: u64,
     pub pages: Vec<(String, Page)>,
     pub chunks: Vec<(String, Chunks)>,
-    pub status: Vec<(Writer, String, Option<Status>)>,
+    /// Each status read's answer: the writer's status of the field, and what a read for a
+    /// member's placed record names beside it.
+    pub status: Vec<(Writer, String, Option<Status>, Admission)>,
     pub markers: Vec<Marker>,
+    /// The fields whose chunk read is open and answered, its answer still valid at this
+    /// transition though it moved none.
+    pub current: Vec<String>,
 }
 
 /// A call: its records in order, each with its field and rows (one a container it changed), the
@@ -266,9 +281,34 @@ pub struct Controls {
 #[derive(Clone, Copy, Debug)]
 struct Pending {
     writer: Writer,
-    ts: u64,
+    /// The commit an own record's push answered at; none for another member's placed record,
+    /// which no answer of this device's names.
+    ts: Option<u64>,
     /// The transition whose status showed it folded.
     folded: Option<u64>,
+    /// A placed record's push, by its author's record counter, which its status read names.
+    record: u64,
+}
+
+impl Pending {
+    /// An own record pushed under `writer`, its push answered at `ts`.
+    const fn own(writer: Writer, ts: u64, folded: Option<u64>) -> Self {
+        Self {
+            writer,
+            ts: Some(ts),
+            folded,
+            record: 0,
+        }
+    }
+
+    /// Whether a read at `ts` judges it: an own record's at or after its push's commit, a placed
+    /// one's whenever its status says the push was decided.
+    fn judged(&self, unbound: bool, ts: u64) -> bool {
+        match self.ts {
+            Some(at) => unbound || at <= ts,
+            None => false,
+        }
+    }
 }
 
 /// The held fields a driver mints from and lands into, by reference: the store's.
@@ -314,7 +354,39 @@ struct Holding {
     ask: bool,
 }
 
+/// What the status of a placed record's author shows: folded where the writer's first unfolded
+/// row of the field is past it, or where it holds none and its push was decided
+/// (docs/spec/sync/peers.yaml, Released).
+fn placed_folds(status: Option<&Status>, decided: bool, counter: i64) -> bool {
+    match status {
+        Some(status) => folds(Some(status), counter),
+        None => decided,
+    }
+}
+
 impl Holding {
+    /// A status of `writer` answered `admission`: each member whose placed records it pushes, as
+    /// their frames named it, holds its index (docs/spec/sync/peers.yaml, Indexed) and is decided
+    /// through its push (docs/spec/sync/peers.yaml, Released).
+    fn placed(&self, held: &mut Field, writer: Writer, admission: Admission) -> Out<()> {
+        let places: BTreeSet<u32> = self
+            .pending
+            .iter()
+            .filter(|(_, pending)| pending.writer == writer)
+            .filter_map(|(dot, _)| match dot.place {
+                Place::Member(place) => Some(place),
+                Place::Own => None,
+            })
+            .collect();
+        for place in places {
+            if let Some(index) = admission.index {
+                held.index(place, index);
+            }
+            held.decide(place, admission.ready)?;
+        }
+        Ok(())
+    }
+
     fn pair(&self) -> Pair {
         self.answered
             .map_or_else(Pair::default, |(control, page)| Pair {
@@ -361,8 +433,9 @@ pub struct Durable {
 pub struct Wants {
     /// Its chunks, with the device's control version.
     pub chunks: Option<Option<Version>>,
-    /// The writers whose status of the field it reads.
-    pub status: BTreeSet<Writer>,
+    /// The writers whose status of the field it reads, each with the push of its own whose
+    /// decision the read asks after: the least of a placed record's pending.
+    pub status: BTreeMap<Writer, Option<u64>>,
 }
 
 /// Notes that the wants of `name` may have moved.
@@ -379,7 +452,7 @@ fn mark(dirty: &mut Option<BTreeSet<String>>, name: &str) {
 pub struct Wanted {
     /// Each field whose chunks it asks, with the device's control version.
     pub chunks: Vec<(String, Option<Version>)>,
-    pub status: Vec<(Writer, String)>,
+    pub status: Vec<(Writer, String, Option<u64>)>,
     pub markers: Vec<Writer>,
 }
 
@@ -469,14 +542,9 @@ impl Held {
                 continue;
             };
             let under = record.writer.unwrap_or(writer);
-            holding.pending.insert(
-                Dot::own(record.counter),
-                Pending {
-                    writer: under,
-                    ts: 0,
-                    folded: None,
-                },
-            );
+            holding
+                .pending
+                .insert(Dot::own(record.counter), Pending::own(under, 0, None));
             if under != writer && !held.retired.contains(&under) {
                 held.retired.push(under);
             }
@@ -589,9 +657,39 @@ impl Held {
         let mut names: BTreeSet<&String> = BTreeSet::new();
         names.extend(transition.chunks.iter().map(|(name, _)| name));
         names.extend(transition.markers.iter().map(|marker| &marker.field));
-        names.extend(transition.status.iter().map(|(_, name, _)| name));
+        names.extend(transition.status.iter().map(|(_, name, _, _)| name));
         names.extend(transition.pages.iter().map(|(name, _)| name));
+        names.extend(transition.current.iter());
         names.into_iter().cloned().collect()
+    }
+
+    /// Whether the field holds a record another member's frame placed, which a transition whose
+    /// chunk answer is still valid may release.
+    #[must_use]
+    pub fn placing(&self, name: &str) -> bool {
+        self.fields
+            .get(name)
+            .is_some_and(|holding| holding.pending.keys().any(|dot| dot.owned().is_none()))
+    }
+
+    /// docs/spec/sync/peers.yaml, Released: the records placement filed, each pending until its
+    /// author's push is decided, under the writer its frame named.
+    pub fn placed(&mut self, held: Vec<storage::PlacedHeld>) {
+        for placed in held {
+            self.hold(&placed.field);
+            mark(&mut self.dirty, &placed.field);
+            if let Some(holding) = self.fields.get_mut(&placed.field) {
+                holding
+                    .pending
+                    .entry(Dot::member(placed.author, placed.counter))
+                    .or_insert(Pending {
+                        writer: placed.writer,
+                        ts: None,
+                        folded: None,
+                        record: placed.record,
+                    });
+            }
+        }
     }
 
     /// Every field this writer holds.
@@ -940,7 +1038,7 @@ impl Held {
                             let folded = landed.then_some(holding.chunked);
                             holding
                                 .pending
-                                .insert(Dot::own(*counter), Pending { writer, ts, folded });
+                                .insert(Dot::own(*counter), Pending::own(writer, ts, folded));
                             if landed {
                                 done.insert(name.clone());
                             }
@@ -1084,7 +1182,7 @@ impl Held {
             for (counter, code) in &marker.flipped {
                 let dot = Dot::own(*counter);
                 let judged = holding.pending.get(&dot).is_some_and(|pending| {
-                    pending.writer == marker.writer && (unbound || pending.ts <= ts)
+                    pending.writer == marker.writer && pending.judged(unbound, ts)
                 });
                 if !judged {
                     continue;
@@ -1094,19 +1192,23 @@ impl Held {
             }
             self.revised.insert(marker.id);
         }
-        for (writer, name, status) in &transition.status {
+        for (writer, name, status, admission) in &transition.status {
             mark(&mut self.dirty, name);
             let Some(holding) = self.fields.get_mut(name) else {
                 continue;
             };
+            holding.placed(field(fields, name)?, *writer, *admission)?;
             for (dot, pending) in &mut holding.pending {
                 if pending.writer != *writer || pending.folded.is_some() {
                     continue;
                 }
-                if !unbound && pending.ts > ts {
-                    continue;
-                }
-                if folds(status.as_ref(), dot.counter) {
+                let folded = if pending.ts.is_none() {
+                    let decided = admission.ready.is_some_and(|ready| ready >= pending.record);
+                    placed_folds(status.as_ref(), decided, dot.counter)
+                } else {
+                    pending.judged(unbound, ts) && folds(status.as_ref(), dot.counter)
+                };
+                if folded {
                     pending.folded = Some(at);
                 }
             }
@@ -1136,6 +1238,14 @@ impl Held {
                     (ts, at),
                     unbound,
                 )?;
+            }
+        }
+        for name in &transition.current {
+            if let Some(holding) = self.fields.get_mut(name)
+                && holding.answered.is_some()
+                && !holding.ask
+            {
+                holding.chunked = at;
             }
         }
         for name in &touched {
@@ -1198,9 +1308,9 @@ impl Held {
             if let Some(version) = wants.chunks {
                 wanted.chunks.push((name.clone(), version));
             }
-            for writer in wants.status {
+            for (writer, record) in wants.status {
                 writers.insert(writer);
-                wanted.status.push((writer, name.clone()));
+                wanted.status.push((writer, name.clone(), record));
             }
         }
         wanted.markers = writers.into_iter().collect();
@@ -1222,12 +1332,16 @@ impl Held {
             .any(|pending| pending.folded.is_some() || pending.writer == self.writer);
         let chunks = (behind || first || waits || holding.ask)
             .then(|| holding.answered.and_then(|(control, _)| control));
-        let status = holding
-            .pending
-            .values()
-            .map(|pending| pending.writer)
-            .filter(|writer| *writer != self.writer)
-            .collect();
+        let mut status: BTreeMap<Writer, Option<u64>> = BTreeMap::new();
+        for (dot, pending) in &holding.pending {
+            if pending.writer == self.writer {
+                continue;
+            }
+            let record = status.entry(pending.writer).or_default();
+            if dot.owned().is_none() && pending.folded.is_none() {
+                *record = Some(record.map_or(pending.record, |at| at.min(pending.record)));
+            }
+        }
         Wants { chunks, status }
     }
 
@@ -1253,7 +1367,7 @@ impl Held {
             return Ok(false);
         }
         if self.fields.iter().any(|(name, holding)| {
-            !holding.pending.is_empty()
+            holding.pending.keys().any(|dot| dot.owned().is_some())
                 && fields.get(name).is_none_or(|field| field.own().is_none())
         }) {
             return Ok(false);
@@ -1464,7 +1578,7 @@ fn landing(
         for (dot, pending) in &mut holding.pending {
             if pending.writer == writer
                 && pending.folded.is_none()
-                && (unbound || pending.ts <= ts)
+                && pending.judged(unbound, ts)
                 && folds(status.as_ref(), dot.counter)
             {
                 pending.folded = Some(at);
@@ -1501,12 +1615,17 @@ fn forget_folded(name: &str, holding: &mut Holding, held: &mut Field) -> Out<Vec
     let mut settled = Vec::with_capacity(own.len());
     for dot in done {
         holding.pending.remove(&dot);
-        if let Some(counter) = dot.owned() {
-            held.forget(counter)?;
-            settled.push(Settled::Folded {
-                field: name.to_owned(),
-                counter,
-            });
+        match dot.place {
+            Place::Own => {
+                held.forget(dot.counter)?;
+                settled.push(Settled::Folded {
+                    field: name.to_owned(),
+                    counter: dot.counter,
+                });
+            }
+            // docs/spec/sync/peers.yaml, Released: folded, the chunks landed carry it; refused,
+            // they never will.
+            Place::Member(author) => held.retract(author, dot.counter),
         }
     }
     Ok(settled)

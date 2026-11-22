@@ -99,7 +99,9 @@ export const PUSH_DECLARATION = {
       },
     },
     Need: { fields: { author: "u32", counter: "u64" } },
-    HeldWrite: { fields: { image: "u32", name: "str", counter: "i64", argument: "str?" } },
+    HeldWrite: {
+      fields: { image: "u32", name: "str", counter: "i64", argument: "str?", rows: "bytes" },
+    },
     Frame: {
       fields: {
         author: "u32",
@@ -109,6 +111,7 @@ export const PUSH_DECLARATION = {
         inserts: "Insert[]",
         fields: "FieldRow[]",
         held: "HeldWrite[]",
+        writer: "bytes?",
         images: "Image[]",
         unset: "Unset[]",
       },

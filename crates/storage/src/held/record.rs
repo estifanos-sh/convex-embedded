@@ -90,6 +90,14 @@ impl Dot {
         }
     }
 
+    #[must_use]
+    pub const fn member(place: u32, counter: i64) -> Self {
+        Self {
+            place: Place::Member(place),
+            counter,
+        }
+    }
+
     /// Its counter, when it is this device's own record.
     #[must_use]
     pub const fn owned(self) -> Option<i64> {

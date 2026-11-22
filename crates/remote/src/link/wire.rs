@@ -112,6 +112,7 @@ fn header(out: &mut Writer, frame: &Frame) {
     out.u64(frame.stamp);
     out.list(&frame.needs, &mut |out, need| need.encode(out));
     out.list(&frame.held, &mut |out, held| held.encode(out));
+    out.option(frame.writer.as_ref(), &mut |out, writer| out.bytes(writer));
     out.list(&frame.images, &mut |out, image| image.encode(out));
     out.list(&frame.unset, &mut |out, unset| unset.encode(out));
 }
@@ -270,6 +271,7 @@ impl Message {
                 let stamp = input.u64()?;
                 let needs = input.list(&mut |input| Need::decode(input))?;
                 let held = input.list(&mut |input| HeldWrite::decode(input))?;
+                let writer = input.option(&mut |input| input.bytes())?;
                 let images = input.list(&mut |input| Image::decode(input))?;
                 let unset = input.list(&mut |input| Unset::decode(input))?;
                 let push = Push::decode(&mut input)?;
@@ -281,6 +283,7 @@ impl Message {
                     inserts: push.inserts.iter().map(Insert::clone).collect(),
                     fields: push.fields.iter().map(FieldRow::clone).collect(),
                     held,
+                    writer,
                     images,
                     unset,
                 };

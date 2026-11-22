@@ -7,7 +7,7 @@
 //! a count the sum of the items.
 
 use remote::held::{
-    Answer, Chunks, Fields, Held, Page, Shape, Status, Transition, Verdict, Version,
+    Admission, Answer, Chunks, Fields, Held, Page, Shape, Status, Transition, Verdict, Version,
 };
 use sequence::Kind;
 use sequence::chunk::fold::{Bound, Content, Edited, Fold};
@@ -937,7 +937,7 @@ fn shared(name: &str, keystrokes: usize, late: bool, lazy: bool) -> Out<Value> {
 
 /// A count's chunks as an answer carries them: its one keyed container, its directory and every
 /// keyed chunk the deployment holds.
-fn answered(hosted: &Hosted, status: Option<Status>, counter: u64) -> Out<Chunks> {
+pub(super) fn answered(hosted: &Hosted, status: Option<Status>, counter: u64) -> Out<Chunks> {
     let docs = hosted.docs.first().ok_or("a container")?;
     let mut shelves = Bytes::new();
     docs.directory
@@ -1003,7 +1003,7 @@ impl Landing {
                 }
             },
             status: match self {
-                Self::WithStatus => vec![(writer(0), name.to_owned(), None)],
+                Self::WithStatus => vec![(writer(0), name.to_owned(), None, Admission::default())],
                 Self::BeforeStatus | Self::BeforeAnswer | Self::InAnswer => Vec::new(),
             },
             ..Transition::default()
@@ -1092,7 +1092,7 @@ fn counted(landing: Landing) -> Out<Value> {
     if let Landing::BeforeStatus = landing {
         let after = Transition {
             ts: 4,
-            status: vec![(writer(0), NAME.to_owned(), None)],
+            status: vec![(writer(0), NAME.to_owned(), None, Admission::default())],
             ..Transition::default()
         };
         device

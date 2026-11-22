@@ -17,7 +17,10 @@ use crate::{
     RemoteError, RemoteResult,
     codec::Object,
     fields::Fields,
-    held::{Chunks, Code, Held, Marker, Page, Settled, Shape, Status, Transition, Version, Wants},
+    held::{
+        Admission, Chunks, Code, Held, Marker, Page, Settled, Shape, Status, Transition, Version,
+        Wants,
+    },
     protocol, pull,
     sync::{FunctionResult, QueryId, SubscriberId, Value},
 };
@@ -135,7 +138,7 @@ fn digest(value: &Value) -> u128 {
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Want {
     Chunks(String, Option<(u64, u64)>),
-    Status([u8; sequence::WRITER], String),
+    Status([u8; sequence::WRITER], String, Option<u64>),
     Markers([u8; sequence::WRITER]),
 }
 
@@ -246,10 +249,11 @@ impl Watch {
                         .chunks
                         .push((name.clone(), chunks(value, held.writer)?));
                 }
-                Want::Status(writer, name) => {
+                Want::Status(writer, name, _) => {
+                    let (status, admission) = status(value)?;
                     transition
                         .status
-                        .push((Writer(*writer), name.clone(), status(value)?));
+                        .push((Writer(*writer), name.clone(), status, admission));
                 }
                 Want::Markers(writer) => {
                     let ids = (&mut self.marks, &mut self.named);
@@ -259,6 +263,21 @@ impl Watch {
                 }
             }
         }
+        transition.current = self
+            .open
+            .iter()
+            .filter_map(|(want, open)| match want {
+                Want::Chunks(name, _)
+                    if held.placing(name)
+                        && !answered.contains_key(want)
+                        && session.base.lift(open.subscriber).is_some() =>
+                {
+                    Some(name.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        moved |= !transition.current.is_empty() && !transition.status.is_empty();
         if !moved {
             return Ok((Vec::new(), storage::Written::default()));
         }
@@ -305,7 +324,11 @@ impl Watch {
                     self.close(session, &want);
                 }
             }
-            for writer in last.status.difference(&next.status) {
+            for writer in last
+                .status
+                .keys()
+                .filter(|writer| !next.status.contains_key(writer))
+            {
                 writers.insert(*writer);
                 if let Some(count) = self.reading.get_mut(writer) {
                     *count -= 1;
@@ -314,7 +337,11 @@ impl Watch {
                     }
                 }
             }
-            for writer in next.status.difference(&last.status) {
+            for writer in next
+                .status
+                .keys()
+                .filter(|writer| !last.status.contains_key(writer))
+            {
                 writers.insert(*writer);
                 *self.reading.entry(*writer).or_default() += 1;
             }
@@ -329,11 +356,17 @@ impl Watch {
                         }
                         None => None,
                     },
-                    Want::Status(writer, _) => self.wired.get(&name).map(|field| {
-                        Object::default()
+                    Want::Status(writer, _, record) => self.wired.get(&name).map(|field| {
+                        let args = Object::default()
                             .text("kind", "status")
                             .text("writer", &Hex::encode(writer))
-                            .text("field", field)
+                            .text("field", field);
+                        match record {
+                            Some(record) => {
+                                args.number("record", i64::try_from(*record).unwrap_or(i64::MAX))
+                            }
+                            None => args,
+                        }
                     }),
                     Want::Markers(_) => None,
                 };
@@ -377,7 +410,7 @@ impl Watch {
                 wants
                     .status
                     .iter()
-                    .map(|writer| Want::Status(writer.0, name.to_owned())),
+                    .map(|(writer, record)| Want::Status(writer.0, name.to_owned(), *record)),
             )
             .collect()
     }
@@ -580,9 +613,24 @@ fn shelves(value: Value) -> RemoteResult<Vec<u8>> {
     }
 }
 
-fn status(value: Value) -> RemoteResult<Option<Status>> {
-    let mut wire = Fields::exact(value, "status answer", &["status"])?;
-    Ok(wire.present("status").map(counted).transpose()?.flatten())
+/// A status answer: the writer's status of the field, and what it names of a member's placed
+/// record beside it.
+fn status(value: Value) -> RemoteResult<(Option<Status>, Admission)> {
+    let mut wire = Fields::exact(value, "status answer", &["status", "ready", "index"])?;
+    let ready = if wire.peek("ready").is_some() {
+        Some(u64::try_from(wire.integer("ready")?).map_err(|_| unready())?)
+    } else {
+        None
+    };
+    let index = if wire.peek("index").is_some() {
+        Some(u32::try_from(wire.integer("index")?).map_err(|_| unindexed())?)
+    } else {
+        None
+    };
+    Ok((
+        wire.present("status").map(counted).transpose()?.flatten(),
+        Admission { ready, index },
+    ))
 }
 
 /// A writer's first unfolded row of a field, none where it has none.
@@ -647,4 +695,18 @@ fn undecoded(what: &str) -> RemoteError {
     RemoteError::protocol(&format!(
         "embedded:pull held answer's {what} does not decode"
     ))
+}
+
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn unindexed() -> RemoteError {
+    RemoteError::protocol("a status answer's index")
+}
+
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn unready() -> RemoteError {
+    RemoteError::protocol("a status answer's ready")
 }

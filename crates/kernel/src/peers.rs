@@ -171,6 +171,13 @@ impl Peers {
             .map_or_default(|session| session.resolving(outbox))
     }
 
+    /// docs/spec/sync/peers.yaml, Released
+    pub(crate) fn pending(&mut self, outbox: &mut Outbox) -> Vec<storage::PlacedHeld> {
+        self.session
+            .as_mut()
+            .map_or_default(|session| session.pending(outbox))
+    }
+
     /// The deployment decided the record `mutation_id`.
     pub(crate) fn settled(
         &mut self,

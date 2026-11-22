@@ -261,6 +261,7 @@ fn peered(dir: &Path, k: u64) -> Result<[i64; 5], String> {
         }],
         fields: Vec::new(),
         held: Vec::new(),
+        writer: None,
         images: vec![storage::push::Image::Value {
             table: "notes".to_owned(),
             row_id: minted.clone(),

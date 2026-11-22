@@ -1229,7 +1229,9 @@ fn frame() -> crate::push::Frame {
             name: "title".to_owned(),
             counter: 5,
             argument: None,
+            rows: vec![1, 0],
         }],
+        writer: Some(vec![7; 17]),
         images: vec![
             crate::push::Image::Value {
                 table: TABLE.to_owned(),
@@ -1427,7 +1429,7 @@ fn held_samples(keys: &mut Keys<'_>) -> Result<(), StorageError> {
         ),
     ));
     flush.records.push((
-        9,
+        crate::held::Dot::own(9),
         Some({
             let mut record = crate::held::Pending::new(
                 9,

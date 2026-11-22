@@ -388,6 +388,95 @@ impl Field {
         }
     }
 
+    /// This member's place while a session is open (docs/spec/sync/peers.yaml, Placed).
+    pub fn name(&mut self, session: Option<u32>) {
+        if let Self::Kinds(containers) = self {
+            containers.name(session);
+        }
+    }
+
+    /// The own record `counter` went out on a session's link with `stamp`.
+    pub fn stamped(&mut self, counter: i64, stamp: u64) {
+        if let Self::Kinds(containers) = self {
+            containers.stamped(counter, stamp);
+        }
+    }
+
+    /// The own record `counter`'s rows as a frame of member `me` carries them; none for a text's,
+    /// which no frame carries (docs/spec/sync/peers.yaml, Placed).
+    pub fn framed(&self, counter: i64, me: u32) -> Result<Option<Vec<u8>>, StorageError> {
+        match self {
+            Self::Text(_) => Ok(None),
+            Self::Kinds(containers) => containers.framed(counter, me),
+        }
+    }
+
+    /// docs/spec/sync/peers.yaml, Placed: member `author`'s record `counter`, sent with `stamp` in
+    /// its frame `frame`, its `rows` as that frame carries them; whether it was not placed before.
+    pub fn place(
+        &mut self,
+        author: (u32, Writer),
+        counter: i64,
+        stamp: u64,
+        frame: u64,
+        rows: &[u8],
+    ) -> Result<bool, StorageError> {
+        let Self::Kinds(containers) = self else {
+            return Ok(false);
+        };
+        let edits = super::session::read(rows)
+            .map_err(|refusal| super::flush::unread("a frame's held rows", &refusal))?;
+        containers.place(author, counter, (stamp, frame), edits)
+    }
+
+    /// docs/spec/sync/peers.yaml, Return: whether own record `counter` stands on a record another
+    /// member's frame placed, still placed.
+    pub fn stands(&mut self, counter: i64) -> Result<bool, StorageError> {
+        match self {
+            Self::Text(_) => Ok(false),
+            Self::Kinds(containers) => containers.stands(counter),
+        }
+    }
+
+    /// docs/spec/sync/peers.yaml, Released: member `place`'s pushes are decided through
+    /// `through`, none where none is, and each record of it held out past that enters the view.
+    pub fn decide(&mut self, place: u32, through: Option<u64>) -> Result<(), StorageError> {
+        match self {
+            Self::Text(_) => Ok(()),
+            Self::Kinds(containers) => containers.decide(place, through),
+        }
+    }
+
+    /// docs/spec/sync/peers.yaml, Indexed
+    pub fn index(&mut self, place: u32, index: u32) {
+        if let Self::Kinds(containers) = self {
+            containers.index(place, index);
+        }
+    }
+
+    /// docs/spec/sync/peers.yaml, Released: member `author`'s record `counter` leaves the view.
+    pub fn retract(&mut self, author: u32, counter: i64) {
+        if let Self::Kinds(containers) = self {
+            containers.retract(author, counter);
+        }
+    }
+
+    /// Each record another member's frame placed, by its author, its counter, the writer it
+    /// pushes under and its frame.
+    #[must_use]
+    pub fn placed(&self) -> Vec<(u32, i64, Writer, u64)> {
+        match self {
+            Self::Text(_) => Vec::new(),
+            Self::Kinds(containers) => containers
+                .foreign
+                .values()
+                .filter_map(|record| {
+                    Some((record.author?, record.counter, record.writer?, record.frame))
+                })
+                .collect(),
+        }
+    }
+
     /// Whether its store holds it as it stands.
     #[must_use]
     pub fn flushed(&self) -> bool {

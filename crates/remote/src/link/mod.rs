@@ -70,6 +70,9 @@ pub enum Effect {
     /// another member inserted and this member placed, `(table, minted)`; only the deployment's
     /// answer to a resolve files a pair.
     Resolve { inserts: Vec<(String, String)> },
+    /// docs/spec/sync/peers.yaml, Released: placement filed these held records in their fields,
+    /// each pending until its author's push is decided.
+    Pending { held: Vec<storage::PlacedHeld> },
 }
 
 /// What the machine counted, for the gates.
@@ -704,6 +707,9 @@ impl Links {
             self.standing.insert(counter);
             self.solo.insert(counter);
         }
+        if store.fields().held_stands(&push.held)? {
+            self.standing.insert(counter);
+        }
         if !travels(&push) || push.fields.iter().any(|field| field.expected.is_some()) {
             self.solo.insert(counter);
         }
@@ -726,7 +732,10 @@ impl Links {
         let mut freed = false;
         for counter in self.standing.clone() {
             let stands = match self.records.get(&(self.me, counter)) {
-                Some(record) => store.fields().stands(&record.push.fields)?,
+                Some(record) => {
+                    store.fields().stands(&record.push.fields)?
+                        || store.fields().held_stands(&record.push.held)?
+                }
                 None => false,
             };
             if !stands {
@@ -1133,6 +1142,9 @@ impl Links {
         }
         if placed.commit.is_none() {
             rows.clear();
+        }
+        if !placed.held.is_empty() {
+            self.effects.push(Effect::Pending { held: placed.held });
         }
         rows.extend(placed.rendered);
         if !rows.is_empty() {

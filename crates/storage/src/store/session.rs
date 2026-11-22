@@ -36,6 +36,20 @@ pub struct Placed {
     /// Depth kept (docs/spec/fields/log.yaml, Deep).
     pub rendered: Vec<(String, String)>,
     pub flipped: Vec<crate::types::RetainedRevision>,
+    /// The held records placed, each pending on its author's push (docs/spec/sync/peers.yaml,
+    /// Released).
+    pub held: Vec<PlacedHeld>,
+}
+
+/// A held record another member's frame placed: its field's reference, its author, its counter
+/// in the field, and the writer and record its author pushes it in, as the frame named them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlacedHeld {
+    pub field: String,
+    pub author: u32,
+    pub counter: i64,
+    pub writer: sequence::Writer,
+    pub record: u64,
 }
 
 /// A cell, `(table, row, field)`, and the ranks it names, the one it shows first.
@@ -133,7 +147,13 @@ impl<'f> Inserts<'f> {
 pub(super) type Decided = (bool, Vec<(String, String, String)>);
 
 /// The frame's held writes, each naming its row by the place of the image that writes it.
-pub(super) fn held(images: &[Image], rows: &[HeldRow]) -> Result<Vec<HeldWrite>, StorageError> {
+/// Each held row of a frame as it carries it, `framed` giving each row's ops spelled
+/// (docs/spec/sync/peers.yaml, Placed).
+pub(super) fn held(
+    images: &[Image],
+    rows: &[HeldRow],
+    framed: Vec<Vec<u8>>,
+) -> Result<Vec<HeldWrite>, StorageError> {
     let mut places: FxHashMap<(&str, &str), usize> = FxHashMap::default();
     for (at, image) in images.iter().enumerate() {
         if let Image::Value { table, row_id, .. } = image {
@@ -141,7 +161,8 @@ pub(super) fn held(images: &[Image], rows: &[HeldRow]) -> Result<Vec<HeldWrite>,
         }
     }
     rows.iter()
-        .map(|row| {
+        .zip(framed)
+        .map(|(row, rows)| {
             let image = places
                 .get(&(&*row.table, &*row.row_id))
                 .ok_or_else(unimaged)?;
@@ -150,8 +171,38 @@ pub(super) fn held(images: &[Image], rows: &[HeldRow]) -> Result<Vec<HeldWrite>,
                 name: row.name.clone(),
                 counter: row.counter,
                 argument: row.argument.clone(),
+                rows,
             })
         })
+        .collect()
+}
+
+/// Each held record `frame` names, as `(table, row, field, counter, rows)`.
+fn held_writes(frame: &Frame) -> Vec<(String, String, String, i64, Vec<u8>)> {
+    frame
+        .held
+        .iter()
+        .filter_map(|write| {
+            let at = usize::try_from(write.image).ok()?;
+            let Image::Value { table, row_id, .. } = frame.images.get(at)? else {
+                return None;
+            };
+            Some((
+                table.clone(),
+                row_id.clone(),
+                write.name.clone(),
+                write.counter,
+                write.rows.clone(),
+            ))
+        })
+        .collect()
+}
+
+/// Each held record `frame` names, by its field's reference and its counter.
+fn held_records(frame: &Frame) -> Vec<(String, i64)> {
+    held_writes(frame)
+        .into_iter()
+        .map(|(table, row, field, counter, _)| (super::reference(&table, &row, &field), counter))
         .collect()
 }
 
@@ -402,13 +453,15 @@ impl Txn<'_> {
         self.atomic(|| {
             let mut head = self.session_head()?.ok_or_else(closed)?;
             let identity = self.identity_key.read();
-            self.driver.keys(&mut |keys| {
+            let mut stamped = false;
+            let sent = self.driver.keys(&mut |keys| {
                 let Some(mut frame) = keys.session_frame(&identity, head.me, counter)? else {
                     return Ok(None);
                 };
                 if frame.stamp != 0 {
                     return Ok(Some(frame));
                 }
+                stamped = true;
                 head.stamp += 1;
                 frame.stamp = head.stamp;
                 keys.session_head_write(&identity, head)?;
@@ -454,7 +507,11 @@ impl Txn<'_> {
                     }
                 }
                 Ok(Some(frame))
-            })
+            })?;
+            if let Some(frame) = sent.as_ref().filter(|_| stamped) {
+                self.held_stamped(&held_records(frame), frame.stamp)?;
+            }
+            Ok(sent)
         })
     }
 
@@ -607,17 +664,48 @@ impl Txn<'_> {
                 .map(|given| ((given.author, given.counter), given.prior))
                 .collect();
             let mut fielded = Vec::new();
+            let mut holding = Vec::new();
             for frame in frames {
                 let prior = priors.get(&(frame.author, frame.counter)).copied();
-                if self.session_frame_place(&mut head, &mut rows, &mut placed, frame, prior)?
-                    && !frame.fields.is_empty()
-                {
-                    fielded.push(frame);
+                if self.session_frame_place(&mut head, &mut rows, &mut placed, frame, prior)? {
+                    if !frame.fields.is_empty() {
+                        fielded.push(frame);
+                    }
+                    if !frame.held.is_empty() {
+                        holding.push(frame);
+                    }
                 }
             }
             self.session_head_write(head)?;
             placed.commit = self.session_commit(rows)?;
             self.fields_place(&fielded, &mut placed)?;
+            for frame in holding {
+                let Some(writer) = frame
+                    .writer
+                    .as_deref()
+                    .and_then(|writer| <[u8; sequence::WRITER]>::try_from(writer).ok())
+                    .map(sequence::Writer)
+                else {
+                    continue;
+                };
+                let (rendered, records) = self.held_place(
+                    head.me,
+                    (frame.author, writer),
+                    frame.counter,
+                    frame.stamp,
+                    &held_writes(frame),
+                )?;
+                placed.rendered.extend(rendered);
+                placed
+                    .held
+                    .extend(records.into_iter().map(|(field, counter)| PlacedHeld {
+                        field,
+                        author: frame.author,
+                        counter,
+                        writer,
+                        record: frame.counter - 1,
+                    }));
+            }
             Ok(placed)
         })
     }

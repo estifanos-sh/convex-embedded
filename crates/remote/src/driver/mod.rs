@@ -479,6 +479,15 @@ impl RemoteDriver {
         }
     }
 
+    /// docs/spec/sync/peers.yaml, Released: the held records placement filed, each pending until
+    /// its author's push is decided.
+    pub fn placed(&mut self, now: value::Time, held: Vec<storage::PlacedHeld>) {
+        if !held.is_empty() {
+            self.pushes.place(held);
+            self.event(now, Event::Listed);
+        }
+    }
+
     /// docs/spec/sync/peers.yaml, Return: no record of this device's at or past `below` is pushed
     /// while an open session holds it back, and one below `asked`, which it heard a carrier's push
     /// admit, goes by its counter and seed (docs/spec/mutations/admission.yaml, Asked).

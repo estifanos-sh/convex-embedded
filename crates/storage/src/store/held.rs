@@ -265,6 +265,7 @@ impl Txn<'_> {
     ) -> Result<Vec<HeldRow>, StorageError> {
         let mut rows = Vec::with_capacity(writes.len());
         let mut rendered = Vec::new();
+        let session = self.session_member()?;
         let mut holds = self.holds()?;
         let mut before = BTreeMap::new();
         let mut commands = 0;
@@ -308,6 +309,7 @@ impl Txn<'_> {
             let Some(held) = holds.fields.get_mut(&name) else {
                 return Err(unheld());
             };
+            held.name(session);
             let counter = held.write(&value, version, 0, mutation.cloned().unwrap_or_default())?;
             if let Some(counter) = counter {
                 commands += held.commands(counter);
@@ -532,6 +534,134 @@ impl Txn<'_> {
         Ok(holds)
     }
 
+    /// Each of `rows`, the held records a frame of member `me` names, as the frame carries it:
+    /// none of a text's, which no frame carries (docs/spec/sync/peers.yaml, Placed).
+    pub(super) fn held_framed(
+        &self,
+        rows: &[HeldRow],
+        me: u32,
+    ) -> Result<Vec<Vec<u8>>, StorageError> {
+        let holds = self.holds()?;
+        rows.iter()
+            .map(|row| {
+                Ok(holds
+                    .fields
+                    .get(&row.field)
+                    .map(|field| field.framed(row.counter, me))
+                    .transpose()?
+                    .flatten()
+                    .unwrap_or_default())
+            })
+            .collect()
+    }
+
+    /// The own records `held` names went out on a session's link with `stamp`, which ranks each
+    /// among the records other members' frames place (docs/spec/sync/peers.yaml, Stamp).
+    pub(super) fn held_stamped(
+        &self,
+        held: &[(String, i64)],
+        stamp: u64,
+    ) -> Result<(), StorageError> {
+        let mut holds = self.holds()?;
+        let mut names = Vec::with_capacity(held.len());
+        for (name, counter) in held {
+            if let Some(field) = holds.fields.get_mut(name) {
+                field.stamped(*counter, stamp);
+                names.push(name);
+            }
+        }
+        self.held_flush(&mut holds, names)
+    }
+
+    /// docs/spec/sync/peers.yaml, Placed: member `author`'s frame `frame`, sent with `stamp`, its
+    /// held writes `held` as `(table, row, field, counter, rows)`, placed in their fields over
+    /// each view, a field this device holds no state of seeded from its row as it stands. Answers
+    /// the rows whose views moved, and each record placed as `(field, counter)`.
+    pub(super) fn held_place(
+        &self,
+        me: u32,
+        (author, writer): (u32, sequence::Writer),
+        frame: u64,
+        stamp: u64,
+        held: &[(String, String, String, i64, Vec<u8>)],
+    ) -> Result<Placement, StorageError> {
+        let mut names = Vec::with_capacity(held.len());
+        {
+            let mut holds = self.holds()?;
+            for (table, row, field, _, _) in held {
+                let name = super::reference(table, row, field);
+                if !holds.fields.contains_key(&name) {
+                    let kind = self.fields_kind(table, field)?;
+                    if !self::holds(&kind) {
+                        continue;
+                    }
+                    let seed = self
+                        .doc_before(table, row)?
+                        .and_then(|mut doc| doc.remove(field));
+                    holds
+                        .fields
+                        .insert(name.clone(), Field::seed(&kind, seed.as_ref())?);
+                    holds.places.insert(
+                        name.clone(),
+                        HeldPlace {
+                            table: table.clone(),
+                            row: row.clone(),
+                            name: field.clone(),
+                        },
+                    );
+                }
+                names.push(name);
+            }
+        }
+        let mut placed = Vec::with_capacity(held.len());
+        let written = self.held_with(&names, &mut |holds| {
+            for (name, (_, _, _, counter, rows)) in names.iter().zip(held) {
+                let Some(field) = holds.fields.get_mut(name) else {
+                    continue;
+                };
+                field.name(Some(me));
+                if field.place((author, writer), *counter, stamp, frame, rows)? {
+                    placed.push((name.clone(), *counter));
+                }
+            }
+            Ok(())
+        })?;
+        let rendered = written
+            .committed
+            .iter()
+            .flat_map(|commit| commit.rows.iter())
+            .map(|row| (row.table.clone(), row.document_id.clone()))
+            .collect();
+        Ok((rendered, placed))
+    }
+
+    /// docs/spec/sync/peers.yaml, Released: the writer a frame carrying `held` names, the one its
+    /// records push under, as the store holds it now; none for a frame with none.
+    pub(super) fn held_writer(
+        &self,
+        held: &[crate::push::HeldWrite],
+    ) -> Result<Option<Vec<u8>>, StorageError> {
+        if held.is_empty() {
+            return Ok(None);
+        }
+        let replica = value::Hex::encode(&self.replica_id()?);
+        Ok(Some(sequence::Writer::replica(&replica).0.to_vec()))
+    }
+
+    /// docs/spec/sync/peers.yaml, Return: whether a held record of `held` stands on a record
+    /// another member's frame placed, still placed.
+    pub(crate) fn held_stands(&self, held: &[HeldRow]) -> Result<bool, StorageError> {
+        let mut holds = self.holds()?;
+        for row in held {
+            if let Some(field) = holds.fields.get_mut(&row.field)
+                && field.stands(row.counter)?
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// `work` over the held field `name` where it moves no view (a mint keys its records), in
     /// one store transaction that writes what it moved.
     pub(crate) fn held_minted<T>(
@@ -602,3 +732,6 @@ impl Txn<'_> {
         self.held_with(&names, &mut |_| Ok(())).map(drop)
     }
 }
+
+/// The rows a placement's views moved, and each record it placed as `(field, counter)`.
+type Placement = (Vec<(String, String)>, Vec<(String, i64)>);

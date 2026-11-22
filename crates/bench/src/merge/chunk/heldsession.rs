@@ -1,0 +1,1309 @@
+//! `chunk held session` (docs/spec/sync/peers.yaml, Placed, Released): a session's members each
+//! hold one field of a kind, a member's place naming its writer. A member writes a record over its
+//! own view, keyed as it is written, and every other member places the record's rows as its frame
+//! carries them. Frames reach each member causally (an author's in order, each after every frame
+//! its author had placed) but in a random order among authors, a tenth held back a while, so many
+//! are placed below a record already folded. Then the deployment lands twice: first member 0's
+//! records, which member 0 forgets as its own and every other member releases as placed, then the
+//! rest but member 1's, which it refuses and every other member releases unfolded. Every member
+//! must hold one view at each step: each item a kept write added shows once, none a kept write
+//! removed shows (nor a tree node under one), and a count is the sum of the kept increments.
+//!
+//! Counted beside it: the bytes of a record's rows as a frame carries them, the bytes a
+//! placement allocates, and the records a release folds again, an own record's beside a placed
+//! one's, at N and 10N records.
+//!
+//! `chunk held release` drives the held state (`remote::held::Held`) of a member holding another
+//! member's placed record of a count, a set and a map through its author's status: logged and
+//! unfolded, then folded with the chunks that carry it, or refused with chunks that never will,
+//! and its author's writer rotated before the push.
+
+#![expect(
+    clippy::cast_precision_loss,
+    clippy::too_many_lines,
+    reason = "a gate: its counts stay far below 2^52, and one row reads as one function"
+)]
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use remote::held::{Admission, Chunks, Fields, Held, Page, Status, Transition};
+use sequence::Kind;
+use sequence::chunk::fold::Edited;
+use serde_json::{Value as Json, json};
+use storage::held::{Containers, Field, Mutation, Phase, reindexed};
+use storage::{FieldAt, PlacedHeld};
+use value::{Object, Value};
+
+use super::heldkinds::{Hosted, answered};
+use super::world::{Out, Random, writer};
+use crate::HEAP;
+
+const KINDS: [&str; 5] = ["set", "count", "map", "list", "tree"];
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "a harness: every store error becomes its report"
+)]
+fn held(error: storage::StorageError) -> String {
+    error.to_string()
+}
+
+fn kind_of(name: &str) -> Kind {
+    match name {
+        "list" => Kind::List(Box::new(Kind::Value)),
+        "tree" => Kind::Tree(Box::new(Kind::Map(Vec::new()))),
+        "map" => Kind::Map(Vec::new()),
+        "set" => Kind::Set,
+        _ => Kind::Count,
+    }
+}
+
+/// One record on its way: the stamp it went with, the field's counter, its rows as the frame
+/// carries them, and its author's vector at send.
+struct Sent {
+    stamp: u64,
+    counter: i64,
+    rows: Vec<u8>,
+    seen: Vec<usize>,
+}
+
+struct Member {
+    field: Field,
+    stamp: u64,
+    placed: Vec<usize>,
+    inbox: Vec<(usize, usize)>,
+    /// The authors whose status this member has answered, before which their records are held
+    /// out (docs/spec/sync/peers.yaml, Released).
+    answered: Vec<bool>,
+}
+
+impl Member {
+    fn containers(&mut self) -> Out<&mut Containers> {
+        self.field
+            .containers_mut()
+            .ok_or_else(|| "a kind".to_owned())
+    }
+}
+
+/// What each record did to the oracle: the item it added, the node it went under, the items it
+/// removed, a count's increment.
+#[derive(Default)]
+struct Effect {
+    added: Option<u32>,
+    under: Option<u32>,
+    removed: Vec<u32>,
+    delta: i64,
+}
+
+fn tree_items(nodes: &[Value], out: &mut Vec<u32>) {
+    for node in nodes {
+        if let Value::Object(fields) = node {
+            if let Some(Value::Int64(v)) = fields.get("v") {
+                out.push(u32::try_from(*v).unwrap_or(0));
+            }
+            if let Some(Value::Array(children)) = fields.get("children") {
+                tree_items(children, out);
+            }
+        }
+    }
+}
+
+/// The items a view shows, by the unique number each add wrote.
+fn items(name: &str, view: &Value) -> Vec<u32> {
+    let mut out = Vec::new();
+    match (name, view) {
+        ("list", Value::Array(values)) => {
+            out.extend(values.iter().filter_map(|value| match value {
+                Value::Int64(v) => u32::try_from(*v).ok(),
+                _ => None,
+            }));
+        }
+        ("set", Value::Array(values)) => {
+            out.extend(values.iter().filter_map(|value| match value {
+                Value::String(member) => member.get(1..).and_then(|n| n.parse::<u32>().ok()),
+                _ => None,
+            }));
+        }
+        ("tree", Value::Array(nodes)) => tree_items(nodes, &mut out),
+        _ => {}
+    }
+    out
+}
+
+/// One write over the member's own view: an item added at a random place or one removed, a
+/// count moved, a map key's count moved.
+fn author(
+    name: &str,
+    field: &mut Field,
+    random: &mut Random,
+    unique: u32,
+) -> Out<(Option<i64>, Effect)> {
+    let mut effect = Effect::default();
+    let view = field.read().map_err(held)?;
+    let written = match (name, view) {
+        ("count", Value::Float64(sum)) => {
+            let delta = i64::try_from(random.below(5) + 1).unwrap_or(1);
+            effect.delta = delta;
+            Value::Float64(sum + delta as f64)
+        }
+        ("count", _) => {
+            effect.delta = 1;
+            Value::Float64(1.0)
+        }
+        ("map", view) => {
+            let mut object = match view {
+                Value::Object(object) => object,
+                _ => Object::new(),
+            };
+            let key = format!("k{}", random.below(8));
+            let count = match object.get(&key) {
+                Some(Value::Int64(n)) => *n,
+                _ => 0,
+            };
+            object.insert(key.as_str(), Value::Int64(count + 1));
+            Value::Object(object)
+        }
+        ("tree", Value::Array(mut roots)) => {
+            if !roots.is_empty() && random.below(5) == 0 {
+                let at = random.below(roots.len());
+                let mut taken = Vec::new();
+                if let Some(Value::Object(fields)) = roots.get_mut(at)
+                    && let Some(Value::Array(children)) = fields.get_mut("children")
+                    && !children.is_empty()
+                {
+                    let child = random.below(children.len());
+                    taken.push(children.remove(child));
+                } else {
+                    taken.push(roots.remove(at));
+                }
+                tree_items(&taken, &mut effect.removed);
+            } else {
+                let mut node = Object::with_capacity(2);
+                node.insert("children", Value::Array(Vec::new()));
+                node.insert("v", Value::Int64(i64::from(unique)));
+                effect.added = Some(unique);
+                let place = random.below(roots.len() + 1);
+                let nested = random.below(2) == 0;
+                match roots.get_mut(place) {
+                    Some(Value::Object(fields)) if nested => {
+                        if let Some(Value::Int64(v)) = fields.get("v") {
+                            effect.under = u32::try_from(*v).ok();
+                        }
+                        if let Some(Value::Array(children)) = fields.get_mut("children") {
+                            let at = random.below(children.len() + 1);
+                            children.insert(at, Value::Object(node));
+                        }
+                    }
+                    _ => roots.insert(place, Value::Object(node)),
+                }
+            }
+            Value::Array(roots)
+        }
+        (_, Value::Array(mut values)) => {
+            if !values.is_empty() && random.below(5) == 0 {
+                let at = random.below(values.len());
+                let gone = values.remove(at);
+                effect.removed = items(name, &Value::Array(vec![gone]));
+            } else {
+                effect.added = Some(unique);
+                let value = if name == "set" {
+                    Value::String(format!("m{unique}"))
+                } else {
+                    Value::Int64(i64::from(unique))
+                };
+                let at = random.below(values.len() + 1);
+                values.insert(at, value);
+            }
+            Value::Array(values)
+        }
+        (_, _) => {
+            effect.added = Some(unique);
+            if name == "set" {
+                Value::Array(vec![Value::String(format!("m{unique}"))])
+            } else {
+                Value::Array(vec![Value::Int64(i64::from(unique))])
+            }
+        }
+    };
+    let version = field.sequence();
+    let counter = field
+        .write(&written, version, 0, Mutation::default())
+        .map_err(held)?;
+    Ok((counter, effect))
+}
+
+/// Each view's items written twice, shown though no kept write left them, and missing though a
+/// kept write added them; and the views whose count is not the kept sum.
+fn audit(
+    name: &str,
+    shown: &[Value],
+    effects: &BTreeMap<(usize, i64), Effect>,
+    refused: &dyn Fn(usize, i64) -> bool,
+) -> [usize; 4] {
+    let mut added = BTreeMap::new();
+    let mut kept_removed = BTreeSet::new();
+    let mut sum = 0i64;
+    for ((author, counter), effect) in effects {
+        if refused(*author, *counter) {
+            continue;
+        }
+        if let Some(item) = effect.added {
+            added.insert(item, effect.under);
+        }
+        kept_removed.extend(effect.removed.iter().copied());
+        sum += effect.delta;
+    }
+    let mut expected = BTreeSet::new();
+    for (item, under) in &added {
+        if !kept_removed.contains(item) && under.is_none_or(|under| expected.contains(&under)) {
+            expected.insert(*item);
+        }
+    }
+    let mut counts = [0; 4];
+    for view in shown {
+        let mut seen = BTreeMap::new();
+        for item in items(name, view) {
+            *seen.entry(item).or_insert(0usize) += 1;
+        }
+        counts[0] += seen.values().filter(|n| **n > 1).count();
+        counts[1] += seen.keys().filter(|item| !expected.contains(*item)).count();
+        counts[2] += expected
+            .iter()
+            .filter(|item| !seen.contains_key(*item))
+            .count();
+        if name == "count" && *view != Value::Float64(sum as f64) {
+            counts[3] += 1;
+        }
+    }
+    counts
+}
+
+/// `containers` flushed to a store, closed, and opened again from what it stored
+/// (docs/spec/sync/peers.yaml, Placed): its view, its placed records and the bytes they took.
+fn reopened(containers: &mut Containers, kind: Kind, name: &str) -> Out<(Containers, usize)> {
+    let session = containers.session;
+    let dir = std::env::temp_dir().join(format!("bench-held-session-{name}"));
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+    let db = dir.join("device.db").to_string_lossy().into_owned();
+    let at = FieldAt::new("notes", "notes|row", name);
+    let store = super::held::opened(&db)?;
+    let flush = containers.flush().map_err(held)?;
+    store.held().write(at, &flush).map_err(held)?;
+    store.close().map_err(held)?;
+    drop(store);
+    let store = super::held::opened(&db)?;
+    let stored = store
+        .held()
+        .read(at)
+        .map_err(held)?
+        .ok_or("no held field stored")?;
+    let bytes = stored.records.iter().map(|(_, bytes)| bytes.len()).sum();
+    let mut opened = Containers::open(kind, &stored).map_err(held)?;
+    opened.name(session);
+    store.close().map_err(held)?;
+    std::fs::remove_dir_all(&dir).ok();
+    Ok((opened, bytes))
+}
+
+/// Every member's view, and how many distinct views they hold.
+fn views(peers: &mut [Member]) -> Out<(Vec<Value>, usize)> {
+    let mut shown = Vec::with_capacity(peers.len());
+    let mut distinct = BTreeSet::new();
+    for member in peers {
+        let view = member.field.read().map_err(held)?;
+        distinct.insert(format!("{view:?}"));
+        shown.push(view);
+    }
+    Ok((shown, distinct.len()))
+}
+
+/// Places every frame in each member's inbox that is ready: its author's next, after every
+/// frame its author had placed; `drain` holds none back.
+fn deliver(
+    peers: &mut [Member],
+    sent: &[Vec<Sent>],
+    held_back: &mut BTreeMap<(usize, usize, usize), usize>,
+    random: &mut Random,
+    drain: bool,
+    counts: &mut Counts,
+) -> Out<()> {
+    for (me, member) in peers.iter_mut().enumerate() {
+        loop {
+            let mut progressed = false;
+            let mut order: Vec<usize> = (0..member.inbox.len()).collect();
+            for k in (1..order.len()).rev() {
+                order.swap(k, random.below(k + 1));
+            }
+            let mut taken = BTreeSet::new();
+            for k in order {
+                let Some(&(author, seq)) = member.inbox.get(k) else {
+                    continue;
+                };
+                let Some(frame) = sent.get(author).and_then(|frames| frames.get(seq)) else {
+                    continue;
+                };
+                let ready = member.placed.get(author) == Some(&seq)
+                    && frame.seen.iter().enumerate().all(|(other, seen)| {
+                        other == me || member.placed.get(other).is_some_and(|at| at >= seen)
+                    });
+                if !ready {
+                    continue;
+                }
+                if !drain {
+                    let hold = held_back.entry((me, author, seq)).or_insert_with(|| {
+                        if random.below(10) == 0 {
+                            random.below(6) + 1
+                        } else {
+                            0
+                        }
+                    });
+                    if *hold > 0 {
+                        *hold -= 1;
+                        continue;
+                    }
+                }
+                if member.stamp > frame.stamp {
+                    counts.late += 1;
+                }
+                let author_place = u32::try_from(author).map_err(|_| "member")?;
+                let (usage, placed) = HEAP.measure(|| {
+                    member
+                        .field
+                        .place(
+                            (author_place, writer(author)),
+                            frame.counter,
+                            frame.stamp,
+                            u64::try_from(seq + 1).unwrap_or(0),
+                            &frame.rows,
+                        )
+                        .map_err(held)
+                });
+                if !placed? {
+                    counts.unplaced += 1;
+                }
+                if let Some(answered) = member.answered.get_mut(author)
+                    && !*answered
+                {
+                    counts.held_out += 1;
+                    if drain || random.below(3) == 0 {
+                        member.field.decide(author_place, None).map_err(held)?;
+                        *answered = true;
+                    }
+                }
+                counts.allocated += usage.allocated;
+                counts.blocks += usage.blocks;
+                member.stamp = member.stamp.max(frame.stamp);
+                if let Some(at) = member.placed.get_mut(author) {
+                    *at += 1;
+                }
+                taken.insert(k);
+                progressed = true;
+            }
+            let mut k = 0;
+            member.inbox.retain(|_| {
+                let keep = !taken.contains(&k);
+                k += 1;
+                keep
+            });
+            if !progressed {
+                break;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy, Default)]
+struct Counts {
+    allocated: u64,
+    blocks: u64,
+    late: usize,
+    unplaced: usize,
+    /// Placements whose author no status had answered yet, held out until one did.
+    held_out: usize,
+}
+
+/// A record as its author's send let it go: its author's place, its counter, its frame's place
+/// among its author's frames and its edits, each member named by its place, its index in the
+/// deployment's dictionary (docs/spec/sync/peers.yaml, Indexed).
+struct Pushed {
+    author: u32,
+    counter: i64,
+    seq: usize,
+    edits: Vec<Edited>,
+}
+
+/// What one landing did on each member: the records the landing itself folded again (the jump,
+/// and every record a newly indexed member's records name), then those an own release and a
+/// placed release folded again, by the records each released.
+#[derive(Default)]
+struct Released {
+    window: Vec<Value>,
+    landed: u64,
+    own: u64,
+    placed: u64,
+    landing_refolds: u64,
+    own_refolds: u64,
+    placed_refolds: u64,
+}
+
+/// The deployment folds `batch` and every member lands it as one transition does: the status
+/// names each landed author's index, the chunks land, its own records leave and its placed ones
+/// are retracted; then `refused`'s records the deployment refused, which their author refuses
+/// and every other member retracts unfolded. `late`: the chunks land a transition before the
+/// status, so each member first shows them under the indexes it knew, each view of that window
+/// kept in `window`.
+fn land(
+    peers: &mut [Member],
+    hosted: &mut Hosted,
+    batch: &[&Pushed],
+    indexed: &BTreeSet<u32>,
+    refused: &[&Pushed],
+    late: bool,
+) -> Out<Released> {
+    let records: Vec<(u32, i64, Vec<Edited>)> = batch
+        .iter()
+        .map(|pushed| (pushed.author, pushed.counter, pushed.edits.clone()))
+        .collect();
+    let heads = hosted.fold(&records)?;
+    let mut released = Released::default();
+    for (me, member) in peers.iter_mut().enumerate() {
+        let me = u32::try_from(me).map_err(|_| "member")?;
+        let containers = member.containers()?;
+        containers.read().map_err(held)?;
+        if late {
+            let own = containers.own;
+            containers.jump(heads.clone(), own).map_err(held)?;
+            released.window.push(containers.read().map_err(held)?);
+        }
+        let before = containers.folds.records;
+        for place in indexed.iter().filter(|place| **place != me) {
+            containers.index(*place, *place);
+        }
+        containers
+            .jump(heads.clone(), indexed.contains(&me).then_some(me))
+            .map_err(held)?;
+        containers.read().map_err(held)?;
+        released.landing_refolds += containers.folds.records - before;
+        let before = containers.folds.records;
+        for pushed in batch.iter().filter(|pushed| pushed.author == me) {
+            containers.forget(pushed.counter);
+            released.own += 1;
+        }
+        containers.read().map_err(held)?;
+        released.own_refolds += containers.folds.records - before;
+        let before = containers.folds.records;
+        for pushed in batch.iter().filter(|pushed| pushed.author != me) {
+            containers.retract(pushed.author, pushed.counter);
+            released.placed += 1;
+        }
+        for pushed in refused {
+            if pushed.author == me {
+                member.field.refuse(pushed.counter).map_err(held)?;
+            } else {
+                member.containers()?.retract(pushed.author, pushed.counter);
+                released.placed += 1;
+            }
+        }
+        let containers = member.containers()?;
+        containers.read().map_err(held)?;
+        released.placed_refolds += containers.folds.records - before;
+    }
+    released.landed = batch.len() as u64;
+    Ok(released)
+}
+
+fn row(name: &str, members: usize, records: usize, start: u32) -> Out<Json> {
+    let mut random = Random::new(start);
+    let kind = kind_of(name);
+    let mut peers = Vec::with_capacity(members);
+    for me in 0..members {
+        let mut field = Field::seed(&kind, None).map_err(held)?;
+        field.name(Some(u32::try_from(me).map_err(|_| "member")?));
+        peers.push(Member {
+            field,
+            stamp: 0,
+            placed: vec![0; members],
+            inbox: Vec::new(),
+            answered: vec![false; members],
+        });
+    }
+    let mut hosted = Hosted::new(peers.first_mut().ok_or("a member")?.containers()?);
+    let mut sent: Vec<Vec<Sent>> = (0..members).map(|_| Vec::new()).collect();
+    let mut effects: BTreeMap<(usize, i64), Effect> = BTreeMap::new();
+    let mut held_back = BTreeMap::new();
+    let (mut row_bytes, mut ops) = (0usize, 0usize);
+    let mut counts = Counts::default();
+    for index in 0..records {
+        let me = random.below(members);
+        let unique = u32::try_from(index + 1).map_err(|_| "records")?;
+        let member = peers.get_mut(me).ok_or("a member")?;
+        let (counter, effect) = author(name, &mut member.field, &mut random, unique)?;
+        if let Some(counter) = counter {
+            member.stamp += 1;
+            let stamp = member.stamp;
+            member.field.stamped(counter, stamp);
+            let place = u32::try_from(me).map_err(|_| "member")?;
+            let rows = member
+                .field
+                .framed(counter, place)
+                .map_err(held)?
+                .ok_or("a written record is not keyed")?;
+            row_bytes += rows.len();
+            ops += member
+                .containers()?
+                .records
+                .get(&counter)
+                .map_or_default(|record| {
+                    record
+                        .edits
+                        .iter()
+                        .map(|edited| edited.ops.len())
+                        .sum::<usize>()
+                });
+            let seen = member.placed.clone();
+            let frames = sent.get_mut(me).ok_or("a member")?;
+            let seq = frames.len();
+            frames.push(Sent {
+                stamp,
+                counter,
+                rows,
+                seen,
+            });
+            if let Some(placed) = member.placed.get_mut(me) {
+                *placed += 1;
+            }
+            effects.insert((me, counter), effect);
+            for (other, peer) in peers.iter_mut().enumerate() {
+                if other != me {
+                    peer.inbox.push((me, seq));
+                }
+            }
+        }
+        deliver(
+            &mut peers,
+            &sent,
+            &mut held_back,
+            &mut random,
+            false,
+            &mut counts,
+        )?;
+    }
+    deliver(
+        &mut peers,
+        &sent,
+        &mut held_back,
+        &mut random,
+        true,
+        &mut counts,
+    )?;
+    for (me, member) in peers.iter_mut().enumerate() {
+        for (author, answered) in member.answered.iter_mut().enumerate() {
+            if author != me && !*answered {
+                *answered = true;
+                let place = u32::try_from(author).map_err(|_| "member")?;
+                member.field.decide(place, None).map_err(held)?;
+            }
+        }
+    }
+    let undelivered: usize = peers.iter().map(|member| member.inbox.len()).sum();
+    let mut hidden = 0;
+    for member in &mut peers {
+        hidden += member
+            .containers()?
+            .foreign
+            .values()
+            .filter(|record| record.hidden)
+            .count();
+    }
+    let (mut folded, mut below, mut reverted) = (0u64, 0u64, 0u64);
+    for member in &mut peers {
+        let folds = &member.containers()?.folds;
+        folded += folds.records;
+        below += folds.late;
+        reverted += folds.reverted;
+    }
+    let (shown, placed_views) = views(&mut peers)?;
+    let placed_audit = audit(name, &shown, &effects, &|_, _| false);
+    let witness = peers.get_mut(1).ok_or("a member")?.containers()?;
+    let (mut opened, stored_bytes) = reopened(
+        witness,
+        kind_of(name),
+        &format!("{name}-{members}-{records}"),
+    )?;
+    let reopened_same = [
+        opened.read().map_err(held)? == witness.read().map_err(held)?,
+        opened.foreign.keys().eq(witness.foreign.keys()),
+        opened.records.keys().eq(witness.records.keys()),
+    ];
+    let stored_placed = opened.foreign.len();
+    let refused = u32::try_from(1 % members).map_err(|_| "member")?;
+    let seen = sent
+        .iter()
+        .enumerate()
+        .filter(|(author, _)| u32::try_from(*author).ok() != Some(refused))
+        .flat_map(|(_, frames)| frames.iter())
+        .filter_map(|frame| frame.seen.get(refused as usize).copied())
+        .max()
+        .unwrap_or(0);
+    let late = members - 1;
+    let mut indexed: BTreeSet<u32> = BTreeSet::new();
+    let mut landings = Vec::new();
+    let mut window = [0; 4];
+    let mut tail = Vec::new();
+    let mut waited = 0;
+    let mut stuck = 0;
+    for round in 0..records {
+        let mut order: Vec<usize> = (0..members).collect();
+        for k in (1..order.len()).rev() {
+            order.swap(k, random.below(k + 1));
+        }
+        let mut batch = Vec::new();
+        let mut unsent = 0;
+        for &me in &order {
+            let member = peers.get_mut(me).ok_or("a member")?;
+            member
+                .field
+                .mint(usize::MAX, writer(me), storage::held::Pair::default())
+                .map_err(held)?;
+            let unsent_here: Vec<i64> = member
+                .containers()?
+                .records
+                .iter()
+                .filter(|(_, record)| record.phase != Phase::Sent)
+                .map(|(counter, _)| *counter)
+                .collect();
+            let left = unsent_here.len();
+            if round == 0 && me == late {
+                unsent += left;
+                continue;
+            }
+            let mut take = 0;
+            for counter in unsent_here {
+                if member.field.stands(counter).map_err(held)? {
+                    break;
+                }
+                take += 1;
+            }
+            let pushed = member.containers()?.send(take);
+            waited += usize::from(pushed.len() < left);
+            unsent += left - pushed.len();
+            let place = u32::try_from(me).map_err(|_| "member")?;
+            let frames = sent.get(me).ok_or("a member")?;
+            for (counter, mut edits) in pushed {
+                let seq = frames
+                    .iter()
+                    .position(|frame| frame.counter == counter)
+                    .ok_or("a framed record")?;
+                for other in 0..u32::try_from(members).map_err(|_| "members")? {
+                    reindexed(&mut edits, other, other);
+                }
+                batch.push(Pushed {
+                    author: place,
+                    counter,
+                    seq,
+                    edits,
+                });
+            }
+        }
+        if batch.is_empty() && round > 0 {
+            stuck = unsent;
+            break;
+        }
+        let (refusing, folding): (Vec<Pushed>, Vec<Pushed>) = batch
+            .into_iter()
+            .partition(|pushed| pushed.author == refused && pushed.seq >= seen);
+        indexed.extend(folding.iter().map(|pushed| pushed.author));
+        let folding: Vec<&Pushed> = folding.iter().collect();
+        let refusing_refs: Vec<&Pushed> = refusing.iter().collect();
+        let landed = land(
+            &mut peers,
+            &mut hosted,
+            &folding,
+            &indexed,
+            &refusing_refs,
+            round == 1,
+        )?;
+        for (sum, each) in window
+            .iter_mut()
+            .zip(audit(name, &landed.window, &effects, &|_, _| false))
+        {
+            *sum += each;
+        }
+        tail.extend(
+            refusing
+                .iter()
+                .map(|pushed| (pushed.author as usize, pushed.counter)),
+        );
+        landings.push(landed);
+        if unsent == 0 {
+            break;
+        }
+    }
+    let (shown, landed_views) = views(&mut peers)?;
+    let refusals: BTreeSet<(usize, i64)> = tail.iter().copied().collect();
+    let landed_audit = audit(name, &shown, &effects, &|author, counter| {
+        refusals.contains(&(author, counter))
+    });
+    let sum = |each: &dyn Fn(&Released) -> u64| landings.iter().map(each).sum::<u64>();
+    let mut pending = 0;
+    for member in &mut peers {
+        let containers = member.containers()?;
+        pending += containers.records.len() + containers.foreign.len();
+    }
+    let placements = (records * (members - 1)) as u64;
+    let per = |n: u64, d: u64| ((n as f64 / d.max(1) as f64) * 100.0).round() / 100.0;
+    let audited = |[duplicated, resurrected, lost, miscounted]: [usize; 4]| {
+        json!({
+            "duplicated": duplicated,
+            "resurrected": resurrected,
+            "lost": lost,
+            "miscounted": miscounted,
+        })
+    };
+    Ok(json!({
+        "held": "session",
+        "kind": name,
+        "members": members,
+        "records": records,
+        "seed": start,
+        "placed": audited(placed_audit),
+        "placedViews": placed_views,
+        "rounds": landings.len(),
+        "roundsWaited": waited,
+        "stuck": stuck,
+        "lateStatusWindow": audited(window),
+        "landed": audited(landed_audit),
+        "landedViews": landed_views,
+        "pendingAfter": pending,
+        "undelivered": undelivered,
+        "unplaced": counts.unplaced,
+        "heldOut": counts.held_out,
+        "hiddenAfter": hidden,
+        "placedBelow": counts.late,
+        "folds/placement": per(folded, placements),
+        "lateFolds": below,
+        "reverted/late": per(reverted, below),
+        "placeBytes/placement": per(counts.allocated, placements),
+        "placeBlocks/placement": per(counts.blocks, placements),
+        "reopenedSame": reopened_same,
+        "storedPlaced": stored_placed,
+        "storedBytes/record": per(stored_bytes as u64, (stored_placed + opened.records.len()) as u64),
+        "rowBytes/record": per(row_bytes as u64, records as u64),
+        "rowBytes/op": per(row_bytes as u64, ops as u64),
+        "refolds/landed": per(sum(&|each| each.landing_refolds), sum(&|each| each.landed) * members as u64),
+        "ownReleased": sum(&|each| each.own),
+        "refolds/ownRelease": per(sum(&|each| each.own_refolds), sum(&|each| each.own)),
+        "placedReleased": sum(&|each| each.placed),
+        "refolds/placedRelease": per(sum(&|each| each.placed_refolds), sum(&|each| each.placed)),
+        "refused": tail.len(),
+    }))
+}
+
+/// How member 0's record reaches member 1 in the release row.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Case {
+    /// The frame is placed, then the deployment folds the record.
+    Folded,
+    /// The frame is placed, then the deployment refuses the record's push.
+    Refused,
+    /// Member 0's writer rotated before it wrote the record: its frame names the fresh writer
+    /// and the record under it, and the retired writer's status still stands.
+    RotatedBeforeFrame,
+    /// Member 0's writer rotated after the frame went and before the push, which moved the
+    /// record to the fresh writer under another counter.
+    RotatedAfterFrame,
+    /// The deployment folded the record and member 1 landed the chunks before the frame
+    /// arrived, member 1 having answered member 0's status at those chunks.
+    FoldedBeforeFrame,
+    /// As `FoldedBeforeFrame`, with no status of member 0 answered at member 1 yet.
+    FoldedBeforeFrameUnanswered,
+}
+
+impl Case {
+    const ALL: [Self; 6] = [
+        Self::Folded,
+        Self::Refused,
+        Self::RotatedBeforeFrame,
+        Self::RotatedAfterFrame,
+        Self::FoldedBeforeFrame,
+        Self::FoldedBeforeFrameUnanswered,
+    ];
+
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Folded => "folded",
+            Self::Refused => "refused",
+            Self::RotatedBeforeFrame => "rotated before the frame",
+            Self::RotatedAfterFrame => "rotated after the frame, before the push",
+            Self::FoldedBeforeFrame => "folded before the frame, status answered",
+            Self::FoldedBeforeFrameUnanswered => "folded before the frame, status unanswered",
+        }
+    }
+
+    const fn folded_first(self) -> bool {
+        matches!(
+            self,
+            Self::FoldedBeforeFrame | Self::FoldedBeforeFrameUnanswered
+        )
+    }
+}
+
+/// docs/spec/sync/peers.yaml, Released: member 1 holds member 0's one record of `name`, pending
+/// on the status of the writer and record its frame named, held out of the view until member 0's
+/// status is answered here. Every view member 1 shows is counted against the record's: a view
+/// that is neither the record's nor the one without it is a double render (a count 2), and one
+/// without it after one with it, other than a refusal's last, a gap. The live view at the end is
+/// compared with a reopen's refold.
+fn release(name: &str, case: Case) -> Out<Json> {
+    const NAME: &str = "f";
+    let kind = kind_of(name);
+    let mut author = Field::seed(&kind, None).map_err(held)?;
+    author.name(Some(0));
+    let mut random = Random::new(7);
+    let (counter, _) = self::author(name, &mut author, &mut random, 1)?;
+    let counter = counter.ok_or("a record")?;
+    author.stamped(counter, 1);
+    let rows = author
+        .framed(counter, 0)
+        .map_err(held)?
+        .ok_or("a framed record")?;
+    let shown_by_author = author.read().map_err(held)?;
+    let (retired, fresh) = (writer(0), writer(2));
+    let (framed, record) = if case == Case::RotatedBeforeFrame {
+        (fresh, 0)
+    } else {
+        (retired, 5)
+    };
+    let (pusher, pushed_record) = match case {
+        Case::RotatedBeforeFrame | Case::RotatedAfterFrame => (fresh, 0),
+        _ => (retired, 5),
+    };
+    let mut scratch = Field::seed(&kind, None).map_err(held)?;
+    scratch.name(Some(1));
+    scratch.decide(0, None).map_err(held)?;
+    scratch
+        .place((0, framed), counter, 1, record + 1, &rows)
+        .map_err(held)?;
+    let placed_record = scratch
+        .containers_mut()
+        .ok_or("a kind")?
+        .foreign
+        .values()
+        .next()
+        .map(|record| record.edits.clone())
+        .ok_or("a placed record")?;
+    let mut field = Field::seed(&kind, None).map_err(held)?;
+    field.name(Some(1));
+    let mut hosted = Hosted::new(field.containers_mut().ok_or("a kind")?);
+    let empty = field.read().map_err(held)?;
+    let pusher_index = u32::from(pusher == fresh);
+    let mut fields = Fields::new();
+    fields.insert(NAME.to_owned(), field);
+    let mut device = Held::new(writer(1));
+    device.hold(NAME);
+    let unstarted = Transition {
+        ts: 1,
+        chunks: vec![(
+            NAME.to_owned(),
+            Chunks::Unstarted {
+                page: Page {
+                    row: None,
+                    digest: 0,
+                },
+            },
+        )],
+        ..Transition::default()
+    };
+    device
+        .transition(&mut fields, unstarted)
+        .map_err(|e| e.to_string())?;
+    let read = |fields: &mut Fields| -> Out<Value> {
+        fields.get_mut(NAME).ok_or("a field")?.read().map_err(held)
+    };
+    let mut shown = vec![read(&mut fields)?];
+    let mut ts = 1;
+    if case.folded_first() {
+        hosted.fold(&[(pusher_index, counter, placed_record.clone())])?;
+        ts += 1;
+        let landed = Transition {
+            ts,
+            chunks: vec![(NAME.to_owned(), answered(&hosted, None, 2)?)],
+            ..Transition::default()
+        };
+        device
+            .transition(&mut fields, landed)
+            .map_err(|e| e.to_string())?;
+        if case == Case::FoldedBeforeFrame {
+            let field = fields.get_mut(NAME).ok_or("a field")?;
+            field.index(0, pusher_index);
+            field.decide(0, Some(pushed_record)).map_err(held)?;
+        }
+        shown.push(read(&mut fields)?);
+    }
+    let placed = fields
+        .get_mut(NAME)
+        .ok_or("a field")?
+        .place((0, framed), counter, 1, record + 1, &rows)
+        .map_err(held)?;
+    if placed {
+        device.placed(vec![PlacedHeld {
+            field: NAME.to_owned(),
+            author: 0,
+            counter,
+            writer: framed,
+            record,
+        }]);
+    }
+    shown.push(read(&mut fields)?);
+    let asked: Vec<bool> = device
+        .wanted()
+        .status
+        .iter()
+        .map(|(writer, _, _)| *writer == framed)
+        .collect();
+    let mut answer = |fields: &mut Fields,
+                      device: &mut Held,
+                      hosted: &Hosted,
+                      status: Option<Status>,
+                      admission: Admission,
+                      chunks: bool|
+     -> Out<()> {
+        ts += 1;
+        let transition = Transition {
+            ts,
+            chunks: if chunks {
+                vec![(NAME.to_owned(), answered(hosted, None, 2)?)]
+            } else {
+                Vec::new()
+            },
+            status: vec![(framed, NAME.to_owned(), status, admission)],
+            current: if chunks {
+                Vec::new()
+            } else {
+                vec![NAME.to_owned()]
+            },
+            ..Transition::default()
+        };
+        device
+            .transition(fields, transition)
+            .map(drop)
+            .map_err(|e| e.to_string())
+    };
+    let framed_pushes = framed == pusher;
+    if case.folded_first() {
+        if placed {
+            answer(
+                &mut fields,
+                &mut device,
+                &hosted,
+                None,
+                Admission {
+                    ready: Some(pushed_record),
+                    index: Some(pusher_index),
+                },
+                false,
+            )?;
+            shown.push(read(&mut fields)?);
+        }
+    } else {
+        let before = (case == Case::RotatedBeforeFrame).then_some(4);
+        answer(
+            &mut fields,
+            &mut device,
+            &hosted,
+            None,
+            Admission {
+                ready: before.filter(|_| !framed_pushes),
+                index: None,
+            },
+            false,
+        )?;
+        shown.push(read(&mut fields)?);
+        answer(
+            &mut fields,
+            &mut device,
+            &hosted,
+            framed_pushes.then_some(Status {
+                counter,
+                through: None,
+            }),
+            Admission::default(),
+            false,
+        )?;
+        shown.push(read(&mut fields)?);
+        if case != Case::Refused {
+            hosted.fold(&[(pusher_index, counter, placed_record)])?;
+        }
+        let decided = framed_pushes.then_some(pushed_record);
+        let index = (framed_pushes && case != Case::Refused).then_some(pusher_index);
+        answer(
+            &mut fields,
+            &mut device,
+            &hosted,
+            None,
+            Admission {
+                ready: decided.or(Some(4)),
+                index,
+            },
+            case != Case::Refused,
+        )?;
+        shown.push(read(&mut fields)?);
+    }
+    let after = read(&mut fields)?;
+    let containers = fields
+        .get_mut(NAME)
+        .and_then(Field::containers_mut)
+        .ok_or("a kind")?;
+    let (mut opened, _) = reopened(containers, kind_of(name), &format!("release-{name}"))?;
+    let refolded = opened.read().map_err(held)?;
+    let pending = fields.get(NAME).is_some_and(Field::pending)
+        || fields
+            .get_mut(NAME)
+            .and_then(Field::containers_mut)
+            .is_some_and(|containers| !containers.foreign.is_empty());
+    let expected = if case == Case::Refused {
+        &empty
+    } else {
+        &shown_by_author
+    };
+    let doubled = shown
+        .iter()
+        .filter(|view| **view != empty && **view != shown_by_author)
+        .count();
+    let first = shown.iter().position(|view| *view == shown_by_author);
+    let gaps = first.map_or_default(|first| {
+        shown
+            .iter()
+            .enumerate()
+            .skip(first)
+            .filter(|(at, view)| {
+                **view == empty && !(case == Case::Refused && *at + 1 == shown.len())
+            })
+            .count()
+    });
+    Ok(json!({
+        "held": "release",
+        "kind": name,
+        "case": case.name(),
+        "placed": placed,
+        "askedFramedWriter": asked,
+        "shown": shown.iter().map(|view| format!("{view:?}")).collect::<Vec<_>>(),
+        "doubleRenders": doubled,
+        "gaps": gaps,
+        "wrongAfter": usize::from(after != *expected),
+        "pendingAfter": pending,
+        "refoldedSame": after == refolded,
+        "refolded": format!("{refolded:?}"),
+    }))
+}
+
+pub(super) fn run(
+    red: &mut Vec<String>,
+    only: Option<&str>,
+    size: Option<usize>,
+    count: Option<usize>,
+) -> Out<()> {
+    for name in KINDS {
+        if only.is_some_and(|only| only != name) {
+            continue;
+        }
+        for members in [2, 8] {
+            if size.is_some_and(|size| size != members) {
+                continue;
+            }
+            for records in [1000, 10_000] {
+                if count.is_some_and(|count| count != records) {
+                    continue;
+                }
+                let line = row(name, members, records, 17)?;
+                println!("{line}");
+                let mut wrong = Vec::new();
+                for phase in ["placed", "landed"] {
+                    for key in ["duplicated", "resurrected", "lost", "miscounted"] {
+                        if line[phase][key] != json!(0) {
+                            wrong.push(format!("{phase} {key} {}", line[phase][key]));
+                        }
+                    }
+                }
+                for key in ["placedViews", "landedViews"] {
+                    if line[key] != json!(1) {
+                        wrong.push(format!("{key} {}", line[key]));
+                    }
+                }
+                for key in [
+                    "undelivered",
+                    "unplaced",
+                    "hiddenAfter",
+                    "pendingAfter",
+                    "stuck",
+                ] {
+                    if line[key] != json!(0) {
+                        wrong.push(format!("{key} {}", line[key]));
+                    }
+                }
+                if line["reopenedSame"] != json!([true, true, true]) {
+                    wrong.push("a reopen reads another view or other placed records".to_owned());
+                }
+                if line["refolds/placedRelease"].as_f64() > line["refolds/ownRelease"].as_f64() {
+                    wrong.push("a placed release folds more than an own one".to_owned());
+                }
+                if !wrong.is_empty() {
+                    red.push(format!(
+                        "session {name} {members}x{records}: {}",
+                        wrong.join(", ")
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// docs/spec/sync/peers.yaml, Indexed: member 1's own record stands on member 0's placed
+/// record (a list item after it, a set element of it removed, a tree child under it), and the
+/// deployment then refuses member 0's push, so member 1 retracts it with no index of member 0
+/// known and no placed record of it left. Whether member 1's record then waits, and what the
+/// deployment's fold of it does when it goes: applied (the deployment shows the items member 1
+/// shows), refused with its typed refusal, or dropped with no refusal, the items differing.
+fn dangling(name: &str) -> Out<Json> {
+    let kind = kind_of(name);
+    let mut author = Field::seed(&kind, None).map_err(held)?;
+    author.name(Some(0));
+    let mut random = Random::new(11);
+    let (counter, _) = self::author(name, &mut author, &mut random, 1)?;
+    let counter = counter.ok_or("a record")?;
+    author.stamped(counter, 1);
+    let rows = author
+        .framed(counter, 0)
+        .map_err(held)?
+        .ok_or("a framed record")?;
+    let mut field = Field::seed(&kind, None).map_err(held)?;
+    field.name(Some(1));
+    field.decide(0, None).map_err(held)?;
+    field
+        .place((0, writer(0)), counter, 1, 1, &rows)
+        .map_err(held)?;
+    let placed = field.read().map_err(held)?;
+    let leaf = |v: i64| {
+        let mut node = Object::with_capacity(2);
+        node.insert("children", Value::Array(Vec::new()));
+        node.insert("v", Value::Int64(v));
+        node
+    };
+    let written = match (name, &placed) {
+        ("set", _) => Value::Array(Vec::new()),
+        ("tree", Value::Array(roots)) => {
+            let mut roots = roots.clone();
+            if let Some(Value::Object(root)) = roots.first_mut() {
+                root.insert("children", Value::Array(vec![Value::Object(leaf(2))]));
+            }
+            Value::Array(roots)
+        }
+        (_, Value::Array(values)) => {
+            let mut values = values.clone();
+            values.push(Value::Int64(2));
+            Value::Array(values)
+        }
+        _ => return Err("a list view".to_owned()),
+    };
+    let version = field.sequence();
+    let own = field
+        .write(&written, version, 0, Mutation::default())
+        .map_err(held)?
+        .ok_or("an own record")?;
+    let shown = field.read().map_err(held)?;
+    let stood = field.stands(own).map_err(held)?;
+    field.retract(0, counter);
+    let retracted = field.read().map_err(held)?;
+    field
+        .mint(8, writer(1), storage::held::Pair::default())
+        .map_err(held)?;
+    let containers = field.containers_mut().ok_or("a kind")?;
+    let waits = containers.stands(own).map_err(held)?;
+    let sent = if waits {
+        Vec::new()
+    } else {
+        containers.send(8)
+    };
+    let unindexed = format!("{sent:?}").contains(&format!("Index({})", 1_u32 << 31));
+    let mut hosted = Hosted::new(
+        Field::seed(&kind, None)
+            .map_err(held)?
+            .containers_mut()
+            .ok_or("a kind")?,
+    );
+    let records: Vec<(u32, i64, Vec<Edited>)> = sent
+        .into_iter()
+        .map(|(counter, mut edits)| {
+            reindexed(&mut edits, 1, 1);
+            (1, counter, edits)
+        })
+        .collect();
+    let (outcome, deployed) = if waits {
+        ("waits", None)
+    } else {
+        match hosted.fold(&records) {
+            Err(error) if error.contains("refused") => ("refused", None),
+            Err(error) => return Err(error),
+            Ok(heads) => {
+                let mut observer = Field::seed(&kind, None).map_err(held)?;
+                observer.name(Some(2));
+                let containers = observer.containers_mut().ok_or("a kind")?;
+                containers.jump(heads, None).map_err(held)?;
+                let view = containers.read().map_err(held)?;
+                let same = items(name, &view) == items(name, &retracted);
+                (if same { "applied" } else { "dropped" }, Some(view))
+            }
+        }
+    };
+    Ok(json!({
+        "held": "dangling",
+        "kind": name,
+        "own": own,
+        "placed": format!("{placed:?}"),
+        "shown": format!("{shown:?}"),
+        "retracted": format!("{retracted:?}"),
+        "stoodWhilePlaced": stood,
+        "namesUnindexedMember": unindexed,
+        "outcome": outcome,
+        "deployed": deployed.map(|view| format!("{view:?}")),
+    }))
+}
+
+pub(super) fn released(red: &mut Vec<String>) -> Out<()> {
+    for name in ["list", "set", "tree"] {
+        let line = dangling(name)?;
+        println!("{line}");
+        if line["outcome"] == json!("dropped") {
+            red.push(format!(
+                "dangling {name}: the deployment dropped the own record"
+            ));
+        }
+    }
+    for name in ["count", "set", "map"] {
+        for case in Case::ALL {
+            let line = release(name, case)?;
+            println!("{line}");
+            if case == Case::RotatedAfterFrame {
+                continue;
+            }
+            let label = case.name();
+            for key in ["doubleRenders", "gaps", "wrongAfter"] {
+                if line[key] != json!(0) {
+                    red.push(format!("release {name} {label}: {key} {}", line[key]));
+                }
+            }
+            if line["pendingAfter"] != json!(false) {
+                red.push(format!("release {name} {label}: still pending"));
+            }
+            if line["refoldedSame"] != json!(true) {
+                red.push(format!(
+                    "release {name} {label}: the live view is not the refold"
+                ));
+            }
+        }
+    }
+    Ok(())
+}

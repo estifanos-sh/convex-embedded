@@ -821,6 +821,7 @@ fn run(config: &Run) -> Out<serde_json::Value> {
                             }
                         }
                     }
+                    Effect::Pending { .. } => {}
                 }
             }
         }
@@ -1474,6 +1475,7 @@ fn early() -> Out<serde_json::Value> {
         inserts: Vec::new(),
         fields: Vec::new(),
         held: Vec::new(),
+        writer: None,
         images: Vec::new(),
         unset: Vec::new(),
     };
@@ -1724,6 +1726,7 @@ fn wrote((author, counter, stamp): (u32, u64, u64), id: &str, fields: &[(&str, V
         inserts: Vec::new(),
         fields: Vec::new(),
         held: Vec::new(),
+        writer: None,
         images: vec![Image::Value {
             table: DOCS.to_owned(),
             row_id: id.to_owned(),
@@ -3005,7 +3008,8 @@ fn shared() -> Out<serde_json::Value> {
                         Effect::Refuse { .. }
                         | Effect::Close { .. }
                         | Effect::Held { .. }
-                        | Effect::Resolve { .. } => {}
+                        | Effect::Resolve { .. }
+                        | Effect::Pending { .. } => {}
                     }
                 }
             }

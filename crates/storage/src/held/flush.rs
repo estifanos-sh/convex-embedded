@@ -16,6 +16,7 @@ use sequence::chunk::text::{Seg, Text, count};
 use value::{Reader, Refusal, Writer as Bytes};
 
 use super::Chars;
+use super::record::Dot;
 use super::saved::{Kept, Saved};
 use super::view::{Handle, State, lost};
 use crate::error::StorageError;
@@ -134,7 +135,7 @@ pub fn unmapped(bytes: &[u8]) -> Result<Map, StorageError> {
 pub struct Flush {
     pub head: Vec<u8>,
     pub docs: Vec<(u32, Doc, Inc, Option<Vec<u8>>)>,
-    pub records: Vec<(i64, Option<Vec<u8>>)>,
+    pub records: Vec<(Dot, Option<Vec<u8>>)>,
 }
 
 /// A held field's entries as its store read them.
@@ -142,7 +143,7 @@ pub struct Flush {
 pub struct Stored {
     pub head: Vec<u8>,
     pub docs: Vec<(u32, Doc, Inc, Vec<u8>)>,
-    pub records: Vec<(i64, Vec<u8>)>,
+    pub records: Vec<(Dot, Vec<u8>)>,
 }
 
 /// What the field changed that its store does not hold yet, and what finds the records a change
@@ -312,7 +313,7 @@ impl Chars {
                 }
                 None => None,
             };
-            flush.records.push((counter, bytes));
+            flush.records.push((Dot::own(counter), bytes));
         }
         Ok(flush)
     }

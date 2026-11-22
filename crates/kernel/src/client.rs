@@ -183,6 +183,11 @@ impl Client {
         self.driver.list(now, listing);
     }
 
+    /// docs/spec/sync/peers.yaml, Released
+    pub(crate) fn placed(&mut self, now: Time, held: Vec<storage::PlacedHeld>) {
+        self.driver.placed(now, held);
+    }
+
     /// docs/spec/sync/peers.yaml, Return
     pub(crate) fn share(&mut self, now: Time, below: Option<u64>, asked: Option<u64>) {
         self.driver.share(now, below, asked);

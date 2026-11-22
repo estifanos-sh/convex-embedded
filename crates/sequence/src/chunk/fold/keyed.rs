@@ -7,7 +7,7 @@ use value::Value;
 use crate::error::Error;
 
 use super::super::directory::Seats;
-use super::super::keyed::{Act, Shelf, Slots, plan};
+use super::super::keyed::{Act, Shelf, Slots, Stood, plan};
 use super::super::op::Op;
 use super::{Bound, Doc, Fold, Inc, unkinded};
 
@@ -82,6 +82,49 @@ impl Fold<'_> {
         }
         self.tally(docs);
         Ok(())
+    }
+
+    /// The entries `op` names as the fold holds them now, by name: what takes a keyed container
+    /// back over it.
+    pub fn entries(&mut self, op: &Op) -> Result<Vec<Stood>, Error> {
+        let Op::Keyed { path, edit } = op else {
+            return Err(unkinded(self.content));
+        };
+        let plan = plan(&self.kind, path, edit)?;
+        let mut docs = FxHashSet::default();
+        let mut names: Vec<Vec<u8>> = plan.heads.into_iter().map(|(name, _)| name).collect();
+        let mut out = Vec::new();
+        match plan.act {
+            Act::Put(name, _) | Act::Sum(name, _) | Act::Take(name) => names.push(name),
+            Act::Strip(prefix) => {
+                let mut number = self.directory.find(&prefix)?;
+                loop {
+                    let slots = self.load_slots(number, &mut docs)?;
+                    let from = slots
+                        .entries
+                        .partition_point(|slot| slot.name.as_slice() < prefix.as_slice());
+                    out.extend(
+                        slots
+                            .entries
+                            .get(from..)
+                            .unwrap_or_default()
+                            .iter()
+                            .take_while(|slot| slot.name.starts_with(&prefix))
+                            .map(|slot| (slot.name.clone(), Some(slot.value.clone()))),
+                    );
+                    let Some(after) = self.directory.after(number, &prefix) else {
+                        break;
+                    };
+                    number = after;
+                }
+            }
+            Act::None => {}
+        }
+        for name in names {
+            let value = self.file(&name, &mut docs)?.get(&name).cloned();
+            out.push((name, value));
+        }
+        Ok(out)
     }
 
     /// The chunk that holds `name`, read once a fold.

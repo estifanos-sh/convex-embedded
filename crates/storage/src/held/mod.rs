@@ -14,6 +14,7 @@ mod flush;
 pub(crate) mod paged;
 mod record;
 mod saved;
+mod session;
 mod undo;
 mod view;
 
@@ -39,6 +40,7 @@ pub use record::{
     Anchor, Delete, Dot, Insert, Mutation, Pair, Phase, Place, Record, Target, Version,
 };
 pub use saved::{Kept, Saved};
+pub use session::reindexed;
 pub use view::{Cell, Count, Handle, Keyed, Piece, State, View};
 
 use crate::error::StorageError;

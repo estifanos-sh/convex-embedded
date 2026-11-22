@@ -40,6 +40,8 @@ pub(crate) struct Session {
     carrying: Vec<Carry>,
     /// Those the driver holds and has not answered.
     pushing: BTreeSet<(u32, u64)>,
+    /// The held records placement filed since the driver last took them.
+    pending: Vec<storage::PlacedHeld>,
     /// The reason of the latest link refused, cleared when a link opens.
     pub(crate) refused: Option<&'static str>,
 }
@@ -70,6 +72,7 @@ impl Session {
             resolving: Vec::new(),
             carrying: Vec::new(),
             pushing: BTreeSet::new(),
+            pending: Vec::new(),
             refused: None,
         })
     }
@@ -119,6 +122,13 @@ impl Session {
     pub(crate) fn resolving(&mut self, outbox: &mut Outbox) -> Vec<(String, String)> {
         self.drain(outbox);
         std::mem::take(&mut self.resolving)
+    }
+
+    /// docs/spec/sync/peers.yaml, Released: the held records placement filed since this was last
+    /// asked, which the driver holds pending on their authors' pushes.
+    pub(crate) fn pending(&mut self, outbox: &mut Outbox) -> Vec<storage::PlacedHeld> {
+        self.drain(outbox);
+        std::mem::take(&mut self.pending)
     }
 
     /// docs/spec/sync/peers.yaml, Dialed: dials each of `wanted` this end holds no link and no
@@ -399,6 +409,7 @@ impl Session {
                 }
                 Effect::Held { rows } => self.placed.extend(rows),
                 Effect::Resolve { inserts } => self.resolving.extend(inserts),
+                Effect::Pending { held } => self.pending.extend(held),
             }
         }
         let through = self.links.through(self.me);

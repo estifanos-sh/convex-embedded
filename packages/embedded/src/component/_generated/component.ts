@@ -304,8 +304,12 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       status: FunctionReference<
         "query",
         "internal",
-        { field: string; writer: string },
-        null | { counter: number; through?: number },
+        { field: string; record?: number; writer: string },
+        {
+          index?: number;
+          ready?: number;
+          status: null | { counter: number; through?: number };
+        },
         Name
       >;
       tabled: FunctionReference<

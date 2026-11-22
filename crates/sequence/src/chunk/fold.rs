@@ -341,12 +341,22 @@ pub struct Folded {
     pub met: usize,
 }
 
+/// An item as a fold holds it: its key, its value and a tree node's parent.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Standing {
+    pub key: Span,
+    pub item: Item,
+    pub parent: Option<ItemId>,
+}
+
 /// What a record of a tree changed, as it stood before, so a record past Depth is put back whole:
 /// each change of a chunk in order, and each item's entry and what was kept for it before the
 /// record first changed them, by the index chunk that holds them.
 #[derive(Default)]
 struct Journal {
     patches: Vec<Patch>,
+    /// A text's chunks as they stood before the record first changed each.
+    chunks: FxHashMap<Inc, Chunk>,
     entries: Vec<(Inc, ItemId, Option<Placed>, Option<Kept>)>,
     named: FxHashSet<ItemId>,
     changed: Vec<Inc>,
@@ -667,6 +677,53 @@ impl<'a> Fold<'a> {
         Ok(Some(too_deep(deepest, self.levels)))
     }
 
+    /// One record of a text folded as [`Fold::record`] folds it, answered beside its refusal with
+    /// each chunk it changed as it stood before it: what takes a text back over it.
+    pub fn journaled(
+        &mut self,
+        ops: &[Op],
+        names: &[u32],
+    ) -> Result<(Option<Error>, Vec<Chunk>), Error> {
+        self.journal = Some(Journal::default());
+        let refused = self.record(ops, names);
+        let journal = self.journal.take().unwrap_or_default();
+        Ok((refused?, journal.chunks.into_values().collect()))
+    }
+
+    /// The text chunk `run` names as it stands, kept once a record while one is journaled.
+    fn journal_chunk(&mut self, run: &[El]) -> Result<(), Error> {
+        let Some(journal) = self.journal.as_mut() else {
+            return Ok(());
+        };
+        let inc = inc_of(run)?;
+        if let (std::collections::hash_map::Entry::Vacant(entry), Some(chunk)) =
+            (journal.chunks.entry(inc), self.held.get(&inc))
+        {
+            entry.insert(chunk.clone());
+        }
+        Ok(())
+    }
+
+    /// `id`'s item as the fold holds it now, and what it keeps for the item's put: what takes a
+    /// list or a tree back over a record that moved it (docs/spec/sync/peers.yaml, Placed).
+    pub fn found(&mut self, id: &ItemId) -> Result<(Option<Standing>, Option<Kept>), Error> {
+        let mut docs = FxHashSet::default();
+        let ids = self.shelf(id, &mut docs)?;
+        let kept = ids.awaits(id).cloned();
+        let parent = ids
+            .get(id)
+            .and_then(|placed| placed.node.as_ref())
+            .and_then(|node| node.parent);
+        let Some(key) = self.locate(id, &mut docs)? else {
+            return Ok((None, kept));
+        };
+        let chunk = self.held.get_mut(&inc_of(&key.run)?).ok_or_else(unread)?;
+        let item = chunk
+            .item(&self.router, &key, None)?
+            .map(|item| item.clone());
+        Ok((item.map(|item| Standing { key, item, parent }), kept))
+    }
+
     /// One op of a record by a call whose table `names` gives each place its index, in commit order; a tree's folds by its
     /// record.
     pub fn step(&mut self, op: &Op, names: &[u32]) -> Result<(), Error> {
@@ -695,6 +752,7 @@ impl<'a> Fold<'a> {
                         let (part, after) = from.split_at(cut);
                         from = after;
                         self.held(&piece.run)?;
+                        self.journal_chunk(&piece.run)?;
                         let chunk = self.held.get_mut(&inc_of(&piece.run)?);
                         let seg = Seg::new(piece.run, piece.off, part.to_owned());
                         if let Some(chunk) = chunk {
@@ -710,6 +768,7 @@ impl<'a> Fold<'a> {
                 for span in spans {
                     for piece in self.current(span, names)? {
                         self.held(&piece.run)?;
+                        self.journal_chunk(&piece.run)?;
                         if let Some(chunk) = self.held.get_mut(&inc_of(&piece.run)?) {
                             self.walked += chunk.strike(&self.router, &piece)?;
                         }
@@ -724,6 +783,7 @@ impl<'a> Fold<'a> {
                 for span in spans {
                     for piece in self.current(span, names)? {
                         self.held(&piece.run)?;
+                        self.journal_chunk(&piece.run)?;
                         if let Some(chunk) = self.held.get_mut(&inc_of(&piece.run)?) {
                             self.walked +=
                                 chunk.paint(&self.router, &piece, key, value.as_ref())?;
@@ -740,6 +800,7 @@ impl<'a> Fold<'a> {
                     let writer = author(&resolve(&span.run, names)?);
                     for piece in self.current(span, names)? {
                         self.held(&piece.run)?;
+                        self.journal_chunk(&piece.run)?;
                         let Some(chunk) = self.held.get_mut(&inc_of(&piece.run)?) else {
                             continue;
                         };

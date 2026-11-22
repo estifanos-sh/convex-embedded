@@ -788,6 +788,7 @@ impl Core {
                     }
                     client.share(now, self.peers.below(), self.peers.asked());
                     client.resolve(now, self.peers.resolving(&mut self.outbox));
+                    client.placed(now, self.peers.pending(&mut self.outbox));
                     let (reads, appends) = self.outbox.sealer.wanted();
                     client.keyrings(now, reads, appends);
                     client.run(now, &mut self.outbox, &mut self.watches, frames);
