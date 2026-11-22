@@ -11,7 +11,8 @@ const WHOLE = 32;
 /**
  * The Node and Bun host's secret slot ({@link Rule}): each a file beside the store, readable and
  * writable by its owner alone (mode 0600), written whole apart from it, synced and renamed into
- * place, so a slot is absent or whole, and one that holds a seed is never written again. A read the
+ * place, so a slot is absent or whole, and one that holds a seed is never written again; the copy
+ * a crash left apart is removed by the slot's next read, fill or empty. A read the
  * file system fails for any reason but the file's absence, or one that finds a file of another
  * length, which no fill leaves, is refused `EMBEDDED_STORAGE`, never read empty. What
  * it protects against is the disk's own encryption and the owner's file permissions, nothing more.
@@ -21,6 +22,7 @@ export class FileSlot implements Slot {
   constructor(private readonly store: string) {}
 
   async read(name: string): Promise<Uint8Array | undefined> {
+    await this.unfill(name);
     let bytes: Uint8Array;
     try {
       bytes = new Uint8Array(await readFile(this.path(name)));
@@ -38,6 +40,7 @@ export class FileSlot implements Slot {
 
   async fill(name: string, secret: Uint8Array): Promise<void> {
     const path = this.path(name);
+    await this.unfill(name);
     if ((await this.size(path)) >= WHOLE)
       throw new EmbeddedError("EMBEDDED_STORAGE", "the slot already holds a key");
     const apart = `${path}.filling`;
@@ -59,11 +62,12 @@ export class FileSlot implements Slot {
 
   async empty(name: string): Promise<void> {
     const path = this.path(name);
+    const unfilled = await this.unfill(name);
     try {
       await unlink(path);
     } catch (error) {
-      if (absent(error)) return;
-      throw unavailable(error);
+      if (!absent(error)) throw unavailable(error);
+      if (!unfilled) return;
     }
     const directory = await open(dirname(path), "r");
     try {
@@ -85,6 +89,17 @@ export class FileSlot implements Slot {
         if (file.startsWith(prefix)) await rm(join(directory, file), { force: true });
     } catch (error) {
       if (absent(error)) return;
+      throw unavailable(error);
+    }
+  }
+
+  /** Removes the copy of the slot `name` a crash left apart, answering whether there was one. */
+  private async unfill(name: string): Promise<boolean> {
+    try {
+      await unlink(`${this.path(name)}.filling`);
+      return true;
+    } catch (error) {
+      if (absent(error)) return false;
       throw unavailable(error);
     }
   }

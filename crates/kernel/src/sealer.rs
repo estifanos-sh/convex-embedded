@@ -923,14 +923,17 @@ impl Sealer {
 fn queued(readers: &BTreeMap<String, Readers>, store: &EmbeddedStore, keys: &mut Keys) {
     let envelope = store.remote().envelope();
     let mut images: BTreeMap<(String, String), Value> = BTreeMap::new();
-    let mut named: BTreeSet<(bool, String)> = BTreeSet::new();
+    let mut named: BTreeSet<(bool, String, String)> = BTreeSet::new();
     let mut previous: Option<(i64, String)> = None;
     let mut owing = |keys: &mut Keys, table: &str, member: &str, doc: &Value, removed: bool| {
         let Some(readers) = readers.get(table) else {
             return;
         };
-        named.insert((removed, member.to_owned()));
-        if !keys.settles(removed, member) {
+        let Some(user) = doc.get(&readers.field).and_then(Value::as_str) else {
+            return;
+        };
+        named.insert((removed, member.to_owned(), user.to_owned()));
+        if !keys.settles(removed, member, user) {
             owe(keys, store, readers, (table, member), doc, removed);
         }
     };

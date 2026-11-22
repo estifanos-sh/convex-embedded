@@ -203,7 +203,9 @@ Labeled:
     `convex-embedded/seal/labeled\0`, the root, that generation's id and the signer; a second is
     refused, and so is one before the log's first `Key`. `keys.devices` names a device by its
     label opened, the empty string while its log holds none, and the label is that device's own
-    claim; it is sealed because any signed-in user reads an account's log (Appended).
+    claim; it is sealed because any signed-in user reads an account's log (Appended). One after a
+    `Reset` before the `Key` that follows it is refused too, as a `Linked` there is (Linked), so no
+    label is sealed under a generation the reset devices hold.
   from: [Keyring, Appended, fields/sealed.Padded, principles.Authorization]
 
 Entropy:
@@ -411,7 +413,10 @@ Added:
     membership row it came from and the length of the audience's log when it was owed: an `Add`
     whose row this device no longer holds, or whose account the log added or removed at or past
     that length, settles appending nothing, so an owe never brings back a member removed after
-    it, and a removal owed for a row whose `Add` is still owed settles both unappended. Every
+    it, and a removal owed for a row whose `Add` is still owed settles both unappended. A `Remove`
+    of a user this device's log orders owes each `Add` of that user it still owes the audience,
+    owed at the length the removal was, from past it, so a row deleted and another of the user inserted, or a row moved away and back, in
+    queue order, removes the user and adds it again. Every
     current account root naming the removed user leaves in the one append, and a member whose
     account log is split is wrapped nothing until it agrees. While a removal this device owes an
     audience, or a fresh generation of it this device signed, is unanswered or not yet verified,
@@ -427,8 +432,10 @@ Added:
     service can impose. A device that holds a membership row's delete it did not make, delivered
     while the audience's log still names that row's user a member, seals nothing to that audience
     until the log removes each of the user's accounts it names a member at or after the length it
-    held when the delete was delivered (the directory answering which accounts are the user's),
-    waiting and refusing as a removal it owes does; a membership row of that user in that audience
+    held when the delete was delivered (the directory answering which accounts are the user's,
+    and a user it answers none for, holding no account, owing no wait), waiting and refusing as a
+    removal it owes does, and looking again at a delete only when its audience's log or its user's
+    accounts move; a membership row of that user in that audience
     delivered live ends the wait, as the user being added again does once the `Remove` is past it.
     The device keeps each delete it waits on, and the audience and user each membership row it was
     delivered names, in the store, so a restart or a delete of a row it has not read since forgets
@@ -457,7 +464,8 @@ Ordered:
     membership a device owes and each of its own sender records stays in its store until the
     deployment answers its append successfully, and is owed or sent again at each open, so a
     restart loses neither (principles.NoLoss): a membership from each queued push's images as the
-    queue holds them whole, and a sender record from the bytes the store holds of it, whether or
+    queue holds them whole, one its device already settled owed no more by the membership row,
+    whether a removal, and the user it names, so a second move of one row is owed, and a sender record from the bytes the store holds of it, whether or
     not its audience's log verifies at that open; a sender record an append's error answered is sent
     again with the deployment's next answer; the component files a sender record sent again with
     the bytes it holds as the one it holds.

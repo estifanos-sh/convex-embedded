@@ -519,7 +519,7 @@ impl Keys {
                 };
                 match self.reset_account(entropy, &root, rescue, &held, code) {
                     Ok(id) => {
-                        self.slotted = Some((root, Code::new(*code.bytes())));
+                        self.slotted = Some((root, code.clone()));
                         *appended = Some(id);
                         Moved::Waits
                     }
@@ -1020,11 +1020,11 @@ impl Keys {
             .slotted
             .as_ref()
             .filter(|(at, _)| at == root)
-            .map(|(_, code)| *code.bytes());
-        if held == code.map(|code| *code.bytes()) {
+            .map(|(_, code)| code.bytes());
+        if held == code.map(Code::bytes) {
             return false;
         }
-        self.slotted = code.map(|code| (*root, Code::new(*code.bytes())));
+        self.slotted = code.map(|code| (*root, code.clone()));
         true
     }
 

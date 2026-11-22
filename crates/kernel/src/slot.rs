@@ -457,12 +457,11 @@ impl Slot {
                 Recovery::Failed { root }
             }
             (Some(held), None) if held.len() == 32 && held.get(CODE..) == root.get(..32 - CODE) => {
-                let mut code = [0; CODE];
-                code.copy_from_slice(held.get(..CODE).unwrap_or(&[0; CODE]));
-                Recovery::Held {
-                    root,
-                    code: Code::new(code),
-                }
+                let mut bytes = [0; CODE];
+                bytes.copy_from_slice(held.get(..CODE).unwrap_or(&[0; CODE]));
+                let code = Code::new(bytes);
+                bytes.zeroize();
+                Recovery::Held { root, code }
             }
             (Some(_), None) => {
                 self.op = self.op.wrapping_add(1);

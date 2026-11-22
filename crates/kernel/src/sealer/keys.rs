@@ -445,6 +445,12 @@ pub(crate) struct Keys {
     /// none while no log was held. Until the log removes the user past that length, nothing is
     /// sealed to the audience; kept in the store, so a restart forgets none.
     deleted: BTreeMap<(String, String, String), Deleted>,
+    /// The pending deletes whose user's accounts are not yet known, by user, audience table and row.
+    unknown: BTreeSet<(String, String, String)>,
+    /// The audiences whose log moved, and the users whose accounts may have, since the pending
+    /// deletes were last looked at: a turn looks at theirs alone.
+    pruning: BTreeSet<(String, String)>,
+    named: BTreeSet<String>,
     /// The account root first seen for each other user, verified naming it: the one this device
     /// adds that user under and trusts an invitation of, whatever root the directory answers
     /// later, kept in the store (docs/spec/sync/keys.yaml, Appended, Trusted).
@@ -458,8 +464,9 @@ pub(crate) struct Keys {
     unanchored: BTreeSet<Digest>,
     owed: BTreeMap<Owing, Owed>,
     /// Each membership row whose entry the deployment ordered while a queued push still names it,
-    /// by whether a removal: owed no more at an open (docs/spec/sync/keys.yaml, Ordered).
-    settled: BTreeMap<(bool, String), Owed>,
+    /// by whether a removal and the user it names: owed no more at an open
+    /// (docs/spec/sync/keys.yaml, Ordered).
+    settled: BTreeMap<(bool, String, String), Owed>,
     /// Each audience by its root, once one is held or answered.
     roots: BTreeMap<Digest, (String, String)>,
     /// The audiences a log's verification waits on an account log for, by that account.
@@ -520,6 +527,8 @@ pub(crate) struct Counted {
     pub(crate) sealed: u64,
     pub(crate) wrapped: u64,
     pub(crate) succeeded: u64,
+    /// Pending deletes, and account logs scanned for their users, a turn looked at.
+    pub(crate) pruned: u64,
 }
 
 const fn kind_byte(kind: Kind) -> u8 {
@@ -652,6 +661,9 @@ impl Keys {
             audiences: BTreeMap::new(),
             users: BTreeMap::new(),
             deleted: BTreeMap::new(),
+            unknown: BTreeSet::new(),
+            pruning: BTreeSet::new(),
+            named: BTreeSet::new(),
             pins: BTreeMap::new(),
             vouched: BTreeSet::new(),
             admitted: BTreeSet::new(),
@@ -771,7 +783,7 @@ impl Keys {
         for owed in held.owed {
             if owed.settled {
                 keys.settled
-                    .insert((owed.removed, owed.member.clone()), owed);
+                    .insert((owed.removed, owed.member.clone(), owed.user.clone()), owed);
             } else {
                 keys.owe(owed);
             }
@@ -926,6 +938,9 @@ impl Keys {
             let Some(ring) = self.rings.get(&root).filter(|ring| !ring.split) else {
                 continue;
             };
+            if let Some(Name::Account { user }) = ring.name() {
+                self.named.insert(user.clone());
+            }
             let root = &root;
             let verified = match self.holdings.accounts.get_mut(root) {
                 Some(log) if log.length() < ring.length() => {
@@ -971,6 +986,7 @@ impl Keys {
             });
             if let Some(root) = first {
                 self.pins.insert(user.clone(), *root);
+                self.named.insert(user.clone());
                 self.unkept.pins.push(KeyringPin {
                     user: user.clone(),
                     root: *root,
@@ -1107,6 +1123,7 @@ impl Keys {
     /// Verifies the audience's log and the successor it reads, adopting that successor once it
     /// verifies (docs/spec/sync/keys.yaml, Succeeded).
     fn verify_audience(&mut self, name: &(String, String)) {
+        self.pruning.insert(name.clone());
         self.verify_ring(name, false);
         self.verify_ring(name, true);
         self.succeed(name);
@@ -1564,12 +1581,14 @@ impl Keys {
     fn undeleted(&mut self, held: Vec<KeyringDeleted>) {
         for deleted in held {
             self.users.entry(deleted.user.clone()).or_insert(None);
+            self.pruning
+                .insert((deleted.table.clone(), deleted.row.clone()));
             self.deleted.insert(
                 (deleted.table, deleted.row, deleted.user),
                 Deleted {
                     member: deleted.member,
                     at: deleted.at,
-                    accounts: Vec::new(),
+                    accounts: None,
                 },
             );
         }
@@ -1581,20 +1600,28 @@ impl Keys {
     pub(crate) fn deleted(&mut self, table: &str, row: &str, user: &str, member: &str) {
         self.users.entry(user.to_owned()).or_insert(None);
         let name = (table.to_owned(), row.to_owned());
+        let key = (table.to_owned(), row.to_owned(), user.to_owned());
         let accounts = self.accounts(user);
+        if accounts.as_ref().is_some_and(Vec::is_empty) {
+            self.undelete(key);
+            return;
+        }
         let log = self
             .audiences
             .get(&name)
             .and_then(|held| held.ring.log.as_ref());
-        if let Some(log) = log
-            && !accounts.is_empty()
-            && !joined(&name, log, &accounts)
+        if let (Some(log), Some(accounts)) = (log, &accounts)
+            && !joined(&name, log, accounts)
         {
             return;
         }
         let at = log.map(Log::length);
+        if accounts.is_none() {
+            self.unknown
+                .insert((user.to_owned(), table.to_owned(), row.to_owned()));
+        }
         self.deleted.insert(
-            (name.0, name.1, user.to_owned()),
+            key,
             Deleted {
                 member: member.to_owned(),
                 at,
@@ -1627,6 +1654,8 @@ impl Keys {
     fn undelete(&mut self, key: (String, String, String)) {
         if let Some(Deleted { member, at, .. }) = self.deleted.remove(&key) {
             let (table, row, user) = key;
+            self.unknown
+                .remove(&(user.clone(), table.clone(), row.clone()));
             self.unkept.undeleted.push(KeyringDeleted {
                 table,
                 row,
@@ -1638,72 +1667,99 @@ impl Keys {
     }
 
     /// The account roots of `user`: those its directory row answered, its pin among them, else
-    /// each account log held naming it; none before either is held.
-    fn accounts(&self, user: &str) -> Vec<Digest> {
-        let mut roots = self.users.get(user).cloned().flatten().unwrap_or_default();
+    /// each account log held naming it; unknown while neither is held and the directory has not
+    /// answered, none once it answered none.
+    fn accounts(&mut self, user: &str) -> Option<Vec<Digest>> {
+        let answered = self.users.get(user).cloned().flatten();
+        let mut roots = answered.clone().unwrap_or_default();
         roots.extend(self.pins.get(user).filter(|pin| !roots.contains(pin)));
         if roots.is_empty() {
+            self.counted.pruned += u64::try_from(self.rings.len()).unwrap_or(u64::MAX);
             roots.extend(self.rings.iter().filter_map(|(root, ring)| {
                 matches!(ring.name(), Some(Name::Account { user: each }) if each == user)
                     .then_some(*root)
             }));
         }
-        roots
+        (answered.is_some() || !roots.is_empty()).then_some(roots)
     }
 
-    /// docs/spec/sync/keys.yaml, Added: the pending deletes whose audience log removed the user
-    /// since, or holds none of the user's accounts as a member, dropped; one whose user's accounts
-    /// were not known takes them once they are, and one noted before its log was held takes the
-    /// log's length then.
+    /// docs/spec/sync/keys.yaml, Added: the pending deletes whose audience log moved, or whose
+    /// user's accounts were unknown and may be known now, looked at again: one whose log removed
+    /// the user since, or holds none of the user's accounts as a member, or whose user the
+    /// directory answered no account for, dropped; one whose user's accounts were not known takes
+    /// them once they are, and one noted before its log was held takes the log's length then.
     fn prune(&mut self) {
-        let mut ended = Vec::new();
-        let mut resolved = Vec::new();
-        for ((table, row, user), deleted) in &self.deleted {
-            let name = (table.clone(), row.clone());
-            let accounts = if deleted.accounts.is_empty() {
-                self.accounts(user)
-            } else {
-                deleted.accounts.clone()
-            };
-            let log = self
-                .audiences
-                .get(&name)
-                .and_then(|held| held.ring.log.as_ref());
-            let key = (table.clone(), row.clone(), user.clone());
-            match (log, deleted.at) {
-                (Some(log), None) if !accounts.is_empty() && !joined(&name, log, &accounts) => {
-                    ended.push(key);
-                }
-                (Some(log), at) if !accounts.is_empty() => {
-                    let at = at.unwrap_or_else(|| log.length());
-                    if pending(&name, log, &accounts, at) {
-                        resolved.push((key, accounts, Some(at)));
-                    } else {
-                        ended.push(key);
-                    }
-                }
-                (None, _) if !accounts.is_empty() => resolved.push((key, accounts, None)),
-                _ => {}
-            }
+        let mut keys = BTreeSet::new();
+        for (table, row) in std::mem::take(&mut self.pruning) {
+            let from = (table.clone(), row.clone(), String::new());
+            keys.extend(
+                self.deleted
+                    .range(from..)
+                    .map(|(key, _)| key)
+                    .take_while(|(each, at, _)| *each == table && *at == row)
+                    .cloned(),
+            );
         }
-        for key in ended {
-            self.undelete(key);
+        for user in std::mem::take(&mut self.named) {
+            let from = (user.clone(), String::new(), String::new());
+            keys.extend(
+                self.unknown
+                    .range(from..)
+                    .take_while(|(each, _, _)| *each == user)
+                    .map(|(user, table, row)| (table.clone(), row.clone(), user.clone())),
+            );
         }
-        for (key, accounts, at) in resolved {
-            let Some(deleted) = self.deleted.get_mut(&key) else {
-                continue;
-            };
-            deleted.accounts = accounts;
-            if deleted.at.is_none() && at.is_some() {
-                deleted.at = at;
-                self.unkept.deleted.push(KeyringDeleted {
-                    table: key.0,
-                    row: key.1,
-                    user: key.2,
-                    member: deleted.member.clone(),
-                    at,
-                });
+        for key in keys {
+            self.counted.pruned += 1;
+            self.resolve(key);
+        }
+    }
+
+    fn resolve(&mut self, key: (String, String, String)) {
+        let Some(known) = self
+            .deleted
+            .get(&key)
+            .map(|deleted| deleted.accounts.clone())
+        else {
+            return;
+        };
+        let Some(accounts) = known.or_else(|| self.accounts(&key.2)) else {
+            self.unknown
+                .insert((key.2.clone(), key.0.clone(), key.1.clone()));
+            return;
+        };
+        self.unknown
+            .remove(&(key.2.clone(), key.0.clone(), key.1.clone()));
+        let name = (key.0.clone(), key.1.clone());
+        let log = self
+            .audiences
+            .get(&name)
+            .and_then(|held| held.ring.log.as_ref());
+        let at = match (log, self.deleted.get(&key).and_then(|deleted| deleted.at)) {
+            _ if accounts.is_empty() => return self.undelete(key),
+            (Some(log), None) if !joined(&name, log, &accounts) => return self.undelete(key),
+            (Some(log), at) => {
+                let at = at.unwrap_or_else(|| log.length());
+                if !pending(&name, log, &accounts, at) {
+                    return self.undelete(key);
+                }
+                Some(at)
             }
+            (None, _) => None,
+        };
+        let Some(deleted) = self.deleted.get_mut(&key) else {
+            return;
+        };
+        deleted.accounts = Some(accounts);
+        if deleted.at.is_none() && at.is_some() {
+            deleted.at = at;
+            self.unkept.deleted.push(KeyringDeleted {
+                table: key.0,
+                row: key.1,
+                user: key.2,
+                member: deleted.member.clone(),
+                at,
+            });
         }
     }
 
@@ -1716,11 +1772,12 @@ impl Keys {
             .range(from..)
             .take_while(|((table, row, _), _)| *table == name.0 && *row == name.1)
             .any(|(_, deleted)| {
-                deleted.accounts.is_empty()
-                    || deleted.at.map_or_else(
-                        || joined(name, log, &deleted.accounts),
-                        |at| pending(name, log, &deleted.accounts, at),
+                deleted.accounts.as_deref().is_none_or(|accounts| {
+                    deleted.at.map_or_else(
+                        || joined(name, log, accounts),
+                        |at| pending(name, log, accounts, at),
                     )
+                })
             })
     }
 
@@ -2015,12 +2072,13 @@ impl Keys {
     }
 
     /// Whether a membership row this device already settled is named, so an open owes it no more.
-    pub(crate) fn settles(&self, removed: bool, member: &str) -> bool {
-        self.settled.contains_key(&(removed, member.to_owned()))
+    pub(crate) fn settles(&self, removed: bool, member: &str, user: &str) -> bool {
+        self.settled
+            .contains_key(&(removed, member.to_owned(), user.to_owned()))
     }
 
     /// Clears every settled membership row no queued push names any more.
-    pub(crate) fn sweep(&mut self, named: &BTreeSet<(bool, String)>) {
+    pub(crate) fn sweep(&mut self, named: &BTreeSet<(bool, String, String)>) {
         let settled = std::mem::take(&mut self.settled);
         for (key, owed) in settled {
             if named.contains(&key) {
@@ -2043,9 +2101,34 @@ impl Keys {
     fn pay(&mut self, mut owed: Owed) {
         self.owed.remove(&owing(&owed));
         owed.settled = true;
-        self.settled
-            .insert((owed.removed, owed.member.clone()), owed.clone());
+        self.settled.insert(
+            (owed.removed, owed.member.clone(), owed.user.clone()),
+            owed.clone(),
+        );
         self.unkept.owed.push(owed);
+    }
+
+    /// docs/spec/sync/keys.yaml, Added: this device's `Remove` of `removed`'s user ordered at a
+    /// log of `length`, each `Add` of that user it still owes the audience from the length the
+    /// removal was owed at is owed from past it, so a row deleted and another of the user inserted,
+    /// or one moved away and back, adds the user again rather than settling as removed after it.
+    fn readd(&mut self, removed: &Owed, length: u64) {
+        let from: Owing = (
+            true,
+            removed.table.clone(),
+            removed.row.clone(),
+            removed.user.clone(),
+            String::new(),
+            String::new(),
+        );
+        for (_, owed) in self.owed.range_mut(from..).take_while(|(key, _)| {
+            key.0 && key.1 == removed.table && key.2 == removed.row && key.3 == removed.user
+        }) {
+            if owed.at == removed.at && owed.at < length {
+                owed.at = length;
+                self.unkept.owed.push(owed.clone());
+            }
+        }
     }
 
     fn append(
@@ -2144,7 +2227,7 @@ impl Keys {
     /// The recovery code the slot answered for the account root `root` this device owes.
     pub(crate) fn recover(&mut self, root: &Digest, code: &Code) {
         if self.recovering.as_ref() == Some(root) && self.recovery.is_none() {
-            self.recovery = Some(Code::new(*code.bytes()));
+            self.recovery = Some(code.clone());
         }
     }
 
@@ -3563,6 +3646,9 @@ impl Keys {
                 continue;
             }
             for each in ordered.owed {
+                if each.removed {
+                    self.readd(&each, ordered.length);
+                }
                 self.pay(each);
             }
             let Some((key, holder, wrap)) = ordered.rekeyed else {
@@ -3730,6 +3816,9 @@ impl Keys {
                 let entry = self.users.entry(rest.to_owned()).or_insert(None);
                 let moved = entry.as_ref() != Some(&roots);
                 *entry = Some(roots);
+                if moved {
+                    self.named.insert(rest.to_owned());
+                }
                 moved
             }
             "entries" => fixed::<32>(rest).is_some_and(|root| self.entries_answered(root, value)),
@@ -4078,6 +4167,8 @@ impl Keys {
             && self.unkept.unsent.is_empty()
             && self.unkept.sent.is_empty()
             && self.unkept.pins.is_empty()
+            && self.unkept.deleted.is_empty()
+            && self.unkept.undeleted.is_empty()
         {
             return Ok(());
         }
@@ -4159,11 +4250,11 @@ fn keyed(bytes: &[Vec<u8>], at: usize, recipients: &[KeyringRecipient]) -> Vec<K
 
 /// docs/spec/sync/keys.yaml, Added: a user's membership row delivered deleted, `member`, and the
 /// audience log's length `at` when it was, none while no log was held; `accounts` are the user's
-/// account roots, empty until they are known.
+/// account roots, none until they are known.
 struct Deleted {
     member: String,
     at: Option<u64>,
-    accounts: Vec<Digest>,
+    accounts: Option<Vec<Digest>>,
 }
 
 fn audience_name(name: &(String, String)) -> Name {
@@ -4358,6 +4449,40 @@ impl Bench {
             }
         }
         self.keys.verify_audience(&name);
+    }
+
+    /// The keys `store` keeps for the bench's partition, as an open loads them, their sealing
+    /// stream the draw `drawn` this open hands them (docs/spec/sync/keys.yaml, Entropy).
+    ///
+    /// # Errors
+    /// A store that could not be read, or a seed that is not a device key.
+    pub fn reopen(
+        seed: &[u8; 32],
+        user: &str,
+        store: &EmbeddedStore,
+        drawn: [u8; 32],
+    ) -> Result<Self, String> {
+        let held = store
+            .keyrings()
+            .held("bench")
+            .map_err(|error| error.to_string())?;
+        let mut keys = Self::load(seed, user, held)?;
+        keys.entropy = Entropy::new(drawn);
+        Ok(keys)
+    }
+
+    /// Keeps in `store` what this turn verified or signed, as the end of a turn does.
+    ///
+    /// # Errors
+    /// A store that could not keep it.
+    pub fn keep(&mut self, store: &EmbeddedStore) -> Result<(), String> {
+        self.keys.keep(store).map_err(|error| error.to_string())
+    }
+
+    /// The pending deletes, and account logs scanned for their users, the turns so far looked at.
+    #[must_use]
+    pub const fn pruned(&self) -> u64 {
+        self.keys.counted.pruned
     }
 
     /// The entries the keys would write to the store at the end of this turn.

@@ -983,7 +983,7 @@ fn head(append: &remote::KeyringAppend) -> Result<Value, String> {
     Ok(Value::Object(answer))
 }
 
-fn lost(seed: Digest) -> Result<Lost, String> {
+fn lost(seed: Digest, dir: &Path) -> Result<Lost, String> {
     let mut entropy = Entropy::new(seed);
     let mut lost = Lost::default();
 
@@ -1049,15 +1049,11 @@ fn lost(seed: Digest) -> Result<Lost, String> {
             .is_ok(),
     );
 
-    let mut writer = Sealing::load(&owner.seed, "owner", copied(&held))?;
+    let store = keyed(dir, "scale-sealer-lost", &copied(&held))?;
+    let mut writer = Sealing::reopen(&owner.seed, "owner", &store, owner.seed)?;
     writer.seal((TABLE, "forked"), FIELD, &Value::Null.encode())?;
     writer.owe((TABLE, "forked"), "other", ("", "member"), false);
-    let kept = writer.kept();
-    let mut reopened = copied(&held);
-    reopened.senders.extend(kept.senders);
-    reopened.unsent.extend(kept.unsent);
-    reopened.owed.extend(kept.owed);
-    let mut writer = Sealing::load(&owner.seed, "owner", reopened)?;
+    let mut writer = restart(writer, &owner.seed, "owner", &store, [1; 32])?;
     let resent = writer
         .appends()
         .iter()
@@ -1255,17 +1251,7 @@ pub(super) fn queued_write(
     member: &str,
     wrote: Wrote<'_>,
 ) -> Result<EmbeddedStore, StorageError> {
-    let path = crate::fixture::fresh(dir, "scale-sealer-crashed");
-    let inputs = crate::fixture::inputs::Inputs::open(&path)?;
-    let store = EmbeddedStore::open(
-        &path,
-        "selector",
-        "identity",
-        inputs.entropy,
-        crate::KEY,
-        inputs.now,
-    )?;
-    store.migration().prepare(&membership_schema())?;
+    let store = blank(dir, "scale-sealer-crashed")?;
     let rows = vec![
         delivered(TABLE, vault, &[]),
         delivered(MEMBERS, row, &[("vault", vault), ("user", member)]),
@@ -1292,12 +1278,66 @@ pub(super) fn queued_write(
         read_at: None,
         tails: Vec::new(),
     })?;
+    queue(&store, "removed", (vault, row), wrote)?;
+    Ok(store)
+}
+
+/// A fresh store of the membership schema under `dir` as `name`.
+fn blank(dir: &Path, name: &str) -> Result<EmbeddedStore, StorageError> {
+    let path = crate::fixture::fresh(dir, name);
+    let inputs = crate::fixture::inputs::Inputs::open(&path)?;
+    let store = EmbeddedStore::open(
+        &path,
+        "selector",
+        "identity",
+        inputs.entropy,
+        crate::KEY,
+        inputs.now,
+    )?;
+    store.migration().prepare(&membership_schema())?;
+    Ok(store)
+}
+
+/// A fresh store under `dir` as `name` that keeps `held` as a device's store keeps its keyrings,
+/// so [`Sealing::reopen`] loads them as an open of that device does.
+fn keyed(dir: &Path, name: &str, held: &KeyringsHeld) -> Result<EmbeddedStore, String> {
+    let store = blank(dir, name).map_err(|error| error.to_string())?;
+    store
+        .keyrings()
+        .keep("bench", held)
+        .map_err(|error| error.to_string())?;
+    Ok(store)
+}
+
+/// docs/spec/sync/keys.yaml, Held: `device` restarted as the core does it: its turn kept in
+/// `store`, the keys dropped, and what `store` holds opened again under the fresh draw `drawn`
+/// its host hands the open.
+fn restart(
+    mut device: Sealing,
+    seed: &Digest,
+    user: &str,
+    store: &EmbeddedStore,
+    drawn: Digest,
+) -> Result<Sealing, String> {
+    device.keep(store)?;
+    drop(device);
+    Sealing::reopen(seed, user, store, drawn)
+}
+
+/// A push `mutation` of this device queued in `store` that writes the membership row `row` of
+/// the vault `vault` as `wrote` says, which the deployment has not answered.
+pub(super) fn queue(
+    store: &EmbeddedStore,
+    mutation: &str,
+    (vault, row): (&str, &str),
+    wrote: Wrote<'_>,
+) -> Result<(), StorageError> {
     store.run().start(RunStart {
         device: false,
         args: Some(Value::Object(value::Object::new())),
         call: None,
         push: Some(RunPush {
-            mutation_id: "removed".to_owned(),
+            mutation_id: mutation.to_owned(),
             function: "vaults:remove".to_owned(),
             id_paths: Vec::new(),
             schema_hash: "0".repeat(64),
@@ -1306,14 +1346,14 @@ pub(super) fn queued_write(
             declared: Vec::new(),
         }),
     })?;
-    member_write(&store, vault, row, wrote)?;
+    member_write(store, vault, row, wrote)?;
     store.run().finish(RunFinish::Returned {
         result: None,
         commit_ts: false,
         effects: RunEffects::default(),
         changes: false,
     })?;
-    Ok(store)
+    Ok(())
 }
 
 /// Stages the write `wrote` names of the membership row `row` of `vault` in the run under way.
@@ -1426,10 +1466,14 @@ fn crashed(seed: Digest, dir: &Path) -> Result<Crashed, String> {
         .map(|(_, entries)| entries.clone())
         .ok_or("the audience's log")?;
     let store = deleted(dir, &vault, &row, "member0").map_err(|error| error.to_string())?;
+    store
+        .keyrings()
+        .keep("bench", &copied(&held))
+        .map_err(|error| error.to_string())?;
     let mut deployment = Deployment { root, entries };
     let mut crashed = Crashed::default();
 
-    let mut device = Sealing::load(&owner.seed, "owner", copied(&held))?;
+    let mut device = Sealing::reopen(&owner.seed, "owner", &store, owner.seed)?;
     device.queued(&store, MEMBERS, "user", ("vault", TABLE));
     crashed.owed = u64::try_from(device.owed()).unwrap_or(u64::MAX);
     device.advance(&store)?;
@@ -1443,17 +1487,7 @@ fn crashed(seed: Digest, dir: &Path) -> Result<Crashed, String> {
         });
     }
     device.answer(answers);
-    let kept = device.kept();
-    let mut reopened = copied(&held);
-    reopened.logs = vec![(root, deployment.entries.clone())];
-    reopened.logs.extend(
-        held.logs
-            .iter()
-            .filter(|(held, _)| *held != root)
-            .map(|(held, entries)| (*held, entries.clone())),
-    );
-    reopened.wraps.extend(kept.wraps);
-    let mut again = Sealing::load(&owner.seed, "owner", reopened)?;
+    let mut again = restart(device, &owner.seed, "owner", &store, [1; 32])?;
     again.queued(&store, MEMBERS, "user", ("vault", TABLE));
     again.advance(&store)?;
     let (removes, keys) = rekeys(&again.appends())?;
@@ -2584,7 +2618,7 @@ fn ends(lines: &mut Vec<String>) -> Result<bool, String> {
 
 /// The lost appends row's gate and counted lines, and whether it holds.
 fn kept(lines: &mut Vec<String>) -> Result<bool, String> {
-    let lost = lost([7; 32])?;
+    let lost = lost([7; 32], &std::env::temp_dir().join("device-harness"))?;
     let sum =
         lost.unanswered + lost.refused + lost.answered + lost.forked + lost.unsent + lost.owed;
     let held = sum == 0;

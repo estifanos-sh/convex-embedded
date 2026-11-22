@@ -58,7 +58,8 @@ const WHOLE = NONCE + 32 + 16;
  * sealed with AES-GCM under a non-extractable key the store keeps in IndexedDB, the slot's name
  * its additional data. The key is non-extractable to JavaScript alone: on a stolen laptop the
  * slot is as safe as the disk's encryption, no more. A slot is written whole apart from its file
- * and moved into place, so it is absent or whole: one of any other length is a read that fails,
+ * and moved into place, so it is absent or whole, and the copy a crash left apart is removed by
+ * the slot's next read, fill or empty: one of any other length is a read that fails,
  * refused `EMBEDDED_STORAGE` as a read OPFS or IndexedDB fails is, its bytes left as they lie. A slot
  * sealed under a key the store no longer holds (IndexedDB cleared, OPFS kept) holds nothing any key
  * here opens, so it reads empty and is filled again. A slot that holds a seed this store can read
@@ -69,6 +70,7 @@ export class BrowserSlot implements Slot {
   constructor(private readonly store: string) {}
 
   async read(name: string): Promise<Uint8Array | undefined> {
+    await this.unfill(name);
     const sealed = await this.file(name);
     if (sealed === undefined) return undefined;
     if (sealed.length !== WHOLE)
@@ -81,6 +83,7 @@ export class BrowserSlot implements Slot {
   }
 
   async fill(name: string, secret: Uint8Array): Promise<void> {
+    await this.unfill(name);
     const held = await this.key(true);
     if (held === undefined) throw new EmbeddedError("EMBEDDED_STORAGE", "the slot's key is gone");
     const { key, fresh } = held;
@@ -122,9 +125,20 @@ export class BrowserSlot implements Slot {
   }
 
   async empty(name: string): Promise<void> {
+    await this.unfill(name);
+    await this.remove(this.path(name));
+  }
+
+  /** Removes the copy of the slot `name` a crash left apart, beside its file. */
+  private async unfill(name: string): Promise<void> {
+    await this.remove(`${this.path(name)}.filling`);
+  }
+
+  /** Removes the file `path`, an absent one removed already. */
+  private async remove(path: string): Promise<void> {
     const root = await navigator.storage.getDirectory();
     try {
-      await root.removeEntry(this.path(name));
+      await root.removeEntry(path);
     } catch (error) {
       if (error instanceof Error && error.name === "NotFoundError") return;
       throw unavailable(error);

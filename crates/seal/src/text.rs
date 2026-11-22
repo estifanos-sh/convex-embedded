@@ -6,6 +6,7 @@
 //! them alone; a QR carries the same text.
 
 use value::Digest;
+use zeroize::Zeroize as _;
 
 use crate::code::{CODE, Code};
 
@@ -96,7 +97,7 @@ impl Code {
     /// This code's text: 26 symbols in groups of 7, 7, 6 and 6 joined by `-`.
     #[must_use]
     pub fn text(&self) -> String {
-        let symbols = encode(SPARE, 2, self.bytes());
+        let mut symbols = encode(SPARE, 2, self.bytes());
         let mut text = String::with_capacity(CODE_SYMBOLS + CODE_GROUPS.len() - 1);
         let mut at = 0;
         for (place, group) in CODE_GROUPS.iter().enumerate() {
@@ -108,17 +109,21 @@ impl Code {
             }
             at += group;
         }
+        symbols.zeroize();
         text
     }
 
     /// The code `text` spells, none for anything else.
     #[must_use]
     pub fn decode(text: &str) -> Option<Self> {
-        let symbols = compact(text);
-        if symbols.len() != CODE_SYMBOLS {
-            return None;
-        }
-        decode::<CODE>(&symbols, SPARE, 2).map(Self::new)
+        let mut symbols = compact(text);
+        let mut decoded = (symbols.len() == CODE_SYMBOLS)
+            .then(|| decode::<CODE>(&symbols, SPARE, 2))
+            .flatten();
+        symbols.zeroize();
+        let code = decoded.map(Self::new);
+        decoded.zeroize();
+        code
     }
 }
 

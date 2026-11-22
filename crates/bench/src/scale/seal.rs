@@ -1278,6 +1278,28 @@ fn codes(acts: &mut Acts) -> Result<Vec<(&'static str, bool)>, SealError> {
         "a code deriving no member of another account",
         account.code.member(&acts.entropy.draw(), Kind::Link)?.key() != account.link.key(),
     ));
+
+    let mut reset = account.log.clone();
+    let kept = acts.device()?;
+    acts.entry(
+        &account.recovery,
+        &mut reset,
+        Op::Reset { keep: kept.key() },
+    )?;
+    let mut labeled = reset.clone();
+    acts.label(&kept, &mut labeled, &root, &account.key)?;
+    refusals.push(("a label between a reset and its key", unadmitted(&labeled)));
+    let mut held = Log::verify(&reset, &Holdings::default())?;
+    let mut miskeyed = reset.clone();
+    let (_, op) = acts.key(&root, Some(&account.key), &[])?;
+    acts.entry(&kept, &mut miskeyed, op)?;
+    let refused = held.extend(&miskeyed, &Holdings::default()).is_err();
+    let mut relinked = reset;
+    acts.code(&kept, &mut relinked, &root, &account.key)?;
+    refusals.push((
+        "a link after a reset whose key the log refused",
+        refused && held.extend(&relinked, &Holdings::default()).is_err(),
+    ));
     Ok(refusals)
 }
 

@@ -13,7 +13,7 @@ use value::{Digest, Hex, Value};
 
 use super::{
     Account, Deployment, FIELD, MEMBERS, TABLE, audience, copied, decoded, deleted, encoded,
-    entry_answer, fail, number, writer,
+    entry_answer, fail, keyed, number, restart, writer,
 };
 use kernel::Sealing;
 
@@ -304,7 +304,7 @@ struct Invitee {
 
 /// An audience `mallory` rooted and admitted the invitee `alice` to with `n` other members, its
 /// key wrapped to alice's account, which alice's device meets only through the deployment's answers.
-fn invitee(seed: Digest, n: usize) -> Result<Invitee, String> {
+fn invitee(seed: Digest, n: usize, dir: &Path) -> Result<Invitee, String> {
     let mut entropy = Entropy::new(seed);
     let alice = Account::new(&mut entropy, "alice").map_err(fail)?;
     let mallory = Account::new(&mut entropy, "mallory").map_err(fail)?;
@@ -362,16 +362,12 @@ fn invitee(seed: Digest, n: usize) -> Result<Invitee, String> {
         .users
         .insert("mallory".to_owned(), vec![mallory.root().map_err(fail)?]);
 
-    let mut device = Sealing::load(&alice.seed, "alice", copied(&own))?;
+    let store = keyed(dir, "scale-sealer-invitee", &copied(&own))?;
+    let mut device = Sealing::reopen(&alice.seed, "alice", &store, alice.seed)?;
     let waited = waits(&mut device, "invited");
     deployment.served(&mut device, "alice");
     let invited = u64::from(sealed(&mut device, "invited").is_some());
-    let kept = device.kept();
-    let mut reopened = copied(&own);
-    reopened.logs.extend(kept.logs);
-    reopened.wraps.extend(kept.wraps);
-    reopened.pins.extend(kept.pins);
-    let mut device = Sealing::load(&alice.seed, "alice", reopened)?;
+    let mut device = restart(device, &alice.seed, "alice", &store, [1; 32])?;
     let reinvited = u64::from(sealed(&mut device, "invited").is_some());
 
     let mut pinned = copied(&own);
@@ -752,7 +748,7 @@ fn recovery(seed: Digest) -> Result<(u64, u64), SealError> {
 
 fn attacked(seed: u8, n: usize, dir: &Path) -> Result<Attacked, String> {
     let seed = |at: u8| [seed.wrapping_add(at); 32];
-    let invitee = invitee(seed(1), n)?;
+    let invitee = invitee(seed(1), n, dir)?;
     let mut attacked = Attacked {
         forged_creator: u64::from(invitation(seed(0), n, true, false)?),
         invited: invitee.invited,

@@ -19,7 +19,9 @@ const RECOVERY: &[u8] = b"convex-embedded/seal/recovery-code\0";
 const CODED: &[u8] = b"convex-embedded/seal/coded\0";
 const LABELED: &[u8] = b"convex-embedded/seal/labeled\0";
 
-/// A link or recovery code, wiped as it drops (docs/spec/sync/keys.yaml, Codes).
+/// A link or recovery code, wiped as it drops (docs/spec/sync/keys.yaml, Codes); a clone is wiped
+/// as it drops too, so a holder clones one rather than copying its bytes out.
+#[derive(Clone)]
 pub struct Code([u8; CODE]);
 
 impl Code {

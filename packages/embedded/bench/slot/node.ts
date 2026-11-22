@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import {
   chmodSync,
   copyFileSync,
+  existsSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
@@ -60,6 +61,11 @@ try {
       const bytes = readFileSync(slot);
       truncateSync(slot, size);
       return async () => writeFileSync(slot, bytes, { mode: 0o600 });
+    },
+    strand: async (path, name) => {
+      const apart = `${path}-slot-${name}.filling`;
+      writeFileSync(apart, new Uint8Array(32), { mode: 0o600 });
+      return async () => existsSync(apart);
     },
     copy: async (path, to) => {
       const name = basename(path);

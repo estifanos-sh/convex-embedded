@@ -1,26 +1,36 @@
 //! The `sealer` row's pending deletes: a member whose membership row was delivered deleted and
-//! whose `Remove` was ordered, then added again, is sealed to again; and a delete delivered before a
-//! restart still holds sealing back after it, until the log removes the user
+//! whose `Remove` was ordered, then added again, is sealed to again; a delete delivered before a
+//! restart still holds sealing back after it, until the log removes the user; a delete of a user
+//! the directory answers no account for holds nothing back, and a turn looks only at what moved;
+//! and a member whose removal and addition one queue owes at one length seals again
 //! (docs/spec/sync/keys.yaml, Added).
 
+use std::path::Path;
+
+use seal::layout::Op;
 use storage::KeyringsHeld;
 use value::{Digest, Hex, Value};
 
-use super::attacks::{Vault, sealed, vault};
-use super::{Account, TABLE, copied, fail, member};
+use super::attacks::{sealed, vault};
+use super::{
+    Account, Deployment, MEMBERS, TABLE, Wrote, audience, copied, decoded, fail, keyed, member,
+    queued_write, restart,
+};
 use kernel::Sealing;
 
 /// What a re-added member's audience answers: a seal refused across a restart that held the
-/// delete, one sealed after the `Remove`, and one after the user was added again.
+/// delete, and one sealed there under the generation the removed member holds; one sealed after
+/// the `Remove`, and one after the user was added again.
 #[derive(Default)]
 struct Readded {
     restarted: u64,
+    exposed: u64,
     removed: u64,
     added: u64,
 }
 
-/// Each append `device` owes, ordered by the deployment, and the wraps they made.
-fn ordered(vault: &mut Vault, device: &mut Sealing) -> Vec<Value> {
+/// Each append `device` owes, ordered by `deployment`, and the wraps they made.
+fn ordered(deployment: &mut Deployment, device: &mut Sealing) -> Vec<Value> {
     let mut wraps = Vec::new();
     let mut answers = Vec::new();
     for append in device.appends() {
@@ -29,35 +39,36 @@ fn ordered(vault: &mut Vault, device: &mut Sealing) -> Vec<Value> {
         }
         answers.push(remote::KeyringAnswer::Appended {
             id: append.id,
-            result: vault.deployment.append(&append.args),
+            result: deployment.append(&append.args),
         });
     }
     device.answer(answers);
     wraps
 }
 
-/// The deployment's log served to `observer`, with its wrap among `wraps`.
+/// `deployment`'s log served to `observer`, with the newest of its wraps among `wraps`.
 fn served(
-    vault: &Vault,
+    deployment: &Deployment,
     observer: &mut Sealing,
     other: &Account,
     wraps: Vec<Value>,
 ) -> Result<(), String> {
-    vault.deployment.served(observer);
+    deployment.served(observer);
     let named = Hex::encode(&other.root().map_err(fail)?);
     if let Some(wrap) = wraps
         .into_iter()
+        .rev()
         .find(|wrap| wrap.get("member").and_then(Value::as_str) == Some(named.as_str()))
     {
         observer.answer(vec![remote::KeyringAnswer::Read {
-            key: format!("wrap:{}", Hex::encode(&vault.deployment.root)),
+            key: format!("wrap:{}", Hex::encode(&deployment.root)),
             result: Ok(wrap),
         }]);
     }
     Ok(())
 }
 
-fn readded(seed: Digest, n: usize) -> Result<Readded, String> {
+fn readded(seed: Digest, n: usize, dir: &Path) -> Result<Readded, String> {
     let mut vault = vault(seed, "readded", n)?;
     let mut device = Sealing::load(&vault.owner.seed, "owner", copied(&vault.held))?;
     let other = vault.others.get(1).ok_or("an audience of one member")?;
@@ -75,43 +86,218 @@ fn readded(seed: Digest, n: usize) -> Result<Readded, String> {
         &vault.held,
         (vault.deployment.root, &vault.key),
     )?;
-    let reheld = |deleted| KeyringsHeld {
-        pins: held.pins.clone(),
-        deleted,
-        ..copied(&held)
-    };
-    let mut observer = Sealing::load(&other_seed, "member1", reheld(Vec::new()))?;
+    let store = keyed(
+        dir,
+        "scale-sealer-readded",
+        &KeyringsHeld {
+            pins: held.pins.clone(),
+            ..copied(&held)
+        },
+    )?;
+    let mut observer = Sealing::reopen(&other_seed, "member1", &store, other_seed)?;
+    observer.keep(&store)?;
     observer.deleted((TABLE, "readded"), "member0");
-    let kept = observer.kept();
-    let mut restarted = Sealing::load(&other_seed, "member1", reheld(kept.deleted))?;
+    let mut observer = restart(observer, &other_seed, "member1", &store, [1; 32])?;
+    let restarted = sealed(&mut observer, "readded");
     let mut counted = Readded {
-        restarted: u64::from(sealed(&mut restarted, "readded").is_none()),
+        restarted: u64::from(restarted.is_none()),
+        exposed: u64::from(restarted.is_some()),
         ..Readded::default()
     };
 
     device.remove((TABLE, "readded"), "member0")?;
-    let wraps = ordered(&mut vault, &mut device);
+    let wraps = ordered(&mut vault.deployment, &mut device);
     let other = vault.others.get(1).ok_or("an audience of one member")?;
-    served(&vault, &mut observer, other, wraps)?;
+    served(&vault.deployment, &mut observer, other, wraps)?;
     counted.removed = u64::from(sealed(&mut observer, "readded").is_some());
 
     device.add((TABLE, "readded"), "member0", gone_root, false)?;
-    let wraps = ordered(&mut vault, &mut device);
+    let wraps = ordered(&mut vault.deployment, &mut device);
     let other = vault.others.get(1).ok_or("an audience of one member")?;
-    served(&vault, &mut observer, other, wraps)?;
+    served(&vault.deployment, &mut observer, other, wraps)?;
     counted.added = u64::from(sealed(&mut observer, "readded").is_some());
     Ok(counted)
 }
 
+/// What deletes of users with no account left: the pending deletes and account logs a turn that
+/// moved nothing looked at, a seal refused before the directory answered, and one sealed once it
+/// answered the user has none.
+#[derive(Default)]
+struct Unknown {
+    visited: u64,
+    waited: u64,
+    sealed: u64,
+}
+
+/// `n` deletes delivered of users no account roots, in `n` audiences this device holds no log of,
+/// and one in the audience it seals to; a turn that moves nothing, then the directory's answer
+/// that the user in that audience has no account.
+fn unknown(seed: Digest, n: usize, dir: &Path) -> Result<Unknown, String> {
+    let mut vault = vault(seed, "unknown", 2)?;
+    let other = vault.others.get(1).ok_or("an audience of one member")?;
+    let other_seed = other.seed;
+    let accounts: Vec<&Account> = std::iter::once(&vault.owner)
+        .chain(vault.others.iter())
+        .collect();
+    let held = member(
+        &mut vault.entropy,
+        other,
+        Some(&vault.owner),
+        &accounts,
+        &vault.held,
+        (vault.deployment.root, &vault.key),
+    )?;
+    let store = keyed(
+        dir,
+        "scale-sealer-unknown",
+        &KeyringsHeld {
+            pins: held.pins.clone(),
+            ..copied(&held)
+        },
+    )?;
+    let mut device = Sealing::reopen(&other_seed, "member1", &store, other_seed)?;
+    for at in 0..n {
+        device.deleted((TABLE, &format!("elsewhere{at}")), &format!("invited{at}"));
+    }
+    device.deleted((TABLE, "unknown"), "invited");
+    device.turn(&store)?;
+    let before = device.pruned();
+    device.turn(&store)?;
+    let mut counted = Unknown {
+        visited: device.pruned() - before,
+        waited: u64::from(sealed(&mut device, "unknown").is_none()),
+        ..Unknown::default()
+    };
+    device.answer(vec![remote::KeyringAnswer::Read {
+        key: "user:invited".to_owned(),
+        result: Ok(Value::Array(Vec::new())),
+    }]);
+    device.turn(&store)?;
+    counted.sealed = u64::from(sealed(&mut device, "unknown").is_some());
+    Ok(counted)
+}
+
+/// One membership a device's own commits owe, in their order: the membership row (`row`, the one
+/// the store holds, or another inserted), the user it names, and whether it is the row's removal.
+type Owe<'a> = (&'a str, &'a str, bool);
+
+/// What `member0`'s removal and addition at one length left once the owner's device appended
+/// what `owes` owe, each ordered as the deployment orders it: the `Remove` entries the log holds,
+/// and whether `member0`'s device seals to the audience again.
+fn rejoined(seed: Digest, dir: &Path, owes: &[Owe<'_>]) -> Result<(u64, u64), String> {
+    let mut entropy = seal::Entropy::new(seed);
+    let owner = Account::new(&mut entropy, "owner").map_err(fail)?;
+    let rejoining = Account::new(&mut entropy, "member0").map_err(fail)?;
+    let other = Account::new(&mut entropy, "member1").map_err(fail)?;
+    let moved = Account::new(&mut entropy, "member2").map_err(fail)?;
+    let vault = super::super::store::numbered_id(220, 0);
+    let row = super::super::store::numbered_id(221, 0);
+    let mut held = KeyringsHeld::default();
+    owner.held(&mut entropy, true, &mut held).map_err(fail)?;
+    for account in [&rejoining, &other, &moved] {
+        account.held(&mut entropy, false, &mut held).map_err(fail)?;
+    }
+    let (log, key) = audience(
+        &mut entropy,
+        &vault,
+        &owner,
+        &[&rejoining, &other],
+        &mut held,
+    )
+    .map_err(fail)?;
+    let root = log
+        .first()
+        .ok_or("an audience with no root")?
+        .digest()
+        .map_err(fail)?;
+    let entries = held
+        .logs
+        .iter()
+        .find(|(held, _)| *held == root)
+        .map(|(_, entries)| entries.clone())
+        .ok_or("the audience's log")?;
+    let store = queued_write(dir, &vault, &row, "member0", Wrote::Patched("member0"))
+        .map_err(|error| error.to_string())?;
+    let mut deployment = Deployment { root, entries };
+    let mut device = Sealing::load(&owner.seed, "owner", copied(&held))?;
+    for (member, user, removed) in owes {
+        let member = if *member == "row" {
+            row.as_str()
+        } else {
+            member
+        };
+        device.owe((TABLE, &vault), user, (MEMBERS, member), *removed);
+    }
+    let mut wraps = Vec::new();
+    loop {
+        device.advance(&store)?;
+        let made = ordered(&mut deployment, &mut device);
+        if made.is_empty() {
+            break;
+        }
+        wraps.extend(made);
+    }
+    let removes = deployment
+        .entries
+        .iter()
+        .filter_map(|entry| decoded(&entry.bytes).ok())
+        .filter(|entry| matches!(entry.body.op, Op::Remove { .. }))
+        .count();
+    let accounts = [&owner, &rejoining, &other, &moved];
+    let held = member(
+        &mut entropy,
+        &rejoining,
+        Some(&owner),
+        &accounts,
+        &held,
+        (root, &key),
+    )?;
+    let mut observer = Sealing::load(&rejoining.seed, "member0", held)?;
+    served(&deployment, &mut observer, &rejoining, wraps)?;
+    Ok((
+        u64::try_from(removes).unwrap_or(u64::MAX),
+        u64::from(sealed(&mut observer, &vault).is_some()),
+    ))
+}
+
+/// The `Remove`s a queue's owes appended, and whether the user they removed sealed again.
+type Rejoined = (u64, u64);
+
+/// A membership row deleted and another of its user inserted in one queue, and one moved to another
+/// user and back: what each removes and seals.
+fn queues(dir: &Path) -> Result<(Rejoined, Rejoined), String> {
+    let reinserted = rejoined(
+        [24; 32],
+        dir,
+        &[("row", "member0", true), ("inserted", "member0", false)],
+    )?;
+    let returned = rejoined(
+        [25; 32],
+        dir,
+        &[
+            ("row", "member0", true),
+            ("row", "member2", false),
+            ("row", "member2", true),
+            ("row", "member0", false),
+        ],
+    )?;
+    Ok((reinserted, returned))
+}
+
 /// The pending deletes' gates and counted lines, and whether they hold.
 pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
-    let n = readded([21; 32], 10)?;
-    let m = readded([22; 32], 100)?;
+    let dir = std::env::temp_dir().join("device-harness");
+    let n = readded([21; 32], 10, &dir)?;
+    let m = readded([22; 32], 100, &dir)?;
+    let few = unknown([23; 32], 10, &dir)?;
+    let many = unknown([23; 32], 100, &dir)?;
+    let (reinserted, returned) = queues(&dir)?;
     let mut pass = true;
-    for (item, unit, at, bound, held) in [
+    for (item, unit, scale, at, bound, held) in [
         (
             "sealer: a member added again after its removal",
             "sealed",
+            (10, 100),
             (n.added, m.added),
             "= 1: sealed to again once the log removed and added it",
             n.added == 1 && m.added == 1 && n.removed == 1 && m.removed == 1,
@@ -119,9 +305,50 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
         (
             "sealer: a delete delivered before a restart",
             "refused",
+            (10, 100),
             (n.restarted, m.restarted),
             "= 1: still refused after the restart, until the log removes the user",
             n.restarted == 1 && m.restarted == 1,
+        ),
+        (
+            "sealer: a delete delivered before a restart, sealed to the removed member",
+            "sealed",
+            (10, 100),
+            (n.exposed, m.exposed),
+            "= 0: nothing sealed under the generation the removed member holds",
+            n.exposed == 0 && m.exposed == 0,
+        ),
+        (
+            "sealer: a turn over n pending deletes that moved none",
+            "visited",
+            (10, 100),
+            (few.visited, many.visited),
+            "= 0: a turn looks only at what moved",
+            few.visited == 0 && many.visited == 0,
+        ),
+        (
+            "sealer: a delete of a user the directory answers no account for",
+            "sealed",
+            (10, 100),
+            (few.sealed, many.sealed),
+            "= 1 once answered, refused before",
+            few.sealed == 1 && many.sealed == 1 && few.waited == 1 && many.waited == 1,
+        ),
+        (
+            "sealer: a membership row deleted and another of its user inserted, one queue",
+            "sealed",
+            (1, 1),
+            (reinserted.1, reinserted.1),
+            "= 1: the user, removed once, seals again",
+            reinserted == (1, 1),
+        ),
+        (
+            "sealer: a membership row moved to another user and back, one queue",
+            "sealed",
+            (1, 1),
+            (returned.1, returned.1),
+            "= 1: the user, removed once, seals again",
+            returned == (1, 1),
         ),
     ] {
         pass &= held;
@@ -129,15 +356,23 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
             item.to_owned(),
             unit,
             unit,
-            (10, 100),
+            scale,
             at,
             bound,
             held,
         ));
     }
     lines.push(format!(
-        "sealer: pending deletes: across a restart refused n {} 10n {}; after the Remove sealed n {} 10n {}; after the user was added again sealed n {} 10n {}",
-        n.restarted, m.restarted, n.removed, m.removed, n.added, m.added
+        "sealer: pending deletes: across a restart refused n {} 10n {}, sealed to the removed member n {} 10n {}; after the Remove sealed n {} 10n {}; after the user was added again sealed n {} 10n {}",
+        n.restarted, m.restarted, n.exposed, m.exposed, n.removed, m.removed, n.added, m.added
+    ));
+    lines.push(format!(
+        "sealer: deletes of users with no account: an idle turn over 11 pending visited {}, over 101 visited {}; refused before the directory answered n {} 10n {}; sealed once it answered none n {} 10n {}",
+        few.visited, many.visited, few.waited, many.waited, few.sealed, many.sealed
+    ));
+    lines.push(format!(
+        "sealer: a removal and an addition of one user owed at one length: delete then reinsert removes {} seals {}; moved away and back removes {} seals {}",
+        reinserted.0, reinserted.1, returned.0, returned.1
     ));
     Ok(pass)
 }

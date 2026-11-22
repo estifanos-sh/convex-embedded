@@ -15,6 +15,7 @@ import type { Placed } from "../../src/storage/types";
 import * as jobs from "../linear/local/jobs";
 import { Counted } from "./counted";
 import type { Key, Foreign } from "../../../../docs/spec/storage/cipher.md";
+import type { Slot as Rule } from "../../../../docs/spec/sync/keys.yaml";
 
 /** What one host gives the gate: its store, its slot, and the key an endpoint opens under. */
 export interface SlotHost {
@@ -33,6 +34,11 @@ export interface SlotHost {
    * answering what puts its bytes back.
    */
   tear(path: string, name: string, size: number): Promise<() => Promise<void>>;
+  /**
+   * Leaves beside the slot `name` of the store at `path` the copy a crash in its fill leaves
+   * apart, answering whether that copy is still there.
+   */
+  strand(path: string, name: string): Promise<() => Promise<boolean>>;
   /** Deletes the closed store at `path` as the host's reset does: its files, then its slots. */
   reset(path: string): Promise<void>;
   /** Copies the closed store at `path` to `to`, its files alone and none of its slots. */
@@ -202,6 +208,7 @@ export class SlotGate {
       );
     await this.lost(first);
     await this.reset(first);
+    await this.stranded();
     this.expect("first open", { reads: 1, writes: 1 });
     this.stores("first open", { reads: 1, writes: 1 });
     for (const step of ["reopen", "second principal", "first again"])
@@ -408,6 +415,31 @@ export class SlotGate {
       this.failures.push("reset: the device kept the key its reset cleared");
     if (keys.get("reset: reopen") !== keys.get("reset: open"))
       this.failures.push("reset: the fresh device key was not kept");
+  }
+
+  /**
+   * The copy a crash in a fill left apart beside its slot ({@link Rule}): the slot's next read,
+   * fill or empty removes it, a fill the slot refuses for the seed it holds among them, so no copy
+   * outlives the slot's empty.
+   */
+  private async stranded(): Promise<void> {
+    const slot = this.host.slot(this.host.path);
+    const name = "stranded";
+    const left: string[] = [];
+    const steps: readonly (readonly [string, () => Promise<unknown>])[] = [
+      ["empty", () => slot.empty(name)],
+      ["read", () => slot.read(name)],
+      ["fill", () => slot.fill(name, new Uint8Array(32))],
+      ["refused fill", () => slot.fill(name, new Uint8Array(32)).catch(() => undefined)],
+    ];
+    for (const [step, act] of steps) {
+      const there = await this.host.strand(this.host.path, name);
+      await act();
+      if (await there()) left.push(step);
+    }
+    await slot.empty(name);
+    if (left.length > 0)
+      this.failures.push(`stranded: a fill's copy outlived the slot's ${left.join(", ")}`);
   }
 
   /** Names the jobs the store held at `step`. */

@@ -23,7 +23,8 @@ import javax.crypto.spec.GCMParameterSpec
  * The Android host's secret slot (docs/spec/sync/keys.yaml, Slot): each slot a file beside the store
  * at [store], its seed sealed with AES-GCM under one key the Android Keystore holds and never lets
  * leave it, the slot's name its additional data. A slot is written whole apart from it, synced, and
- * renamed into place, so it is absent or whole: one of any other length, which no fill leaves, is a
+ * renamed into place, so it is absent or whole, and the copy a crash left apart is removed by the
+ * slot's next read, fill or empty: one of any other length, which no fill leaves, is a
  * read that fails, refused `EMBEDDED_STORAGE` as a read the file system or the Keystore fails for any
  * reason but the file's absence is, its bytes left as they lie. A slot sealed under a Keystore key
  * this device does not hold (a backup restored to another device, the key invalidated) holds nothing
@@ -33,6 +34,11 @@ import javax.crypto.spec.GCMParameterSpec
 internal class Slot(private val store: String) {
   /** What the slot [name] holds, null when it is empty. */
   fun read(name: String): ByteArray? {
+    try {
+      unfill(name)
+    } catch (error: IOException) {
+      throw Refused(STORAGE, error)
+    }
     val sealed = try {
       file(name).readBytes()
     } catch (error: FileNotFoundException) {
@@ -77,6 +83,7 @@ internal class Slot(private val store: String) {
   /** Writes [secret] to the empty slot [name], synced to the disk before it returns. */
   fun fill(name: String, secret: ByteArray) {
     val file = file(name)
+    unfill(name)
     val held = held()
     if (held != null && file.length() == WHOLE.toLong()) {
       val standing = opened(file.readBytes(), name, held)
@@ -107,11 +114,12 @@ internal class Slot(private val store: String) {
   /** Removes the slot [name], synced to the disk before it returns; an absent slot is empty already. */
   fun empty(name: String) {
     val file = file(name)
+    val unfilled = unfill(name)
     try {
       Os.remove(file.path)
     } catch (error: ErrnoException) {
       if (error.errno != OsConstants.ENOENT) throw IOException("the slot could not be removed", error)
-      return
+      if (!unfilled) return
     }
     val directory = Os.open(file.absoluteFile.parent, OsConstants.O_RDONLY, 0)
     try {
@@ -133,6 +141,16 @@ internal class Slot(private val store: String) {
   }
 
   private fun file(name: String) = File("$store-slot-$name")
+
+  /** Removes the copy of the slot [name] a crash left apart, answering whether there was one. */
+  private fun unfill(name: String): Boolean =
+    try {
+      Os.remove("${file(name).path}.filling")
+      true
+    } catch (error: ErrnoException) {
+      if (error.errno != OsConstants.ENOENT) throw IOException("the slot could not be removed", error)
+      false
+    }
 
   private fun held(): SecretKey? {
     val keys = KeyStore.getInstance(KEYSTORE).apply { load(null) }

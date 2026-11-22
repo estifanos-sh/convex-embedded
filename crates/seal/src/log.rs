@@ -124,8 +124,8 @@ pub struct Log {
     ids: BTreeMap<[u8; KEY_ID], usize>,
     publics: BTreeMap<[u8; 32], usize>,
     spent: BTreeSet<[u8; 32]>,
-    /// A `Reset` no `Key` has followed yet: no `Linked` until one does (docs/spec/sync/keys.yaml,
-    /// Linked).
+    /// A `Reset` no `Key` has followed yet: no `Linked` or `Labeled` until one does
+    /// (docs/spec/sync/keys.yaml, Linked, Labeled).
     unkeyed: bool,
     pins: BTreeSet<Digest>,
     /// An audience's signers before its first `Key`, each admitted under that key's generation.
@@ -293,7 +293,9 @@ impl Log {
                 });
             }
             (Op::Labeled { nonce, sealed }, Kind::Device)
-                if !self.labels.contains_key(&signer) && !self.generations.is_empty() =>
+                if !self.labels.contains_key(&signer)
+                    && !self.generations.is_empty()
+                    && !self.unkeyed =>
             {
                 self.labels.insert(
                     signer,
@@ -362,7 +364,6 @@ impl Log {
     ) -> Result<(), SealError> {
         self.linked(prev)?;
         self.fresh(id, recipient)?;
-        self.unkeyed = false;
         let mut commitment = Hasher::new(Domain::SEAL_MEMBERS);
         let mut generation = Generation::new(*id, *recipient, prev.cloned());
         for (key, kind) in &self.members {
@@ -383,6 +384,7 @@ impl Log {
         if commitment.finish() != *members {
             return Err(SealError::forged("a key's members"));
         }
+        self.unkeyed = false;
         self.push(generation);
         Ok(())
     }

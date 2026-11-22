@@ -80,6 +80,16 @@ async function run(browser: string): Promise<SlotReport> {
             Reflect.apply(Reflect.get(Object(handle), "write"), handle, [bytes, { at: 0 }]);
           });
       },
+      strand: async (at, name) => {
+        const root = await navigator.storage.getDirectory();
+        const apart = `${at}-slot-${name}.filling`;
+        await root.getFileHandle(apart, { create: true });
+        return async () =>
+          root.getFileHandle(apart).then(
+            () => true,
+            () => false,
+          );
+      },
       lose: async (at) => {
         const opening = indexedDB.open("convex-embedded-slots", 1);
         const database = await new Promise<IDBDatabase>((resolve, reject) => {
