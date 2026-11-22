@@ -448,23 +448,31 @@ export default defineSchema({
     .index("by_table_and_row_and_successor", ["table", "row", "successor"]),
   /**
    * A keyring's entries in log order, each its frozen bytes beside what the deployment read of
-   * them: the member a `Root`, `Add` or `Remove` names and whether it joined (true on the one
-   * row of each member still in the log), and a `Key`'s
-   * generation id with the recipients its members commitment covers ({@link Retained}).
+   * them: the member a `Root`, `Add` or `Remove` names, and a `Key`'s generation id with the
+   * recipients its members commitment covers ({@link Retained}).
    */
   entries: defineTable({
     keyring: v.id("keyrings"),
     at: v.number(),
     bytes: v.bytes(),
     member: v.optional(v.string()),
-    joined: v.optional(v.boolean()),
     key: v.optional(v.string()),
     recipients: v.optional(v.array(recipientValidator)),
   })
     .index("by_keyring_and_at", ["keyring", "at"])
     .index("by_keyring_and_member_and_at", ["keyring", "member", "at"])
-    .index("by_keyring_and_joined", ["keyring", "joined"])
     .index("by_keyring_and_key", ["keyring", "key"]),
+  /**
+   * The members a keyring's log names, one row each, `joined` while the deployment attributed the
+   * `Add` that put it there ({@link Appended}); a `Remove` deletes the row.
+   */
+  seats: defineTable({
+    keyring: v.id("keyrings"),
+    member: v.string(),
+    joined: v.boolean(),
+  })
+    .index("by_keyring_and_member", ["keyring", "member"])
+    .index("by_keyring_and_joined", ["keyring", "joined"]),
   /** The newest generation's wrap to one member, by the member's key ({@link Retained}). */
   wraps: defineTable({
     keyring: v.id("keyrings"),

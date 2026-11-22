@@ -434,20 +434,25 @@ Appended:
 
 Bounded:
   rule: >-
-    An audience holds at most `audienceMembers` (4,063) members, what one Convex mutation can
-    remove a member from and re-key: Convex reads each document it writes that already exists, so
-    the re-key's delete of every remaining member's wrap spends one of a transaction's 4,096 index
-    ranges a member, and the call's other reads 33 more, a count no read pattern lowers while a
-    wrap is a document of its own; the documents it writes (2N + 2 of 16,000), an entry's N
-    recipients (a document of 1 MiB) and the call's N wraps (8,192 array items) bind later. An
-    `Add` that would take the log past it, a membership row's insert on the device and an entry
-    at the component, is refused `EMBEDDED_INADMISSIBLE` `limitExceeded` before anything is
-    signed or written, so no re-key crosses it: the component counts the members as the `Root`
-    and the `Add`s it admitted less the `Remove`s of members it held, so an `Add` of a member the
-    log holds counts again and is refused sooner, and the device, which reads the verified log,
-    counts the members it names; an `Add` owed past it that the log reaches the bound before is
-    settled unsent.
-  from: [Appended, principles.Convex, principles.OnePath]
+    An audience holds at most `audienceMembers` (2,030) members, whoever signed the `Add`s that
+    name them, what the worst re-key one Convex mutation carries: one that removes every member
+    but the device re-keying deletes every old wrap and every seat it removes, and Convex
+    reads each document it writes that already exists, so each is one of a transaction's 4,096
+    index ranges: 2N of them beside 31 more the call reads (4,090 of 4,096 at the bound, measured
+    on a preview); a member removed and added again in one append is written and changes
+    nothing the component holds, so it costs its wrap's delete alone; the documents the re-key
+    writes (4N of 16,000), an entry's N recipients (a document of 1 MiB) and the call's N wraps
+    (8,192 array items) bind later. An `Add` that would take the log past it is refused
+    `EMBEDDED_INADMISSIBLE` `limitExceeded` before anything is signed or written, so no append
+    this device makes crosses it: a membership row's insert or update on the device, which counts
+    the members its verified log names, its creator while it roots none, and the `Add`s it still
+    owes the audience, and an entry at the component, which counts every member an `Add` or the
+    `Root` names and a `Remove` takes back, attributed or not (Attributed), writing nothing
+    when it refuses, so a device the account removed cannot name more than the bound and the
+    re-key that removes them fits. An `Add` owed that the log reaches the bound before, as when
+    two devices fill an audience at once, stays owed, never signed past it nor settled unsent,
+    and is signed once a `Remove` makes room: it waits on that event.
+  from: [Appended, principles.Convex, principles.OnePath, principles.NoLoss]
   checked: [keyrings]
 
 Attributed:

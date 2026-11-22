@@ -755,10 +755,9 @@ impl<'a, 'e> Session<'a, 'e> {
         Ok(Value::Object(document))
     }
 
-    /// docs/spec/sync/keys.yaml, Added: a membership write this device owes an entry for, refused
-    /// while the deployment would decide the call or before this device holds its keys.
-    /// docs/spec/sync/keys.yaml, Bounded: a membership write naming an audience whose log already
-    /// holds the most members one Convex mutation can re-key, refused `limitExceeded`.
+    /// docs/spec/sync/keys.yaml, Bounded: a membership write naming an audience whose log, with
+    /// the `Add`s this device owes it, already holds the most members its keyring holds, refused
+    /// `limitExceeded`.
     fn crowded(&self, def: &TableDef, fields: &Document<'_>) -> Result<(), Fault> {
         let Some([_, audience]) = self.env.sealer.named(&def.name) else {
             return Ok(());
@@ -778,6 +777,8 @@ impl<'a, 'e> Session<'a, 'e> {
         Ok(())
     }
 
+    /// docs/spec/sync/keys.yaml, Added: a membership write this device owes an entry for, refused
+    /// while the deployment would decide the call or before this device holds its keys.
     fn owing(&mut self, table: &str, write: &str) -> Result<(), Fault> {
         self.state.members = true;
         if self.state.forwarded {

@@ -33,8 +33,6 @@ const ROTATIONS = 10;
 /** The lengths of the account logs a Reset's reads are counted at. */
 const RESET_SHORT = 100;
 const RESET_LONG = 1000;
-/** The members one append adds when it builds an audience, whose user time stays within a second. */
-const CHUNK = 1000;
 /** The entries a padding append carries: past a few hundred it overruns a function's second. */
 const PADDING = 100;
 /** The ratio of a per-member cost at 10N over N past which an op is not linear in members. */
@@ -204,7 +202,9 @@ export class KeyringsCheck {
   /**
    * {@link Bounded}: an audience of {@link LIMITS.audienceMembers} members, none of them an
    * account, is created, rotated and has a member removed and another added within Convex's index
-   * ranges, and an `Add` past it is refused `limitExceeded`, writing nothing.
+   * ranges, so is the worst re-key a device makes (every member but the owner removed, each
+   * added again, a generation wrapped to all), and an `Add` past it is refused `limitExceeded`,
+   * writing nothing.
    */
   async crowd(
     owner: Account,
@@ -224,6 +224,10 @@ export class KeyringsCheck {
       op: "add",
       member: { kind: "account", key: Hex.decode(each.root) ?? ZERO },
       recipient: each.public,
+    });
+    const remove = (each: { root: string; public: Uint8Array }): Op => ({
+      op: "remove",
+      member: { kind: "account", key: Hex.decode(each.root) ?? ZERO },
     });
     const wrapped = (each: { root: string; public: Uint8Array }) =>
       ring.wrap("account", each.root, each.public);
@@ -248,14 +252,10 @@ export class KeyringsCheck {
             name: { kind: "audience", table: "teams", row: `${run}-bound` },
             member: { kind: "account", key: Hex.decode(owner.root) ?? ZERO },
           },
-          ...named.slice(1, CHUNK).map(add),
+          ...named.slice(1).map(add),
         );
         chained.push(...ring.chain(ring.rekey()));
-        await send(chained, named.slice(0, CHUNK).map(wrapped), "");
-        for (let from = CHUNK; from < named.length; from += CHUNK) {
-          const next = named.slice(from, from + CHUNK);
-          await send(ring.chain(...next.map(add)), next.map(wrapped));
-        }
+        await send(chained, wraps(), "");
       });
       measured.rotate = await usage(async () => {
         await send(ring.chain(ring.rekey()), wraps());
@@ -274,6 +274,52 @@ export class KeyringsCheck {
       measured.add = await usage(async () => {
         await send(ring.chain(add(joined)), [ring.wrap("account", joined.root, joined.public)]);
       });
+      const others = named.slice(1);
+      const part = others.slice(0, 1000);
+      measured.partial = await usage(async () => {
+        const chained = ring.chain(...part.map(remove));
+        chained.push(...ring.chain(ring.rekey()));
+        await send(
+          chained,
+          wraps().filter((each) => !part.some((gone) => gone.root === each.member)),
+        );
+      });
+      measured.refill = await usage(async () => {
+        await send(ring.chain(...part.map(add)), part.map(wrapped));
+      });
+      measured.readd = await usage(async () => {
+        const chained = ring.chain(...others.map(remove), ...others.map(add));
+        chained.push(...ring.chain(ring.rekey()));
+        await send(chained, wraps());
+      });
+      const before = await held();
+      const past = fresh();
+      const { tip, length } = ring;
+      measured.past = await usage(async () => {
+        try {
+          await send(ring.chain(add(past)), [ring.wrap("account", past.root, past.public)]);
+          failures.push(`${bound}: an Add past the bound was answered`);
+        } catch (error) {
+          if (!String(error).includes("limitExceeded"))
+            failures.push(`${bound}: an Add past the bound failed otherwise: ${String(error)}`);
+        }
+      });
+      ring.tip = tip;
+      ring.length = length;
+      if ((await held()) !== before)
+        failures.push(
+          `${bound}: an Add past the bound left ${await held()} entries, not ${before}`,
+        );
+      try {
+        measured.worst = await usage(async () => {
+          const chained = ring.chain(...others.map(remove));
+          chained.push(...ring.chain(ring.rekey()));
+          await send(chained, [wrapped(named[0] ?? past)]);
+        });
+      } catch (error) {
+        failures.push(`${bound}: the worst re-key failed: ${String(error)}`);
+      }
+      Object.assign(measured, await this.unattributed(owner, usage, run, failures));
     } catch (error) {
       failures.push(`${bound}: an audience at the bound failed: ${String(error)}`);
       return measured;
@@ -281,19 +327,79 @@ export class KeyringsCheck {
     for (const [name, each] of Object.entries(measured))
       if (each.queries > LIMITS.indexRanges)
         failures.push(`${bound}: ${name} made ${each.queries} queries, past ${LIMITS.indexRanges}`);
-    const before = await held();
-    const past = fresh();
-    measured.past = await usage(async () => {
-      try {
-        await send(ring.chain(add(past)), [ring.wrap("account", past.root, past.public)]);
-        failures.push(`${bound}: an Add past the bound was answered`);
-      } catch (error) {
-        if (!String(error).includes("limitExceeded"))
-          failures.push(`${bound}: an Add past the bound failed otherwise: ${String(error)}`);
-      }
+    return measured;
+  }
+
+  /**
+   * {@link Bounded}: a device the account no longer holds appends `Add`s no one attributes up to
+   * the bound, the next is refused `limitExceeded` writing nothing, and the owner's re-key that
+   * removes them all fits Convex's index ranges, after which an `Add` is taken again.
+   */
+  async unattributed(
+    owner: Account,
+    usage: (op: () => Promise<void>) => Promise<Usage>,
+    run: string,
+    failures: string[],
+  ): Promise<Record<string, Usage>> {
+    const bound = LIMITS.audienceMembers;
+    const ring = new Ring();
+    const strangers = Array.from({ length: bound - 1 }, () => ({
+      root: Hex.encode(random(32)),
+      public: random(32),
+    }));
+    const add = (each: { root: string }): Op => ({
+      op: "add",
+      member: { kind: "account", key: Hex.decode(each.root) ?? ZERO },
+      recipient: random(32),
     });
-    if ((await held()) !== before)
-      failures.push(`${bound}: an Add past the bound left ${await held()} entries, not ${before}`);
+    const send = (entries: ArrayBuffer[], wraps: Wrapped[], root = ring.root) =>
+      owner.client.mutation(append, {
+        ...(root === "" ? {} : { root }),
+        entries,
+        wraps,
+        senders: [],
+      });
+    const measured: Record<string, Usage> = {};
+    try {
+      ring.signer = owner.device;
+      const rooted = ring.chain({
+        op: "root",
+        name: { kind: "audience", table: "teams", row: `${run}-stranger` },
+        member: { kind: "account", key: Hex.decode(owner.root) ?? ZERO },
+      });
+      rooted.push(...ring.chain(ring.rekey()));
+      await send(rooted, [ring.wrap("account", owner.root, owner.public)], "");
+      ring.signer = random(32);
+      measured.strangers = await usage(async () => {
+        await send(ring.chain(...strangers.map(add)), []);
+      });
+      const { tip, length } = ring;
+      measured.refused = await usage(async () => {
+        try {
+          await send(ring.chain(add({ root: Hex.encode(random(32)) })), []);
+          failures.push(`${bound}: an unattributed Add past the bound was answered`);
+        } catch (error) {
+          if (!String(error).includes("limitExceeded"))
+            failures.push(`${bound}: an unattributed Add past the bound failed: ${String(error)}`);
+        }
+      });
+      ring.tip = tip;
+      ring.length = length;
+      ring.signer = owner.device;
+      measured.cleared = await usage(async () => {
+        const chained = ring.chain(
+          ...strangers.map((each): Op => ({
+            op: "remove",
+            member: { kind: "account", key: Hex.decode(each.root) ?? ZERO },
+          })),
+        );
+        chained.push(...ring.chain(ring.rekey()));
+        await send(chained, [ring.wrap("account", owner.root, owner.public)]);
+      });
+      await send(ring.chain(add({ root: Hex.encode(random(32)) })), []);
+    } catch (error) {
+      failures.push(`${bound}: unattributed Adds at the bound failed: ${String(error)}`);
+    }
     return measured;
   }
 

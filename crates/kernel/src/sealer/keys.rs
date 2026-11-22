@@ -494,6 +494,8 @@ pub(crate) struct Keys {
     /// Account logs verified past what the store keeps, kept once an audience admits them.
     unanchored: BTreeSet<Digest>,
     owed: BTreeMap<Owing, Owed>,
+    /// The `Add`s each audience, by table and row, has in `owed`.
+    adding: BTreeMap<(String, String), usize>,
     /// Each membership row whose entry the deployment ordered while the queued push that owed it
     /// is queued: owed no more at an open (docs/spec/sync/keys.yaml, Ordered).
     settled: BTreeMap<Settled, Owed>,
@@ -726,6 +728,7 @@ impl Keys {
             admitted: BTreeSet::new(),
             unanchored: BTreeSet::new(),
             owed: BTreeMap::new(),
+            adding: BTreeMap::new(),
             settled: BTreeMap::new(),
             roots: BTreeMap::new(),
             waiting: BTreeMap::new(),
@@ -2318,7 +2321,7 @@ impl Keys {
                 .collect();
             let settled = !cancelled.is_empty();
             for key in cancelled {
-                if let Some(cancelled) = self.owed.remove(&key) {
+                if let Some(cancelled) = self.lift(&key) {
                     self.pay(cancelled);
                 }
             }
@@ -2332,7 +2335,7 @@ impl Keys {
         let key = owing(&owed);
         if !self.owed.contains_key(&key) {
             self.unkept.owed.push(owed.clone());
-            self.owed.insert(key, owed);
+            self.lodge(owed);
         }
     }
 
@@ -2383,14 +2386,47 @@ impl Keys {
     /// Takes owes back that an append in flight carried and the deployment did not order.
     fn reowe(&mut self, owed: Vec<Owed>) {
         for each in owed {
-            self.owed.insert(owing(&each), each);
+            self.lodge(each);
+        }
+    }
+
+    /// Owes `owed`, counting an `Add` against its audience's pending members.
+    fn lodge(&mut self, owed: Owed) {
+        if !owed.removed {
+            *self
+                .adding
+                .entry((owed.table.clone(), owed.row.clone()))
+                .or_default() += 1;
+        }
+        if let Some(before) = self.owed.insert(owing(&owed), owed) {
+            self.discount(&before);
+        }
+    }
+
+    /// Takes back an owe, and with it its `Add`'s place among its audience's pending members.
+    fn lift(&mut self, key: &Owing) -> Option<Owed> {
+        let owed = self.owed.remove(key)?;
+        self.discount(&owed);
+        Some(owed)
+    }
+
+    fn discount(&mut self, owed: &Owed) {
+        if owed.removed {
+            return;
+        }
+        let name = (owed.table.clone(), owed.row.clone());
+        if let Some(count) = self.adding.get_mut(&name) {
+            *count -= 1;
+            if *count == 0 {
+                self.adding.remove(&name);
+            }
         }
     }
 
     /// A membership whose entry the deployment ordered, or which owes nothing more, settled: kept
     /// while a queued push names its row (docs/spec/sync/keys.yaml, Ordered).
     fn pay(&mut self, mut owed: Owed) {
-        self.owed.remove(&owing(&owed));
+        self.lift(&owing(&owed));
         owed.settled = true;
         self.settled.insert(settled(&owed), owed.clone());
         self.unkept.owed.push(owed);
@@ -2490,7 +2526,7 @@ impl Keys {
                 if owed.user != self.user {
                     self.users.entry(owed.user.clone()).or_insert(None);
                 }
-                self.owed.insert(owing(&owed), owed);
+                self.lodge(owed);
             }
         }
         self.unkept.owed.clear();
@@ -2575,7 +2611,7 @@ impl Keys {
         let length = audience.ring.length() + u64::try_from(entries.len()).unwrap_or(u64::MAX);
         let owed: Vec<Owed> = owed
             .iter()
-            .filter_map(|each| self.owed.remove(&owing(each)))
+            .filter_map(|each| self.lift(&owing(each)))
             .collect();
         let id = self.sent(args);
         self.proposals.insert(id, root);
@@ -2947,7 +2983,7 @@ impl Keys {
                 (Found::Unrooted, _)
                     if audience.ring.entries.is_empty() && !audience.refused && !in_flight =>
                 {
-                    self.owed.remove(&owing(&each));
+                    self.lift(&owing(&each));
                     rooting.entry(name).or_default().push((member, each));
                 }
                 (_, Some(log)) => {
@@ -2984,9 +3020,12 @@ impl Keys {
                         }
                         continue;
                     }
+                    if log.count() >= Limits::AUDIENCE_MEMBERS {
+                        continue;
+                    }
                     let (id, _) = log.key().ok_or(seal::SealError::Malformed("a key"))?;
                     let id = *id;
-                    self.owed.remove(&owing(&each));
+                    self.lift(&owing(&each));
                     self.join(entropy, &name, member, &id, Some(each))?;
                     moved = true;
                 }
@@ -2994,14 +3033,7 @@ impl Keys {
             }
         }
         for (name, members) in rooting {
-            let (mut members, mut owed): (Vec<Joining>, Vec<Owed>) = members.into_iter().unzip();
-            let room = Limits::AUDIENCE_MEMBERS - 1;
-            if owed.len() > room {
-                members.truncate(room);
-                for dropped in owed.split_off(room) {
-                    self.pay(dropped);
-                }
-            }
+            let (members, owed): (Vec<Joining>, Vec<Owed>) = members.into_iter().unzip();
             self.root_audience(entropy, &name, account, &members, owed, None)?;
             moved = true;
         }
@@ -3037,12 +3069,6 @@ impl Keys {
         let Some(audience) = self.audiences.get(name) else {
             return Ok(());
         };
-        if self.crowded(&name.0, &name.1) {
-            if let Some(owed) = owed {
-                self.pay(owed);
-            }
-            return Ok(());
-        }
         let verified = audience.ring.log.as_ref().map_or_default(Log::length);
         if !audience.ring.settled(verified) {
             self.reowe(owed.into_iter().collect());
@@ -3246,10 +3272,11 @@ impl Keys {
                 self.rows.contains_key(&key) && !self.deleted.contains_key(&key)
             })
         });
+        let dropped: BTreeSet<Digest> = undone.iter().map(|member| member.key).collect();
         let mut recipients = Vec::with_capacity(audience.ring.named.len());
         for member in audience.ring.named.iter().filter(|member| {
             !removed.contains(member)
-                && !undone.iter().any(|each| each.key == **member)
+                && !dropped.contains(*member)
                 && log.rooted(named, member).is_ok()
         }) {
             if self.rings.get(member).is_some_and(|ring| ring.split) {
@@ -3354,7 +3381,7 @@ impl Keys {
         let appended = self.append(Some(&root), bytes, wraps, Vec::new());
         self.proposals.insert(appended, root);
         for each in &owed {
-            self.owed.remove(&owing(each));
+            self.lift(&owing(each));
         }
         if let Some(audience) = self.audiences.get_mut(name) {
             audience.ring.proposed = Some(Proposed {
@@ -3372,13 +3399,28 @@ impl Keys {
         Ok(true)
     }
 
-    /// docs/spec/sync/keys.yaml, Bounded: whether the audience `table` row `row`'s verified log
-    /// already names the most members one re-key carries.
-    pub(crate) fn crowded(&self, table: &str, row: &str) -> bool {
-        self.audiences
-            .get(&(table.to_owned(), row.to_owned()))
+    /// docs/spec/sync/keys.yaml, Bounded: whether the audience `table` row `row` (held under
+    /// `rows`, the id it was written under and the one the store files it under) names, with the
+    /// `Add`s this device owes it, the most members its keyring holds; one this device has not
+    /// rooted names its creator.
+    pub(crate) fn crowded(&self, table: &str, rows: [&str; 2]) -> bool {
+        let named = self
+            .audiences
+            .get(&(table.to_owned(), rows[1].to_owned()))
             .and_then(|audience| audience.ring.log.as_ref())
-            .is_some_and(|log| log.count() >= Limits::AUDIENCE_MEMBERS)
+            .map_or(1, Log::count);
+        let owed = |row: &str| {
+            self.adding
+                .get(&(table.to_owned(), row.to_owned()))
+                .copied()
+                .unwrap_or(0)
+        };
+        let pending = if rows[0] == rows[1] {
+            owed(rows[0])
+        } else {
+            owed(rows[0]) + owed(rows[1])
+        };
+        named + pending >= Limits::AUDIENCE_MEMBERS
     }
 
     /// The user each of `members` names, by the account logs held.
@@ -5397,6 +5439,18 @@ impl Bench {
             at,
             settled: false,
         });
+    }
+
+    /// Names `root` as `user`'s account, as the directory's answer does.
+    pub fn know(&mut self, user: &str, root: [u8; 32]) {
+        self.keys.users.insert(user.to_owned(), Some(vec![root]));
+        self.keys.pin();
+    }
+
+    /// Whether a membership write naming the audience row `audience` is refused for its size.
+    #[must_use]
+    pub fn crowded(&self, audience: (&str, &str)) -> bool {
+        self.keys.crowded(audience.0, [audience.1, audience.1])
     }
 
     /// The membership row `member` of `user` in the audience row `audience`, delivered live.

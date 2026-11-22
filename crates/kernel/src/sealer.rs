@@ -717,7 +717,7 @@ impl Sealer {
             return false;
         };
         let row = hosted(store, &readers.table, audience).unwrap_or_else(|| audience.to_owned());
-        keys.crowded(&readers.table, &row)
+        keys.crowded(&readers.table, [audience, &row])
     }
 
     /// Whether this device holds no keys to owe a membership's `Add` or `Remove` to, so a write to

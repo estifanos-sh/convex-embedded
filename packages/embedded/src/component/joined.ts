@@ -3,45 +3,73 @@ import type { Id, MutationCtx } from "./server";
 import type { Keyring } from "../../../../docs/spec/sync/keys.yaml";
 
 /**
- * Which members a keyring's log holds joined: the entries table keeps `joined` on the one row of
- * each member currently in it, so the members are one indexed range, never a walk of the log
- * ({@link Keyring}).
+ * Which members a keyring's log holds joined: the seats table keeps one row for each member the
+ * log names, `joined` while the deployment attributed its `Add`, so the members are one indexed
+ * range, never a walk of the log ({@link Keyring}). The range is read once a call and kept as the
+ * call moves it, and a member leaving is one delete.
  */
 export class Joined {
+  #rows: Map<string, Id<"seats">> | undefined;
+
   constructor(private readonly ctx: MutationCtx) {}
 
   /** The members the keyring holds joined, one range. */
   async members(keyring: Id<"keyrings">): Promise<Set<string>> {
-    const held = new Set<string>();
-    for await (const row of this.ctx.db
-      .query("entries")
-      .withIndex("by_keyring_and_joined", (q) => q.eq("keyring", keyring).eq("joined", true)))
-      if (row.member !== undefined) held.add(row.member);
-    return held;
+    return new Set((await this.#held(keyring)).keys());
   }
 
-  /** A `Remove` of `member`: the row that joined it no longer does; whether one did. */
+  /** The seat of `member` while it is joined. */
+  async rowOf(keyring: Id<"keyrings">, member: string): Promise<Id<"seats"> | undefined> {
+    return (await this.#held(keyring)).get(member);
+  }
+
+  /** `member` took the seat `row` joined, once the range is read. */
+  enter(member: string, row: Id<"seats">): void {
+    this.#rows?.set(member, row);
+  }
+
+  /** `member` left. */
+  forget(member: string): void {
+    this.#rows?.delete(member);
+  }
+
+  /** An `Add` of `member` to an account's log: its seat, taken once. */
+  async join(keyring: Id<"keyrings">, member: string): Promise<void> {
+    const rows = await this.#held(keyring);
+    if (rows.has(member)) return;
+    rows.set(member, await this.ctx.db.insert("seats", { keyring, member, joined: true }));
+  }
+
+  /** A `Remove` of `member` from an account's log: whether it was joined. */
   async leave(keyring: Id<"keyrings">, member: Uint8Array): Promise<boolean> {
-    const last = await this.ctx.db
-      .query("entries")
-      .withIndex("by_keyring_and_member_and_at", (q) =>
-        q.eq("keyring", keyring).eq("member", Hex.encode(member)),
-      )
-      .order("desc")
-      .first();
-    if (last?.joined !== true) return false;
-    await this.ctx.db.patch("entries", last._id, { joined: false });
+    const rows = await this.#held(keyring);
+    const named = Hex.encode(member);
+    const row = rows.get(named);
+    if (row === undefined) return false;
+    rows.delete(named);
+    await this.ctx.db.delete("seats", row);
     return true;
   }
 
-  /** A `Reset` signed by `signer`: every member but the signer leaves, one read each. */
+  /** A `Reset` signed by `signer`: every member but the signer leaves, one delete each. */
   async dismiss(keyring: Id<"keyrings">, signer: Uint8Array): Promise<void> {
+    const rows = await this.#held(keyring);
     const kept = Hex.encode(signer);
-    const gone: Id<"entries">[] = [];
-    for await (const row of this.ctx.db
-      .query("entries")
+    for (const [member, row] of rows) {
+      if (member === kept) continue;
+      rows.delete(member);
+      await this.ctx.db.delete("seats", row);
+    }
+  }
+
+  async #held(keyring: Id<"keyrings">): Promise<Map<string, Id<"seats">>> {
+    if (this.#rows !== undefined) return this.#rows;
+    const rows = new Map<string, Id<"seats">>();
+    for await (const seat of this.ctx.db
+      .query("seats")
       .withIndex("by_keyring_and_joined", (q) => q.eq("keyring", keyring).eq("joined", true)))
-      if (row.member !== kept) gone.push(row._id);
-    for (const id of gone) await this.ctx.db.patch("entries", id, { joined: false });
+      rows.set(seat.member, seat._id);
+    this.#rows = rows;
+    return rows;
   }
 }

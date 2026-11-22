@@ -70,12 +70,13 @@ export const LIMITS_DECLARATION = {
   functionResultBytes: 16_777_216,
   /**
    * The members an audience's keyring holds (docs/spec/sync/keys.yaml, Bounded): the most whose
-   * removal and re-key one Convex mutation carries. Convex reads each document it writes that
-   * already exists, so the re-key's delete of every remaining member's wrap spends one of a
-   * transaction's `indexRanges` a member, and the call's other reads 33 more, measured on a
-   * preview (`bench/keyrings.ts`): `indexRanges - 33`.
+   * worst re-key one Convex mutation carries. Convex reads each document it writes that already
+   * exists, so the re-key's delete of every old wrap and its delete of every seat it removes
+   * each spend one of a transaction's `indexRanges`, the call's other reads 31 more, measured on
+   * a preview (`bench/keyrings.ts`: 4,090 queries removing every member but one at 2,030):
+   * about `(indexRanges - 31) / 2`.
    */
-  audienceMembers: 4063,
+  audienceMembers: 2030,
   /** The rows a search ranks and the filters it takes (convex-backend `MAX_CANDIDATE_REVISIONS`). */
   searchResults: 1024,
   searchFilters: 8,

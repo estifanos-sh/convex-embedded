@@ -6,6 +6,7 @@ import { EmbeddedError, hostedError, inadmissible } from "../lib/error";
 import { LIMITS } from "../lib/limits";
 import { Reader } from "../lib/reader";
 import { Joined } from "./joined";
+import { Named } from "./named";
 import { type Entry, readEntry, readSender, readWrap } from "../lib/sealed";
 import type { Doc, Id, MutationCtx, QueryCtx } from "./server";
 import type {
@@ -109,7 +110,11 @@ export class Keyrings {
     let members = head.members ?? 0;
     let tip = head.head;
     const superseded = new Set<string>();
+    const unwrapped: Array<{ key: string; member: string }> = [];
     const joined = new Joined(ctx);
+    const named = new Named(ctx, head._id, joined, rooting);
+    const deferred = new Map<string, string | undefined>();
+    const readded = Keyrings.#readded(entries);
     const known: Known = {
       members: new Map(),
       joined: undefined,
@@ -142,32 +147,50 @@ export class Keyrings {
         (op.op === "root" ||
           (await this.#signs(head, call.principal, entry.body.signer, known, joined)));
       const moves = member !== undefined && attributed;
-      if (moves && op.op === "reset") {
-        await joined.dismiss(head._id, entry.body.signer);
-        known.members.clear();
-        known.joined = undefined;
+      const audience = head.user === undefined;
+      const hex = member === undefined ? undefined : Hex.encode(member);
+      let fields: { member?: string } = {};
+      if (hex !== undefined && audience && (op.op === "root" || op.op === "add")) {
+        if (attributed && deferred.delete(hex)) known.members.set(hex, true);
+        else {
+          fields = { member: hex };
+          if (await named.add(hex, attributed)) {
+            members += 1;
+            if (members > LIMITS.audienceMembers)
+              throw inadmissible(
+                "limitExceeded",
+                `an audience of more than ${LIMITS.audienceMembers} members`,
+              );
+          }
+          if (attributed) known.members.set(hex, true);
+        }
+      } else if (hex !== undefined && audience && op.op === "remove" && attributed) {
+        if (readded.has(hex) && (await named.holds(hex))) deferred.set(hex, key);
+        else {
+          if (await named.remove(hex)) members -= 1;
+          if (key !== undefined) unwrapped.push({ key, member: hex });
+          known.members.set(hex, false);
+        }
+      } else if (moves && hex !== undefined) {
+        if (op.op === "reset") {
+          await joined.dismiss(head._id, entry.body.signer);
+          known.members.clear();
+          known.joined = undefined;
+        }
+        if (op.op === "remove") await joined.leave(head._id, op.member.key);
+        else await joined.join(head._id, hex);
+        if (op.op === "remove" && key !== undefined) unwrapped.push({ key, member: hex });
+        known.members.set(hex, op.op !== "remove");
+        fields = { member: hex };
       }
-      if (moves && op.op === "remove" && (await joined.leave(head._id, op.member.key)))
-        members -= 1;
-      if (moves && (op.op === "root" || op.op === "add") && head.user === undefined) {
-        members += 1;
-        if (members > LIMITS.audienceMembers)
-          throw inadmissible(
-            "limitExceeded",
-            `an audience of more than ${LIMITS.audienceMembers} members`,
-          );
-      }
-      if (moves) known.members.set(Hex.encode(member), op.op !== "remove");
       const generation = op.op === "key" && attributed ? Hex.encode(op.id) : undefined;
       if (generation !== undefined) known.fresh.add(generation);
       if (generation !== undefined && key !== undefined) superseded.add(key);
-      if (moves && op.op === "remove" && key !== undefined)
-        await this.#unwrap(ctx, head._id, key, Hex.encode(op.member.key));
       await ctx.db.insert("entries", {
         keyring: head._id,
         at: length,
         bytes,
-        ...(moves ? { member: Hex.encode(member), joined: op.op !== "remove" } : {}),
+        ...fields,
         ...(generation === undefined
           ? {}
           : {
@@ -181,6 +204,14 @@ export class Keyrings {
       tip = digest;
       length += 1;
     }
+    for (const [member, held] of deferred) {
+      if (await named.remove(member)) members -= 1;
+      if (held !== undefined) unwrapped.push({ key: held, member });
+      known.members.set(member, false);
+    }
+    for (const { key: held, member } of unwrapped)
+      if (!superseded.has(held) && !known.fresh.has(held))
+        await this.#unwrap(ctx, head._id, held, member);
     for (const old of superseded) await this.#drop(ctx, head._id, old);
     for (const wrap of await this.#present(head, key, call.wraps, known, joined))
       await this.#wrap(ctx, head, key, wrap, known);
@@ -372,7 +403,9 @@ export class Keyrings {
     }
     const id = await ctx.db.insert("keyrings", {
       root,
-      ...(name.kind === "account" ? { user: name.user } : { table: name.table, row: name.row }),
+      ...(name.kind === "account"
+        ? { user: name.user }
+        : { table: name.table, row: name.row, members: 0 }),
       head: ZERO,
       length: 0,
     });
@@ -421,14 +454,13 @@ export class Keyrings {
     for await (const account of this.ctx.db
       .query("keyrings")
       .withIndex("by_user", (q) => q.eq("user", principal))) {
-      const last = await this.ctx.db
-        .query("entries")
-        .withIndex("by_keyring_and_member_and_at", (q) =>
+      const seat = await this.ctx.db
+        .query("seats")
+        .withIndex("by_keyring_and_member", (q) =>
           q.eq("keyring", head._id).eq("member", account.root),
         )
-        .order("desc")
         .first();
-      if (last?.joined === true) return true;
+      if (seat?.joined === true) return true;
     }
     return false;
   }
@@ -447,14 +479,13 @@ export class Keyrings {
 
   /** Whether the keyring's newest entry about `member` joins it. */
   async #added(head: Head, member: Uint8Array): Promise<boolean> {
-    const last = await this.ctx.db
-      .query("entries")
-      .withIndex("by_keyring_and_member_and_at", (q) =>
+    const seat = await this.ctx.db
+      .query("seats")
+      .withIndex("by_keyring_and_member", (q) =>
         q.eq("keyring", head._id).eq("member", Hex.encode(member)),
       )
-      .order("desc")
       .first();
-    return last?.joined === true;
+    return seat?.joined === true;
   }
 
   /**
@@ -558,6 +589,22 @@ export class Keyrings {
     // the record it already filed (docs/spec/sync/keys.yaml, Appended).
     if (Hex.encode(held.bytes) !== Hex.encode(sender.bytes))
       throw refused(`a second sender record ${sender.sender}`);
+  }
+
+  /**
+   * The members a `Remove` of this call is followed by an `Add` of: that pair changes nothing the
+   * log names, so it is written and no seat moves.
+   */
+  static #readded(this: void, entries: Array<{ entry: Entry }>): Set<string> {
+    const removed = new Set<string>();
+    const again = new Set<string>();
+    for (const { entry } of entries) {
+      const { op } = entry.body;
+      if (op.op === "remove") removed.add(Hex.encode(op.member.key));
+      else if (op.op === "add" && removed.has(Hex.encode(op.member.key)))
+        again.add(Hex.encode(op.member.key));
+    }
+    return again;
   }
 
   static #entry(
