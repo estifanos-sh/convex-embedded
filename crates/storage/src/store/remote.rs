@@ -415,6 +415,9 @@ impl Txn<'_> {
         mutation_id: &str,
         push: &Push,
     ) -> Result<(), StorageError> {
+        if self.store().custody.lock().contains(&(push.counter + 1)) {
+            return Err(handed());
+        }
         let mut held = push.clone();
         held.mutation_id.clear();
         let payload = crate::types::Origin::PushEnvelope(push_encode(&held)).encode();
@@ -2447,4 +2450,13 @@ impl Txn<'_> {
         self.driver
             .keys(&mut |keys| keys.remote_delete(&identity, watermark))
     }
+}
+
+/// docs/spec/mutations/admission.yaml, Asked: a record in a neighbour's custody is answered by its
+/// seed alone, so a rewrite of it would settle what the deployment never ran.
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn handed() -> StorageError {
+    StorageError::Invariant("a record a neighbour holds in custody is rewritten".to_owned())
 }

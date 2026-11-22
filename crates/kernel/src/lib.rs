@@ -769,7 +769,9 @@ impl Core {
             self.send_hosted(now);
             match &mut self.client {
                 ClientState::Idle(operations) => {
-                    self.peers.lane(false, &mut self.outbox);
+                    if let Err(error) = self.peers.lane(&self.store, false, &mut self.outbox) {
+                        self.failure.get_or_insert_with(|| error.into());
+                    }
                     self.peers.dropped(&mut self.outbox);
                     if let Err(error) = Self::settle(&self.store, now, operations, &mut self.posted)
                     {
@@ -785,11 +787,17 @@ impl Core {
                         self.failure.get_or_insert_with(|| error.into());
                     }
                     client.share(now, self.peers.below(), self.peers.asked());
+                    client.resolve(now, self.peers.resolving(&mut self.outbox));
                     let (reads, appends) = self.outbox.sealer.wanted();
                     client.keyrings(now, reads, appends);
                     client.run(now, &mut self.outbox, &mut self.watches, frames);
                     self.peers.moved(client.listed());
-                    self.peers.lane(client.connected(), &mut self.outbox);
+                    if let Err(error) =
+                        self.peers
+                            .lane(&self.store, client.connected(), &mut self.outbox)
+                    {
+                        self.failure.get_or_insert_with(|| error.into());
+                    }
                     let placed = self.peers.placed(&mut self.outbox);
                     self.watches.placed(&placed, &mut self.outbox);
                     // docs/spec/sync/keys.yaml, Held: what the driver answered, taken in the turn it

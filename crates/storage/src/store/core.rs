@@ -185,6 +185,7 @@ impl EmbeddedStore {
                 lease: Guarded::new(entropy.uuid()),
                 session: Guarded::new((entropy.uuid(), 0)),
                 peers: Guarded::new(super::session::Peers::Unread),
+                custody: Guarded::new(std::collections::BTreeSet::new()),
                 entropy: Guarded::new(entropy),
                 driver,
                 identity_key: Guarded::new(identity_key.into()),

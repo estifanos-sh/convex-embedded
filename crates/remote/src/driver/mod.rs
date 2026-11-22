@@ -521,6 +521,21 @@ impl RemoteDriver {
         }
     }
 
+    /// docs/spec/sync/pages.yaml, Echo: rows of other members a link's verdict named the hosted
+    /// ids of, `(table, minted)`, which the pull lane asks the deployment in its next resolve.
+    pub fn resolve(&mut self, now: value::Time, inserts: Vec<(String, String)>) {
+        if self.pulls.peered(inserts) {
+            self.event(now, Event::Listed);
+        }
+    }
+
+    /// The resolves the pull lane sent and the rows they named (docs/spec/sync/pages.yaml, Echo).
+    #[cfg(feature = "bench")]
+    #[must_use]
+    pub const fn resolves(&self) -> (u64, u64) {
+        self.pulls.resolves()
+    }
+
     /// Every carried record's answer since the core last took them.
     pub fn carried(&mut self) -> Vec<CarriedAnswer> {
         self.carries.answers()
@@ -1532,7 +1547,7 @@ impl RemoteDriver {
             Waiter::Seed { open } => {
                 self.pulls.feeds.opened(&mut self.session, open, result)?;
             }
-            Waiter::Resolve => self.pulls.answered_resolve(result, tick)?,
+            Waiter::Resolve => self.pulls.answered_resolve(&self.session, result, tick)?,
             Waiter::Upload => {
                 let next = !self.fenced;
                 tick.merge(self.uploads.answered(&mut self.session, result, next)?);

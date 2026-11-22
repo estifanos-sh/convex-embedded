@@ -613,7 +613,7 @@ fn run(config: &Run) -> Out<serde_json::Value> {
                 Lanes::Up | Lanes::AuthorDown => false,
             };
             if rose {
-                peer.links.lane(true);
+                peer.links.lane(&peer.member.store, true).map_err(fail)?;
             }
         }
         let mut delivered = 0_u64;
@@ -797,6 +797,7 @@ fn run(config: &Run) -> Out<serde_json::Value> {
                             admitted_in.entry((author, counter)).or_insert(round);
                         }
                     }
+                    Effect::Resolve { .. } => {}
                     Effect::Held { rows } => {
                         tally.holds += 1;
                         for (table, row) in rows {
@@ -931,6 +932,7 @@ fn run(config: &Run) -> Out<serde_json::Value> {
     let mut hello_bytes = 0_u64;
     let mut held_records = 0_u64;
     let mut off_tree = 0_u64;
+    let mut visits = [0_u64; 5];
     let mut trees: BTreeSet<(u32, [u8; 32])> = BTreeSet::new();
     let linked: BTreeSet<([u8; 32], [u8; 32])> = open
         .iter()
@@ -976,6 +978,15 @@ fn run(config: &Run) -> Out<serde_json::Value> {
         hello_bytes += counts.hello_bytes;
         duplicates += counts.duplicates;
         off_tree += counts.off_tree;
+        for (sum, visit) in visits.iter_mut().zip([
+            counts.custody_visits,
+            counts.push_visits,
+            counts.admit_visits,
+            counts.reask_visits,
+            counts.answer_reads,
+        ]) {
+            *sum += visit;
+        }
         for far in peer.links.tree() {
             let edge = (peer.member.me, far);
             trees.insert(edge);
@@ -1050,6 +1061,13 @@ fn run(config: &Run) -> Out<serde_json::Value> {
         "goneUnpushed": unpushed(true),
         "refused": deployment.refused,
     });
+    let visited = json!({
+        "custody": visits[0],
+        "push": visits[1],
+        "admit": visits[2],
+        "reask": visits[3],
+        "answerReads": visits[4],
+    });
     let rounds = json!({
         "liveMean": latency.sum as f64 / latency.count.max(1) as f64,
         "liveMax": latency.max,
@@ -1108,6 +1126,7 @@ fn run(config: &Run) -> Out<serde_json::Value> {
         }),
         "holds": tally.holds,
         "refused": tally.refused,
+        "visits": visited,
         "deployment": pushes,
     }))
 }
@@ -1119,6 +1138,7 @@ pub(super) fn run_case(arguments: &[String]) -> Out<()> {
         "adopt" => Some(adopt()?),
         "rank" => Some(ranks()?),
         "reject" => Some(reject()?),
+        "forged" => Some(forged()?),
         "verdicts" => Some(verdicts()?),
         "stranded" => Some(stranded()?),
         "shared" => Some(shared()?),
@@ -1251,8 +1271,10 @@ pub(super) fn run_case(arguments: &[String]) -> Out<()> {
         }
     }
     let mut failed = 0_usize;
+    let mut visited: Vec<(usize, serde_json::Value)> = Vec::new();
     for config in &runs {
         let line = run(config)?;
+        visited.push((config.records, line["visits"].clone()));
         let red = match case {
             "identity" => line["refused"].as_u64().unwrap_or_default() == 0,
             "removed" => {
@@ -1306,6 +1328,32 @@ pub(super) fn run_case(arguments: &[String]) -> Out<()> {
         failed += usize::from(red);
         println!("{line}");
     }
+    // Principle 7: each walk of the link machine costs what it touches, so 10x the records
+    // visits about 10x as often, more where a run hands or returns more than 10x the records (its
+    // lanes rising a third of the way in, its members restarting); a walk repeated per record
+    // would visit 100x.
+    for pair in visited.windows(2) {
+        let [(small, at), (large, at_ten)] = pair else {
+            continue;
+        };
+        if *large != 10 * *small {
+            continue;
+        }
+        let mut rows = Vec::new();
+        for kind in ["custody", "push", "admit", "reask", "answerReads"] {
+            let (one, ten) = (
+                at[kind].as_u64().unwrap_or_default(),
+                at_ten[kind].as_u64().unwrap_or_default(),
+            );
+            let ratio = ten as f64 / one.max(1) as f64;
+            failed += usize::from(ratio > 15.0);
+            rows.push(json!({ "visits": kind, "at": one, "atTen": ten, "ratio": ratio }));
+        }
+        println!(
+            "{}",
+            json!({ "case": case, "records": [small, large], "visits": rows })
+        );
+    }
     let refused = if case == "identity" {
         non_member()?
     } else {
@@ -1322,7 +1370,9 @@ pub(super) fn run_case(arguments: &[String]) -> Out<()> {
             standing["alone"] != 1
                 || standing["handedBefore"] != true
                 || standing["aloneHanded"] != 0
-                || standing["behindHanded"] != 0,
+                || standing["behindHanded"] != 0
+                || standing["custodyRewrite"] != "EMBEDDED_INVARIANT"
+                || standing["custodyRewrites"] != 0,
         );
     }
     println!(
@@ -1751,6 +1801,205 @@ fn kept(name: &str, me: u32) -> Out<(std::path::PathBuf, storage::EmbeddedStore)
     Ok((dir, store))
 }
 
+/// docs/spec/sync/peers.yaml, Released and Placed: a link's word decides nothing the deployment
+/// did not say. `own`: a link sends member 0 a rejected verdict on member 0's own record; its
+/// row, its cells, its rejected flag and its links stay as they were, and the verdict goes on to
+/// no other link. `mapping`: a link names a forged hosted id for the row member 1 placed from
+/// member 2's insert; no pair is filed, the row stays shown under its minted id, the row is asked
+/// of the deployment once, and the deployment's answer files the true pair, its row landing on
+/// the placed one.
+fn forged() -> Out<serde_json::Value> {
+    use remote::link::wire::{Message, Verdict};
+    let (own_dir, store) = kept("forged-own", 0)?;
+    let row = super::effects::hosted(1);
+    store
+        .remote()
+        .page()
+        .write(super::effects::answer("docs", 1, &[(row.clone(), 0.0)]))
+        .map_err(fail)?;
+    let (_, counter) = own(&store, &row)?;
+    let frame = store
+        .session()
+        .send(counter)
+        .map_err(fail)?
+        .ok_or("the own frame")?;
+    let mut links = Links::open(&store, 0, key(0), true).map_err(fail)?;
+    for (link, far) in [(9, [9; 32]), (1, [4; 32])] {
+        links.opened(&store, link, far, true).map_err(fail)?;
+    }
+    links.effects().for_each(drop);
+    let state = |store: &storage::EmbeddedStore| -> Out<serde_json::Value> {
+        Ok(json!({
+            "row": shows(store, &row)?,
+            "cells": store.session().held(0).map_err(fail)?,
+            "rejected": store.session().verdict(&frame).map_err(fail)?.is_some_and(|(rejected, _)| rejected),
+        }))
+    };
+    let before = state(&store)?;
+    links
+        .received(
+            &store,
+            9,
+            &Message::Verdict(Verdict {
+                author: 0,
+                counter,
+                rejected: true,
+                inserts: Vec::new(),
+            })
+            .encode(),
+        )
+        .map_err(fail)?;
+    let mut forwarded = 0;
+    let mut held_rows = 0;
+    for effect in links.effects() {
+        match effect {
+            Effect::Send { bytes, .. } => {
+                forwarded += messages(&bytes)
+                    .iter()
+                    .filter(|message| matches!(message, Message::Verdict(_)))
+                    .count();
+            }
+            Effect::Held { rows } => held_rows += rows.len(),
+            _ => {}
+        }
+    }
+    let after = state(&store)?;
+    let kept_own = links.kept();
+    drop((links, store));
+    std::fs::remove_dir_all(&own_dir).ok();
+
+    let (dir, store) = kept("forged-mapping", 1)?;
+    let minted = id(DOCS, 6);
+    let (hosted, forged) = (super::effects::hosted(1), super::effects::hosted(2));
+    let insert = super::effects::authored((2, 1, 1), &[], &[], Some((&minted, 1.0)));
+    store
+        .session()
+        .place(std::slice::from_ref(&insert), &[])
+        .map_err(fail)?;
+    let mut links = Links::open(&store, 1, key(1), true).map_err(fail)?;
+    links.opened(&store, 9, [9; 32], true).map_err(fail)?;
+    links.effects().for_each(drop);
+    let mut asked = Vec::new();
+    for _ in 0..3 {
+        asked.extend(heard(
+            &mut links,
+            &store,
+            Verdict {
+                author: 2,
+                counter: 1,
+                rejected: false,
+                inserts: vec![(DOCS.to_owned(), minted.clone(), forged.clone())],
+            },
+        )?);
+    }
+    asked.sort_unstable();
+    asked.dedup();
+    let filed = |store: &storage::EmbeddedStore, id: &str| -> Out<bool> {
+        let id = value::RowId::decode(id).ok_or("a hosted id")?;
+        Ok(store.id().mapping(DOCS, id).map_err(fail)?.is_some())
+    };
+    let interim = json!({
+        "forgedFiled": filed(&store, &forged)?,
+        "served": store.session().verdict(&insert).map_err(fail)?.is_some(),
+        "minted": shows(&store, &minted)?,
+        "asked": asked.len(),
+    });
+    resolved(&store, &asked, &hosted)?;
+    store
+        .remote()
+        .page()
+        .write(super::effects::answer("docs", 1, &[(hosted.clone(), 1.0)]))
+        .map_err(fail)?;
+    let answered = json!({
+        "forgedFiled": filed(&store, &forged)?,
+        "trueFiled": filed(&store, &hosted)?,
+        "minted": shows(&store, &minted)?,
+        "hosted": shows(&store, &hosted)?,
+    });
+    drop((links, store));
+    std::fs::remove_dir_all(&dir).ok();
+    let own_held = before == after && forwarded == 0 && held_rows == 0 && kept_own == 0;
+    let mapping_held = interim["forgedFiled"] == false
+        && interim["served"] == false
+        && interim["minted"]["slug"] == 1.0
+        && interim["asked"] == 1
+        && answered["forgedFiled"] == false
+        && answered["trueFiled"] == true
+        && answered["minted"]["slug"] == 1.0
+        && answered["hosted"].is_null();
+    Ok(json!({
+        "case": "forged",
+        "held": own_held && mapping_held,
+        "own": {
+            "before": before,
+            "after": after,
+            "forwarded": forwarded,
+            "heldRows": held_rows,
+            "kept": kept_own,
+        },
+        "mapping": { "interim": interim, "answered": answered },
+    }))
+}
+
+/// Member `store`'s own record writing `row`'s slug 5, as `(commit_seq, counter)`.
+fn own(store: &storage::EmbeddedStore, row: &str) -> Out<(i64, u64)> {
+    store
+        .run()
+        .start(storage::RunStart {
+            device: false,
+            args: Some(Value::Object(Object::new())),
+            call: None,
+            push: Some(storage::RunPush {
+                mutation_id: "own".to_owned(),
+                function: "docs:call".to_owned(),
+                id_paths: Vec::new(),
+                schema_hash: "0".repeat(64),
+                module_graph_hash: "0".repeat(64),
+                handed: None,
+                declared: Vec::new(),
+            }),
+        })
+        .map_err(fail)?;
+    let mut slug = Object::new();
+    slug.insert("slug", Value::Float64(5.0));
+    store
+        .run()
+        .write(
+            &storage::RunWrite::Patch {
+                table: DOCS.to_owned(),
+                id: row.to_owned(),
+                unset: Vec::new(),
+                time: None,
+                root: true,
+            },
+            storage::RunRoom {
+                read: usize::MAX,
+                written: usize::MAX,
+            },
+            &Value::Object(slug).encode(),
+        )
+        .map_err(fail)?;
+    let seq = store
+        .run()
+        .finish(storage::RunFinish::Returned {
+            result: None,
+            commit_ts: false,
+            effects: storage::RunEffects::default(),
+            changes: false,
+        })
+        .map_err(fail)?
+        .commit_seq;
+    let counter = store
+        .session()
+        .vector()
+        .map_err(fail)?
+        .iter()
+        .find(|(author, _)| *author == 0)
+        .map(|(_, counter)| *counter)
+        .ok_or("the own record's frame")?;
+    Ok((seq, counter))
+}
+
 /// docs/spec/sync/peers.yaml, Released: member 0 writes a row's slug over the title member 2
 /// wrote, then member 2 writes its body; the deployment rejects member 0's record. Member 0 takes
 /// its own rejection, member 1 the verdict on the frame it placed; then member 3's frame, ranked
@@ -1783,60 +2032,7 @@ fn reject() -> Out<serde_json::Value> {
             .place(std::slice::from_ref(&peer), &[])
             .map_err(fail)?;
     }
-    store
-        .run()
-        .start(storage::RunStart {
-            device: false,
-            args: Some(Value::Object(Object::new())),
-            call: None,
-            push: Some(storage::RunPush {
-                mutation_id: "own".to_owned(),
-                function: "docs:call".to_owned(),
-                id_paths: Vec::new(),
-                schema_hash: "0".repeat(64),
-                module_graph_hash: "0".repeat(64),
-                handed: None,
-                declared: Vec::new(),
-            }),
-        })
-        .map_err(fail)?;
-    let mut slug = Object::new();
-    slug.insert("slug", Value::Float64(5.0));
-    store
-        .run()
-        .write(
-            &storage::RunWrite::Patch {
-                table: DOCS.to_owned(),
-                id: row.clone(),
-                unset: Vec::new(),
-                time: None,
-                root: true,
-            },
-            storage::RunRoom {
-                read: usize::MAX,
-                written: usize::MAX,
-            },
-            &Value::Object(slug).encode(),
-        )
-        .map_err(fail)?;
-    let seq = store
-        .run()
-        .finish(storage::RunFinish::Returned {
-            result: None,
-            commit_ts: false,
-            effects: storage::RunEffects::default(),
-            changes: false,
-        })
-        .map_err(fail)?
-        .commit_seq;
-    let counter = store
-        .session()
-        .vector()
-        .map_err(fail)?
-        .iter()
-        .find(|(author, _)| *author == 0)
-        .map(|(_, counter)| *counter)
-        .ok_or("the own record's frame")?;
+    let (seq, counter) = own(&store, &row)?;
     let frame = store
         .session()
         .send(counter)
@@ -1948,12 +2144,13 @@ fn unlinked(links: &mut Links, store: &storage::EmbeddedStore) -> Out<()> {
     Ok(())
 }
 
-/// `verdict` heard by `links` from author 2 over link 9.
+/// `verdict` heard by `links` over link 9: the rows it names this member asks the deployment of
+/// (docs/spec/sync/pages.yaml, Echo), its other effects dropped.
 fn heard(
     links: &mut Links,
     store: &storage::EmbeddedStore,
     verdict: remote::link::wire::Verdict,
-) -> Out<()> {
+) -> Out<Vec<(String, String)>> {
     links
         .received(
             store,
@@ -1961,7 +2158,23 @@ fn heard(
             &remote::link::wire::Message::Verdict(verdict).encode(),
         )
         .map_err(fail)?;
-    links.effects().for_each(drop);
+    Ok(links
+        .effects()
+        .filter_map(|effect| match effect {
+            Effect::Resolve { inserts } => Some(inserts),
+            _ => None,
+        })
+        .flatten()
+        .collect())
+}
+
+/// The deployment's answer to a resolve of `asked`, each row filed under `hosted`.
+fn resolved(store: &storage::EmbeddedStore, asked: &[(String, String)], hosted: &str) -> Out<()> {
+    let pairs: Vec<(String, String, String)> = asked
+        .iter()
+        .map(|(table, minted)| (table.clone(), minted.clone(), hosted.to_owned()))
+        .collect();
+    store.session().adopt(&pairs).map_err(fail)?;
     Ok(())
 }
 
@@ -2111,13 +2324,26 @@ fn verdicts() -> Out<serde_json::Value> {
         (heard_dir, heard_store, mut heard_links),
         (asked_dir, asked, mut asking),
     ] = <[_; 3]>::try_from(ends).map_err(|_| "three ends".to_owned())?;
-    heard(&mut first, &one, original.clone())?;
-    heard(&mut heard_links, &heard_store, original.clone())?;
+    let one_resolve = heard(&mut first, &one, original.clone())?;
+    resolved(&one, &one_resolve, &hosted)?;
+    let heard_resolve = heard(&mut heard_links, &heard_store, original.clone())?;
+    resolved(&heard_store, &heard_resolve, &hosted)?;
+    let one_asked =
+        one_resolve == [(DOCS.to_owned(), minted.clone())] && one_resolve == heard_resolve;
     let mut answers = Vec::new();
     first.opened(&one, 1, [4; 32], true).map_err(fail)?;
     asking.opened(&asked, 1, [1; 32], true).map_err(fail)?;
+    let mut asked_resolve = Vec::new();
     loop {
-        let (to_asking, to_first) = (over(&mut first, 1), over(&mut asking, 1));
+        let to_asking = over(&mut first, 1);
+        let mut to_first = Vec::new();
+        for effect in asking.effects() {
+            match effect {
+                Effect::Send { link: 1, bytes } => to_first.extend(bytes),
+                Effect::Resolve { inserts } => asked_resolve.extend(inserts),
+                _ => {}
+            }
+        }
         if to_asking.is_empty() && to_first.is_empty() {
             break;
         }
@@ -2125,6 +2351,8 @@ fn verdicts() -> Out<serde_json::Value> {
         asking.received(&asked, 1, &to_asking).map_err(fail)?;
         first.received(&one, 1, &to_first).map_err(fail)?;
     }
+    let one_asked = one_asked && asked_resolve == one_resolve;
+    resolved(&asked, &asked_resolve, &hosted)?;
     let original_bytes = remote::link::wire::Message::Verdict(original).encode();
     let rebuilt = answers
         .windows(original_bytes.len())
@@ -2139,7 +2367,7 @@ fn verdicts() -> Out<serde_json::Value> {
     let (heard_state, asked_state) = (state(&heard_store)?, state(&asked)?);
     let same = heard_state == asked_state;
     let answered = first.counts.answered;
-    held &= rebuilt && same && asking.counts.answered == 0 && answered == 1;
+    held &= one_asked && rebuilt && same && asking.counts.answered == 0 && answered == 1;
     drop((first, heard_links, asking, one, heard_store, asked));
     for dir in [one_dir, heard_dir, asked_dir] {
         std::fs::remove_dir_all(&dir).ok();
@@ -2149,6 +2377,7 @@ fn verdicts() -> Out<serde_json::Value> {
         "held": held,
         "rows": rows,
         "insert": {
+            "resolvedOnce": one_asked,
             "rebuiltEqualsOriginal": rebuilt,
             "answered": answered,
             "heard": heard_state,
@@ -2397,7 +2626,10 @@ fn alone() -> Out<serde_json::Value> {
         .map_err(fail)?
         .is_some();
     let author = peers.get_mut(0).ok_or("a peer")?;
-    author.links.lane(false);
+    author
+        .links
+        .lane(&author.member.store, false)
+        .map_err(fail)?;
     let mut written = Vec::new();
     for (call, uploads) in [
         (Call::Slug { doc: 2, slug: 7 }, 0),
@@ -2409,6 +2641,37 @@ fn alone() -> Out<serde_json::Value> {
         written.push((counter, stands, uploads > 0));
         pump(&mut peers, &mut pipes, &mut handed, &mut round)?;
     }
+    // docs/spec/mutations/admission.yaml, Asked: a record in custody is never rewritten: Close
+    // touches none, and a reclock of the one handed is refused.
+    let store = &peers.first().ok_or("a peer")?.member.store;
+    let queue = |store: &storage::EmbeddedStore| -> Out<Vec<storage::push::Push>> {
+        let pushes = store.remote().envelope();
+        let mut out = Vec::new();
+        let mut at = pushes.after(None).map_err(fail)?;
+        while let Some(queued) = at.take() {
+            at = pushes
+                .after(Some((
+                    queued.push.commit_seq,
+                    queued.push.mutation_id.as_str(),
+                )))
+                .map_err(fail)?;
+            out.push(queued.push);
+        }
+        Ok(out)
+    };
+    let before = queue(store)?;
+    store.session().close().map_err(fail)?;
+    let first = written.first().map_or_default(|(counter, ..)| *counter);
+    let refused = store
+        .fields()
+        .reclock(first.saturating_sub(1), 9)
+        .err()
+        .map(|error| error.code().to_owned());
+    let rewrites = before
+        .iter()
+        .zip(queue(store)?)
+        .filter(|(was, now)| **was != *now)
+        .count();
     drop(peers);
     std::fs::remove_dir_all(&dir).ok();
     let was = |at: usize| {
@@ -2430,6 +2693,8 @@ fn alone() -> Out<serde_json::Value> {
         "handedBefore": was(0),
         "aloneHanded": alone.iter().filter(|counter| handed.contains(&(0, **counter))).count(),
         "behindHanded": usize::from(was(2)),
+        "custodyRewrite": refused,
+        "custodyRewrites": rewrites,
     }))
 }
 
@@ -2511,7 +2776,8 @@ fn shared() -> Out<serde_json::Value> {
     ] {
         if author.is_none() {
             lanes[1] = true;
-            peers.get_mut(1).ok_or("a peer")?.links.lane(true);
+            let peer = peers.get_mut(1).ok_or("a peer")?;
+            peer.links.lane(&peer.member.store, true).map_err(fail)?;
         }
         if phase == "relink" {
             for (me, far) in [(0_usize, 1_usize), (1, 0)] {
@@ -2611,7 +2877,10 @@ fn shared() -> Out<serde_json::Value> {
                             }
                         }
                         Effect::Push { .. } => uncarried += 1,
-                        Effect::Refuse { .. } | Effect::Close { .. } | Effect::Held { .. } => {}
+                        Effect::Refuse { .. }
+                        | Effect::Close { .. }
+                        | Effect::Held { .. }
+                        | Effect::Resolve { .. } => {}
                     }
                 }
             }

@@ -39,6 +39,25 @@ impl Session<'_> {
         self.store.read(|txn| txn.session_note())
     }
 
+    /// docs/spec/mutations/admission.yaml, Asked: this member's records `handed` went to a
+    /// neighbour's custody and `back` came back from it; a record stays in custody until it comes
+    /// back or the deployment decides it, its outbox entry gone.
+    pub fn custody(&self, handed: &[u64], back: &[u64]) -> Result<(), StorageError> {
+        let front = self
+            .store
+            .remote()
+            .envelope()
+            .after(None)?
+            .map_or(u64::MAX, |front| front.push.counter + 1);
+        let mut custody = self.store.custody.lock();
+        *custody = custody.split_off(&front);
+        for counter in back {
+            custody.remove(counter);
+        }
+        custody.extend(handed.iter().copied().filter(|counter| *counter >= front));
+        Ok(())
+    }
+
     /// The frame `author` wrote at `counter`, as this member holds it.
     pub fn frame(&self, author: u32, counter: u64) -> Result<Option<Frame>, StorageError> {
         self.store.read(|txn| txn.session_frame(author, counter))
@@ -96,8 +115,23 @@ impl Session<'_> {
         self.store.read(|txn| txn.session_undecided())
     }
 
-    /// docs/spec/sync/peers.yaml, Placed: an author's verdict frame named the hosted id its
-    /// record's run gave each row it inserted, `(table, minted, hosted)`.
+    /// docs/spec/sync/pages.yaml, Echo: of `inserts`, `(table, minted)`, the rows another member
+    /// inserted that this member placed and no pair files yet.
+    pub fn unfiled(
+        &self,
+        inserts: &[(String, String)],
+    ) -> Result<Vec<(String, String)>, StorageError> {
+        self.store.read(|txn| txn.session_unfiled(inserts))
+    }
+
+    /// docs/spec/sync/pages.yaml, Echo: the rows of `table` another member inserted that this
+    /// member placed and no pair files yet.
+    pub fn unfiled_in(&self, table: &str) -> Result<Vec<(String, String)>, StorageError> {
+        self.store.read(|txn| txn.session_unfiled_in(table))
+    }
+
+    /// docs/spec/sync/pages.yaml, Echo: the deployment's answer to a resolve named the hosted id
+    /// the replay of another member's record gave each row it inserted, `(table, minted, hosted)`.
     pub fn adopt(
         &self,
         inserts: &[(String, String, String)],

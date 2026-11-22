@@ -2712,6 +2712,7 @@ impl Txn<'_> {
             keys.field_shown_delete(at, &writer, counter)?;
             keys.field_deferred_delete(at, &writer, counter)?;
             keys.session_ask_delete(at, &writer, counter)?;
+            keys.session_unasked_delete(at, &writer, counter)?;
             keys.field_owed_delete(at, &writer, counter)
         })?;
         if changed {
@@ -4171,6 +4172,7 @@ impl Txn<'_> {
     /// docs/spec/sync/reclaim.yaml, Rotate: a fresh writer, every queued record moved to it,
     /// counted from zero, its rows renamed.
     pub(crate) fn fields_rotate(&self, to: Writer) -> Result<(), StorageError> {
+        self.store().custody.lock().clear();
         let identity = self.fields_identity();
         let mut replica = self.fields_replica()?;
         let Some(from) = replica.writer else {

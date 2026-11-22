@@ -1021,6 +1021,7 @@ impl PushLane {
             self.answers = Answers::default();
             self.remainder = false;
             self.replica = None;
+            self.unasked = None;
         }
         Ok(rotated.is_some())
     }

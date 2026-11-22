@@ -1166,6 +1166,15 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
             )?;
             keys.session_ask_write(place, &sequence::Writer([1; sequence::WRITER]), 9)?;
         }
+        Table::SessionUnasked => {
+            let place = crate::keyspace::fields::Place {
+                identity: IDENTITY,
+                table: TABLE,
+                row: ROW,
+                field: "body",
+            };
+            keys.session_unasked_write(place, &sequence::Writer([1; sequence::WRITER]), 9)?;
+        }
         Table::FileHoldersByFile
         | Table::DocumentCounts
         | Table::ResultDigests

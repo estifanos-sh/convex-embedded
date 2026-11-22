@@ -615,7 +615,10 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       owed: FunctionReference<
         "query",
         "internal",
-        { rows: Array<{ counter: number; field: string; replica: string }> },
+        {
+          identity?: string;
+          rows: Array<{ counter: number; field: string; replica: string }>;
+        },
         {
           controls: Array<{
             failure?: string;
@@ -992,7 +995,10 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       unlogged: FunctionReference<
         "query",
         "internal",
-        { rows: Array<{ counter: number; field: string; writer: string }> },
+        {
+          identity?: string;
+          rows: Array<{ counter: number; field: string; writer: string }>;
+        },
         Array<number>,
         Name
       >;

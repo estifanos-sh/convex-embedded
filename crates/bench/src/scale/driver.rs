@@ -1046,6 +1046,8 @@ pub(super) struct Deployment {
     pub(super) held: BTreeMap<u64, serde_json::Value>,
     /// The request of each push the driver sent, in order.
     pub(super) requests: Vec<serde_json::Value>,
+    /// The bytes of every `resolve` request's arguments.
+    pub(super) resolved: usize,
 }
 
 /// The kind of the body a [`Deployment`]'s pages carry.
@@ -1116,7 +1118,18 @@ impl Deployment {
             body: Body::Text,
             held: BTreeMap::new(),
             requests: Vec::new(),
+            resolved: 0,
         }
+    }
+
+    /// docs/spec/sync/pages.yaml, Echo: rows a link's verdict named, handed the driver.
+    pub(super) fn resolve(&mut self, inserts: Vec<(String, String)>) {
+        self.driver.resolve(value::Time::ZERO, inserts);
+    }
+
+    /// The resolves the driver sent and the rows they named.
+    pub(super) const fn resolves(&self) -> (u64, u64) {
+        self.driver.resolves()
     }
 
     /// The `rows` subscription that watches the page `id` now.
@@ -1455,7 +1468,7 @@ impl Deployment {
         Ok(())
     }
 
-    fn resolve(&self, request: &serde_json::Value) -> String {
+    fn resolve_answer(&self, request: &serde_json::Value) -> String {
         let named = request["rows"]
             .as_array()
             .into_iter()
@@ -1673,7 +1686,8 @@ impl Deployment {
                         }
                         Some("identity") => updates.extend(self.identified(query)),
                         Some("resolve") => {
-                            let answer = self.resolve(request);
+                            self.resolved += request.to_string().len();
+                            let answer = self.resolve_answer(request);
                             match &mut self.resolves {
                                 Some(held) => held.push((query, answer)),
                                 None => updates.push((query, answer)),

@@ -124,7 +124,12 @@ impl Carries {
         self.counts.calls += 1;
         self.counts.records += taken.sent.len() as u64;
         self.counts.bytes += bytes as u64;
-        session.mutation_args(Waiter::Carry, protocol::push_function()?, args)?;
+        let sent = protocol::push_function()
+            .and_then(|function| session.mutation_args(Waiter::Carry, function, args));
+        if let Err(error) = sent {
+            self.returned(&taken.sent);
+            return Err(error);
+        }
         self.call = Some(Call {
             author,
             sent: taken.sent,

@@ -16,7 +16,10 @@
 //!   one dot its frontier names (`[1][writer][counter]`), so the arrival of that dot wakes it alone;
 //!   and `[SessionFields][identity][table][row][field][2][writer][counter]` → nothing: another
 //!   writer's row held pending whose record a verdict named rejected, asked of the deployment's
-//!   log until the member answers it (docs/spec/fields/log.yaml, Spent).
+//!   log until the member answers it (docs/spec/fields/log.yaml, Spent);
+//! - unasked: `[SessionUnasked][identity][table][row][field][writer][counter]` → nothing: another
+//!   writer's row filed pending since the last link opened, asked of the log at the next, so an
+//!   open costs the rows placed since the one before (Principle 7).
 
 use value::{Reader, Value, Writer};
 
@@ -558,6 +561,33 @@ impl Keys<'_> {
     }
 
     /// Every cell of the partition, by table and row and then field.
+    /// The rows of `table` a session's insert placed, with their own cells.
+    pub(crate) fn session_inserted(
+        &self,
+        identity: &str,
+        table: &str,
+    ) -> Result<Vec<(String, Cell)>, StorageError> {
+        let prefix = self.tabled(Table::SessionCells, identity, table)?;
+        let mut out = Vec::new();
+        self.range(
+            prefix,
+            None,
+            lsm::Order::Asc,
+            usize::MAX,
+            &mut |mut fields, bytes| {
+                let row = read_id(&mut fields, table)?;
+                if fields.text()? == ROW {
+                    let cell = Cell::decode(bytes)?;
+                    if cell.did == Did::Inserted {
+                        out.push((row, cell));
+                    }
+                }
+                Ok(true)
+            },
+        )?;
+        Ok(out)
+    }
+
     pub(crate) fn session_cells(
         &self,
         identity: &str,
@@ -698,6 +728,74 @@ impl Keys<'_> {
         Ok(())
     }
 
+    fn unasked_key(
+        &self,
+        place: Place<'_>,
+        writer: &sequence::Writer,
+        counter: u64,
+    ) -> Result<Vec<u8>, StorageError> {
+        Ok(self
+            .place(Table::SessionUnasked, place)?
+            .fixed(&writer.0)
+            .fixed(&counter.to_be_bytes())
+            .into_bytes())
+    }
+
+    /// Files another writer's row `place` holds pending, not yet asked of the log.
+    pub(crate) fn session_unasked_write(
+        &mut self,
+        place: Place<'_>,
+        writer: &sequence::Writer,
+        counter: u64,
+    ) -> Result<(), StorageError> {
+        let key = self.unasked_key(place, writer, counter)?;
+        self.write(key, Vec::new());
+        Ok(())
+    }
+
+    pub(crate) fn session_unasked_delete(
+        &mut self,
+        place: Place<'_>,
+        writer: &sequence::Writer,
+        counter: u64,
+    ) -> Result<(), StorageError> {
+        let key = self.unasked_key(place, writer, counter)?;
+        self.delete(key);
+        Ok(())
+    }
+
+    /// Takes every row filed pending since the last take, by its place and dot.
+    pub(crate) fn session_unasked_take(
+        &mut self,
+        identity: &str,
+    ) -> Result<Vec<(FieldPlace, sequence::Writer, u64)>, StorageError> {
+        let prefix = self.scoped(Table::SessionUnasked, identity)?;
+        let mut out = Vec::new();
+        self.range(
+            prefix.clone(),
+            None,
+            lsm::Order::Asc,
+            usize::MAX,
+            &mut |mut key, _| {
+                let table = self.named(Kind::Table, key.ordinal()?)?;
+                let id = read_id(&mut key, &table)?;
+                let field = self.named(Kind::Field, key.ordinal()?)?;
+                let writer = <[u8; sequence::WRITER]>::try_from(key.fixed(sequence::WRITER)?)
+                    .map_err(|_| corrupt("an unasked row's writer"))?;
+                let counter = key
+                    .fixed(8)?
+                    .as_array::<8>()
+                    .copied()
+                    .map(u64::from_be_bytes)
+                    .ok_or_else(|| corrupt("an unasked row's counter"))?;
+                out.push(((table, id, field), sequence::Writer(writer), counter));
+                Ok(true)
+            },
+        )?;
+        self.clear(&prefix);
+        Ok(out)
+    }
+
     /// Every row the partition asks of the deployment's log, by its place and dot.
     pub(crate) fn session_asks(
         &self,
@@ -732,44 +830,6 @@ impl Keys<'_> {
         Ok(out)
     }
 
-    /// Every field row of another member the partition holds unanswered, `(place, writer,
-    /// counter)`: one walk of the rows no answer has released.
-    pub(crate) fn session_placed(
-        &self,
-        identity: &str,
-    ) -> Result<Vec<(FieldPlace, sequence::Writer, u64)>, StorageError> {
-        let prefix = self.scoped(Table::FieldPending, identity)?;
-        let mut held = Vec::new();
-        self.range(
-            prefix,
-            None,
-            lsm::Order::Asc,
-            usize::MAX,
-            &mut |mut key, _| {
-                let table = self.named(Kind::Table, key.ordinal()?)?;
-                let id = read_id(&mut key, &table)?;
-                let field = self.named(Kind::Field, key.ordinal()?)?;
-                let writer = <[u8; sequence::WRITER]>::try_from(key.fixed(sequence::WRITER)?)
-                    .map_err(|_| corrupt("a held row's writer"))?;
-                let counter = key
-                    .fixed(8)?
-                    .as_array::<8>()
-                    .copied()
-                    .map(u64::from_be_bytes)
-                    .ok_or_else(|| corrupt("a held row's counter"))?;
-                held.push(((table, id, field), sequence::Writer(writer), counter));
-                Ok(true)
-            },
-        )?;
-        let mut placed = Vec::with_capacity(held.len());
-        for row in held {
-            if self.session_author(identity, &row.1)?.is_some() {
-                placed.push(row);
-            }
-        }
-        Ok(placed)
-    }
-
     /// How many field rows of the partition's frames wait.
     #[cfg(feature = "bench")]
     pub(crate) fn session_waiting(&self, identity: &str) -> Result<usize, StorageError> {
@@ -789,6 +849,7 @@ impl Keys<'_> {
             Table::SessionFrames,
             Table::SessionCells,
             Table::SessionFields,
+            Table::SessionUnasked,
         ] {
             let prefix = self.scoped(table, identity)?;
             self.clear(&prefix);

@@ -146,18 +146,31 @@ export class Replicas {
     ]);
     if (!(await Replicas.binds(db, row, asked.root, asked.identity)))
       return asked.records.map(() => Replicas.unbound());
+    let previous = -1;
+    for (const { counter } of asked.records) {
+      if (counter <= previous)
+        throw new ConvexError({
+          code: "EMBEDDED_INVALID_ARGUMENT",
+          message: "A push asks its records' answers in increasing counter order, each once.",
+        });
+      previous = counter;
+    }
     const readyThrough = row?.readyThrough ?? -1;
-    const first = asked.records[0]?.counter ?? 0;
-    const last = asked.records.at(-1)?.counter ?? -1;
     const receipts = new Map(
       (
-        await db
-          .query("receipts")
-          .withIndex("by_writer_and_counter", (q) =>
-            q.eq("writer", writer.hex).gte("counter", first).lte("counter", last),
-          )
-          .collect()
-      ).map((receipt) => [receipt.counter, receipt] as const),
+        await Promise.all(
+          asked.records
+            .filter(({ counter }) => counter <= readyThrough)
+            .map(({ counter }) =>
+              db
+                .query("receipts")
+                .withIndex("by_writer_and_counter", (q) =>
+                  q.eq("writer", writer.hex).eq("counter", counter),
+                )
+                .first(),
+            ),
+        )
+      ).flatMap((receipt) => (receipt === null ? [] : [[receipt.counter, receipt] as const])),
     );
     const capabilities = new Capabilities(secret);
     return asked.records.map(({ counter, seed }): Answered => {

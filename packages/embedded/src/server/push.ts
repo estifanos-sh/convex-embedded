@@ -277,6 +277,7 @@ export class Push {
         reclaimed = Math.max(reclaimed ?? refused.readyThrough, refused.readyThrough);
     };
     const { component, kinds } = this.installation;
+    let cut = false;
     if (request.asked !== undefined && request.asked.length > 0)
       for (const told of await guarded.runMutation(component.receipts.asked, {
         replicaId,
@@ -285,6 +286,10 @@ export class Push {
         epoch,
         records: request.asked,
       })) {
+        if (answers.length > 0 && result.bytes + result.largest > LIMITS.functionResultBytes) {
+          cut = true;
+          break;
+        }
         answer({ ...told, rows: [] });
         if (told.handle === undefined)
           reclaimed = Math.max(reclaimed ?? told.readyThrough, told.readyThrough);
@@ -608,10 +613,9 @@ export class Push {
     let most: Partial<Usage> = {};
     let ran: Usage | undefined;
     let lookedMost = 0;
-    let cut = false;
     let unmetered = Meter.UNREAD;
     const unnamed = new Set<string>();
-    for (let at = 0; at < request.records.length; at += 1) {
+    for (let at = 0; !cut && at < request.records.length; at += 1) {
       const pushed = request.records[at];
       if (pushed === undefined) break;
       const used = Meter.usage(await meter.metrics());

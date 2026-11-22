@@ -33,6 +33,9 @@ pub(crate) struct Session {
     lane: bool,
     /// The rows placement or a verdict wrote since the core last took them.
     placed: Vec<(String, String)>,
+    /// docs/spec/sync/pages.yaml, Echo: the rows of other members a link's verdict named the
+    /// hosted ids of, `(table, minted)`, for the driver to ask the deployment.
+    resolving: Vec<(String, String)>,
     /// Other members' records the machine released to push, for the driver's carried lane.
     carrying: Vec<Carry>,
     /// Those the driver holds and has not answered.
@@ -64,6 +67,7 @@ impl Session {
             cursor: None,
             lane,
             placed: Vec::new(),
+            resolving: Vec::new(),
             carrying: Vec::new(),
             pushing: BTreeSet::new(),
             refused: None,
@@ -109,6 +113,12 @@ impl Session {
     pub(crate) fn placed(&mut self, outbox: &mut Outbox) -> Vec<(String, String)> {
         self.drain(outbox);
         std::mem::take(&mut self.placed)
+    }
+
+    /// docs/spec/sync/pages.yaml, Echo: the rows a link's verdict named since this was last asked.
+    pub(crate) fn resolving(&mut self, outbox: &mut Outbox) -> Vec<(String, String)> {
+        self.drain(outbox);
+        std::mem::take(&mut self.resolving)
     }
 
     /// docs/spec/sync/peers.yaml, Dialed: dials each of `wanted` this end holds no link and no
@@ -238,12 +248,18 @@ impl Session {
     }
 
     /// The lane to the deployment rose or fell.
-    pub(crate) fn lane(&mut self, up: bool, outbox: &mut Outbox) {
+    pub(crate) fn lane(
+        &mut self,
+        store: &EmbeddedStore,
+        up: bool,
+        outbox: &mut Outbox,
+    ) -> Result<(), StorageError> {
         if up != self.lane {
             self.lane = up;
-            self.links.lane(up);
+            self.links.lane(store, up)?;
             self.drain(outbox);
         }
+        Ok(())
     }
 
     /// docs/spec/sync/peers.yaml, Stamp: offers the machine each push queued since it was last
@@ -382,6 +398,7 @@ impl Session {
                     }
                 }
                 Effect::Held { rows } => self.placed.extend(rows),
+                Effect::Resolve { inserts } => self.resolving.extend(inserts),
             }
         }
         let through = self.links.through(self.me);

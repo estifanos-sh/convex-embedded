@@ -125,8 +125,10 @@ impl Txn<'_> {
         }
         let kind = self.fields_kind(&place.0, &place.2)?;
         self.fields_file(place, &kind, &mut meta, &Logged::Held(row), writer, dot)?;
-        self.driver
-            .keys(&mut |keys| keys.field_meta_write(at, &meta))?;
+        self.driver.keys(&mut |keys| {
+            keys.field_meta_write(at, &meta)?;
+            keys.session_unasked_write(at, &writer, dot)
+        })?;
         Ok(Offered::Filed { writer, started })
     }
 
@@ -328,6 +330,7 @@ impl Txn<'_> {
             self.driver.keys(&mut |keys| {
                 keys.field_row_delete(at, ordinal)?;
                 keys.session_ask_delete(at, &writer, counter)?;
+                keys.session_unasked_delete(at, &writer, counter)?;
                 keys.field_own_delete(at, &writer, counter)
             })?;
         }
@@ -373,15 +376,19 @@ impl Txn<'_> {
     /// docs/spec/fields/log.yaml, Spent: a link opened, so each row of another member this
     /// member holds unanswered is asked of the deployment's log, for a verdict on its record may
     /// have gone round while this member was away; a row the log holds or will hold answers
-    /// nothing until its feed does.
+    /// nothing until its feed does. A row stays asked until its answer, so an open asks only the
+    /// rows filed since the last one.
     pub(in crate::store) fn fields_reasked(&self) -> Result<usize, StorageError> {
         let identity = self.fields_identity();
         self.driver.keys(&mut |keys| {
-            let placed = keys.session_placed(&identity)?;
-            for (place, writer, counter) in &placed {
-                keys.session_ask_write(at_place(&identity, place), writer, *counter)?;
+            let unasked = keys.session_unasked_take(&identity)?;
+            for (place, writer, counter) in &unasked {
+                let at = at_place(&identity, place);
+                if keys.field_own_read(at, writer, *counter)?.is_some() {
+                    keys.session_ask_write(at, writer, *counter)?;
+                }
             }
-            Ok(placed.len())
+            Ok(unasked.len())
         })
     }
 

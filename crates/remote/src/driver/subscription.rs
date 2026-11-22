@@ -184,6 +184,12 @@ struct Resolve {
     answered: Option<(u64, BTreeMap<String, String>)>,
     refused: Option<u64>,
     queued: Option<BTreeSet<(String, String)>>,
+    /// Rows of other members a link's verdict named, `(table, minted)`, each asked once in the
+    /// lane's next resolve, so verdicts naming them cost one ask between them.
+    peered: BTreeSet<(String, String)>,
+    /// The resolves the lane sent and the rows they named, for the gates.
+    #[cfg(feature = "bench")]
+    sent: (u64, u64),
 }
 
 #[derive(Default)]
@@ -197,6 +203,20 @@ pub(crate) struct PullLane {
 }
 
 impl PullLane {
+    /// docs/spec/sync/pages.yaml, Echo: queues rows a link's verdict named for the next resolve;
+    /// whether any is new.
+    pub(crate) fn peered(&mut self, inserts: Vec<(String, String)>) -> bool {
+        let before = self.resolve.peered.len();
+        self.resolve.peered.extend(inserts);
+        self.resolve.peered.len() != before
+    }
+
+    /// The resolves the lane sent and the rows they named.
+    #[cfg(feature = "bench")]
+    pub(crate) const fn resolves(&self) -> (u64, u64) {
+        self.resolve.sent
+    }
+
     /// The store write a pulled page becomes under `subscription` and how many rows it changes.
     pub(crate) fn prepare_page(
         session: &Session,
@@ -346,12 +366,18 @@ impl PullLane {
             tables.insert(row.table.as_str());
             Ok(true)
         })?;
-        let minted: BTreeSet<(String, String)> = echo
+        let mut minted: BTreeSet<(String, String)> = echo
             .minted()
             .chain(resolve.queued.iter().flatten())
             .filter(|(table, _)| tables.contains(table.as_str()))
             .cloned()
             .collect();
+        session.store.read(|store| {
+            for table in &tables {
+                minted.extend(store.session().unfiled_in(table)?);
+            }
+            Ok(())
+        })?;
         if minted.is_empty() {
             return Ok(Vec::new());
         }
@@ -393,6 +419,16 @@ impl PullLane {
         {
             return Ok(false);
         }
+        self.ask(session, minted)?;
+        Ok(false)
+    }
+
+    /// Asks the deployment the hosted id of each of `minted` and every row links' verdicts named.
+    fn ask(&mut self, session: &mut Session, minted: Vec<(String, String)>) -> RemoteResult<()> {
+        let minted = self.peer(session, minted)?;
+        if minted.is_empty() {
+            return Ok(());
+        }
         let rows = minted
             .iter()
             .map(|(table, lineage)| {
@@ -408,13 +444,41 @@ impl PullLane {
             .value("rows", Value::Array(rows))
             .request();
         session.query(Waiter::Resolve, protocol::pull_function()?, args)?;
+        #[cfg(feature = "bench")]
+        {
+            self.resolve.sent.0 += 1;
+            self.resolve.sent.1 += u64::try_from(minted.len()).unwrap_or(u64::MAX);
+        }
         self.resolve.asked = Some((self.writes.generation, minted));
-        Ok(false)
+        Ok(())
+    }
+
+    /// `minted` with the rows links' verdicts named that this member still places unfiled, each
+    /// asked once: a row a forged verdict names that the member does not place costs nothing.
+    fn peer(
+        &mut self,
+        session: &Session,
+        mut minted: Vec<(String, String)>,
+    ) -> RemoteResult<Vec<(String, String)>> {
+        if self.resolve.peered.is_empty() {
+            return Ok(minted);
+        }
+        let peered: Vec<(String, String)> = std::mem::take(&mut self.resolve.peered)
+            .into_iter()
+            .filter(|row| !minted.contains(row))
+            .collect();
+        minted.extend(
+            session
+                .store
+                .read(|store| Ok(store.session().unfiled(&peered)?))?,
+        );
+        Ok(minted)
     }
 
     /// docs/spec/sync/pages.yaml, Echo
     pub(crate) fn answered_resolve(
         &mut self,
+        session: &Session,
         result: FunctionResult,
         tick: &mut RemoteTick,
     ) -> RemoteResult<()> {
@@ -436,14 +500,25 @@ impl PullLane {
             ));
         }
         let mut named = BTreeMap::new();
-        for ((_, minted), hosted) in asked.into_iter().zip(hosted) {
+        let mut pairs = Vec::new();
+        for ((table, minted), hosted) in asked.into_iter().zip(hosted) {
             match hosted {
                 Value::String(hosted) => {
+                    pairs.push((table, minted.clone(), hosted.clone()));
                     named.insert(hosted, minted);
                 }
                 Value::Null => {}
                 _ => return Err(RemoteError::protocol("a resolve answer names a non-id")),
             }
+        }
+        // docs/spec/sync/peers.yaml, Placed: the deployment's own answer files other members'
+        // placed inserts; `adopt` passes over every row this member does not place.
+        if !pairs.is_empty()
+            && let Some(commit) = session
+                .store
+                .apply(move |store| store.session().adopt(&pairs))?
+        {
+            tick.committed(&commit);
         }
         self.resolve.refused = None;
         self.resolve.answered = Some((through, named));
@@ -456,12 +531,15 @@ impl PullLane {
         session: &mut Session,
         echo: Echo<'_>,
     ) -> RemoteResult<Option<Applied>> {
-        let Some((generation, front)) = self.writes.front() else {
-            return Ok(None);
-        };
         if self.resolve.asked.is_some() {
             return Ok(None);
         }
+        let Some((generation, front)) = self.writes.front() else {
+            if !self.resolve.peered.is_empty() {
+                self.ask(session, Vec::new())?;
+            }
+            return Ok(None);
+        };
         let minted = Self::unknown(&mut self.resolve, session, &front.write, echo)?;
         let resolving = !minted.is_empty();
         if resolving && !self.resolved(session, generation, minted)? {

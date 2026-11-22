@@ -1329,25 +1329,27 @@ export const named = query({
 
 /**
  * {@link SpentLaw}: the rows whose writer's record the deployment decided with no row of it logged,
- * by their indices; a record's rows and its replica's `readyThrough` move in one transaction.
+ * by their indices; a record's rows and its replica's `readyThrough` move in one transaction. A
+ * writer of another partition than `identity`'s answers nothing.
  */
 export const unlogged = query({
   args: {
+    identity: v.optional(v.string()),
     rows: v.array(v.object({ field: v.string(), writer: v.string(), counter: v.number() })),
   },
   returns: v.array(v.number()),
-  handler: async (ctx, { rows }) => {
+  handler: async (ctx, { identity, rows }) => {
     const spent: number[] = [];
     for (const [at, { field, writer, counter }] of rows.entries()) {
+      const replica = await Replicas.row(ctx.db, writer);
+      if (replica === null || replica.identity !== identity) continue;
       const doc = await ctx.db
         .query("fieldLog")
         .withIndex("by_dot", (q) =>
           q.eq("field", field).eq("writer", writer).eq("counter", counter),
         )
         .first();
-      if (doc !== null) continue;
-      const replica = await Replicas.row(ctx.db, writer);
-      if ((replica?.readyThrough ?? -1) >= counter - 1) spent.push(at);
+      if (doc === null && replica.readyThrough >= counter - 1) spent.push(at);
     }
     return spent;
   },
@@ -1356,6 +1358,7 @@ export const unlogged = query({
 /** {@link Owed}, {@link Wedged} */
 export const owed = query({
   args: {
+    identity: v.optional(v.string()),
     rows: v.array(v.object({ field: v.string(), replica: v.string(), counter: v.number() })),
   },
   returns: v.object({
@@ -1369,8 +1372,9 @@ export const owed = query({
       }),
     ),
   }),
-  handler: async (ctx, { rows }) => {
+  handler: async (ctx, { identity, rows }) => {
     const showing = new Map<string, Showing>();
+    const ours = new Map<string, boolean>();
     const owed: number[] = [];
     const meter = new Meter(ctx);
     const each = Meter.plus(Meter.LINE, Meter.OWED);
@@ -1382,6 +1386,13 @@ export const owed = query({
         break;
       }
       const { hex } = Writer.replica(replica);
+      let held = ours.get(hex);
+      if (held === undefined) {
+        const replica = await Replicas.row(ctx.db, hex);
+        held = replica !== null && replica.identity === identity;
+        ours.set(hex, held);
+      }
+      if (!held) continue;
       const doc = await ctx.db
         .query("fieldLog")
         .withIndex("by_dot", (q) => q.eq("field", field).eq("writer", hex).eq("counter", counter))

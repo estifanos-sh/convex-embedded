@@ -728,10 +728,13 @@ Spent:
     (`packages/embedded/src/component/fields.ts`, the commit's append and settle), so the member
     answers the row refused as a feed's refusal does. The question is kept in the store by the row's dot until the row is answered, so a
     restart asks it again; and as a link opens the member asks it of every row of another writer it
-    holds unanswered, for a verdict may have gone round while it was away (sync/peers.Released),
-    so the question costs what the member holds and nothing at rest. A verdict or a link's open is
-    only the event that asks: a forged verdict opens one query the deployment answers, and moves
-    nothing.
+    filed since the last open, for a verdict may have gone round while it was away
+    (sync/peers.Released), each row kept asked until its answer, so an open costs the rows filed
+    since the one before and nothing at rest. A verdict or a link's open is only the event that
+    asks: a forged verdict opens one query the deployment answers, and moves nothing. The log
+    answers only rows whose writer's replica stands in the asking device's partition
+    (principles.Authorization); another's are answered nothing, so a device learns nothing of
+    another principal's writers.
   from:
     [Feed, Owed, sync/peers.Placed, sync/peers.Link, mutations/admission.Verdict, principles.Events]
 
@@ -938,8 +941,10 @@ Owed:
     a rotation waits on every answer under the replica it leaves (sync/reclaim.yaml, Rotate), so a
     deferred row of another writer is corrupt. `embedded:pull` `owed` names such rows, each by its field, its
     replica and its counter, and answers those still owed: per row it reads the log by its dot,
-    the replica hashed to its writer as `own` is (fields/ids.yaml, Owner), so a caller reads only
-    its own rows, and if the log holds it, whether the field shows it, by the reads a feed makes.
+    the replica hashed to its writer as `own` is (fields/ids.yaml, Owner), a replica of another
+    partition than the caller's answering nothing (principles.Authorization), so a caller reads
+    only its own rows, and if the log holds it, whether the field shows it, by the reads a feed
+    makes.
     It reads a row only while the transaction holds back that row's reads at most, its log row
     and a flagged row each a whole document, past Convex's warning line, and answers owed every
     row from the first it leaves unread, so a watch's answer stays within Convex's bytes read and

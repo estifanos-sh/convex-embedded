@@ -126,6 +126,9 @@ pub struct EmbeddedStore {
     /// The member index of the peer session open in the partition it stands in, once read from
     /// its head, so a run in a partition with none reads no head.
     peers: Guarded<session::Peers>,
+    /// docs/spec/mutations/admission.yaml, Asked: the dots of this member's records a neighbour
+    /// holds in custody, which no rewrite of the outbox may touch.
+    custody: Guarded<std::collections::BTreeSet<u64>>,
     driver: Driver,
     /// Shared, so every read is a count, never a copy of the key.
     identity_key: Guarded<std::sync::Arc<str>>,

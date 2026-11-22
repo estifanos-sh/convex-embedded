@@ -164,6 +164,13 @@ impl Peers {
             .map_or_default(|session| session.placed(outbox))
     }
 
+    /// docs/spec/sync/pages.yaml, Echo: the rows a link's verdict named since this was last asked.
+    pub(crate) fn resolving(&mut self, outbox: &mut Outbox) -> Vec<(String, String)> {
+        self.session
+            .as_mut()
+            .map_or_default(|session| session.resolving(outbox))
+    }
+
     /// The deployment decided the record `mutation_id`.
     pub(crate) fn settled(
         &mut self,
@@ -225,10 +232,16 @@ impl Peers {
     }
 
     /// The lane to the deployment rose or fell.
-    pub(crate) fn lane(&mut self, up: bool, outbox: &mut Outbox) {
+    pub(crate) fn lane(
+        &mut self,
+        store: &EmbeddedStore,
+        up: bool,
+        outbox: &mut Outbox,
+    ) -> Result<(), StorageError> {
         self.lane = up;
-        if let Some(session) = &mut self.session {
-            session.lane(up, outbox);
+        match &mut self.session {
+            Some(session) => session.lane(store, up, outbox),
+            None => Ok(()),
         }
     }
 

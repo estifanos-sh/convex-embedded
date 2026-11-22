@@ -224,10 +224,15 @@ export class Pull {
     if (args.kind === "rows") return await this.#page.rows(ctx, args);
     if (args.kind === "open" || args.kind === "rerun") return await this.#page.read(ctx, args);
     if (args.kind === "owed") return await this.owed(ctx, args.rows);
-    if (args.kind === "unlogged")
+    if (args.kind === "unlogged") {
+      const identity = (await Principal.open(ctx))?.key;
       return {
-        unlogged: await ctx.runQuery(component.fields.unlogged, { rows: args.rows }),
+        unlogged: await ctx.runQuery(component.fields.unlogged, {
+          ...(identity === undefined ? {} : { identity }),
+          rows: args.rows,
+        }),
       };
+    }
     currentRuntime(args.runtime);
     if (args.kind === "chunks") return await this.chunks(ctx, args);
     if (args.kind === "status")
@@ -297,7 +302,11 @@ export class Pull {
     ctx: GenericQueryCtx<GenericDataModel>,
     rows: { field: string; replica: string; counter: number }[],
   ): Promise<{ owed: number[]; wedged?: string }> {
-    const answer = await ctx.runQuery(this.installation.component.fields.owed, { rows });
+    const identity = (await Principal.open(ctx))?.key;
+    const answer = await ctx.runQuery(this.installation.component.fields.owed, {
+      ...(identity === undefined ? {} : { identity }),
+      rows,
+    });
     const controls = new Map(answer.controls.map((control) => [control.field, control]));
     const owed = answer.owed.filter((at) => {
       const control = controls.get(rows[at]?.field ?? "");

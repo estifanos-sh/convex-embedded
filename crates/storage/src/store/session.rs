@@ -1189,8 +1189,9 @@ impl Txn<'_> {
         Ok(())
     }
 
-    /// docs/spec/sync/peers.yaml, Placed: an author's verdict frame named the hosted id its
-    /// record's run gave each row it inserted, `(table, minted, hosted)`. A row this member placed
+    /// docs/spec/sync/peers.yaml, Placed: the deployment's answer to a resolve named the hosted id
+    /// the replay of another member's record gave each row it inserted, `(table, minted, hosted)`;
+    /// a link's verdict never files one (docs/spec/sync/pages.yaml, Echo). A row this member placed
     /// under the minted id is filed as that pair, so the row's answer lands on it; where the answer
     /// landed first, under the hosted id, the placed row goes and the answer's stands, its cell
     /// kept as adopted so the author's later writes to the minted id place nothing.
@@ -1246,6 +1247,63 @@ impl Txn<'_> {
             }
             self.session_commit(rows)
         })
+    }
+
+    /// docs/spec/sync/pages.yaml, Echo: of `inserts`, `(table, minted)`, the rows another member
+    /// inserted that this member placed and no pair files yet, which only the deployment's answer
+    /// to a resolve may file.
+    pub(super) fn session_unfiled(
+        &self,
+        inserts: &[(String, String)],
+    ) -> Result<Vec<(String, String)>, StorageError> {
+        let Some(head) = self.session_head()? else {
+            return Ok(Vec::new());
+        };
+        let identity = self.identity_key.read();
+        self.driver.keys(&mut |keys| {
+            let mut unfiled = Vec::new();
+            for (table, minted) in inserts {
+                let placed = keys
+                    .session_cell(&identity, table, minted, ROW)?
+                    .is_some_and(|cell| cell.did == Did::Inserted && cell.order.author != head.me);
+                if placed && !Self::filed(keys, &identity, table, minted)? {
+                    unfiled.push((table.clone(), minted.clone()));
+                }
+            }
+            Ok(unfiled)
+        })
+    }
+
+    /// docs/spec/sync/pages.yaml, Echo: the rows of `table` another member inserted that this
+    /// member placed and no pair files yet, `(table, minted)`.
+    pub(super) fn session_unfiled_in(
+        &self,
+        table: &str,
+    ) -> Result<Vec<(String, String)>, StorageError> {
+        let Some(head) = self.session_head()? else {
+            return Ok(Vec::new());
+        };
+        let identity = self.identity_key.read();
+        self.driver.keys(&mut |keys| {
+            let mut unfiled = Vec::new();
+            for (minted, cell) in keys.session_inserted(&identity, table)? {
+                if cell.order.author != head.me && !Self::filed(keys, &identity, table, &minted)? {
+                    unfiled.push((table.to_owned(), minted));
+                }
+            }
+            Ok(unfiled)
+        })
+    }
+
+    fn filed(
+        keys: &mut crate::keyspace::Keys<'_>,
+        identity: &str,
+        table: &str,
+        minted: &str,
+    ) -> Result<bool, StorageError> {
+        Ok(keys
+            .id_mapping_read(identity, table, minted)?
+            .is_some_and(|mapping| matches!(mapping.mapping, IdMappingContent::Mapped { .. })))
     }
 
     /// docs/spec/sync/peers.yaml, Released: the verdict this member holds of `frame`'s record,

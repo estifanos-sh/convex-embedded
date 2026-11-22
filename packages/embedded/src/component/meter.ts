@@ -123,13 +123,13 @@ export class Meter {
 
   /**
    * {@link Owed}: what `embedded:pull` `owed` reads of one named row at most: its log row and a
-   * flagged row, each as large as a document may be, the field's live and shown marks, and its
-   * field's control.
+   * flagged row, each as large as a document may be, the field's live and shown marks, its
+   * field's control and its replica's admission row.
    */
   static readonly OWED: Partial<Usage> = {
-    databaseQueries: 5,
-    documentsRead: 5,
-    bytesRead: 2 * LIMITS.documentBytes + 3 * LIMITS.componentRowBytes,
+    databaseQueries: 6,
+    documentsRead: 6,
+    bytesRead: 2 * LIMITS.documentBytes + 4 * LIMITS.componentRowBytes,
   };
 
   /** {@link Started}, of a record whose lookup names `looked` minted ids. */

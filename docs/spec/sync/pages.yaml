@@ -446,7 +446,9 @@ Echo:
     minted; a page names no lineage (Stateless), so the device asks. Once a page write holds a row
     no id mapping names, of a table into which a record that may have committed inserted (one of the
     call on the wire, of a call a socket that closed before its answer took, or, while the replay
-    fence holds pushes, any queued record, which a call before a crash may have taken), the device
+    fence holds pushes, any queued record, which a call before a crash may have taken), or holding
+    a row another session member inserted that the device placed and no pair files yet
+    (sync/peers.yaml, Placed), the device
     sends one `embedded:pull` `resolve` naming those records' minted ids of those tables, and the
     deployment answers each with the hosted id its replay filed it under (fields/lineage.yaml,
     Carried), or `null`. The page write waits, whole, for that answer, and the writes staged after
@@ -455,6 +457,12 @@ Echo:
     nothing: a refusal of the wire contract ends replication as a page's does (sync/contracts.yaml),
     and any other is a diagnostic on its turn, the write held until a later transition stages a
     page, which asks again, or the record's settlement maps its ids; nothing asks again on a clock.
+    A link's verdict naming the hosted id of a placed row is a reason to ask, never an answer: its
+    rows join one queue that the lane's next resolve names whole, beside a page write's or alone
+    once no page write waits, each row once and only while the device places it unfiled, so any
+    number of verdicts naming the same rows cost one resolve, and the deployment's answer alone
+    files the pair; that resolve's wait, as any, ends on its answer or the refusal of it, the
+    socket's close re-sending it as Convex's client re-sends a query.
     An answer naming another count of ids than asked, or a value neither an id nor `null`, is a
     protocol error. An answer covers the writes staged before the resolve went: Convex answers a
     query added after a transition at a timestamp no earlier, so a `null` there means the record had

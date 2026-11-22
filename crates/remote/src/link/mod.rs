@@ -66,6 +66,10 @@ pub enum Effect {
     /// docs/spec/sync/peers.yaml, Held: placement wrote these rows, `(table, id)`, which the
     /// watches holding them hold again by the placed rows' fingerprints.
     Held { rows: Vec<(String, String)> },
+    /// docs/spec/sync/pages.yaml, Echo: a link's verdict named the hosted ids of these rows
+    /// another member inserted and this member placed, `(table, minted)`; only the deployment's
+    /// answer to a resolve files a pair.
+    Resolve { inserts: Vec<(String, String)> },
 }
 
 /// What the machine counted, for the gates.
@@ -90,11 +94,20 @@ pub struct Counts {
     pub replayed: u64,
     /// Verdicts sent answering a far end's `Undecided`.
     pub answered: u64,
+    /// Records a far end's `Undecided` named that this end looked up.
+    pub answer_reads: u64,
     pub notes: u64,
     pub refused: u64,
     pub pushed: u64,
     /// Frames of a device the account log removed, dropped as they arrived.
     pub exiled: u64,
+    /// Records custody and the push walk looked at.
+    pub custody_visits: u64,
+    pub push_visits: u64,
+    /// The records, pushes and kept entries an admission removed (Principle 7).
+    pub admit_visits: u64,
+    /// The rows filed pending since the last link opened that an open asked of the log.
+    pub reask_visits: u64,
 }
 
 /// A message bound: a frame or a carried record writes and takes no more than a Convex mutation
@@ -327,6 +340,11 @@ pub struct Links {
     carrier: bool,
     /// This member's records a neighbour pushes for it, by counter, each with its link.
     handed: BTreeMap<u64, u32>,
+    /// The counter through which custody found each own record pushing or handed, where its next
+    /// walk begins, so a record is walked once (Principle 7).
+    custodied: u64,
+    /// Each author's first counter the push walk did not release, where its next walk begins.
+    released: BTreeMap<u32, u64>,
     /// The records a member handed this end by custody, each with the link it came over.
     kept: BTreeMap<(u32, u64), u32>,
     /// Admissions this end heard since it last told its links, each author's greatest, and the
@@ -382,6 +400,8 @@ impl Links {
             pushing: BTreeSet::new(),
             carrier: false,
             handed: BTreeMap::new(),
+            custodied: 0,
+            released: BTreeMap::new(),
             kept: BTreeMap::new(),
             told: BTreeMap::new(),
             verdicts: BTreeMap::new(),
@@ -441,6 +461,7 @@ impl Links {
         if self.pushing.remove(&key) {
             self.records.remove(&key);
             self.kept.remove(&key);
+            self.unrelease(author, counter);
         }
     }
 
@@ -563,6 +584,7 @@ impl Links {
             .retain(|waiting| !gone.contains(&waiting.frame.author));
         self.records.retain(|(author, _), _| !gone.contains(author));
         self.pushing.retain(|(author, _)| !gone.contains(author));
+        self.released.retain(|author, _| !gone.contains(author));
         let mut leaves: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
         for author in &gone {
             if let Some(Up::Taking(link)) = self.upstreams.get(author).copied() {
@@ -591,10 +613,10 @@ impl Links {
         self.stranded.extend(gone.waiting);
         self.upstreams.retain(|_, up| up.link() != link);
         self.note(store, gone.peer, false)?;
-        self.handed.retain(|_, to| *to != link);
+        self.unhand(store, link)?;
         self.unkeep(Some(link));
         self.retree(store)?;
-        self.custody();
+        self.custody(store)?;
         self.push();
         Ok(())
     }
@@ -609,15 +631,16 @@ impl Links {
 
     /// The lane to the deployment rose or fell: down, this end takes no record to push, and
     /// those handed it it has not pushed go back to their authors.
-    pub fn lane(&mut self, up: bool) {
+    pub fn lane(&mut self, store: &EmbeddedStore, up: bool) -> Result<(), StorageError> {
         let took = self.takes();
         self.lane = up;
         if !up {
             self.unkeep(None);
         }
         self.lanes(took);
-        self.custody();
+        self.custody(store)?;
         self.push();
+        Ok(())
     }
 
     /// This end's host pushes the records a member hands it (docs/spec/sync/peers.yaml,
@@ -692,7 +715,7 @@ impl Links {
                 replica,
             },
         );
-        self.custody();
+        self.custody(store)?;
         self.push();
         Ok(())
     }
@@ -880,26 +903,7 @@ impl Links {
             }
             Message::Frame { .. } => Ok(()),
             Message::Verdict(verdict) => self.verdict(store, verdict, Some(link)),
-            Message::Undecided(records) => {
-                for (author, counter) in records {
-                    let Some(frame) = store.session().frame(author, counter)? else {
-                        continue;
-                    };
-                    let Some((rejected, inserts)) = store.session().verdict(&frame)? else {
-                        continue;
-                    };
-                    let bytes = Message::Verdict(Verdict {
-                        author,
-                        counter,
-                        rejected,
-                        inserts,
-                    })
-                    .encode();
-                    self.counts.answered += 1;
-                    self.send(link, bytes);
-                }
-                Ok(())
-            }
+            Message::Undecided(records) => self.undecided(store, link, records),
             Message::Note(note) => {
                 if self.heard(note.clone()) {
                     let bytes = Message::Note(note).encode();
@@ -927,9 +931,9 @@ impl Links {
                     open.carrier = takes;
                 }
                 if !takes {
-                    self.handed.retain(|_, to| *to != link);
+                    self.unhand(store, link)?;
                 }
-                self.custody();
+                self.custody(store)?;
                 self.push();
                 Ok(())
             }
@@ -964,16 +968,18 @@ impl Links {
             .map(|verdict| Message::Verdict(verdict.clone()).encode())
             .collect();
         self.counts.verdicts += replay.len() as u64;
-        let undecided = store.session().undecided()?;
-        if !undecided.is_empty() {
-            replay.push(Message::Undecided(undecided).encode());
+        let mut undecided = store.session().undecided()?;
+        undecided
+            .retain(|(author, counter)| open.far.get(author).is_some_and(|far| counter <= far));
+        for page in undecided.chunks(value::Limits::ARRAY_ITEMS) {
+            replay.push(Message::Undecided(page.to_vec()).encode());
         }
         for bytes in replay {
             self.counts.replayed += bytes.len() as u64;
             self.send(link, bytes);
         }
-        store.fields().reask()?;
-        self.custody();
+        self.counts.reask_visits += store.fields().reask()? as u64;
+        self.custody(store)?;
         self.push();
         self.rechoose();
         Ok(())
@@ -1137,7 +1143,6 @@ impl Links {
         let decided: Vec<Verdict> = taken
             .iter()
             .filter_map(|frame| self.verdicts.get(&(frame.author, frame.counter)))
-            .filter(|verdict| verdict.author != self.me)
             .cloned()
             .collect();
         for verdict in &decided {
@@ -1159,7 +1164,8 @@ impl Links {
     }
 
     /// Takes another author's verdict on a frame this member holds: a rejected record's cells go
-    /// back, and each row it inserted is filed under its hosted id. A verdict that arrives before
+    /// back, interim; the hosted ids it names of the rows it inserted are asked of the deployment,
+    /// whose answer alone files them (docs/spec/sync/pages.yaml, Echo). A verdict that arrives before
     /// its frame is held and taken when the frame is placed.
     fn decide(&mut self, store: &EmbeddedStore, verdict: &Verdict) -> Result<(), StorageError> {
         let (commit, rows) = if verdict.rejected {
@@ -1179,16 +1185,17 @@ impl Links {
                 });
             let commit = store.session().retract(verdict.author, verdict.counter)?;
             (commit, rows)
-        } else if verdict.inserts.is_empty() {
-            return Ok(());
         } else {
-            let commit = store.session().adopt(&verdict.inserts)?;
-            let rows = verdict
+            let named: Vec<(String, String)> = verdict
                 .inserts
                 .iter()
                 .map(|(table, minted, _)| (table.clone(), minted.clone()))
                 .collect();
-            (commit, rows)
+            let inserts = store.session().unfiled(&named)?;
+            if !inserts.is_empty() {
+                self.effects.push(Effect::Resolve { inserts });
+            }
+            return Ok(());
         };
         if commit.is_some() {
             let mut rows = rows;
@@ -1282,9 +1289,9 @@ impl Links {
     /// hands them to or else the least key, which pushes them in its run; its
     /// own lane's rise hands no more, and a record handed comes back when the neighbour's link
     /// ends or it takes no more.
-    fn custody(&mut self) {
+    fn custody(&mut self, store: &EmbeddedStore) -> Result<(), StorageError> {
         if self.lane {
-            return;
+            return Ok(());
         }
         let taking = |open: &Link| open.hello && open.carrier;
         let Some(carrier) = self
@@ -1300,18 +1307,91 @@ impl Links {
                     .map(|(link, _)| *link)
             })
         else {
-            return;
+            return Ok(());
         };
-        let keys: Vec<(u32, u64)> = self
+        let mut handing = Vec::new();
+        for (key, _) in self
             .records
-            .range((self.me, 0)..=(self.me, u64::MAX))
-            .map(|(key, _)| *key)
-            .take_while(|key| !self.solo.contains(&key.1))
-            .filter(|key| !self.pushing.contains(key) && !self.handed.contains_key(&key.1))
-            .collect();
-        for key in keys {
+            .range((self.me, self.custodied + 1)..=(self.me, u64::MAX))
+        {
+            self.counts.custody_visits += 1;
+            if self.solo.contains(&key.1) {
+                break;
+            }
+            if !self.pushing.contains(key) && !self.handed.contains_key(&key.1) {
+                handing.push(*key);
+            }
+            self.custodied = key.1;
+        }
+        if !handing.is_empty() {
+            store
+                .session()
+                .custody(&handing.iter().map(|key| key.1).collect::<Vec<_>>(), &[])?;
+        }
+        for key in handing {
             self.handed.insert(key.1, carrier);
             self.carry(carrier, key, None);
+        }
+        Ok(())
+    }
+
+    /// docs/spec/sync/peers.yaml, Released: a link's `Undecided`, answered for what the far end's
+    /// `hello` vector shows it holds, one page at most.
+    fn undecided(
+        &mut self,
+        store: &EmbeddedStore,
+        link: u32,
+        mut records: Vec<(u32, u64)>,
+    ) -> Result<(), StorageError> {
+        let Some(open) = self.ends.get(&link) else {
+            return Ok(());
+        };
+        records.retain(|(author, counter)| open.far.get(author).is_some_and(|far| counter <= far));
+        records.sort_unstable();
+        records.dedup();
+        records.truncate(value::Limits::ARRAY_ITEMS);
+        for (author, counter) in records {
+            self.counts.answer_reads += 1;
+            let Some(frame) = store.session().frame(author, counter)? else {
+                continue;
+            };
+            let Some((rejected, inserts)) = store.session().verdict(&frame)? else {
+                continue;
+            };
+            let bytes = Message::Verdict(Verdict {
+                author,
+                counter,
+                rejected,
+                inserts,
+            })
+            .encode();
+            self.counts.answered += 1;
+            self.send(link, bytes);
+        }
+        Ok(())
+    }
+
+    /// The records handed over `link` come back: custody walks them again.
+    fn unhand(&mut self, store: &EmbeddedStore, link: u32) -> Result<(), StorageError> {
+        let mut back = Vec::new();
+        self.handed.retain(|counter, to| {
+            let kept = *to != link;
+            if !kept {
+                back.push(*counter);
+            }
+            kept
+        });
+        if back.is_empty() {
+            return Ok(());
+        }
+        self.custodied = 0;
+        store.session().custody(&[], &back)
+    }
+
+    /// `author`'s record `counter` is no longer released: the push walk starts at it again.
+    fn unrelease(&mut self, author: u32, counter: u64) {
+        if let Some(next) = self.released.get_mut(&author) {
+            *next = (*next).min(counter);
         }
     }
 
@@ -1331,54 +1411,35 @@ impl Links {
         if !self.lane {
             return;
         }
-        let mut order: Vec<Ranked> = self
-            .records
-            .iter()
-            .filter(|(key, _)| {
-                self.admitted
-                    .get(&key.0)
-                    .is_none_or(|through| *through < key.1)
-            })
-            .map(|(key, record)| (rank(&record.frame), *key))
-            .collect();
-        order.sort_unstable();
-        let mut next: BTreeMap<u32, Option<u64>> = BTreeMap::new();
-        for (_, key) in order {
-            let expected = *next.entry(key.0).or_insert_with(|| {
-                Some(self.admitted.get(&key.0).copied().unwrap_or_default() + 1)
-            });
-            if expected != Some(key.1) {
-                next.insert(key.0, None);
-                continue;
+        let mut released: Vec<Ranked> = Vec::new();
+        let mut from = (0, 0);
+        while let Some((&(author, _), _)) = self.records.range(from..).next() {
+            let floor = self.admitted.get(&author).copied().unwrap_or_default() + 1;
+            let mut next = self
+                .released
+                .get(&author)
+                .copied()
+                .unwrap_or_default()
+                .max(floor);
+            while let Some(record) = self.records.get(&(author, next)) {
+                self.counts.push_visits += 1;
+                let key = (author, next);
+                if !self.pushing.contains(&key) {
+                    if self.waits(key, record) {
+                        break;
+                    }
+                    released.push((rank(&record.frame), key));
+                }
+                next += 1;
             }
-            if self.pushing.contains(&key) {
-                next.insert(key.0, Some(key.1 + 1));
-                continue;
+            self.released.insert(author, next);
+            from = (author.saturating_add(1), 0);
+            if author == u32::MAX {
+                break;
             }
-            if key.0 == self.me && self.handed.contains_key(&key.1) {
-                next.insert(key.0, None);
-                continue;
-            }
-            let Some(record) = self.records.get(&key) else {
-                continue;
-            };
-            let carried = key.0 != self.me && !self.kept.contains_key(&key) && !self.left(key.0);
-            let waits = carried
-                || record.frame.needs.iter().any(|need| {
-                    let admitted = self
-                        .admitted
-                        .get(&need.author)
-                        .is_some_and(|through| *through >= need.counter);
-                    !admitted
-                        && (!self.left(need.author)
-                            || self.records.contains_key(&(need.author, need.counter)))
-                });
-            let stands = key.0 == self.me && self.standing.contains(&key.1);
-            if waits || stands {
-                next.insert(key.0, None);
-                continue;
-            }
-            next.insert(key.0, Some(key.1 + 1));
+        }
+        released.sort_unstable();
+        for (_, key) in released {
             self.pushing.insert(key);
             self.counts.pushed += 1;
             self.effects.push(Effect::Push {
@@ -1386,6 +1447,27 @@ impl Links {
                 counter: key.1,
             });
         }
+    }
+
+    /// Whether the record `key` waits: handed to a neighbour, carried here while its author
+    /// pushes it, standing on a record not admitted whose author is in the link set or whose
+    /// record this end holds, or an own record standing on a row held unanswered.
+    fn waits(&self, key: (u32, u64), record: &Record) -> bool {
+        if key.0 == self.me && self.handed.contains_key(&key.1) {
+            return true;
+        }
+        let carried = key.0 != self.me && !self.kept.contains_key(&key) && !self.left(key.0);
+        carried
+            || record.frame.needs.iter().any(|need| {
+                let admitted = self
+                    .admitted
+                    .get(&need.author)
+                    .is_some_and(|through| *through >= need.counter);
+                !admitted
+                    && (!self.left(need.author)
+                        || self.records.contains_key(&(need.author, need.counter)))
+            })
+            || (key.0 == self.me && self.standing.contains(&key.1))
     }
 
     /// Whether `author` left the link set: known by a note or by its frames the session holds,
@@ -1404,16 +1486,24 @@ impl Links {
             return false;
         }
         *through = counter;
-        self.records
-            .retain(|(of, at), _| *of != author || *at > counter);
-        self.pushing
-            .retain(|(of, at)| *of != author || *at > counter);
-        self.kept
-            .retain(|(of, at), _| *of != author || *at > counter);
+        let gone = (author, 0)..=(author, counter);
+        while let Some(key) = self.records.range(gone.clone()).next().map(|(key, _)| *key) {
+            self.counts.admit_visits += 1;
+            self.records.remove(&key);
+        }
+        while let Some(key) = self.pushing.range(gone.clone()).next().copied() {
+            self.counts.admit_visits += 1;
+            self.pushing.remove(&key);
+        }
+        while let Some(key) = self.kept.range(gone.clone()).next().map(|(key, _)| *key) {
+            self.counts.admit_visits += 1;
+            self.kept.remove(&key);
+        }
         if author == self.me {
-            self.handed.retain(|at, _| *at > counter);
-            self.standing.retain(|at| *at > counter);
-            self.solo.retain(|at| *at > counter);
+            let after = counter.saturating_add(1);
+            self.handed = self.handed.split_off(&after);
+            self.standing = self.standing.split_off(&after);
+            self.solo = self.solo.split_off(&after);
         }
         true
     }
@@ -1425,7 +1515,9 @@ impl Links {
         from: Option<u32>,
     ) -> Result<(), StorageError> {
         let key = (verdict.author, verdict.counter);
-        if self.verdicts.contains_key(&key) {
+        // docs/spec/sync/peers.yaml, Released: this member's own record is decided by its own
+        // deployment's answer alone, so a link's word on it is not taken, kept or sent on.
+        if self.verdicts.contains_key(&key) || (from.is_some() && verdict.author == self.me) {
             return Ok(());
         }
         let frame = store.session().frame(verdict.author, verdict.counter)?;
@@ -1440,7 +1532,7 @@ impl Links {
             return Ok(());
         }
         let bytes = Message::Verdict(verdict.clone()).encode();
-        if frame.is_none() {
+        if frame.is_none() && verdict.author != self.me {
             self.verdicts.insert(key, verdict);
         }
         for link in self.tree.clone() {

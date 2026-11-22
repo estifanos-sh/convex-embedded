@@ -91,7 +91,16 @@ Asked:
     call answers them all from their receipts, under the replica's Bound as its records run, each
     as Resend answers it, a seed its receipt does not hold answered `reclaimed`, a counter past the
     replica's `readyThrough` `out-of-order`; its receipt holds the seed for this. So an author pays
-    for what custody pushed for it the bytes of a counter and a seed, never the record again.
+    for what custody pushed for it the bytes of a counter and a seed, never the record again. The
+    seed stands in for Resend's claim: it is the record's own, drawn fresh at the record's mint from
+    the device's entropy, which every open seeds anew from its host, so a restored copy that mints
+    another record at the same counter names another seed and is answered `reclaimed`; and a
+    record in a neighbour's custody is never rewritten, its device refusing the rewrite
+    `EMBEDDED_INVARIANT` (Lowered and Close rewrite only records standing on rows a session placed,
+    which custody never hands), so the record the carrier pushed is the one its author holds. A
+    list out of counter order, or naming a counter twice, is refused `EMBEDDED_INVALID_ARGUMENT`;
+    each counter's receipt is read by its key, and the answers stop at the push's result bound,
+    the records after them going again in the next call.
   from: [Resend, Bound, Carried, principles.Cost]
 
 Retired:

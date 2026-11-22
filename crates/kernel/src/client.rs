@@ -188,6 +188,11 @@ impl Client {
         self.driver.share(now, below, asked);
     }
 
+    /// docs/spec/sync/pages.yaml, Echo
+    pub(crate) fn resolve(&mut self, now: Time, inserts: Vec<(String, String)>) {
+        self.driver.resolve(now, inserts);
+    }
+
     pub(crate) fn listed(&mut self) -> bool {
         self.driver.listed()
     }
