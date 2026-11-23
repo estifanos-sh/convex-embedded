@@ -20,6 +20,23 @@ struct Named {
     reads: Readers,
 }
 
+/// How the pending records stand on one name, which decides what a head change to it does to the
+/// view.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Standing {
+    /// No pending record touched it: the view shows the head's.
+    Free,
+    /// A pending record overwrites it: the view shows what the last leaves, whatever the head
+    /// holds.
+    Put,
+    /// Pending records only add to it: the view shows the head's sum and theirs.
+    Sums,
+    /// Pending records only read it to decide: the view shows the head's entry when it stands.
+    Reads,
+    /// Pending records add to it and read it.
+    Mixed,
+}
+
 #[derive(Default)]
 pub(super) struct Fine {
     names: FxHashMap<(usize, u64), Named>,
@@ -167,6 +184,24 @@ impl Fine {
             .get(&(at, hash))
             .and_then(|named| named.puts.last())
             .is_some_and(|(held, _)| *held > rank)
+    }
+
+    /// How the pending records stand on `hash` in container `at`.
+    pub(super) fn standing(&self, at: usize, hash: u64) -> Standing {
+        let Some(named) = self.names.get(&(at, hash)) else {
+            return Standing::Free;
+        };
+        match (
+            named.puts.is_empty(),
+            named.sums.is_empty(),
+            named.reads.is_empty(),
+        ) {
+            (false, _, _) => Standing::Put,
+            (true, false, true) => Standing::Sums,
+            (true, true, false) => Standing::Reads,
+            (true, false, false) => Standing::Mixed,
+            (true, true, true) => Standing::Free,
+        }
     }
 
     /// Whether every pending record that read `hash` in container `at` only added to it.

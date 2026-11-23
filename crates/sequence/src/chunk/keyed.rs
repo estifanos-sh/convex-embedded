@@ -379,13 +379,30 @@ pub(super) fn plan<'a>(kind: &Kind, path: &[String], edit: &'a Edit) -> Result<P
     Ok(Plan { heads, act })
 }
 
+/// A name an op puts or sums, and the difference it sums.
+pub type Reached = (Vec<u8>, Option<i64>);
+
 /// The name `edit` at `path` in a container of `kind` puts or sums, which an op that finds none
-/// there adds.
-pub fn reaches(kind: &Kind, path: &[String], edit: &Edit) -> Result<Option<Vec<u8>>, Error> {
+/// there adds, and what it sums.
+pub fn reaches(kind: &Kind, path: &[String], edit: &Edit) -> Result<Option<Reached>, Error> {
     Ok(match plan(kind, path, edit)?.act {
-        Act::Put(name, _) | Act::Sum(name, _) => Some(name),
+        Act::Put(name, _) => Some((name, None)),
+        Act::Sum(name, difference) => Some((name, Some(difference))),
         Act::Take(_) | Act::Strip(_) | Act::None => None,
     })
+}
+
+/// Every name `edit` at `path` reads or writes: the heads it defaults and the entry it puts, sums
+/// or takes. A strip names none, its prefix being a range.
+pub fn names(kind: &Kind, path: &[String], edit: &Edit) -> Result<Option<Vec<Vec<u8>>>, Error> {
+    let plan = plan(kind, path, edit)?;
+    let mut out: Vec<Vec<u8>> = plan.heads.into_iter().map(|(name, _)| name).collect();
+    match plan.act {
+        Act::Put(name, _) | Act::Sum(name, _) | Act::Take(name) => out.push(name),
+        Act::Strip(_) => return Ok(None),
+        Act::None => {}
+    }
+    Ok(Some(out))
 }
 
 /// A container of `kind`'s value, from its chunks in directory order: a key, a member or a map no

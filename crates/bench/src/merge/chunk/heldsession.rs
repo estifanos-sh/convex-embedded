@@ -10,10 +10,10 @@
 //! removed shows (nor a tree node under one), and a count is the sum of the kept increments.
 //!
 //! Counted beside it: the bytes of a record's rows as a frame carries them, the bytes a
-//! placement allocates, and the records a release folds again, an own record's beside a placed
-//! one's, at N and 10N records. A release folds again only the pending records that read what it
-//! replaced, so its count per release at 10N is within [`GROWTH`] of its count at N
-//! (docs/spec/principles.yaml, Cost).
+//! placement allocates, and the records a release or a landing folds again, an own record's
+//! beside a placed one's, at N and 10N records. A release folds again only the pending records
+//! that read what it replaced, and a landing only those that read what it changed, so each count
+//! per record at 10N is within [`GROWTH`] of its count at N (docs/spec/principles.yaml, Cost).
 //!
 //! `chunk held release` drives the held state (`remote::held::Held`) of a member holding another
 //! member's placed record of a count, a set and a map through its author's status: logged and
@@ -1121,7 +1121,7 @@ pub(super) fn run(
             if size.is_some_and(|size| size != members) {
                 continue;
             }
-            let mut first: Option<(f64, f64)> = None;
+            let mut first: Option<(f64, f64, f64)> = None;
             for records in [1000, 10_000] {
                 if count.is_some_and(|count| count != records) {
                     continue;
@@ -1158,19 +1158,22 @@ pub(super) fn run(
                 if line["refolds/placedRelease"].as_f64() > line["refolds/ownRelease"].as_f64() {
                     wrong.push("a placed release folds more than an own one".to_owned());
                 }
-                let releases = (
+                let refolds = (
                     line["refolds/ownRelease"].as_f64().unwrap_or(f64::NAN),
                     line["refolds/placedRelease"].as_f64().unwrap_or(f64::NAN),
+                    line["refolds/landed"].as_f64().unwrap_or(f64::NAN),
                 );
                 match first {
-                    None => first = Some(releases),
-                    Some((own, placed)) => {
-                        for (what, small, large) in
-                            [("own", own, releases.0), ("placed", placed, releases.1)]
-                        {
+                    None => first = Some(refolds),
+                    Some((own, placed, landed)) => {
+                        for (what, small, large) in [
+                            ("own release", own, refolds.0),
+                            ("placed release", placed, refolds.1),
+                            ("landed record", landed, refolds.2),
+                        ] {
                             if large.is_nan() || large > small * GROWTH {
                                 wrong.push(format!(
-                                    "a {what} release folds {large} records again against {small} at a tenth of the records"
+                                    "a {what} folds {large} records again against {small} at a tenth of the records"
                                 ));
                             }
                         }
@@ -1479,6 +1482,124 @@ pub(super) fn released(red: &mut Vec<String>) -> Out<()> {
                     "release {name} {label}: the live view is not the refold"
                 ));
             }
+        }
+    }
+    Ok(())
+}
+
+/// docs/spec/sync/peers.yaml, Placed, Released: a record placed late, below one folded already,
+/// after a record under it landed and left. Three records of three members, the lowest and the
+/// highest placed at one member, the lowest pushed and landed, then the middle one placed: the
+/// member's view must be the one a fold of every record again shows (a sum that took a record
+/// back by a prior the head no longer held counted it twice).
+fn late_row(name: &str) -> Out<Json> {
+    let members = 4usize;
+    let kind = kind_of(name);
+    let mut peers = Vec::with_capacity(members);
+    for me in 0..members {
+        let mut field = Field::seed(&kind, None).map_err(held)?;
+        field.name(Some(u32::try_from(me).map_err(|_| "member")?));
+        peers.push(Member {
+            field,
+            stamp: 0,
+            placed: vec![0; members],
+            inbox: Vec::new(),
+            answered: vec![false; members],
+        });
+    }
+    let mut hosted = Hosted::new(peers.first_mut().ok_or("a member")?.containers()?);
+    let mut random = Random::new(3);
+    let mut effects: BTreeMap<(usize, i64), Effect> = BTreeMap::new();
+    let mut frames: BTreeMap<usize, (i64, u64, Vec<u8>)> = BTreeMap::new();
+    for (who, stamp, unique) in [(0usize, 1u64, 1u32), (3, 2, 2), (2, 3, 3)] {
+        let member = peers.get_mut(who).ok_or("a member")?;
+        let (counter, effect) = author(name, &mut member.field, &mut random, unique)?;
+        let counter = counter.ok_or("a record")?;
+        member.field.stamped(counter, stamp);
+        let rows = member
+            .field
+            .framed(counter, u32::try_from(who).map_err(|_| "member")?)
+            .map_err(held)?
+            .ok_or("rows")?;
+        effects.insert((who, counter), effect);
+        frames.insert(who, (counter, stamp, rows));
+    }
+    let place = |peers: &mut Vec<Member>, who: usize| -> Out<()> {
+        let (counter, stamp, rows) = frames.get(&who).ok_or("a frame")?.clone();
+        let member = peers.get_mut(1).ok_or("a member")?;
+        let at = u32::try_from(who).map_err(|_| "member")?;
+        member
+            .field
+            .place((at, writer(who)), counter, stamp, 1, &rows)
+            .map_err(held)?;
+        member.field.decide(at, None).map_err(held)?;
+        Ok(())
+    };
+    place(&mut peers, 0)?;
+    place(&mut peers, 2)?;
+    let shown_before = peers
+        .get_mut(1)
+        .ok_or("a member")?
+        .field
+        .read()
+        .map_err(held)?;
+    let sender = peers.get_mut(0).ok_or("a member")?;
+    sender
+        .field
+        .mint(usize::MAX, writer(0), storage::held::Pair::default())
+        .map_err(held)?;
+    let sent = sender.containers()?.send(1);
+    let (counter, mut edits) = sent.into_iter().next().ok_or("a sent record")?;
+    for other in 0..u32::try_from(members).map_err(|_| "members")? {
+        reindexed(&mut edits, other, other);
+    }
+    let pushed = Pushed {
+        author: 0,
+        counter,
+        seq: 0,
+        edits,
+    };
+    let indexed: BTreeSet<u32> = BTreeSet::from([0]);
+    land(&mut peers, &mut hosted, &[&pushed], &indexed, &[], false)?;
+    let landed = peers
+        .get_mut(1)
+        .ok_or("a member")?
+        .field
+        .read()
+        .map_err(held)?;
+    place(&mut peers, 3)?;
+    let shown = peers
+        .get_mut(1)
+        .ok_or("a member")?
+        .field
+        .read()
+        .map_err(held)?;
+    let witness = peers.get_mut(1).ok_or("a member")?.containers()?;
+    let (mut opened, _) = reopened(witness, kind_of(name), &format!("late-{name}"))?;
+    let refolded = opened.read().map_err(held)?;
+    let counts = audit(name, std::slice::from_ref(&shown), &effects, &|_, _| false);
+    Ok(json!({
+        "held": "late",
+        "kind": name,
+        "before": format!("{shown_before:?}"),
+        "landed": format!("{landed:?}"),
+        "shown": format!("{shown:?}"),
+        "refolded": format!("{refolded:?}"),
+        "sameAsRefold": shown == refolded,
+        "audit": counts,
+    }))
+}
+
+/// [`late_row`] for each kind.
+pub(super) fn late(red: &mut Vec<String>) -> Out<()> {
+    for name in KINDS {
+        let line = late_row(name)?;
+        println!("{line}");
+        if line["sameAsRefold"] != json!(true) || line["audit"] != json!([0, 0, 0, 0]) {
+            red.push(format!(
+                "late {name}: {} against {}",
+                line["shown"], line["refolded"]
+            ));
         }
     }
     Ok(())

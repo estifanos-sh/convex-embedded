@@ -735,6 +735,15 @@ pub(super) fn run(arguments: &[String]) -> Out<()> {
                 Err(format!("chunk held session: {}", red.join("; ")))
             };
         }
+        [command] if command == "late" => {
+            let mut red = Vec::new();
+            super::heldsession::late(&mut red)?;
+            return if red.is_empty() {
+                Ok(())
+            } else {
+                Err(format!("chunk held late: {}", red.join("; ")))
+            };
+        }
         [command] if command == "release" => {
             let mut red = Vec::new();
             super::heldsession::released(&mut red)?;
@@ -752,7 +761,7 @@ pub(super) fn run(arguments: &[String]) -> Out<()> {
         }
         _ => {
             return Err(
-                "usage: bench merge chunk held [contract <seeds> [ghost|visible|adopt|root|skip] | base [writer|unacked] | kinds [<kind>] | runs | session [<kind> [<members>]] | release]"
+                "usage: bench merge chunk held [contract <seeds> [ghost|visible|adopt|root|skip] | base [writer|unacked] | kinds [<kind>] | runs | session [<kind> [<members>]] | release | late]"
                     .to_owned(),
             )
         }
