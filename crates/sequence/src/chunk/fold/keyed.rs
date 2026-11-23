@@ -1,6 +1,8 @@
 //! A keyed container's fold (`../keyed.rs`): each op in commit order on the entries it names,
 //! each chunk read through the directory once a fold.
 
+use std::sync::Arc;
+
 use rustc_hash::FxHashSet;
 use value::Value;
 
@@ -43,7 +45,7 @@ impl Fold<'_> {
             let slots = self.load_slots(number, &mut docs)?;
             if slots.get(&name).is_none() {
                 if keeping {
-                    stood.push((name.clone(), None));
+                    stood.push((Arc::clone(&name), None));
                 }
                 if slots.put(name, head.clone()) {
                     self.restocked.insert(number);
@@ -56,7 +58,7 @@ impl Fold<'_> {
                 let number = self.directory.find(&name)?;
                 let slots = self.load_slots(number, &mut docs)?;
                 if keeping && let Some(prior) = slots.get(&name) {
-                    stood.push((name.clone(), Some(prior.clone())));
+                    stood.push((Arc::clone(&name), Some(prior.clone())));
                 }
                 if slots.put(name, value.clone()) {
                     self.restocked.insert(number);
@@ -73,7 +75,7 @@ impl Fold<'_> {
                 };
                 let sum = held.checked_add(difference).ok_or_else(unsummed)?;
                 if keeping && let Some(prior) = slots.get(&name) {
-                    stood.push((name.clone(), Some(prior.clone())));
+                    stood.push((Arc::clone(&name), Some(prior.clone())));
                 }
                 if slots.put(name, Value::Int64(sum)) {
                     self.restocked.insert(number);
@@ -83,7 +85,7 @@ impl Fold<'_> {
                 self.trace_name(&name, Touch::Put);
                 let slots = self.file(&name, &mut docs)?;
                 if keeping && let Some(prior) = slots.get(&name) {
-                    stood.push((name.clone(), Some(prior.clone())));
+                    stood.push((Arc::clone(&name), Some(prior.clone())));
                 }
                 if slots.take(&name) {
                     self.restock_at(&name)?;
@@ -95,9 +97,7 @@ impl Fold<'_> {
                 loop {
                     let slots = self.load_slots(number, &mut docs)?;
                     if keeping {
-                        let from = slots
-                            .entries
-                            .partition_point(|slot| slot.name.as_slice() < prefix.as_slice());
+                        let from = slots.entries.partition_point(|slot| *slot.name < *prefix);
                         stood.extend(
                             slots
                                 .entries
@@ -105,7 +105,7 @@ impl Fold<'_> {
                                 .unwrap_or_default()
                                 .iter()
                                 .take_while(|slot| slot.name.starts_with(&prefix))
-                                .map(|slot| (slot.name.clone(), Some(slot.value.clone()))),
+                                .map(|slot| (Arc::clone(&slot.name), Some(slot.value.clone()))),
                         );
                     }
                     if slots.strip(&prefix) > 0 {
@@ -174,7 +174,7 @@ impl Fold<'_> {
                 let half = slots.entries.split_off(slots.entries.len() / 2);
                 let first = half
                     .first()
-                    .map(|slot| slot.name.clone())
+                    .map(|slot| slot.name.to_vec())
                     .ok_or_else(unfiled)?;
                 *next += 1;
                 seats.split(

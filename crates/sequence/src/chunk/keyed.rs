@@ -35,6 +35,7 @@
 //! ```
 
 use std::cmp::Ordering;
+use std::sync::Arc;
 
 use value::{Reader, Refusal, Value, Writer as Bytes};
 
@@ -112,13 +113,13 @@ impl Edit {
 /// One entry: its name and its value.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Slot {
-    pub name: Vec<u8>,
+    pub name: Arc<[u8]>,
     pub value: Value,
 }
 
 /// An entry a keyed op changed, by its name, as it stood: a value it replaced or removed, none for
 /// a head it put.
-pub type Stood = (Vec<u8>, Option<Value>);
+pub type Stood = (Arc<[u8]>, Option<Value>);
 
 /// A chunk of a keyed container: its entries in name order.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -134,8 +135,7 @@ impl Slots {
     }
 
     fn search(&self, name: &[u8]) -> Result<usize, usize> {
-        self.entries
-            .binary_search_by(|slot| slot.name.as_slice().cmp(name))
+        self.entries.binary_search_by(|slot| (*slot.name).cmp(name))
     }
 
     #[must_use]
@@ -147,7 +147,7 @@ impl Slots {
     }
 
     /// `name` holding `value`; answers whether the entries changed.
-    pub fn put(&mut self, name: Vec<u8>, value: Value) -> bool {
+    pub fn put(&mut self, name: Arc<[u8]>, value: Value) -> bool {
         match self.search(&name) {
             Ok(at) => match self.entries.get_mut(at) {
                 Some(slot) if !Values::same(&slot.value, &value) => {
@@ -165,9 +165,7 @@ impl Slots {
 
     /// Every entry whose name `prefix` opens taken out; answers how many.
     pub fn strip(&mut self, prefix: &[u8]) -> usize {
-        let from = self
-            .entries
-            .partition_point(|slot| slot.name.as_slice() < prefix);
+        let from = self.entries.partition_point(|slot| *slot.name < *prefix);
         let to = from
             + self
                 .entries
@@ -194,13 +192,13 @@ impl Slots {
         for slot in &self.entries {
             let shared = prev
                 .iter()
-                .zip(&slot.name)
+                .zip(slot.name.iter())
                 .take_while(|(a, b)| a == b)
                 .count();
             out.u32(u32::try_from(shared).unwrap_or(u32::MAX));
             out.bytes(slot.name.get(shared..).unwrap_or_default());
             slot.value.write(out);
-            prev = &slot.name;
+            prev = &*slot.name;
         }
     }
 
@@ -218,14 +216,12 @@ impl Slots {
             let at = reader.at();
             let shared = usize::try_from(reader.u32()?).unwrap_or(usize::MAX);
             let rest = reader.slice()?;
-            let prev = entries.last().map_or(&[][..], |slot| slot.name.as_slice());
+            let prev = entries.last().map_or(&[][..], |slot| &*slot.name);
             let Some(head) = prev.get(..shared) else {
                 return Err(reader.refusal_at(at, "a name sharing no more than the one before"));
             };
-            let mut name = Vec::with_capacity(shared + rest.len());
-            name.extend_from_slice(head);
-            name.extend_from_slice(rest);
-            if name.as_slice() <= prev && !entries.is_empty() {
+            let name: Arc<[u8]> = head.iter().chain(rest).copied().collect();
+            if *name <= *prev && !entries.is_empty() {
                 return Err(reader.refusal_at(at, "names in order"));
             }
             entries.push(Slot {
@@ -306,25 +302,29 @@ pub fn name(path: &[String]) -> Vec<u8> {
 }
 
 /// A set member's name under its set's.
-fn member(set: &[u8], value: &Value) -> Vec<u8> {
-    let mut out = set.to_vec();
-    Key::write(value, &mut out);
-    out
+fn member(set: &[u8], value: &Value) -> Arc<[u8]> {
+    let mut named: Arc<[u8]> = std::iter::repeat_n(0, set.len() + Key::len(value)).collect();
+    if let Some(room) = Arc::get_mut(&mut named) {
+        let (head, tail) = room.split_at_mut(set.len());
+        head.copy_from_slice(set);
+        Key::fill(value, tail);
+    }
+    named
 }
 
 /// What a fold does at a keyed op's names: put each head where none stands, then its act.
 pub(super) struct Plan<'a> {
-    pub heads: Vec<(Vec<u8>, &'a Value)>,
+    pub heads: Vec<(Arc<[u8]>, &'a Value)>,
     pub act: Act<'a>,
 }
 
 pub(super) enum Act<'a> {
-    Put(Vec<u8>, &'a Value),
+    Put(Arc<[u8]>, &'a Value),
     /// A count's sum moved by its difference.
-    Sum(Vec<u8>, i64),
-    Take(Vec<u8>),
+    Sum(Arc<[u8]>, i64),
+    Take(Arc<[u8]>),
     /// A name and every name under it.
-    Strip(Vec<u8>),
+    Strip(Arc<[u8]>),
     None,
 }
 
@@ -341,7 +341,7 @@ pub(super) fn plan<'a>(kind: &Kind, path: &[String], edit: &'a Edit) -> Result<P
             return Err(unkeyed("path through a key that is not a declared map"));
         };
         if depth > 0 {
-            heads.push((name(path.get(..depth).unwrap_or_default()), &HEAD));
+            heads.push((name(path.get(..depth).unwrap_or_default()).into(), &HEAD));
         }
         at = map.field(key);
     }
@@ -349,21 +349,21 @@ pub(super) fn plan<'a>(kind: &Kind, path: &[String], edit: &'a Edit) -> Result<P
     let act = match (at, edit) {
         (Some(Kind::Value), _) => return Err(unkeyed("plain value declared under a map")),
         (Some(Kind::Text | Kind::Rich | Kind::List(_) | Kind::Tree(_)), edit) => match edit {
-            Edit::Unset if !path.is_empty() => Act::Strip(here),
+            Edit::Unset if !path.is_empty() => Act::Strip(here.into()),
             Edit::Reach if !path.is_empty() => {
-                heads.push((here, &HEAD));
+                heads.push((here.into(), &HEAD));
                 Act::None
             }
             _ => return Err(unkeyed("edit a nested container's key does not take")),
         },
-        (None | Some(Kind::Cell), Edit::Assign(value)) => Act::Put(here, value),
-        (_, Edit::Unset) if !path.is_empty() => Act::Strip(here),
-        (Some(Kind::Count), Edit::Count(difference)) => Act::Sum(here, *difference),
-        (Some(Kind::Count), Edit::Reach) if !path.is_empty() => Act::Sum(here, 0),
+        (None | Some(Kind::Cell), Edit::Assign(value)) => Act::Put(here.into(), value),
+        (_, Edit::Unset) if !path.is_empty() => Act::Strip(here.into()),
+        (Some(Kind::Count), Edit::Count(difference)) => Act::Sum(here.into(), *difference),
+        (Some(Kind::Count), Edit::Reach) if !path.is_empty() => Act::Sum(here.into(), 0),
         (Some(Kind::Set), Edit::Add(value) | Edit::Remove(value)) => {
             let named = member(&here, value);
             if !path.is_empty() {
-                heads.push((here, &HEAD));
+                heads.push((here.into(), &HEAD));
             }
             match edit {
                 Edit::Add(_) => Act::Put(named, &HEAD),
@@ -371,7 +371,7 @@ pub(super) fn plan<'a>(kind: &Kind, path: &[String], edit: &'a Edit) -> Result<P
             }
         }
         (Some(Kind::Map(_) | Kind::Set), Edit::Reach) if !path.is_empty() => {
-            heads.push((here, &HEAD));
+            heads.push((here.into(), &HEAD));
             Act::None
         }
         _ => return Err(unkeyed("edit its key does not take")),
@@ -380,7 +380,7 @@ pub(super) fn plan<'a>(kind: &Kind, path: &[String], edit: &'a Edit) -> Result<P
 }
 
 /// A name an op puts or sums, and the difference it sums.
-pub type Reached = (Vec<u8>, Option<i64>);
+pub type Reached = (Arc<[u8]>, Option<i64>);
 
 /// The name `edit` at `path` in a container of `kind` puts or sums, which an op that finds none
 /// there adds, and what it sums.
@@ -394,9 +394,9 @@ pub fn reaches(kind: &Kind, path: &[String], edit: &Edit) -> Result<Option<Reach
 
 /// Every name `edit` at `path` reads or writes: the heads it defaults and the entry it puts, sums
 /// or takes. A strip names none, its prefix being a range.
-pub fn names(kind: &Kind, path: &[String], edit: &Edit) -> Result<Option<Vec<Vec<u8>>>, Error> {
+pub fn names(kind: &Kind, path: &[String], edit: &Edit) -> Result<Option<Vec<Arc<[u8]>>>, Error> {
     let plan = plan(kind, path, edit)?;
-    let mut out: Vec<Vec<u8>> = plan.heads.into_iter().map(|(name, _)| name).collect();
+    let mut out: Vec<Arc<[u8]>> = plan.heads.into_iter().map(|(name, _)| name).collect();
     match plan.act {
         Act::Put(name, _) | Act::Sum(name, _) | Act::Take(name) => out.push(name),
         Act::Strip(_) => return Ok(None),
@@ -572,6 +572,7 @@ impl<'h, 'a> Held<'h, 'a> {
 #[derive(Default)]
 struct Walk<'a> {
     path: Vec<&'a str>,
+    keys: Vec<u8>,
     out: Vec<(Vec<String>, Edit)>,
 }
 
@@ -656,26 +657,24 @@ impl<'a> Walk<'a> {
         };
         let (held, prefix) = base.map_or((&[][..], 0), |base| (base.under(), base.prefix));
         let mut kept = vec![false; held.len()];
-        let mut added: Vec<(Vec<u8>, &Value)> = Vec::new();
-        let mut spelled = Vec::new();
+        let mut added: Vec<(usize, usize, &Value)> = Vec::new();
         for item in items {
             if Values::pending(item) {
                 return Err(Error::invalid("a set member is never a commit timestamp"));
             }
-            spelled.clear();
-            Key::write(item, &mut spelled);
-            match held.binary_search_by(|slot| {
-                slot.name
-                    .get(prefix..)
-                    .unwrap_or_default()
-                    .cmp(spelled.as_slice())
-            }) {
+            let start = self.keys.len();
+            Key::write(item, &mut self.keys);
+            let spelled = self.keys.get(start..).unwrap_or_default();
+            match held
+                .binary_search_by(|slot| slot.name.get(prefix..).unwrap_or_default().cmp(spelled))
+            {
                 Ok(at) => {
                     if let Some(kept) = kept.get_mut(at) {
                         *kept = true;
                     }
+                    self.keys.truncate(start);
                 }
-                Err(_) => added.push((std::mem::take(&mut spelled), item)),
+                Err(_) => added.push((start, self.keys.len(), item)),
             }
         }
         for (slot, kept) in held.iter().zip(&kept) {
@@ -685,11 +684,15 @@ impl<'a> Walk<'a> {
                 self.edit(Edit::Remove(member));
             }
         }
-        added.sort_by(|a, b| a.0.cmp(&b.0));
-        added.dedup_by(|a, b| a.0 == b.0);
-        for (_, value) in added {
+        let keys = std::mem::take(&mut self.keys);
+        let key = |(start, end, _): &(usize, usize, &Value)| keys.get(*start..*end);
+        added.sort_by(|a, b| key(a).cmp(&key(b)));
+        added.dedup_by(|a, b| key(a) == key(b));
+        for (.., value) in added {
             self.edit(Edit::Add(value.clone()));
         }
+        self.keys = keys;
+        self.keys.clear();
         Ok(())
     }
 

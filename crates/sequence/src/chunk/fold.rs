@@ -12,6 +12,8 @@
 //! last committed move stands, an op on an item the list does not hold is no work, and a set
 //! assigns or unsets one key of the item, as a Convex patch does a field.
 
+use std::sync::Arc;
+
 use rustc_hash::{FxHashMap, FxHashSet};
 use value::{Object, Value};
 
@@ -281,69 +283,56 @@ pub enum Doc {
     Scan,
 }
 
-/// The names of keyed chunks that ops touched, by their exact bytes, kept in one buffer: a name
-/// is a range of it, so a record's names cost no block of their own.
+/// The names of keyed chunks that ops touched, by their exact bytes. A name is one shared block,
+/// which the index of pending reads keeps as its key, so a name is never copied again.
 #[derive(Debug, Default)]
 pub struct Names {
-    bytes: Vec<u8>,
-    spans: Vec<(usize, usize, Touch)>,
+    named: Vec<(Arc<[u8]>, Touch)>,
 }
 
 impl Names {
     pub fn clear(&mut self) {
-        self.bytes.clear();
-        self.spans.clear();
+        self.named.clear();
     }
 
     /// Where the next name pushed stands.
     #[must_use]
     pub fn end(&self) -> usize {
-        self.spans.len()
+        self.named.len()
     }
 
     /// The names at `range`, each with how it was touched.
-    pub fn of(&self, range: std::ops::Range<usize>) -> impl Iterator<Item = (&[u8], Touch)> {
-        self.spans
+    pub fn of(&self, range: std::ops::Range<usize>) -> impl Iterator<Item = (&Arc<[u8]>, Touch)> {
+        self.named
             .get(range)
             .unwrap_or_default()
             .iter()
-            .map(|(start, end, touch)| (self.bytes.get(*start..*end).unwrap_or_default(), *touch))
+            .map(|(name, touch)| (name, *touch))
     }
 
-    fn push(&mut self, name: &[u8], touch: Touch) {
-        let start = self.bytes.len();
-        self.bytes.extend_from_slice(name);
-        self.spans.push((start, self.bytes.len(), touch));
+    fn push(&mut self, name: &Arc<[u8]>, touch: Touch) {
+        self.named.push((Arc::clone(name), touch));
     }
 
     /// The names from `from` on, each once for each way it was touched.
     fn dedup(&mut self, from: usize) {
-        let bytes = &self.bytes;
-        let Some(tail) = self.spans.get_mut(from..) else {
+        let Some(tail) = self.named.get_mut(from..) else {
             return;
         };
-        tail.sort_unstable_by(|(a, b, left), (c, d, right)| {
-            bytes
-                .get(*a..*b)
-                .cmp(&bytes.get(*c..*d))
-                .then(left.cmp(right))
-        });
+        tail.sort_unstable_by(|(a, left), (b, right)| a.cmp(b).then(left.cmp(right)));
         let mut kept = from;
-        for at in from..self.spans.len() {
+        for at in from..self.named.len() {
             let same = kept > from
                 && matches!(
-                    (self.spans.get(kept - 1), self.spans.get(at)),
-                    (Some((a, b, left)), Some((c, d, right)))
-                        if left == right && self.bytes.get(*a..*b) == self.bytes.get(*c..*d)
+                    (self.named.get(kept - 1), self.named.get(at)),
+                    (Some((a, left)), Some((b, right))) if left == right && a == b
                 );
-            if !same && let Some(span) = self.spans.get(at).copied() {
-                if let Some(slot) = self.spans.get_mut(kept) {
-                    *slot = span;
-                }
+            if !same {
+                self.named.swap(kept, at);
                 kept += 1;
             }
         }
-        self.spans.truncate(kept);
+        self.named.truncate(kept);
     }
 }
 
@@ -599,8 +588,8 @@ impl<'a> Fold<'a> {
         }
     }
 
-    /// `name`, as an op touched it; copied only by a fold that traces.
-    fn trace_name(&mut self, name: &[u8], touch: Touch) {
+    /// `name`, as an op touched it; shared, not copied, by a fold that traces.
+    fn trace_name(&mut self, name: &Arc<[u8]>, touch: Touch) {
         if self.trace.is_some() {
             self.named.push(name, touch);
         }

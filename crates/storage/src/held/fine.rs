@@ -89,14 +89,20 @@ impl Fine {
 
     /// `dot`, ranked `rank`, touched `name` in container `at`: the name is shared with every
     /// record that touched it before, kept once.
-    pub(super) fn note_name(&mut self, rank: Rank, dot: Dot, at: usize, name: &[u8], touch: Touch) {
+    pub(super) fn note_name(
+        &mut self,
+        rank: Rank,
+        dot: Dot,
+        at: usize,
+        name: &Arc<[u8]>,
+        touch: Touch,
+    ) {
         let names = self.names.entry(at).or_default();
-        let shared = if let Some((held, _)) = names.get_key_value(name) {
+        let shared = if let Some((held, _)) = names.get_key_value(&**name) {
             Arc::clone(held)
         } else {
-            let fresh: Arc<[u8]> = Arc::from(name);
-            names.insert(Arc::clone(&fresh), Named::default());
-            fresh
+            names.insert(Arc::clone(name), Named::default());
+            Arc::clone(name)
         };
         self.note(rank, dot, at, Reading::Name(shared, touch));
     }

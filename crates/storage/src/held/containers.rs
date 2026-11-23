@@ -15,6 +15,7 @@
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use sequence::chunk::codec::Chunk;
@@ -277,7 +278,7 @@ fn layout(directory: &Directory) -> Vec<(Inc, Vec<u8>)> {
 
 /// A name a jump moves in the view: the entry it takes (none when it is a sum) and the difference
 /// its sum moves by.
-type Move = (Vec<u8>, Option<Value>, i64);
+type Move = (Arc<[u8]>, Option<Value>, i64);
 
 /// What a jump does to a name the pending records touched, as [`Containers::jumped`] decides.
 enum Moved {
@@ -346,7 +347,7 @@ pub struct Folds {
 }
 
 /// What each record's fold read, beside its counter and container: documents, and the keyed
-/// names by their exact bytes, kept in one buffer for the whole fold.
+/// names by their exact bytes.
 #[derive(Default)]
 struct Traces {
     docs: Vec<(Dot, usize, Read)>,
@@ -364,7 +365,7 @@ impl Traces {
     }
 
     /// Each name a record read, with its record's counter and container.
-    fn each(&self) -> impl Iterator<Item = (Dot, usize, &[u8], Touch)> {
+    fn each(&self) -> impl Iterator<Item = (Dot, usize, &Arc<[u8]>, Touch)> {
         self.spans.iter().flat_map(|(dot, at, range)| {
             self.names
                 .of(range.clone())
@@ -1139,7 +1140,7 @@ impl Containers {
             let (only, top) = adds
                 .entry(at)
                 .or_default()
-                .entry(name)
+                .entry(&**name)
                 .or_insert((true, rank));
             *only &= touch == Touch::Sum;
             *top = (*top).max(rank);
@@ -1453,7 +1454,7 @@ impl Containers {
                 .into_iter()
                 .flat_map(|slots| slots.entries.iter())
             {
-                then.push((slot.name.as_slice(), &slot.value));
+                then.push((&*slot.name, &slot.value));
             }
             for slot in folded
                 .slots
@@ -1461,7 +1462,7 @@ impl Containers {
                 .into_iter()
                 .flat_map(|slots| slots.entries.iter())
             {
-                now.push((slot.name.as_slice(), &slot.value));
+                now.push((&*slot.name, &slot.value));
             }
         }
         then.sort_by(|a, b| a.0.cmp(b.0));
@@ -1490,7 +1491,7 @@ impl Containers {
             match self.jumped(at, name, a, b) {
                 Moved::Fold => return None,
                 Moved::Keep => {}
-                Moved::Put(value, difference) => moves.push((name.to_vec(), value, difference)),
+                Moved::Put(value, difference) => moves.push((Arc::from(name), value, difference)),
             }
         }
         Some(moves)
@@ -1644,7 +1645,7 @@ impl Containers {
                 Ordering::Greater => (None, then.next()),
                 Ordering::Equal => (now.next(), then.next()),
             };
-            let name = left.or(right).map(|slot| slot.name.as_slice());
+            let name = left.or(right).map(|slot| &*slot.name);
             let (left, right) = (left.map(|slot| &slot.value), right.map(|slot| &slot.value));
             if let (Some(name), true) = (name, left != right) {
                 apart.push((name, left, right));
@@ -1661,7 +1662,7 @@ impl Containers {
                     let Some(difference) = now.checked_sub(*then) else {
                         return false;
                     };
-                    moves.push((name.to_vec(), None, difference));
+                    moves.push((Arc::from(name), None, difference));
                 } else if !self.fine.whole(at) {
                     return false;
                 } else if then.is_none()
@@ -1674,14 +1675,14 @@ impl Containers {
                     if self.fine.read(at, name) {
                         return false;
                     }
-                    moves.push((name.to_vec(), then.cloned(), 0));
+                    moves.push((Arc::from(name), then.cloned(), 0));
                 }
                 continue;
             }
             match self.jumped(at, name, now, then) {
                 Moved::Fold => return false,
                 Moved::Keep => {}
-                Moved::Put(value, difference) => moves.push((name.to_vec(), value, difference)),
+                Moved::Put(value, difference) => moves.push((Arc::from(name), value, difference)),
             }
         }
         let Some(view) = self
@@ -2836,7 +2837,7 @@ impl Containers {
                 });
                 let value = match (&value, sum, slots.get(&name)) {
                     (Some(Value::Int64(_)), Some(difference), Some(Value::Int64(standing)))
-                        if reached_name.as_deref() == Some(name.as_slice()) =>
+                        if reached_name.as_deref() == Some(&*name) =>
                     {
                         standing.checked_sub(difference).map(Value::Int64).or(value)
                     }
