@@ -1136,10 +1136,108 @@ fn crowded(red: &mut Vec<String>) {
     }
 }
 
+/// The chars a text holds in the deployment's first chunk, and those a record adds to push it past
+/// the bound.
+const BORN: usize = 3000;
+const GROWN: usize = 2000;
+
+/// A text of `BORN` chars the deployment holds, one record then adding `GROWN` more, which its fold
+/// cuts and re-keys, installed as a clean jump with `pending` small edits still pending after it:
+/// the refold the jump's re-key costs the next call, counted in bytes the allocator gave.
+fn rekeyed(name: &str, pending: usize) -> Out<Value> {
+    let mut random = Random::new(31);
+    let mut field = Containers::empty(kind_of(name)).map_err(held)?;
+    let mut hosted = Hosted::new(&field);
+    let mut items: Vec<i64> = Vec::new();
+    let mut last = valued(name, &items);
+    for (grow, edits) in [(BORN, 0), (GROWN, pending)] {
+        items.extend((0..grow).map(|_| i64::try_from(random.below(1000)).unwrap_or(0)));
+        last = valued(name, &items);
+        field
+            .write(&last, field.sequence, 0, Mutation::default())
+            .map_err(held)?;
+        for index in 0..edits {
+            let written = next(name, &mut random, &mut items, &last, index);
+            field
+                .write(&written, field.sequence, 0, Mutation::default())
+                .map_err(held)?;
+            last = written;
+        }
+        field.mint(1);
+        let sent = field.send(1);
+        let records: Vec<(u32, i64, Vec<Edited>)> = sent
+            .iter()
+            .map(|(counter, edits)| (OWN, *counter, edits.clone()))
+            .collect();
+        let heads = hosted.fold(&records)?;
+        field.jump(heads, Some(OWN)).map_err(held)?;
+        for (counter, _) in &sent {
+            field.forget(Dot::own(*counter));
+        }
+        if edits == 0 {
+            field.freshen().map_err(held)?;
+        }
+    }
+    let records = field.folds.records;
+    let (refold, freshened) = crate::HEAP.measure(|| field.freshen());
+    freshened.map_err(held)?;
+    let refolded = field.folds.records - records;
+    let again = field.read().map_err(held)?;
+    Ok(json!({
+        "held": "rekey",
+        "kind": name,
+        "pending": field.records.len(),
+        "rekeys": hosted.rekeys,
+        "same": unnamed(&again) == unnamed(&last),
+        "refolded/rekey": ratio(usize::try_from(refolded).unwrap_or(usize::MAX), hosted.rekeys),
+        "refoldBytes/rekey": ratio(usize::try_from(refold.allocated).unwrap_or(usize::MAX), hosted.rekeys),
+        "refoldBytes/pending": ratio(usize::try_from(refold.allocated).unwrap_or(usize::MAX), pending),
+    }))
+}
+
+/// A re-key's refold of one text under 100 pending edits and under 1000: red where the jump re-keyed
+/// nothing, the value changed, or the records folded again by a re-key, or the bytes it allocates for
+/// each pending edit, grow past 3x with the edits pending (Principle 7).
+fn rekeys(red: &mut Vec<String>, name: &str) {
+    let rows = rekeyed(name, 100).and_then(|small| Ok((small, rekeyed(name, 1000)?)));
+    let (small, large) = match rows {
+        Ok(rows) => rows,
+        Err(refused) => {
+            println!(
+                "{}",
+                json!({ "held": "rekey", "kind": name, "refused": refused })
+            );
+            red.push(format!("rekey {name}: {refused}"));
+            return;
+        }
+    };
+    println!("{small}\n{large}");
+    super::held::grown(
+        red,
+        &format!("rekey {name}"),
+        &small,
+        &large,
+        &["refolded/rekey", "refoldBytes/pending"],
+    );
+    for line in [&small, &large] {
+        if line.get("same") != Some(&Value::Bool(true)) {
+            red.push(format!(
+                "rekey {name}: the jump moved the value the device wrote"
+            ));
+        }
+        if line.get("rekeys").and_then(Value::as_u64) == Some(0) {
+            red.push(format!("rekey {name}: the jump re-keyed nothing"));
+        }
+    }
+}
+
 /// Each kind's rows at N and 10N; a kind the engine does not fold yet answers its refusal.
 pub(super) fn run(red: &mut Vec<String>, only: Option<&str>) {
     if let Some(name) = only {
         alone(red, name);
+        if matches!(name, "text" | "rich") {
+            rekeys(red, name);
+        }
         return;
     }
     for landing in [
@@ -1188,6 +1286,9 @@ pub(super) fn run(red: &mut Vec<String>, only: Option<&str>) {
     }
     for name in ["text", "rich", "list", "tree", "map", "set", "count"] {
         alone(red, name);
+    }
+    for name in ["text", "rich"] {
+        rekeys(red, name);
     }
 }
 

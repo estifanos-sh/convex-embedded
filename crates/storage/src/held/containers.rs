@@ -1078,7 +1078,7 @@ impl Containers {
         let adds = self.adding(&traced, &ranks, &mut named, &mut clashed);
         let itemized = self.itemized(&last, &named_items, &mut clashed);
         let retired = std::mem::take(&mut self.retired);
-        self.retire(&was, &over, &mut last, retired)?;
+        self.retire(&was, &mut over, &mut last, retired)?;
         if !leaving {
             self.resplit(&was, &over, &mut replaced, &mut added);
         }
@@ -1725,7 +1725,7 @@ impl Containers {
     fn retire(
         &mut self,
         was: &[Option<Docs>],
-        over: &[Docs],
+        over: &mut [Docs],
         last: &mut FxHashMap<(usize, Read), Rank>,
         retired: BTreeSet<(usize, Inc)>,
     ) -> Result<(), StorageError> {
@@ -1772,6 +1772,13 @@ impl Containers {
                 continue;
             }
             let incs: Vec<Inc> = parts.iter().map(|part| part.inc).collect();
+            // Parts equal to the head's are what the landed records' fold left, so the candidates
+            // loop finds them alike and leaves their readers unfolded.
+            if alike && let Some(folded) = over.get_mut(at) {
+                for part in &parts {
+                    folded.chunks.insert(part.inc, part.clone());
+                }
+            }
             let view = self.view.get_mut(at).ok_or_else(|| lost("container"))?;
             if let Some(held) = view.chunks.remove(&inc) {
                 for part in
