@@ -15,12 +15,11 @@
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use sequence::chunk::codec::Chunk;
 use sequence::chunk::fold::{
-    self, Bound, Chunks, Content, Doc as Read, Edited, Fold, Touch, Traced, Unchanged, View, Views,
+    self, Bound, Chunks, Content, Doc as Read, Edited, Fold, Names, Touch, Unchanged, View, Views,
 };
 use sequence::chunk::items::{Ids, Index, ItemId, Items, Placed};
 use sequence::chunk::key::{Author, Inc, Run, Who, resolve};
@@ -336,25 +335,36 @@ pub struct Folds {
 }
 
 /// What each record's fold read, beside its counter and container: documents, and the keyed
-/// names by their exact bytes.
+/// names by their exact bytes, kept in one buffer for the whole fold.
 #[derive(Default)]
 struct Traces {
     docs: Vec<(Dot, usize, Read)>,
-    names: Vec<(Dot, usize, Arc<[u8]>, Touch)>,
+    spans: Vec<(Dot, usize, std::ops::Range<usize>)>,
+    names: Names,
 }
 
 impl Traces {
-    fn add(&mut self, dot: Dot, at: usize, read: Traced) {
-        self.docs
-            .extend(read.docs.iter().map(|doc| (dot, at, *doc)));
-        self.names
-            .extend(read.names().map(|(name, touch)| (dot, at, name, touch)));
+    fn add(&mut self, dot: Dot, at: usize, fold: &mut Fold<'_>) {
+        let (docs, names) = fold.traced();
+        self.docs.extend(docs.iter().map(|doc| (dot, at, *doc)));
+        if !names.is_empty() {
+            self.spans.push((dot, at, names));
+        }
+    }
+
+    /// Each name a record read, with its record's counter and container.
+    fn each(&self) -> impl Iterator<Item = (Dot, usize, &[u8], Touch)> {
+        self.spans.iter().flat_map(|(dot, at, range)| {
+            self.names
+                .of(range.clone())
+                .map(|(name, touch)| (*dot, *at, name, touch))
+        })
     }
 }
 
 /// What the landed records did to each name of a container: whether they only added to it, and
 /// the rank of the last.
-type Adds = FxHashMap<usize, FxHashMap<Arc<[u8]>, (bool, Rank)>>;
+type Adds<'a> = FxHashMap<usize, FxHashMap<&'a [u8], (bool, Rank)>>;
 
 pub struct Containers {
     pub kind: Kind,
@@ -369,6 +379,8 @@ pub struct Containers {
     /// The documents each pending record's fold read, by container, and the records that read
     /// each one, ordered by rank.
     readers: Readers,
+    /// What the last fold read, emptied: a placement's fold reuses its buffers.
+    traces: Option<Box<Traces>>,
     /// What each pending record's fold read of a keyed container by name, ordered by rank.
     fine: Box<Fine>,
     /// What takes the view back over each pending record's fold, by container, and the pending
@@ -514,6 +526,7 @@ impl Containers {
             view,
             stale: false,
             readers: Readers::default(),
+            traces: None,
             fine: Box::default(),
             undos: FxHashMap::default(),
             ranks: BTreeMap::new(),
@@ -672,6 +685,7 @@ impl Containers {
     /// (docs/spec/fields/merge.yaml, Born). Without one it never re-keys.
     #[expect(
         clippy::too_many_arguments,
+        clippy::too_many_lines,
         reason = "one fold body behind fold_into and a first state's cut"
     )]
     fn fold_cut(
@@ -740,7 +754,8 @@ impl Containers {
                 head,
                 moved: FxHashSet::default(),
             };
-            let mut fold = Fold::new(content, router, maps, &mut reader).tracing();
+            let mut fold = Fold::new(content, router, maps, &mut reader)
+                .tracing(std::mem::take(&mut traced.names));
             fold = match content {
                 Content::List => fold.indexed(index),
                 Content::Tree => fold.indexed(index).levels(levels(address)),
@@ -760,8 +775,9 @@ impl Containers {
                 if let Some(refused) = refused {
                     refusal.get_or_insert_with(|| crate::fields::engine(refused));
                 }
-                traced.add(*dot, at, fold.traced());
+                traced.add(*dot, at, &mut fold);
             }
+            traced.names = fold.take_names();
             let mut never = Inc::MAX;
             let (bound, counter) = match next.as_deref_mut() {
                 Some(next) => (&BOUND, next),
@@ -812,7 +828,7 @@ impl Containers {
             self.undos = undos;
             self.readers.clear();
             self.fine.clear();
-            self.note(traced);
+            self.note(&traced);
             self.stale = false;
             self.dirty.clear();
             self.replaced.clear();
@@ -877,7 +893,7 @@ impl Containers {
                 }
             }
             if seeds.is_empty() {
-                self.note(traced);
+                self.note(&traced);
                 self.folds.moved += moved.len() as u64;
                 self.folds.spread += again.len().saturating_sub(moved.len()) as u64;
                 return Ok(());
@@ -942,8 +958,8 @@ impl Containers {
         let mut named: FxHashSet<usize> = FxHashSet::default();
         let mut named_items: FxHashSet<(usize, ItemId)> = FxHashSet::default();
         let mut clashed: FxHashSet<usize> = FxHashSet::default();
-        let mut adds: Adds = FxHashMap::default();
-        for (dot, at, doc) in traced.docs {
+        let mut adds: Adds<'_> = FxHashMap::default();
+        for &(dot, at, doc) in &traced.docs {
             let rank = ranks.get(&dot).copied().unwrap_or_default();
             match Reading::decode(&doc) {
                 Some(Reading::Item(id)) => {
@@ -961,13 +977,10 @@ impl Containers {
                 }
             }
         }
-        for (dot, at, name, touch) in traced.names {
+        for (dot, at, name, touch) in traced.each() {
             let rank = ranks.get(&dot).copied().unwrap_or_default();
             named.insert(at);
-            if self
-                .fine
-                .disagrees(at, rank, &Reading::Name(Arc::clone(&name), touch))
-            {
+            if self.fine.disagrees_name(at, rank, name, touch) {
                 clashed.insert(at);
             }
             let (only, top) = adds
@@ -1385,7 +1398,7 @@ impl Containers {
         over: &[Docs],
         at: usize,
         number: Inc,
-        landed: &Adds,
+        landed: &Adds<'_>,
         leaving: bool,
     ) -> bool {
         let (Some(head), Some(folded)) = (
@@ -1727,8 +1740,8 @@ impl Containers {
     }
 
     /// The documents each record's fold read, kept beside it.
-    fn note(&mut self, traced: Traces) {
-        for (dot, at, doc) in traced.docs {
+    fn note(&mut self, traced: &Traces) {
+        for &(dot, at, doc) in &traced.docs {
             if let Some(reading) = Reading::decode(&doc) {
                 self.note_reading(dot, at, reading);
                 continue;
@@ -1736,9 +1749,20 @@ impl Containers {
             let rank = self.rank_of(dot);
             self.readers.note(rank, dot, (at, doc));
         }
-        for (dot, at, name, touch) in traced.names {
-            self.note_reading(dot, at, Reading::Name(name, touch));
+        for (dot, at, name, touch) in traced.each() {
+            if let Some(rank) = self.pending(dot).map(|record| self.rank(record)) {
+                self.fine.note_name(rank, dot, at, name, touch);
+            }
         }
+    }
+
+    /// `traced`, noted, emptied and kept for the next fold: its buffers keep their capacity, so a
+    /// placement allocates none for what its fold read.
+    fn recycle(&mut self, mut traced: Box<Traces>) {
+        traced.docs.clear();
+        traced.spans.clear();
+        traced.names.clear();
+        self.traces = Some(traced);
     }
 
     fn note_reading(&mut self, dot: Dot, at: usize, reading: Reading) {
@@ -1965,7 +1989,7 @@ impl Containers {
         self.fresh()?;
         let mut view = std::mem::take(&mut self.view);
         let mut undos = std::mem::take(&mut self.undos);
-        let mut traced = Traces::default();
+        let mut traced = self.traces.take().unwrap_or_default();
         let folded = self.fold_into(
             &[],
             &[],
@@ -1994,7 +2018,8 @@ impl Containers {
         self.folds.records += 1;
         self.unsaved_records.insert(record.dot());
         self.records.insert(record.counter, record);
-        self.note(traced);
+        self.note(&traced);
+        self.recycle(traced);
         Ok(Some(self.counter))
     }
 
@@ -2519,14 +2544,15 @@ impl Containers {
         }
         let mut view = std::mem::take(&mut self.view);
         let mut undos = std::mem::take(&mut self.undos);
-        let mut traced = Traces::default();
+        let mut traced = self.traces.take().unwrap_or_default();
         let records: Vec<&Pending> = dots.iter().filter_map(|dot| self.pending(*dot)).collect();
         let folded = self.fold_into(&[], &[], &mut view, &records, &mut traced, Some(&mut undos));
         drop(records);
         self.view = view;
         self.undos = undos;
         folded?;
-        self.note(traced);
+        self.note(&traced);
+        self.recycle(traced);
         Ok(())
     }
 

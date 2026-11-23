@@ -87,6 +87,20 @@ impl Fine {
             .push((at, doc));
     }
 
+    /// `dot`, ranked `rank`, touched `name` in container `at`: the name is shared with every
+    /// record that touched it before, kept once.
+    pub(super) fn note_name(&mut self, rank: Rank, dot: Dot, at: usize, name: &[u8], touch: Touch) {
+        let names = self.names.entry(at).or_default();
+        let shared = if let Some((held, _)) = names.get_key_value(name) {
+            Arc::clone(held)
+        } else {
+            let fresh: Arc<[u8]> = Arc::from(name);
+            names.insert(Arc::clone(&fresh), Named::default());
+            fresh
+        };
+        self.note(rank, dot, at, Reading::Name(shared, touch));
+    }
+
     pub(super) fn unnote(&mut self, dot: Dot) {
         let Some((rank, reads)) = self.held.remove(&dot) else {
             return;
@@ -248,30 +262,35 @@ impl Fine {
         };
         match doc {
             Reading::Scan => below(self.all.get(&at)),
-            Reading::Name(name, touch) => {
-                let named = self.named(at, name);
-                if named
-                    .and_then(|named| named.puts.last())
-                    .is_some_and(|(held, _)| *held > rank)
-                {
-                    return false;
-                }
-                if below(self.scans.get(&at)) {
-                    return true;
-                }
-                let Some(named) = named else {
-                    return false;
-                };
-                match touch {
-                    Touch::Sum => below(Some(&named.puts)) || below(Some(&named.reads)),
-                    Touch::Put | Touch::Read => {
-                        below(Some(&named.puts))
-                            || below(Some(&named.sums))
-                            || below(Some(&named.reads))
-                    }
-                }
-            }
+            Reading::Name(name, touch) => self.disagrees_name(at, rank, name, *touch),
             Reading::Item(_) => false,
+        }
+    }
+
+    /// [`Fine::disagrees`] of `name`, as a record landed at `rank` touched it.
+    pub(super) fn disagrees_name(&self, at: usize, rank: Rank, name: &[u8], touch: Touch) -> bool {
+        let below = |set: Option<&Readers>| {
+            set.and_then(Readers::first)
+                .is_some_and(|(held, _)| *held < rank)
+        };
+        let named = self.named(at, name);
+        if named
+            .and_then(|named| named.puts.last())
+            .is_some_and(|(held, _)| *held > rank)
+        {
+            return false;
+        }
+        if below(self.scans.get(&at)) {
+            return true;
+        }
+        let Some(named) = named else {
+            return false;
+        };
+        match touch {
+            Touch::Sum => below(Some(&named.puts)) || below(Some(&named.reads)),
+            Touch::Put | Touch::Read => {
+                below(Some(&named.puts)) || below(Some(&named.sums)) || below(Some(&named.reads))
+            }
         }
     }
 }

@@ -1824,7 +1824,7 @@ fn hot(records: usize) -> Out<Json> {
 /// N's at 10N.
 pub(super) fn hotted(red: &mut Vec<String>) -> Out<()> {
     let mut first: Option<f64> = None;
-    for records in [40, 400] {
+    for records in [20, 200] {
         let line = hot(records)?;
         println!("{line}");
         if line["children"] != json!(records) {
