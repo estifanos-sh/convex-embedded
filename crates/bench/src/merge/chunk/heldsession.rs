@@ -16,9 +16,9 @@
 //! per record at 10N is within [`GROWTH`] of its count at N (docs/spec/principles.yaml, Cost).
 //! `list-moves` and `tree-moves` also move and change items, and are held to correctness alone,
 //! not to the counts (docs/spec/sync/peers.yaml, Once): a landed put folded again over a head
-//! where a landed move has taken its item places nothing. A tree's concurrent move and remove of
-//! one node has no oracle here, so `tree-moves` is held to no duplicate and one view. Both run at
-//! two members.
+//! where a landed move has taken its item places nothing. The oracle replays the kept records in
+//! commit order: a tree node stands where its last move that closes no cycle left it, and a node
+//! under a retracted one, however it came there, is retracted with it. Both run at two members.
 //!
 //! `chunk held release` drives the held state (`remote::held::Held`) of a member holding another
 //! member's placed record of a count, a set and a map through its author's status: logged and
@@ -122,6 +122,8 @@ struct Effect {
     added: Option<u32>,
     under: Option<u32>,
     removed: Vec<u32>,
+    moved: Option<(u32, Option<u32>)>,
+    stamp: u64,
     delta: i64,
 }
 
@@ -216,7 +218,15 @@ fn author(
                 matches!(node, Some(Value::Object(fields))
                     if matches!(fields.get("children"), Some(Value::Array(children)) if children.is_empty()))
             };
+            let number = |node: &Value| match node {
+                Value::Object(fields) => match fields.get("v") {
+                    Some(Value::Int64(v)) => u32::try_from(*v).ok(),
+                    _ => None,
+                },
+                _ => None,
+            };
             if let Some(node) = lifted {
+                effect.moved = number(&node).map(|item| (item, None));
                 roots.insert(random.below(roots.len() + 1), node);
             } else if leaf(roots.get(at)) {
                 let to = random.below(roots.len() - 1);
@@ -224,6 +234,7 @@ fn author(
                 if leaf(roots.get(to)) {
                     let node = roots.remove(at);
                     let to = if to > at { to - 1 } else { to };
+                    effect.moved = number(&node).map(|item| (item, roots.get(to).and_then(number)));
                     if let Some(Value::Object(fields)) = roots.get_mut(to)
                         && let Some(Value::Array(children)) = fields.get_mut("children")
                     {
@@ -323,32 +334,83 @@ fn author(
 }
 
 /// Each view's items written twice, shown though no kept write left them, and missing though a
-/// kept write added them; and the views whose count is not the kept sum.
+/// kept write added them; and the views whose count is not the kept sum. A tree's node stands
+/// where the kept writes, in commit order, left it: `landing` is that order where the deployment
+/// has landed them, else their stamps' (docs/spec/fields/merge.yaml, Last); a move closing a
+/// cycle is reverted (docs/spec/fields/conflicts.yaml, Cycle), and a node under a retracted one
+/// is retracted with it, whether it was added there or moved there
+/// (docs/spec/fields/conflicts.yaml, Retracted).
 fn audit(
     name: &str,
     shown: &[Value],
     effects: &BTreeMap<(usize, i64), Effect>,
     refused: &dyn Fn(usize, i64) -> bool,
+    landing: Option<&BTreeMap<(usize, i64), usize>>,
 ) -> [usize; 4] {
-    let mut added = BTreeMap::new();
-    let mut kept_removed = BTreeSet::new();
+    let mut kept: Vec<(&(usize, i64), &Effect)> = effects
+        .iter()
+        .filter(|((author, counter), _)| !refused(*author, *counter))
+        .collect();
+    kept.sort_by_key(|(key, effect)| {
+        (
+            landing.and_then(|landing| landing.get(*key)).copied(),
+            effect.stamp,
+            **key,
+        )
+    });
+    let mut parents: BTreeMap<u32, Option<u32>> = BTreeMap::new();
+    let mut dead = BTreeSet::new();
     let mut sum = 0i64;
-    for ((author, counter), effect) in effects {
-        if refused(*author, *counter) {
-            continue;
+    let under = |parents: &BTreeMap<u32, Option<u32>>, dead: &BTreeSet<u32>, from: Option<u32>| {
+        let mut at = from;
+        while let Some(node) = at {
+            if dead.contains(&node) {
+                return true;
+            }
+            at = parents.get(&node).copied().flatten();
         }
+        false
+    };
+    for (_, effect) in kept {
         if let Some(item) = effect.added {
-            added.insert(item, effect.under);
+            parents.insert(item, effect.under);
+            if under(&parents, &dead, Some(item)) {
+                dead.insert(item);
+            }
         }
-        kept_removed.extend(effect.removed.iter().copied());
+        if let Some((item, parent)) = effect.moved
+            && parents.contains_key(&item)
+            && !dead.contains(&item)
+        {
+            let mut above = parent;
+            let mut closes = false;
+            while let Some(node) = above {
+                if node == item {
+                    closes = true;
+                    break;
+                }
+                above = parents.get(&node).copied().flatten();
+            }
+            if !closes {
+                parents.insert(item, parent);
+            }
+        }
+        if !effect.removed.is_empty() {
+            dead.extend(effect.removed.iter().copied());
+            let items: Vec<u32> = parents.keys().copied().collect();
+            for item in items {
+                if !dead.contains(&item) && under(&parents, &dead, Some(item)) {
+                    dead.insert(item);
+                }
+            }
+        }
         sum += effect.delta;
     }
-    let mut expected = BTreeSet::new();
-    for (item, under) in &added {
-        if !kept_removed.contains(item) && under.is_none_or(|under| expected.contains(&under)) {
-            expected.insert(*item);
-        }
-    }
+    let expected: BTreeSet<u32> = parents
+        .keys()
+        .filter(|item| !dead.contains(*item))
+        .copied()
+        .collect();
     let mut counts = [0; 4];
     for view in shown {
         let mut seen = BTreeMap::new();
@@ -666,7 +728,7 @@ fn row(name: &str, members: usize, records: usize, start: u32) -> Out<Json> {
             if let Some(placed) = member.placed.get_mut(me) {
                 *placed += 1;
             }
-            effects.insert((me, counter), effect);
+            effects.insert((me, counter), Effect { stamp, ..effect });
             for (other, peer) in peers.iter_mut().enumerate() {
                 if other != me {
                     peer.inbox.push((me, seq));
@@ -717,7 +779,7 @@ fn row(name: &str, members: usize, records: usize, start: u32) -> Out<Json> {
         reverted += folds.reverted;
     }
     let (shown, placed_views) = views(&mut peers)?;
-    let placed_audit = audit(name, &shown, &effects, &|_, _| false);
+    let placed_audit = audit(name, &shown, &effects, &|_, _| false, None);
     let witness = peers.get_mut(1).ok_or("a member")?.containers()?;
     let (mut opened, stored_bytes) = reopened(
         witness,
@@ -742,6 +804,7 @@ fn row(name: &str, members: usize, records: usize, start: u32) -> Out<Json> {
     let late = members - 1;
     let mut indexed: BTreeSet<u32> = BTreeSet::new();
     let mut landings = Vec::new();
+    let mut landing: BTreeMap<(usize, i64), usize> = BTreeMap::new();
     let mut window = [0; 4];
     let mut tail = Vec::new();
     let mut waited = 0;
@@ -807,6 +870,10 @@ fn row(name: &str, members: usize, records: usize, start: u32) -> Out<Json> {
             .into_iter()
             .partition(|pushed| pushed.author == refused && pushed.seq >= seen);
         indexed.extend(folding.iter().map(|pushed| pushed.author));
+        for pushed in &folding {
+            let next = landing.len();
+            landing.insert((pushed.author as usize, pushed.counter), next);
+        }
         let folding: Vec<&Pushed> = folding.iter().collect();
         let refusing_refs: Vec<&Pushed> = refusing.iter().collect();
         let landed = land(
@@ -817,9 +884,10 @@ fn row(name: &str, members: usize, records: usize, start: u32) -> Out<Json> {
             &refusing_refs,
             round == 1,
         )?;
-        for (sum, each) in window
-            .iter_mut()
-            .zip(audit(name, &landed.window, &effects, &|_, _| false))
+        for (sum, each) in
+            window
+                .iter_mut()
+                .zip(audit(name, &landed.window, &effects, &|_, _| false, None))
         {
             *sum += each;
         }
@@ -835,9 +903,13 @@ fn row(name: &str, members: usize, records: usize, start: u32) -> Out<Json> {
     }
     let (shown, landed_views) = views(&mut peers)?;
     let refusals: BTreeSet<(usize, i64)> = tail.iter().copied().collect();
-    let landed_audit = audit(name, &shown, &effects, &|author, counter| {
-        refusals.contains(&(author, counter))
-    });
+    let landed_audit = audit(
+        name,
+        &shown,
+        &effects,
+        &|author, counter| refusals.contains(&(author, counter)),
+        Some(&landing),
+    );
     let sum = |each: &dyn Fn(&Released) -> u64| landings.iter().map(each).sum::<u64>();
     let mut pending = 0;
     for member in &mut peers {
@@ -1215,9 +1287,6 @@ pub(super) fn run(
                 let mut wrong = Vec::new();
                 for phase in ["placed", "landed"] {
                     for key in ["duplicated", "resurrected", "lost", "miscounted"] {
-                        if name == "tree-moves" && key != "duplicated" {
-                            continue;
-                        }
                         if line[phase][key] != json!(0) {
                             wrong.push(format!("{phase} {key} {}", line[phase][key]));
                         }
@@ -1673,7 +1742,13 @@ fn late_row(name: &str) -> Out<Json> {
     let witness = peers.get_mut(1).ok_or("a member")?.containers()?;
     let (mut opened, _) = reopened(witness, kind_of(name), &format!("late-{name}"))?;
     let refolded = opened.read().map_err(held)?;
-    let counts = audit(name, std::slice::from_ref(&shown), &effects, &|_, _| false);
+    let counts = audit(
+        name,
+        std::slice::from_ref(&shown),
+        &effects,
+        &|_, _| false,
+        None,
+    );
     Ok(json!({
         "held": "late",
         "kind": name,
