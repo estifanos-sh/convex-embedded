@@ -55,7 +55,7 @@ import type {
   Values as Valued,
 } from "../../../../../docs/spec/fields/kinds.yaml";
 import type { Paged } from "../../../../../docs/spec/fields/log.yaml";
-import type { Ahead } from "../../../../../docs/spec/sync/peers.yaml";
+import type { Ahead, Once } from "../../../../../docs/spec/sync/peers.yaml";
 import type { Depth } from "../../../../../docs/spec/runtime/limits/fields.yaml";
 
 export type Content = "text" | "marks" | "list" | "tree" | "keyed";
@@ -832,7 +832,7 @@ export class Fold {
   }
 
   /** Items at the keys `spans` name, one an item, each entry holding a copy of `node`: the ids
-   * placed, none where an item stands already. An item an ahead drop named is not placed, and one
+   * placed, none where an item stands already, wherever a later move took it ({@link Once}). An item an ahead drop named is not placed, and one
    * an ahead move named is placed where {@link Fold.#arrive} finds; either way what was kept is
    * met ({@link Ahead}). */
   #put(
@@ -853,14 +853,17 @@ export class Fold {
           if (given === undefined)
             throw new EmbeddedInvariantError("sequence: a put's items as many as its keys");
           const item = { id: given.id.resolved(names), value: given.value };
-          const kept: Kept | undefined = this.#shelf(item.id, docs).awaits(item.id);
-          if (kept === undefined) {
+          const entries = this.#shelf(item.id, docs);
+          const stands = entries.get(item.id) !== undefined;
+          const kept: Kept | undefined = stands ? undefined : entries.awaits(item.id);
+          if (!stands && kept === undefined) {
             batch.push(item);
             continue;
           }
           this.#seat(piece.run, piece.off + start, batch, node, docs, out);
           batch = [];
           start = at + 1;
+          if (kept === undefined) continue;
           this.#entry(kept.id, docs).met(kept.id);
           this.#met += 1;
           if (kept.after.kind === "move")

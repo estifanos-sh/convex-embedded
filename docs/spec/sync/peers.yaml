@@ -594,6 +594,18 @@ Ahead:
     and what an op ahead names that was already gone stays kept, never met.
   from: [Placed, fields/ids.Named, principles.Deterministic, principles.NoLoss]
 
+Once:
+  rule: >-
+    A put of an item whose id index entry stands places nothing, wherever a later move took the
+    item: the entry is the item's, so a put folded again over a container that holds it, a landed
+    put replayed with the move that took its item, is no work, and only a first put places. A kept
+    drop or move (Ahead) names an item with no entry, so a put of it still meets what was kept.
+  from: [Ahead, Placed, principles.Deterministic, principles.NoLoss]
+  source:
+    - name: Replicated abstract data types, the RGA
+      what: an element carries its unique id, so an insert applied again to a sequence that holds the element changes nothing
+      url: https://doi.org/10.1016/j.jpdc.2010.12.006
+
 Disclosed:
   rule: >-
     A member sees the rows and fields other members' runs wrote, never their arguments, identity

@@ -14,6 +14,11 @@
 //! beside a placed one's, at N and 10N records. A release folds again only the pending records
 //! that read what it replaced, and a landing only those that read what it changed, so each count
 //! per record at 10N is within [`GROWTH`] of its count at N (docs/spec/principles.yaml, Cost).
+//! `list-moves` and `tree-moves` also move and change items, and are held to correctness alone,
+//! not to the counts (docs/spec/sync/peers.yaml, Once): a landed put folded again over a head
+//! where a landed move has taken its item places nothing. A tree's concurrent move and remove of
+//! one node has no oracle here, so `tree-moves` is held to no duplicate and one view. Both run at
+//! two members.
 //!
 //! `chunk held release` drives the held state (`remote::held::Held`) of a member holding another
 //! member's placed record of a count, a set and a map through its author's status: logged and
@@ -44,7 +49,25 @@ use crate::HEAP;
 /// release, a quadratic one grows tenfold.
 const GROWTH: f64 = 1.5;
 
-const KINDS: [&str; 5] = ["set", "count", "map", "list", "tree"];
+const KINDS: [&str; 7] = [
+    "set",
+    "count",
+    "map",
+    "list",
+    "tree",
+    "list-moves",
+    "tree-moves",
+];
+
+/// Whether `name` is a list of objects or a tree whose records also move and change items.
+fn moves(name: &str) -> bool {
+    name.ends_with("-moves")
+}
+
+/// The container kind `name` is a workload of.
+fn shape(name: &str) -> &str {
+    name.strip_suffix("-moves").unwrap_or(name)
+}
 
 #[expect(
     clippy::needless_pass_by_value,
@@ -55,7 +78,8 @@ fn held(error: storage::StorageError) -> String {
 }
 
 fn kind_of(name: &str) -> Kind {
-    match name {
+    match shape(name) {
+        "list" if moves(name) => Kind::List(Box::new(Kind::Map(Vec::new()))),
         "list" => Kind::List(Box::new(Kind::Value)),
         "tree" => Kind::Tree(Box::new(Kind::Map(Vec::new()))),
         "map" => Kind::Map(Vec::new()),
@@ -117,10 +141,14 @@ fn tree_items(nodes: &[Value], out: &mut Vec<u32>) {
 /// The items a view shows, by the unique number each add wrote.
 fn items(name: &str, view: &Value) -> Vec<u32> {
     let mut out = Vec::new();
-    match (name, view) {
+    match (shape(name), view) {
         ("list", Value::Array(values)) => {
             out.extend(values.iter().filter_map(|value| match value {
                 Value::Int64(v) => u32::try_from(*v).ok(),
+                Value::Object(fields) => match fields.get("v") {
+                    Some(Value::Int64(v)) => u32::try_from(*v).ok(),
+                    _ => None,
+                },
                 _ => None,
             }));
         }
@@ -146,7 +174,7 @@ fn author(
 ) -> Out<(Option<i64>, Effect)> {
     let mut effect = Effect::default();
     let view = field.read().map_err(held)?;
-    let written = match (name, view) {
+    let written = match (shape(name), view) {
         ("count", Value::Float64(sum)) => {
             let delta = i64::try_from(random.below(5) + 1).unwrap_or(1);
             effect.delta = delta;
@@ -168,6 +196,54 @@ fn author(
             };
             object.insert(key.as_str(), Value::Int64(count + 1));
             Value::Object(object)
+        }
+        ("tree", Value::Array(mut roots))
+            if moves(name) && roots.len() > 1 && random.below(3) == 0 =>
+        {
+            let at = random.below(roots.len());
+            let lifted = match roots.get_mut(at) {
+                Some(Value::Object(fields)) if random.below(3) == 0 => {
+                    match fields.get_mut("children") {
+                        Some(Value::Array(children)) if !children.is_empty() => {
+                            Some(children.remove(random.below(children.len())))
+                        }
+                        _ => None,
+                    }
+                }
+                _ => None,
+            };
+            let leaf = |node: Option<&Value>| {
+                matches!(node, Some(Value::Object(fields))
+                    if matches!(fields.get("children"), Some(Value::Array(children)) if children.is_empty()))
+            };
+            if let Some(node) = lifted {
+                roots.insert(random.below(roots.len() + 1), node);
+            } else if leaf(roots.get(at)) {
+                let to = random.below(roots.len() - 1);
+                let to = if to >= at { to + 1 } else { to };
+                if leaf(roots.get(to)) {
+                    let node = roots.remove(at);
+                    let to = if to > at { to - 1 } else { to };
+                    if let Some(Value::Object(fields)) = roots.get_mut(to)
+                        && let Some(Value::Array(children)) = fields.get_mut("children")
+                    {
+                        children.push(node);
+                    }
+                }
+            }
+            Value::Array(roots)
+        }
+        ("list", Value::Array(mut values))
+            if moves(name) && values.len() > 1 && random.below(3) == 0 =>
+        {
+            let at = random.below(values.len());
+            if random.below(2) == 0 {
+                let item = values.remove(at);
+                values.insert(random.below(values.len() + 1), item);
+            } else if let Some(Value::Object(fields)) = values.get_mut(at) {
+                fields.insert("w", Value::Int64(i64::from(unique)));
+            }
+            Value::Array(values)
         }
         ("tree", Value::Array(mut roots)) => {
             if !roots.is_empty() && random.below(5) == 0 {
@@ -214,6 +290,10 @@ fn author(
                 effect.added = Some(unique);
                 let value = if name == "set" {
                     Value::String(format!("m{unique}"))
+                } else if moves(name) {
+                    let mut item = Object::with_capacity(1);
+                    item.insert("v", Value::Int64(i64::from(unique)));
+                    Value::Object(item)
                 } else {
                     Value::Int64(i64::from(unique))
                 };
@@ -226,6 +306,10 @@ fn author(
             effect.added = Some(unique);
             if name == "set" {
                 Value::Array(vec![Value::String(format!("m{unique}"))])
+            } else if moves(name) {
+                let mut item = Object::with_capacity(1);
+                item.insert("v", Value::Int64(i64::from(unique)));
+                Value::Array(vec![Value::Object(item)])
             } else {
                 Value::Array(vec![Value::Int64(i64::from(unique))])
             }
@@ -1118,7 +1202,7 @@ pub(super) fn run(
             continue;
         }
         for members in [2, 8] {
-            if size.is_some_and(|size| size != members) {
+            if size.is_some_and(|size| size != members) || (moves(name) && members != 2) {
                 continue;
             }
             let mut first: Option<(f64, f64, f64)> = None;
@@ -1131,6 +1215,9 @@ pub(super) fn run(
                 let mut wrong = Vec::new();
                 for phase in ["placed", "landed"] {
                     for key in ["duplicated", "resurrected", "lost", "miscounted"] {
+                        if name == "tree-moves" && key != "duplicated" {
+                            continue;
+                        }
                         if line[phase][key] != json!(0) {
                             wrong.push(format!("{phase} {key} {}", line[phase][key]));
                         }
@@ -1154,6 +1241,15 @@ pub(super) fn run(
                 }
                 if line["reopenedSame"] != json!([true, true, true]) {
                     wrong.push("a reopen reads another view or other placed records".to_owned());
+                }
+                if moves(name) {
+                    if !wrong.is_empty() {
+                        red.push(format!(
+                            "session {name} {members}x{records}: {}",
+                            wrong.join(", ")
+                        ));
+                    }
+                    continue;
                 }
                 if line["refolds/placedRelease"].as_f64() > line["refolds/ownRelease"].as_f64() {
                     wrong.push("a placed release folds more than an own one".to_owned());
@@ -1590,9 +1686,133 @@ fn late_row(name: &str) -> Out<Json> {
     }))
 }
 
-/// [`late_row`] for each kind.
+/// The window between a landing's chunks and its status, over a moved item: one member puts two
+/// items, moves the first (a tree's under the second) and drops it; the deployment folds the
+/// puts and the move, and the member reads before those records leave, then after.
+fn window_row(name: &str) -> Out<Json> {
+    let tree = name == "tree";
+    let kind = if tree {
+        Kind::Tree(Box::new(Kind::Map(Vec::new())))
+    } else {
+        Kind::List(Box::new(Kind::Map(Vec::new())))
+    };
+    let mut field = Field::seed(&kind, None).map_err(held)?;
+    field.name(Some(0));
+    let mut hosted = Hosted::new(field.containers_mut().ok_or("a kind")?);
+    let item = |v: i64| {
+        let mut object = Object::with_capacity(2);
+        object.insert("v", Value::Int64(v));
+        if tree {
+            object.insert("children", Value::Array(Vec::new()));
+        }
+        Value::Object(object)
+    };
+    let write = |field: &mut Field, value: Value| -> Out<i64> {
+        let version = field.sequence();
+        field
+            .write(&value, version, 0, Mutation::default())
+            .map_err(held)?
+            .ok_or_else(|| "a record".to_owned())
+    };
+    let shown = |field: &mut Field| -> Out<Vec<Value>> {
+        match field.read().map_err(held)? {
+            Value::Array(items) => Ok(items),
+            _ => Err("an array".to_owned()),
+        }
+    };
+    write(&mut field, Value::Array(vec![item(1)]))?;
+    let mut items = shown(&mut field)?;
+    items.push(item(2));
+    write(&mut field, Value::Array(items))?;
+    let items = shown(&mut field)?;
+    let (Some(first), Some(second)) = (items.first().cloned(), items.get(1).cloned()) else {
+        return Err("two items".to_owned());
+    };
+    let moved = if tree {
+        let mut parent = second.clone();
+        if let Value::Object(fields) = &mut parent {
+            fields.insert("children", Value::Array(vec![first]));
+        }
+        vec![parent]
+    } else {
+        vec![second.clone(), first]
+    };
+    write(&mut field, Value::Array(moved))?;
+    let left = if tree { vec![second] } else { Vec::new() };
+    write(&mut field, Value::Array(left.clone()))?;
+    let before = field.read().map_err(held)?;
+    field
+        .mint(usize::MAX, writer(0), storage::held::Pair::default())
+        .map_err(held)?;
+    let containers = field.containers_mut().ok_or("a kind")?;
+    let mut records = Vec::new();
+    for (counter, mut edits) in containers.send(3) {
+        reindexed(&mut edits, 0, 0);
+        records.push((0u32, counter, edits));
+    }
+    let ops: Vec<String> = containers
+        .records
+        .values()
+        .map(|record| {
+            format!(
+                "{:?}",
+                record
+                    .edits
+                    .iter()
+                    .flat_map(|edited| edited.ops.iter())
+                    .collect::<Vec<_>>()
+            )
+        })
+        .collect();
+    let heads = hosted.fold(&records)?;
+    containers.jump(heads, Some(0)).map_err(held)?;
+    let window = containers.read().map_err(held);
+    let (mut opened, _) = reopened(containers, kind.clone(), &format!("window-{name}"))?;
+    let window_refold = opened.read().map_err(held);
+    for (_, counter, _) in &records {
+        containers.forget(Dot::own(*counter));
+    }
+    let after = containers.read().map_err(held);
+    let (mut opened, _) = reopened(containers, kind, &format!("window-{name}"))?;
+    let after_refold = opened.read().map_err(held);
+    let bare = |read: &Result<Value, String>| -> Option<Value> {
+        let Ok(Value::Array(nodes)) = read else {
+            return None;
+        };
+        Some(Value::Array(
+            nodes
+                .iter()
+                .map(|node| match node {
+                    Value::Object(fields) => {
+                        let mut fields = fields.clone();
+                        fields.remove("_id");
+                        Value::Object(fields)
+                    }
+                    other => other.clone(),
+                })
+                .collect(),
+        ))
+    };
+    let expected = bare(&Ok(Value::Array(left)));
+    Ok(json!({
+        "held": "window",
+        "kind": name,
+        "ops": ops,
+        "before": format!("{before:?}"),
+        "window": format!("{window:?}"),
+        "windowRefold": format!("{window_refold:?}"),
+        "expected": format!("{expected:?}"),
+        "windowAsWritten": bare(&window) == expected,
+        "windowSameAsRefold": window == window_refold,
+        "after": format!("{after:?}"),
+        "afterAsWritten": bare(&after) == expected,
+        "afterSameAsRefold": after == after_refold,
+    }))
+}
+
+/// [`late_row`] and [`window_row`] for each kind.
 pub(super) fn late(red: &mut Vec<String>) -> Out<()> {
-    for name in KINDS {
+    for name in KINDS.into_iter().filter(|name| !moves(name)) {
         let line = late_row(name)?;
         println!("{line}");
         if line["sameAsRefold"] != json!(true) || line["audit"] != json!([0, 0, 0, 0]) {
@@ -1600,6 +1820,18 @@ pub(super) fn late(red: &mut Vec<String>) -> Out<()> {
                 "late {name}: {} against {}",
                 line["shown"], line["refolded"]
             ));
+        }
+    }
+    for name in ["list", "tree"] {
+        let line = window_row(name)?;
+        println!("{line}");
+        for key in ["windowAsWritten", "windowSameAsRefold", "afterAsWritten"] {
+            if line[key] != json!(true) {
+                red.push(format!(
+                    "window {name}: {key}: the read after the jump showed {}, after the forget {}; written {}",
+                    line["window"], line["after"], line["expected"]
+                ));
+            }
         }
     }
     Ok(())

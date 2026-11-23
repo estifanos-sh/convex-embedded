@@ -1143,7 +1143,8 @@ impl<'a> Fold<'a> {
     }
 
     /// Items at the keys `spans` name, one an item, each entry holding `node`: the ids placed,
-    /// none where an item stands already. An item an ahead drop named is not placed, and one an
+    /// none where an item stands already, wherever a later move took it
+    /// (docs/spec/sync/peers.yaml, Once). An item an ahead drop named is not placed, and one an
     /// ahead move named is placed where [`Self::arrive`] finds; either way what was kept is met
     /// (docs/spec/sync/peers.yaml, Ahead).
     fn put(
@@ -1168,10 +1169,17 @@ impl<'a> Fold<'a> {
                         id: item.id.resolved(names)?,
                         value: item.value.clone(),
                     };
-                    let Some(kept) = self.shelf(&item.id, docs)?.awaits(&item.id).cloned() else {
+                    let entries = self.shelf(&item.id, docs)?;
+                    let stands = entries.get(&item.id).is_some();
+                    let kept = if stands {
+                        None
+                    } else {
+                        entries.awaits(&item.id).cloned()
+                    };
+                    if !stands && kept.is_none() {
                         batch.push(item);
                         continue;
-                    };
+                    }
                     let run = std::mem::take(&mut batch);
                     self.seat(
                         &piece.run,
@@ -1182,6 +1190,9 @@ impl<'a> Fold<'a> {
                         &mut out,
                     )?;
                     start = at + 1;
+                    let Some(kept) = kept else {
+                        continue;
+                    };
                     self.entry(&kept.id, docs)?.met(&kept.id);
                     self.met += 1;
                     if let Then::Move { run, off, parent } = kept.then {
