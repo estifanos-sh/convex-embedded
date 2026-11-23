@@ -9,7 +9,7 @@ use crate::error::Error;
 use super::super::directory::Seats;
 use super::super::keyed::{Act, Shelf, Slots, Stood, plan};
 use super::super::op::Op;
-use super::{Bound, Doc, Fold, Inc, Touch, labeled, unkinded};
+use super::{Bound, Doc, Fold, Inc, Touch, unkinded};
 
 #[cold]
 #[optimize(size)]
@@ -38,7 +38,7 @@ impl Fold<'_> {
         let mut stood: Vec<Stood> = Vec::new();
         let mut docs = FxHashSet::default();
         for (name, head) in plan.heads {
-            self.trace(Doc::Name(labeled(&name), Touch::Read));
+            self.trace_name(&name, Touch::Read);
             let number = self.directory.find(&name)?;
             let slots = self.load_slots(number, &mut docs)?;
             if slots.get(&name).is_none() {
@@ -52,7 +52,7 @@ impl Fold<'_> {
         }
         match plan.act {
             Act::Put(name, value) => {
-                self.trace(Doc::Name(labeled(&name), Touch::Put));
+                self.trace_name(&name, Touch::Put);
                 let number = self.directory.find(&name)?;
                 let slots = self.load_slots(number, &mut docs)?;
                 if keeping && let Some(prior) = slots.get(&name) {
@@ -63,7 +63,7 @@ impl Fold<'_> {
                 }
             }
             Act::Sum(name, difference) => {
-                self.trace(Doc::Name(labeled(&name), Touch::Sum));
+                self.trace_name(&name, Touch::Sum);
                 let number = self.directory.find(&name)?;
                 let slots = self.load_slots(number, &mut docs)?;
                 let held = match slots.get(&name) {
@@ -80,7 +80,7 @@ impl Fold<'_> {
                 }
             }
             Act::Take(name) => {
-                self.trace(Doc::Name(labeled(&name), Touch::Put));
+                self.trace_name(&name, Touch::Put);
                 let slots = self.file(&name, &mut docs)?;
                 if keeping && let Some(prior) = slots.get(&name) {
                     stood.push((name.clone(), Some(prior.clone())));

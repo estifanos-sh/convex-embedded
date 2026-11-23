@@ -15,11 +15,12 @@
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use sequence::chunk::codec::Chunk;
 use sequence::chunk::fold::{
-    self, Bound, Chunks, Content, Doc as Read, Edited, Fold, Touch, Unchanged, View, Views,
+    self, Bound, Chunks, Content, Doc as Read, Edited, Fold, Touch, Traced, Unchanged, View, Views,
 };
 use sequence::chunk::items::{Ids, Index, ItemId, Items, Placed};
 use sequence::chunk::key::{Author, Inc, Run, Who, resolve};
@@ -33,9 +34,10 @@ use sequence::chunk::text::{Span, Text};
 use sequence::{Kind, Writer};
 use value::{Limits, Reader, Refusal, Value, Writer as Bytes};
 
-use super::fine::{Fine, Standing};
+use super::fine::{Fine, Reading, Standing};
 use super::flush::{Doc, Flush, Stored, Writing, mapped, shape, unmapped, unshape};
 use super::paged::Paged;
+use super::readers::Readers;
 use super::record::{Dot, Mutation, Pair, Phase, Place, Version};
 
 use super::BOUND;
@@ -329,7 +331,30 @@ pub struct Folds {
     /// folded again above them.
     pub late: u64,
     pub reverted: u64,
+    /// The most readers one lookup of a document's first reader looked at.
+    pub widest: u64,
 }
+
+/// What each record's fold read, beside its counter and container: documents, and the keyed
+/// names by their exact bytes.
+#[derive(Default)]
+struct Traces {
+    docs: Vec<(Dot, usize, Read)>,
+    names: Vec<(Dot, usize, Arc<[u8]>, Touch)>,
+}
+
+impl Traces {
+    fn add(&mut self, dot: Dot, at: usize, read: Traced) {
+        self.docs
+            .extend(read.docs.iter().map(|doc| (dot, at, *doc)));
+        self.names
+            .extend(read.names().map(|(name, touch)| (dot, at, name, touch)));
+    }
+}
+
+/// What the landed records did to each name of a container: whether they only added to it, and
+/// the rank of the last.
+type Adds = FxHashMap<usize, FxHashMap<Arc<[u8]>, (bool, Rank)>>;
 
 pub struct Containers {
     pub kind: Kind,
@@ -342,9 +367,8 @@ pub struct Containers {
     /// or the writer's index resolved under the keys its records name as its own.
     stale: bool,
     /// The documents each pending record's fold read, by container, and the records that read
-    /// each one.
-    reads: FxHashMap<Dot, Vec<(usize, Read)>>,
-    readers: FxHashMap<(usize, Read), BTreeSet<Dot>>,
+    /// each one, ordered by rank.
+    readers: Readers,
     /// What each pending record's fold read of a keyed container by name, ordered by rank.
     fine: Box<Fine>,
     /// What takes the view back over each pending record's fold, by container, and the pending
@@ -489,8 +513,7 @@ impl Containers {
             head,
             view,
             stale: false,
-            reads: FxHashMap::default(),
-            readers: FxHashMap::default(),
+            readers: Readers::default(),
             fine: Box::default(),
             undos: FxHashMap::default(),
             ranks: BTreeMap::new(),
@@ -538,6 +561,11 @@ impl Containers {
             Some(counter) => self.records.get(&counter),
             None => self.foreign.get(&dot),
         }
+    }
+
+    /// The rank of pending record `dot`, the least where none is.
+    fn rank_of(&self, dot: Dot) -> Rank {
+        self.pending(dot).map_or_default(|record| self.rank(record))
     }
 
     fn rank(&self, record: &Pending) -> Rank {
@@ -633,7 +661,7 @@ impl Containers {
         ground: &[Docs],
         over: &mut [Docs],
         records: &[&Pending],
-        traced: &mut Vec<(Dot, usize, Read)>,
+        traced: &mut Traces,
         undos: Option<&mut FxHashMap<Dot, Vec<(usize, Undo)>>>,
     ) -> Result<Option<StorageError>, StorageError> {
         self.fold_cut(before, ground, over, records, traced, undos, None)
@@ -652,7 +680,7 @@ impl Containers {
         ground: &[Docs],
         over: &mut [Docs],
         records: &[&Pending],
-        traced: &mut Vec<(Dot, usize, Read)>,
+        traced: &mut Traces,
         mut undos: Option<&mut FxHashMap<Dot, Vec<(usize, Undo)>>>,
         mut next: Option<&mut Inc>,
     ) -> Result<Option<StorageError>, StorageError> {
@@ -732,7 +760,7 @@ impl Containers {
                 if let Some(refused) = refused {
                     refusal.get_or_insert_with(|| crate::fields::engine(refused));
                 }
-                traced.extend(fold.traced().into_iter().map(|doc| (*dot, at, doc)));
+                traced.add(*dot, at, fold.traced());
             }
             let mut never = Inc::MAX;
             let (bound, counter) = match next.as_deref_mut() {
@@ -775,14 +803,13 @@ impl Containers {
         if self.stale {
             let mut over = vec![Docs::default(); self.head.len()];
             let records = self.ranked();
-            let mut traced = Vec::new();
+            let mut traced = Traces::default();
             let mut undos = FxHashMap::default();
             self.fold_into(&[], &[], &mut over, &records, &mut traced, Some(&mut undos))?;
             self.folds.records += records.len() as u64;
             self.folds.rebuilt += 1;
             self.view = over;
             self.undos = undos;
-            self.reads.clear();
             self.readers.clear();
             self.fine.clear();
             self.note(traced);
@@ -802,20 +829,12 @@ impl Containers {
         }
         let mut docs = std::mem::take(&mut self.dirty);
         let mut seeds: Vec<(usize, Read)> = docs.iter().copied().collect();
-        let moved: BTreeSet<Dot> = seeds
-            .iter()
-            .filter_map(|doc| self.readers.get(doc))
-            .flatten()
-            .copied()
-            .collect();
+        let moved: BTreeSet<Dot> = seeds.iter().flat_map(|doc| self.readers.of(doc)).collect();
         let mut again = BTreeSet::new();
         let mut reshaped = std::mem::take(&mut self.reshaped);
         loop {
             while let Some(doc) = seeds.pop() {
-                let readers: Vec<Dot> = self
-                    .readers
-                    .get(&doc)
-                    .map_or_else(Vec::new, |readers| readers.iter().copied().collect());
+                let readers: Vec<Dot> = self.readers.of(&doc).collect();
                 for dot in readers {
                     if !again.insert(dot) {
                         continue;
@@ -840,7 +859,7 @@ impl Containers {
                 again.iter().filter_map(|dot| self.pending(*dot)).collect();
             records.sort_by_key(|record| self.rank(record));
             let count = records.len() as u64;
-            let mut traced = Vec::new();
+            let mut traced = Traces::default();
             let folded =
                 self.fold_into(&[], &[], &mut view, &records, &mut traced, Some(&mut undos));
             drop(records);
@@ -850,9 +869,9 @@ impl Containers {
             folded?;
             self.folds.records += count;
             self.folds.rebuilt += 1;
-            for (_, at, doc) in &traced {
+            for (_, at, doc) in &traced.docs {
                 let doc = (*at, *doc);
-                if !docs.contains(&doc) && self.readers.contains_key(&doc) {
+                if !docs.contains(&doc) && self.readers.read(&doc) {
                     docs.insert(doc);
                     seeds.push(doc);
                 }
@@ -885,7 +904,7 @@ impl Containers {
                     }
                 }
             }
-            Read::Map(_) | Read::Name(..) | Read::Scan | Read::Item(_) => {}
+            Read::Map(_) | Read::Scan | Read::Item(_) => {}
         }
         Ok(())
     }
@@ -909,7 +928,7 @@ impl Containers {
             .collect();
         let mut records: Vec<&Pending> = landed.iter().collect();
         records.sort_by_key(|record| self.rank(record));
-        let mut traced = Vec::new();
+        let mut traced = Traces::default();
         if !records.is_empty() {
             self.fold_into(&was, &[], &mut over, &records, &mut traced, None)?;
             self.folds.records += records.len() as u64;
@@ -923,27 +942,41 @@ impl Containers {
         let mut named: FxHashSet<usize> = FxHashSet::default();
         let mut named_items: FxHashSet<(usize, ItemId)> = FxHashSet::default();
         let mut clashed: FxHashSet<usize> = FxHashSet::default();
-        let mut adds: FxHashMap<(usize, u64), (bool, Rank)> = FxHashMap::default();
-        for (dot, at, doc) in traced {
+        let mut adds: Adds = FxHashMap::default();
+        for (dot, at, doc) in traced.docs {
             let rank = ranks.get(&dot).copied().unwrap_or_default();
-            if let Read::Item(id) = doc {
-                named_items.insert((at, id));
-                continue;
-            }
-            if Fine::keeps(&doc) {
-                named.insert(at);
-                if self.fine.disagrees(at, rank, &doc) {
-                    clashed.insert(at);
+            match Reading::decode(&doc) {
+                Some(Reading::Item(id)) => {
+                    named_items.insert((at, id));
                 }
-                if let Read::Name(hash, touch) = doc {
-                    let (only, top) = adds.entry((at, hash)).or_insert((true, rank));
-                    *only &= touch == Touch::Sum;
-                    *top = (*top).max(rank);
+                Some(reading) => {
+                    named.insert(at);
+                    if self.fine.disagrees(at, rank, &reading) {
+                        clashed.insert(at);
+                    }
                 }
-                continue;
+                None => {
+                    let held = last.entry((at, doc)).or_insert(rank);
+                    *held = (*held).max(rank);
+                }
             }
-            let held = last.entry((at, doc)).or_insert(rank);
-            *held = (*held).max(rank);
+        }
+        for (dot, at, name, touch) in traced.names {
+            let rank = ranks.get(&dot).copied().unwrap_or_default();
+            named.insert(at);
+            if self
+                .fine
+                .disagrees(at, rank, &Reading::Name(Arc::clone(&name), touch))
+            {
+                clashed.insert(at);
+            }
+            let (only, top) = adds
+                .entry(at)
+                .or_default()
+                .entry(name)
+                .or_insert((true, rank));
+            *only &= touch == Touch::Sum;
+            *top = (*top).max(rank);
         }
         let itemized = self.itemized(&last, &named_items, &mut clashed);
         let retired = std::mem::take(&mut self.retired);
@@ -957,15 +990,15 @@ impl Containers {
             .chain(changed.iter().map(|(at, id)| (*at, Read::Entry(*id))))
             .collect();
         for doc in candidates {
-            let Some(readers) = self.readers.get(&doc) else {
+            if !self.readers.read(&doc) {
                 self.dirty.insert(doc);
                 continue;
-            };
+            }
             let after = match doc {
                 (at, Read::Chunk(_)) if itemized.contains(&at) => !clashed.contains(&at),
                 (at, Read::Slots(_)) if named.contains(&at) => !clashed.contains(&at),
                 _ => {
-                    let first = self.first_reader(readers);
+                    let first = self.readers.first(&doc);
                     last.get(&doc)
                         .is_none_or(|landed| first.is_some_and(|reader| reader > *landed))
                 }
@@ -981,6 +1014,7 @@ impl Containers {
                 self.dirty.insert(doc);
             }
         }
+        self.folds.widest = self.folds.widest.max(self.readers.widest());
         Ok(())
     }
 
@@ -1001,8 +1035,7 @@ impl Containers {
             itemized.insert(*at);
             let crossed = if written.contains(&(*at, *id)) {
                 self.readers
-                    .get(&(*at, *doc))
-                    .and_then(|readers| self.first_reader(readers))
+                    .first(&(*at, *doc))
                     .is_some_and(|reader| reader < *landed)
             } else {
                 self.fine.written(*at, *id, *landed)
@@ -1088,7 +1121,7 @@ impl Containers {
         if !self.fine.whole(at) {
             return Moved::Fold;
         }
-        match (self.fine.standing(at, fold::labeled(name)), now, then) {
+        match (self.fine.standing(at, name), now, then) {
             (Standing::Put, _, _) => Moved::Keep,
             (Standing::Sums, Some(Value::Int64(now)), Some(Value::Int64(then))) => {
                 match now.checked_sub(*then) {
@@ -1163,21 +1196,13 @@ impl Containers {
             return false;
         }
         for (dot, number, stands) in reads {
-            if let Some(readers) = self.readers.get_mut(&(at, Read::Slots(number))) {
-                readers.remove(&dot);
-                if readers.is_empty() {
-                    self.readers.remove(&(at, Read::Slots(number)));
-                }
-            }
-            let reading = self.reads.entry(dot).or_default();
-            reading.retain(|read| *read != (at, Read::Slots(number)));
-            for each in stands {
-                let read = (at, Read::Slots(each));
-                if !reading.contains(&read) {
-                    reading.push(read);
-                }
-                self.readers.entry(read).or_default().insert(dot);
-            }
+            let rank = self.rank_of(dot);
+            self.readers.replace(
+                rank,
+                dot,
+                (at, Read::Slots(number)),
+                stands.into_iter().map(|each| (at, Read::Slots(each))),
+            );
         }
         true
     }
@@ -1267,15 +1292,10 @@ impl Containers {
             {
                 continue;
             }
-            for dot in self
-                .readers
-                .get(&(at, Read::Slots(*number)))
-                .into_iter()
-                .flatten()
-            {
+            for dot in self.readers.of(&(at, Read::Slots(*number))) {
                 let mut stands: Vec<Inc> = Vec::new();
                 for op in self
-                    .pending(*dot)?
+                    .pending(dot)?
                     .edits
                     .iter()
                     .filter(|edited| edited.address == *address)
@@ -1291,7 +1311,7 @@ impl Containers {
                         }
                     }
                 }
-                reads.push((*dot, *number, stands));
+                reads.push((dot, *number, stands));
             }
         }
         Some(reads)
@@ -1365,7 +1385,7 @@ impl Containers {
         over: &[Docs],
         at: usize,
         number: Inc,
-        landed: &FxHashMap<(usize, u64), (bool, Rank)>,
+        landed: &Adds,
         leaving: bool,
     ) -> bool {
         let (Some(head), Some(folded)) = (
@@ -1407,12 +1427,11 @@ impl Containers {
         }
         let mut moves: Vec<Move> = Vec::with_capacity(apart.len());
         for (name, now, then) in apart {
-            let hash = fold::labeled(name);
             if leaving {
-                let top = landed.get(&(at, hash));
+                let top = landed.get(&at).and_then(|names| names.get(name));
                 if let (Some((true, _)), Some(Value::Int64(now)), Some(Value::Int64(then))) =
                     (top, now, then)
-                    && self.fine.sums(at, hash)
+                    && self.fine.sums(at, name)
                 {
                     let Some(difference) = now.checked_sub(*then) else {
                         return false;
@@ -1423,11 +1442,11 @@ impl Containers {
                 } else if then.is_none()
                     || !self.fine.shadowed(
                         at,
-                        hash,
+                        name,
                         top.map_or_else(Rank::default, |(_, rank)| *rank),
                     )
                 {
-                    if self.fine.read(at, hash) {
+                    if self.fine.read(at, name) {
                         return false;
                     }
                     moves.push((name.to_vec(), then.cloned(), 0));
@@ -1496,8 +1515,7 @@ impl Containers {
             }
             let after = landed.is_none_or(|landed| {
                 self.readers
-                    .get(&doc)
-                    .and_then(|readers| self.first_reader(readers))
+                    .first(&doc)
                     .is_none_or(|reader| reader > landed)
             });
             let (Some(head), Some(folded)) = (self.head.get(at), over.get(at)) else {
@@ -1547,27 +1565,14 @@ impl Containers {
     /// names an item by id ([`names`]).
     fn reread(&mut self, at: usize, inc: Inc, incs: &[Inc]) -> Result<(), StorageError> {
         let doc = (at, Read::Chunk(inc));
-        let Some(readers) = self.readers.remove(&doc) else {
-            return Ok(());
-        };
-        if let [part] = incs {
-            let read = (at, Read::Chunk(*part));
-            for dot in &readers {
-                let reads = self.reads.entry(*dot).or_default();
-                let present = reads.contains(&read);
-                if let Some(i) = reads.iter().position(|each| *each == doc) {
-                    if present {
-                        reads.swap_remove(i);
-                    } else if let Some(each) = reads.get_mut(i) {
-                        *each = read;
-                    }
-                } else if !present {
-                    reads.push(read);
-                }
-            }
-            self.readers.entry(read).or_default().extend(readers);
+        if !self.readers.read(&doc) {
             return Ok(());
         }
+        if let [part] = incs {
+            self.readers.rename(&doc, (at, Read::Chunk(*part)));
+            return Ok(());
+        }
+        let readers = self.readers.take(&doc);
         let own = self.own_index();
         let (Some(address), Some(head)) = (self.addresses.get(at), self.head.get(at)) else {
             return Err(lost("container"));
@@ -1590,15 +1595,13 @@ impl Containers {
             } else {
                 reached(&head.maps, inc, incs, spans, own)?
             };
-            let reads = self.reads.entry(dot).or_default();
-            reads.retain(|read| *read != doc);
-            for part in reached {
-                let read = (at, Read::Chunk(part));
-                if !reads.contains(&read) {
-                    reads.push(read);
-                }
-                self.readers.entry(read).or_default().insert(dot);
-            }
+            let rank = self.rank_of(dot);
+            self.readers.replace(
+                rank,
+                dot,
+                doc,
+                reached.into_iter().map(|part| (at, Read::Chunk(part))),
+            );
         }
         Ok(())
     }
@@ -1719,46 +1722,35 @@ impl Containers {
                 (None, Some(_)) => true,
                 _ => false,
             },
-            Read::Map(_) | Read::Entry(_) | Read::Name(..) | Read::Scan | Read::Item(_) => true,
+            Read::Map(_) | Read::Entry(_) | Read::Scan | Read::Item(_) => true,
         })
     }
 
-    /// The least rank among `readers`.
-    fn first_reader(&self, readers: &BTreeSet<Dot>) -> Option<Rank> {
-        readers
-            .iter()
-            .filter_map(|dot| self.pending(*dot))
-            .map(|record| self.rank(record))
-            .min()
-    }
-
     /// The documents each record's fold read, kept beside it.
-    fn note(&mut self, traced: Vec<(Dot, usize, Read)>) {
-        for (dot, at, doc) in traced {
-            if Fine::keeps(&doc) {
-                if let Some(rank) = self.pending(dot).map(|record| self.rank(record)) {
-                    self.fine.note(rank, dot, at, doc);
-                }
+    fn note(&mut self, traced: Traces) {
+        for (dot, at, doc) in traced.docs {
+            if let Some(reading) = Reading::decode(&doc) {
+                self.note_reading(dot, at, reading);
                 continue;
             }
-            self.reads.entry(dot).or_default().push((at, doc));
-            self.readers.entry((at, doc)).or_default().insert(dot);
+            let rank = self.rank_of(dot);
+            self.readers.note(rank, dot, (at, doc));
+        }
+        for (dot, at, name, touch) in traced.names {
+            self.note_reading(dot, at, Reading::Name(name, touch));
+        }
+    }
+
+    fn note_reading(&mut self, dot: Dot, at: usize, reading: Reading) {
+        if let Some(rank) = self.pending(dot).map(|record| self.rank(record)) {
+            self.fine.note(rank, dot, at, reading);
         }
     }
 
     /// The documents a record's fold read, no longer kept beside it.
     fn unnote(&mut self, dot: Dot) -> Vec<(usize, Read)> {
         self.fine.unnote(dot);
-        let reads = self.reads.remove(&dot).unwrap_or_default();
-        for doc in &reads {
-            if let Some(readers) = self.readers.get_mut(doc) {
-                readers.remove(&dot);
-                if readers.is_empty() {
-                    self.readers.remove(doc);
-                }
-            }
-        }
-        reads
+        self.readers.unnote(dot)
     }
 
     /// Container `at`'s router, index and directory in the view: the head's, each entry of a
@@ -1855,7 +1847,7 @@ impl Containers {
             .collect();
         seen.sort_by_key(|record| self.rank(record));
         seen.insert(0, &undone);
-        self.fold_into(&[], &[], &mut over, &seen, &mut Vec::new(), None)?;
+        self.fold_into(&[], &[], &mut over, &seen, &mut Traces::default(), None)?;
         Ok(over)
     }
 
@@ -1973,7 +1965,7 @@ impl Containers {
         self.fresh()?;
         let mut view = std::mem::take(&mut self.view);
         let mut undos = std::mem::take(&mut self.undos);
-        let mut traced = Vec::new();
+        let mut traced = Traces::default();
         let folded = self.fold_into(
             &[],
             &[],
@@ -1991,8 +1983,9 @@ impl Containers {
             self.sequence -= 1;
             self.dirty.extend(
                 traced
+                    .docs
                     .into_iter()
-                    .filter(|(_, _, doc)| !Fine::keeps(doc))
+                    .filter(|(_, _, doc)| Reading::decode(doc).is_none())
                     .map(|(_, at, doc)| (at, doc)),
             );
             return Err(refused);
@@ -2039,7 +2032,7 @@ impl Containers {
             &self.view,
             &mut over,
             &[&record],
-            &mut Vec::new(),
+            &mut Traces::default(),
             None,
         )?;
         fold::render(&self.kind, &self.layered(&self.view, &over)).map_err(crate::fields::engine)
@@ -2202,9 +2195,10 @@ impl Containers {
             .map(|record| (self.rank(record), record.dot()))
             .collect();
         self.ranks = ranks;
-        for dot in self.fine.dots() {
+        for dot in self.fine.dots().into_iter().chain(self.readers.dots()) {
             if let Some(rank) = self.pending(dot).map(|record| self.rank(record)) {
                 self.fine.refile(dot, rank);
+                self.readers.refile(dot, rank);
             }
         }
     }
@@ -2226,6 +2220,7 @@ impl Containers {
             self.ranks.insert(rank, dot);
         }
         self.fine.refile(Dot::own(counter), rank);
+        self.readers.refile(Dot::own(counter), rank);
     }
 
     /// The own record `counter`'s rows as a frame of member `me` carries them.
@@ -2295,16 +2290,14 @@ impl Containers {
         let Some(seen) = self.records.get(&counter).map(|record| record.sequence) else {
             return Ok(false);
         };
-        let Some(docs) = self.reads.get(&Dot::own(counter)) else {
+        let Some(docs) = self.readers.reads(Dot::own(counter)) else {
             return Ok(false);
         };
         Ok(docs.iter().any(|doc| {
-            self.readers.get(doc).is_some_and(|dots| {
-                dots.iter().any(|dot| {
-                    self.foreign
-                        .get(dot)
-                        .is_some_and(|placed| !placed.hidden && placed.sequence < seen)
-                })
+            self.readers.of(doc).any(|dot| {
+                self.foreign
+                    .get(&dot)
+                    .is_some_and(|placed| !placed.hidden && placed.sequence < seen)
             })
         }))
     }
@@ -2395,7 +2388,14 @@ impl Containers {
         if !edits.is_empty() {
             let undone = Pending::new(0, Mutation::default(), 0, 0, edits);
             let mut view = std::mem::take(&mut self.view);
-            let folded = self.fold_into(&[], &[], &mut view, &[&undone], &mut Vec::new(), None);
+            let folded = self.fold_into(
+                &[],
+                &[],
+                &mut view,
+                &[&undone],
+                &mut Traces::default(),
+                None,
+            );
             self.view = view;
             folded?;
         }
@@ -2519,7 +2519,7 @@ impl Containers {
         }
         let mut view = std::mem::take(&mut self.view);
         let mut undos = std::mem::take(&mut self.undos);
-        let mut traced = Vec::new();
+        let mut traced = Traces::default();
         let records: Vec<&Pending> = dots.iter().filter_map(|dot| self.pending(*dot)).collect();
         let folded = self.fold_into(&[], &[], &mut view, &records, &mut traced, Some(&mut undos));
         drop(records);
@@ -2690,7 +2690,7 @@ impl Containers {
             .filter_map(|(_, dot)| self.pending(*dot))
             .filter(|record| record.author.is_some() || record.counter <= counter)
             .collect();
-        self.fold_into(&[], &[], &mut over, &records, &mut Vec::new(), None)?;
+        self.fold_into(&[], &[], &mut over, &records, &mut Traces::default(), None)?;
         fold::render(&self.kind, &self.shown(&over)).map_err(crate::fields::engine)
     }
 
@@ -2731,9 +2731,15 @@ impl Containers {
         let mut landing = Landing::default();
         let mut over = vec![Docs::default(); self.head.len()];
         let cut = next.is_some();
-        if let Some(refused) =
-            self.fold_cut(&[], &[], &mut over, &[record], &mut Vec::new(), None, next)?
-        {
+        if let Some(refused) = self.fold_cut(
+            &[],
+            &[],
+            &mut over,
+            &[record],
+            &mut Traces::default(),
+            None,
+            next,
+        )? {
             return Err(refused);
         }
         for (at, folded) in over.into_iter().enumerate() {
@@ -3295,6 +3301,6 @@ fn holds(over: &[Docs], (at, doc): (usize, Read)) -> bool {
         Read::Chunk(inc) => over.chunks.contains_key(&inc),
         Read::Ids(number) => over.ids.contains_key(&number),
         Read::Slots(number) => over.slots.contains_key(&number),
-        Read::Map(_) | Read::Entry(_) | Read::Name(..) | Read::Scan | Read::Item(_) => true,
+        Read::Map(_) | Read::Entry(_) | Read::Scan | Read::Item(_) => true,
     })
 }

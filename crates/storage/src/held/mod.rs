@@ -13,6 +13,7 @@ mod field;
 mod fine;
 mod flush;
 pub(crate) mod paged;
+mod readers;
 mod record;
 mod saved;
 mod session;

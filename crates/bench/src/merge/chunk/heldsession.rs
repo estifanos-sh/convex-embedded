@@ -1604,3 +1604,243 @@ pub(super) fn late(red: &mut Vec<String>) -> Out<()> {
     }
     Ok(())
 }
+
+/// Two names the retired key joined: `labeled` hashed a name's bytes, its length first, to 64 bits,
+/// and these two hash alike.
+const JOINED: [&str; 2] = ["WGd0qZkqysH", "WHp8ZPHBeYE"];
+
+/// The key a name had before [`sequence::chunk::fold::Doc::Name`] held the name itself.
+fn retired(name: &str) -> u64 {
+    use std::hash::Hasher;
+    let mut hasher = rustc_hash::FxHasher::default();
+    let mut bytes = vec![u8::try_from(name.len()).unwrap_or(u8::MAX)];
+    bytes.extend_from_slice(name.as_bytes());
+    hasher.write(&bytes);
+    hasher.finish()
+}
+
+/// docs/spec/sync/peers.yaml, Released: member 1 holds an own record that puts one name of a map
+/// and member 0's record, placed, that puts a second name which the retired key joined to the
+/// first; member 2's record, which member 1 never placed, puts that second name after it. The
+/// deployment lands both, so the head holds member 2's entry there and no pending record of
+/// member 1's touched the name, so its view must show the head's entry, as a fold of every record
+/// does.
+fn collided(name: &str) -> Out<Json> {
+    let kind = kind_of("map");
+    let members = 3usize;
+    let mut peers = Vec::with_capacity(members);
+    for me in 0..members {
+        let mut field = Field::seed(&kind, None).map_err(held)?;
+        field.name(Some(u32::try_from(me).map_err(|_| "member")?));
+        peers.push(Member {
+            field,
+            stamp: 0,
+            placed: vec![0; members],
+            inbox: Vec::new(),
+            answered: vec![false; members],
+        });
+    }
+    let mut hosted = Hosted::new(peers.first_mut().ok_or("a member")?.containers()?);
+    let put = |member: &mut Member, key: &str, value: i64| -> Out<i64> {
+        let mut object = Object::new();
+        object.insert(key, Value::Int64(value));
+        let version = member.field.sequence();
+        member
+            .field
+            .write(&Value::Object(object), version, 0, Mutation::default())
+            .map_err(held)?
+            .ok_or_else(|| "a record".to_owned())
+    };
+    let (own, other) = if name == "first" {
+        (JOINED[0], JOINED[1])
+    } else {
+        (JOINED[1], JOINED[0])
+    };
+    let mut pushed = Vec::new();
+    let mut frames = Vec::new();
+    for (who, stamp) in [(0usize, 1u64), (2, 2)] {
+        let member = peers.get_mut(who).ok_or("a member")?;
+        let at = u32::try_from(who).map_err(|_| "member")?;
+        let counter = put(member, other, i64::from(at) + 1)?;
+        member.field.stamped(counter, stamp);
+        let rows = member
+            .field
+            .framed(counter, at)
+            .map_err(held)?
+            .ok_or("rows")?;
+        member
+            .field
+            .mint(usize::MAX, writer(who), storage::held::Pair::default())
+            .map_err(held)?;
+        let sent = member.containers()?.send(1);
+        let (counter, mut edits) = sent.into_iter().next().ok_or("a sent record")?;
+        for place in 0..3u32 {
+            reindexed(&mut edits, place, place);
+        }
+        pushed.push(Pushed {
+            author: at,
+            counter,
+            seq: 0,
+            edits,
+        });
+        frames.push((who, counter, stamp, rows));
+    }
+    let witness = peers.get_mut(1).ok_or("a member")?;
+    put(witness, own, 1)?;
+    if let Some((who, counter, stamp, rows)) = frames.first() {
+        let at = u32::try_from(*who).map_err(|_| "member")?;
+        witness
+            .field
+            .place((at, writer(*who)), *counter, *stamp, 1, rows)
+            .map_err(held)?;
+        witness.field.decide(at, None).map_err(held)?;
+    }
+    let indexed: BTreeSet<u32> = BTreeSet::from([0, 2]);
+    let batch: Vec<&Pushed> = pushed.iter().collect();
+    land(&mut peers, &mut hosted, &batch, &indexed, &[], false)?;
+    let witness = peers.get_mut(1).ok_or("a member")?;
+    let shown = witness.field.read().map_err(held)?;
+    let (mut opened, _) = reopened(
+        witness.containers()?,
+        kind_of("map"),
+        &format!("collided-{name}"),
+    )?;
+    let refolded = opened.read().map_err(held)?;
+    Ok(json!({
+        "held": "collided",
+        "own": own,
+        "landed": other,
+        "joined": retired(own) == retired(other),
+        "shown": format!("{shown:?}"),
+        "refolded": format!("{refolded:?}"),
+        "sameAsRefold": shown == refolded,
+    }))
+}
+
+/// [`collided`] with each of the two names the member's own.
+pub(super) fn collide(red: &mut Vec<String>) -> Out<()> {
+    for name in ["first", "second"] {
+        let line = collided(name)?;
+        println!("{line}");
+        if line["joined"] != json!(true) {
+            red.push(format!(
+                "collide {name}: the names are not joined by the retired key"
+            ));
+        }
+        if line["sameAsRefold"] != json!(true) {
+            red.push(format!(
+                "collide {name}: {} against {}",
+                line["shown"], line["refolded"]
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// docs/spec/principles.yaml, Cost: one parent node of a tree, and `records` own records that each
+/// add a child under it, so each reads the parent's entry. The deployment lands them one by one,
+/// and a landing looks for the first pending reader of what it touched: the most readers one such
+/// lookup looks at must not grow with the pending records that read the parent.
+fn hot(records: usize) -> Out<Json> {
+    let kind = kind_of("tree");
+    let mut field = Field::seed(&kind, None).map_err(held)?;
+    field.name(Some(0));
+    let mut hosted = Hosted::new(field.containers_mut().ok_or("a kind")?);
+    let node = |v: i64, children: Vec<Value>| {
+        let mut node = Object::with_capacity(2);
+        node.insert("children", Value::Array(children));
+        node.insert("v", Value::Int64(v));
+        Value::Object(node)
+    };
+    let write = |field: &mut Field, children: &[Value]| -> Out<()> {
+        let version = field.sequence();
+        field
+            .write(
+                &Value::Array(vec![node(0, children.to_vec())]),
+                version,
+                0,
+                Mutation::default(),
+            )
+            .map_err(held)?
+            .ok_or("a record")?;
+        Ok(())
+    };
+    let mut children = Vec::with_capacity(records);
+    write(&mut field, &children)?;
+    for v in 1..=i64::try_from(records).map_err(|_| "records")? {
+        children.push(node(v, Vec::new()));
+        write(&mut field, &children)?;
+    }
+    field
+        .mint(usize::MAX, writer(0), storage::held::Pair::default())
+        .map_err(held)?;
+    let mut peers = vec![Member {
+        field,
+        stamp: 0,
+        placed: vec![0],
+        inbox: Vec::new(),
+        answered: vec![false],
+    }];
+    let indexed: BTreeSet<u32> = BTreeSet::from([0]);
+    let mut landings = 0u64;
+    loop {
+        let mut sent = peers.first_mut().ok_or("a member")?.containers()?.send(1);
+        let Some((counter, mut edits)) = sent.pop() else {
+            break;
+        };
+        reindexed(&mut edits, 0, 0);
+        let pushed = Pushed {
+            author: 0,
+            counter,
+            seq: 0,
+            edits,
+        };
+        land(&mut peers, &mut hosted, &[&pushed], &indexed, &[], false)?;
+        landings += 1;
+    }
+    let member = peers.first_mut().ok_or("a member")?;
+    let widest = member.containers()?.folds.widest;
+    let view = member.field.read().map_err(held)?;
+    let shown = match &view {
+        Value::Array(roots) => match roots.first() {
+            Some(Value::Object(root)) => match root.get("children") {
+                Some(Value::Array(children)) => children.len(),
+                _ => 0,
+            },
+            _ => 0,
+        },
+        _ => 0,
+    };
+    Ok(json!({
+        "held": "hot",
+        "records": records,
+        "landings": landings,
+        "widest": widest,
+        "children": shown,
+    }))
+}
+
+/// [`hot`] at N and 10N records: the most readers one lookup looks at a check within [`GROWTH`] of
+/// N's at 10N.
+pub(super) fn hotted(red: &mut Vec<String>) -> Out<()> {
+    let mut first: Option<f64> = None;
+    for records in [40, 400] {
+        let line = hot(records)?;
+        println!("{line}");
+        if line["children"] != json!(records) {
+            red.push(format!(
+                "hot {records}: {} children shown",
+                line["children"]
+            ));
+        }
+        let widest = line["widest"].as_f64().unwrap_or(f64::NAN);
+        match first {
+            None => first = Some(widest),
+            Some(small) if widest.is_nan() || widest > small * GROWTH => red.push(format!(
+                "hot {records}: one lookup looked at {widest} readers against {small} at a tenth of the records"
+            )),
+            Some(_) => {}
+        }
+    }
+    Ok(())
+}

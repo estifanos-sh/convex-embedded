@@ -12,9 +12,9 @@
 //! last committed move stands, an op on an item the list does not hold is no work, and a set
 //! assigns or unsets one key of the item, as a Convex patch does a field.
 
-use std::hash::Hasher;
+use std::sync::Arc;
 
-use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
+use rustc_hash::{FxHashMap, FxHashSet};
 use value::{Object, Value};
 
 use crate::error::Error;
@@ -270,7 +270,7 @@ pub trait Chunks {
 
 /// A document an op read: a chunk, an index chunk, a map or a keyed chunk, each by its number;
 /// or, as [`Fold::traced`] names what it read of an index chunk, one entry by its item's id, and
-/// of a keyed chunk, one name by its hash or every name under a prefix.
+/// of a keyed chunk, every name under a prefix.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum Doc {
     Chunk(Inc),
@@ -280,16 +280,36 @@ pub enum Doc {
     Entry(ItemId),
     /// An entry the fold wrote, beside the [`Doc::Entry`] it read.
     Item(ItemId),
-    Name(u64, Touch),
     Scan,
 }
 
-/// A name as [`Doc::Name`] keys it: a collision only joins two names' readers, which folds more.
-#[must_use]
-pub fn labeled(name: &[u8]) -> u64 {
-    let mut hasher = FxHasher::default();
-    hasher.write(name);
-    hasher.finish()
+/// What [`Fold::traced`] answers: the documents the ops read, and each name of a keyed chunk by
+/// its exact bytes and how it was touched.
+#[derive(Debug, Default)]
+pub struct Traced {
+    pub docs: FxHashSet<Doc>,
+    names: FxHashMap<Arc<[u8]>, u8>,
+}
+
+impl Traced {
+    /// Every name read, once for each way it was touched.
+    pub fn names(self) -> impl Iterator<Item = (Arc<[u8]>, Touch)> {
+        self.names.into_iter().flat_map(|(name, touched)| {
+            [Touch::Put, Touch::Sum, Touch::Read]
+                .into_iter()
+                .filter(move |touch| touched & touch.bit() != 0)
+                .map(move |touch| (Arc::clone(&name), touch))
+        })
+    }
+
+    fn touch(&mut self, name: &[u8], touch: Touch) {
+        match self.names.get_mut(name) {
+            Some(touched) => *touched |= touch.bit(),
+            None => {
+                self.names.insert(Arc::from(name), touch.bit());
+            }
+        }
+    }
 }
 
 /// What an op does to the name it reads: overwrites it whatever it held, adds to it, or reads it
@@ -299,6 +319,16 @@ pub enum Touch {
     Put,
     Sum,
     Read,
+}
+
+impl Touch {
+    const fn bit(self) -> u8 {
+        match self {
+            Self::Put => 1,
+            Self::Sum => 2,
+            Self::Read => 4,
+        }
+    }
 }
 
 /// Where a fold writes a chunk again as new incarnations: past `bytes` or `chars` in two, past
@@ -433,7 +463,7 @@ pub struct Fold<'a> {
     seen_slots: FxHashMap<Inc, Slots>,
     /// What the ops read since [`Fold::traced`] last took it, when the fold was made
     /// [`Fold::tracing`].
-    trace: Option<FxHashSet<Doc>>,
+    trace: Option<Traced>,
     kept: usize,
     met: usize,
     /// A tree's nodes a put placed under the parent an ahead move named, for its record's Depth.
@@ -504,7 +534,7 @@ impl<'a> Fold<'a> {
     /// The fold that answers, after each record, the documents it read ([`Fold::traced`]).
     #[must_use]
     pub fn tracing(mut self) -> Self {
-        self.trace = Some(FxHashSet::default());
+        self.trace = Some(Traced::default());
         self
     }
 
@@ -512,15 +542,22 @@ impl<'a> Fold<'a> {
     /// document a later fold of them over the same documents reads, so one whose document
     /// changes under them is folded again. An index chunk is named by the entries read of it:
     /// a split of it moves no entry.
-    pub fn traced(&mut self) -> FxHashSet<Doc> {
+    pub fn traced(&mut self) -> Traced {
         self.trace
             .as_mut()
-            .map_or_else(FxHashSet::default, std::mem::take)
+            .map_or_else(Traced::default, std::mem::take)
     }
 
     fn trace(&mut self, doc: Doc) {
         if let Some(trace) = self.trace.as_mut() {
-            trace.insert(doc);
+            trace.docs.insert(doc);
+        }
+    }
+
+    /// `name`, as an op touched it; copied only by a fold that traces.
+    fn trace_name(&mut self, name: &[u8], touch: Touch) {
+        if let Some(trace) = self.trace.as_mut() {
+            trace.touch(name, touch);
         }
     }
 
@@ -1349,7 +1386,7 @@ impl<'a> Fold<'a> {
                 Doc::Ids(_) | Doc::Entry(_) => 0,
                 Doc::Chunk(_) | Doc::Slots(_) => 1,
                 Doc::Map(_) => 2,
-                Doc::Name(..) | Doc::Scan | Doc::Item(_) => continue,
+                Doc::Scan | Doc::Item(_) => continue,
             };
             if let Some(count) = self.parts.get_mut(part) {
                 *count += 1;

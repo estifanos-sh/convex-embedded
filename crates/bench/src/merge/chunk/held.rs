@@ -744,6 +744,24 @@ pub(super) fn run(arguments: &[String]) -> Out<()> {
                 Err(format!("chunk held late: {}", red.join("; ")))
             };
         }
+        [command] if command == "collide" => {
+            let mut red = Vec::new();
+            super::heldsession::collide(&mut red)?;
+            return if red.is_empty() {
+                Ok(())
+            } else {
+                Err(format!("chunk held collide: {}", red.join("; ")))
+            };
+        }
+        [command] if command == "hot" => {
+            let mut red = Vec::new();
+            super::heldsession::hotted(&mut red)?;
+            return if red.is_empty() {
+                Ok(())
+            } else {
+                Err(format!("chunk held hot: {}", red.join("; ")))
+            };
+        }
         [command] if command == "release" => {
             let mut red = Vec::new();
             super::heldsession::released(&mut red)?;
@@ -761,7 +779,7 @@ pub(super) fn run(arguments: &[String]) -> Out<()> {
         }
         _ => {
             return Err(
-                "usage: bench merge chunk held [contract <seeds> [ghost|visible|adopt|root|skip] | base [writer|unacked] | kinds [<kind>] | runs | session [<kind> [<members>]] | release | late]"
+                "usage: bench merge chunk held [contract <seeds> [ghost|visible|adopt|root|skip] | base [writer|unacked] | kinds [<kind>] | runs | session [<kind> [<members>]] | release | late | collide | hot]"
                     .to_owned(),
             )
         }
