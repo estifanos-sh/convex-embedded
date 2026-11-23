@@ -431,7 +431,7 @@ fn row(name: &str, writes: usize) -> Out<Value> {
     }
     flush(&mut field, &store)?;
     let live = field.read().map_err(held)?;
-    let live_folds = field.folds;
+    let live_folds = *field.folds;
     store.close().map_err(held)?;
     drop(store);
     let store = super::held::opened(&db)?;

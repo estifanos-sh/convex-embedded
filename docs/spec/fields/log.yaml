@@ -326,8 +326,23 @@ Repointed:
     chunk cut whole, in place of the chunk, else the parts its keys translate into, and every
     part for a record that names an item by id, whose fold may read the chunk the item's entry
     stands in. A record whose fold of the chunk as the deployment cut it differs from the head's
-    parts folds again.
+    parts folds again, except in a list or a tree, whose records fold again only when asked
+    whether they stand (Itemized).
   from: [Paged]
+
+Itemized:
+  rule: >-
+    A device follows a list or a tree by its items, not its chunks. A landing compares each chunk
+    it replaced with the chunk the landed records folded to, item by item (an item the old chunk
+    held twice is apart), puts each item apart back to the head's in the view's own chunk, and folds
+    again only the pending records whose fold read that item's entry, so no chunk is a document a
+    landing or a fold dirties: the records folded again for a landed record, and for a released
+    one, do not grow with the records pending. A re-cut of a chunk leaves each record that read it
+    reading every part its ops might reach, and folds none again; a record asked whether it stands
+    on a placed one (sync/peers.yaml, Return) is first folded again if it was so left, and so is
+    each placed record that shares a document with it that was, so the answer is a fold of every
+    record again's.
+  from: [Repointed, principles.Cost]
 
 Filed:
   rule: >-

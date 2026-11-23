@@ -14,11 +14,18 @@
 //! beside a placed one's, at N and 10N records. A release folds again only the pending records
 //! that read what it replaced, and a landing only those that read what it changed, so each count
 //! per record at 10N is within [`GROWTH`] of its count at N (docs/spec/principles.yaml, Cost).
-//! `list-moves` and `tree-moves` also move and change items, and are held to correctness alone,
-//! not to the counts (docs/spec/sync/peers.yaml, Once): a landed put folded again over a head
-//! where a landed move has taken its item places nothing. The oracle replays the kept records in
-//! commit order: a tree node stands where its last move that closes no cycle left it, and a node
-//! under a retracted one, however it came there, is retracted with it. Both run at two members.
+//! The `moves` mix also moves and changes items, and is held to correctness alone, not to the
+//! counts (docs/spec/sync/peers.yaml, Once): a landed put folded
+//! again over a head where a landed move has taken its item places nothing. The oracle replays the
+//! kept records in commit order: a tree node stands where its last move that closes no cycle left
+//! it, and a node under a retracted one, however it came there, is retracted with it.
+//!
+//! A list's and a tree's rows also hold each member's view, after every landing at N and every
+//! fourth at 10N (after the jump, the own release and the placed release), to a fold of every
+//! pending record again over the head, and its trees' index entries (parents, heights) to that
+//! fold's (docs/spec/fields/log.yaml, Itemized). Each is run as the plain mix and as [`Mix`]es
+//! that move items (a tree's with cycle attempts), leave a writer's records known to no member
+//! (`blind`), and send two records a round (`capped`).
 //!
 //! `chunk held release` drives the held state (`remote::held::Held`) of a member holding another
 //! member's placed record of a count, a set and a map through its author's status: logged and
@@ -49,25 +56,7 @@ use crate::HEAP;
 /// release, a quadratic one grows tenfold.
 const GROWTH: f64 = 1.5;
 
-const KINDS: [&str; 7] = [
-    "set",
-    "count",
-    "map",
-    "list",
-    "tree",
-    "list-moves",
-    "tree-moves",
-];
-
-/// Whether `name` is a list of objects or a tree whose records also move and change items.
-fn moves(name: &str) -> bool {
-    name.ends_with("-moves")
-}
-
-/// The container kind `name` is a workload of.
-fn shape(name: &str) -> &str {
-    name.strip_suffix("-moves").unwrap_or(name)
-}
+const KINDS: [&str; 5] = ["set", "count", "map", "list", "tree"];
 
 #[expect(
     clippy::needless_pass_by_value,
@@ -77,9 +66,44 @@ fn held(error: storage::StorageError) -> String {
     error.to_string()
 }
 
+/// What a row's writers and frames do beyond the plain mix. `moves`: a list's items are objects
+/// that move and change, a tree's nodes move under one another (concurrent moves attempt
+/// cycles). `blind`: no member places member 0's frames, so its records reach the others only as
+/// the chunks that fold them, a landing by a writer the device holds no record of. `cap`: the
+/// most records a member sends a round.
+#[derive(Clone, Copy)]
+struct Mix {
+    moves: bool,
+    blind: bool,
+    cap: usize,
+}
+
+impl Mix {
+    const PLAIN: Self = Self {
+        moves: false,
+        blind: false,
+        cap: usize::MAX,
+    };
+
+    const fn name(self) -> &'static str {
+        match (self.moves, self.blind, self.cap) {
+            (false, ..) => "plain",
+            (true, true, _) => "blind",
+            (true, false, usize::MAX) => "moves",
+            (true, false, _) => "capped",
+        }
+    }
+
+    fn kind(self, name: &str) -> Kind {
+        match name {
+            "list" if self.moves => Kind::List(Box::new(Kind::Map(Vec::new()))),
+            _ => kind_of(name),
+        }
+    }
+}
+
 fn kind_of(name: &str) -> Kind {
-    match shape(name) {
-        "list" if moves(name) => Kind::List(Box::new(Kind::Map(Vec::new()))),
+    match name {
         "list" => Kind::List(Box::new(Kind::Value)),
         "tree" => Kind::Tree(Box::new(Kind::Map(Vec::new()))),
         "map" => Kind::Map(Vec::new()),
@@ -143,7 +167,7 @@ fn tree_items(nodes: &[Value], out: &mut Vec<u32>) {
 /// The items a view shows, by the unique number each add wrote.
 fn items(name: &str, view: &Value) -> Vec<u32> {
     let mut out = Vec::new();
-    match (shape(name), view) {
+    match (name, view) {
         ("list", Value::Array(values)) => {
             out.extend(values.iter().filter_map(|value| match value {
                 Value::Int64(v) => u32::try_from(*v).ok(),
@@ -173,10 +197,11 @@ fn author(
     field: &mut Field,
     random: &mut Random,
     unique: u32,
+    mix: Mix,
 ) -> Out<(Option<i64>, Effect)> {
     let mut effect = Effect::default();
     let view = field.read().map_err(held)?;
-    let written = match (shape(name), view) {
+    let written = match (name, view) {
         ("count", Value::Float64(sum)) => {
             let delta = i64::try_from(random.below(5) + 1).unwrap_or(1);
             effect.delta = delta;
@@ -200,7 +225,7 @@ fn author(
             Value::Object(object)
         }
         ("tree", Value::Array(mut roots))
-            if moves(name) && roots.len() > 1 && random.below(3) == 0 =>
+            if mix.moves && roots.len() > 1 && random.below(3) == 0 =>
         {
             let at = random.below(roots.len());
             let lifted = match roots.get_mut(at) {
@@ -245,7 +270,7 @@ fn author(
             Value::Array(roots)
         }
         ("list", Value::Array(mut values))
-            if moves(name) && values.len() > 1 && random.below(3) == 0 =>
+            if mix.moves && values.len() > 1 && random.below(3) == 0 =>
         {
             let at = random.below(values.len());
             if random.below(2) == 0 {
@@ -301,7 +326,7 @@ fn author(
                 effect.added = Some(unique);
                 let value = if name == "set" {
                     Value::String(format!("m{unique}"))
-                } else if moves(name) {
+                } else if mix.moves {
                     let mut item = Object::with_capacity(1);
                     item.insert("v", Value::Int64(i64::from(unique)));
                     Value::Object(item)
@@ -317,7 +342,7 @@ fn author(
             effect.added = Some(unique);
             if name == "set" {
                 Value::Array(vec![Value::String(format!("m{unique}"))])
-            } else if moves(name) {
+            } else if mix.moves {
                 let mut item = Object::with_capacity(1);
                 item.insert("v", Value::Int64(i64::from(unique)));
                 Value::Array(vec![Value::Object(item)])
@@ -478,6 +503,7 @@ fn deliver(
     held_back: &mut BTreeMap<(usize, usize, usize), usize>,
     random: &mut Random,
     drain: bool,
+    blind: bool,
     counts: &mut Counts,
 ) -> Out<()> {
     for (me, member) in peers.iter_mut().enumerate() {
@@ -514,6 +540,15 @@ fn deliver(
                         *hold -= 1;
                         continue;
                     }
+                }
+                if blind && author == 0 {
+                    member.stamp = member.stamp.max(frame.stamp);
+                    if let Some(at) = member.placed.get_mut(author) {
+                        *at += 1;
+                    }
+                    taken.insert(k);
+                    progressed = true;
+                    continue;
                 }
                 if member.stamp > frame.stamp {
                     counts.late += 1;
@@ -598,6 +633,31 @@ struct Released {
     landing_refolds: u64,
     own_refolds: u64,
     placed_refolds: u64,
+    checks: u64,
+    diverged: u64,
+    entries_apart: u64,
+}
+
+/// Holds `containers`' view to a fold of every pending record again over the head, and its
+/// trees' index entries (parents and heights) to that fold's; `step` names the first that
+/// differs in the report.
+fn checked(containers: &mut Containers, step: &str, me: u32, released: &mut Released) -> Out<()> {
+    let shown = containers.read().map_err(held)?;
+    let again = containers.refolded().map_err(held)?;
+    released.checks += 1;
+    if shown != again {
+        if released.diverged == 0 {
+            let report = format!("shown  {shown:?}\n  refold {again:?}");
+            eprintln!("DIVERGED {step} member {me}\n  {report}");
+        }
+        released.diverged += 1;
+    }
+    let apart = containers.unlike().map_err(held)? as u64;
+    if apart > 0 && released.entries_apart == 0 {
+        eprintln!("ENTRIES APART {step} member {me}: {apart}");
+    }
+    released.entries_apart += apart;
+    Ok(())
 }
 
 /// The deployment folds `batch` and every member lands it as one transition does: the status
@@ -613,6 +673,7 @@ fn land(
     indexed: &BTreeSet<u32>,
     refused: &[&Pushed],
     late: bool,
+    check: bool,
 ) -> Out<Released> {
     let records: Vec<(u32, i64, Vec<Edited>)> = batch
         .iter()
@@ -628,6 +689,9 @@ fn land(
             let own = containers.own;
             containers.jump(heads.clone(), own).map_err(held)?;
             released.window.push(containers.read().map_err(held)?);
+            if check {
+                checked(containers, "late jump", me, &mut released)?;
+            }
         }
         let before = containers.folds.records;
         for place in indexed.iter().filter(|place| **place != me) {
@@ -638,6 +702,9 @@ fn land(
             .map_err(held)?;
         containers.read().map_err(held)?;
         released.landing_refolds += containers.folds.records - before;
+        if check {
+            checked(containers, "jump", me, &mut released)?;
+        }
         let before = containers.folds.records;
         for pushed in batch.iter().filter(|pushed| pushed.author == me) {
             containers.forget(Dot::own(pushed.counter));
@@ -645,6 +712,9 @@ fn land(
         }
         containers.read().map_err(held)?;
         released.own_refolds += containers.folds.records - before;
+        if check {
+            checked(containers, "own release", me, &mut released)?;
+        }
         let before = containers.folds.records;
         for pushed in batch.iter().filter(|pushed| pushed.author != me) {
             containers.forget(Dot::member(pushed.author, pushed.counter));
@@ -663,14 +733,22 @@ fn land(
         let containers = member.containers()?;
         containers.read().map_err(held)?;
         released.placed_refolds += containers.folds.records - before;
+        if check {
+            checked(containers, "placed release", me, &mut released)?;
+        }
     }
     released.landed = batch.len() as u64;
     Ok(released)
 }
 
-fn row(name: &str, members: usize, records: usize, start: u32) -> Out<Json> {
+fn row(name: &str, members: usize, records: usize, start: u32, mix: Mix) -> Out<Json> {
     let mut random = Random::new(start);
-    let kind = kind_of(name);
+    let checked_every = match (name, records) {
+        ("list" | "tree", ..=1000) => 1,
+        ("list" | "tree", _) => 4,
+        _ => 0,
+    };
+    let kind = mix.kind(name);
     let mut peers = Vec::with_capacity(members);
     for me in 0..members {
         let mut field = Field::seed(&kind, None).map_err(held)?;
@@ -693,7 +771,7 @@ fn row(name: &str, members: usize, records: usize, start: u32) -> Out<Json> {
         let me = random.below(members);
         let unique = u32::try_from(index + 1).map_err(|_| "records")?;
         let member = peers.get_mut(me).ok_or("a member")?;
-        let (counter, effect) = author(name, &mut member.field, &mut random, unique)?;
+        let (counter, effect) = author(name, &mut member.field, &mut random, unique, mix)?;
         if let Some(counter) = counter {
             member.stamp += 1;
             let stamp = member.stamp;
@@ -741,6 +819,7 @@ fn row(name: &str, members: usize, records: usize, start: u32) -> Out<Json> {
             &mut held_back,
             &mut random,
             false,
+            mix.blind,
             &mut counts,
         )?;
     }
@@ -750,6 +829,7 @@ fn row(name: &str, members: usize, records: usize, start: u32) -> Out<Json> {
         &mut held_back,
         &mut random,
         true,
+        mix.blind,
         &mut counts,
     )?;
     for (me, member) in peers.iter_mut().enumerate() {
@@ -772,18 +852,31 @@ fn row(name: &str, members: usize, records: usize, start: u32) -> Out<Json> {
             .count();
     }
     let (mut folded, mut below, mut reverted) = (0u64, 0u64, 0u64);
+    let mut placing = [0u64; 8];
     for member in &mut peers {
         let folds = &member.containers()?.folds;
         folded += folds.records;
         below += folds.late;
         reverted += folds.reverted;
+        for (sum, each) in placing.iter_mut().zip([
+            folds.changed,
+            folds.resets,
+            folds.walked,
+            folds.chunks,
+            folds.moved,
+            folds.spread,
+            folds.whole,
+            folds.tightened,
+        ]) {
+            *sum += each;
+        }
     }
     let (shown, placed_views) = views(&mut peers)?;
     let placed_audit = audit(name, &shown, &effects, &|_, _| false, None);
     let witness = peers.get_mut(1).ok_or("a member")?.containers()?;
     let (mut opened, stored_bytes) = reopened(
         witness,
-        kind_of(name),
+        mix.kind(name),
         &format!("{name}-{members}-{records}"),
     )?;
     let reopened_same = [
@@ -841,7 +934,7 @@ fn row(name: &str, members: usize, records: usize, start: u32) -> Out<Json> {
                 }
                 take += 1;
             }
-            let pushed = member.containers()?.send(take);
+            let pushed = member.containers()?.send(take.min(mix.cap));
             waited += usize::from(pushed.len() < left);
             unsent += left - pushed.len();
             let place = u32::try_from(me).map_err(|_| "member")?;
@@ -883,6 +976,7 @@ fn row(name: &str, members: usize, records: usize, start: u32) -> Out<Json> {
             &indexed,
             &refusing_refs,
             round == 1,
+            checked_every > 0 && round % checked_every == 0,
         )?;
         for (sum, each) in
             window
@@ -916,6 +1010,36 @@ fn row(name: &str, members: usize, records: usize, start: u32) -> Out<Json> {
         let containers = member.containers()?;
         pending += containers.records.len() + containers.foreign.len();
     }
+    let mut landing = [0u64; 8];
+    for member in &mut peers {
+        let folds = &member.containers()?.folds;
+        for (sum, each) in landing.iter_mut().zip([
+            folds.changed,
+            folds.resets,
+            folds.walked,
+            folds.chunks,
+            folds.moved,
+            folds.spread,
+            folds.whole,
+            folds.tightened,
+        ]) {
+            *sum += each;
+        }
+    }
+    for (sum, before) in landing.iter_mut().zip(placing) {
+        *sum -= before;
+    }
+    let [
+        changed,
+        resets,
+        walked,
+        chunks,
+        moved,
+        spread,
+        whole,
+        tightened,
+    ] = landing;
+    let landings_each = sum(&|each| each.landed) * members as u64;
     let placements = (records * (members - 1)) as u64;
     let per = |n: u64, d: u64| ((n as f64 / d.max(1) as f64) * 100.0).round() / 100.0;
     let audited = |[duplicated, resurrected, lost, miscounted]: [usize; 4]| {
@@ -926,6 +1050,20 @@ fn row(name: &str, members: usize, records: usize, start: u32) -> Out<Json> {
             "miscounted": miscounted,
         })
     };
+    let landed_work = json!({
+        "checks": sum(&|each| each.checks),
+        "diverged": sum(&|each| each.diverged),
+        "entriesApart": sum(&|each| each.entries_apart),
+        "changed/landed": per(changed, landings_each),
+        "resets/landed": per(resets, landings_each),
+        "walked/landed": per(walked, landings_each),
+        "chunks/landed": per(chunks, landings_each),
+        "walked/chunk": per(walked, chunks * 2),
+        "moved/landed": per(moved, landings_each),
+        "spread/landed": per(spread, landings_each),
+        "whole/landed": per(whole, landings_each),
+        "tightened/landed": per(tightened, landings_each),
+    });
     Ok(json!({
         "held": "session",
         "kind": name,
@@ -962,6 +1100,8 @@ fn row(name: &str, members: usize, records: usize, start: u32) -> Out<Json> {
         "placedReleased": sum(&|each| each.placed),
         "refolds/placedRelease": per(sum(&|each| each.placed_refolds), sum(&|each| each.placed)),
         "refused": tail.len(),
+        "mix": mix.name(),
+        "work": landed_work,
     }))
 }
 
@@ -1026,7 +1166,7 @@ fn release(name: &str, case: Case) -> Out<Json> {
     let mut author = Field::seed(&kind, None).map_err(held)?;
     author.name(Some(0));
     let mut random = Random::new(7);
-    let (counter, _) = self::author(name, &mut author, &mut random, 1)?;
+    let (counter, _) = self::author(name, &mut author, &mut random, 1, Mix::PLAIN)?;
     let counter = counter.ok_or("a record")?;
     author.stamped(counter, 1);
     let rows = author
@@ -1263,97 +1403,164 @@ fn release(name: &str, case: Case) -> Out<Json> {
     }))
 }
 
+/// What a session row got wrong: a view or a count that is not one, work left over, and a view
+/// or an index entry apart from a fold of every record again. A row with a blind member holds
+/// none before the landing, when it has not seen member 0.
+fn wrongs(line: &Json, mix: Mix) -> Vec<String> {
+    let mut wrong = Vec::new();
+    let phases: &[&str] = if mix.blind {
+        &["landed"]
+    } else {
+        &["placed", "landed"]
+    };
+    let keys = ["duplicated", "resurrected", "lost", "miscounted"];
+    for phase in phases {
+        for key in keys {
+            if line[phase][key] != json!(0) {
+                wrong.push(format!("{phase} {key} {}", line[phase][key]));
+            }
+        }
+    }
+    let views: &[&str] = if mix.blind {
+        &["landedViews"]
+    } else {
+        &["placedViews", "landedViews"]
+    };
+    for key in views {
+        if line[key] != json!(1) {
+            wrong.push(format!("{key} {}", line[key]));
+        }
+    }
+    for key in [
+        "undelivered",
+        "unplaced",
+        "hiddenAfter",
+        "pendingAfter",
+        "stuck",
+    ] {
+        if line[key] != json!(0) {
+            wrong.push(format!("{key} {}", line[key]));
+        }
+    }
+    for key in ["diverged", "entriesApart"] {
+        if line["work"][key] != json!(0) {
+            wrong.push(format!(
+                "{key} {} of {} checks",
+                line["work"][key], line["work"]["checks"]
+            ));
+        }
+    }
+    if mix.blind {
+        return wrong;
+    }
+    if line["reopenedSame"] != json!([true, true, true]) {
+        wrong.push("a reopen reads another view or other placed records".to_owned());
+    }
+    if !mix.moves && line["refolds/placedRelease"].as_f64() > line["refolds/ownRelease"].as_f64() {
+        wrong.push("a placed release folds more than an own one".to_owned());
+    }
+    wrong
+}
+
 pub(super) fn run(
     red: &mut Vec<String>,
     only: Option<&str>,
     size: Option<usize>,
     count: Option<usize>,
-) -> Out<()> {
+    chosen: Option<&str>,
+) {
     for name in KINDS {
         if only.is_some_and(|only| only != name) {
             continue;
         }
-        for members in [2, 8] {
-            if size.is_some_and(|size| size != members) || (moves(name) && members != 2) {
-                continue;
-            }
-            let mut first: Option<(f64, f64, f64)> = None;
-            for records in [1000, 10_000] {
-                if count.is_some_and(|count| count != records) {
+        let mixes: &[Mix] = if matches!(name, "list" | "tree") {
+            &[
+                Mix::PLAIN,
+                Mix {
+                    moves: true,
+                    ..Mix::PLAIN
+                },
+                Mix {
+                    moves: true,
+                    blind: true,
+                    cap: 2,
+                },
+                Mix {
+                    moves: true,
+                    cap: 2,
+                    ..Mix::PLAIN
+                },
+            ]
+        } else {
+            &[Mix::PLAIN]
+        };
+        for mix in mixes
+            .iter()
+            .copied()
+            .filter(|each| chosen.is_none_or(|chosen| chosen == each.name()))
+        {
+            for members in [2, 8] {
+                if size.is_some_and(|size| size != members) {
                     continue;
                 }
-                let line = row(name, members, records, 17)?;
-                println!("{line}");
-                let mut wrong = Vec::new();
-                for phase in ["placed", "landed"] {
-                    for key in ["duplicated", "resurrected", "lost", "miscounted"] {
-                        if line[phase][key] != json!(0) {
-                            wrong.push(format!("{phase} {key} {}", line[phase][key]));
+                let mut first: Option<(f64, f64, f64)> = None;
+                for records in [1000, 10_000] {
+                    if count.is_some_and(|count| count != records) {
+                        continue;
+                    }
+                    if records > 1000 && members > 2 && mix.moves {
+                        continue;
+                    }
+                    let line = match row(name, members, records, 17, mix) {
+                        Ok(line) => line,
+                        Err(error) => {
+                            red.push(format!(
+                                "session {name} {} {members}x{records}: {error}",
+                                mix.name()
+                            ));
+                            continue;
                         }
+                    };
+                    println!("{line}");
+                    let mut wrong = wrongs(&line, mix);
+                    let refolds = (
+                        line["refolds/ownRelease"].as_f64().unwrap_or(f64::NAN),
+                        line["refolds/placedRelease"].as_f64().unwrap_or(f64::NAN),
+                        line["refolds/landed"].as_f64().unwrap_or(f64::NAN)
+                            + line["work"]["spread/landed"].as_f64().unwrap_or(f64::NAN),
+                    );
+                    match first {
+                        None => first = Some(refolds),
+                        Some((own, placed, landed)) if !mix.moves => {
+                            for (what, small, large) in [
+                                ("own release", own, refolds.0),
+                                ("placed release", placed, refolds.1),
+                                (
+                                    "landed record, with the records asked about",
+                                    landed,
+                                    refolds.2,
+                                ),
+                            ] {
+                                if large.is_nan() || large > small * GROWTH {
+                                    wrong.push(format!(
+                                        "a {what} folds {large} records again against {small} at a tenth of the records"
+                                    ));
+                                }
+                            }
+                        }
+                        Some(_) => {}
                     }
-                }
-                for key in ["placedViews", "landedViews"] {
-                    if line[key] != json!(1) {
-                        wrong.push(format!("{key} {}", line[key]));
-                    }
-                }
-                for key in [
-                    "undelivered",
-                    "unplaced",
-                    "hiddenAfter",
-                    "pendingAfter",
-                    "stuck",
-                ] {
-                    if line[key] != json!(0) {
-                        wrong.push(format!("{key} {}", line[key]));
-                    }
-                }
-                if line["reopenedSame"] != json!([true, true, true]) {
-                    wrong.push("a reopen reads another view or other placed records".to_owned());
-                }
-                if moves(name) {
                     if !wrong.is_empty() {
                         red.push(format!(
-                            "session {name} {members}x{records}: {}",
+                            "session {name} {} {members}x{records}: {}",
+                            mix.name(),
                             wrong.join(", ")
                         ));
                     }
-                    continue;
-                }
-                if line["refolds/placedRelease"].as_f64() > line["refolds/ownRelease"].as_f64() {
-                    wrong.push("a placed release folds more than an own one".to_owned());
-                }
-                let refolds = (
-                    line["refolds/ownRelease"].as_f64().unwrap_or(f64::NAN),
-                    line["refolds/placedRelease"].as_f64().unwrap_or(f64::NAN),
-                    line["refolds/landed"].as_f64().unwrap_or(f64::NAN),
-                );
-                match first {
-                    None => first = Some(refolds),
-                    Some((own, placed, landed)) => {
-                        for (what, small, large) in [
-                            ("own release", own, refolds.0),
-                            ("placed release", placed, refolds.1),
-                            ("landed record", landed, refolds.2),
-                        ] {
-                            if large.is_nan() || large > small * GROWTH {
-                                wrong.push(format!(
-                                    "a {what} folds {large} records again against {small} at a tenth of the records"
-                                ));
-                            }
-                        }
-                    }
-                }
-                if !wrong.is_empty() {
-                    red.push(format!(
-                        "session {name} {members}x{records}: {}",
-                        wrong.join(", ")
-                    ));
                 }
             }
         }
     }
-    Ok(())
 }
 
 /// docs/spec/sync/peers.yaml, Indexed: member 1's own record stands on member 0's placed
@@ -1367,7 +1574,7 @@ fn dangling(name: &str) -> Out<Json> {
     let mut author = Field::seed(&kind, None).map_err(held)?;
     author.name(Some(0));
     let mut random = Random::new(11);
-    let (counter, _) = self::author(name, &mut author, &mut random, 1)?;
+    let (counter, _) = self::author(name, &mut author, &mut random, 1, Mix::PLAIN)?;
     let counter = counter.ok_or("a record")?;
     author.stamped(counter, 1);
     let rows = author
@@ -1678,7 +1885,7 @@ fn late_row(name: &str) -> Out<Json> {
     let mut frames: BTreeMap<usize, (i64, u64, Vec<u8>)> = BTreeMap::new();
     for (who, stamp, unique) in [(0usize, 1u64, 1u32), (3, 2, 2), (2, 3, 3)] {
         let member = peers.get_mut(who).ok_or("a member")?;
-        let (counter, effect) = author(name, &mut member.field, &mut random, unique)?;
+        let (counter, effect) = author(name, &mut member.field, &mut random, unique, Mix::PLAIN)?;
         let counter = counter.ok_or("a record")?;
         member.field.stamped(counter, stamp);
         let rows = member
@@ -1725,7 +1932,15 @@ fn late_row(name: &str) -> Out<Json> {
         edits,
     };
     let indexed: BTreeSet<u32> = BTreeSet::from([0]);
-    land(&mut peers, &mut hosted, &[&pushed], &indexed, &[], false)?;
+    land(
+        &mut peers,
+        &mut hosted,
+        &[&pushed],
+        &indexed,
+        &[],
+        false,
+        false,
+    )?;
     let landed = peers
         .get_mut(1)
         .ok_or("a member")?
@@ -1887,7 +2102,7 @@ fn window_row(name: &str) -> Out<Json> {
 
 /// [`late_row`] and [`window_row`] for each kind.
 pub(super) fn late(red: &mut Vec<String>) -> Out<()> {
-    for name in KINDS.into_iter().filter(|name| !moves(name)) {
+    for name in KINDS {
         let line = late_row(name)?;
         println!("{line}");
         if line["sameAsRefold"] != json!(true) || line["audit"] != json!([0, 0, 0, 0]) {
@@ -2004,7 +2219,7 @@ fn collided(name: &str) -> Out<Json> {
     }
     let indexed: BTreeSet<u32> = BTreeSet::from([0, 2]);
     let batch: Vec<&Pushed> = pushed.iter().collect();
-    land(&mut peers, &mut hosted, &batch, &indexed, &[], false)?;
+    land(&mut peers, &mut hosted, &batch, &indexed, &[], false, false)?;
     let witness = peers.get_mut(1).ok_or("a member")?;
     let shown = witness.field.read().map_err(held)?;
     let (mut opened, _) = reopened(
@@ -2102,7 +2317,15 @@ fn hot(records: usize) -> Out<Json> {
             seq: 0,
             edits,
         };
-        land(&mut peers, &mut hosted, &[&pushed], &indexed, &[], false)?;
+        land(
+            &mut peers,
+            &mut hosted,
+            &[&pushed],
+            &indexed,
+            &[],
+            false,
+            false,
+        )?;
         landings += 1;
     }
     let member = peers.first_mut().ok_or("a member")?;
