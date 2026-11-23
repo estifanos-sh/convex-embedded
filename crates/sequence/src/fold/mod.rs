@@ -2,6 +2,7 @@
 
 mod covers;
 mod field;
+mod handles;
 mod keyed;
 mod list;
 mod mark;

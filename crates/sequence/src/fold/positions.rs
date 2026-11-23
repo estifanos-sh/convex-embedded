@@ -9,6 +9,7 @@ use crate::shared::Shared;
 use crate::tree::{At, Total, Tree, Unit, Write};
 
 use super::Work;
+use super::handles::Handles;
 use super::row::{Side, read_side, write_side};
 use super::rows::{FLOOR, NONE};
 
@@ -247,7 +248,7 @@ impl Shifts {
 
 /// docs/spec/fields/conflicts.yaml, Origins
 pub(super) struct Positions {
-    rows: Vec<u32>,
+    rows: Handles,
     chains: BTreeMap<u32, Chain>,
     links: FxHashMap<u32, Links>,
     slots: FxHashMap<Writer, u32>,
@@ -268,7 +269,7 @@ impl Positions {
             side: Side::Right,
         };
         Self {
-            rows: vec![NONE],
+            rows: Handles::new(NONE),
             chains: BTreeMap::from([(ROOT, root)]),
             links: FxHashMap::default(),
             slots: FxHashMap::from_iter([(Writer([0; WRITER]), 0)]),
@@ -317,14 +318,14 @@ impl Positions {
         let Self { order, rows, .. } = self;
         for run in order.spans().filter(|run| run.shown) {
             for node in run.first..run.first + run.len {
-                rows[node as usize] = row(node)?;
+                rows.set(node, row(node)?);
             }
         }
         Ok(())
     }
 
     pub(super) fn row(&self, node: u32) -> u32 {
-        self.rows[node as usize]
+        self.rows.get(node)
     }
 
     pub(super) fn parent(&self, node: u32) -> (u32, Side) {
@@ -473,7 +474,8 @@ impl Positions {
             let len = reader.u32()?;
             let start = u32::try_from(out.rows.len()).unwrap_or(NONE);
             anchors.push((start, anchor, side));
-            out.rows.resize(out.rows.len() + len as usize, FLOOR);
+            out.rows
+                .fill(out.rows.len(), out.rows.len() + len as usize, FLOOR);
             if len > 0 {
                 let writer = out.writer(&first.writer);
                 out.chains.insert(
@@ -720,11 +722,7 @@ impl Positions {
         };
         let place = self.seat((left, right, side), first, work);
         let start = self.claim(len);
-        let end = (start + len) as usize;
-        if self.rows.len() < end {
-            self.rows.resize(end, row);
-        }
-        self.rows[start as usize..end].fill(row);
+        self.rows.fill(start as usize, (start + len) as usize, row);
         if len > 0 {
             self.mint((anchor, side), first, start, len);
             self.live += len as usize;
@@ -921,7 +919,7 @@ impl Positions {
         let held = self.held(node);
         [held.left, held.right].into_iter().all(|mut child| {
             while child != NONE {
-                if self.rows[child as usize] != row {
+                if self.rows.get(child) != row {
                     return false;
                 }
                 child = self.held(child).next;

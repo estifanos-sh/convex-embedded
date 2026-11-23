@@ -703,9 +703,7 @@ Known red, each a bug its own lane fixes, never a bound to loosen: in `chunk law
 1-node one, each document under the page bound (G20); and a churned text's chunk bytes a surviving
 piece, 7.58 at 1k afresh against 12.47 and 21.24 after churn from a peak of 10k and 100k, where c
 times log2 of the peak allows 10.11 and 12.64 (G21: the keys grow faster than the logarithm of the
-peak; cause not measured). In `held kinds`: a text's and a rich text's refold bytes a write, 6,107 at n against 37,090 at 10n (the re-key refolds the whole text; cause counted, fix not landed). In `fold laws`: an append to a list of maps, its bytes allocated 16x for
-82x the list (G19), the list's handle-to-row index (`Positions::rows`, 4 bytes a handle) doubling as
-it grows past 8,192, which is amortized growth and not waste.
+peak; cause not measured). In `held kinds`: a text's and a rich text's refold bytes a write, 6,107 at n against 37,090 at 10n (the re-key refolds the whole text; cause counted, fix not landed).
 
 ### Shapes
 
