@@ -503,6 +503,7 @@ export class Heads {
         if (own === undefined || !holds(place)) return [];
         const answer = {
           writer: this.call.writer,
+          members: this.call.members,
           ...(pair?.control === undefined ? {} : { version: pair.control }),
           ...(identity === undefined ? {} : { identity }),
           ...grant,

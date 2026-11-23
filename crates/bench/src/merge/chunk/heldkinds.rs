@@ -77,6 +77,26 @@ impl Hosted {
         }
     }
 
+    /// The drops the head's index chunks keep after their puts met them, and the bytes every
+    /// kept op takes in those chunks (docs/spec/sync/peers.yaml, Once).
+    pub(super) fn kept(&self) -> Out<(usize, usize)> {
+        let (mut drops, mut bytes) = (0, 0);
+        for ids in self.docs.iter().flat_map(|docs| docs.ids.values()) {
+            drops += ids
+                .kept
+                .iter()
+                .filter(|kept| kept.then == sequence::chunk::items::Then::Drop)
+                .count();
+            let bare = sequence::chunk::items::Ids {
+                kept: Vec::new(),
+                ..ids.clone()
+            };
+            bytes += ids.encode().map_err(|error| error.to_string())?.len()
+                - bare.encode().map_err(|error| error.to_string())?.len();
+        }
+        Ok((drops, bytes))
+    }
+
     /// Folds `records`, each by its writer's index in commit order, and answers what each
     /// container replaced.
     pub(super) fn fold(
@@ -954,6 +974,7 @@ pub(super) fn answered(hosted: &Hosted, status: Option<Status>, counter: u64) ->
         },
         writer: writer(0),
         own: Some(OWN),
+        members: Vec::new(),
         status,
         containers: vec![Shape {
             address: Vec::new(),

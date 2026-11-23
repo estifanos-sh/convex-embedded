@@ -17,7 +17,7 @@ import type { Carried, Forward as ForwardLaw } from "../../../../docs/spec/sync/
 import type { Holding, Lowered, Unlanded, Written } from "../../../../docs/spec/fields/log.yaml";
 import type { Principal } from "../../../../docs/spec/sync/auth/partitions.yaml";
 import type { Framed, Seated as SeatedLaw } from "../../../../docs/spec/mutations/nested.yaml";
-import type { Signed } from "../../../../docs/spec/sync/peers.yaml";
+import type { Indexed, Signed } from "../../../../docs/spec/sync/peers.yaml";
 
 /**
  * A runtime identity as every request carries it. The contract id is any string here, so a
@@ -85,11 +85,13 @@ export const wroteValidator = v.object({
 });
 export type Wrote = Infer<typeof wroteValidator>;
 
-/** A call's writer of its held rows, the markers its fence made durable, and whether its check
- * reads every chunk. */
+/** A call's writer of its held rows, the markers its fence made durable, the writers of the
+ * placed records the device holds under no dictionary index (its chunks name them,
+ * {@link Indexed}), and whether its check reads every chunk. */
 export const heldCallValidator = v.object({
   writer: v.string(),
   forget: v.array(v.string()),
+  members: v.array(v.string()),
   whole: v.boolean(),
   /** The commit timestamp of the writer's last answered call (`MutationResponse.ts`). */
   after: v.optional(v.int64()),

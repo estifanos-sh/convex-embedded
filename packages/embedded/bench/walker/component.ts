@@ -2000,7 +2000,7 @@ const typing = async (
   const held = new Heads(
     ctx as never,
     installation,
-    { writer: device.hex, forget: [], whole: false },
+    { writer: device.hex, forget: [], members: [], whole: false },
     [{ field: "h", table: "notes", rowId: "h", name: "body" }],
     pushed.map((record) => record.held ?? []),
   );

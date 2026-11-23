@@ -40,7 +40,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use remote::held::{Admission, Chunks, Fields, Held, Page, Status, Transition};
+use remote::held::{Admission, Chunks, Fields, Held, Named, Page, Status, Transition};
 use sequence::Kind;
 use sequence::chunk::fold::Edited;
 use serde_json::{Value as Json, json};
@@ -407,6 +407,9 @@ fn audit(
             && parents.contains_key(&item)
             && !dead.contains(&item)
         {
+            let stands = parent.is_none_or(|parent| {
+                parents.contains_key(&parent) && !under(&parents, &dead, Some(parent))
+            });
             let mut above = parent;
             let mut closes = false;
             while let Some(node) = above {
@@ -416,7 +419,7 @@ fn audit(
                 }
                 above = parents.get(&node).copied().flatten();
             }
-            if !closes {
+            if stands && !closes {
                 parents.insert(item, parent);
             }
         }
@@ -660,12 +663,11 @@ fn checked(containers: &mut Containers, step: &str, me: u32, released: &mut Rele
     Ok(())
 }
 
-/// The deployment folds `batch` and every member lands it as one transition does: the status
-/// names each landed author's index, the chunks land, its own records leave and its placed ones
+/// The deployment folds `batch` and every member lands it as one transition does: the chunks name
+/// each landed author's index, the chunks land, its own records leave and its placed ones
 /// are retracted; then `refused`'s records the deployment refused, which their author refuses
-/// and every other member retracts unfolded. `late`: the chunks land a transition before the
-/// status, so each member first shows them under the indexes it knew, each view of that window
-/// kept in `window`.
+/// and every other member retracts unfolded. `late`: the view the landing leaves a member whose
+/// placed records of the landed authors were indexed by the chunks alone, kept in `window`.
 fn land(
     peers: &mut [Member],
     hosted: &mut Hosted,
@@ -685,14 +687,6 @@ fn land(
         let me = u32::try_from(me).map_err(|_| "member")?;
         let containers = member.containers()?;
         containers.read().map_err(held)?;
-        if late {
-            let own = containers.own;
-            containers.jump(heads.clone(), own).map_err(held)?;
-            released.window.push(containers.read().map_err(held)?);
-            if check {
-                checked(containers, "late jump", me, &mut released)?;
-            }
-        }
         let before = containers.folds.records;
         for place in indexed.iter().filter(|place| **place != me) {
             containers.index(*place, *place);
@@ -707,8 +701,9 @@ fn land(
         }
         let before = containers.folds.records;
         for pushed in batch.iter().filter(|pushed| pushed.author == me) {
-            containers.forget(Dot::own(pushed.counter));
-            released.own += 1;
+            if containers.forget(Dot::own(pushed.counter)).is_some() {
+                released.own += 1;
+            }
         }
         containers.read().map_err(held)?;
         released.own_refolds += containers.folds.records - before;
@@ -731,8 +726,11 @@ fn land(
             }
         }
         let containers = member.containers()?;
-        containers.read().map_err(held)?;
+        let shown = containers.read().map_err(held)?;
         released.placed_refolds += containers.folds.records - before;
+        if late {
+            released.window.push(shown);
+        }
         if check {
             checked(containers, "placed release", me, &mut released)?;
         }
@@ -996,6 +994,7 @@ fn row(name: &str, members: usize, records: usize, start: u32, mix: Mix) -> Out<
         }
     }
     let (shown, landed_views) = views(&mut peers)?;
+    let (kept_drops, kept_bytes) = hosted.kept()?;
     let refusals: BTreeSet<(usize, i64)> = tail.iter().copied().collect();
     let landed_audit = audit(
         name,
@@ -1083,6 +1082,8 @@ fn row(name: &str, members: usize, records: usize, start: u32, mix: Mix) -> Out<
         "unplaced": counts.unplaced,
         "heldOut": counts.held_out,
         "hiddenAfter": hidden,
+        "keptDrops": kept_drops,
+        "keptBytes": kept_bytes,
         "placedBelow": counts.late,
         "folds/placement": per(folded, placements),
         "lateFolds": below,
@@ -1123,16 +1124,21 @@ enum Case {
     FoldedBeforeFrame,
     /// As `FoldedBeforeFrame`, with no status of member 0 answered at member 1 yet.
     FoldedBeforeFrameUnanswered,
+    /// As `Folded`, the chunks landing a transition before the status, as a push's answer does:
+    /// they carry the status of the record's writer, its index among it (docs/spec/sync/peers.yaml,
+    /// Indexed).
+    NamedByChunks,
 }
 
 impl Case {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::Folded,
         Self::Refused,
         Self::RotatedBeforeFrame,
         Self::RotatedAfterFrame,
         Self::FoldedBeforeFrame,
         Self::FoldedBeforeFrameUnanswered,
+        Self::NamedByChunks,
     ];
 
     const fn name(self) -> &'static str {
@@ -1143,6 +1149,7 @@ impl Case {
             Self::RotatedAfterFrame => "rotated after the frame, before the push",
             Self::FoldedBeforeFrame => "folded before the frame, status answered",
             Self::FoldedBeforeFrameUnanswered => "folded before the frame, status unanswered",
+            Self::NamedByChunks => "folded, its writer's index named by the chunks",
         }
     }
 
@@ -1278,11 +1285,28 @@ fn release(name: &str, case: Case) -> Out<Json> {
         let transition = Transition {
             ts,
             chunks: if chunks {
-                vec![(NAME.to_owned(), answered(hosted, None, 2)?)]
+                let mut landed = answered(hosted, None, 2)?;
+                if case == Case::NamedByChunks
+                    && let Chunks::Started { members, .. } = &mut landed
+                {
+                    members.push(Named {
+                        writer: value::Hex::encode(&framed.0),
+                        status: None,
+                        admission: Admission {
+                            ready: Some(pushed_record),
+                            index: Some(pusher_index),
+                        },
+                    });
+                }
+                vec![(NAME.to_owned(), landed)]
             } else {
                 Vec::new()
             },
-            status: vec![(framed, NAME.to_owned(), status, admission)],
+            status: if chunks && case == Case::NamedByChunks {
+                Vec::new()
+            } else {
+                vec![(framed, NAME.to_owned(), status, admission)]
+            },
             current: if chunks {
                 Vec::new()
             } else {
@@ -1341,19 +1365,25 @@ fn release(name: &str, case: Case) -> Out<Json> {
             hosted.fold(&[(pusher_index, counter, placed_record)])?;
         }
         let decided = framed_pushes.then_some(pushed_record);
-        let index = (framed_pushes && case != Case::Refused).then_some(pusher_index);
+        let index = (framed_pushes && !matches!(case, Case::Refused | Case::NamedByChunks))
+            .then_some(pusher_index);
+        let admission = Admission {
+            ready: decided.or(Some(4)),
+            index,
+        };
         answer(
             &mut fields,
             &mut device,
             &hosted,
             None,
-            Admission {
-                ready: decided.or(Some(4)),
-                index,
-            },
+            admission,
             case != Case::Refused,
         )?;
         shown.push(read(&mut fields)?);
+        if case == Case::NamedByChunks {
+            answer(&mut fields, &mut device, &hosted, None, admission, false)?;
+            shown.push(read(&mut fields)?);
+        }
     }
     let after = read(&mut fields)?;
     let containers = fields
@@ -1411,13 +1441,23 @@ fn wrongs(line: &Json, mix: Mix) -> Vec<String> {
     let phases: &[&str] = if mix.blind {
         &["landed"]
     } else {
-        &["placed", "landed"]
+        &["placed", "lateStatusWindow", "landed"]
     };
     let keys = ["duplicated", "resurrected", "lost", "miscounted"];
     for phase in phases {
         for key in keys {
             if line[phase][key] != json!(0) {
                 wrong.push(format!("{phase} {key} {}", line[phase][key]));
+            }
+        }
+    }
+    if mix.blind {
+        for key in ["duplicated", "miscounted"] {
+            if line["lateStatusWindow"][key] != json!(0) {
+                wrong.push(format!(
+                    "lateStatusWindow {key} {}",
+                    line["lateStatusWindow"][key]
+                ));
             }
         }
     }
@@ -2100,6 +2140,88 @@ fn window_row(name: &str) -> Out<Json> {
     }))
 }
 
+/// docs/spec/sync/peers.yaml, Indexed: member 1 holds the placed record of member 0, whose status
+/// named no index (no dictionary holds its writer), and member 0 stays offline, pushing nothing.
+/// Member 2 pushes a record member 1 never placed, which lands: the head names member 2 by an
+/// index no status of member 1 named, and nothing waits on member 0, so member 1's view is the
+/// fold of every record it holds over that head at once.
+fn offline_row(name: &str) -> Out<Json> {
+    let members = 3usize;
+    let kind = kind_of(name);
+    let mut peers = Vec::with_capacity(members);
+    for me in 0..members {
+        let mut field = Field::seed(&kind, None).map_err(held)?;
+        field.name(Some(u32::try_from(me).map_err(|_| "member")?));
+        peers.push(Member {
+            field,
+            stamp: 0,
+            placed: vec![0; members],
+            inbox: Vec::new(),
+            answered: vec![false; members],
+        });
+    }
+    let mut hosted = Hosted::new(peers.first_mut().ok_or("a member")?.containers()?);
+    let mut random = Random::new(5);
+    let mut effects: BTreeMap<(usize, i64), Effect> = BTreeMap::new();
+    let mut frames: BTreeMap<usize, (i64, u64, Vec<u8>)> = BTreeMap::new();
+    for (who, stamp, unique) in [(0usize, 1u64, 1u32), (2, 2, 2)] {
+        let member = peers.get_mut(who).ok_or("a member")?;
+        let (counter, effect) = author(name, &mut member.field, &mut random, unique, Mix::PLAIN)?;
+        let counter = counter.ok_or("a record")?;
+        member.field.stamped(counter, stamp);
+        let rows = member
+            .field
+            .framed(counter, u32::try_from(who).map_err(|_| "member")?)
+            .map_err(held)?
+            .ok_or("rows")?;
+        effects.insert((who, counter), Effect { stamp, ..effect });
+        frames.insert(who, (counter, stamp, rows));
+    }
+    let (counter, stamp, rows) = frames.get(&0).ok_or("a frame")?.clone();
+    let member = peers.get_mut(1).ok_or("a member")?;
+    member
+        .field
+        .place((0, writer(0)), counter, stamp, 1, &rows)
+        .map_err(held)?;
+    member.field.decide(0, None).map_err(held)?;
+    let sender = peers.get_mut(2).ok_or("a member")?;
+    sender
+        .field
+        .mint(usize::MAX, writer(2), storage::held::Pair::default())
+        .map_err(held)?;
+    let sent = sender.containers()?.send(1);
+    let (counter, mut edits) = sent.into_iter().next().ok_or("a sent record")?;
+    for other in 0..u32::try_from(members).map_err(|_| "members")? {
+        reindexed(&mut edits, other, other);
+    }
+    let heads = hosted.fold(&[(2, counter, edits)])?;
+    for me in [1usize, 2] {
+        let containers = peers.get_mut(me).ok_or("a member")?.containers()?;
+        containers
+            .jump(heads.clone(), (me == 2).then_some(2))
+            .map_err(held)?;
+        containers.forget(Dot::own(counter));
+    }
+    let witness = peers.get_mut(1).ok_or("a member")?.containers()?;
+    let shown = witness.read().map_err(held)?;
+    let refolded = witness.refolded().map_err(held)?;
+    let counts = audit(
+        name,
+        std::slice::from_ref(&shown),
+        &effects,
+        &|_, _| false,
+        None,
+    );
+    Ok(json!({
+        "held": "offline",
+        "kind": name,
+        "shown": format!("{shown:?}"),
+        "refolded": format!("{refolded:?}"),
+        "sameAsRefold": shown == refolded,
+        "audit": counts,
+    }))
+}
+
 /// [`late_row`] and [`window_row`] for each kind.
 pub(super) fn late(red: &mut Vec<String>) -> Out<()> {
     for name in KINDS {
@@ -2108,6 +2230,16 @@ pub(super) fn late(red: &mut Vec<String>) -> Out<()> {
         if line["sameAsRefold"] != json!(true) || line["audit"] != json!([0, 0, 0, 0]) {
             red.push(format!(
                 "late {name}: {} against {}",
+                line["shown"], line["refolded"]
+            ));
+        }
+    }
+    for name in KINDS {
+        let line = offline_row(name)?;
+        println!("{line}");
+        if line["sameAsRefold"] != json!(true) || line["audit"] != json!([0, 0, 0, 0]) {
+            red.push(format!(
+                "offline {name}: {} against {}",
                 line["shown"], line["refolded"]
             ));
         }

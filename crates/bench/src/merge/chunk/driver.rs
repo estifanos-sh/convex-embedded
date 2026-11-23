@@ -853,6 +853,7 @@ impl Deployment {
             page: self.page(),
             writer,
             own: self.writers.get(&writer),
+            members: Vec::new(),
             status: self.status(writer),
             containers: vec![Shape {
                 address: Vec::new(),

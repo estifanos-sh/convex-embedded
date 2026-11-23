@@ -13,6 +13,8 @@
  */
 import type { Value } from "convex/values";
 
+import type { Indexed } from "../../../../../docs/spec/sync/peers.yaml";
+
 import type { Kind } from "../../sequence/schema";
 import { Field } from "./field";
 import { EmbeddedInvariantError } from "../../lib/error";
@@ -39,12 +41,23 @@ export type Chunks =
       readonly maps: readonly Uint8Array[];
       /** The asking writer's index in the field's dictionary, once a fold gave it one. */
       readonly own?: number;
+      /** What each member writer the asker named answers on the chunks' own snapshot, as its
+       * status query does: its status, the push its admission is decided through and its index
+       * in the field's dictionary ({@link Indexed}). */
+      readonly members?: readonly Member[];
       /** The asking writer's status on the chunks' own snapshot, null where every row of its is
        * folded into them: the device forgets a pending record by it on landing the chunks. */
       readonly status?: Status | null;
       /** Whether the answer adopted an outside write. */
       readonly adopted: boolean;
     };
+
+export interface Member {
+  readonly writer: string;
+  readonly status: Status | null;
+  readonly ready?: number;
+  readonly index?: number;
+}
 
 export interface Nested {
   readonly address: readonly string[];
@@ -84,6 +97,7 @@ export class Answers {
     entry: Version | undefined,
     version?: Version,
     writer?: string,
+    members: readonly string[] = [],
   ): Promise<Chunks> {
     const held = await Field.open(this.reads, field, kind);
     if (held === undefined) return { kind: "unstarted" };
@@ -135,12 +149,24 @@ export class Answers {
           .filter(({ inc }) => !routed.has(inc))
           .map(({ map }) => new Uint8Array(map));
     const own = writer === undefined ? undefined : (await this.reads.name(field, writer))?.index;
+    const named: Member[] = [];
+    for (const member of members) {
+      const index = await this.index(field, member);
+      const ready = await this.ready(member);
+      named.push({
+        writer: member,
+        status: (await this.status(member, field)) ?? null,
+        ...(ready === undefined ? {} : { ready }),
+        ...(index === undefined ? {} : { index }),
+      });
+    }
     const status = writer === undefined ? undefined : ((await this.status(writer, field)) ?? null);
     return {
       kind: "started",
       control: control.version,
       maps,
       ...(own === undefined ? {} : { own }),
+      ...(named.length === 0 ? {} : { members: named }),
       ...(status === undefined ? {} : { status }),
       row: { ...(entry === undefined ? {} : { version: entry }), digest: digest(value) },
       router: Field.router(held.router),

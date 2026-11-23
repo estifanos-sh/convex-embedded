@@ -447,23 +447,31 @@ pub(crate) fn version(version: crate::held::Version) -> Value {
 }
 
 /// The call's held member (`arch/writers/wcutover-wire.md`, Push): its writer, the markers its
-/// fence made durable, whether its check reads every chunk, and the commit timestamp of the
-/// writer's last answered call, which the deployment trusts a stale view at or past
-/// (docs/spec/fields/log.yaml, Behind).
+/// fence made durable, the writers of the placed records the device holds under no index, whose
+/// status its chunks answer (docs/spec/sync/peers.yaml, Indexed), whether its check reads every
+/// chunk, and the commit timestamp of the writer's last answered call, which the deployment
+/// trusts a stale view at or past (docs/spec/fields/log.yaml, Behind).
 pub(crate) struct HeldCall {
     pub writer: String,
     pub forget: Vec<String>,
     pub whole: bool,
     pub after: Option<i64>,
+    pub members: Vec<String>,
 }
 
 impl HeldCall {
-    pub(crate) const fn new(writer: String, forget: Vec<String>, whole: bool) -> Self {
+    pub(crate) const fn new(
+        writer: String,
+        forget: Vec<String>,
+        whole: bool,
+        members: Vec<String>,
+    ) -> Self {
         Self {
             writer,
             forget,
             whole,
             after: None,
+            members,
         }
     }
 
@@ -472,6 +480,10 @@ impl HeldCall {
             (
                 "forget",
                 Json::List(self.forget.iter().map(|id| Json::Text(id)).collect()),
+            ),
+            (
+                "members",
+                Json::List(self.members.iter().map(|id| Json::Text(id)).collect()),
             ),
             ("whole", Json::Owned(Value::Boolean(self.whole))),
             ("writer", Json::Text(&self.writer)),

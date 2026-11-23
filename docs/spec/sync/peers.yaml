@@ -567,7 +567,12 @@ Indexed:
     included. The status a member reads for a placed record names its author's writer's index
     once the deployment folded a record of it in the field, and the member's own chunks name its
     own; from then on every record the member holds names that writer by that index, as the
-    deployment's chunks do, and its view folds again once. An own record naming a member by its
+    deployment's chunks do, and its view folds again once. A push names the writers of the
+    placed records its member holds under no index, and its chunks answer carries what a status
+    read of each would answer on the chunks' own snapshot, its index among it, as it carries the
+    own index: the chunks land with those records named by the index, and those the status shows
+    folded leave with them, so the view follows the chunks at once and nothing waits on a status
+    or on an author that stays offline. An own record naming a member by its
     held index waits as Return's held record does, so the status names the index first; once that
     member's records it saw are released, a refused one included, it is pushed as it stands, and
     the deployment's fold applies what it names as the member that pushes it shows it, a child
@@ -599,7 +604,11 @@ Once:
     A put of an item whose id index entry stands places nothing, wherever a later move took the
     item: the entry is the item's, so a put folded again over a container that holds it, a landed
     put replayed with the move that took its item, is no work, and only a first put places. A kept
-    drop or move (Ahead) names an item with no entry, so a put of it still meets what was kept.
+    drop or move (Ahead) names an item with no entry, so a put of it still meets what was kept; a
+    met move leaves its item's entry, and a met drop stays kept, so the same put folded again
+    over that container still places nothing. A kept drop is written in the id index chunk that
+    holds it and is reclaimed with it, when its row's collection deletes the chunk
+    (fields/log.yaml, Collected).
   from: [Ahead, Placed, principles.Deterministic, principles.NoLoss]
   source:
     - name: Replicated abstract data types, the RGA

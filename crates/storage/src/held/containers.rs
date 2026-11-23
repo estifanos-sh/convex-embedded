@@ -2901,6 +2901,13 @@ impl Containers {
         }
     }
 
+    /// Whether member `place`'s writer holds an index in the field's dictionary here
+    /// (docs/spec/sync/peers.yaml, Indexed).
+    #[must_use]
+    pub fn indexed(&self, place: u32) -> bool {
+        self.indexes.contains_key(&place)
+    }
+
     /// C2 for a field whose records are keyed when written: the first `limit` unsent records,
     /// in counter order, are minted, each local one now; answers those it minted now.
     pub fn mint(&mut self, limit: usize) -> Vec<i64> {

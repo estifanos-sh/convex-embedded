@@ -28,7 +28,7 @@ use storage::held::{
     Cell, Chars, Containers, Dot, Field, Head, Mutation, Phase, Place, ROW_BOUND, Saved, State,
 };
 pub use storage::held::{Pair, Version};
-use value::{Reader, Value};
+use value::{Hex, Reader, Value};
 
 use crate::error::RemoteError;
 
@@ -64,6 +64,8 @@ pub enum Chunks {
         /// The writer the subscription asked as, and its index once a fold gave it one.
         writer: Writer,
         own: Option<u32>,
+        /// What each member writer the asker named answers on the chunks' own snapshot.
+        members: Vec<Named>,
         /// The asking writer's status on the chunks' own snapshot: none where every row of its
         /// is folded into them.
         status: Option<Status>,
@@ -71,6 +73,16 @@ pub enum Chunks {
         docs: Vec<(u32, Vec<u8>)>,
         maps: Vec<Map>,
     },
+}
+
+/// What a member writer a push named answers on the chunks' own snapshot, as a status read of it
+/// does (docs/spec/sync/peers.yaml, Indexed, Released): the writer as the push spelled it, its
+/// status and its admission.
+#[derive(Clone, Debug)]
+pub struct Named {
+    pub writer: String,
+    pub status: Option<Status>,
+    pub admission: Admission,
 }
 
 /// A container of a chunk answer: its address, router and shelves.
@@ -171,6 +183,9 @@ pub struct Call {
     pub fence: bool,
     /// The check reads every chunk: the call's last attempt was answered `unread`.
     pub whole: bool,
+    /// The writers of the placed records this device holds under no index of the field's
+    /// dictionary, whose indexes the call's chunks name (docs/spec/sync/peers.yaml, Indexed).
+    pub members: Vec<Writer>,
 }
 
 /// How the deployment answered a record of a call that ran.
@@ -952,6 +967,17 @@ impl Held {
         self.counts.fenced += u64::from(fence);
         self.counts.records += records.len() as u64;
         let whole = std::mem::take(&mut self.whole);
+        let mut members = BTreeSet::new();
+        for (name, holding) in &self.fields {
+            let held = field(fields, name)?;
+            for (dot, pending) in &holding.pending {
+                if let Place::Member(place) = dot.place
+                    && !held.indexed(place)
+                {
+                    members.insert(pending.writer);
+                }
+            }
+        }
         self.flight = Some(chosen);
         let mut call = Call {
             writer: self.writer,
@@ -961,6 +987,7 @@ impl Held {
             forget,
             fence,
             whole,
+            members: members.into_iter().collect(),
         };
         call.runs = self.runs(&call);
         self.counts.runs += call.runs.len() as u64;
@@ -1197,21 +1224,12 @@ impl Held {
             let Some(holding) = self.fields.get_mut(name) else {
                 continue;
             };
-            holding.placed(field(fields, name)?, *writer, *admission)?;
-            for (dot, pending) in &mut holding.pending {
-                if pending.writer != *writer || pending.folded.is_some() {
-                    continue;
-                }
-                let folded = if pending.ts.is_none() {
-                    let decided = admission.ready.is_some_and(|ready| ready >= pending.record);
-                    placed_folds(status.as_ref(), decided, dot.counter)
-                } else {
-                    pending.judged(unbound, ts) && folds(status.as_ref(), dot.counter)
-                };
-                if folded {
-                    pending.folded = Some(at);
-                }
-            }
+            placed_status(
+                holding,
+                field(fields, name)?,
+                (*writer, status.as_ref(), *admission),
+                (at, ts, unbound),
+            )?;
         }
         let by_version = self.by_version_on();
         for (name, page) in &transition.pages {
@@ -1570,6 +1588,24 @@ fn landing(
         Chunks::Started { writer, status, .. } => Some((*writer, *status)),
         Chunks::Unstarted { .. } => None,
     };
+    if let Chunks::Started { members, .. } = &chunks {
+        for named in members {
+            let writers: BTreeSet<Writer> = holding
+                .pending
+                .values()
+                .map(|pending| pending.writer)
+                .filter(|writer| Hex::encode(&writer.0) == named.writer)
+                .collect();
+            for writer in writers {
+                placed_status(
+                    holding,
+                    field,
+                    (writer, named.status.as_ref(), named.admission),
+                    (at, ts, unbound),
+                )?;
+            }
+        }
+    }
     land(holding, field, chunks, current)?;
     holding.ask = false;
     holding.chunked = at;
@@ -1583,6 +1619,32 @@ fn landing(
             {
                 pending.folded = Some(at);
             }
+        }
+    }
+    Ok(())
+}
+
+/// A status of `writer` answered `admission`: its placed records enter the view under its index,
+/// and those it shows folded are marked folded at `at`.
+fn placed_status(
+    holding: &mut Holding,
+    held: &mut Field,
+    (writer, status, admission): (Writer, Option<&Status>, Admission),
+    (at, ts, unbound): (u64, u64, bool),
+) -> Out<()> {
+    holding.placed(held, writer, admission)?;
+    for (dot, pending) in &mut holding.pending {
+        if pending.writer != writer || pending.folded.is_some() {
+            continue;
+        }
+        let folded = if pending.ts.is_none() {
+            let decided = admission.ready.is_some_and(|ready| ready >= pending.record);
+            placed_folds(status, decided, dot.counter)
+        } else {
+            pending.judged(unbound, ts) && folds(status, dot.counter)
+        };
+        if folded {
+            pending.folded = Some(at);
         }
     }
     Ok(())

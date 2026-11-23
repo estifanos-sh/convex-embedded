@@ -91,6 +91,12 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             directory?: ArrayBuffer;
             kind: "started";
             maps: Array<ArrayBuffer>;
+            members?: Array<{
+              index?: number;
+              ready?: number;
+              status: null | { counter: number; through?: number };
+              writer: string;
+            }>;
             nested: Array<{
               address: Array<string>;
               directory?: ArrayBuffer;
@@ -161,6 +167,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             answer?: {
               cap?: string;
               identity?: string;
+              members: Array<string>;
               upTo?: bigint;
               version?: { counter: number; nonce: string };
               writer: string;
@@ -184,6 +191,12 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             directory?: ArrayBuffer;
             kind: "started";
             maps: Array<ArrayBuffer>;
+            members?: Array<{
+              index?: number;
+              ready?: number;
+              status: null | { counter: number; through?: number };
+              writer: string;
+            }>;
             nested: Array<{
               address: Array<string>;
               directory?: ArrayBuffer;

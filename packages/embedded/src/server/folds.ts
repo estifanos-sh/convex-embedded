@@ -38,11 +38,13 @@ import type { Versioned } from "../../../../docs/spec/fields/merge.yaml";
 
 type Mutation = GenericMutationCtx<GenericDataModel>;
 
-/** What a push asks of a field it folds: its chunks since the call's version, as its writer, under
- * the capability its record carried. */
+/** What a push asks of a field it folds: its chunks since the call's version, as its writer, with
+ * the indexes of the placed authors' writers it names, under the capability its record
+ * carried. */
 export interface Asked {
   readonly version?: Version;
   readonly writer: string;
+  readonly members: string[];
   readonly identity?: string;
   readonly upTo?: bigint;
   readonly cap?: string;

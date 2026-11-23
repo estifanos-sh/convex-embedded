@@ -864,10 +864,11 @@ export class Fold {
           batch = [];
           start = at + 1;
           if (kept === undefined) continue;
-          this.#entry(kept.id, docs).met(kept.id);
           this.#met += 1;
-          if (kept.after.kind === "move")
+          if (kept.after.kind === "move") {
+            this.#entry(kept.id, docs).met(kept.id);
             this.#arrive(item, kept.after, [piece.run, piece.off + at], node, docs, out);
+          }
         }
         this.#seat(piece.run, piece.off + start, batch, node, docs, out);
       }

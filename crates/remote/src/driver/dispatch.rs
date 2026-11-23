@@ -614,6 +614,7 @@ impl PushLane {
             value::Hex::encode(&writer.0),
             watch.marked(&held.revised()),
             true,
+            Vec::new(),
         );
         Ok((slot.insert(held), bound))
     }
@@ -1334,10 +1335,7 @@ impl PushLane {
                 held.fly(&mut holds.fields, &minting.entries, minting.fence)
                     .map_err(|error| storage::StorageError::Invariant(error.to_string()))
             })?;
-            Some((
-                HeldCall::new(value::Hex::encode(&call.writer.0), Vec::new(), call.whole),
-                call.forget,
-            ))
+            Some((carried(&call), call.forget))
         };
         Ok(Next::Send { ready, cut, held })
     }
@@ -1534,6 +1532,20 @@ fn held_verdicts(envelope: &PushEnvelope, answer: &RecordAnswer) -> Vec<Verdict>
             (None, None) => Verdict::Applied,
         })
         .collect()
+}
+
+/// The held member `call` carries: its writer, and the placed authors' writers whose indexes its
+/// chunks name (docs/spec/sync/peers.yaml, Indexed).
+fn carried(call: &crate::held::Call) -> HeldCall {
+    HeldCall::new(
+        value::Hex::encode(&call.writer.0),
+        Vec::new(),
+        call.whole,
+        call.members
+            .iter()
+            .map(|member| value::Hex::encode(&member.0))
+            .collect(),
+    )
 }
 
 /// The call's held member, naming the markers its fence made durable by the deployment's ids.

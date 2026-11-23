@@ -305,7 +305,7 @@ fn text() -> Out<bool> {
     field.line("text", &["abkzcdpqjre"], 1, 1)
 }
 
-fn items(content: Content) -> Out<bool> {
+fn items(content: Content, again: bool) -> Out<bool> {
     let tree = content == Content::Tree;
     let mut field = Field::new(content, 3)?;
     let moved = under(2, 9, 0);
@@ -344,22 +344,32 @@ fn items(content: Content) -> Out<bool> {
     } else {
         Op::Put { spans, items }
     };
+    if again {
+        field.fold(&[(&[MEMBER], vec![put.clone()])])?;
+    }
     field.fold(&[(&[MEMBER], vec![put])])?;
     if tree {
         field.line(
             "tree",
             &["S0>", "S1>", "M1>S1", "M2>", "M3>", "S2>", "S3>"],
             3,
-            3,
+            3 + usize::from(again),
         )
     } else {
-        field.line("list", &["S0", "S1", "M2", "S2", "M1", "S3"], 2, 2)
+        field.line(
+            "list",
+            &["S0", "S1", "M2", "S2", "M1", "S3"],
+            2,
+            2 + usize::from(again),
+        )
     }
 }
 
 pub(super) fn run() -> Out<bool> {
     let text = text()?;
-    let list = items(Content::List)?;
-    let tree = items(Content::Tree)?;
-    Ok(text && list && tree)
+    let list = items(Content::List, false)?;
+    let tree = items(Content::Tree, false)?;
+    let list_again = items(Content::List, true)?;
+    let tree_again = items(Content::Tree, true)?;
+    Ok(text && list && tree && list_again && tree_again)
 }

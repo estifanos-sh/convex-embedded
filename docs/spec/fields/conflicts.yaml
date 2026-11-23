@@ -105,7 +105,7 @@ Placements:
 Retracted:
   rule: >-
     At the head, a retracted item leaves every placement for good, a node with its subtree and any
-    later move.
+    later move; a move under a retracted node moves nothing.
   from: []
 
 Cycle:

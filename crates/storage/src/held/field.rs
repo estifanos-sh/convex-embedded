@@ -459,6 +459,15 @@ impl Field {
         }
     }
 
+    /// Whether member `place`'s writer holds an index here; a text field holds no placed record.
+    #[must_use]
+    pub fn indexed(&self, place: u32) -> bool {
+        match self {
+            Self::Text(_) => true,
+            Self::Kinds(containers) => containers.indexed(place),
+        }
+    }
+
     /// Each record another member's frame placed, by its author, its counter, the writer it
     /// pushes under and its frame.
     #[must_use]

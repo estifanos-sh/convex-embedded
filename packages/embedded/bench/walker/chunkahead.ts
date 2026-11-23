@@ -199,7 +199,7 @@ const text = (): boolean => {
   return field.line("text", ["abkzcdpqjre"], 1, 1);
 };
 
-const items = (content: "list" | "tree"): boolean => {
+const items = (content: "list" | "tree", again: boolean): boolean => {
   const tree = content === "tree";
   const field = new Field(content, 3);
   const moved = span(under(2, 9, 0), 0, 1);
@@ -224,25 +224,27 @@ const items = (content: "list" | "tree"): boolean => {
   const len = tree ? 4 : 3;
   const spans = [span(under(1, 7, 0), 0, len)];
   const placed = Array.from({ length: len }, (_, at) => item(member(0, at)));
-  field.fold([
-    [
-      [MEMBER],
-      [
-        tree
-          ? { kind: "nest", parent: undefined, spans, items: placed }
-          : { kind: "put", spans, items: placed },
-      ],
-    ],
-  ]);
+  const put: Op = tree
+    ? { kind: "nest", parent: undefined, spans, items: placed }
+    : { kind: "put", spans, items: placed };
+  if (again) field.fold([[[MEMBER], [put]]]);
+  field.fold([[[MEMBER], [put]]]);
+  const replayed = Number(again);
   return tree
-    ? field.line("tree", ["S0>", "S1>", "M1>S1", "M2>", "M3>", "S2>", "S3>"], 3, 3)
-    : field.line("list", ["S0", "S1", "M2", "S2", "M1", "S3"], 2, 2);
+    ? field.line("tree", ["S0>", "S1>", "M1>S1", "M2>", "M3>", "S2>", "S3>"], 3, 3 + replayed)
+    : field.line("list", ["S0", "S1", "M2", "S2", "M1", "S3"], 2, 2 + replayed);
 };
 
 export class Aheads {
   /** Prints the lines; false when a view or a count differs from what the rules give. */
   static run(this: void): boolean {
-    const results = [text(), items("list"), items("tree")];
+    const results = [
+      text(),
+      items("list", false),
+      items("tree", false),
+      items("list", true),
+      items("tree", true),
+    ];
     return results.every(Boolean);
   }
 }

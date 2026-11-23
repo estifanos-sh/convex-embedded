@@ -71,6 +71,16 @@ const shippedValidator = v.object({
   chunks: v.array(v.object({ inc: v.number(), chunk: v.bytes() })),
   maps: v.array(v.bytes()),
   own: v.optional(v.number()),
+  members: v.optional(
+    v.array(
+      v.object({
+        writer: v.string(),
+        status: v.union(v.null(), statusValidator),
+        ready: v.optional(v.number()),
+        index: v.optional(v.number()),
+      }),
+    ),
+  ),
   status: v.union(v.null(), statusValidator),
 });
 
@@ -89,6 +99,7 @@ const shipped = (answer: Extract<Chunks, { kind: "started" }>): Infer<typeof shi
   chunks: answer.chunks.map((each) => ({ inc: each.inc, chunk: stored(each.chunk) })),
   maps: answer.maps.map(stored),
   ...(answer.own === undefined ? {} : { own: answer.own }),
+  ...(answer.members === undefined ? {} : { members: [...answer.members] }),
   status: answer.status ?? null,
 });
 
@@ -235,6 +246,7 @@ export const hold = mutation({
           v.object({
             version: v.optional(versionValidator),
             writer: v.string(),
+            members: v.array(v.string()),
             identity: v.optional(v.string()),
             upTo: v.optional(v.int64()),
             cap: v.optional(v.string()),
@@ -263,6 +275,7 @@ export const hold = mutation({
             folded.version,
             answer.version,
             answer.writer,
+            answer.members,
           )
         : undefined;
       answers.push({

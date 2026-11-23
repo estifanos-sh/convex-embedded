@@ -1182,9 +1182,9 @@ impl<'a> Fold<'a> {
                     let Some(kept) = kept else {
                         continue;
                     };
-                    self.entry(&kept.id, docs)?.met(&kept.id);
                     self.met += 1;
                     if let Then::Move { run, off, parent } = kept.then {
+                        self.entry(&kept.id, docs)?.met(&kept.id);
                         let home = (&piece.run, piece.off + count(at));
                         self.arrive(item, (run, off), parent, home, node, docs, &mut out)?;
                     }

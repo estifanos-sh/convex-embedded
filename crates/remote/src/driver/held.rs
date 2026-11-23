@@ -18,8 +18,8 @@ use crate::{
     codec::Object,
     fields::Fields,
     held::{
-        Admission, Chunks, Code, Held, Marker, Page, Settled, Shape, Status, Transition, Version,
-        Wants,
+        Admission, Chunks, Code, Held, Marker, Named, Page, Settled, Shape, Status, Transition,
+        Version, Wants,
     },
     protocol, pull,
     sync::{FunctionResult, QueryId, SubscriberId, Value},
@@ -531,6 +531,7 @@ fn chunks(value: Value, writer: Writer) -> RemoteResult<Chunks> {
             "nested",
             "chunks",
             "maps",
+            "members",
             "own",
             "status",
         ],
@@ -588,12 +589,14 @@ fn chunks(value: Value, writer: Writer) -> RemoteResult<Chunks> {
                 .optional_count("own")?
                 .map(|own| u32::try_from(own).map_err(|_| undecoded("own")))
                 .transpose()?;
+            let members = members(&mut wire)?;
             let status = counted(wire.required("status")?)?;
             Ok(Chunks::Started {
                 control,
                 page,
                 writer,
                 own,
+                members,
                 status,
                 containers,
                 docs,
@@ -604,6 +607,25 @@ fn chunks(value: Value, writer: Writer) -> RemoteResult<Chunks> {
             "embedded:pull chunks answered neither unstarted nor started",
         )),
     }
+}
+
+/// The status, push and index of each member writer a chunks answer names.
+fn members(wire: &mut Fields) -> RemoteResult<Vec<Named>> {
+    let mut named = Vec::new();
+    if wire.peek("members").is_some() {
+        for member in wire.array("members")? {
+            let mut member =
+                Fields::exact(member, "member", &["writer", "status", "ready", "index"])?;
+            let writer = member.string("writer")?;
+            let (status, admission) = member_status(&mut member)?;
+            named.push(Named {
+                writer,
+                status,
+                admission,
+            });
+        }
+    }
+    Ok(named)
 }
 
 fn shelves(value: Value) -> RemoteResult<Vec<u8>> {
@@ -617,6 +639,11 @@ fn shelves(value: Value) -> RemoteResult<Vec<u8>> {
 /// record beside it.
 fn status(value: Value) -> RemoteResult<(Option<Status>, Admission)> {
     let mut wire = Fields::exact(value, "status answer", &["status", "ready", "index"])?;
+    member_status(&mut wire)
+}
+
+/// The status, push and index a status answer or a chunks answer's member names.
+fn member_status(wire: &mut Fields) -> RemoteResult<(Option<Status>, Admission)> {
     let ready = if wire.peek("ready").is_some() {
         Some(u64::try_from(wire.integer("ready")?).map_err(|_| unready())?)
     } else {
