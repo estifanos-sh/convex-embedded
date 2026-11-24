@@ -1680,7 +1680,7 @@ pub(super) fn run(
                 if size.is_some_and(|size| size != members) {
                     continue;
                 }
-                let mut first: Option<[(&str, f64); 7]> = None;
+                let mut first: Option<[(&str, f64); 8]> = None;
                 for records in [1000, 10_000] {
                     if count.is_some_and(|count| count != records) {
                         continue;
@@ -1714,6 +1714,10 @@ pub(super) fn run(
                             ("item put back by a landing", work("resets/landed")),
                             ("chunk compared by a landing", work("chunks/landed")),
                             ("item walked in a chunk compared", work("walked/chunk")),
+                            (
+                                "placed record looked at for a document read",
+                                work("sharing/read"),
+                            ),
                         ]
                     };
                     let figures = figures(&line);

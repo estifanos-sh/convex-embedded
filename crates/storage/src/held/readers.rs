@@ -17,24 +17,33 @@ type Read = (usize, Doc);
 #[derive(Default)]
 pub(super) struct Readers {
     docs: FxHashMap<Read, BTreeSet<(Rank, Dot)>>,
+    placed: FxHashMap<Read, BTreeSet<(u64, Dot)>>,
     held: FxHashMap<Dot, (Rank, Vec<Read>)>,
+    sequences: FxHashMap<Dot, u64>,
     widest: Cell<u64>,
 }
 
 impl Readers {
     pub(super) fn clear(&mut self) {
         self.docs.clear();
+        self.placed.clear();
         self.held.clear();
+        self.sequences.clear();
     }
 
-    /// Record `dot`, ranked `rank`, read `doc`.
-    pub(super) fn note(&mut self, rank: Rank, dot: Dot, doc: Read) {
+    /// Record `dot`, ranked `rank`, read `doc`; `placed` is the sequence of a record another
+    /// member's frame placed.
+    pub(super) fn note(&mut self, rank: Rank, dot: Dot, doc: Read, placed: Option<u64>) {
         self.held
             .entry(dot)
             .or_insert((rank, Vec::new()))
             .1
             .push(doc);
         self.docs.entry(doc).or_default().insert((rank, dot));
+        if let Some(sequence) = placed {
+            self.sequences.insert(dot, sequence);
+            self.placed.entry(doc).or_default().insert((sequence, dot));
+        }
     }
 
     /// What `dot` read, no longer kept.
@@ -42,11 +51,20 @@ impl Readers {
         let Some((rank, reads)) = self.held.remove(&dot) else {
             return Vec::new();
         };
+        let sequence = self.sequences.remove(&dot);
         for doc in &reads {
             if let Some(readers) = self.docs.get_mut(doc) {
                 readers.remove(&(rank, dot));
                 if readers.is_empty() {
                     self.docs.remove(doc);
+                }
+            }
+            if let Some(sequence) = sequence
+                && let Some(readers) = self.placed.get_mut(doc)
+            {
+                readers.remove(&(sequence, dot));
+                if readers.is_empty() {
+                    self.placed.remove(doc);
                 }
             }
         }
@@ -87,6 +105,20 @@ impl Readers {
             .flat_map(|readers| readers.iter().map(|(_, dot)| *dot))
     }
 
+    /// The records another member's frame placed that read `doc`, below sequence `seen`, in the
+    /// order of their sequences: a false answer looks at none.
+    pub(super) fn placed_below<'a>(
+        &'a self,
+        doc: &Read,
+        seen: u64,
+    ) -> impl Iterator<Item = Dot> + 'a {
+        self.placed.get(doc).into_iter().flat_map(move |readers| {
+            readers
+                .range(..(seen, Dot::own(i64::MIN)))
+                .map(|(_, dot)| *dot)
+        })
+    }
+
     /// The least rank among the records that read `doc`.
     pub(super) fn first(&self, doc: &Read) -> Option<Rank> {
         self.widest.set(self.widest.get().max(1));
@@ -112,6 +144,7 @@ impl Readers {
         &mut self,
         rank: Rank,
         dot: Dot,
+        placed: Option<u64>,
         was: Read,
         now: impl IntoIterator<Item = Read>,
     ) {
@@ -121,6 +154,16 @@ impl Readers {
                 self.docs.remove(&was);
             }
         }
+        let sequence = self.sequences.get(&dot).copied().or(placed);
+        if let Some(sequence) = sequence {
+            if let Some(readers) = self.placed.get_mut(&was) {
+                readers.remove(&(sequence, dot));
+                if readers.is_empty() {
+                    self.placed.remove(&was);
+                }
+            }
+            self.sequences.insert(dot, sequence);
+        }
         let (rank, reads) = self.held.entry(dot).or_insert((rank, Vec::new()));
         reads.retain(|read| *read != was);
         for read in now {
@@ -128,6 +171,9 @@ impl Readers {
                 reads.push(read);
             }
             self.docs.entry(read).or_default().insert((*rank, dot));
+            if let Some(sequence) = sequence {
+                self.placed.entry(read).or_default().insert((sequence, dot));
+            }
         }
     }
 
@@ -152,10 +198,14 @@ impl Readers {
             }
         }
         self.docs.entry(read).or_default().extend(readers);
+        if let Some(moved) = self.placed.remove(doc) {
+            self.placed.entry(read).or_default().extend(moved);
+        }
     }
 
     /// The records that read `doc`, no longer kept as its readers.
     pub(super) fn take(&mut self, doc: &Read) -> Vec<Dot> {
+        self.placed.remove(doc);
         self.docs.remove(doc).map_or_else(Vec::new, |readers| {
             readers.into_iter().map(|(_, dot)| dot).collect()
         })

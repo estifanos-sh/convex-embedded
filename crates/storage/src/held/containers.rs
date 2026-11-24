@@ -345,8 +345,8 @@ pub struct Folds {
     /// chunk.
     pub tightened: u64,
     /// Records folded by a fold of every record again that a writer's naming caused (Indexed),
-    /// the records a status or a first landing named a writer's index under, and the readers of
-    /// documents `stands` looked at, and the readers of those, over the questions it answered.
+    /// the records a status or a first landing named a writer's index under, and the placed
+    /// readers below the asking record that `stands` looked at, over the documents it read.
     pub named: u64,
     /// List and tree chunks a re-cut of the deployment's made the view cut again, and items a
     /// landing took from one chunk of the view and put in another.
@@ -623,6 +623,11 @@ impl Containers {
             Some(counter) => self.records.get(&counter),
             None => self.foreign.get(&dot),
         }
+    }
+
+    /// The sequence of the record another member's frame placed that `dot` names.
+    fn placed_at(&self, dot: Dot) -> Option<u64> {
+        self.foreign.get(&dot).map(|record| record.sequence)
     }
 
     /// The rank of pending record `dot`, the least where none is.
@@ -1453,9 +1458,11 @@ impl Containers {
         }
         for (dot, number, stands) in reads {
             let rank = self.rank_of(dot);
+            let placed = self.placed_at(dot);
             self.readers.replace(
                 rank,
                 dot,
+                placed,
                 (at, Read::Slots(number)),
                 stands.into_iter().map(|each| (at, Read::Slots(each))),
             );
@@ -1868,9 +1875,11 @@ impl Containers {
                 reached(&head.maps, inc, incs, spans, own)?
             };
             let rank = self.rank_of(dot);
+            let placed = self.placed_at(dot);
             self.readers.replace(
                 rank,
                 dot,
+                placed,
                 doc,
                 reached.into_iter().map(|part| (at, Read::Chunk(part))),
             );
@@ -2022,7 +2031,8 @@ impl Containers {
                 continue;
             }
             let rank = self.rank_of(dot);
-            self.readers.note(rank, dot, (at, doc));
+            let placed = self.placed_at(dot);
+            self.readers.note(rank, dot, (at, doc), placed);
         }
         for (dot, at, name, touch) in traced.each() {
             if let Some(rank) = self.pending(dot).map(|record| self.rank(record)) {
@@ -2655,11 +2665,8 @@ impl Containers {
         let mut found = false;
         'docs: for doc in self.readers.reads(mine).into_iter().flatten() {
             self.folds.reads += 1;
-            for dot in self.readers.of(doc) {
+            for dot in self.readers.placed_below(doc, seen) {
                 walked += 1;
-                if !self.placed_below(&dot, seen) {
-                    continue;
-                }
                 if !self.folds.items.loose.contains(&dot) {
                     found = true;
                     break 'docs;
@@ -2673,19 +2680,12 @@ impl Containers {
         }
         self.folds.items.tighten.extend(loose);
         self.fresh()?;
-        Ok(self.readers.reads(mine).into_iter().flatten().any(|doc| {
-            self.readers
-                .of(doc)
-                .any(|dot| self.placed_below(&dot, seen))
-        }))
-    }
-
-    /// Whether `dot` is a record another member's frame placed that the view held when the record
-    /// at sequence `seen` was written.
-    fn placed_below(&self, dot: &Dot, seen: u64) -> bool {
-        self.foreign
-            .get(dot)
-            .is_some_and(|placed| !placed.hidden && placed.sequence < seen)
+        Ok(self
+            .readers
+            .reads(mine)
+            .into_iter()
+            .flatten()
+            .any(|doc| self.readers.placed_below(doc, seen).next().is_some()))
     }
 
     /// docs/spec/sync/peers.yaml, Released: member `author`'s pushes are decided through record
