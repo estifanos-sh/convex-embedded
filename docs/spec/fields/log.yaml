@@ -339,9 +339,9 @@ Itemized:
     landing or a fold dirties: the records folded again for a landed record, and for a released
     one, do not grow with the records pending. A re-cut of a chunk leaves each record that read it
     reading every part its ops might reach, and folds none again; a record asked whether it stands
-    on a placed one (sync/peers.yaml, Return) is first folded again if it was so left, and so is
-    each placed record that shares a document with it that was, so the answer is a fold of every
-    record again's.
+    on a placed one (sync/peers.yaml, Return) is first folded again if it was so left, and so are
+    the placed records that share a document with it that were, unless one that was not shares
+    one, which answers it at once, so the answer is a fold of every record again's.
   from: [Repointed, principles.Cost]
 
 Filed:

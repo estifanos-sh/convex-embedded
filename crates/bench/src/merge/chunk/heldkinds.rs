@@ -46,7 +46,7 @@ pub(super) struct Hosted {
     docs: Vec<Docs>,
     next: Inc,
     version: u32,
-    rekeys: usize,
+    pub(super) rekeys: usize,
 }
 
 impl Hosted {
@@ -451,7 +451,12 @@ fn row(name: &str, writes: usize) -> Out<Value> {
     }
     flush(&mut field, &store)?;
     let live = field.read().map_err(held)?;
-    let live_folds = *field.folds;
+    let live_folds = (
+        field.folds.records,
+        field.folds.rebuilt,
+        field.folds.moved,
+        field.folds.spread,
+    );
     store.close().map_err(held)?;
     drop(store);
     let store = super::held::opened(&db)?;
@@ -484,7 +489,7 @@ fn row(name: &str, writes: usize) -> Out<Value> {
         "flushes": flushes,
         "recordsWritten/write": ratio(records_written, writes),
         "bytesWritten/write": ratio(bytes_written, writes),
-        "folds/write": per(live_folds.records),
+        "folds/write": per(live_folds.0),
         "diffBytes/write": per(diff_bytes),
         "writeBytes/write": per(write_bytes),
         "foldBytes/write": per(fold_bytes),
@@ -492,9 +497,9 @@ fn row(name: &str, writes: usize) -> Out<Value> {
         "rekeyRefoldBytes/write": per(rekey_bytes),
         "rebaseBytes/call": ratio(usize::try_from(rebase_bytes).unwrap_or(usize::MAX), rebases),
         "rebaseFoldBytes/call": ratio(usize::try_from(rebase_fold_bytes).unwrap_or(usize::MAX), rebases),
-        "rebuilt": live_folds.rebuilt,
-        "movedFolds/write": per(live_folds.moved),
-        "spreadFolds/write": per(live_folds.spread),
+        "rebuilt": live_folds.1,
+        "movedFolds/write": per(live_folds.2),
+        "spreadFolds/write": per(live_folds.3),
         "reopenFolds/write": per(opened.folds.records),
         "storedBytes/write": ratio(stored_bytes, writes),
         "docsRead": stored.docs.len(),
