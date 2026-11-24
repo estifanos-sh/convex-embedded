@@ -144,7 +144,7 @@ impl Member {
 }
 
 /// What each record did to the oracle: the item it added, the node it went under, the items it
-/// removed, a count's increment.
+/// removed (a tree node alone, never what hung under it as its author saw it), a count's increment.
 #[derive(Default)]
 struct Effect {
     added: Option<u32>,
@@ -155,8 +155,9 @@ struct Effect {
     delta: i64,
 }
 
-/// Removes the item `taken` from `values` at any depth, naming it and what hung under it in
-/// `gone`.
+/// Removes the item `taken` from `values` at any depth, naming it alone in `gone`: what hangs
+/// under it when the record commits goes with it there (docs/spec/fields/conflicts.yaml,
+/// Retracted).
 fn without(values: &mut Vec<Value>, taken: u32, gone: &mut Vec<u32>) -> bool {
     let at = values.iter().position(|value| match value {
         Value::Object(fields) => {
@@ -168,7 +169,7 @@ fn without(values: &mut Vec<Value>, taken: u32, gone: &mut Vec<u32>) -> bool {
     });
     if let Some(at) = at {
         let removed = values.remove(at);
-        gone.extend(items_of(&removed));
+        gone.extend(item_of(&removed));
         return true;
     }
     values.iter_mut().any(|value| match value {
@@ -180,15 +181,16 @@ fn without(values: &mut Vec<Value>, taken: u32, gone: &mut Vec<u32>) -> bool {
     })
 }
 
-fn items_of(value: &Value) -> Vec<u32> {
-    let mut out = Vec::new();
+fn item_of(value: &Value) -> Option<u32> {
     match value {
-        Value::Object(_) => tree_items(std::slice::from_ref(value), &mut out),
-        Value::Int64(v) => out.extend(u32::try_from(*v).ok()),
-        Value::String(member) => out.extend(member.get(1..).and_then(|n| n.parse::<u32>().ok())),
-        _ => {}
+        Value::Object(fields) => match fields.get("v") {
+            Some(Value::Int64(v)) => u32::try_from(*v).ok(),
+            _ => None,
+        },
+        Value::Int64(v) => u32::try_from(*v).ok(),
+        Value::String(member) => member.get(1..).and_then(|n| n.parse::<u32>().ok()),
+        _ => None,
     }
-    out
 }
 
 fn tree_items(nodes: &[Value], out: &mut Vec<u32>) {
@@ -342,7 +344,7 @@ fn author(
                 } else {
                     taken.push(roots.remove(at));
                 }
-                tree_items(&taken, &mut effect.removed);
+                effect.removed.extend(taken.iter().filter_map(item_of));
             } else {
                 let mut node = Object::with_capacity(2);
                 node.insert("children", Value::Array(Vec::new()));
@@ -432,7 +434,21 @@ fn audit(
         )
     });
     let mut parents: BTreeMap<u32, Option<u32>> = BTreeMap::new();
+    let mut children: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
     let mut dead = BTreeSet::new();
+    let hang = |parents: &mut BTreeMap<u32, Option<u32>>,
+                children: &mut BTreeMap<u32, BTreeSet<u32>>,
+                item: u32,
+                parent: Option<u32>| {
+        if let Some(Some(was)) = parents.insert(item, parent)
+            && let Some(siblings) = children.get_mut(&was)
+        {
+            siblings.remove(&item);
+        }
+        if let Some(parent) = parent {
+            children.entry(parent).or_default().insert(item);
+        }
+    };
     let mut sum = 0i64;
     let under = |parents: &BTreeMap<u32, Option<u32>>, dead: &BTreeSet<u32>, from: Option<u32>| {
         let mut at = from;
@@ -446,7 +462,7 @@ fn audit(
     };
     for (_, effect) in kept {
         if let Some(item) = effect.added {
-            parents.insert(item, effect.under);
+            hang(&mut parents, &mut children, item, effect.under);
             if under(&parents, &dead, Some(item)) {
                 dead.insert(item);
             }
@@ -468,15 +484,18 @@ fn audit(
                 above = parents.get(&node).copied().flatten();
             }
             if stands && !closes {
-                parents.insert(item, parent);
+                hang(&mut parents, &mut children, item, parent);
             }
         }
-        if !effect.removed.is_empty() {
-            dead.extend(effect.removed.iter().copied());
-            let items: Vec<u32> = parents.keys().copied().collect();
-            for item in items {
-                if !dead.contains(&item) && under(&parents, &dead, Some(item)) {
-                    dead.insert(item);
+        // No live item ever stands under a dead one (an add under one is dead at once, a dead item
+        // never moves, a move under one does not stand), so a removal kills exactly the removed
+        // items' subtrees.
+        let mut dying: Vec<u32> = effect.removed.clone();
+        dead.extend(dying.iter().copied());
+        while let Some(node) = dying.pop() {
+            for child in children.get(&node).into_iter().flatten() {
+                if dead.insert(*child) {
+                    dying.push(*child);
                 }
             }
         }
@@ -735,7 +754,7 @@ struct Released {
 /// differs in the report.
 fn checked(containers: &mut Containers, step: &str, me: u32, released: &mut Released) -> Out<()> {
     let shown = containers.read().map_err(held)?;
-    let again = containers.refolded().map_err(held)?;
+    let (again, apart) = containers.refolded().map_err(held)?;
     released.checks += 1;
     if shown != again {
         if released.diverged == 0 {
@@ -744,7 +763,7 @@ fn checked(containers: &mut Containers, step: &str, me: u32, released: &mut Rele
         }
         released.diverged += 1;
     }
-    let apart = containers.unlike().map_err(held)? as u64;
+    let apart = apart as u64;
     if apart > 0 && released.entries_apart == 0 {
         eprintln!("ENTRIES APART {step} member {me}: {apart}");
     }
@@ -775,7 +794,7 @@ fn land(
     for (me, member) in peers.iter_mut().enumerate() {
         let me = u32::try_from(me).map_err(|_| "member")?;
         let containers = member.containers()?;
-        containers.read().map_err(held)?;
+        containers.freshen().map_err(held)?;
         let before = containers.folds.records;
         for place in indexed.iter().filter(|place| **place != me) {
             containers.index(*place, *place);
@@ -783,7 +802,7 @@ fn land(
         containers
             .jump(heads.clone(), indexed.contains(&me).then_some(me))
             .map_err(held)?;
-        containers.read().map_err(held)?;
+        containers.freshen().map_err(held)?;
         released.landing_refolds += containers.folds.records - before;
         if check {
             checked(containers, "jump", me, &mut released)?;
@@ -794,7 +813,7 @@ fn land(
                 released.own += 1;
             }
         }
-        containers.read().map_err(held)?;
+        containers.freshen().map_err(held)?;
         released.own_refolds += containers.folds.records - before;
         if check {
             checked(containers, "own release", me, &mut released)?;
@@ -815,10 +834,10 @@ fn land(
             }
         }
         let containers = member.containers()?;
-        let shown = containers.read().map_err(held)?;
+        containers.freshen().map_err(held)?;
         released.placed_refolds += containers.folds.records - before;
         if late {
-            released.window.push(shown);
+            released.window.push(containers.read().map_err(held)?);
         }
         if check {
             checked(containers, "placed release", me, &mut released)?;
@@ -1079,12 +1098,14 @@ fn row(name: &str, members: usize, records: usize, start: u32, mix: Mix) -> Out<
             round == 1,
             checked_every > 0 && round % checked_every == 0,
         )?;
-        for (sum, each) in
-            window
-                .iter_mut()
-                .zip(audit(name, &landed.window, &effects, &|_, _| false, None))
-        {
-            *sum += each;
+        if !landed.window.is_empty() {
+            for (sum, each) in
+                window
+                    .iter_mut()
+                    .zip(audit(name, &landed.window, &effects, &|_, _| false, None))
+            {
+                *sum += each;
+            }
         }
         tail.extend(
             refusing
@@ -1639,7 +1660,9 @@ pub(super) fn run(
     size: Option<usize>,
     count: Option<usize>,
     chosen: Option<&str>,
+    seed: Option<usize>,
 ) {
+    let seed = seed.and_then(|seed| u32::try_from(seed).ok()).unwrap_or(17);
     for name in KINDS {
         if only.is_some_and(|only| only != name) {
             continue;
@@ -1681,14 +1704,11 @@ pub(super) fn run(
                     continue;
                 }
                 let mut first: Option<[(&str, f64); 8]> = None;
-                for records in [1000, 10_000] {
-                    if count.is_some_and(|count| count != records) {
-                        continue;
-                    }
+                for records in count.map_or_else(|| vec![1000, 10_000], |count| vec![count]) {
                     if records > 1000 && members > 2 && mix.moves {
                         continue;
                     }
-                    let line = match row(name, members, records, 17, mix) {
+                    let line = match row(name, members, records, seed, mix) {
                         Ok(line) => line,
                         Err(error) => {
                             red.push(format!(
@@ -2368,7 +2388,7 @@ fn offline_row(name: &str) -> Out<Json> {
     }
     let witness = peers.get_mut(1).ok_or("a member")?.containers()?;
     let shown = witness.read().map_err(held)?;
-    let refolded = witness.refolded().map_err(held)?;
+    let (refolded, _) = witness.refolded().map_err(held)?;
     let counts = audit(
         name,
         std::slice::from_ref(&shown),

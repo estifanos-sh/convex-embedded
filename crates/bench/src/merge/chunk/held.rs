@@ -713,13 +713,13 @@ pub(super) fn run(arguments: &[String]) -> Out<()> {
                 Err(format!("chunk held runs: {}", red.join("; ")))
             };
         }
-        [command, rest @ ..] if command == "session" && rest.len() <= 4 => {
+        [command, rest @ ..] if command == "session" && rest.len() <= 5 => {
             let mut red = Vec::new();
             let number = |at: usize| -> Out<Option<usize>> {
                 rest.get(at)
                     .map(|n| {
                         n.parse()
-                            .map_err(|_| "chunk held session [<kind> [<members> [<records> [<mix>]]]]".to_owned())
+                            .map_err(|_| "chunk held session [<kind> [<members> [<records> [<mix> [<seed>]]]]]".to_owned())
                     })
                     .transpose()
             };
@@ -729,6 +729,7 @@ pub(super) fn run(arguments: &[String]) -> Out<()> {
                 number(1)?,
                 number(2)?,
                 rest.get(3).map(String::as_str),
+                number(4)?,
             );
             return if red.is_empty() {
                 Ok(())

@@ -2228,26 +2228,11 @@ impl Containers {
         Ok(edits)
     }
 
-    /// The field's value as a fold of every pending record again over the head shows it: what a
-    /// gate holds the view to.
+    /// The field's value as one fold of every pending record again over the head shows it, and how
+    /// many index entries of the field's trees the view holds apart from that fold (a node's
+    /// parent or its heights): what a gate holds the view to.
     #[cfg(feature = "bench")]
-    pub fn refolded(&self) -> Result<Value, StorageError> {
-        let mut over = vec![Docs::default(); self.head.len()];
-        self.fold_into(
-            &[],
-            &[],
-            &mut over,
-            &self.ranked(),
-            &mut Traces::default(),
-            None,
-        )?;
-        fold::render(&self.kind, &self.shown(&over)).map_err(crate::fields::engine)
-    }
-
-    /// How many index entries of the field's trees the view holds apart from a fold of every
-    /// pending record again over the head: a node's parent or its heights.
-    #[cfg(feature = "bench")]
-    pub fn unlike(&self) -> Result<usize, StorageError> {
+    pub fn refolded(&self) -> Result<(Value, usize), StorageError> {
         let mut over = vec![Docs::default(); self.head.len()];
         self.fold_into(
             &[],
@@ -2277,7 +2262,8 @@ impl Containers {
                 .count();
             apart += folded.keys().filter(|id| !held.contains_key(*id)).count();
         }
-        Ok(apart)
+        let value = fold::render(&self.kind, &again).map_err(crate::fields::engine)?;
+        Ok((value, apart))
     }
 
     /// What [`Containers::write`] folds again before its diff, alone: what a gate counts apart.
