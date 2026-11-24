@@ -259,6 +259,8 @@ export const hold = mutation({
   handler: async (ctx, { fields }) => {
     const answers = [];
     const capabilities = await Capabilities.open(ctx.db);
+    const reads = new Answers(new ConvexReads(ctx));
+    const ready = new Map<string, number | undefined>();
     for (const { answer, ...asked } of fields) {
       const kind = ensureKind(asked.kind);
       const folded = await new Folding(new ConvexStore(ctx)).run({ ...asked, kind });
@@ -267,15 +269,18 @@ export const hold = mutation({
         folded.kind === "folded" &&
         folded.shown &&
         capabilities.refusal(answer.identity, asked.field, answer.upTo, answer.cap) === undefined;
+      if (reached)
+        for (const writer of answer.members)
+          if (!ready.has(writer)) ready.set(writer, await reads.ready(writer));
       const chunks = reached
-        ? await new Answers(new ConvexReads(ctx)).chunks(
+        ? await reads.chunks(
             asked.field,
             kind,
             folded.value,
             folded.version,
             answer.version,
             answer.writer,
-            answer.members,
+            answer.members.map((writer) => ({ writer, ready: ready.get(writer) })),
           )
         : undefined;
       answers.push({

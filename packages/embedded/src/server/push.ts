@@ -298,6 +298,7 @@ export class Push {
       }
     if (request.held !== undefined && request.held.writer !== Hex.encode(new Uint8Array(writer)))
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", "a push's held writer is not its replica's");
+    if (request.held !== undefined) Push.#members(request.held.members);
     const heads =
       request.held === undefined
         ? undefined
@@ -1298,6 +1299,14 @@ export class Push {
   private async open(ctx: Ctx, request: Extract<Request, { kind: "open" }>): Promise<OpenAnswer> {
     currentRuntime(request.runtime);
     return { fields: await Settle.seed(ctx, this.installation, request.fields) };
+  }
+
+  /** `Held::carry` names each writer once, and a writer is a replica. */
+  static #members(this: void, members: readonly string[]): void {
+    if (new Set(members).size !== members.length)
+      throw hostedError("EMBEDDED_INVALID_ARGUMENT", "a push's held members repeat a writer");
+    if (members.some((member) => ReplicaId.decode(member) === undefined))
+      throw Push.#replicaIdRefused();
   }
 
   static #replicaIdRefused(this: void) {

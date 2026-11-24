@@ -59,6 +59,12 @@ export interface Member {
   readonly index?: number;
 }
 
+/** A member the answer names: its `ready` is not the field's, so a call reads it once. */
+export interface Asked {
+  readonly writer: string;
+  readonly ready: number | undefined;
+}
+
 export interface Nested {
   readonly address: readonly string[];
   readonly router: Uint8Array;
@@ -97,7 +103,7 @@ export class Answers {
     entry: Version | undefined,
     version?: Version,
     writer?: string,
-    members: readonly string[] = [],
+    members: readonly Asked[] = [],
   ): Promise<Chunks> {
     const held = await Field.open(this.reads, field, kind);
     if (held === undefined) return { kind: "unstarted" };
@@ -150,9 +156,8 @@ export class Answers {
           .map(({ map }) => new Uint8Array(map));
     const own = writer === undefined ? undefined : (await this.reads.name(field, writer))?.index;
     const named: Member[] = [];
-    for (const member of members) {
+    for (const { writer: member, ready } of members) {
       const index = await this.index(field, member);
-      const ready = await this.ready(member);
       named.push({
         writer: member,
         status: (await this.status(member, field)) ?? null,
