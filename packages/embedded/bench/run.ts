@@ -1361,6 +1361,13 @@ const chunkParity = async (runner: string, prefix: string): Promise<string[]> =>
     ["keyedcost"],
     ["keyedhostile"],
     ["kinds", "100"],
+    ["held"],
+    ["held", "kinds"],
+    ["held", "runs"],
+    ["held", "late"],
+    ["held", "release"],
+    ["held", "collide"],
+    ["held", "hot"],
   ]) {
     const ran = workspace.outcome(harness, ["merge", "chunk", ...args]);
     writeFileSync(at(prefix, `chunk-${args.join("-")}.jsonl`), ran.output);
@@ -1501,13 +1508,6 @@ const scaleRace = async (prefix: string): Promise<void> => {
     ["index order", bench, ["scale", "order", stores]],
     ["kinds scale", bench, ["scale", "engine"]],
     ["chunk laws", bench, ["merge", "chunk", "laws"]],
-    ["chunk held chars", bench, ["merge", "chunk", "held"]],
-    ["chunk held kinds", bench, ["merge", "chunk", "held", "kinds"]],
-    ["chunk held runs", bench, ["merge", "chunk", "held", "runs"]],
-    ["chunk held late", bench, ["merge", "chunk", "held", "late"]],
-    ["chunk held release", bench, ["merge", "chunk", "held", "release"]],
-    ["chunk held collide", bench, ["merge", "chunk", "held", "collide"]],
-    ["chunk held hot", bench, ["merge", "chunk", "held", "hot"]],
     ["fold laws", bench, ["merge", "fold", "laws"]],
     ["seal scale", bench, ["scale", "seal"]],
     ["lsm scale", bench, ["scale", "lsm"]],

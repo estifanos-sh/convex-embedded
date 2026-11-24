@@ -695,7 +695,7 @@ after n records each deleting a scalar and marking two under a key of their own,
 list, flat (Q6); a seeded text of n marked by records whose frontier names its writer one counter
 short, flat (Q11); n marks under one key, each over a scalar of its own with a value of its own and
 each record purged, within n log n (Q12); and a purge that covers none of n held marks, flat (Q13)
-(docs/spec/principles.yaml, Cost). The held field's gates (`bench merge chunk held`, `crates/bench/src/merge/chunk/held.rs`) count `storage::held` at n and 10n: a held text of 10k and 100k chars (bare `held`), each kind's refold bytes a write (`held kinds`), its runs (`held runs`), and a session's landings: refolds a late status, a release, two names colliding and a hot name's readers (`held late`, `release`, `collide`, `hot`). `merge reach <n>` (`crates/bench/src/merge/reach.rs`)
+(docs/spec/principles.yaml, Cost). The held field's gates (`bench merge chunk held`, `crates/bench/src/merge/chunk/held.rs`) count `storage::held` at n and 10n, each a row `--race merge` runs and reads by its exit code: a held text of 10k and 100k chars (bare `held`), each kind's refold bytes a write (`held kinds`), its runs (`held runs`), and a session's landings: refolds a late status, a release, two names colliding and a hot name's readers (`held late`, `release`, `collide`, `hot`). `merge reach <n>` (`crates/bench/src/merge/reach.rs`)
 adds the `replace` phase: a pending record of n items reseated with one more op, a delete in another
 writer's text, its bytes and blocks an op within 3x from n to 10n.
 
