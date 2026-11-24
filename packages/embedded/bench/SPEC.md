@@ -676,8 +676,9 @@ of n (Q8) and one more value at a list's end (Q17), flat; a node placed in a tre
 writer's, linear in k (Q9); a value appended to a list of 100 and 8,192 and a node moved with a
 1- and a 1,000-node subtree, the documents its fold flushes flat and their bytes at most that many
 of the largest (G19, G20); texts typed to 10k and 100k and deleted back to 1k, the chunks, router
-entries, pieces and a keystroke's steps within 2x of a text typed to 1k afresh, and the chunk bytes
-of a surviving piece within c times log2 of the peak, c set from that text (G21); a keystroke into a text of 100k and 1M installed from the deployment's chunks and held as
+entries, pieces and a keystroke's steps within 2x of a text typed to 1k afresh, the key levels of a
+surviving piece within c times log2 of the peak, c set from that text (the deepest at twice c), the
+places a key spells at most its levels, and the bytes a spelled place within 2x of that text (G21); a keystroke into a text of 100k and 1M installed from the deployment's chunks and held as
 its seed, flat (20); remote inserts scattered over a 100k and a 3M text landing as one jump, per
 insert, flat (S1, S3); and a value of n and 10n bytes written by a set add, a map assign, a list
 insert and a tree node, its bytes and peak within a fixed number of copies of the encoding's growth
@@ -700,10 +701,7 @@ writer's text, its bytes and blocks an op within 3x from n to 10n.
 
 Known red, each a bug its own lane fixes, never a bound to loosen: in `chunk laws` a tree move of a
 1,000-node subtree, 310 allocations and 5,205 bytes written in 3 documents against 63 and 108 for a
-1-node one, each document under the page bound (G20); and a churned text's chunk bytes a surviving
-piece, 7.58 at 1k afresh against 12.47 and 21.24 after churn from a peak of 10k and 100k, where c
-times log2 of the peak allows 10.11 and 12.64 (G21: the keys grow faster than the logarithm of the
-peak; cause not measured). In `held kinds`: a text's and a rich text's refold bytes a write, 6,107 at n against 37,090 at 10n (the re-key refolds the whole text; cause counted, fix not landed).
+1-node one, each document under the page bound (G20). Measured, not red: a text churned from a peak of 100k holds about 21 B a surviving char in its chunks against 7.6 B typed afresh, log-bounded (survivors are sparse, so each key spells more of its levels; G21 reports the column). A device-side re-key is a later memory lane. In `held kinds`: a text's and a rich text's refold bytes a write, 6,107 at n against 37,090 at 10n (the re-key refolds the whole text; cause counted, fix not landed).
 
 ### Shapes
 

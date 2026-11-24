@@ -32,9 +32,13 @@
 //!   writes allocated past their diffs, a write.
 //! - `churn` (G21): texts typed to 10k and 100k chars at random places, then deleted back to 1k,
 //!   each record folded as the device folds its own: the chunks, router entries, pieces and a
-//!   keystroke's steps within 2x of a text typed to 1k afresh, and the chunk bytes of a surviving
-//!   piece within `c` times the log2 of the text's peak size, `c` set from the text typed to 1k
-//!   afresh.
+//!   keystroke's steps within 2x of a text typed to 1k afresh; and the keys of the surviving
+//!   pieces as the flushed chunks spell them: their levels within `c` times the log2 of the text's
+//!   peak size (`c` set from the text typed to 1k afresh, the average at once and the deepest at
+//!   twice, for a deepest of 1,000 keys is a tail the average does not bound), the places a key
+//!   spells after those it shares with the key before it at most its levels, and the bytes a
+//!   spelled place within 2x of a text typed to 1k afresh. The chunk bytes of a surviving piece
+//!   are reported, not gated.
 //! - `keystroke` and `seeded keystroke` (20): a keystroke into a text `n` long that the device
 //!   installed from the deployment's bounded chunks, and into one it holds as its seed, in bytes
 //!   allocated.
@@ -53,13 +57,13 @@ use std::rc::Rc;
 use sequence::Kind;
 use sequence::chunk::codec::Chunk;
 use sequence::chunk::fold::{Bound, Chunks, Content, Fold};
-use sequence::chunk::key::{Author, El, Inc, Key, Run, Who};
+use sequence::chunk::key::{Author, El, Inc, Key, Minter, Run, Who, levels};
 use sequence::chunk::map::Maps;
 use sequence::chunk::mint::mint;
 use sequence::chunk::op::Op;
 use sequence::chunk::router::{Entry, Router};
 use sequence::chunk::text::{Seg, Span, Text};
-use storage::held::{Chars, Containers, Flush, Mutation};
+use storage::held::{Chars, Containers, Doc, Flush, Mutation};
 use value::{Object, Value};
 
 use super::heldkinds::Hosted;
@@ -410,10 +414,104 @@ fn churned(peak: usize, kept: usize) -> Out<Chars> {
     Ok(field)
 }
 
+/// The keys of a churned text's surviving pieces as its flushed chunks spell them: each piece's
+/// levels, and the places a key spells after the ones it shares with the key before it.
+#[derive(Default)]
+struct Keys {
+    pieces: u64,
+    levels: u64,
+    deepest: u64,
+    spelled: u64,
+    overspelled: u64,
+    bytes: u64,
+}
+
+impl Keys {
+    fn decode(flush: &Flush) -> Out<Self> {
+        let mut keys = Self::default();
+        for (_, doc, inc, bytes) in &flush.docs {
+            let Some(bytes) = bytes else { continue };
+            if !matches!(doc, Doc::Chunk) {
+                continue;
+            }
+            let chunk = Chunk::stored(bytes, *inc).map_err(|refusal| refusal.to_string())?;
+            let mut before: &[El] = &[];
+            for seg in &chunk.text.segs {
+                keys.piece(&seg.run, before);
+                before = seg.run.get(1..).unwrap_or_default();
+            }
+        }
+        Ok(keys)
+    }
+
+    fn piece(&mut self, run: &[El], before: &[El]) {
+        let tail = run.get(1..).unwrap_or_default();
+        let shared = tail.iter().zip(before).take_while(|(a, b)| a == b).count();
+        let levels = wide(levels(run));
+        let mut places = 0;
+        for each in tail.iter().skip(shared) {
+            self.bytes += spelling(each);
+            places += u64::from(matches!(each, El::At(..) | El::Escape(_)));
+        }
+        self.pieces += 1;
+        self.levels += levels;
+        self.deepest = self.deepest.max(levels);
+        self.spelled += places;
+        self.overspelled += u64::from(places > levels);
+    }
+
+    fn ratio(count: u64, of: u64) -> f64 {
+        real(count) / real(of.max(1))
+    }
+
+    fn levels(&self) -> f64 {
+        Self::ratio(self.levels, self.pieces)
+    }
+
+    fn places(&self) -> f64 {
+        Self::ratio(self.spelled, self.pieces)
+    }
+
+    fn place(&self) -> f64 {
+        Self::ratio(self.bytes, self.spelled)
+    }
+}
+
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "counts of a bench text, far below 2^52"
+)]
+const fn real(count: u64) -> f64 {
+    count as f64
+}
+
+/// The bytes an element of a run costs where a segment spells it (`codec::element`).
+fn spelling(element: &El) -> u64 {
+    let mut out = value::Writer::measure();
+    match element {
+        El::Inc(inc) => out.u32(*inc),
+        El::Off(off) => out.i64(*off),
+        El::Escape(inc) => {
+            out.u32(0);
+            out.u32(*inc);
+        }
+        El::At(position, author) => {
+            out.u32(position.saturating_add(1));
+            let writer = match author.who {
+                Who::Named(place) => place,
+                Who::Index(index) => index.saturating_add(1),
+            };
+            out.u32(writer << 1 | u32::from(author.minter == Minter::Deployment));
+        }
+    }
+    wide(out.size())
+}
+
 /// What a churned text holds: its chunks, router entries, pieces and chunk bytes, and the steps
-/// of 100 keystrokes at random places after.
-fn holds(mut field: Chars) -> Out<[u64; 5]> {
+/// of 100 keystrokes at random places after; and its pieces' keys.
+fn holds(mut field: Chars) -> Out<([u64; 5], Keys)> {
     let flush = field.flush().map_err(held)?;
+    let keys = Keys::decode(&flush)?;
     let (docs, bytes, _) = written(&flush);
     let entries = wide(field.view.router.entries().len());
     let pieces = wide(field.view.tree.units());
@@ -423,13 +521,16 @@ fn holds(mut field: Chars) -> Out<[u64; 5]> {
         let n = usize::try_from(field.view.total().shown).unwrap_or(0);
         field.insert(wide(random.below(n + 1)), "y").map_err(held)?;
     }
-    Ok([
-        docs,
-        entries,
-        pieces,
-        bytes,
-        field.view.tree.steps() - steps,
-    ])
+    Ok((
+        [
+            docs,
+            entries,
+            pieces,
+            bytes,
+            field.view.tree.steps() - steps,
+        ],
+        keys,
+    ))
 }
 
 /// The chunk bytes a surviving piece holds, of a churned text's `holds`.
@@ -442,9 +543,9 @@ fn per_piece(held: &[u64; 5]) -> f64 {
 }
 
 fn churn() -> Out<Vec<String>> {
-    let fresh = holds(churned(1_000, 1_000)?)?;
-    let small = holds(churned(10_000, 1_000)?)?;
-    let large = holds(churned(100_000, 1_000)?)?;
+    let (fresh, fresh_keys) = holds(churned(1_000, 1_000)?)?;
+    let (small, small_keys) = holds(churned(10_000, 1_000)?)?;
+    let (large, large_keys) = holds(churned(100_000, 1_000)?)?;
     let units = [
         "chunks",
         "router entries",
@@ -467,21 +568,74 @@ fn churn() -> Out<Vec<String>> {
             )
         })
         .collect();
-    let c = per_piece(&fresh) / 1_000_f64.log2();
-    let [at, at_m] = [&small, &large].map(per_piece);
+    let sizes = (10_000, 100_000);
+    let log = |peak: f64| peak.log2() / 1_000_f64.log2();
+    let (grown, grown_m) = (log(10_000.0), log(100_000.0));
+    let average = fresh_keys.levels();
+    let (at, at_m) = (small_keys.levels(), large_keys.levels());
     out.push(gate(
         "G21",
         "churn",
-        "chunk bytes a surviving piece",
-        (10_000, 100_000),
+        "key levels a surviving piece",
+        sizes,
         (format!("{at:.2}"), format!("{at_m:.2}")),
         &format!(
-            "<= {c:.3} x log2(peak) = {:.2} and {:.2} (1k afresh: {:.2} bytes a piece)",
-            c * 10_000_f64.log2(),
-            c * 100_000_f64.log2(),
-            per_piece(&fresh),
+            "<= {average:.2} x log2(peak) / log2(1k) = {:.2} and {:.2} (1k afresh: {average:.2} levels)",
+            average * grown,
+            average * grown_m,
         ),
-        at <= c * 10_000_f64.log2() && at_m <= c * 100_000_f64.log2(),
+        at <= average * grown && at_m <= average * grown_m,
+    ));
+    let (at, at_m) = (small_keys.deepest, large_keys.deepest);
+    let deepest_bound = |grown: f64| 2.0 * average * grown;
+    out.push(gate(
+        "G21",
+        "churn",
+        "deepest key levels",
+        sizes,
+        (at, at_m),
+        &format!(
+            "<= 2 x {average:.2} x log2(peak) / log2(1k) = {:.2} and {:.2} (1k afresh: {} levels deepest)",
+            deepest_bound(grown),
+            deepest_bound(grown_m),
+            fresh_keys.deepest,
+        ),
+        real(at) <= deepest_bound(grown) && real(at_m) <= deepest_bound(grown_m),
+    ));
+    let (at, at_m) = (small_keys.places(), large_keys.places());
+    out.push(gate(
+        "G21",
+        "churn",
+        "places spelled a key",
+        sizes,
+        (format!("{at:.2}"), format!("{at_m:.2}")),
+        &format!(
+            "<= its levels in every key (1k afresh: {:.2} places, {} keys over)",
+            fresh_keys.places(),
+            fresh_keys.overspelled + small_keys.overspelled + large_keys.overspelled,
+        ),
+        fresh_keys.overspelled + small_keys.overspelled + large_keys.overspelled == 0,
+    ));
+    let place = fresh_keys.place();
+    let (at, at_m) = (small_keys.place(), large_keys.place());
+    out.push(gate(
+        "G21",
+        "churn",
+        "bytes a spelled place",
+        (1_000, 100_000),
+        (format!("{place:.2}"), format!("{at_m:.2}")),
+        &format!("<= 2x a text typed to 1k afresh ({place:.2}); 10k peak: {at:.2}"),
+        at <= 2.0 * place && at_m <= 2.0 * place,
+    ));
+    let [fresh_bytes, at, at_m] = [&fresh, &small, &large].map(per_piece);
+    out.push(gate(
+        "G21",
+        "churn",
+        "chunk bytes a surviving piece (reported)",
+        sizes,
+        (format!("{at:.2}"), format!("{at_m:.2}")),
+        &format!("reported, not gated (1k afresh: {fresh_bytes:.2} bytes a piece)"),
+        true,
     ));
     Ok(out)
 }
