@@ -76,8 +76,9 @@ catalog:
   # Convex's CLI bundles them for its runtime, by the esbuild the convex package pins.
   esbuild: 0.27.0
   # How the device shim's `console` formats each argument, as Convex's runtime formats it
-  # (`udf-runtime/src/02_console.ts`).
-  object-inspect: ^1.14.0
+  # (`udf-runtime/src/02_console.ts`): the release Convex's lockfile resolves, since 1.14.0 prints
+  # null-prototype objects and `Symbol.toStringTag` otherwise.
+  object-inspect: 1.13.4
   "@types/object-inspect": ^1.13.0
   "@ast-grep/cli": ^0.51.3
   # The compiler types the unplugin adapter's webpack and Rspack hooks read.
