@@ -134,7 +134,8 @@ Anchored:
     entry where it held its account's log before its removal is refused once the audience is
     re-keyed past the removal or holds an entry of its account anchored past it, and until then is
     read as signed before its removal, as a device that has not yet read its own removal signs, a
-    limit no signature lifts. So a re-key carries no member on that reading: it removes, in its
+    limit no signature lifts. A `Key` that wraps its signer's own account at a generation of that
+    account past its anchor is refused, so a device removed before that generation keys nothing. So a re-key carries no member on that reading: it removes, in its
     append, each member an `Add` past the audience's first `Key` admitted whose signer the log of
     that `Add`'s account, as the re-keying device holds it, no longer holds a device, for no anchor
     tells an `Add` signed before its signer's removal from one backdated after it; a removed

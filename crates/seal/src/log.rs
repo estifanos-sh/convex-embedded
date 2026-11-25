@@ -571,7 +571,7 @@ impl Log {
                 prev,
             } => self.rekey(
                 held,
-                (&signer, anchor),
+                (&signer, anchor, account.as_ref()),
                 (id, recipient, members),
                 prev.as_ref(),
             )?,
@@ -602,11 +602,12 @@ impl Log {
     }
 
     /// An audience's `Key`: a fresh generation wrapped to every member account, its recipients
-    /// committed to; the first admits every entry before it.
+    /// committed to, its signer's own account at a generation no newer than the anchor; the first
+    /// admits every entry before it.
     fn rekey(
         &mut self,
         held: &dyn Held,
-        signed: (&[u8; 32], &Anchor),
+        signed: (&[u8; 32], &Anchor, Option<&Digest>),
         key: (&[u8; KEY_ID], &[u8; 32], &Digest),
         prev: Option<&Link>,
     ) -> Result<(), SealError> {
@@ -642,6 +643,18 @@ impl Log {
         if counted != accounts || commitment.finish() != *members {
             return Err(SealError::forged("a key's members"));
         }
+        let (by, anchor, account) = signed;
+        if let Some(account) = account
+            && generation
+                .accounts
+                .get(account)
+                .and_then(|recipient| wrapped_at(held, account, recipient))
+                .is_some_and(|wrapped| wrapped.at > u64::from(anchor.length))
+        {
+            return Err(SealError::unadmitted(
+                "a key wrapping its signer's account past its anchor",
+            ));
+        }
         generation.sealers = self
             .members
             .iter()
@@ -649,7 +662,7 @@ impl Log {
             .map(|(key, _)| *key)
             .collect();
         if self.generations.is_empty() {
-            self.first(&mut generation, held, signed)?;
+            self.first(&mut generation, held, (by, anchor))?;
         }
         self.push(generation);
         Ok(())

@@ -4,9 +4,9 @@
 
 use std::path::Path;
 
-use seal::layout::{Anchor, Entry, Op, Wrap};
-use seal::{Entropy, Key};
-use storage::{KeyringEntry, KeyringWrap, KeyringsHeld};
+use seal::layout::{Anchor, Entry, Kind, Link, Member, Op, Wrap};
+use seal::{Entropy, Key, Recipient};
+use storage::{KeyringEntry, KeyringRecipient, KeyringWrap, KeyringsHeld};
 use value::Digest;
 
 use super::{
@@ -261,39 +261,41 @@ fn moved(seed: Digest, k: usize, dir: &Path) -> Result<Moved, String> {
 
 /// What a removed device's entries left in an audience of `k` members: its `Add` signed before its
 /// removal was ordered admitted by a device holding the removal, and that device's log not
-/// stalled past it; its `Add` anchored past its `Remove`, and one anchored before it once its
-/// account's remaining device signed one anchored past it, each admitted by a device verifying the
-/// log for the first time; and the entries each verified.
+/// stalled past it; its `Add` anchored past its `Remove`, one anchored before it once its
+/// account's remaining device signed one anchored past it, and its `Key` anchored before it
+/// wrapping its account at the generation past it, each admitted by a device verifying the log for
+/// the first time; and the entries each verified.
 #[derive(Clone, Copy, Default)]
 struct Window {
     honest: u64,
     stalled: u64,
     late: u64,
     backdated: u64,
+    rekeyed: u64,
     held_verified: u64,
     fresh_verified: u64,
     carried: u64,
 }
 
 /// The audience `root` of the deployment `rotated` past `signed`, each entry its device signs on
-/// the one before from the head, anchored at its anchor, verified afresh by the owner's device
-/// holding every other log as the deployment does: the entries of `signed` it admitted, and the
-/// entries it verified.
+/// the one before from the head, anchored at its anchor, its recipients filed, verified afresh by
+/// the owner's device holding every other log as the deployment does: the entries of `signed` it
+/// admitted, and the entries it verified.
 fn afresh(
     rotated: &Rotated,
     (held, owner): (&KeyringsHeld, &Account),
     root: Digest,
-    signed: Vec<(&seal::Device, Anchor, Op)>,
+    signed: Vec<(&seal::Device, Anchor, Op, Vec<KeyringRecipient>)>,
 ) -> Result<(u64, u64), String> {
     let log = rotated.logs.get(&root).ok_or("the audience's log")?;
     let mut prev = log.head()?;
     let mut appended = Vec::with_capacity(signed.len());
-    for (device, anchor, op) in signed {
+    for (device, anchor, op, recipients) in signed {
         let entry = Entry::signed(device, prev, Some(anchor), op).map_err(fail)?;
         prev = entry.digest().map_err(fail)?;
         appended.push(KeyringEntry {
             bytes: encoded(&entry, Entry::encode),
-            recipients: Vec::new(),
+            recipients,
         });
     }
     let mut fresh = copied(held);
@@ -314,6 +316,44 @@ fn afresh(
         u64::try_from(admitted).unwrap_or(u64::MAX),
         keys.counted()[0],
     ))
+}
+
+/// arch/research-1125/sealed-review-4.md, H1: an audience `Key` wrapping each of `members` at the
+/// generation given, linked to the one before, and its recipients as the deployment files them.
+fn forged<'a>(
+    entropy: &mut Entropy,
+    members: impl Iterator<Item = (&'a Account, [u8; 32])>,
+) -> Result<(Op, Vec<KeyringRecipient>), String> {
+    let mut recipients = Vec::new();
+    for (account, recipient) in members {
+        recipients.push(Recipient {
+            member: Member {
+                kind: Kind::Account,
+                key: account.root().map_err(fail)?,
+            },
+            recipient,
+        });
+    }
+    recipients.sort_by_key(|each| each.member.key);
+    let key = Key::fresh(entropy).map_err(fail)?;
+    let op = Op::Key {
+        id: *key.id(),
+        recipient: *key.holder().map_err(fail)?.public(),
+        members: seal::committed(&recipients).map_err(fail)?,
+        prev: Some(Link {
+            nonce: [0; 12],
+            sealed: [0; 48],
+        }),
+    };
+    let filed = recipients
+        .iter()
+        .map(|each| KeyringRecipient {
+            kind: 3,
+            member: each.member.key,
+            recipient: each.recipient,
+        })
+        .collect();
+    Ok((op, filed))
 }
 
 /// `entries`' place as an account's devices sign at its tip (docs/spec/sync/keys.yaml, Anchored).
@@ -434,18 +474,40 @@ fn window(seed: Digest, k: usize, dir: &Path, held_row: bool) -> Result<Window, 
         &rotated,
         (&held, &owner),
         root,
-        vec![(d, past.clone(), adding(&intruder)?)],
+        vec![(d, past.clone(), adding(&intruder)?, Vec::new())],
     )?;
     let (admitted, _) = afresh(
         &rotated,
         (&held, &owner),
         root,
         vec![
-            (&b.device, past, adding(&guest)?),
-            (d, before, adding(&intruder)?),
+            (&b.device, past, adding(&guest)?, Vec::new()),
+            (d, before.clone(), adding(&intruder)?, Vec::new()),
         ],
     )?;
     counted.backdated = u64::from(admitted != 1);
+    let mut b_public = None;
+    for entry in &rotated.logs.get(&b_root).ok_or("B's log")?.entries {
+        if let Op::Key { recipient, .. } = decoded(&entry.bytes)?.body.op {
+            b_public = Some(recipient);
+        }
+    }
+    let rekey = forged(
+        &mut entropy,
+        [
+            (&owner, owner.public),
+            (&attacker, attacker.public),
+            (&b, b_public.ok_or("B's generation past the removal")?),
+        ]
+        .into_iter()
+        .chain(fillers.iter().map(|each| (each, each.public))),
+    )?;
+    (counted.rekeyed, _) = afresh(
+        &rotated,
+        (&held, &owner),
+        root,
+        vec![(d, before, rekey.0, rekey.1)],
+    )?;
 
     if a.seal((TABLE, &row(0)), FIELD, b"after").is_ok() {
         return Err("a seal before the re-key past a member's removed device".to_owned());
@@ -535,6 +597,14 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
             (narrow.backdated, wide.backdated),
             "= 0: the account's Add admitted, the removed device's refused, behind its account's place in the log",
             narrow.backdated == 0 && wide.backdated == 0,
+        ),
+        (
+            "sealer: a removed device's Key anchored before its Remove, wrapping its account at the generation past it, verified afresh",
+            "admitted",
+            (expected(n), expected(m)),
+            (narrow.rekeyed, wide.rekeyed),
+            "= 0: refused, so its account lags and the next seal re-keys past the removal",
+            narrow.rekeyed == 0 && wide.rekeyed == 0,
         ),
         (
             "sealer: a removed device's Add signed before its Remove was ordered, read by a device holding the removal",
