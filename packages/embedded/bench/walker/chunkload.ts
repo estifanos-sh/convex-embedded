@@ -30,6 +30,7 @@ import { record } from "../../src/lib/record";
 import { Author } from "../../src/sequence/chunk/key";
 import { Writer } from "../../src/sequence/id";
 import { KINDS, type Named } from "../linear/chunkkinds";
+import { Nested } from "./nested";
 
 const create = makeFunctionReference<
   "mutation",
@@ -243,7 +244,8 @@ class Typed {
         return items;
       }
       case "tree": {
-        const roots: Value[] = Array.isArray(value) ? value : [];
+        const outlined = Nested.outline(value);
+        const roots: Value[] = Array.isArray(outlined) ? outlined : [];
         const places: Value[][] = [roots];
         const walk = (nodes: readonly Value[], depth: number): void => {
           for (const node of nodes) {
@@ -256,7 +258,7 @@ class Typed {
         walk(roots, 1);
         const under = places[at(places.length - 1)] ?? roots;
         under.splice(at(under.length), 0, { c, children: [] });
-        return roots;
+        return Nested.flat(roots);
       }
       case "keyed": {
         const tags: Value[] = Array.isArray(held?.tags) ? [...held.tags] : [];
@@ -277,19 +279,8 @@ class Typed {
       case "rich":
         return Array.from(typeof held?.text === "string" ? held.text : "");
       case "list":
+      case "tree":
         return (Array.isArray(value) ? value : []).map((item) => String(record(item)?.c));
-      case "tree": {
-        const out: string[] = [];
-        const walk = (nodes: readonly unknown[]): void => {
-          for (const node of nodes) {
-            const each = record(node);
-            out.push(String(each?.c));
-            if (Array.isArray(each?.children)) walk(each.children);
-          }
-        };
-        walk(Array.isArray(value) ? value : []);
-        return out;
-      }
       case "keyed":
         return [
           ...(Array.isArray(held?.tags) ? held.tags.map(String) : []),

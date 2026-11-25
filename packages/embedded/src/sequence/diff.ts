@@ -11,6 +11,7 @@ import type { Value } from "convex/values";
 
 import { EmbeddedInvalidArgumentError, EmbeddedInvariantError } from "../lib/error";
 import { Fits } from "./fits";
+import { Flat, type Placed } from "./flat";
 import { Id, type Writer } from "./id";
 import { Key } from "./key";
 import { type Change, child, type Edit, minted, type Path } from "./op";
@@ -342,18 +343,20 @@ class Layouts {
   }
 }
 
-/** Whether `key` names a plain field of an item of `item`: not `_id`, `children` or a nested key. */
-const plainKey = (item: Kind | undefined, key: string): boolean =>
+/** Whether `key` names a plain field of an item of `item`: not `_id`, a tree node's `parent` or a
+ * nested key. */
+const plainKey = (item: Kind | undefined, key: string, tree: boolean): boolean =>
   key !== "_id" &&
-  key !== "children" &&
+  !(tree && key === "parent") &&
   (item === undefined || Schema.field(item, key) === undefined);
 
-/** An item's plain fields: its value but `_id`, `children` and the keys its kind declares nested. */
-export function plain(item: Kind | undefined, value: Value): Value {
+/** An item's plain fields: its value but `_id`, a tree node's `parent` and the keys its kind
+ * declares nested. */
+function plain(item: Kind | undefined, tree: boolean, value: Value): Value {
   const fields = Values.object(value);
   const out: { [key: string]: Value } = {};
   if (fields === undefined) return out;
-  for (const [key, held] of Values.entries(fields)) if (plainKey(item, key)) out[key] = held;
+  for (const [key, held] of Values.entries(fields)) if (plainKey(item, key, tree)) out[key] = held;
   return out;
 }
 
@@ -923,8 +926,10 @@ export class Diff {
     if (!fresh) {
       const held = base.map(path);
       const fields = Values.object(written) ?? {};
+      const up = Schema.at(base.kind, path.slice(0, -1));
+      const node = path.length > 0 && up?.kind === "tree";
       const wrote = (key: string): Value | undefined =>
-        Object.hasOwn(fields, key) && plainKey(kind, key) ? fields[key] : undefined;
+        Object.hasOwn(fields, key) && plainKey(kind, key, node) ? fields[key] : undefined;
       const changed: (readonly [string, Change])[] = [];
       for (const key in fields) {
         const after = wrote(key);
@@ -1041,15 +1046,9 @@ export class Diff {
       });
       return nodes;
     }
-    const tree = kind.kind === "tree";
-    const stack: [number, readonly Value[], number][] = [[NONE, written, 0]];
-    for (;;) {
-      const top = stack.pop();
-      if (top === undefined) break;
-      const [parent, items, at] = top;
-      const value = items[at];
-      if (value === undefined) continue;
-      stack.push([parent, items, at + 1]);
+    const ordered: readonly Placed[] =
+      kind.kind === "tree" ? Flat.decode(written) : written.map((value) => [value, undefined]);
+    for (const [value, parent] of ordered) {
       const named = Values.get(value, "_id");
       let id = NONE;
       if (typeof named === "string") {
@@ -1060,8 +1059,7 @@ export class Diff {
         id = item;
       } else if (named !== undefined)
         throw new EmbeddedInvalidArgumentError("an _id is the string a read gave");
-      nodes.push({ id, parent, value });
-      if (tree) stack.push([nodes.length - 1, Values.items(Values.get(value, "children")), 0]);
+      nodes.push({ id, parent: parent ?? NONE, value });
     }
     return nodes;
   }
@@ -1105,7 +1103,7 @@ export class Diff {
     const children = new Children(nodes);
     const shape: Shape = { written: children, kept, parent: parents, reached };
     const value = (node: Node): Value =>
-      Schema.plain(kind) ? node.value : plain(item, node.value);
+      Schema.plain(kind) ? node.value : plain(item, tree, node.value);
     const layouts = new Layouts(lists, nodes, shape);
     const minted = new Map<number, Id>();
     const placedUnder = new Map<number, number>();

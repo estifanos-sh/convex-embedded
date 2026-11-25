@@ -266,7 +266,8 @@ impl Forest {
             nodes: Vec::new(),
             roots: Vec::new(),
         };
-        for node in Values::items(value) {
+        let value = crate::nested::nested(value);
+        for node in Values::items(&value) {
             let at = forest.add(node);
             forest.roots.push(at);
         }
@@ -373,7 +374,7 @@ fn tree(value: &Value, params: [u32; 4], fresh: Fresh<'_>, edit: Edit<'_>) -> Va
             list.insert(place, at);
         }
     }
-    forest.write(&forest.roots.clone())
+    crate::nested::flat(&forest.write(&forest.roots.clone()))
 }
 
 fn toggle(value: &Value, member: u32) -> Value {

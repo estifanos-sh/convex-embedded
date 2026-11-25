@@ -192,8 +192,9 @@ fn node(v: usize, children: Vec<Value>) -> Value {
     Value::Object(node)
 }
 
-fn roots(value: Value) -> Out<Vec<Value>> {
-    match value {
+/// A tree's view as the laws edit it, each node holding its children.
+fn roots(value: &Value) -> Out<Vec<Value>> {
+    match crate::nested::nested(value) {
         Value::Array(roots) => Ok(roots),
         _ => Err("a tree that reads as no array".to_owned()),
     }
@@ -233,11 +234,13 @@ fn written_by(field: &mut Containers) -> Out<(u64, u64, u64)> {
 fn places(n: usize) -> Out<Placed> {
     let mut field = seeded(
         tree(),
-        &Value::Array((0..n).map(|at| node(at, Vec::new())).collect()),
+        &crate::nested::flat(&Value::Array(
+            (0..n).map(|at| node(at, Vec::new())).collect(),
+        )),
     )?;
-    let mut roots = roots(field.read().map_err(held)?)?;
+    let mut roots = roots(&field.read().map_err(held)?)?;
     roots.insert(n / 2, node(n, Vec::new()));
-    placed(&mut field, &Value::Array(roots))
+    placed(&mut field, &crate::nested::flat(&Value::Array(roots)))
 }
 
 /// A list of `2k` plain values; another writer drops its first `k`, then a record authored before
@@ -286,14 +289,14 @@ fn appended(n: usize) -> Out<(u64, u64, u64)> {
 fn moved(subtree: usize) -> Out<Placed> {
     let children = (0..subtree).map(|at| node(at + 2, Vec::new())).collect();
     let value = Value::Array(vec![node(0, children), node(1, Vec::new())]);
-    let mut field = seeded(tree(), &value)?;
-    let mut roots = roots(field.read().map_err(held)?)?;
+    let mut field = seeded(tree(), &crate::nested::flat(&value))?;
+    let mut roots = roots(&field.read().map_err(held)?)?;
     let first = roots.remove(0);
     let Some(Value::Object(second)) = roots.first_mut() else {
         return Err("a second root".to_owned());
     };
     second.insert("children", Value::Array(vec![first]));
-    placed(&mut field, &Value::Array(roots))
+    placed(&mut field, &crate::nested::flat(&Value::Array(roots)))
 }
 
 /// A list of 100 plain values, then `n` values inserted one write each after the last one

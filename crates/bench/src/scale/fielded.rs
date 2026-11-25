@@ -588,10 +588,10 @@ fn marked(at: usize) -> Value {
 }
 
 fn node(at: usize) -> Value {
-    Value::Object(Object::from([
-        ("children".to_owned(), Value::Array(Vec::new())),
-        (LABEL.to_owned(), Value::String(format!("item {at}"))),
-    ]))
+    Value::Object(Object::from([(
+        LABEL.to_owned(),
+        Value::String(format!("item {at}")),
+    )]))
 }
 
 fn over(item: &mut Value, fresh: Value) {

@@ -68,20 +68,12 @@ const memberKey = (value: Value): string => Key.text(value);
 
 const own = (item: Value | undefined): string => {
   const fields = Values.object(item ?? null);
-  if (fields === undefined) return Key.text(["plain", item ?? null]);
-  const { children: held, ...rest } = fields;
-  const shape = Array.isArray(held) ? [] : held === undefined ? [0] : [1, held];
-  return Key.text(["object", rest, shape]);
-};
-
-const children = (item: Value | undefined): Value[] | undefined => {
-  const held = Values.object(item ?? null)?.children;
-  return Array.isArray(held) ? held : undefined;
+  return fields === undefined ? Key.text(["plain", item ?? null]) : Key.text(["object", fields]);
 };
 
 /** {@link Rendered} */
 export class Cuts {
-  /** {@link Spliced}: a kept node's own cuts first, at its index before, then each splice, last first. */
+  /** {@link Spliced}: each splice, last first. */
   static spliced(
     this: void,
     path: readonly (string | number)[],
@@ -91,12 +83,6 @@ export class Cuts {
     const from = Array.isArray(before) ? before : [];
     const to = Array.isArray(after) ? after : [];
     const kept = new Kept(from.map(own), to.map(own)).pairs;
-    const out: Cut[] = [];
-    for (const [i, j] of kept) {
-      const [held, next] = [children(from[i]), children(to[j])];
-      if (held !== undefined && next !== undefined)
-        out.push(...Cuts.spliced([...path, i, "children"], held, next));
-    }
     const hunks: Cut[] = [];
     let [i0, j0] = [-1, -1];
     for (const [i1, j1] of [...kept, [from.length, to.length] as const]) {
@@ -110,7 +96,7 @@ export class Cuts {
         });
       [i0, j0] = [i1, j1];
     }
-    return [...out, ...hunks.reverse()];
+    return hunks.reverse();
   }
 
   static steps(this: void, path: Path): string[] {

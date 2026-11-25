@@ -394,7 +394,7 @@ export class FieldHeads {
     const { id, make } = await this.#kinds("beside", "page");
     const a = await make();
     const text = (body: string): Value => ({ text: body, marks: [] });
-    const block = (body: string): Value => ({ type: "p", content: text(body), children: [] });
+    const block = (body: string): Value => ({ type: "p", content: text(body) });
     const page = (held: Author, title: string, first: string, added: readonly string[]): Value => {
       const { blocks = [] } = held.fold.value(undefined) as { blocks?: Record<string, Value>[] };
       const [head, ...rest] = blocks;
@@ -735,7 +735,7 @@ export class FieldHeads {
     ])[] = [
       ["doc key", "map", { a: 1, b: 2 }, () => ({ a: 2, b: 2 }), () => ({ a: 3, b: 2 })],
       ["cell", "nested", { cell: "logged" }, () => ({ cell: "plain" }), () => ({ cell: "record" })],
-      ["tree node key", "nested", { tree: [{ v: 1, children: [] }] }, tree(2), tree(3)],
+      ["tree node key", "nested", { tree: [{ v: 1 }] }, tree(2), tree(3)],
     ];
     for (const adoptedFirst of [false, true])
       for (const [label, field, logged, plain, written] of cases)

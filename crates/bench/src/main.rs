@@ -40,6 +40,8 @@ mod mdns;
 #[cfg(not(target_arch = "wasm32"))]
 mod memory;
 mod merge;
+#[cfg(not(target_arch = "wasm32"))]
+mod nested;
 mod scale;
 
 /// The store key every store the bench opens is sealed under (docs/spec/storage/cipher.md, Key),

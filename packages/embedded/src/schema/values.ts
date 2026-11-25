@@ -167,16 +167,25 @@ function list(item: GenericValidator): EmbeddedValue<VArray<unknown[], GenericVa
 }
 
 /**
- * A collaborative tree: an array of objects, each carrying `_id` and its `children`, nested the
- * same way. A node that changes parent or place among its siblings is a move.
+ * A collaborative tree: one array of nodes in pre-order, each carrying its `_id` and, but a root,
+ * the `_id` of its `parent`. A write may name a parent it places new by that node's index in the
+ * array. A node that changes parent or place among its siblings is a move.
  *
  * @param node The node validator, an object.
  */
 function tree<T extends VObject<Record<string, unknown>, PropertyValidators>>(
   node: T,
-): EmbeddedValue<VArray<(T["type"] & { _id?: string; children: unknown[] })[], GenericValidator>> {
+): EmbeddedValue<
+  VArray<(T["type"] & { _id?: string; parent?: string | number })[], GenericValidator>
+> {
+  if (Object.hasOwn(node.fields, "parent"))
+    throw new EmbeddedDefinitionError("e.tree's node declares `parent`, which names its parent");
   const validator = v.array(
-    v.object({ ...node.fields, _id: v.optional(v.string()), children: v.array(v.any()) }),
+    v.object({
+      ...node.fields,
+      _id: v.optional(v.string()),
+      parent: v.optional(v.union(v.string(), v.number())),
+    }),
   );
   const shape: Shape = Object.freeze({ kind: "tree", item: mapOf(node) });
   return annotate(validator, {

@@ -3,8 +3,8 @@
  * ({@link FitsLaw}): its Convex JSON at most `documentBytes`, measured as
  * `JSON.stringify(convexToJson(value))` writes it, each object at most `objectFields` fields and
  * each array at most `arrayItems` items. A list item or tree node the write places renders with the
- * `_id` it mints, and a node with its `children`, so both count where the written value leaves them
- * out. Walked without recursion and stopped at the first bound crossed, so an oversized value costs
+ * `_id` it mints, which counts where the written value leaves it out, and a node naming its parent
+ * by its index in the write renders that parent's `_id`. Walked without recursion and stopped at the first bound crossed, so an oversized value costs
  * the bound, not its size. A field's lists and trees together place at most `arrayItems` items
  * ({@link Items}), counted in the same walk. `crates/sequence/src/fits.rs` measures the same.
  */
@@ -18,8 +18,8 @@ import type { Fits as FitsLaw, Items } from "../../../../docs/spec/runtime/limit
 
 /** `,"_id":"…"`: a comma, the quoted key and its colon, and 34 base64url characters quoted. */
 const ID = 1 + 5 + 1 + 36;
-/** `,"children":[]`. */
-const CHILDREN = 1 + 10 + 1 + 2;
+/** An `_id` as a string value: 34 base64url characters. */
+const PARENT = "_".repeat(ID - 1 - 5 - 1 - 2);
 
 export const refuse = (message: string): never => {
   throw new EmbeddedInadmissibleError("limitExceeded", { message });
@@ -30,11 +30,11 @@ export class Fits {
   static check(kind: Kind, written: Value): void {
     let bytes = 0;
     let placed = 0;
-    const stack: [Value, Kind | undefined][] = [[written, kind]];
+    const stack: [Value, Kind | undefined, boolean][] = [[written, kind, false]];
     for (;;) {
       const top = stack.pop();
       if (top === undefined) return;
-      const [value, at] = top;
+      const [value, at, node] = top;
       bytes += Fits.#node(value);
       if (Array.isArray(value)) {
         if (value.length > LIMITS.arrayItems)
@@ -54,26 +54,21 @@ export class Fits {
               bytes += ID;
               count++;
             }
-            if (tree && fields.children === undefined) {
-              bytes += CHILDREN;
-              count++;
-            }
             if (count > LIMITS.objectFields) Fits.#fields();
           }
-          stack.push([held, tree ? at : item]);
+          stack.push([held, item, tree]);
         }
       } else {
         const fields = Values.object(value);
         if (fields !== undefined) {
           const entries = Values.entries(fields);
           if (entries.length > LIMITS.objectFields) Fits.#fields();
-          for (const [key, field] of entries) {
-            // A tree's node is visited under the tree's kind: its `children` are the tree's.
-            let nested: Kind | undefined;
-            if (at?.kind === "tree") nested = key === "children" ? at : Schema.field(at.item, key);
-            else nested = at === undefined ? undefined : Schema.field(at, key);
-            stack.push([field, nested]);
-          }
+          for (const [key, field] of entries)
+            stack.push(
+              node && key === "parent" && typeof field === "number"
+                ? [PARENT, undefined, false]
+                : [field, at === undefined ? undefined : Schema.field(at, key), false],
+            );
         }
       }
       if (bytes > LIMITS.documentBytes)

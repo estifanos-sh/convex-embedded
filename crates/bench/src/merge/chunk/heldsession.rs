@@ -193,16 +193,32 @@ fn item_of(value: &Value) -> Option<u32> {
     }
 }
 
+/// A tree's nodes as a view shows them, in pre-order.
 fn tree_items(nodes: &[Value], out: &mut Vec<u32>) {
     for node in nodes {
-        if let Value::Object(fields) = node {
-            if let Some(Value::Int64(v)) = fields.get("v") {
-                out.push(u32::try_from(*v).unwrap_or(0));
-            }
-            if let Some(Value::Array(children)) = fields.get("children") {
-                tree_items(children, out);
-            }
+        if let Value::Object(fields) = node
+            && let Some(Value::Int64(v)) = fields.get("v")
+        {
+            out.push(u32::try_from(*v).unwrap_or(0));
         }
+    }
+}
+
+/// A view as the gates edit it: a tree's nodes each holding its children.
+fn shaped(name: &str, view: &Value) -> Value {
+    if name == "tree" {
+        crate::nested::nested(view)
+    } else {
+        view.clone()
+    }
+}
+
+/// An edited view as the engines take it: a tree's nodes each naming its parent.
+fn written_as(name: &str, written: Value) -> Value {
+    if name == "tree" {
+        crate::nested::flat(&written)
+    } else {
+        written
     }
 }
 
@@ -243,7 +259,7 @@ fn author(
     taking: Option<u32>,
 ) -> Out<(Option<i64>, Effect)> {
     let mut effect = Effect::default();
-    let view = field.read().map_err(held)?;
+    let view = shaped(name, &field.read().map_err(held)?);
     let undoing = mix.undo && taking.is_some() && random.below(2) == 0;
     let written = match (name, view) {
         ("list" | "tree" | "set", Value::Array(mut values)) if undoing => {
@@ -403,7 +419,7 @@ fn author(
     };
     let version = field.sequence();
     let counter = field
-        .write(&written, version, 0, Mutation::default())
+        .write(&written_as(name, written), version, 0, Mutation::default())
         .map_err(held)?;
     Ok((counter, effect))
 }
@@ -1790,7 +1806,7 @@ fn dangling(name: &str) -> Out<Json> {
     field
         .place((0, writer(0)), counter, 1, 1, &rows)
         .map_err(held)?;
-    let placed = field.read().map_err(held)?;
+    let placed = shaped(name, &field.read().map_err(held)?);
     let leaf = |v: i64| {
         let mut node = Object::with_capacity(2);
         node.insert("children", Value::Array(Vec::new()));
@@ -1815,7 +1831,7 @@ fn dangling(name: &str) -> Out<Json> {
     };
     let version = field.sequence();
     let own = field
-        .write(&written, version, 0, Mutation::default())
+        .write(&written_as(name, written), version, 0, Mutation::default())
         .map_err(held)?
         .ok_or("an own record")?;
     let shown = field.read().map_err(held)?;
@@ -2210,12 +2226,12 @@ fn window_row(name: &str) -> Out<Json> {
     let write = |field: &mut Field, value: Value| -> Out<i64> {
         let version = field.sequence();
         field
-            .write(&value, version, 0, Mutation::default())
+            .write(&written_as(name, value), version, 0, Mutation::default())
             .map_err(held)?
             .ok_or_else(|| "a record".to_owned())
     };
     let shown = |field: &mut Field| -> Out<Vec<Value>> {
-        match field.read().map_err(held)? {
+        match shaped(name, &field.read().map_err(held)?) {
             Value::Array(items) => Ok(items),
             _ => Err("an array".to_owned()),
         }
@@ -2299,7 +2315,7 @@ fn window_row(name: &str) -> Out<Json> {
                 .collect(),
         ))
     };
-    let expected = bare(&Ok(Value::Array(left)));
+    let expected = bare(&Ok(written_as(name, Value::Array(left))));
     Ok(json!({
         "held": "window",
         "kind": name,
@@ -2599,7 +2615,7 @@ fn hot(records: usize) -> Out<Json> {
         let version = field.sequence();
         field
             .write(
-                &Value::Array(vec![node(0, children.to_vec())]),
+                &written_as("tree", Value::Array(vec![node(0, children.to_vec())])),
                 version,
                 0,
                 Mutation::default(),
@@ -2651,7 +2667,7 @@ fn hot(records: usize) -> Out<Json> {
     }
     let member = peers.first_mut().ok_or("a member")?;
     let widest = member.containers()?.folds.widest;
-    let view = member.field.read().map_err(held)?;
+    let view = shaped("tree", &member.field.read().map_err(held)?);
     let shown = match &view {
         Value::Array(roots) => match roots.first() {
             Some(Value::Object(root)) => match root.get("children") {

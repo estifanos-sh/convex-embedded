@@ -11,12 +11,13 @@ import type { Value } from "convex/values";
 import { EmbeddedInvalidArgumentError, EmbeddedInvariantError } from "../../lib/error";
 import type { Fold } from "../../sequence/chunk/fold";
 import { ItemId } from "../../sequence/chunk/items";
+import { Flat } from "../../sequence/flat";
 import type { Standing, Written } from "../../sequence/chunk/tree";
 import { Values } from "../../sequence/values";
 import type { Diff } from "../../../../../docs/spec/fields/kinds.yaml";
 
-/** A node of the head's value: its id's text, its value without `_id` and `children`, its
- * parent's id text (the root's ""), its place in pre-order and its level. */
+/** A node of the head's value: its id's text, its value without `_id` and `parent`, its place in
+ * pre-order and its level. */
 interface Was {
   readonly id: string;
   readonly value: Value;
@@ -25,7 +26,7 @@ interface Was {
 }
 
 /** A node of the handler's value: the id its `_id` names (none for a new node), its value
- * without `_id` and `children`, its parent and its children. */
+ * without `_id` and `parent`, its parent and its children. */
 interface Now {
   readonly id: ItemId | undefined;
   readonly value: Value;
@@ -43,8 +44,8 @@ export class Subtrees {
   readonly #taken = new Set<Now>();
 
   constructor(old: Value, now: Value) {
-    this.#old(Subtrees.#items(old, "a tree's value is an array"), ROOT, 1);
-    this.#roots = this.#now(Subtrees.#items(now, "a tree's value is an array"), undefined);
+    this.#old(Subtrees.#items(old, "a tree's value is an array"));
+    this.#roots = Subtrees.#now(Subtrees.#items(now, "a tree's value is an array"));
     const arrays: [string | undefined, Now | undefined, readonly Now[]][] = [
       [ROOT, undefined, this.#roots],
     ];
@@ -134,26 +135,27 @@ export class Subtrees {
     if (parent !== undefined) this.#take(parent);
   }
 
-  #old(nodes: readonly Value[], parent: string, level: number): void {
-    const ids: string[] = [];
+  /** The head's nodes, rendered in pre-order, each naming its parent but a root. */
+  #old(nodes: readonly Value[]): void {
     for (const node of nodes) {
       const fields = Values.object(node);
       const id = fields?._id;
       if (fields === undefined || typeof id !== "string")
         throw new EmbeddedInvariantError("chunked: a tree's node with no _id");
-      ids.push(id);
+      const parent = typeof fields.parent === "string" ? fields.parent : ROOT;
+      const level = parent === ROOT ? 1 : (this.#was.get(parent)?.level ?? 0) + 1;
       this.#was.set(id, { id, value: Subtrees.#own(fields), at: this.#was.size, level });
-      this.#old(
-        Subtrees.#items(fields.children ?? [], "a tree node's children are an array"),
-        id,
-        level + 1,
-      );
+      const siblings = this.#under.get(parent);
+      if (siblings === undefined) this.#under.set(parent, [id]);
+      else siblings.push(id);
     }
-    this.#under.set(parent, ids);
   }
 
-  #now(nodes: readonly Value[], parent: Now | undefined): Now[] {
-    return nodes.map((node) => {
+  /** The handler's nodes as roots, each holding its children in the write's order. */
+  static #now(nodes: readonly Value[]): Now[] {
+    const roots: Now[] = [];
+    const placed: Now[] = [];
+    for (const [node, at] of Flat.decode(nodes)) {
       const fields = Values.object(node);
       if (fields === undefined)
         throw new EmbeddedInvalidArgumentError("an object list's item is an object");
@@ -165,21 +167,18 @@ export class Subtrees {
           throw new EmbeddedInvalidArgumentError(`an _id the field does not hold: ${named}`);
       } else if (named !== undefined)
         throw new EmbeddedInvalidArgumentError("an _id is the string a read gave");
+      const parent = at === undefined ? undefined : placed[at];
       const out: Now = { id, value: Subtrees.#own(fields), parent, children: [] };
-      out.children.push(
-        ...this.#now(
-          Subtrees.#items(fields.children ?? [], "a tree node's children are an array"),
-          out,
-        ),
-      );
-      return out;
-    });
+      placed.push(out);
+      (parent === undefined ? roots : parent.children).push(out);
+    }
+    return roots;
   }
 
   static #own(fields: Readonly<Record<string, Value | undefined>>): Value {
     const value: Record<string, Value> = {};
     for (const [key, held] of Object.entries(fields))
-      if (held !== undefined && key !== "_id" && key !== "children") value[key] = held;
+      if (held !== undefined && key !== "_id" && key !== "parent") value[key] = held;
     return value;
   }
 

@@ -2,8 +2,8 @@
 //! (docs/spec/runtime/limits/fields.yaml, Fits): its Convex JSON at most `documentBytes`, measured as
 //! `JSON.stringify(convexToJson(value))` writes it, each object at most `objectFields` fields and
 //! each array at most `arrayItems` items. A list item or tree node the write places renders with
-//! the `_id` it mints, and a node with its `children`, so both count where the written value leaves
-//! them out. Walked without recursion and stopped at the first bound crossed, so an oversized value
+//! the `_id` it mints, which counts where the written value leaves it out, and a node naming its
+//! parent by its index in the write renders that parent's `_id`. Walked without recursion and stopped at the first bound crossed, so an oversized value
 //! costs the bound, not its size. A field's lists and trees together place at most `arrayItems`
 //! items (docs/spec/runtime/limits/fields.yaml, Items), counted in the same walk. `packages/embedded/src/sequence/fits.ts` measures the same.
 
@@ -16,8 +16,6 @@ use crate::schema::Kind;
 
 /// `,"_id":"…"`: a comma, the quoted key and its colon, and 34 base64url characters quoted.
 const ID: usize = 1 + 5 + 1 + 36;
-/// `,"children":[]`.
-const CHILDREN: usize = 1 + 10 + 1 + 2;
 
 /// A double's shortest digits, written into a fixed buffer: sizing a value allocates nothing.
 struct Digits {
@@ -49,6 +47,7 @@ enum Visit<'v, 'k> {
         items: &'v Vec<Value>,
         left: usize,
         kind: Option<&'k Kind>,
+        nodes: bool,
     },
 }
 
@@ -56,13 +55,19 @@ impl Fits {
     /// Refuses `written` past a bound, `limitExceeded`, naming the bound.
     pub fn check(kind: &Kind, written: &Value) -> Result<(), Error> {
         let mut fits = Self { bytes: 0 };
+        let parent = Value::String("_".repeat(ID - 1 - 5 - 1 - 2));
         let mut placed = 0usize;
         let mut stack: Vec<Visit<'_, '_>> = Vec::new();
         let mut first = Some(Visit::Value(written, Some(kind)));
         while let Some(visit) = first.take().or_else(|| stack.pop()) {
-            let (value, kind) = match visit {
-                Visit::Value(value, kind) => (value, kind),
-                Visit::Items { items, left, kind } => {
+            let (value, kind, node) = match visit {
+                Visit::Value(value, kind) => (value, kind, false),
+                Visit::Items {
+                    items,
+                    left,
+                    kind,
+                    nodes,
+                } => {
                     let Some(at) = left.checked_sub(1) else {
                         continue;
                     };
@@ -70,8 +75,9 @@ impl Fits {
                         items,
                         left: at,
                         kind,
+                        nodes,
                     });
-                    (&items[at], kind)
+                    (&items[at], kind, nodes)
                 }
             };
             fits.bytes += Self::node(value);
@@ -98,10 +104,6 @@ impl Fits {
                                 fits.bytes += ID;
                                 fields += 1;
                             }
-                            if tree && !object.contains_key("children") {
-                                fits.bytes += CHILDREN;
-                                fields += 1;
-                            }
                             if object.len() + fields > Limits::OBJECT_FIELDS {
                                 return Err(Self::fields());
                             }
@@ -110,7 +112,8 @@ impl Fits {
                     stack.push(Visit::Items {
                         items,
                         left: items.len(),
-                        kind: if tree { kind } else { item },
+                        kind: item,
+                        nodes: tree,
                     });
                 }
                 Value::Object(object) => {
@@ -118,14 +121,11 @@ impl Fits {
                         return Err(Self::fields());
                     }
                     for (key, field) in object {
-                        // A tree's node is visited under the tree's kind: its `children` are the tree's.
-                        let nested = match kind {
-                            Some(Kind::Tree(_)) if key == "children" => kind,
-                            Some(Kind::Tree(item)) => item.field(key),
-                            Some(kind) => kind.field(key),
-                            None => None,
-                        };
-                        stack.push(Visit::Value(field, nested));
+                        if node && key == "parent" && matches!(field, Value::Float64(_)) {
+                            stack.push(Visit::Value(&parent, None));
+                        } else {
+                            stack.push(Visit::Value(field, kind.and_then(|kind| kind.field(key))));
+                        }
                     }
                 }
                 _ => {}

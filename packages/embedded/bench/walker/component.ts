@@ -74,6 +74,7 @@ import { e } from "../../src/schema/values";
 import { Heads } from "../../src/server/heads";
 import { Registers } from "../../src/component/sequenced/keyed";
 import { Routes } from "../../src/component/sequenced/route";
+import { Nested } from "./nested";
 import { Store as Docs } from "./store";
 import { Installation } from "../../src/server/installation";
 import type { Pushed as Record0 } from "../../src/server/batch";
@@ -2561,18 +2562,22 @@ const COSTED: Readonly<Record<string, Costed>> = {
   tree: {
     kind: { kind: "tree", item: { kind: "map", fields: [] } },
     seed: (n) =>
-      Array.from({ length: Math.max(1, Math.floor(n / 10)) }, (_, root) => ({
-        v: `root ${root}`,
-        children: objects(9, root * 9).map((child) => ({ ...fielded(child), children: [] })),
-      })),
+      Nested.flat(
+        Array.from({ length: Math.max(1, Math.floor(n / 10)) }, (_, root) => ({
+          v: `root ${root}`,
+          children: objects(9, root * 9).map((child) => ({ ...fielded(child), children: [] })),
+        })),
+      ),
     edit: (value, mark) => {
-      const roots = arrayed(value);
+      const roots = arrayed(Nested.outline(value));
       const mid = Math.floor(roots.length / 2);
-      return roots.map((root, at) => {
-        if (at !== mid) return root;
-        const node = fielded(root);
-        return { ...node, children: midst(arrayed(node.children), { v: mark, children: [] }) };
-      });
+      return Nested.flat(
+        roots.map((root, at) => {
+          if (at !== mid) return root;
+          const node = fielded(root);
+          return { ...node, children: midst(arrayed(node.children), { v: mark, children: [] }) };
+        }),
+      );
     },
   },
   set: {
@@ -2765,23 +2770,23 @@ const RACED: Readonly<Record<string, Raced>> = {
   },
   tree: {
     kind: { kind: "tree", item: { kind: "map", fields: [] } },
-    seed: [node("p", [node("x")]), node("q")],
+    seed: Nested.flat([node("p", [node("x")]), node("q")]),
     a: (value) => {
-      const [p, q] = arrayed(value).map(fielded);
+      const [p, q] = arrayed(Nested.outline(value)).map(fielded);
       const x = arrayed(p?.children)[0];
       if (p === undefined || q === undefined || x === undefined) return value;
-      return [
+      return Nested.flat([
         { ...p, children: [] },
         { ...q, children: [x] },
-      ];
+      ]);
     },
     b: (value) => {
-      const [p, q] = arrayed(value).map(fielded);
+      const [p, q] = arrayed(Nested.outline(value)).map(fielded);
       const x = arrayed(p?.children)[0];
       if (p === undefined || q === undefined || x === undefined) return value;
-      return [{ ...p, children: [] }, q, x];
+      return Nested.flat([{ ...p, children: [] }, q, x]);
     },
-    last: (value) => arrayed(named(value, "q").children).length === 1,
+    last: (value) => arrayed(named(Nested.outline(value), "q").children).length === 1,
   },
   map: {
     kind: { kind: "map", fields: [["tally", { kind: "count" }]] },

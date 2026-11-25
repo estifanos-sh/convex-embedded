@@ -1206,19 +1206,16 @@ export class FieldLog {
       ["map", { a: 1 }, { a: 2, b: 3 }, { b: 3 }],
       [
         "nested",
-        { list: [{ n: 1, v: 1 }], cell: "x", tree: [{ v: 1, children: [] }] },
+        { list: [{ n: 1, v: 1 }], cell: "x", tree: [{ v: 1 }] },
         {
           list: [
             { n: 1, v: 1 },
             { n: 2, v: 2 },
           ],
           cell: "y",
-          tree: [
-            { v: 1, children: [] },
-            { v: 2, children: [] },
-          ],
+          tree: [{ v: 1 }, { v: 2 }],
         },
-        { list: [{ n: 3, v: 3 }], cell: 7, tree: [{ v: 3, children: [] }] },
+        { list: [{ n: 3, v: 3 }], cell: 7, tree: [{ v: 3 }] },
       ],
     ];
     const run = this.#run("kinds");

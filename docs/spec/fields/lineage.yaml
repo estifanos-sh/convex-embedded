@@ -16,12 +16,11 @@ FieldRef:
 
 Row:
   rule: >-
-    An id in a collaborative value (a `v.id` in a cell, list, set, nested object or node's
-    `children`) is written into the record's bytes as its row's lineage id, and bytes never change.
-    The `children` of a node of a tree the schema declares hold nodes of its own shape, which its
-    validator types `v.array(v.any())` for no validator names itself, so each walk of a value's ids,
-    the device's and the deployment's alike, reads them by the declared kind; no other `children`
-    is a tree's.
+    An id in a collaborative value (a `v.id` in a cell, list, set, nested object or tree node) is
+    written into the record's bytes as its row's lineage id, and bytes never change. A tree's nodes
+    are one flat array of the node's shape, so each walk of a value's ids, the device's and the
+    deployment's alike, reads them by the declared kind; a node's `parent` names a node, never a
+    row, and is translated as the node's `_id` is.
   from: [FieldRef]
   checked: [owners, idwalk]
 

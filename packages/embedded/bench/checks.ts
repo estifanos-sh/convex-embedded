@@ -822,7 +822,6 @@ type Report =
       errors: string[];
       /** The first archive that matched no image the device showed. */
       sample: string | undefined;
-      bounded: number;
       /** Each record whose after-image an archive matched: a Head or a rejection. */
       struck: number[];
       /** Every marker an archive that matched holds, as typed. */
@@ -1274,7 +1273,6 @@ async function device(index: number): Promise<void> {
    * Writes the device's own run refused as crossing a Convex bound, as the deployment would.
    * See {@link Foreign}.
    */
-  let bounded = 0;
   const typeAll = async (startedAt: number) => {
     const born: [number, number][] = [];
     const removed: number[] = [];
@@ -1344,10 +1342,7 @@ async function device(index: number): Promise<void> {
               rows.push({ record, field, row: row as Record<string, unknown> });
             },
             (error: unknown) => {
-              // The mix nests a tree past Convex's 16 levels now and then: input the deployment
-              // refuses too, so a refusal of it is the product's answer, not a failure.
-              if (String(error).includes("too nested")) bounded += 1;
-              else errors.push(String(error).slice(0, 200));
+              errors.push(String(error).slice(0, 200));
             },
           ),
         );
@@ -1519,7 +1514,6 @@ async function device(index: number): Promise<void> {
       unmatched,
       errors,
       sample,
-      bounded,
       struck,
       kept: [...kept],
     });
@@ -2247,7 +2241,6 @@ async function parent(): Promise<void> {
       errors: [...typed[index]!.errors, ...report.errors].slice(0, 3),
       localErrors: typed[index]!.errors.length,
       readErrors: report.errors.length,
-      bounded: report.bounded,
       inflight: settled[index]!.inflight,
       fault: settled[index]!.idle ? undefined : settled[index]!.fault,
       ...(settled[index]!.idle ? {} : { state: settled[index]!.state }),

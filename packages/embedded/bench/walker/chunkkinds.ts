@@ -38,6 +38,7 @@ import { type Kind, Schema } from "../../src/sequence/schema";
 import { Values } from "../../src/sequence/values";
 import { Random } from "./chunk";
 import { DEPLOYMENT, fnv, hex } from "./chunklists";
+import { Nested } from "./nested";
 
 /** Small, so chunks re-key and split and keyed chunks split. */
 const BOUND: Bound = { bytes: 160, chars: 24, runs: Fold.RUNS };
@@ -416,12 +417,12 @@ const treed = (
   levels: number,
   fresh: () => number,
 ): Value => {
-  const roots = Values.items(copy(value ?? [])).slice();
+  const roots = Values.items(Nested.outline(copy(value ?? []))).slice();
   const all = paths(roots, [], []);
   const r = random.next();
   if (all.length === 0 || r < 0.35) {
     hung(random, roots, { a: 0, children: [], n: fresh() }, levels);
-    return roots;
+    return Nested.flat(roots);
   }
   const path = all[random.below(all.length)] ?? [];
   const under = siblings(roots, path.slice(0, -1));
@@ -431,7 +432,7 @@ const treed = (
     const [node] = under.splice(at, 1);
     hung(random, roots, node ?? null, levels);
   } else under[at] = { ...fields(under[at]), a: random.below(5) };
-  return roots;
+  return Nested.flat(roots);
 };
 
 /** An object with one of its keys changed, a nested container's key omitted or written again. */
@@ -533,7 +534,7 @@ const shown = (kind: Kind, value: Value | undefined): Value | undefined => {
           out[key] = key === "children" ? Values.items(held).map(strip) : held;
       return out;
     };
-    return Values.items(value).map(strip);
+    return Values.items(kind.kind === "tree" ? Nested.outline(value) : value).map(strip);
   }
   return value;
 };

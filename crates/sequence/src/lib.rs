@@ -15,6 +15,7 @@ mod diff;
 mod dir;
 mod error;
 mod fits;
+mod flat;
 pub mod fold;
 mod id;
 mod key;

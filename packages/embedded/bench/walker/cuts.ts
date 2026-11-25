@@ -9,6 +9,7 @@ import type { Value } from "convex/values";
 import { type Cut, Cuts } from "../../src/component/sequenced/cut";
 import { Kept } from "../../src/component/sequenced/kept";
 import { EmbeddedInvariantError } from "../../src/lib/error";
+import { Nested } from "./nested";
 import type { Spliced } from "../../../../docs/spec/fields/log.yaml";
 
 interface Counts {
@@ -23,12 +24,9 @@ interface Counts {
 
 type Case = (n: number, draw: () => number) => readonly [Value[], Value[]];
 
-const row = (id: string, children?: Value): Value =>
-  children === undefined
-    ? { _id: id, text: `text of ${id}` }
-    : { _id: id, text: `text of ${id}`, children };
-const rows = (n: number, tag: string, children?: Value): Value[] =>
-  Array.from({ length: n }, (_, at) => row(`${tag}${at}`, children));
+const row = (id: string): Value => ({ _id: id, text: `text of ${id}` });
+const rows = (n: number, tag: string): Value[] =>
+  Array.from({ length: n }, (_, at) => row(`${tag}${at}`));
 const letters = (n: number, draw: () => number): Value[] =>
   Array.from({ length: n }, () => `k${Math.floor(draw() * 16)}`);
 
@@ -53,8 +51,6 @@ const cases: readonly (readonly [string, Case])[] = [
       return [before, before.map((item, at) => (at === n >> 1 ? row("new") : item))];
     },
   ],
-  ["children gained", (n) => [rows(n, "a"), rows(n, "a", [])]],
-  ["children changed", (n) => [rows(n, "a", 1), rows(n, "a", [1])]],
   ["all replaced", (n) => [rows(n, "a"), rows(n, "b")]],
   ["reversed", (n) => [rows(n, "a"), rows(n, "a").reverse()]],
   [
@@ -77,7 +73,7 @@ const cases: readonly (readonly [string, Case])[] = [
   ],
   ["repeated keys rewritten", (n, draw) => [letters(n, draw), letters(n, draw)]],
   [
-    "nested children",
+    "tree nodes moved and set",
     (n) => {
       const after = tree(n, "a");
       let node = after[0];
@@ -88,7 +84,7 @@ const cases: readonly (readonly [string, Case])[] = [
       if (node !== undefined) node.text = "rewritten";
       const held = after[1]?.children ?? [];
       held.push(...held.splice(0, 1), leaf("added"));
-      return [tree(n, "a"), after];
+      return [Nested.flat(tree(n, "a")), Nested.flat(after)];
     },
   ],
 ];
@@ -120,12 +116,7 @@ export class CutCost {
   }
 
   static #items(this: void, value: Value): number {
-    if (!Array.isArray(value)) return 0;
-    let items = value.length;
-    for (const item of value)
-      if (typeof item === "object" && item !== null && "children" in item)
-        items += CutCost.#items(item.children ?? null);
-    return items;
+    return Array.isArray(value) ? value.length : 0;
   }
 
   static run(n: number, build: Case): Counts {
@@ -168,7 +159,6 @@ export class CutCost {
         ["splices", "splices", () => Infinity],
       ] as const;
       for (const [gate, unit, most] of gates) {
-        if (gate === "work" && name === "nested children") continue;
         const [at, atM] = [small[gate], large[gate]];
         const pass = at <= most(small) && atM <= most(large);
         const bound =

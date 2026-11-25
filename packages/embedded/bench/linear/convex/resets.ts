@@ -37,7 +37,7 @@ export const seed = replicated.mutation({
       map: { a: n },
       nested: {
         list: Array.from({ length: items }, (_, at) => ({ n, v: at + 1 })),
-        tree: [{ v: n, children: [{ v: n + 1, children: [] }] }],
+        tree: [{ v: n }, { v: n + 1, parent: 0 }],
       },
       page: {},
     });
@@ -178,7 +178,6 @@ export const blocks = replicated.mutation({
     const added = Array.from({ length: count }, (_, at) => ({
       type: `p${from + at}`,
       content: { text: (from + at) % 2 === 1 ? "b" : "", marks: [] },
-      children: [],
     }));
     await ctx.db.patch(row._id, {
       page: { ...row.page, blocks: [...(row.page.blocks ?? []), ...added] },

@@ -522,8 +522,9 @@ struct Node<'v> {
     value: &'v Value,
 }
 
-/// An item's plain fields: its value but `_id`, `children` and the keys its kind declares nested.
-fn plain(item: Option<&Kind>, value: &Value) -> Value {
+/// An item's plain fields: its value but `_id`, a tree node's `parent` and the keys its kind
+/// declares nested.
+fn plain(item: Option<&Kind>, tree: bool, value: &Value) -> Value {
     let Value::Object(fields) = value else {
         return Value::Object(Object::new());
     };
@@ -532,7 +533,7 @@ fn plain(item: Option<&Kind>, value: &Value) -> Value {
             .iter()
             .filter(|(key, _)| {
                 *key != "_id"
-                    && *key != "children"
+                    && !(tree && *key == "parent")
                     && item.and_then(|kind| kind.field(key)).is_none()
             })
             .map(|(key, value)| (key, value.clone()))
@@ -882,9 +883,15 @@ impl<'a> Diff<'a> {
             let Value::Object(wrote) = written else {
                 return Ok(());
             };
+            let node = path
+                .split_last()
+                .and_then(|(_, up)| Kind::at(base.kind(), up))
+                .is_some_and(|up| matches!(up, Kind::Tree(_)));
             let mut wrote = wrote
                 .iter()
-                .filter(|(key, _)| *key != "_id" && *key != "children" && kind.field(key).is_none())
+                .filter(|(key, _)| {
+                    *key != "_id" && !(node && *key == "parent") && kind.field(key).is_none()
+                })
                 .peekable();
             let mut held = held
                 .iter()
@@ -1033,22 +1040,6 @@ impl<'a> Diff<'a> {
         Ok(())
     }
 
-    /// How many nodes `written` holds: a list's items, or a tree's nodes at every depth.
-    fn nodes_in(kind: &Kind, written: &Value) -> usize {
-        let tree = matches!(kind, Kind::Tree(_));
-        let mut count = 0;
-        let mut stack = vec![written];
-        while let Some(value) = stack.pop() {
-            for item in Values::items(value) {
-                count += 1;
-                if tree && let Some(children) = Values::get(item, "children") {
-                    stack.push(children);
-                }
-            }
-        }
-        count
-    }
-
     /// The written nodes in pre-order, each with its parent among them and the base item it
     /// names: an `_id` the base's render reaches, or for a list of plain values the base item its
     /// value's occurrence matches.
@@ -1107,13 +1098,12 @@ impl<'a> Diff<'a> {
             }
             return Ok(nodes);
         }
-        let tree = matches!(kind, Kind::Tree(_));
-        let mut stack: Vec<(u32, &[Value], usize)> = vec![(NONE, items, 0)];
-        while let Some((parent, items, at)) = stack.pop() {
-            let Some(value) = items.get(at) else {
-                continue;
-            };
-            stack.push((parent, items, at + 1));
+        let ordered = if matches!(kind, Kind::Tree(_)) {
+            crate::flat::preorder(items)?
+        } else {
+            items.iter().map(|value| (value, None)).collect()
+        };
+        for (value, parent) in ordered {
             let id = match Values::get(value, "_id") {
                 None => NONE,
                 Some(Value::String(text)) => match Id::parse(text) {
@@ -1127,14 +1117,8 @@ impl<'a> Diff<'a> {
                 },
                 Some(_) => return Err(Error::invalid("an _id is the string a read gave")),
             };
+            let parent = parent.map_or(NONE, |parent| u32::try_from(parent).unwrap_or(NONE));
             nodes.push(Node { id, parent, value });
-            if tree {
-                stack.push((
-                    u32::try_from(nodes.len() - 1).unwrap_or(NONE),
-                    Values::get(value, "children").map_or(&[][..], Values::items),
-                    0,
-                ));
-            }
         }
         Ok(nodes)
     }
@@ -1155,7 +1139,7 @@ impl<'a> Diff<'a> {
         let lists = if fresh {
             Lists::default()
         } else {
-            Lists::read(self.base, path, tree, Self::nodes_in(kind, written))
+            Lists::read(self.base, path, tree, Values::items(written).len())
         };
         // The base's items as the application read them: those its render reaches, each under
         // the parent it is first reached under.
@@ -1200,7 +1184,7 @@ impl<'a> Diff<'a> {
             if kind.plain() {
                 node.value.clone()
             } else {
-                plain(item, node.value)
+                plain(item, tree, node.value)
             }
         };
         let mut layouts = Layouts::default();

@@ -276,25 +276,24 @@ export class Part {
     const root: Branch = { id: "", shown: {}, children: [] };
     const branches = new Map<string, Branch>();
     const parents = new Map<string, Branch>();
-    const grow = (values: Value, parent: Branch): Branch[] => {
-      if (!Array.isArray(values))
-        throw new EmbeddedInvalidArgumentError("a tree's nodes are an array");
-      return values.map((value) => {
-        const fields = Values.object(value);
-        const id = fields?._id;
-        if (fields === undefined || typeof id !== "string")
-          throw new EmbeddedInvalidArgumentError("a tree's node is an object with its _id");
-        const shown: Record<string, Value> = {};
-        for (const [key, held] of Object.entries(fields))
-          if (held !== undefined && key !== "children") shown[key] = held;
-        const branch: Branch = { id, shown, children: [] };
-        branches.set(id, branch);
-        parents.set(id, parent);
-        branch.children = grow(fields.children ?? [], branch);
-        return branch;
-      });
-    };
-    root.children = grow(old, root);
+    if (!Array.isArray(old)) throw new EmbeddedInvalidArgumentError("a tree's nodes are an array");
+    for (const value of old) {
+      const fields = Values.object(value);
+      const id = fields?._id;
+      if (fields === undefined || typeof id !== "string")
+        throw new EmbeddedInvalidArgumentError("a tree's node is an object with its _id");
+      const named = fields.parent;
+      const parent = typeof named === "string" ? branches.get(named) : root;
+      if (parent === undefined)
+        throw new EmbeddedInvalidArgumentError("a tree's node rendered before its parent");
+      const shown: Record<string, Value> = {};
+      for (const [key, held] of Object.entries(fields))
+        if (held !== undefined && key !== "parent") shown[key] = held;
+      const branch: Branch = { id, shown, children: [] };
+      branches.set(id, branch);
+      parents.set(id, parent);
+      parent.children.push(branch);
+    }
     const before = new Map<string, Keyed>();
     const after = new Map<string, Keyed>();
     for (const entry of this.#fold.router.entries) {
@@ -312,10 +311,9 @@ export class Part {
       parents.delete(id);
     };
     const shown = (item: Item): Record<string, Value> => {
-      const fields = Values.object(Fold.node(item, [])) ?? unread();
+      const fields = Values.object(Fold.node(item, undefined)) ?? unread();
       const out: Record<string, Value> = {};
-      for (const [key, held] of Object.entries(fields))
-        if (held !== undefined && key !== "children") out[key] = held;
+      for (const [key, held] of Object.entries(fields)) if (held !== undefined) out[key] = held;
       return out;
     };
     let placing: Keyed[] = [];
@@ -359,11 +357,13 @@ export class Part {
       if (later.length === placing.length) break;
       placing = later;
     }
-    const emit = (branch: Branch): Value => ({
-      ...branch.shown,
-      children: branch.children.map(emit),
-    });
-    return root.children.map(emit);
+    const out: Value[] = [];
+    const emit = (branch: Branch, parent: Branch): void => {
+      out.push(parent === root ? branch.shown : { ...branch.shown, parent: parent.id });
+      for (const child of branch.children) emit(child, branch);
+    };
+    for (const branch of root.children) emit(branch, root);
+    return out;
   }
 
   /** `branch` among `parent`'s children at `key`, its siblings in key order: a sibling's key the

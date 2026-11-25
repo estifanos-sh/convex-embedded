@@ -25,8 +25,7 @@ export interface IdReference {
 
 /**
  * Where a validator, in Convex's exported JSON form, types `v.id`, compiled once per validator:
- * the subtrees a value's ids sit in. A union's members fold into one shape, and the `children` of
- * a node of a tree the schema declares hold nodes of its own shape ({@link Row}). The device's
+ * the subtrees a value's ids sit in. A union's members fold into one shape ({@link Row}). The device's
  * Rust walk (`crates/storage/src/store/walk.rs`) is the same compile.
  */
 export class Walk {
@@ -36,7 +35,6 @@ export class Walk {
   readonly #fields = new Map<string, Walk>();
   #items: Walk | undefined;
   #values: Walk | undefined;
-  #children = false;
 
   private constructor() {}
 
@@ -74,7 +72,6 @@ export class Walk {
         const item =
           declared?.kind === "list" || declared?.kind === "tree" ? declared.item : undefined;
         walk.#items = Walk.#shape(shape.value, `${path}/*`, item);
-        if (declared?.kind === "tree" && walk.#items !== undefined) walk.#items.#children = true;
         break;
       }
       case "record":
@@ -106,7 +103,6 @@ export class Walk {
   }
 
   #merge(other: Walk): void {
-    this.#children ||= other.#children;
     for (const table of other.#tables) if (!this.#tables.includes(table)) this.#tables.push(table);
     for (const [name, child] of other.#fields) {
       const held = this.#fields.get(name);
@@ -193,17 +189,6 @@ export class Walk {
         values.#visit(child, trail, found, kept);
         trail.pop();
       }
-    }
-    if (!this.#children) return;
-    const children = object.children;
-    if (Array.isArray(children)) {
-      trail.push("children");
-      for (let index = 0; index < children.length; index += 1) {
-        trail.push(index);
-        this.#visit(children[index], trail, found, kept);
-        trail.pop();
-      }
-      trail.pop();
     }
   }
 }

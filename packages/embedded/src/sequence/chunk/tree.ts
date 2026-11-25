@@ -39,7 +39,7 @@ export interface Standing {
 }
 
 /** One node of a whole-tree write, in pre-order: the id it was read with (none for a new node),
- * its value without its children, and its parent's place in the write (none: a root). */
+ * its value without its `_id` and `parent`, and its parent's place in the write (none: a root). */
 export interface Written {
   readonly id: ItemId | undefined;
   readonly value: Value;

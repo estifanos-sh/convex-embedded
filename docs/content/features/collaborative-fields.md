@@ -38,10 +38,20 @@ export const rename = replicated.mutation({
 | `e.set(member)`    | an array, in Convex's value order             | members added and removed                                                           |
 | `e.object(fields)` | an object                                     | key by key: a key typed as a kind merges by that kind, any other key replaced whole |
 | `e.list(item)`     | items with `_id`, or plain values             | inserts, removals and moves                                                         |
-| `e.tree(node)`     | nodes with `_id` and `children`               | inserts, removals, moves and new parents                                            |
+| `e.tree(node)`     | nodes with `_id` and `parent`, in pre-order   | inserts, removals, moves and new parents                                            |
 
 A list or tree item carries the engine's identity as `_id`, as a Convex document carries its own:
 write an item without `_id` to add it, leave one out to remove it, and reorder the array to move.
+
+A tree is one array, read in pre-order: each node names its parent's `_id` as `parent`, a root
+names none. A write names a parent the same way, or by the parent's index in the written array when
+the parent is new in the same write, so a tree has no depth of its own to limit:
+
+```ts
+await ctx.db.patch(id, {
+  outline: [{ title: "Plan" }, { title: "Step one", parent: 0 }, ...held],
+});
+```
 
 Large documents are normalized the Convex way: keep each block in a row of its own with its own
 rich text, keep the order in an `e.list(v.id("blocks"))`, and read the blocks with an ordinary
@@ -91,6 +101,7 @@ into several mutations, or keep a large body in rows of its own.
 | A set member matches the member validator `e.set(member)` declares                                                                                                                     | `EMBEDDED_INVALID_ARGUMENT`                      |
 | A value of the kind's shape: a string for text, `{ text, marks }` for rich text, a number changed by an integer for a count, an array for a set, list or tree, an object for an object | `EMBEDDED_INVALID_ARGUMENT`                      |
 | A list or tree `_id` the field holds, and a rich text whose insert carries no marks (`marks: []`; mark it in a later mutation)                                                         | `EMBEDDED_INVALID_ARGUMENT`                      |
+| A tree node's `parent` names a node of the write, not itself, and on no cycle                                                                                                          | `EMBEDDED_INVALID_ARGUMENT`                      |
 
 ## Further reading
 

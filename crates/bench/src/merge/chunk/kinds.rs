@@ -630,7 +630,7 @@ fn treed(
     levels: usize,
     fresh: &mut usize,
 ) -> Out<Value> {
-    let mut roots = items(value);
+    let mut roots = items(value.map(crate::nested::nested).as_ref());
     let mut all = Vec::new();
     paths(&roots, &[], &mut all);
     let r = random.next();
@@ -642,7 +642,7 @@ fn treed(
             ("n", num(*fresh)),
         ]);
         hung(random, &mut roots, node, levels)?;
-        return Ok(Value::Array(roots));
+        return Ok(crate::nested::flat(&Value::Array(roots)));
     }
     let path = all
         .get(random.below(all.len()))
@@ -661,7 +661,7 @@ fn treed(
             *node = set_a(Some(node), a);
         }
     }
-    Ok(Value::Array(roots))
+    Ok(crate::nested::flat(&Value::Array(roots)))
 }
 
 /// An object with one of its keys changed, a nested container's key omitted or written again.
@@ -842,9 +842,13 @@ fn shown(kind: &Kind, value: &Value) -> Value {
             }
             Value::Object(out)
         }
-        Kind::List(_) | Kind::Tree(_) => {
-            Value::Array(items(Some(value)).iter().map(strip).collect())
-        }
+        Kind::List(_) => Value::Array(items(Some(value)).iter().map(strip).collect()),
+        Kind::Tree(_) => Value::Array(
+            items(Some(&crate::nested::nested(value)))
+                .iter()
+                .map(strip)
+                .collect(),
+        ),
         _ => value.clone(),
     }
 }

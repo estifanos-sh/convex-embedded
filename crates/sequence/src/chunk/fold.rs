@@ -1962,8 +1962,9 @@ fn reached<'a>(written: &'a Value, path: &[String]) -> Option<&'a Value> {
 }
 
 /// One container of `kind`'s value: a text's string, a rich text's `{ marks, text }`, a list's
-/// items and a tree's roots, each object item with its `_id` (docs/spec/fields/kinds.yaml,
-/// Opaque) and each node with its `children`, and a keyed container's value.
+/// items and a tree's nodes in pre-order, each object item with its `_id`
+/// (docs/spec/fields/kinds.yaml, Opaque) and each node but a root with its `parent`'s, and a keyed
+/// container's value.
 fn value_of(kind: &Kind, view: &View<'_>) -> Result<Value, Error> {
     match kind {
         Kind::Text => Ok(Value::String(joined(view).render())),
@@ -1987,41 +1988,9 @@ fn value_of(kind: &Kind, view: &View<'_>) -> Result<Value, Error> {
         }
         Kind::Tree(item) => {
             identity(item)?;
-            let standing = tree::render(view.chunks, view.ids)?;
-            let mut below: FxHashMap<ItemId, Vec<usize>> = FxHashMap::default();
-            let mut roots = Vec::new();
-            for (at, node) in standing.iter().enumerate() {
-                match node.parent {
-                    Some(parent) => below.entry(parent).or_default().push(at),
-                    None => roots.push(at),
-                }
-            }
-            let mut built: Vec<Option<Value>> = vec![None; standing.len()];
-            for (at, node) in standing.iter().enumerate().rev() {
-                let children = below
-                    .get(&node.item.id)
-                    .map_or(&[][..], Vec::as_slice)
-                    .iter()
-                    .map(|child| {
-                        built
-                            .get_mut(*child)
-                            .and_then(Option::take)
-                            .ok_or_else(unread)
-                    })
-                    .collect::<Result<Vec<_>, Error>>()?;
-                let value = shown(node.item, Some(children))?;
-                if let Some(slot) = built.get_mut(at) {
-                    *slot = Some(value);
-                }
-            }
-            roots
+            tree::render(view.chunks, view.ids)?
                 .iter()
-                .map(|root| {
-                    built
-                        .get_mut(*root)
-                        .and_then(Option::take)
-                        .ok_or_else(unread)
-                })
+                .map(|node| shown(node.item, node.parent))
                 .collect::<Result<Vec<_>, Error>>()
                 .map(Value::Array)
         }
@@ -2050,8 +2019,8 @@ fn identity(item: &Kind) -> Result<Identity, Error> {
     }
 }
 
-/// An object item as it renders: its keys, its `_id`, and a node's `children`.
-fn shown(item: &Item, children: Option<Vec<Value>>) -> Result<Value, Error> {
+/// An object item as it renders: its keys, its `_id`, and a node's `parent`.
+fn shown(item: &Item, parent: Option<ItemId>) -> Result<Value, Error> {
     let Value::Object(fields) = &item.value else {
         return Err(Error::mismatch(
             "an object list's item that is not an object",
@@ -2059,8 +2028,8 @@ fn shown(item: &Item, children: Option<Vec<Value>>) -> Result<Value, Error> {
     };
     let mut out = fields.clone();
     out.insert("_id", Value::String(item.id.text()));
-    if let Some(children) = children {
-        out.insert("children", Value::Array(children));
+    if let Some(parent) = parent {
+        out.insert("parent", Value::String(parent.text()));
     }
     Ok(Value::Object(out))
 }
@@ -2203,13 +2172,7 @@ fn ops_of(
             identity(item)?;
             let standing = tree::render(view.chunks, view.ids)?;
             let ids = named(standing.iter().map(|node| node.item));
-            let mut out = Vec::new();
-            nodes(
-                items(written, "a tree's value is an array")?,
-                None,
-                &ids,
-                &mut out,
-            )?;
+            let out = nodes(items(written, "a tree's value is an array")?, &ids)?;
             tree::diff(&standing, &out, author, counter, view.router, levels)
         }
         Kind::Map(_) | Kind::Set | Kind::Count | Kind::Cell => {
@@ -2246,30 +2209,21 @@ fn listed(written: &Value, ids: &FxHashSet<ItemId>) -> Result<Option<ItemId>, Er
     }
 }
 
-/// A tree's written nodes in pre-order, each under the place of its parent in `out`, its value
-/// without its `_id` and `children`.
-fn nodes(
-    written: &[Value],
-    parent: Option<usize>,
-    ids: &FxHashSet<ItemId>,
-    out: &mut Vec<tree::Written>,
-) -> Result<(), Error> {
-    for node in written {
-        let id = listed(node, ids)?;
-        let mut value = node.clone();
-        if let Value::Object(fields) = &mut value {
-            fields.remove("_id");
-            fields.remove("children");
-        }
-        out.push(tree::Written { id, value, parent });
-        let at = out.len() - 1;
-        match node.get("children") {
-            None => {}
-            Some(Value::Array(children)) => nodes(children, Some(at), ids, out)?,
-            Some(_) => return Err(Error::invalid("a tree node's children are an array")),
-        }
-    }
-    Ok(())
+/// A tree's written nodes in pre-order, each under the place of its parent, its value without
+/// its `_id` and `parent`.
+fn nodes(written: &[Value], ids: &FxHashSet<ItemId>) -> Result<Vec<tree::Written>, Error> {
+    crate::flat::preorder(written)?
+        .into_iter()
+        .map(|(node, parent)| {
+            let id = listed(node, ids)?;
+            let mut value = node.clone();
+            if let Value::Object(fields) = &mut value {
+                fields.remove("_id");
+                fields.remove("parent");
+            }
+            Ok(tree::Written { id, value, parent })
+        })
+        .collect()
 }
 
 /// A text's diff and its frame: the chars between the common prefix and suffix deleted, and

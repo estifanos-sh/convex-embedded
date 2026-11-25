@@ -1419,7 +1419,6 @@ export class Fold {
         const value = this.#item(
           Seen.all(),
           [held.list, kind.item],
-          [new Map(), new Map()],
           [...op.path],
           item,
           Math.max(level - 1, 0),
@@ -2070,38 +2069,51 @@ export class Fold {
       case "tree": {
         if (held?.kind !== "list") return [[], true];
         const overlay = held.list.overlay(rows, seen, this.work);
-        return [
-          this.#items(seen, [held.list, kind.item], overlay, new Map(), path, undefined, depth + 1),
-          true,
-        ];
+        const out: Value[] = [];
+        this.#items(
+          seen,
+          [held.list, kind.item],
+          [overlay, new Map()],
+          path,
+          [undefined, depth + 1],
+          out,
+        );
+        return [out, true];
       }
       case "value":
         return [null, true];
     }
   }
 
+  /** A sibling list's items at a view into `out`, a tree's each followed by its subtree, each
+   * node but a root naming its `parent`. */
   #items(
     seen: Seen,
     [list, each]: readonly [List, Kind],
-    overlay: Overlay,
-    memo: Map<string, boolean>,
+    [overlay, memo]: readonly [Overlay, Map<string, boolean>],
     path: Step[],
-    parent: Id | undefined,
-    depth: number,
-  ): Value[] {
+    [parent, depth]: readonly [Id | undefined, number],
+    out: Value[],
+  ): void {
     if (depth > LIMITS.documentNesting) deep();
     const ids: Id[] = [];
     list.rendered(this.#rows, seen, overlay, parent, memo, this.work, (item) => {
       ids.push(item);
       return true;
     });
-    return ids.map((id) => this.#item(seen, [list, each], [overlay, memo], path, id, depth));
+    for (const id of ids) {
+      const value = this.#item(seen, [list, each], path, id, depth);
+      const fields = Values.object(value);
+      out.push(
+        parent === undefined || fields === undefined ? value : { ...fields, parent: parent.text },
+      );
+      if (list.tree) this.#items(seen, [list, each], [overlay, memo], path, [id, depth], out);
+    }
   }
 
   #item(
     seen: Seen,
     [list, each]: readonly [List, Kind],
-    [overlay, memo]: readonly [Overlay, Map<string, boolean>],
     path: Step[],
     id: Id,
     depth: number,
@@ -2111,15 +2123,11 @@ export class Fold {
     const [rendered] = this.#render(seen, each, path, depth + 1);
     path.pop();
     const value = rendered ?? null;
-    const children = list.tree
-      ? this.#items(seen, [list, each], overlay, memo, path, id, depth + 2)
-      : undefined;
     const fields = Values.object(value);
     if (fields === undefined) return value;
     const object: { [key: string]: Value } = {};
     for (const [key, field] of Object.entries(fields)) if (field !== undefined) object[key] = field;
     object._id = id.text;
-    if (children !== undefined) object.children = children;
     return object;
   }
 }

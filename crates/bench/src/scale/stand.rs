@@ -4577,10 +4577,7 @@ fn kinds_scheduled(pack: &str, dir: &Path, n: u32) -> Result<bool, String> {
     )]);
     let tree = object(vec![(
         "tree",
-        Value::Array(vec![object(vec![
-            ("v", number(1.0)),
-            ("children", Value::Array(Vec::new())),
-        ])]),
+        Value::Array(vec![object(vec![("v", number(1.0))])]),
     )]);
     let cases: [(&str, &str, Value, Probe); 6] = [
         (

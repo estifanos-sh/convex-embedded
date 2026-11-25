@@ -853,18 +853,22 @@ fn take_last(chain: &mut Value) -> Result<Value, Failed> {
     take_last(next)
 }
 
-fn outline(value: Value) -> Object {
-    Object::from([(OUTLINE.to_owned(), value)])
+fn outline(value: &Value) -> Object {
+    Object::from([(OUTLINE.to_owned(), crate::nested::flat(value))])
 }
 
 fn levels(tree: &Value) -> usize {
+    nesting(&crate::nested::nested(tree))
+}
+
+fn nesting(tree: &Value) -> usize {
     let below = |nodes: &[Value]| {
         nodes
             .iter()
             .map(|node| match node {
                 Value::Object(fields) => fields
                     .get("children")
-                    .map_or(1, |children| 1 + levels(children)),
+                    .map_or(1, |children| 1 + nesting(children)),
                 _ => 1,
             })
             .max()
@@ -878,7 +882,7 @@ fn levels(tree: &Value) -> usize {
 
 fn moved(model: &mut Fold, other: Writer, counter: u64, to_root: bool) -> Result<Row, Failed> {
     let frontier = model.frontier();
-    let mut tree = model.value(None).map_err(sequence_error)?;
+    let mut tree = crate::nested::nested(&model.value(None).map_err(sequence_error)?);
     let nodes = roots(&mut tree)?;
     if to_root {
         let node = take_last(&mut nodes[0])?;
@@ -888,7 +892,12 @@ fn moved(model: &mut Fold, other: Writer, counter: u64, to_root: bool) -> Result
         under_last(&mut nodes[0], node)?;
     }
     let ops = model
-        .write(None, (&other, counter), (&other, 1_000 * counter), &tree)
+        .write(
+            None,
+            (&other, counter),
+            (&other, 1_000 * counter),
+            &crate::nested::flat(&tree),
+        )
         .map_err(sequence_error)?;
     model
         .settle(&other, counter, counter + 1)
@@ -910,7 +919,12 @@ fn authored(
 ) -> Result<Row, Failed> {
     let frontier = model.frontier();
     let ops = model
-        .write(None, (&writer, counter), (&writer, 1_000 * counter), tree)
+        .write(
+            None,
+            (&writer, counter),
+            (&writer, 1_000 * counter),
+            &crate::nested::flat(tree),
+        )
         .map_err(sequence_error)?;
     model
         .settle(&writer, counter, stamp)
@@ -938,7 +952,7 @@ pub(super) fn unshown(dir: &Path) -> Result<usize, Failed> {
     let kind = outlined();
     let mut model = Fold::new(kind.clone(), Fold::TOP);
     let mut moving = Fold::new(kind, Fold::TOP);
-    let first = device.put(outline(Value::Array(vec![chain(CHAIN), chain(1)])))?;
+    let first = device.put(outline(&Value::Array(vec![chain(CHAIN), chain(1)])))?;
     device.merged(&first)?;
     let Some(base) = first.row.map(|row| stamped(&row, 1)) else {
         return Err(invariant("the first write carried no row".to_owned()));
@@ -947,10 +961,10 @@ pub(super) fn unshown(dir: &Path) -> Result<usize, Failed> {
     model.apply(&base).map_err(sequence_error)?;
     moving.apply(&base).map_err(sequence_error)?;
     let read = device.store.fields().landed()?;
-    let Some(seen) = device.value()? else {
+    let Some(seen) = device.value()?.map(|tree| crate::nested::nested(&tree)) else {
         return Err(invariant("the outline did not land".to_owned()));
     };
-    let mut tree = model.value(None).map_err(sequence_error)?;
+    let mut tree = crate::nested::nested(&model.value(None).map_err(sequence_error)?);
     *children(&mut roots(&mut tree)?[1])? = vec![chain(PLACED)];
     let deeper = authored(&mut model, (Writer([7; sequence::WRITER]), 1, 2), &tree)?;
     let mover = moved(&mut moving, Writer([8; sequence::WRITER]), 1, false)?;
@@ -959,14 +973,14 @@ pub(super) fn unshown(dir: &Path) -> Result<usize, Failed> {
     device.feed(vec![(&deeper, false), (&mover, false)])?;
     let mut added = seen;
     roots(&mut added)?.push(chain(1));
-    let one = device.handed(outline(added), read)?;
-    let Some(mut next) = device.value()? else {
+    let one = device.handed(outline(&added), read)?;
+    let Some(mut next) = device.value()?.map(|tree| crate::nested::nested(&tree)) else {
         return Err(invariant("the write left no outline".to_owned()));
     };
     let shown = roots(&mut next)?.len();
     roots(&mut next)?.pop();
     let read = device.store.fields().landed()?;
-    let two = device.handed(outline(next), read)?;
+    let two = device.handed(outline(&next), read)?;
     for (sent, stamp) in [(&one, 4), (&two, 5)] {
         let Some(row) = sent.row.as_ref() else {
             return Err(invariant("a write carried no row".to_owned()));
@@ -974,7 +988,8 @@ pub(super) fn unshown(dir: &Path) -> Result<usize, Failed> {
         model.apply(&stamped(row, stamp)).map_err(sequence_error)?;
     }
     let lost = match model.value(None) {
-        Ok(mut tree) => {
+        Ok(tree) => {
+            let mut tree = crate::nested::nested(&tree);
             let nodes = roots(&mut tree)?.len();
             usize::from(nodes != 1) + usize::from(levels(&tree) < CHAIN + 1 + PLACED)
         }
@@ -1010,18 +1025,18 @@ fn deep(dir: &Path, how: Deep) -> Result<bool, Failed> {
     let kind = outlined();
     let other = Writer([7; sequence::WRITER]);
     let mut model = Fold::new(kind, Fold::TOP);
-    let first = device.put(outline(Value::Array(vec![chain(CHAIN), chain(1)])))?;
+    let first = device.put(outline(&Value::Array(vec![chain(CHAIN), chain(1)])))?;
     device.merged(&first)?;
     let Some(base) = first.row.map(|row| stamped(&row, 1)) else {
         return Err(invariant("the first write carried no row".to_owned()));
     };
     device.feed(vec![(&base, false)])?;
     model.apply(&base).map_err(sequence_error)?;
-    let Some(mut mine) = device.value()? else {
+    let Some(mut mine) = device.value()?.map(|tree| crate::nested::nested(&tree)) else {
         return Err(invariant("the outline did not land".to_owned()));
     };
     *children(&mut roots(&mut mine)?[1])? = vec![chain(PLACED)];
-    let sent = device.put(outline(mine))?;
+    let sent = device.put(outline(&mine))?;
     let Some(own) = sent.row.clone() else {
         return Err(invariant("the write carried no row".to_owned()));
     };
@@ -1138,20 +1153,20 @@ fn deep_pushed(dir: &Path) -> Result<bool, Failed> {
     let mut device = Device::open_on(dir, "fold-deep-pushed", OUTLINES, OUTLINE)?;
     let other = Writer([7; sequence::WRITER]);
     let mut model = Fold::new(outlined(), Fold::TOP);
-    let first = device.put(outline(Value::Array(vec![chain(4), chain(1)])))?;
+    let first = device.put(outline(&Value::Array(vec![chain(4), chain(1)])))?;
     device.merged(&first)?;
     let Some(base) = first.row.map(|row| stamped(&row, 1)) else {
         return Err(invariant("the first write carried no row".to_owned()));
     };
     device.feed(vec![(&base, false)])?;
     model.apply(&base).map_err(sequence_error)?;
-    let Some(mut tree) = device.value()? else {
+    let Some(mut tree) = device.value()?.map(|tree| crate::nested::nested(&tree)) else {
         return Err(invariant("the outline did not land".to_owned()));
     };
     *children(&mut roots(&mut tree)?[1])? = vec![chain(6)];
-    let placed = device.put(outline(tree.clone()))?;
+    let placed = device.put(outline(&tree))?;
     roots(&mut tree)?.push(chain(1));
-    let added = device.put(outline(tree))?;
+    let added = device.put(outline(&tree))?;
     let (Some(own), Some(later)) = (placed.row.clone(), added.row.clone()) else {
         return Err(invariant("a write carried no row".to_owned()));
     };
@@ -1203,27 +1218,32 @@ fn deep_foreign(dir: &Path) -> Result<bool, Failed> {
     let mut device = Device::open_on(dir, "fold-deep-foreign", OUTLINES, OUTLINE)?;
     let other = Writer([7; sequence::WRITER]);
     let mut model = Fold::new(outlined(), 0);
-    let first = device.put(outline(Value::Array(vec![chain(1)])))?;
+    let first = device.put(outline(&Value::Array(vec![chain(1)])))?;
     device.merged(&first)?;
     let Some(base) = first.row.map(|row| stamped(&row, 1)) else {
         return Err(invariant("the first write carried no row".to_owned()));
     };
     device.feed(vec![(&base, false)])?;
     model.apply(&base).map_err(sequence_error)?;
-    let Some(mut tree) = device.value()? else {
+    let Some(mut tree) = device.value()?.map(|tree| crate::nested::nested(&tree)) else {
         return Err(invariant("the outline did not land".to_owned()));
     };
     roots(&mut tree)?.push(chain(1));
-    let sent = device.put(outline(tree))?;
+    let sent = device.put(outline(&tree))?;
     let Some(own) = sent.row.clone() else {
         return Err(invariant("the write carried no row".to_owned()));
     };
     let written = device.value()?;
     let frontier = model.frontier();
-    let mut deep = model.value(None).map_err(sequence_error)?;
+    let mut deep = crate::nested::nested(&model.value(None).map_err(sequence_error)?);
     roots(&mut deep)?.push(chain(8));
     let ops = model
-        .write(None, (&other, 1), (&other, 1_000), &deep)
+        .write(
+            None,
+            (&other, 1),
+            (&other, 1_000),
+            &crate::nested::flat(&deep),
+        )
         .map_err(sequence_error)?;
     let theirs = Row {
         writer: other,
@@ -1255,18 +1275,18 @@ fn deep_shared(dir: &Path) -> Result<bool, Failed> {
     let mut device = Device::open_on(dir, "fold-deep-shared", OUTLINES, OUTLINE)?;
     let other = Writer([7; sequence::WRITER]);
     let mut model = Fold::new(outlined(), Fold::TOP);
-    let first = device.put(outline(Value::Array(vec![chain(4), chain(1)])))?;
+    let first = device.put(outline(&Value::Array(vec![chain(4), chain(1)])))?;
     device.merged(&first)?;
     let Some(base) = first.row.map(|row| stamped(&row, 1)) else {
         return Err(invariant("the first write carried no row".to_owned()));
     };
     device.feed(vec![(&base, false)])?;
     model.apply(&base).map_err(sequence_error)?;
-    let Some(mut tree) = device.value()? else {
+    let Some(mut tree) = device.value()?.map(|tree| crate::nested::nested(&tree)) else {
         return Err(invariant("the outline did not land".to_owned()));
     };
     *children(&mut roots(&mut tree)?[1])? = vec![chain(6)];
-    let mut patch = outline(tree);
+    let mut patch = outline(&tree);
     patch.insert(NOTE, rich("n"));
     let sent = device.put(patch)?;
     let Some(own) = sent.row.clone() else {
@@ -1312,18 +1332,18 @@ fn deep_headed(dir: &Path) -> Result<bool, Failed> {
     let mut device = Device::open_on(dir, "fold-deep-headed", OUTLINES, OUTLINE)?;
     let other = Writer([7; sequence::WRITER]);
     let mut model = Fold::new(outlined(), Fold::TOP);
-    let first = device.put(outline(Value::Array(vec![chain(4), chain(1)])))?;
+    let first = device.put(outline(&Value::Array(vec![chain(4), chain(1)])))?;
     device.merged(&first)?;
     let Some(base) = first.row.map(|row| stamped(&row, 1)) else {
         return Err(invariant("the first write carried no row".to_owned()));
     };
     device.feed(vec![(&base, false)])?;
     model.apply(&base).map_err(sequence_error)?;
-    let Some(mut tree) = device.value()? else {
+    let Some(mut tree) = device.value()?.map(|tree| crate::nested::nested(&tree)) else {
         return Err(invariant("the outline did not land".to_owned()));
     };
     *children(&mut roots(&mut tree)?[1])? = vec![chain(6)];
-    let mut patch = outline(tree);
+    let mut patch = outline(&tree);
     patch.insert(NOTE, rich("n"));
     let sent = device.put(patch)?;
     device.answer(

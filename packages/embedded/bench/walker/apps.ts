@@ -355,34 +355,58 @@ export class Apps {
   }
 }
 
-/** A tree as nodes, each with its fields and its children's indices. */
+/** A tree as nodes, each with its fields and its children's indices, read from and written as one
+ * array of nodes in pre-order, each naming its parent by `_id`, or by its index for a parent the
+ * write places new. */
 class Forest {
   readonly nodes: [Value, number[]][] = [];
   readonly roots: number[] = [];
 
   static read(value: Value): Forest {
     const forest = new Forest();
-    for (const node of Values.items(value)) forest.roots.push(forest.#add(node));
+    const nodes = Values.items(value);
+    const named = new Map<string, number>();
+    nodes.forEach((node, at) => {
+      const id = Values.get(node, "_id");
+      if (typeof id === "string") named.set(id, at);
+    });
+    for (const node of nodes) {
+      const fields: Fields = { ...Values.object(node) };
+      delete fields["parent"];
+      forest.nodes.push([fields, []]);
+    }
+    nodes.forEach((node, at) => {
+      const parent = Values.get(node, "parent");
+      const under =
+        typeof parent === "string"
+          ? named.get(parent)
+          : typeof parent === "number" && Number.isInteger(parent) && parent >= 0
+            ? parent
+            : undefined;
+      const holder = under === undefined ? undefined : forest.nodes[under];
+      if (holder === undefined) forest.roots.push(at);
+      else holder[1].push(at);
+    });
     return forest;
   }
 
-  #add(node: Value): number {
-    const at = this.nodes.length;
-    const fields: Fields = { ...Values.object(node) };
-    delete fields["children"];
-    this.nodes.push([fields, []]);
-    for (const child of Values.items(Values.get(node, "children"))) {
-      const index = this.#add(child);
-      (this.nodes[at] as [Value, number[]])[1].push(index);
-    }
-    return at;
-  }
-
   write(list: readonly number[]): Value {
-    return list.map((at) => {
-      const [fields, children] = this.nodes[at] as [Value, number[]];
-      return set(fields, "children", this.write(children));
-    });
+    const out: Value[] = [];
+    const emit = (at: number, parent: number | undefined): void => {
+      const entry = this.nodes[at];
+      if (entry === undefined) return;
+      const [fields, children] = entry;
+      const node: Fields = { ...Values.object(fields) };
+      if (parent !== undefined) {
+        const held = Values.get(out[parent], "_id");
+        node["parent"] = typeof held === "string" ? held : parent;
+      }
+      const placed = out.length;
+      out.push(node as Value);
+      for (const child of children) emit(child, placed);
+    };
+    for (const at of list) emit(at, undefined);
+    return out;
   }
 
   holder(node: number): number[] {

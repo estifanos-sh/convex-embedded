@@ -195,7 +195,7 @@ export const fill = replicated.mutation({
       map: {},
       nested: {
         list: Array.from({ length: list }, (_, at) => ({ n: at, v: at % 250 })),
-        tree: Array.from({ length: tree }, (_, at) => ({ v: at, children: [] })),
+        tree: Array.from({ length: tree }, (_, at) => ({ v: at })),
       },
       page: {},
     });
@@ -232,7 +232,7 @@ export const staff = replicated.mutation({
   handler: async (ctx, { id, first, second }) => {
     await ctx.db.patch(id, {
       nested: { staffed: [{ owner: first, editors: [second] }] },
-      page: { owned: [{ owner: first, children: [{ owner: second, children: [] }] }] },
+      page: { owned: [{ owner: first }, { owner: second, parent: 0 }] },
     });
   },
 });

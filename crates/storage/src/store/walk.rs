@@ -1,6 +1,5 @@
 //! Where a table's document validator types `v.id`, compiled once per table: the subtrees a row's
-//! references sit in, so localizing a row walks only them. A union's members fold into one shape,
-//! and the `children` of a node of a tree the schema declares hold nodes of its own shape
+//! references sit in, so localizing a row walks only them. A union's members fold into one shape
 //! (`docs/spec/fields/lineage.yaml, Row`). The TypeScript walk (`schema/id.ts` `Walk`) is the same
 //! compile.
 
@@ -19,7 +18,6 @@ pub struct Walk {
     fields: Vec<(String, Walk)>,
     items: Option<Box<Walk>>,
     values: Option<Box<Walk>>,
-    children: bool,
 }
 
 impl Walk {
@@ -52,10 +50,7 @@ impl Walk {
                     Some(Kind::List(item) | Kind::Tree(item)) => Some(&**item),
                     _ => None,
                 };
-                shape.items = Self::compile(validator.get("value")?, item).map(|mut items| {
-                    items.children = matches!(declared, Some(Kind::Tree(_)));
-                    Box::new(items)
-                });
+                shape.items = Self::compile(validator.get("value")?, item).map(Box::new);
             }
             "record" => {
                 shape.values = validator
@@ -96,7 +91,6 @@ impl Walk {
     }
 
     fn merge(&mut self, other: Self) {
-        self.children |= other.children;
         for table in other.tables {
             if !self.tables.contains(&table) {
                 self.tables.push(table);
@@ -137,14 +131,6 @@ impl Walk {
                         values.references(field, &pointer(name), out);
                     }
                 }
-                if let (true, Some(value::Value::Array(nodes))) =
-                    (self.children, object.get("children"))
-                {
-                    let children = pointer("children");
-                    for (index, node) in nodes.iter().enumerate() {
-                        self.references(node, &format!("{children}/{index}"), out);
-                    }
-                }
             }
             value::Value::Array(items) => {
                 if let Some(item) = &self.items {
@@ -181,13 +167,6 @@ impl Walk {
                 if let Some(values) = &self.values {
                     for field in object.values_mut() {
                         changed |= values.rewrite(field, bind)?;
-                    }
-                }
-                if let (true, Some(value::Value::Array(nodes))) =
-                    (self.children, object.get_mut("children"))
-                {
-                    for node in nodes {
-                        changed |= self.rewrite(node, bind)?;
                     }
                 }
             }

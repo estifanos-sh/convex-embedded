@@ -29,6 +29,7 @@ import {
 } from "../../lib/error";
 import { LIMITS } from "../../lib/limits";
 import { type Kind, Schema } from "../schema";
+import { Flat } from "../flat";
 import { Values } from "../values";
 import { Chunk } from "./codec";
 import { type Hung, Ids, Index, type Item, type ItemId, type Kept, Node, type Then } from "./items";
@@ -1419,9 +1420,9 @@ export class Fold {
     );
   }
 
-  /** A tree's node as it renders, its `children` given. */
-  static node(this: void, item: Item, children: Value[]): Value {
-    return Fold.#shown(item, children);
+  /** A tree's node as it renders, its parent's given. */
+  static node(this: void, item: Item, parent: ItemId | undefined): Value {
+    return Fold.#shown(item, parent);
   }
 
   /** The kind at a container's address. */
@@ -1460,8 +1461,8 @@ export class Fold {
   }
 
   /** One container of `kind`'s value: a text's string, a rich text's `{ marks, text }`, a list's
-   * items and a tree's roots, each object item with its `_id` ({@link Opaque}) and each node with
-   * its `children`, and a keyed container's value. */
+   * items and a tree's nodes in pre-order, each object item with its `_id` ({@link Opaque}) and
+   * each node but a root with its `parent`'s, and a keyed container's value. */
   static value(this: void, kind: Kind, view: View): Value {
     switch (kind.kind) {
       case "text": {
@@ -1484,16 +1485,9 @@ export class Fold {
         return Fold.listed(kind, view.chunks);
       case "tree": {
         Fold.#identity(kind.item);
-        const roots: Value[] = [];
-        const children = new Map<string, Value[]>();
-        for (const node of Tree.render(view.chunks, view.ids)) {
-          const below: Value[] = [];
-          const under =
-            node.parent === undefined ? roots : (children.get(node.parent.name) ?? unnoded());
-          under.push(Fold.#shown(node.item, below));
-          children.set(node.item.id.name, below);
-        }
-        return roots;
+        return Tree.render(view.chunks, view.ids).map((node) =>
+          Fold.#shown(node.item, node.parent),
+        );
       }
       case "map":
       case "set":
@@ -1515,15 +1509,15 @@ export class Fold {
     );
   }
 
-  /** An object item as it renders: its keys, its `_id`, and a node's `children`. */
-  static #shown(item: Item, children: Value[] | undefined): Value {
+  /** An object item as it renders: its keys, its `_id`, and a node's `parent`. */
+  static #shown(item: Item, parent: ItemId | undefined): Value {
     const fields = Values.object(item.value);
     if (fields === undefined)
       throw new EmbeddedInvariantError("sequence: an object list's item that is not an object");
     const out: Record<string, Value> = {};
     for (const [key, value] of Object.entries(fields)) if (value !== undefined) out[key] = value;
     out._id = item.id.text;
-    if (children !== undefined) out.children = children;
+    if (parent !== undefined) out.parent = parent.text;
     return out;
   }
 
@@ -1615,8 +1609,7 @@ export class Fold {
         Fold.#identity(kind.item);
         const standing = Tree.render(view.chunks, view.ids);
         const ids = Fold.#named(standing.map((node) => node.item));
-        const out: Nested[] = [];
-        Fold.#nodes(Fold.#items(written, "a tree's value is an array"), undefined, ids, out);
+        const out = Fold.#nodes(Fold.#items(written, "a tree's value is an array"), ids);
         return Tree.diff(standing, out, author, counter, view.router, levels);
       }
       case "map":
@@ -1647,7 +1640,7 @@ export class Fold {
   }
 
   /** An object item of a write: the id its `_id` names among `ids`, none for a new one, and its
-   * value without its `_id` (and a node's `children`). */
+   * value without its `_id` (and a node's `parent`). */
   static #listed(written: Value, ids: ReadonlyMap<string, ItemId>, node: boolean): Listed {
     const fields = Values.object(written);
     if (fields === undefined)
@@ -1662,28 +1655,16 @@ export class Fold {
       throw new EmbeddedInvalidArgumentError("an _id is the string a read gave");
     const value: Record<string, Value> = {};
     for (const [key, held] of Object.entries(fields))
-      if (held !== undefined && key !== "_id" && !(node && key === "children")) value[key] = held;
+      if (held !== undefined && key !== "_id" && !(node && key === "parent")) value[key] = held;
     return { id, value };
   }
 
-  /** A tree's written nodes in pre-order, each under the place of its parent in `out`. */
-  static #nodes(
-    nodes: readonly Value[],
-    parent: number | undefined,
-    ids: ReadonlyMap<string, ItemId>,
-    out: Nested[],
-  ): void {
-    for (const node of nodes) {
-      const { id, value } = Fold.#listed(node, ids, true);
-      out.push({ id, value, parent });
-      const children = Values.get(node, "children") ?? [];
-      Fold.#nodes(
-        Fold.#items(children, "a tree node's children are an array"),
-        out.length - 1,
-        ids,
-        out,
-      );
-    }
+  /** A tree's written nodes in pre-order, each under the place of its parent. */
+  static #nodes(nodes: readonly Value[], ids: ReadonlyMap<string, ItemId>): Nested[] {
+    return Flat.decode(nodes).map(([node, parent]) => ({
+      ...Fold.#listed(node, ids, true),
+      parent,
+    }));
   }
 
   /** A text's diff and its frame: the chars between the common prefix and suffix deleted, and

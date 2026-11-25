@@ -10,29 +10,49 @@ pub(crate) struct Names {
     pairs: Vec<(String, String)>,
 }
 
-fn items(kind: &Kind, value: &mut Value, visit: &mut dyn FnMut(&mut Object)) {
+/// Each list's and tree's items in `value`, an array before the kinds nested in its items, with
+/// whether they are a tree's nodes.
+fn arrays(kind: &Kind, value: &mut Value, visit: &mut dyn FnMut(&mut [Value], bool)) {
     match (kind, value) {
         (Kind::Map(keys), Value::Object(fields)) => {
             for (key, nested) in keys {
                 if let Some(value) = fields.get_mut(key) {
-                    items(nested, value, visit);
+                    arrays(nested, value, visit);
                 }
             }
         }
         (Kind::List(item) | Kind::Tree(item), Value::Array(values)) if !kind.plain() => {
+            visit(values, matches!(kind, Kind::Tree(_)));
             for value in values {
-                if let Value::Object(fields) = value {
-                    visit(fields);
-                }
-                items(item, value, visit);
-                if let (Kind::Tree(_), Value::Object(fields)) = (kind, value)
-                    && let Some(children) = fields.get_mut("children")
-                {
-                    items(kind, children, visit);
-                }
+                arrays(item, value, visit);
             }
         }
         _ => {}
+    }
+}
+
+fn items(kind: &Kind, value: &mut Value, visit: &mut dyn FnMut(&mut Object, bool)) {
+    arrays(kind, value, &mut |values, tree| {
+        for value in values {
+            if let Value::Object(fields) = value {
+                visit(fields, tree);
+            }
+        }
+    });
+}
+
+/// A tree node's `_id` and `parent` as `named` maps them, each other left as written.
+fn renamed(fields: &mut Object, tree: bool, named: &FxHashMap<&str, &str>) {
+    for key in ["_id", "parent"] {
+        if key == "parent" && !tree {
+            continue;
+        }
+        if let Some(Value::String(id)) = fields.get(key)
+            && let Some(to) = named.get(id.as_str())
+        {
+            let to = Value::String((*to).to_owned());
+            fields.insert(key, to);
+        }
     }
 }
 
@@ -46,8 +66,32 @@ fn id_of(fields: &Object) -> Option<String> {
 impl Names {
     pub(crate) fn stripped(kind: &Kind, value: &Value) -> Value {
         let mut stripped = value.clone();
-        items(kind, &mut stripped, &mut |fields| {
-            fields.remove("_id");
+        arrays(kind, &mut stripped, &mut |values, tree| {
+            let at: FxHashMap<String, f64> = if tree {
+                values
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(at, value)| match Values::get(value, "_id") {
+                        Some(Value::String(id)) => {
+                            Some((id.clone(), u32::try_from(at).ok().map(f64::from)?))
+                        }
+                        _ => None,
+                    })
+                    .collect()
+            } else {
+                FxHashMap::default()
+            };
+            for value in values {
+                if let Value::Object(fields) = value {
+                    fields.remove("_id");
+                    if let Some(Value::String(parent)) = fields.get("parent")
+                        && let Some(index) = at.get(parent)
+                    {
+                        let index = Value::Float64(*index);
+                        fields.insert("parent", index);
+                    }
+                }
+            }
         });
         stripped
     }
@@ -60,25 +104,19 @@ impl Names {
                     .get(key)
                     .is_some_and(|value| Self::unnamed(nested, value))
             }),
-            (Kind::List(item) | Kind::Tree(item), Value::Array(values)) if !kind.plain() => {
-                values.iter().any(|value| {
-                    Values::get(value, "_id").is_none()
-                        || Self::unnamed(item, value)
-                        || (matches!(kind, Kind::Tree(_))
-                            && Values::get(value, "children")
-                                .is_some_and(|children| Self::unnamed(kind, children)))
-                })
-            }
+            (Kind::List(item) | Kind::Tree(item), Value::Array(values)) if !kind.plain() => values
+                .iter()
+                .any(|value| Values::get(value, "_id").is_none() || Self::unnamed(item, value)),
             _ => false,
         }
     }
 
     pub(crate) fn new(kind: &Kind, base: &Value, seeded: &Value) -> Self {
         let (mut real, mut local) = (Vec::new(), Vec::new());
-        items(kind, &mut base.clone(), &mut |fields| {
+        items(kind, &mut base.clone(), &mut |fields, _| {
             real.push(id_of(fields));
         });
-        items(kind, &mut seeded.clone(), &mut |fields| {
+        items(kind, &mut seeded.clone(), &mut |fields, _| {
             local.push(id_of(fields));
         });
         Self {
@@ -111,15 +149,14 @@ impl Names {
             .collect();
         let mut value = written.clone();
         let mut reached = true;
-        items(kind, &mut value, &mut |fields| {
-            let Some(id) = id_of(fields) else {
-                return;
-            };
-            if let Some(local) = named.get(id.as_str()) {
-                fields.insert("_id", Value::String((*local).to_owned()));
-            } else if Id::parse(&id).is_none_or(|id| id.writer != writer) {
+        items(kind, &mut value, &mut |fields, tree| {
+            if let Some(id) = id_of(fields)
+                && !named.contains_key(id.as_str())
+                && Id::parse(&id).is_none_or(|id| id.writer != writer)
+            {
                 reached = false;
             }
+            renamed(fields, tree, &named);
         });
         reached.then_some(Cow::Owned(value))
     }
@@ -133,10 +170,8 @@ impl Names {
             .iter()
             .map(|(real, local)| (local.as_str(), real.as_str()))
             .collect();
-        items(kind, rendered, &mut |fields| {
-            if let Some(real) = id_of(fields).and_then(|id| named.get(id.as_str()).copied()) {
-                fields.insert("_id", Value::String(real.to_owned()));
-            }
+        items(kind, rendered, &mut |fields, tree| {
+            renamed(fields, tree, &named);
         });
     }
 

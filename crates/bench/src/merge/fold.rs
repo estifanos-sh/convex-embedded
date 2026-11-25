@@ -133,6 +133,11 @@ fn ids(value: Option<&Value>) -> Vec<Id> {
         .collect()
 }
 
+/// A view's tree, each node holding its children.
+fn outline(view: &Value) -> Option<Value> {
+    view.get("nodes").map(crate::nested::nested)
+}
+
 fn nodes(
     value: Option<&Value>,
     parent: Option<Id>,
@@ -176,7 +181,7 @@ fn levels(value: Option<&Value>, level: usize, out: &mut HashMap<Id, (usize, usi
 
 fn under(view: &Value, held: &[(Id, Option<Id>)], span: usize, tree: usize) -> Vec<Id> {
     let mut at = HashMap::new();
-    levels(view.get("nodes"), 1, &mut at);
+    levels(outline(view).as_ref(), 1, &mut at);
     held.iter()
         .map(|(id, _)| *id)
         .filter(|id| at.get(id).is_some_and(|(level, _)| level + span <= tree))
@@ -195,7 +200,7 @@ fn spanned(node: &Value) -> usize {
 
 fn span(view: &Value, id: &Id) -> usize {
     let mut at = HashMap::new();
-    levels(view.get("nodes"), 1, &mut at);
+    levels(outline(view).as_ref(), 1, &mut at);
     at.get(id).map_or(1, |(_, span)| *span)
 }
 
@@ -301,7 +306,7 @@ fn edit(random: &mut Random, view: &Value, field: &str, tree: usize) -> Option<E
         "nodes" => {
             let mut held = Vec::new();
             let mut children = HashMap::new();
-            nodes(view.get("nodes"), None, &mut held, &mut children);
+            nodes(outline(view).as_ref(), None, &mut held, &mut children);
             let parent = |random: &mut Random, span: usize| {
                 let nests = under(view, &held, span, tree);
                 match random.index(nests.len() + 1) {
@@ -426,6 +431,9 @@ fn rewritten(random: &mut Random, view: &Value, tree: usize) -> Value {
         return view.clone();
     };
     let mut out = fields.clone();
+    if let Some(nodes) = out.get("nodes").map(crate::nested::nested) {
+        out.insert("nodes", nodes);
+    }
     for _ in 0..=random.below(3) {
         match random.below(8) {
             0 => {
@@ -536,6 +544,9 @@ fn rewritten(random: &mut Random, view: &Value, tree: usize) -> Value {
             }
         }
     }
+    if let Some(nodes) = out.get("nodes").map(crate::nested::flat) {
+        out.insert("nodes", nodes);
+    }
     Value::Object(out)
 }
 
@@ -569,7 +580,7 @@ fn written(random: &mut Random, view: &Value, tree: usize) -> Vec<Edit> {
 fn moved(random: &mut Random, view: &Value, tree: usize) -> Vec<Edit> {
     let mut held = Vec::new();
     let mut children = HashMap::new();
-    nodes(view.get("nodes"), None, &mut held, &mut children);
+    nodes(outline(view).as_ref(), None, &mut held, &mut children);
     let path = vec![key("nodes")];
     let change = if held.len() < 8 {
         Change::Place {
@@ -3717,7 +3728,7 @@ fn cycled() -> Result<bool, Fail> {
         })
     };
     let node = |root: &mut Object| {
-        let empty = || object(&[("children", Value::Array(Vec::new()))]);
+        let empty = || object(&[]);
         root.insert("nodes", Value::Array(vec![empty(), empty(), empty()]));
     };
     let mut rounds: Vec<f64> = Vec::new();
@@ -3839,7 +3850,7 @@ fn restood() -> Result<(), Fail> {
         })
     };
     let node = |root: &mut Object| {
-        let empty = || object(&[("children", Value::Array(Vec::new()))]);
+        let empty = || object(&[]);
         root.insert("nodes", Value::Array(vec![empty(), empty(), empty()]));
     };
     let hop = |from: Option<Id>, at: u32, to: Option<Id>, rank: u32, id: Id| Edit {
@@ -3910,7 +3921,7 @@ fn swept() -> Result<bool, Fail> {
     ];
     let builder = Writer::replica("fold swept builder");
     let placed = scripted(&kind, &[], (builder, 1, 1), None, &|root: &mut Object| {
-        let empty = || object(&[("children", Value::Array(Vec::new()))]);
+        let empty = || object(&[]);
         root.insert("nodes", Value::Array(vec![empty(), empty(), empty()]));
     })?;
     let mut fold = Fold::new(kind, Fold::TOP);
@@ -3946,7 +3957,7 @@ fn swept() -> Result<bool, Fail> {
     }
     let (mut stood, mut children) = (Vec::new(), HashMap::new());
     nodes(
-        fold.value(None).map_err(fail)?.get("nodes"),
+        outline(&fold.value(None).map_err(fail)?).as_ref(),
         None,
         &mut stood,
         &mut children,
@@ -4360,7 +4371,7 @@ fn crossed(out: Option<&String>) -> Result<bool, Fail> {
         Writer::replica("fold crossed placer"),
         Writer::replica("fold crossed mover"),
     );
-    let node = || object(&[("children", Value::Array(Vec::new()))]);
+    let node = || object(&[]);
     let first = scripted(&kind, &[], (base, 1, 1), None, &|root| {
         root.insert(
             "nodes".to_owned(),
@@ -5057,7 +5068,7 @@ fn deepest() -> Result<bool, Fail> {
 fn deep(kind: Kind, under: Option<&str>, levels: usize, level: usize) -> Result<bool, Fail> {
     let fail = |error: sequence::Error| -> Fail { format!("{error:?}").into() };
     let writer = Writer::replica("fold deepest");
-    let empty = || object(&[("children", Value::Array(Vec::new()))]);
+    let empty = || object(&[]);
     let nodes = Value::Array((0..=levels).map(|_| empty()).collect());
     let (written, path) = match under {
         Some(name) => (object(&[(name, nodes)]), vec![key(name)]),
@@ -5132,7 +5143,10 @@ fn retirings() -> Result<bool, Fail> {
         );
         root.insert(
             "nodes",
-            Value::Array(vec![node(None, Vec::new()), node(None, Vec::new())]),
+            crate::nested::flat(&Value::Array(vec![
+                node(None, Vec::new()),
+                node(None, Vec::new()),
+            ])),
         );
     })?;
     let mut seen = Fold::new(kind.clone(), Fold::TOP);
@@ -5143,10 +5157,10 @@ fn retirings() -> Result<bool, Fail> {
     let nested = scripted(&kind, &[&placed], (author, 2, 2), None, &|root| {
         root.insert(
             "nodes",
-            Value::Array(vec![node(
+            crate::nested::flat(&Value::Array(vec![node(
                 Some(&parent),
                 vec![node(Some(&child), Vec::new())],
-            )]),
+            )])),
         );
     })?;
     let retired = scripted(&kind, &[&placed, &nested], (author, 3, 3), None, &|root| {
@@ -5352,12 +5366,9 @@ fn unwritten(out: Option<&String>) -> Result<bool, Fail> {
         ),
         (
             "nodes",
-            Value::Array(vec![object(&[("children", Value::Array(Vec::new()))])]),
+            Value::Array(vec![object(&[])]),
             Some(Value::Array(Vec::new())),
-            Value::Array(vec![
-                object(&[("children", Value::Array(Vec::new()))]),
-                object(&[("children", Value::Array(Vec::new()))]),
-            ]),
+            Value::Array(vec![object(&[]), object(&[])]),
         ),
         (
             "state",
@@ -6452,7 +6463,12 @@ fn snapshot_edits(
         "tree" => {
             let mut nested = Vec::new();
             let mut children = HashMap::new();
-            nodes(Some(view), None, &mut nested, &mut children);
+            nodes(
+                Some(&crate::nested::nested(view)),
+                None,
+                &mut nested,
+                &mut children,
+            );
             *lifetime += 1;
             if nested.len() < 100 {
                 let parent = (!nested.is_empty())

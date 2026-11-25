@@ -329,7 +329,7 @@ fn next(
     index: usize,
 ) -> value::Value {
     if name == "tree" {
-        return treed(random, last, index);
+        return crate::nested::flat(&treed(random, &crate::nested::nested(last), index));
     }
     let place = random.below(items.len() + 1);
     if index % 5 == 4 && place > 0 {
@@ -440,7 +440,7 @@ fn row(name: &str, writes: usize) -> Out<Value> {
             }
             jumps += 1;
             let now = field.read().map_err(held)?;
-            if unnamed(&now) != unnamed(&last) {
+            if unnamed(&crate::nested::nested(&now)) != unnamed(&crate::nested::nested(&last)) {
                 jumped_wrong += 1;
             }
             last = now;
@@ -580,7 +580,6 @@ fn written(name: &str, typed: &Typed) -> value::Value {
                     read.clone().unwrap_or_else(|| {
                         let mut node = Object::with_capacity(2);
                         node.insert("c", value::Value::String(c.to_string()));
-                        node.insert("children", value::Value::Array(Vec::new()));
                         value::Value::Object(node)
                     })
                 })
@@ -1214,7 +1213,7 @@ fn rekeyed(name: &str, pending: usize) -> Out<Value> {
         "kind": name,
         "pending": field.records.len(),
         "rekeys": hosted.rekeys,
-        "same": unnamed(&again) == unnamed(&last),
+        "same": unnamed(&crate::nested::nested(&again)) == unnamed(&crate::nested::nested(&last)),
         "refolded/rekey": ratio(usize::try_from(refolded).unwrap_or(usize::MAX), hosted.rekeys),
         "refoldBytes/rekey": ratio(usize::try_from(refold.allocated).unwrap_or(usize::MAX), hosted.rekeys),
         "refoldBytes/pending": ratio(usize::try_from(refold.allocated).unwrap_or(usize::MAX), pending),

@@ -2024,14 +2024,7 @@ impl Fold {
             for item in items {
                 let level = base + 2 * list.level(&item, render.work);
                 let mut path = op.path.clone();
-                let value = render.item(
-                    list,
-                    each,
-                    (&Overlay::default(), &mut FxHashMap::default()),
-                    &mut path,
-                    item,
-                    level.saturating_sub(1),
-                )?;
+                let value = render.item(list, each, &mut path, item, level.saturating_sub(1))?;
                 if level + value.nesting() > Limits::DOCUMENT_NESTING {
                     return Err(Self::deep());
                 }
@@ -2895,7 +2888,16 @@ impl Render<'_> {
                 Some(Container::List(list)) => {
                     let overlay = list.overlay(self.rows, self.seen, self.work);
                     let mut memo = FxHashMap::default();
-                    self.items(list, each, &overlay, &mut memo, path, None, depth + 1)?
+                    let mut out = Vec::new();
+                    self.items(
+                        list,
+                        each,
+                        (&overlay, &mut memo),
+                        path,
+                        (None, depth + 1),
+                        &mut out,
+                    )?;
+                    Value::Array(out)
                 }
                 _ => Value::Array(Vec::new()),
             },
@@ -2925,20 +2927,17 @@ impl Render<'_> {
                 .is_some_and(|empty| Values::same(value, &empty))
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "one sibling list's walk at a view"
-    )]
+    /// A sibling list's items at a view into `out`, a tree's each followed by its subtree, each
+    /// node but a root naming its `parent`.
     fn items(
         &mut self,
         list: &List,
         each: &Kind,
-        overlay: &Overlay,
-        memo: &mut FxHashMap<Id, bool>,
+        (overlay, memo): (&Overlay, &mut FxHashMap<Id, bool>),
         path: &mut Path,
-        parent: Option<&Id>,
-        depth: usize,
-    ) -> Result<Value, Error> {
+        (parent, depth): (Option<&Id>, usize),
+        out: &mut Vec<Value>,
+    ) -> Result<(), Error> {
         if depth > self.bound {
             return Err(Fold::deep());
         }
@@ -2955,18 +2954,24 @@ impl Render<'_> {
                 true
             },
         );
-        let mut out = Vec::with_capacity(ids.len());
+        out.reserve(ids.len());
         for id in ids {
-            out.push(self.item(list, each, (overlay, memo), path, id, depth)?);
+            let mut value = self.item(list, each, path, id, depth)?;
+            if let (Some(parent), Value::Object(fields)) = (parent, &mut value) {
+                fields.insert("parent", Value::String(parent.text()));
+            }
+            out.push(value);
+            if list.tree {
+                self.items(list, each, (overlay, memo), path, (Some(&id), depth), out)?;
+            }
         }
-        Ok(Value::Array(out))
+        Ok(())
     }
 
     fn item(
         &mut self,
         list: &List,
         each: &Kind,
-        (overlay, memo): (&Overlay, &mut FxHashMap<Id, bool>),
         path: &mut Path,
         id: Id,
         depth: usize,
@@ -2982,16 +2987,8 @@ impl Render<'_> {
         let value = self.container(each, path, depth + 1);
         path.pop();
         let mut value = value?.0.unwrap_or(Value::Null);
-        let children = if list.tree {
-            Some(self.items(list, each, overlay, memo, path, Some(&id), depth + 2)?)
-        } else {
-            None
-        };
         if let Value::Object(fields) = &mut value {
             fields.insert("_id", Value::String(id.text()));
-            if let Some(children) = children {
-                fields.insert("children", children);
-            }
         }
         Ok(value)
     }
