@@ -19,13 +19,6 @@ catalog:
   # at config load without it.
   "@vitest/browser-playwright": ^5.1.1
   playwright: ^1.65.1
-  # A subject of the Linear bench alone (bench/); shipped code never imports it.
-  "@tursodatabase/database-wasm": ^0.8.4
-  # The engines the merge trace race (bench/merge) runs ours beside; shipped code never imports them.
-  yjs: ^13.6.33
-  loro-crdt: ^1.19.1
-  "@automerge/automerge": ^3.5.0
-  diamond-types-web: ^1.0.2
   convex: ^1.51.0
   convex-helpers: ^0.1.136
   # Convex's bundle report for the deployment-side modules: `vp exec bundle-analyzer summary`.
@@ -108,11 +101,6 @@ overrides:
   react-dom: "catalog:"
   "@expo/metro-runtime": "catalog:"
   "@react-native/metro-config": "catalog:"
-  # Turso's browser build (a bench subject) is linked against emnapi 1.8.1, which its common
-  # package pins, but its wasm-runtime asks for ^1.5 and would resolve a newer emnapi whose async
-  # worker pool its module cannot start.
-  "@napi-rs/wasm-runtime@1.0.7>@emnapi/core": 1.8.1
-  "@napi-rs/wasm-runtime@1.0.7>@emnapi/runtime": 1.8.1
   # The core/test skew that forced a 0.1.24 pin is gone: vite-plus 0.3.0 dropped
   # @voidzero-dev/vite-plus-test for upstream vitest, which it pins exactly, so there is no
   # second package left to fall out of step. Overriding core here again would re-pin the whole

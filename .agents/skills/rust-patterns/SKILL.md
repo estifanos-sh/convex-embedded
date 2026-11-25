@@ -191,8 +191,8 @@ first-class cost.
   verifies every rustc invocation against them (`docs/engineering/size.yaml`, Profiles). Build shipped artifacts only
   through it: `cargo build` beside the `rlib` crate type silently drops LTO.
 - A crate earns its bytes: the host already provides sockets, HTTP, TLS, timers and randomness.
-  Merge engines the race compares are optional dependencies of `crates/bench` alone, behind its `rivals` feature (**enforced**:
-  the `engines` task). An unused dependency or build dependency fails the build (`cargo::unused_dependencies`,
+  Stock iroh, `iroh-relay` and tokio are optional dependencies of `crates/bench` alone, behind its
+  `endpoint` feature (**enforced**: the `engines` task). An unused dependency or build dependency fails the build (`cargo::unused_dependencies`,
   **enforced**); `cargo machete` finds an unused dev-dependency, which the lint does not see.
 - Speed is never bought with size without a measurement (brotli bytes beside the bench).
 - Every `unsafe` block carries a `// SAFETY:` comment saying why it is sound, and no such comment

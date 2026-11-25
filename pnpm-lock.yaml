@@ -9,9 +9,6 @@ catalogs:
     '@ast-grep/cli':
       specifier: ^0.51.3
       version: 0.51.3
-    '@automerge/automerge':
-      specifier: ^3.5.0
-      version: 3.5.0
     '@base-ui/react':
       specifier: ^1.9.0
       version: 1.9.0
@@ -48,9 +45,6 @@ catalogs:
     '@tanstack/redact':
       specifier: ^0.3.1
       version: 0.3.1
-    '@tursodatabase/database-wasm':
-      specifier: ^0.8.4
-      version: 0.8.4
     '@types/node':
       specifier: ^26.6.7
       version: 26.6.7
@@ -90,9 +84,6 @@ catalogs:
     convex-helpers:
       specifier: ^0.1.136
       version: 0.1.136
-    diamond-types-web:
-      specifier: ^1.0.2
-      version: 1.0.2
     esbuild:
       specifier: 0.27.0
       version: 0.27.0
@@ -120,9 +111,6 @@ catalogs:
     fallow:
       specifier: ^3.48.0
       version: 3.48.0
-    loro-crdt:
-      specifier: ^1.19.1
-      version: 1.19.1
     lucide-react:
       specifier: ^1.79.0
       version: 1.79.0
@@ -168,9 +156,6 @@ catalogs:
     yaml:
       specifier: ^2.9.1
       version: 2.9.1
-    yjs:
-      specifier: ^13.6.33
-      version: 13.6.33
 
 overrides:
   vite: npm:@voidzero-dev/vite-plus-core@^8.3.8001
@@ -180,8 +165,6 @@ overrides:
   react-dom: 19.3.0
   '@expo/metro-runtime': ~58.0.17
   '@react-native/metro-config': 0.88.1
-  '@napi-rs/wasm-runtime@1.0.7>@emnapi/core': 1.8.1
-  '@napi-rs/wasm-runtime@1.0.7>@emnapi/runtime': 1.8.1
 
 importers:
 
@@ -356,9 +339,6 @@ importers:
         specifier: 'catalog:'
         version: 8.23.0
     devDependencies:
-      '@automerge/automerge':
-        specifier: 'catalog:'
-        version: 3.5.0
       '@convex-dev/auth':
         specifier: 'catalog:'
         version: 2.1.0(convex@1.51.0(react@19.3.0))(prettier@3.10.1)(react@19.3.0)(typescript@7.0.2)
@@ -371,9 +351,6 @@ importers:
       '@tanstack/react-query':
         specifier: 'catalog:'
         version: 5.108.4(@types/react@19.3.1)(react@19.3.0)
-      '@tursodatabase/database-wasm':
-        specifier: 'catalog:'
-        version: 0.8.4
       '@types/node':
         specifier: 'catalog:'
         version: 26.6.7
@@ -401,15 +378,9 @@ importers:
       convex-helpers:
         specifier: 'catalog:'
         version: 0.1.136(convex@1.51.0(react@19.3.0))(prettier@3.10.1)(react@19.3.0)(typescript@7.0.2)
-      diamond-types-web:
-        specifier: 'catalog:'
-        version: 1.0.2
       expo:
         specifier: 'catalog:'
         version: 58.0.26(@babel/core@7.29.13)(@expo/dom-webview@58.0.2)(@expo/metro-runtime@58.0.17)(expo-router@58.0.23)(react-dom@19.3.0(react@19.3.0))(react-native-web@0.21.4(react-dom@19.3.0(react@19.3.0))(react@19.3.0))(react-native-webview@13.15.0(react-native@0.88.1(@babel/core@7.29.13)(@react-native/metro-config@0.88.1(@babel/core@7.29.13))(@types/react@19.3.1)(react@19.3.0))(react@19.3.0))(react-native-worklets@0.13.0(@babel/core@7.29.13)(@react-native/metro-config@0.88.1(@babel/core@7.29.13))(react-native@0.88.1(@babel/core@7.29.13)(@react-native/metro-config@0.88.1(@babel/core@7.29.13))(@types/react@19.3.1)(react@19.3.0))(react@19.3.0))(react-native@0.88.1(@babel/core@7.29.13)(@react-native/metro-config@0.88.1(@babel/core@7.29.13))(@types/react@19.3.1)(react@19.3.0))(react@19.3.0)(typescript@7.0.2)
-      loro-crdt:
-        specifier: 'catalog:'
-        version: 1.19.1
       playwright:
         specifier: 'catalog:'
         version: 1.65.1
@@ -434,9 +405,6 @@ importers:
       webpack:
         specifier: 'catalog:'
         version: 5.113.0(esbuild@0.27.0)
-      yjs:
-        specifier: 'catalog:'
-        version: 13.6.33
     optionalDependencies:
       '@codemirror/lang-json':
         specifier: 'catalog:'
@@ -530,9 +498,6 @@ packages:
     resolution: {integrity: sha512-fjdWDDZcTCiUYt0yrHoZNmCRAP8QHKp++xKSLr0PrMqvk/m3v+543IWVvnJ5IcY9Lp0Z7bKSjP2/APZeypT/1g==}
     engines: {node: '>= 20.0.0'}
     hasBin: true
-
-  '@automerge/automerge@3.5.0':
-    resolution: {integrity: sha512-ejbqJWfXWM2QbTcUK/5ugYiQiyOP7LYVAp/RuSvthCc07oek0FClMxEuouuhjrLjVPDSI34RP1ftGc45PF7WRA==}
 
   '@babel/code-frame@7.29.7':
     resolution: {integrity: sha512-Aup7aUOfpbAUg2ROOJN6Iw5f9DMBlzu0mIkm/malLQFN/YQgO48wCj0Kxa3sEHJvPVFg7siR+qRInwXd2qhQKw==}
@@ -1029,23 +994,14 @@ packages:
   '@emnapi/core@1.11.2':
     resolution: {integrity: sha512-TC8MkTuZUtcTSiFeuC0ksCh9QIJ5+F21MvZ4Wn4ORfYaFJ/0dsiudv5tVkejgwZlwQ39jL9WWDe2lz8x0WglOA==}
 
-  '@emnapi/core@1.8.1':
-    resolution: {integrity: sha512-AvT9QFpxK0Zd8J0jopedNm+w/2fIzvtPKPjqyw9jwvBaReTTqPBk9Hixaz7KbjimP+QNz605/XnjFcDAL2pqBg==}
-
   '@emnapi/core@2.0.0-beta.3':
     resolution: {integrity: sha512-KA+gOBtbifRATmUa/Gpf5C2B2EJ0r4brHUT3XSgACeHREcuiObXH56xd+B3fFsEFbUT04VBEe6MuZiCtMp0tQg==}
 
   '@emnapi/runtime@1.11.2':
     resolution: {integrity: sha512-kyOl3X0DuTiT1h2ft8r2fYO8JYtU9a9Xis/zBSiGArNaagCOWx90N1k2wxp18czFDH+OgcWGb5ZP/XMt3dcyPA==}
 
-  '@emnapi/runtime@1.8.1':
-    resolution: {integrity: sha512-mehfKSMWjjNol8659Z8KxEMrdSJDDot5SXMq00dM8BN4o+CLNXQ0xH2V7EchNHV4RmbZLmmPdEaXZc5H2FXmDg==}
-
   '@emnapi/runtime@2.0.0-beta.3':
     resolution: {integrity: sha512-ayb/PyyLzpwRyFVxeC0uoEHu59QlB1iWGcGsOpXQcaB/Dc+uGfBmNmpCHp3HmTT0t8lSsMmg3j7+tdJW/TlHjQ==}
-
-  '@emnapi/wasi-threads@1.1.0':
-    resolution: {integrity: sha512-WI0DdZ8xFSbgMjR1sFsKABJ/C5OnRrjT06JXbZKexJGrDuPTzZdDYfFlsgcCXCyf+suG5QU2e/y1Wo2V/OapLQ==}
 
   '@emnapi/wasi-threads@1.2.2':
     resolution: {integrity: sha512-c95qOXkHdydNKhscBTebqEC1CVAZpyqOfVfBzQ1qgzyl3gfeldUjIggDbIZgDKsHLgnsM+igH7TJ/eAasaVuMA==}
@@ -1684,9 +1640,6 @@ packages:
 
   '@marijn/find-cluster-break@1.0.4':
     resolution: {integrity: sha512-Wy0V7+SGUjnF9/TkiM1hKVDPj7jKXduPNboMVtHTA8dySMURWqfg/JZ9E2Sq8JgSJmkl7k7Qe9FLeMSrSraWmQ==}
-
-  '@napi-rs/wasm-runtime@1.0.7':
-    resolution: {integrity: sha512-SeDnOO0Tk7Okiq6DbXmmBODgOAb9dp9gjlphokTUxmt8U3liIP1ZsozBahH69j/RJv+Rfs6IwUKHTgQYJ/HBAw==}
 
   '@napi-rs/wasm-runtime@1.2.7':
     resolution: {integrity: sha512-zJccwplOAbgfZju95IUHazLnx9RAPtPN2YGJXI6UbrgeaR9QfPjGrQL6ERkSAtnVCA4Q+83ApGyaX5zdpCaKkQ==}
@@ -2760,15 +2713,6 @@ packages:
     cpu: [x64]
     os: [win32]
 
-  '@tursodatabase/database-common@0.8.4':
-    resolution: {integrity: sha512-7GguqHmnZjnEzflnstsyT9boWOEi3huyeFusBS/xHnQ6OV1kYyA6ONamL9Xqsz9qQlNO9WaMmtxMiYvMiLoqeA==}
-
-  '@tursodatabase/database-wasm-common@0.8.4':
-    resolution: {integrity: sha512-NrKq97BzB8oR6/HHGALy4Copspq1fU2LaZEe5upA9V5dhud73A3tV3p4Kv+oIKBeVL22N+DLfmfdFeGvns/WHg==}
-
-  '@tursodatabase/database-wasm@0.8.4':
-    resolution: {integrity: sha512-CEKddmuTWGvmNwNVfzYNzPzIV+dRQsYxGuAp+lnQ5PeVbBSP7SDEphpZrZJIBcrj6j6DSoL4azMB31jzIuXOeA==}
-
   '@tybys/wasm-util@0.10.5':
     resolution: {integrity: sha512-dOGOPxlaNV+G046mZzN+9C0dAcQZeSKcXiVaM0TYy/LM4ttTmgSBDxYfovcYI8Em3+eAbiAYpvWLOv8+ZVRJKA==}
 
@@ -3653,9 +3597,6 @@ packages:
     resolution: {integrity: sha512-Btj2BOOO83o3WyH59e8MgXsxEQVcarkUOpEYrubB0urwnN10yQ364rsiByU11nZlqWYZm05i/of7io4mzihBtQ==}
     engines: {node: '>=8'}
 
-  diamond-types-web@1.0.2:
-    resolution: {integrity: sha512-oXR/1q95bU7GTNOE2FaZ6UgQ4wK5VhrD2FtBvh1Xgx8V8sSmLl0XWThdztmKXnkiUwYSxx0sLXQJWuZcf9isTQ==}
-
   dnssd-advertise@1.1.6:
     resolution: {integrity: sha512-Ndrrf6BMPalkQPd/zubL+4YghH2J9NspapQ09uDXwYbvOPkP0oaqf5CkcwJ0b50kS2O3ul6yVu+jz+RY62Cejg==}
 
@@ -4127,9 +4068,6 @@ packages:
   isexe@2.0.0:
     resolution: {integrity: sha512-RHxMLp9lnKHGHRng9QFhRCMbYAcVpn69smSGcq3f36xjgVVWThj4qqLbTLlq7Ssj8B+fIQ1EuCEGI2lKsyQeIw==}
 
-  isomorphic.js@0.2.5:
-    resolution: {integrity: sha512-PIeMbHqMt4DnUP3MA/Flc0HElYjMXArsw1qwJZcm9sqR8mq3l8NYizFMty0pWwE/tzIGH3EKK5+jes5mAr85yw==}
-
   jest-get-type@29.6.3:
     resolution: {integrity: sha512-zrteXnqYxfQh7l5FHyL38jL39di8H8rHoecLH3JNxH3BwOrBsNeabdap5e0I23lD4HHI8W5VFBZqG4Eaq5LNcw==}
     engines: {node: ^14.15.0 || ^16.10.0 || >=18.0.0}
@@ -4194,11 +4132,6 @@ packages:
   leven@3.1.0:
     resolution: {integrity: sha512-qsda+H8jTaUaN/x5vzW2rzc+8Rw4TAQ/4KjB46IwK5VH+IlVeeeje/EoZRpiXvIqjFgK84QffqPztGI3VBLG1A==}
     engines: {node: '>=6'}
-
-  lib0@0.2.120:
-    resolution: {integrity: sha512-/a2eRImR8sZbmMVKe2we1/KukDQkuPyPf8yol6epvCu2PH6hurjcRI3mdGFFAi0uGoRJGyns99JquZgxwW1tQg==}
-    engines: {node: '>=16'}
-    hasBin: true
 
   lightningcss-android-arm64@1.33.0:
     resolution: {integrity: sha512-gEpRTalKdosp4Bb8qWtc2iOgE5SeIHlpS1up9bFq2wAyYhl1UdTObYiHe98zEM9SQvSoqQZ1IQD0JNpg3Ml5pg==}
@@ -4287,9 +4220,6 @@ packages:
   loose-envify@1.4.0:
     resolution: {integrity: sha512-lyuxPGr/Wfhrlem2CL/UcnUc1zcqKAImBDzukY7Y5F/yQiNdko6+fRLevlw1HgMySw7f611UIY408EtxRSoK3Q==}
     hasBin: true
-
-  loro-crdt@1.19.1:
-    resolution: {integrity: sha512-i0CO94+fJEbmdsl2FrJQXmH/5MzvsTmzH8nrHK6BU0IZSZlbnFaWQ7nzZPKAGxUW3avTzxCVN8w1MJ6lrtIkmQ==}
 
   lru-cache@10.4.3:
     resolution: {integrity: sha512-JNAzZcXrCt42VGLuYz0zfAzDfAvJWW6AfYlDBQyDV5DClI2m5sAmK+OIO7s59XfsRsWHp02jAJrRadPRGTt6SQ==}
@@ -5476,10 +5406,6 @@ packages:
     resolution: {integrity: sha512-GZtjxm/J/4TSxuL3FNYjCmLktBTnIw/rVmKSIyKeYAZpmJB2ig9VauCC5xsa82GNKVKDAqpOn3KVzNt0zmrU0g==}
     engines: {node: '>=12'}
 
-  yjs@13.6.33:
-    resolution: {integrity: sha512-q/UYvr1gOk4XII+Cu1CW2dINjYqJJFifTzogEaIARznrvX7uOlHsdTEXcnOBMuIsrCGEEKdNxi74kyMLZlKVfw==}
-    engines: {node: '>=16.0.0', npm: '>=8.0.0'}
-
   yuku-core@0.19.0:
     resolution: {integrity: sha512-kYK9e1XdfirNhkipzW0wmMcSWcVF/CWnuugodfVYRCUwvoBefweL9HzB96OiKEhsx78V5WbUxbJqlizMX869Qg==}
     engines: {node: '>=14.18.0'}
@@ -5534,8 +5460,6 @@ snapshots:
       '@ast-grep/cli-win32-arm64-msvc': 0.51.3
       '@ast-grep/cli-win32-ia32-msvc': 0.51.3
       '@ast-grep/cli-win32-x64-msvc': 0.51.3
-
-  '@automerge/automerge@3.5.0': {}
 
   '@babel/code-frame@7.29.7':
     dependencies:
@@ -6175,11 +6099,6 @@ snapshots:
       tslib: 2.9.1
     optional: true
 
-  '@emnapi/core@1.8.1':
-    dependencies:
-      '@emnapi/wasi-threads': 1.1.0
-      tslib: 2.9.1
-
   '@emnapi/core@2.0.0-beta.3':
     dependencies:
       '@emnapi/wasi-threads': 2.2.0
@@ -6191,18 +6110,10 @@ snapshots:
       tslib: 2.9.1
     optional: true
 
-  '@emnapi/runtime@1.8.1':
-    dependencies:
-      tslib: 2.9.1
-
   '@emnapi/runtime@2.0.0-beta.3':
     dependencies:
       tslib: 2.9.1
     optional: true
-
-  '@emnapi/wasi-threads@1.1.0':
-    dependencies:
-      tslib: 2.9.1
 
   '@emnapi/wasi-threads@1.2.2':
     dependencies:
@@ -6866,12 +6777,6 @@ snapshots:
 
   '@marijn/find-cluster-break@1.0.4':
     optional: true
-
-  '@napi-rs/wasm-runtime@1.0.7':
-    dependencies:
-      '@emnapi/core': 1.8.1
-      '@emnapi/runtime': 1.8.1
-      '@tybys/wasm-util': 0.10.5
 
   '@napi-rs/wasm-runtime@1.2.7(@emnapi/core@1.11.2)(@emnapi/runtime@1.11.2)':
     dependencies:
@@ -7750,22 +7655,10 @@ snapshots:
   '@tsrs/win32-x64@7.1.0-beta.tsrs5':
     optional: true
 
-  '@tursodatabase/database-common@0.8.4': {}
-
-  '@tursodatabase/database-wasm-common@0.8.4':
-    dependencies:
-      '@emnapi/core': 1.8.1
-      '@emnapi/runtime': 1.8.1
-      '@napi-rs/wasm-runtime': 1.0.7
-
-  '@tursodatabase/database-wasm@0.8.4':
-    dependencies:
-      '@tursodatabase/database-common': 0.8.4
-      '@tursodatabase/database-wasm-common': 0.8.4
-
   '@tybys/wasm-util@0.10.5':
     dependencies:
       tslib: 2.9.1
+    optional: true
 
   '@types/aria-query@5.0.4': {}
 
@@ -8604,8 +8497,6 @@ snapshots:
 
   detect-libc@2.1.2: {}
 
-  diamond-types-web@1.0.2: {}
-
   dnssd-advertise@1.1.6: {}
 
   dom-accessibility-api@0.5.16: {}
@@ -9142,8 +9033,6 @@ snapshots:
 
   isexe@2.0.0: {}
 
-  isomorphic.js@0.2.5: {}
-
   jest-get-type@29.6.3: {}
 
   jest-util@29.7.0:
@@ -9203,10 +9092,6 @@ snapshots:
   lan-network@0.2.1: {}
 
   leven@3.1.0: {}
-
-  lib0@0.2.120:
-    dependencies:
-      isomorphic.js: 0.2.5
 
   lightningcss-android-arm64@1.33.0:
     optional: true
@@ -9268,8 +9153,6 @@ snapshots:
   loose-envify@1.4.0:
     dependencies:
       js-tokens: 4.0.0
-
-  loro-crdt@1.19.1: {}
 
   lru-cache@10.4.3: {}
 
@@ -10816,10 +10699,6 @@ snapshots:
       string-width: 4.2.3
       y18n: 5.0.8
       yargs-parser: 21.1.1
-
-  yjs@13.6.33:
-    dependencies:
-      lib0: 0.2.120
 
   yuku-core@0.19.0:
     dependencies:

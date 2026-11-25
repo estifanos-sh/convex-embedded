@@ -75,12 +75,12 @@ Do not reopen these without new evidence of the kind above and the owner's word.
   paths (audits, sweeps), cross-model review, the static gates, and the bench's product checks and
   parity races. Do not add a test runner, a simulation harness, fixtures or snapshot files.
 - **No SQLite.** The store is our LSM engine (`crates/lsm`) under typed keyspaces on every host;
-  the SQLite and Turso store paths were deleted. Turso stays only as a bench subject.
+  the SQLite and Turso store paths were deleted.
 - **No compatibility shims.** Nothing ships for compatibility before release: a protocol or layout
   change rotates its contract and deletes the old path; an incompatible store is refused and reset.
 - **No per-host or threshold-switched second path.** One implementation per behaviour on every
   host; no algorithm chosen by a size threshold, no fallback, no "fast path" beside the real one.
   A bound exists only where Convex or an approved protocol law imposes it.
 - **No design input from other local-first databases or sync engines.** Convex is the
-  specification. Other engines are bench subjects we measure against (Turso, Yjs, Loro, Automerge,
-  Diamond Types), never designs we borrow, and their behaviour is never an argument for ours.
+  specification. No other database or merge engine is a design we borrow, an argument for ours, or
+  a bench subject: the bench measures only our own layers (owner, 2026-11-25).

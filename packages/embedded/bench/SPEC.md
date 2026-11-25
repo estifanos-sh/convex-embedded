@@ -3,9 +3,10 @@
 Version: `linear-bench/3` (2026-10-15). A change to anything below that changes what a number means
 bumps the version, and a report states the version it was measured under.
 
-The benchmark compares browser stores on the same Linear-shaped data, doing the same work under the
-same guarantees. It favours no subject: where a subject cannot meet a requirement, the runner says so
-in the report instead of measuring it under a weaker one. `node packages/embedded/bench/run.ts`
+The benchmark measures the browser store on Linear-shaped data at each of its layers (the product,
+the engine beneath it, and a hand-coded oracle of the workload), each doing the same work under the
+same guarantees: where a subject cannot meet a requirement, the runner says so in the report instead
+of measuring it under a weaker one. `node packages/embedded/bench/run.ts`
 runs it (`AGENTS.md`, "Commands"); the code is `race.ts`, `linear/*`, `run.ts` and `runner/*`.
 
 ## Subjects
@@ -14,21 +15,17 @@ Each subject declares a certificate (`linear/subject.ts`, `Certificate`): its ro
 engine runs on, whether it can acknowledge each write only after a persistence fence (and if not,
 why), the fence it uses, what one stored row is, and how its code is built.
 
-| Subject                         | Role       | Engine runs on                                              | Rows                                                         |
-| ------------------------------- | ---------- | ----------------------------------------------------------- | ------------------------------------------------------------ |
-| `embedded`                      | product    | a dedicated worker                                          | Convex documents in the engine's codec, the schema's indexes |
-| `indexeddb`                     | product    | the page's main thread (the browser's IDB)                  | structured-clone records, one object store a table           |
-| `turso`                         | product    | the page's main thread (its SQL); a worker does its OPFS IO | SQL tables and indexes                                       |
-| `lsm-engine`                    | engine     | a dedicated worker                                          | hand-keyed JSON rows in the engine; no schema, no codec      |
-| `hand-oracle`                   | oracle     | a dedicated worker                                          | length-prefixed JSON and an in-memory index                  |
-| `embedded-dev`, `embedded-heap` | diagnostic | a dedicated worker                                          | as `embedded`                                                |
+| Subject                         | Role       | Engine runs on     | Rows                                                         |
+| ------------------------------- | ---------- | ------------------ | ------------------------------------------------------------ |
+| `embedded`                      | product    | a dedicated worker | Convex documents in the engine's codec, the schema's indexes |
+| `lsm-engine`                    | engine     | a dedicated worker | hand-keyed JSON rows in the engine; no schema, no codec      |
+| `hand-oracle`                   | oracle     | a dedicated worker | length-prefixed JSON and an in-memory index                  |
+| `embedded-dev`, `embedded-heap` | diagnostic | a dedicated worker | as `embedded`                                                |
 
-A `product` and the `engine` are ranked; the engine's column is labelled engine-level. The
-hand-coded workload oracle and the diagnostic builds are never ranked and appear only in the
-diagnostics tables, never in the write, durability, footprint or winner tables. A subject whose
-engine runs on the main thread is labelled `main thread` in every table, and its main-thread cost is
-reported (below): the embedded store never runs on the main thread, and the comparison shows what
-that costs and buys.
+The `product` and the `engine` stand side by side, the engine's column labelled engine-level, so a
+table reads what the product adds over the engine it stands on. The hand-coded workload oracle and
+the diagnostic builds appear only in the diagnostics tables. The main thread's cost is reported
+(below): the embedded store never runs on the main thread.
 
 `lsm-engine` is provisioned exactly as the browser store provisions the engine
 (`crates/storage/src/driver.rs`): a 4 MiB backlog, an 8 MiB block cache and a pool of 48 OPFS files,
@@ -73,9 +70,7 @@ fails the subject: it is listed in the correctness table and `run.ts` exits non-
 The load commits exactly `Linear.batches(dataset, batch)`: each table in order (issues, labels,
 issue labels, comments), `batch` rows a transaction (500 by default), no fence between them. Each
 subject writes a batch the fastest way its own API offers: the embedded store one device mutation
-inserting the batch's rows, IndexedDB one readwrite transaction of `add`s, the engine one commit,
-and Turso one prepared `INSERT` a table run per row between `BEGIN` and `COMMIT` (its `batch` call,
-which prepares every statement anew, measured slower). The hand-coded oracle writes each table
+inserting the batch's rows, the engine one commit. The hand-coded oracle writes each table
 whole; it is not ranked. A write is one transaction updating one issue's `priority` and `updatedAt` (and
 whatever index the subject keeps on them). The written values are deterministic (`Linear.writes`).
 
@@ -90,25 +85,20 @@ The load is a grouped run whose final fence is the subject's durable close. A du
 returns once every acknowledged write survives a power cut, and the load's timer includes it, so
 the load is timed through everything the subject needs to be durable and quiescent.
 
-| Subject      | Strict fence                               | Grouped commit / final fence                                               |
-| ------------ | ------------------------------------------ | -------------------------------------------------------------------------- |
-| `embedded`   | `client.flush()` after each write          | a commit / one `client.flush()`                                            |
-| `indexeddb`  | `durability: "strict"` on each transaction | `"relaxed"` / one strict transaction                                       |
-| `turso`      | `PRAGMA synchronous = FULL` (read back)    | `synchronous = NORMAL` (read back) / `FULL` and `wal_checkpoint(TRUNCATE)` |
-| `lsm-engine` | a log sync in each commit                  | an unsynced commit / one log sync                                          |
-
-Turso's `synchronous = OFF` is never used: it loaded 20,000 issues in 161 s where `NORMAL` and
-`FULL` took 2.9 s, so it would measure a pathology rather than the engine.
+| Subject      | Strict fence                      | Grouped commit / final fence      |
+| ------------ | --------------------------------- | --------------------------------- |
+| `embedded`   | `client.flush()` after each write | a commit / one `client.flush()`   |
+| `lsm-engine` | a log sync in each commit         | an unsynced commit / one log sync |
 
 A subject that cannot certify a tier is not measured under a weaker guarantee: its row is
 `rejected` with the certificate's reason and shows `n/c`. The browser's own durability contract is
-taken at its word (an IndexedDB `strict` transaction, an OPFS `flush()`).
+taken at its word (an OPFS `flush()`).
 
 ## Cache states
 
 - `cold`: the first open in a fresh browser process with a fresh profile: no HTTP or code cache, an
   empty store. Timed from before the subject's module is imported, so every subject's fetch, WASM
-  compile and worker spawn are in it (Turso compiles its module and starts its worker on import).
+  compile and worker spawn are in it.
 - `storage-cold`: a store the subject holds nothing of in memory. For a startup, a new browser
   process on the profile a run left (the browser's caches as it left them, as a returning visitor
   has them; the operating system's page cache is not dropped): its files come from the HTTP cache,
@@ -154,7 +144,7 @@ waits between operations or pauses for maintenance.
 ## Provenance
 
 Every browser report records the source revision and whether it held changes, the browser's
-version and user agent, the versions of Turso, Playwright, vite-plus, vitest, Convex and Node, the
+version and user agent, the versions of Playwright, vite-plus, vitest, Convex and Node, the
 race's options, the machine (platform, CPU, cores, memory, power), the seed and subject orders, and
 each run's quiet verdict.
 
@@ -184,8 +174,7 @@ other holding an optional collaborative text, read whole and checked, so the sto
 hold the field in one read) and `files` (`file-store` of one large file, then `file-get` and
 `file-url` reads of it), sized by `EMBEDDED_LINEAR_KEYSTROKES`, `_ITEMS`, `_PAGES`, `_FILE_BYTES`
 and `_FILE_READS` (10,000, 8,192 (the bound on an inline field's array), 200, 50 MiB, 20);
-`--workloads` names the ones to run. Turso is a devDependency of the bench alone:
-`no-bench-subject-import` refuses it in shipped code and the demos. `--scales 1000 --operations 20
+`--workloads` names the ones to run. `--scales 1000 --operations 20
 --trials 1` is a quick race. `run.ts --race fields` drives the deployment's field log through
 `embedded:push` and `embedded:pull` on a private backend with no device, `bench/walker/fieldlog.ts`
 authoring records on the engine: a push past a slice (docs/spec/fields/log.yaml, Slice), one writer
@@ -235,18 +224,15 @@ records it sends): the rows and
 folds are counted, the function log only orders the commits (load 18, at 200 and 2,000 records;
 load 19 reports them with the peak settle backlog); each section prints what its
 functions read from the function log, and a row that differs from its state fails the race.
-`run.ts --race merge` is the merge trace race: Joseph Gentle's
+`run.ts --race merge` is the merge race: Joseph Gentle's
 sequential editing traces (`automerge-paper`, MIT, from automerge-perf; `seph-blog1`, `rustcode` and
 `sveltecomponent`, CC BY 4.0), fetched once at a pinned commit of `josephg/editing-traces`, verified
 by sha256 and kept decompressed in `target/bench/traces` (`--traces` names some), are replayed
-one transaction per patch through ours, the device's held text (`ours`: `storage::held::Chars`
-driven by `crates/bench`, each patch a local record keyed and folded into the head as a device
-folds one it is its own folder for, its update the row its push would carry) and through Diamond
-Types, Loro, Yjs and Automerge, natively (`crates/bench/src/merge/race.rs`, yrs for Yjs, memory
-counted by the allocator) and then theirs in each of `--browsers` (Chromium by default, as their
-npm builds, each engine in a worker of its own, memory as Chromium's
-`measureUserAgentSpecificMemory`), unless `--host node`. Each host writes `merge.<host>.json`, shown
-as a table of µs per op, µs per op with each update encoded, wire bytes per op, resident MiB, and
+one transaction per patch through the device's held text (`storage::held::Chars` driven by
+`crates/bench`, each patch a local record keyed and folded into the head as a device folds one it
+is its own folder for, its update the row its push would carry), natively
+(`crates/bench/src/merge/race.rs`, memory counted by the allocator), each replay and load checked
+against the trace's final text. It writes `merge.native.json`, shown as a table of µs per op, µs per op with each update encoded, wire bytes per op, resident MiB, and
 save and load. Eg-walker's concurrent traces (`C1`, `C2`, `A1`, `A2` from
 `josephg/egwalker-paper`) are not raced, since their transactions stand on branches no record the
 deployment sequences stands on. `walker parts` types a
@@ -257,8 +243,7 @@ some pasting 40,000 glyphs so pages split mid-seed: the joined parts must equal 
 of the log folded to the root's cursor byte for byte, every bury between parts must answer `again`
 and no other part may, no part may read more than its allowance's pages and its three checks, no
 seed may take more parts than one past the page keys it meets, and pages must split between parts in every scene
-(docs/spec/fields/log.yaml, Sown, Paged and Root, `bench/walker/parts.ts`). The engines it races are its dependencies alone: npm devDependencies of the bench and the `rivals` feature
-of `crates/bench`, which oxlint `no-restricted-imports` and the `engines` task refuse anywhere else.
+(docs/spec/fields/log.yaml, Sown, Paged and Root, `bench/walker/parts.ts`).
 `run.ts --race nearby` is the `nearby` product check: two Node devices on the addon, each with a
 store of its own (laid out by `bench book lay`) and an endpoint that advertises itself by DNS-SD and
 browses the local network, each told the other's key as its core's wanted set, whose `browse`

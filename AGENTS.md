@@ -217,8 +217,9 @@ The skills show each in real code. In brief:
   through `lib/time.ts` or a native host adapter. Every Rust core call receives `value::Time`;
   the storage clock reads that input, never an OS clock.
 - **Hosts** (enforced: oxlint `no-restricted-properties`): code React Native reaches avoids what
-  Hermes and React Native lack. Bench subjects and rival engines never reach shipped code
-  (enforced: oxlint `no-restricted-imports`; the `engines` task, a `cargo tree` of the shipped crates).
+  Hermes and React Native lack. The bench's stock iroh, `iroh-relay` and tokio never reach shipped
+  code (enforced: the `engines` task, a `cargo tree` of the shipped crates). The bench compares
+  against no other database or merge engine (owner, 2026-11-25).
 - **Rust** (enforced by clippy, each warning failing through `build.warnings` in
   `.cargo/config.toml`: pedantic, perf, the memory and nursery waste lints, waivers with a
   `reason`): return errors, never panic (`unwrap_used`, `expect_used`, `panic`,

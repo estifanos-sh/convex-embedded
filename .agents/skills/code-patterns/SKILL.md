@@ -186,8 +186,6 @@ its reason.
 - Code the React Native host reaches runs on Hermes: no `toSorted`/`toReversed`/`toSpliced`,
   no `Blob.arrayBuffer`/`stream`, `Object.groupBy` (**enforced**: oxlint
   `no-restricted-properties`).
-- Bench subjects and rival engines (Turso, Yjs, Loro, Automerge, Diamond Types) never reach shipped
-  code (**enforced**: oxlint `no-restricted-imports`).
 - Each behaviour has one implementation. The engine has two ports and no third:
   `packages/embedded/src/sequence` and `crates/sequence`, held to one output by `--race merge`. A
   change to one is a change to both. A "reference" or "oracle" copy is dead code

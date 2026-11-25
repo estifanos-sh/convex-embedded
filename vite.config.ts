@@ -81,27 +81,6 @@ export default defineConfig({
         },
       },
       {
-        // Turso is a subject of the Linear bench, and Yjs, Loro, Automerge and Diamond Types are
-        // engines of the merge trace race (`bench/merge`): no shipped module, demo or worker
-        // imports them, so they never reach a bundle or the package's dependencies.
-        files: ["packages/embedded/src/**", "demos/**"],
-        rules: {
-          "no-restricted-imports": [
-            "error",
-            {
-              patterns: [
-                {
-                  regex:
-                    "^(@tursodatabase/|yjs($|/)|loro-crdt($|/)|@automerge/|diamond-types-web($|/))",
-                  message:
-                    "Shipped code imports a store or merge engine a bench races; only the bench may.",
-                },
-              ],
-            },
-          ],
-        },
-      },
-      {
         files: ["packages/*/src/**"],
         rules: {
           "shape/no-namespace-object": "error",
@@ -224,15 +203,13 @@ export default defineConfig({
         },
       },
       rustfmt: { command: "cargo fmt --check" },
-      // Diamond Types, Loro, Automerge and yrs are `crates/bench`'s `rivals` feature alone, which
-      // runs ours beside them (`bench/run.ts --race merge`), and stock iroh, iroh-relay and their
-      // tokio its `endpoint` feature alone (`bench endpoint gate`); no shipped crate may depend on
-      // them.
+      // Stock iroh, iroh-relay and their tokio are `crates/bench`'s `endpoint` feature alone
+      // (`bench endpoint gate`); no shipped crate may depend on them.
       engines: {
         dependsOn: ["sources"],
         cache: { env: ["CONVEX_EMBEDDED_SOURCES"] },
         command:
-          "! cargo tree --workspace --exclude bench --all-features -e normal,build --prefix none | grep -E '^(automerge|diamond-types|loro|yrs|tokio|iroh|iroh-relay) '",
+          "! cargo tree --workspace --exclude bench --all-features -e normal,build --prefix none | grep -E '^(tokio|iroh|iroh-relay) '",
       },
       clippy: {
         dependsOn: ["sources"],

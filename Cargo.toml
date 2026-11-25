@@ -245,13 +245,6 @@ iroh = { version = "=1.4.1", default-features = false, features = ["tls-ring"] }
 iroh-relay = { version = "=1.4.1", default-features = false, features = ["server", "test-utils"] }
 tokio = { version = "1", features = ["rt", "time", "sync", "macros"] }
 
-# The engines `bench/run.ts --race merge` races, linked only by `crates/bench`'s `rivals` feature.
-automerge = "0.12"
-diamond-types = "1"
-jumprope = "1"
-loro = "1"
-yrs = "0.28"
-
 [profile.release]
 lto = false
 codegen-units = 1

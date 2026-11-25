@@ -39,7 +39,7 @@ import { Table } from "./ab/table.ts";
 const HELP = `node packages/embedded/bench/run.ts [options]   (lists are comma-separated)
 
   --race linear|merge|scale|memory|ab|fields|nearby|slot|lease
-                            stores on Linear data (default), merge engines on editing traces,
+                            stores on Linear data (default), the merge engine on editing traces,
                             every scale gate (the quadratics audit's and the G-series cost
                             laws), one table, failing on any red, a device's resident and peak
                             memory (crates/bench, printed), or the A/B harness: each
@@ -69,11 +69,11 @@ const HELP = `node packages/embedded/bench/run.ts [options]   (lists are comma-s
   --scales N,...            issue counts (default 10000,100000)
   --operations N            reads and writes per workload (default 200)
   --batch N                 rows per load transaction (default 500)
-  --subjects S,...          embedded, indexeddb, lsm-engine, turso, hand-oracle (default), and
+  --subjects S,...          embedded, lsm-engine, hand-oracle (default), and
                             the diagnostics embedded-dev and embedded-heap
   --trials N                browser trials, each subject once in an order of its own (default 3)
   --seed N                  the seed the trials' orders are drawn from (default random)
-  --browsers B,...          chromium, webkit, firefox (default chromium,webkit; merge: chromium)
+  --browsers B,...          chromium, webkit, firefox (default chromium,webkit)
   --workloads W,...         after load: hydrate, list, filter, point, detail, write, text, items,
                             page, files; with --venue backend the replication workloads and
                             product checks (converge, kinds, drain-text, ..., typists-N[-fields-F]),
@@ -274,7 +274,7 @@ const LOCAL_HOP: Record<string, string> = {
   written: HOP,
   resumed: "it restarts the backend",
 };
-const SUBJECTS = ["embedded", "indexeddb", "lsm-engine", "turso", "hand-oracle"];
+const SUBJECTS = ["embedded", "lsm-engine", "hand-oracle"];
 const ALL_SUBJECTS = new Set([...SUBJECTS, "embedded-dev", "embedded-heap"]);
 const SEQUENTIAL = ["automerge-paper", "seph-blog1", "rustcode", "sveltecomponent"];
 const TRACE_TOP = 25;
@@ -1412,14 +1412,13 @@ const chunkParity = async (runner: string, prefix: string): Promise<string[]> =>
 };
 
 /**
- * Editing traces through each merge engine natively (`crates/bench/src/merge/race.rs`), the fold
- * and chunk parity between the Rust and TypeScript ports, then each browser (`bench/merge.ts`).
+ * Editing traces through the device's held text natively (`crates/bench/src/merge/race.rs`), then
+ * the fold and chunk parity between the Rust and TypeScript ports.
  */
 const mergeRace = async (prefix: string): Promise<void> => {
-  const browsers = values.host !== "browser" ? [] : (list(values.browsers) ?? ["chromium"]);
   const named = await traces(join(workspace.scratch, "traces"), list(values.traces) ?? SEQUENTIAL);
   const before = Monitor.others(ours);
-  await workspace.cargo("-p", "bench", "--release", "--features", "rivals");
+  await workspace.cargo("-p", "bench", "--release");
   await workspace.must(join(workspace.target, "release/bench"), [
     "merge",
     "race",
@@ -1432,36 +1431,9 @@ const mergeRace = async (prefix: string): Promise<void> => {
   const runner = join(workspace.package, "node_modules/.cache/walker-build/walker.mjs");
   const gated = await foldParity(runner, prefix);
   const chunked = await chunkParity(runner, prefix);
-  if (browsers.length > 0) {
-    await workspace.build("bench");
-  }
-  for (const browser of browsers) {
-    const code = await workspace.run(
-      workspace.vp,
-      [
-        "test",
-        "run",
-        "--config",
-        "bench/vite.config.ts",
-        "--project",
-        `merge-${browser}`,
-        "--disableConsoleIntercept",
-      ],
-      {
-        cwd: workspace.package,
-        env: workspace.environment({
-          EMBEDDED_MERGE_TRACES: named.join(","),
-          EMBEDDED_MERGE_OUT: prefix,
-        }),
-      },
-    );
-    if (code !== 0) throw new Error(`the ${browser} merge race exited ${code}`);
-  }
-  for (const host of ["native", ...browsers]) {
-    const table = mergeTable(at(prefix, `${host}.json`));
-    if (table === undefined) throw new Error(`the ${host} merge race wrote no report`);
-    console.log(table.text);
-  }
+  const table = mergeTable(at(prefix, "native.json"));
+  if (table === undefined) throw new Error("the merge race wrote no report");
+  console.log(table.text);
   quiet(before);
   fail("the chunk core's gates or parity are red", chunked);
   fail(

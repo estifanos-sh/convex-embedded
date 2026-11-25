@@ -276,12 +276,10 @@
     "ws": "catalog:"
   },
   "devDependencies": {
-    "@automerge/automerge": "catalog:",
     "@convex-dev/auth": "catalog:",
     "@convex-dev/react-query": "catalog:",
     "@rspack/core": "catalog:",
     "@tanstack/react-query": "catalog:",
-    "@tursodatabase/database-wasm": "catalog:",
     "@types/node": "catalog:",
     "@types/object-inspect": "catalog:",
     "@types/react": "catalog:",
@@ -291,9 +289,7 @@
     "binaryen": "catalog:",
     "convex": "catalog:",
     "convex-helpers": "catalog:",
-    "diamond-types-web": "catalog:",
     "expo": "catalog:",
-    "loro-crdt": "catalog:",
     "playwright": "catalog:",
     "react-native": "^0.88.1",
     "typescript": "catalog:",
@@ -301,8 +297,7 @@
     "vite-plus": "catalog:",
     "vitest": "catalog:",
     "web-streams-polyfill": "catalog:",
-    "webpack": "catalog:",
-    "yjs": "catalog:"
+    "webpack": "catalog:"
   },
   "peerDependencies": {
     "@opentelemetry/api": ">=1.9.0",

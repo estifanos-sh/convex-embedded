@@ -7,7 +7,7 @@ import { type Json, load, record, records, text } from "./json.ts";
 import type { Workspace } from "./workspace.ts";
 
 // The packages whose versions decide what a race measures, read from the bench's install.
-const PACKAGES = ["@tursodatabase/database-wasm", "playwright", "vite-plus", "vitest", "convex"];
+const PACKAGES = ["playwright", "vite-plus", "vitest", "convex"];
 
 /** What a report was measured on: the source, the toolchain, the machine and the options. */
 export const provenance = (workspace: Workspace, config: Record<string, string>): Json => {

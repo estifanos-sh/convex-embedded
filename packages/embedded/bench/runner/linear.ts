@@ -14,8 +14,6 @@ const FEATURES = new Set([
   "file-url",
 ]);
 const RANKED = new Set(["product", "engine"]);
-// A lead smaller than this share of the runner-up is a tie, whatever the spreads.
-const TIE = 0.05;
 
 type Value = (row: Json) => number;
 
@@ -45,11 +43,6 @@ class Stat {
         ? ` [${Table.number(this.low, digits)}..${Table.number(this.high, digits)}]`
         : "";
     return `${Table.number(this.median, digits)}${spread}${this.valid ? "" : " !"}`;
-  }
-
-  /** Whether this lower value leads `other` past the tie threshold and both spreads. */
-  beats(other: Stat): boolean {
-    return this.high < other.low && other.median - this.median > TIE * other.median;
   }
 }
 
@@ -185,7 +178,6 @@ export class Linear {
         `Load, ${b} (ms for every transaction and the durable close, with the close; stored and ` +
           "logical bytes in MiB)",
         ["close"],
-        (row) => row.workload === "load",
       ),
       this.compare(
         (row) => row.workload === "write" && row.phase === "strict",
@@ -244,7 +236,6 @@ export class Linear {
     value: Value,
     title: string,
     parts: readonly string[] = [],
-    ranks: (row: Json) => boolean = () => true,
   ): Table | undefined {
     const grouped = new Map<string, Map<string, Json[]>>();
     for (const row of this.contending.filter(chosen)) {
@@ -256,12 +247,11 @@ export class Linear {
     const subjects = this.contenders;
     const rows = [...grouped].map(([at, measured]) => {
       const [scale = "0", workload = "", phase = ""] = at.split("\0");
-      const first = [...measured.values()][0]?.[0] ?? {};
       return [
         Table.number(Number(scale)),
         workload,
         phase,
-        ...Linear.cells(measured, subjects, value, parts, ranks(first)),
+        ...Linear.cells(measured, subjects, value, parts),
       ];
     });
     return new Table(
@@ -269,8 +259,8 @@ export class Linear {
       rows,
       title,
       [0, ...subjects.map((_, index) => 3 + index)],
-      `the median across trials [the trials' range]; * leads every other range and by over ` +
-        `${TIE * 100}%; ! no quiet trial; n/c the subject cannot certify this tier`,
+      "the median across trials [the trials' range]; ! no quiet trial; n/c the subject cannot " +
+        "certify this tier",
     );
   }
 
@@ -279,7 +269,6 @@ export class Linear {
     subjects: readonly string[],
     value: Value,
     parts: readonly string[],
-    ranks: boolean,
   ): string[] {
     const stats = new Map<string, Stat>();
     for (const [subject, rows] of measured) {
@@ -287,14 +276,12 @@ export class Linear {
         stats.set(subject, new Stat(rows, value));
       }
     }
-    const leader = ranks ? Linear.leader(stats) : undefined;
     return subjects.map((subject) => {
       const rows = measured.get(subject);
       const stat = stats.get(subject);
       if (rows === undefined) return "-";
       if (stat === undefined) return "n/c";
-      const cell = stat.text + Linear.parted(rows, parts);
-      return subject === leader ? `${cell} *` : cell;
+      return stat.text + Linear.parted(rows, parts);
     });
   }
 
@@ -304,17 +291,6 @@ export class Linear {
     if (!rows.some((row) => parts.some((part) => part in of(row)))) return "";
     const medians = parts.map((part) => median(rows.map((row) => Number(of(row)[part] ?? 0))));
     return ` (${medians.map((each) => Table.number(each)).join("/")})`;
-  }
-
-  /** The subject whose value beats every other's, or `undefined` when any two tie. */
-  static leader(stats: Map<string, Stat>): string | undefined {
-    if (stats.size < 2) return undefined;
-    const [best] = [...stats].sort(([, a], [, b]) => a.median - b.median)[0] ?? [];
-    const top = best === undefined ? undefined : stats.get(best);
-    if (top === undefined) return undefined;
-    return [...stats].every(([subject, stat]) => subject === best || top.beats(stat))
-      ? best
-      : undefined;
   }
 
   thread(): Table | undefined {
@@ -458,9 +434,6 @@ export class Linear {
     }
     const parts: string[] = [];
     if (typeof memory.wasmBytes === "number") parts.push(`wasm ${mib(memory.wasmBytes)}`);
-    if (typeof memory.pageWasmBytes === "number") {
-      parts.push(`page wasm ${mib(memory.pageWasmBytes)}`);
-    }
     if (heap !== undefined) parts.push(heap);
     if (typeof memory.jsBytes === "number") {
       parts.push(`js +${mib(memory.jsBytes - Number(memory.jsBaseline ?? 0))}`);

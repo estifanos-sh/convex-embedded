@@ -10,15 +10,13 @@
 //! - `resident`: what a device holds for a rich text it folds by replaying its log
 //!   (`resident.rs`);
 //! - `seed`: a text's seed as a view, its bytes, install and gate (`seed.rs`);
-//! - `race`: editing traces through ours and the published text CRDTs (`race.rs`, built with the
-//!   `rivals` feature).
+//! - `race`: editing traces through the device's held text (`race.rs`).
 
 pub(crate) mod apps;
 mod chunk;
 mod fold;
 pub(crate) mod kinds;
 mod named;
-#[cfg(feature = "rivals")]
 mod race;
 mod reach;
 mod resident;
@@ -44,7 +42,6 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some((measure, rest)) if measure == "reach" => exit(reach::run(rest)),
         Some((measure, rest)) if measure == "resident" => exit(resident::run(rest)),
         Some((measure, rest)) if measure == "seed" => exit(seed::run(rest)),
-        #[cfg(feature = "rivals")]
         Some((measure, rest)) if measure == "race" => exit(race::run(rest)),
         _ => {
             eprintln!(

@@ -3,7 +3,6 @@ import { commands } from "vitest/browser";
 
 import { Linear } from "./linear/data";
 import { Race, type Sizes } from "./linear/measure";
-import { PageMemories } from "./linear/memories";
 import type { Memory } from "./linear/probe";
 import type { Subject } from "./linear/subject";
 import { MainThread } from "./linear/thread";
@@ -42,16 +41,12 @@ declare const __LINEAR_BENCH__: {
 const ENTRIES: Record<string, string> = {
   embedded: "/linear-shipped/embedded.js",
   "embedded-heap": "/linear-shipped-heap/embedded.js",
-  turso: "/linear-shipped/turso.js",
-  indexeddb: "/linear-shipped/indexeddb.js",
   "lsm-engine": "/linear-shipped/lsm-engine.js",
   "hand-oracle": "/linear-shipped/hand-oracle.js",
 };
 
 const SEED = 20260924;
 const config = __LINEAR_BENCH__;
-// Kept before any subject's module loads, so a main-thread engine's memory is seen.
-const pages = new PageMemories();
 let baseline: number | undefined;
 const race = new Race(
   {
@@ -127,17 +122,14 @@ async function subjectNamed(name: string, id: string): Promise<Subject> {
 /**
  * The subject's memory after a workload, with the page's where Chromium measures it (the test
  * page's top frame, cross-origin isolated, which the bench launches Chromium to measure at once
- * rather than at its next collection) beside the harness's own share before any subject loaded,
- * and the page's WASM memory where a subject's engine runs on the main thread.
+ * rather than at its next collection) beside the harness's own share before any subject loaded.
  */
 async function measured(subject: Subject): Promise<Memory | undefined> {
   const memory = await subject.memory();
   const bytes = await commands.linearMemory();
-  const page = pages.bytes();
   return {
     ...memory,
     ...(bytes === null ? {} : { jsBytes: bytes, jsBaseline: baseline }),
-    ...(page === undefined ? {} : { pageWasmBytes: page }),
   };
 }
 

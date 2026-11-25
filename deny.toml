@@ -6,7 +6,7 @@
 [graph]
 all-features = true
 # What ships: the Node and Bun addon, the browser module, and the iOS and Android libraries.
-# `crates/bench` never ships, and its rival engines (the `rivals` feature) reach no shipped graph.
+# `crates/bench` never ships.
 exclude-dev = true
 exclude = ["bench"]
 targets = [

@@ -92,45 +92,30 @@ const MEASURES: readonly [string, (row: Json) => number | undefined][] = [
 ];
 
 /**
- * One host's merge trace race report (`crates/bench/src/merge/race.rs` natively, `bench/merge.ts`
- * in a browser): a row per engine and trace, each patch replayed as its own transaction, then
- * replayed again encoding each update, the memory the document held, and a save and a load.
+ * The editing traces' report (`crates/bench/src/merge/race.rs`): a row per trace through the
+ * device's held text, each patch replayed as its own transaction, then replayed again encoding
+ * each update, the memory the text held, and a save and a load.
  */
 export const mergeTable = (path: string): Table | undefined => {
   const report = load(path);
   if (report === undefined || !Array.isArray(report.rows)) return undefined;
   const rows = records(report.rows);
-  const engines = [...new Set(rows.map((row) => text(row.engine)))];
-  const byTrace = new Map<string, Map<string, Json>>();
-  for (const row of rows) {
-    const measured = byTrace.get(text(row.trace)) ?? new Map<string, Json>();
-    byTrace.set(text(row.trace), measured);
-    measured.set(text(row.engine), row);
-  }
   const out: string[][] = [];
-  for (const [trace, measured] of byTrace) {
-    const patches = Number([...measured.values()][0]?.patches ?? 0);
+  for (const row of rows) {
     MEASURES.forEach(([label, read], index) => {
-      const values = new Map([...measured].map(([engine, row]) => [engine, read(row)]));
-      const known = [...values.values()].filter((value) => value !== undefined);
-      const best = known.length > 1 ? Math.min(...known) : undefined;
+      const value = read(row);
       out.push([
-        index === 0 ? `${trace} (${Table.number(patches)} ops)` : "",
+        index === 0 ? `${text(row.trace)} (${Table.number(Number(row.patches))} ops)` : "",
         label,
-        ...engines.map((engine) => {
-          const value = values.get(engine);
-          if (value === undefined) return "-  ";
-          const cell = Table.number(value, value < 10 ? 3 : 1);
-          return value === best ? `${cell} *` : `${cell}  `;
-        }),
+        value === undefined ? "-" : Table.number(value, value < 10 ? 3 : 1),
       ]);
     });
   }
   return new Table(
-    ["trace", "measure", ...engines],
+    ["trace", "measure", "held text"],
     out,
-    `Merge trace race, ${text(report.host)} (one transaction per patch; * least)`,
-    engines.map((_, index) => 2 + index),
+    "Editing traces, one transaction per patch",
+    [2],
   );
 };
 

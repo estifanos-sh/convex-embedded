@@ -10,7 +10,6 @@ import { convexEmbedded } from "../src/bundler/vite.js";
 import { aliases } from "./aliases.js";
 import { linearCommands } from "./linear/commands.js";
 import { linearSizes } from "./linear/sizes.js";
-import { mergeCommands } from "./merge/commands.js";
 import { signingKey } from "./signing.js";
 import schema from "./linear/convex/schema.js";
 
@@ -36,12 +35,12 @@ interface Shipped {
 }
 
 /** Every subject the race ranks or shows, each a production entry of `linear/entries`. */
-const ENTRIES = ["embedded", "turso", "indexeddb", "lsm-engine", "hand-oracle"];
+const ENTRIES = ["embedded", "lsm-engine", "hand-oracle"];
 
 /**
  * Every subject as an application ships it: one production build of each subject's entry (the
- * embedded store's worker bundled with the IO probe in front of the package's worker entry,
- * Turso's module with its WASM and worker), served as built files under the bench page's origin
+ * embedded store's worker bundled with the IO probe in front of the package's worker entry),
+ * served as built files under the bench page's origin
  * rather than through the dev server's transforms. When `EMBEDDED_LINEAR_HEAP` names the
  * heap-counting module's directory (`tools/build.ts wasm --heap`), a second build of the embedded
  * entry on that module is served under its own path for `embedded-heap`. With
@@ -138,7 +137,6 @@ async function shippedBuild({ path, dir, entries, wasm }: Shipped): Promise<void
       minify: process.env.EMBEDDED_LINEAR_TRACE === undefined,
       outDir: dir,
       emptyOutDir: true,
-      // Turso's module awaits its WASM at the top level.
       target: "esnext",
       rollupOptions: {
         input: Object.fromEntries(
@@ -167,9 +165,7 @@ const projects = (["chromium", "webkit", "firefox"] as const).map(
           scales: numbers(process.env.EMBEDDED_LINEAR_SCALES, [10_000, 100_000]),
           operations: Number(process.env.EMBEDDED_LINEAR_OPERATIONS ?? 200),
           batch: Number(process.env.EMBEDDED_LINEAR_BATCH ?? 500),
-          subjects: (
-            process.env.EMBEDDED_LINEAR_SUBJECTS ?? "embedded,indexeddb,lsm-engine,turso"
-          ).split(","),
+          subjects: (process.env.EMBEDDED_LINEAR_SUBJECTS ?? "embedded,lsm-engine").split(","),
           out: process.env.EMBEDDED_LINEAR_OUT ?? null,
           mode: process.env.EMBEDDED_LINEAR_MODE ?? "run",
           id: process.env.EMBEDDED_LINEAR_ID ?? "local",
@@ -225,56 +221,6 @@ const projects = (["chromium", "webkit", "firefox"] as const).map(
           ? {}
           : { api: { port: Number(process.env.EMBEDDED_LINEAR_PORT), strictPort: true } }),
         name: `linear-${browser}`,
-        testTimeout: 6 * 60 * 60 * 1000,
-      },
-    }) satisfies TestProjectInlineConfiguration,
-);
-
-/**
- * The merge trace race (`run.ts --race merge`) in each browser: editing traces through the
- * published text CRDTs, each in a worker of its own.
- */
-const merges = (["chromium", "webkit", "firefox"] as const).map(
-  (browser) =>
-    ({
-      define: {
-        __MERGE_BENCH__: JSON.stringify({
-          browser,
-          traces: process.env.EMBEDDED_MERGE_TRACES?.split(",") ?? [],
-          engines: (process.env.EMBEDDED_MERGE_ENGINES ?? "diamond-types,loro,yjs,automerge").split(
-            ",",
-          ),
-          out: process.env.EMBEDDED_MERGE_OUT ?? null,
-        }),
-      },
-      optimizeDeps: { exclude: ["diamond-types-web", "loro-crdt", "@automerge/automerge"] },
-      server: {
-        // Chromium measures the agent cluster's memory only for a cross-origin isolated page.
-        headers: {
-          "Cross-Origin-Embedder-Policy": "require-corp",
-          "Cross-Origin-Opener-Policy": "same-origin",
-        },
-      },
-      test: {
-        browser: {
-          commands: { ...linearCommands, ...mergeCommands },
-          enabled: true,
-          headless: true,
-          instances: [{ browser }],
-          provider: playwright({
-            launchOptions:
-              browser === "chromium"
-                ? {
-                    // The headless shell has no memory measurement; Chromium's own headless mode does.
-                    channel: "chromium",
-                    args: ["--enable-blink-features=ForceEagerMeasureMemory"],
-                  }
-                : {},
-          }) as never,
-        },
-        fileParallelism: false,
-        include: ["bench/merge.ts"],
-        name: `merge-${browser}`,
         testTimeout: 6 * 60 * 60 * 1000,
       },
     }) satisfies TestProjectInlineConfiguration,
@@ -357,4 +303,4 @@ const slots = (["chromium", "webkit"] as const).map(
     }) satisfies TestProjectInlineConfiguration,
 );
 
-export default defineConfig({ test: { projects: [...projects, ...merges, ...abs, ...slots] } });
+export default defineConfig({ test: { projects: [...projects, ...abs, ...slots] } });
