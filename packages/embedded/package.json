@@ -295,7 +295,7 @@
     "expo": "catalog:",
     "loro-crdt": "catalog:",
     "playwright": "catalog:",
-    "react-native": "catalog:",
+    "react-native": "^0.88.1",
     "typescript": "catalog:",
     "vite": "catalog:",
     "vite-plus": "catalog:",
@@ -321,8 +321,7 @@
     "@codemirror/lang-json": "catalog:",
     "@codemirror/lint": "catalog:",
     "@tanstack/devtools": "catalog:",
-    "codemirror": "catalog:",
-    "solid-js": "catalog:"
+    "codemirror": "catalog:"
   },
   "engines": {
     "node": ">=22.12.0"

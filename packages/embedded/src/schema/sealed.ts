@@ -1,4 +1,4 @@
-import type { GenericId, VBytes } from "convex/values";
+import type { GenericId, VBytes, Value } from "convex/values";
 
 import type { Blind } from "../../../../docs/spec/fields/sealed.yaml";
 
@@ -24,11 +24,13 @@ export type Plain<T> = T extends Sealed<infer Value> ? Value : T;
  * `T` with each sealed value as its plaintext: what an application reads from a replicated
  * function's answer, where the handler itself sees {@link Sealed}. A sealed value sits only at a
  * document's top-level field, so a document's fields are opened one level and never descended
- * into; containers around documents (arrays, a page's object) are.
+ * into; containers around documents (arrays, a page's object) are. A value typed only as Convex's
+ * `Value` holds no typed sealed value, and is kept.
  */
-export type Opened<T> =
-  T extends Sealed<infer Value>
-    ? Value
+export type Opened<T> = Value extends T
+  ? T
+  : T extends Sealed<infer Plaintext>
+    ? Plaintext
     : T extends Promise<infer Inner>
       ? Promise<Opened<Inner>>
       : T extends { readonly _id: GenericId<string> }

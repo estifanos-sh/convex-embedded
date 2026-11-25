@@ -159,7 +159,7 @@ names. `vp <name>` is a Vite+ built-in; `vp run <name>` a `package.json` script 
 | Mobile memory diagnostics                  | `node packages/embedded/bench/native/diagnose.ts <ios\|android>`                                                                                                                                                                                                                                                                                |
 | Demos                                      | `vp run build:ts` in `packages/embedded`, then `vp dev` in `demos/notes/web`, or `vp exec expo start --dev-client` in `demos/notes/native`                                                                                                                                                                                                      |
 | Deploy the demo backend (integration only) | `vp exec convex dev --once` from the root; never a long-lived `convex dev` in a lane                                                                                                                                                                                                                                                            |
-| Dependency updates                         | `pnpm update -r --latest`, `cargo update`, the nightly in `rust-toolchain.toml`; then the checks; then read the key tools' release notes from the old version to the new and record adoptable features in arch/tools.md beside the lane workspaces                                                                                              |
+| Dependency updates                         | `vp update -r --latest`, `cargo update`, the nightly in `rust-toolchain.toml`; then the checks; then read the key tools' release notes from the old version to the new and record adoptable features in arch/tools.md beside the lane workspaces                                                                                                |
 | Convex bundle report (deployment side)     | `vp exec bundle-analyzer summary` (or `insights`, `modules <path>`) from the root, after `vp run build:ts` in `packages/embedded`                                                                                                                                                                                                               |
 | Unused crates                              | `cargo machete` for dev-dependencies; the rest is the `cargo::unused_dependencies` lint every build runs                                                                                                                                                                                                                                        |
 
@@ -259,6 +259,6 @@ how to correctly use Convex APIs and patterns. The file contains rules that
 override what you may have learned about Convex from training data.
 
 Convex agent skills for common tasks can be installed by running
-`npx convex ai-files install`.
+`vp exec convex ai-files install`.
 
 <!-- convex-ai-end -->

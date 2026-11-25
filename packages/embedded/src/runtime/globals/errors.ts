@@ -84,7 +84,7 @@ export class Errors {
       return "";
     };
     // QuickJS prepares a stack when the error is made.
-    void new Error();
+    Reflect.construct(Error, []);
     Reflect.set(Error, "prepareStackTrace", prepare);
     return site;
   }

@@ -1,5 +1,5 @@
 packages:
-  - packages/*
+  - packages/embedded
   - demos/notes/native
   - demos/notes/web
   - tools/spec
@@ -7,36 +7,36 @@ packages:
 catalogMode: prefer
 
 catalog:
-  "@types/node": ^26.6.6
+  "@types/node": ^26.6.7
   # The Rust port of TypeScript 7.1: type check, declarations, the spec's content mapper and, through
   # `tsrs-lint`, the type-aware rules and type errors of `vp check`.
-  tsrs: 0.25.0-ts7.1.0-beta
+  tsrs: 7.1.0-beta.tsrs5
   typescript: ~7.0.2
-  vite: npm:@voidzero-dev/vite-plus-core@^1.6.0
-  vitest: ^5.1.0
-  vite-plus: ^1.6.0
+  vite: npm:@voidzero-dev/vite-plus-core@^8.3.8001
+  vitest: ^5.1.1
+  vite-plus: ^1.8.0
   # Optional peer of vite-plus/vitest, so nothing installs it implicitly and the bench fails
   # at config load without it.
-  "@vitest/browser-playwright": ^5.1.0
+  "@vitest/browser-playwright": ^5.1.1
   playwright: ^1.65.1
   # A subject of the Linear bench alone (bench/); shipped code never imports it.
-  "@tursodatabase/database-wasm": ^0.8.3
+  "@tursodatabase/database-wasm": ^0.8.4
   # The engines the merge trace race (bench/merge) runs ours beside; shipped code never imports them.
   yjs: ^13.6.33
-  loro-crdt: ^1.17.1
+  loro-crdt: ^1.19.1
   "@automerge/automerge": ^3.5.0
   diamond-types-web: ^1.0.2
-  convex: ^1.50.0
-  convex-helpers: ^0.1.135
+  convex: ^1.51.0
+  convex-helpers: ^0.1.136
   # Convex's bundle report for the deployment-side modules: `vp exec bundle-analyzer summary`.
-  "@convex-dev/bundle-analyzer": ^0.1.0
+  "@convex-dev/bundle-analyzer": ^0.1.1
   unplugin: ^3.7.0
   # Node's and Bun's socket: it can pause reading, so TCP carries backpressure to the server.
   ws: ^8.23.0
   "@types/ws": ^8.18.2
   # wasm-opt, which `tools/build.ts wasm` runs over the browser module.
   binaryen: ^132.0.0
-  expo: ~58.0.25
+  expo: ~58.0.26
   # The Expo SDK fixes these to the versions `expo install --check` accepts; the browser demo
   # runs the same React.
   react-native: 0.88.1
@@ -47,7 +47,7 @@ catalog:
   "@types/react-dom": ~19.3.0
   # expo-router's router-server peers on ^58.0.17; Expo's own dependency resolves 58.0.14.
   "@expo/metro-runtime": ~58.0.17
-  expo-dev-client: ~58.0.20
+  expo-dev-client: ~58.0.21
   expo-haptics: ~58.0.8
   expo-splash-screen: ~58.0.14
   expo-status-bar: ~58.0.5
@@ -61,32 +61,31 @@ catalog:
   "@convex-dev/react-query": ^0.1.0
   # Convex Auth 2.0, the bench application's sign-in for the `principal` check
   # (docs/spec/sync/auth/partitions.yaml, Principal); shipped code never imports it.
-  "@convex-dev/auth": ^2.0.0
-  "@tanstack/react-query": ^5.107.1
+  "@convex-dev/auth": ^2.1.0
+  "@tanstack/react-query": ^5.108.4
   "@fontsource-variable/inter": ^5.3.0
-  "@tanstack/devtools": ^0.16.0
+  "@tanstack/devtools": ^0.17.0
   codemirror: ^6.0.2
   "@codemirror/lang-json": ^6.0.2
   "@codemirror/lint": ^6.9.8
-  solid-js: ^1.9.19
-  fallow: ^3.43.1
+  fallow: ^3.48.0
   cjs-module-lexer: ^2.3.0
-  oxc-parser: ^0.158.0
+  oxc-parser: ^0.160.0
   oxc-resolver: ^11.24.2
   # The bundler's device output: an application's device functions and the shim bundled as
   # Convex's CLI bundles them for its runtime, by the esbuild the convex package pins.
   esbuild: 0.27.0
   # How the device shim's `console` formats each argument, as Convex's runtime formats it
   # (`udf-runtime/src/02_console.ts`).
-  object-inspect: ^1.13.4
+  object-inspect: ^1.14.0
   "@types/object-inspect": ^1.13.0
-  "@ast-grep/cli": ^0.51.2
+  "@ast-grep/cli": ^0.51.3
   # The compiler types the unplugin adapter's webpack and Rspack hooks read.
-  webpack: ^5.112.2
-  "@rspack/core": ^2.3.2
+  webpack: ^5.113.0
+  "@rspack/core": ^2.3.4
   # The browser demo's menus, popovers and dialogs, and its icons.
   "@base-ui/react": ^1.9.0
-  lucide-react: ^1.73.0
+  lucide-react: ^1.79.0
   "@vitejs/plugin-react": ^6.3.0
   # The browser demo's React runtime: the Vite plugin aliases react and react-dom to it.
   "@tanstack/redact": ^0.3.1
@@ -99,6 +98,9 @@ catalog:
 
 overrides:
   vite: "catalog:"
+  # One type checker: vite-plus pins its own tsrs release, which `vp check` would run beside the
+  # catalog's that declarations and the spec take.
+  tsrs: "catalog:"
   vitest: "catalog:"
   # Peers left to resolve alone take the newest React; every package runs the Expo SDK's.
   react: "catalog:"

@@ -1,5 +1,6 @@
 {
   "$schema": "https://raw.githubusercontent.com/fallow-rs/fallow/main/schema.json",
+  "minimumVersion": "3.48.0",
   "entry": [
     "packages/embedded/src/browser/embedded.ts",
     "packages/embedded/src/devtools.ts",
@@ -20,9 +21,7 @@
     "packages/embedded/src/component/rev.ts",
     "packages/embedded/src/component/rows.ts",
     "packages/embedded/src/component/steps.ts",
-    "demos/notes/convex/*.ts",
     "demos/notes/local/*.ts",
-    "demos/notes/convex/_embedded/transport/**/*.ts",
     "packages/embedded/src/local/generated.ts",
     "packages/embedded/src/contract/declaration.ts",
     "packages/embedded/src/contract/binding.ts",
@@ -83,7 +82,7 @@
     "packages/embedded/src/bundler/device.ts"
   ],
   "workspaces": {
-    "patterns": ["packages/*", "demos/notes/web", "demos/notes/native"]
+    "patterns": ["packages/embedded", "demos/notes/web", "demos/notes/native"]
   },
   "ignoreExportsUsedInFile": true,
   "ignoreExports": [
@@ -98,11 +97,7 @@
     "expo-dev-client",
     "~convex"
   ],
-  "ignorePatterns": [
-    "dist/**",
-    "**/_generated/**",
-    "packages/swift/Plugins/PackConvexEmbedded/pack.ts"
-  ],
+  "ignorePatterns": ["dist/**", "**/_generated/**"],
   "ignoreUnresolvedImports": [
     "**/wasm/index.wasm",
     "**/thread/browser-worker.mjs",

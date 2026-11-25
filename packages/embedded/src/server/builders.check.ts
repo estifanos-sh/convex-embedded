@@ -66,16 +66,18 @@ export const customRead = wrappedQuery({
     return notes.filter((note) => note.body === args.body);
   },
 });
-export const customInternalRead = wrappedInternalQuery(async (ctx) =>
-  ctx.db.query("notes").collect(),
-);
+export const customInternalRead = wrappedInternalQuery({
+  args: {},
+  handler: async (ctx) => ctx.db.query("notes").collect(),
+});
 export const customWrite = wrappedMutation({
   args: { body: v.string() },
   handler: async (ctx, args) => ctx.db.insert("notes", { body: args.body }),
 });
-export const customInternalWrite = wrappedInternalMutation(async (ctx) =>
-  ctx.db.insert("notes", { body: "" }),
-);
+export const customInternalWrite = wrappedInternalMutation({
+  args: {},
+  handler: async (ctx) => ctx.db.insert("notes", { body: "" }),
+});
 export const customHostedRead = wrappedQuery({
   args: {},
   // @ts-expect-error a wrapped replicated query cannot reach a hosted-only table
@@ -122,7 +124,7 @@ export const contextualMutation = replicated.internalMutation({
   returns: v.id("notes"),
   handler: async (ctx, args) => {
     // @ts-expect-error the args validator declares no `title`
-    void args.title;
+    args.title satisfies unknown;
     return ctx.db.insert("notes", { body: args.body });
   },
 });

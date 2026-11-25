@@ -88,7 +88,7 @@ export async function contexts(): Promise<void> {
   const either: "notes" | "events" = events.length > 0 ? "events" : "notes";
   await query.db.query(either).collect();
   await scan(query, "notes", note);
-  for (const event of events) if (event.kind === "posted") void (event.amount satisfies number);
+  for (const event of events) if (event.kind === "posted") event.amount satisfies number;
 }
 
 export async function generic<
@@ -123,7 +123,14 @@ export async function generic<
   const rows = await query.db.query(table).collect();
   const row = await query.db.get(id);
   const normalized = query.db.normalizeId(table, id);
-  void [asHosted, asHostedMutation, asReplicated, asReplicatedMutation, asQuery, asMutation];
-  void [wrappedQuery, wrappedMutation];
+  [
+    asHosted,
+    asHostedMutation,
+    asReplicated,
+    asReplicatedMutation,
+    asQuery,
+    asMutation,
+  ] satisfies unknown[];
+  [wrappedQuery, wrappedMutation] satisfies unknown[];
   return rows.length + (row === null ? 0 : 1) + (normalized === null ? 0 : 1);
 }

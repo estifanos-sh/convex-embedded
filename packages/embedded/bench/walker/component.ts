@@ -793,7 +793,6 @@ class App {
   }
 
   #admission(txn: Txn, writer: string): Doc<"admissions"> {
-    const store = new ModelStore(this.db, txn);
     const held = this.db.tables.admissions.scan(
       txn,
       (doc) => doc.writer === writer,
@@ -804,7 +803,6 @@ class App {
     const id = this.db.id("admissions");
     const doc = system<Doc<"admissions">>({ writer, clock: 0, readyThrough: 0 }, id, 0);
     this.db.tables.admissions.write(txn, id, doc);
-    void store;
     return doc;
   }
 
@@ -1362,9 +1360,7 @@ const flips = async (seed: number): Promise<Line> => {
   const first = await app.edit(device, "f", (t) => `${t}a`);
   const big = "b".repeat(1_100_000);
   const view = await app.view(device, "f", app.db.clock);
-  const fieldView = view.field;
-  if (fieldView === undefined) throw new EmbeddedInvariantError("gate: an unstarted flips field");
-  void fieldView;
+  if (view.field === undefined) throw new EmbeddedInvariantError("gate: an unstarted flips field");
   const second = await app.edit(device, "f", (t) => `${t}${big}`);
   const third = await app.edit(device, "f", (t) => `${t}c`);
   const pushed = await app.push(

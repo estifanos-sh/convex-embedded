@@ -25,7 +25,7 @@ export class Stored extends Target {
   }
 
   static write(target: object, mark: StoredMark): void {
-    void new Stored(target, mark);
+    new Stored(target, mark);
   }
 
   static read(value: object): StoredMark | undefined {
