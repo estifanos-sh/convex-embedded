@@ -1249,8 +1249,12 @@ Unshown:
 
 Collected:
   rule: >-
-    Deleting a row with collaborative fields, through a replicated function, starts a component pass
-    that deletes each field's rendered, log, pages, nodes, ids, moves, keys, lists, seeds, root and
+    Deleting a row with collaborative fields, through a replicated function, enters it in the one
+    component pass the function's run starts for every row it drops, an insert and a schedule that
+    read nothing, so a delete costs the run what the application's own delete does and the pass's
+    entry; a step of the pass finds whether a row still holds documents (its fence or a field's
+    control) before it deletes them, and takes no range its transaction has no room left for. The
+    pass deletes each field's rendered, log, pages, nodes, ids, moves, keys, lists, seeds, root and
     control documents and the row's fence, at most 2,048 documents or 2 MiB a step, control last so a
     concurrent wake finds it, the live mark and then the rendered document first, so a feed of a
     field being collected answers nothing from the pass's first step, as it did when the rendered

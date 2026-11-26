@@ -2,20 +2,23 @@ import { v, type Infer } from "convex/values";
 
 import type { internal } from "./_generated/api";
 import { Reference } from "../lib/reference";
-import type { MutationCtx } from "./server";
+import type { Id, MutationCtx } from "./server";
 
 // By name rather than through `internal`, whose value import is `convex/server`'s API proxy:
 // a replica runs the modules that start a pass in the browser.
 const RUN = Reference.encode<typeof internal.steps.pass>("steps:pass");
 
-/** The work a pass does, with where its next step resumes. */
+/** The work a pass does: the rows a run dropped, with where its next step resumes. */
 export const workValidator = v.object({
   pass: v.literal("collect"),
-  table: v.string(),
-  rowId: v.string(),
-  fields: v.array(v.string()),
+  rows: v.array(v.object({ table: v.string(), rowId: v.string(), fields: v.array(v.string()) })),
   resume: v.optional(
-    v.object({ field: v.number(), range: v.number(), after: v.optional(v.any()) }),
+    v.object({
+      row: v.number(),
+      field: v.number(),
+      range: v.number(),
+      after: v.optional(v.any()),
+    }),
   ),
 });
 
@@ -23,45 +26,33 @@ export type Work = Infer<typeof workValidator>;
 
 /**
  * A component pass: one bounded step a mutation, rescheduling itself until its work is done. Its
- * marker (`passes`, by key) is written in the transaction that starts it, carries where the next
- * step resumes, and is deleted by the step that finishes. So a pass started while its marker
- * stands does nothing: two starts racing serialize on the marker, and one finds the other's.
+ * marker (`passes`) is inserted by the transaction that starts it, carries where the next step
+ * resumes, and is deleted by the step that finishes. A start reads nothing, so a run that drops
+ * rows spends one insert and one schedule for all of them; two passes over one row, which only
+ * a refusal's find and a fold's find of the same gone row start, delete it once between them, a
+ * step of one retrying on the other's deletes.
  */
 export class Pass {
   constructor(private readonly ctx: MutationCtx) {}
 
-  /** Starts `work`'s pass unless it is under way. */
   async start(work: Work): Promise<void> {
-    const key = Pass.#key(work);
-    if ((await this.#marker(key)) !== null) return;
-    await this.ctx.db.insert("passes", { key, work });
-    await this.ctx.scheduler.runAfter(0, RUN, { key });
+    const marker = await this.ctx.db.insert("passes", { work });
+    await this.ctx.scheduler.runAfter(0, RUN, { marker });
   }
 
   /**
-   * One step of the pass `key` names: `step` does a bounded slice of its work and answers what
+   * One step of the pass `marker` holds: `step` does a bounded slice of its work and answers what
    * is left, which the marker carries to the next step, or `null` once it is done.
    */
-  async run(key: string, step: (work: Work) => Promise<Work | null>): Promise<void> {
-    const marker = await this.#marker(key);
-    if (marker === null) return;
-    const left = await step(marker.work);
+  async run(marker: Id<"passes">, step: (work: Work) => Promise<Work | null>): Promise<void> {
+    const held = await this.ctx.db.get("passes", marker);
+    if (held === null) return;
+    const left = await step(held.work);
     if (left === null) {
-      await this.ctx.db.delete("passes", marker._id);
+      await this.ctx.db.delete("passes", marker);
       return;
     }
-    await this.ctx.db.patch("passes", marker._id, { work: left });
-    await this.ctx.scheduler.runAfter(0, RUN, { key });
-  }
-
-  async #marker(key: string) {
-    return await this.ctx.db
-      .query("passes")
-      .withIndex("by_key", (q) => q.eq("key", key))
-      .unique();
-  }
-
-  static #key(work: Work): string {
-    return `collect:${work.table}:${work.rowId}`;
+    await this.ctx.db.patch("passes", marker, { work: left });
+    await this.ctx.scheduler.runAfter(0, RUN, { marker });
   }
 }

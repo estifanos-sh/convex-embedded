@@ -1,6 +1,7 @@
 import { type Infer, type Value, v } from "convex/values";
 
 import { DocumentSize } from "../../lib/size";
+import { Meter } from "../meter";
 import type { Pass, Work } from "../pass";
 import { Resumed } from "./resumed";
 import type { Doc, MutationCtx } from "../server";
@@ -38,11 +39,21 @@ export type Dropped = Infer<typeof droppedValidator>;
 
 /** {@link Collected} */
 export class Collect {
-  constructor(private readonly db: MutationCtx["db"]) {}
+  readonly #meter: Meter;
+  private readonly db: MutationCtx["db"];
 
-  async start(pass: Pass, { table, rowId, fields }: Dropped): Promise<void> {
-    if (!(await this.#held({ table, rowId, fields }))) return;
-    await pass.start({ pass: "collect", table, rowId, fields: [...fields] });
+  constructor(ctx: MutationCtx) {
+    this.db = ctx.db;
+    this.#meter = new Meter(ctx);
+  }
+
+  /** One pass for every row a run dropped: an insert and a schedule, whatever the rows. */
+  async start(pass: Pass, rows: readonly Dropped[]): Promise<void> {
+    if (rows.length === 0) return;
+    await pass.start({
+      pass: "collect",
+      rows: rows.map(({ table, rowId, fields }) => ({ table, rowId, fields: [...fields] })),
+    });
   }
 
   async #held({ table, rowId, fields }: Dropped): Promise<boolean> {
@@ -66,34 +77,50 @@ export class Collect {
   }
 
   /**
-   * One bounded slice of the pass: deletes from where `work` resumes, and answers the work that
-   * is left, resuming after the last document it deleted, or `null` once every field is cleared.
+   * One bounded slice of the pass: from where `work` resumes, each row that holds documents still
+   * has its fields' deleted, and the step answers the work that is left, resuming after the last
+   * document it deleted or at the range its transaction had no room left for, or `null` once every
+   * row is cleared.
    */
   async step(work: Work): Promise<Work | null> {
-    const { table, rowId, fields } = work;
     let documents = 0;
     let bytes = 0;
     const spent = (): boolean => documents >= STEP_DOCUMENTS || bytes >= STEP_BYTES;
-    const from = work.resume ?? { field: 0, range: 0 };
-    for (let at = from.field; at < fields.length; at += 1) {
-      const field = fields[at];
-      if (field === undefined) continue;
-      for (let range = at === from.field ? from.range : 0; range < Collect.#RANGES; range += 1) {
-        const resumed =
-          at === from.field && range === from.range ? Resumed.decode(from.after) : undefined;
-        for (const docs of this.#range(range, field, resumed))
-          for await (const { doc, key } of docs) {
-            await this.db.delete(doc._id);
-            documents += 1;
-            bytes += DocumentSize.value(doc);
-            if (spent()) return { ...work, resume: { field: at, range, after: key } };
-          }
+    const from = work.resume;
+    for (let row = from?.row ?? 0; row < work.rows.length; row += 1) {
+      const dropped = work.rows[row];
+      if (dropped === undefined) continue;
+      const { table, rowId, fields } = dropped;
+      const resumed = from?.row === row ? from : undefined;
+      if (resumed === undefined) {
+        if (await this.#meter.spent()) return { ...work, resume: { row, field: 0, range: 0 } };
+        if (!(await this.#held(dropped))) continue;
       }
-    }
-    for await (const doc of this.#fence(table, rowId)) {
-      await this.db.delete(doc._id);
-      documents += 1;
-      if (spent()) return { ...work, resume: { field: fields.length, range: 0 } };
+      for (let at = resumed?.field ?? 0; at < fields.length; at += 1) {
+        const field = fields[at];
+        if (field === undefined) continue;
+        const first = at === resumed?.field ? resumed.range : 0;
+        for (let range = first; range < Collect.#RANGES; range += 1) {
+          const after =
+            at === resumed?.field && range === resumed.range
+              ? Resumed.decode(resumed.after)
+              : undefined;
+          if (after === undefined && (await this.#meter.spent()))
+            return { ...work, resume: { row, field: at, range } };
+          for (const docs of this.#range(range, field, after))
+            for await (const { doc, key } of docs) {
+              await this.db.delete(doc._id);
+              documents += 1;
+              bytes += DocumentSize.value(doc);
+              if (spent()) return { ...work, resume: { row, field: at, range, after: key } };
+            }
+        }
+      }
+      for await (const doc of this.#fence(table, rowId)) {
+        await this.db.delete(doc._id);
+        documents += 1;
+        if (spent()) return { ...work, resume: { row, field: fields.length, range: 0 } };
+      }
     }
     return null;
   }

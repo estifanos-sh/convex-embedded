@@ -59,6 +59,8 @@ const COMPONENT: &str = "_component/";
 const LINEAGES: &str = "_component/embedded/fields:lineages";
 /// The component's function the deployment finds the hosted id of a minted one with.
 const NAMED: &str = "_component/embedded/fields:named";
+/// The component's function a run starts its collection pass with.
+const COLLECT: &str = "_component/embedded/fields:collect";
 
 const OVER_LIMIT_HELP: &str = "Consider using smaller limits in your queries, paginating your queries, or using indexed queries with a selective index range expressions.";
 
@@ -334,6 +336,8 @@ struct Frame {
     wrote: Rows,
     named: FxHashSet<String>,
     unnamed: FxHashSet<String>,
+    /// The run deleted a row with collaborative fields, so it starts a collection pass.
+    dropped: bool,
 }
 
 /// The `mints` pages a binding's ids reach, by table and prefix.
@@ -759,37 +763,40 @@ impl Meter {
         Ok(())
     }
 
-    /// A delete of a row with `fields` collaborative fields: its lineage, read, and each field
-    /// detached, whose reap the component schedules.
-    pub(crate) fn deleted(&mut self, fields: usize) -> Result<(), StorageError> {
-        if self.replay.is_none() {
+    /// A delete of row `id` of `table`, with `fields` collaborative fields: its entry in the one
+    /// collection pass its run starts (docs/spec/fields/log.yaml, Collected), the pass's marker and
+    /// schedule at the run's first such delete, and the call that starts it loaded once.
+    pub(crate) fn deleted(
+        &mut self,
+        table: &str,
+        id: &str,
+        fields: usize,
+    ) -> Result<(), StorageError> {
+        let Some(replay) = &mut self.replay else {
             return Ok(());
-        }
+        };
         if fields == 0 {
             return Ok(());
         }
+        let frame = Self::frame(replay)?;
+        let first = usize::from(!frame.dropped);
+        frame.dropped = true;
+        let load = Self::load(&mut replay.loaded, COLLECT);
+        let entry = 2
+            + field("table", string(table.len()))
+            + field("rowId", string(id.len()))
+            + field("fields", 2 + fields * string(64));
         self.predict(&[
+            (Metric::DatabaseQueries, load),
+            (Metric::DocumentsWritten, first),
             (
-                Metric::DocumentsRead,
-                1 + fields * Limits::DETACH_DOCUMENTS_READ,
+                Metric::BytesWritten,
+                first * Limits::COMPONENT_ROW_BYTES + entry,
             ),
-            (
-                Metric::BytesRead,
-                Limits::LINEAGE_BYTES_READ + fields * Limits::DETACH_BYTES_READ,
-            ),
-            (
-                Metric::DatabaseQueries,
-                2 + fields * Limits::DETACH_INDEX_RANGES,
-            ),
-            (
-                Metric::DocumentsWritten,
-                fields * Limits::DETACH_DOCUMENTS_WRITTEN,
-            ),
-            (Metric::BytesWritten, fields * Limits::DETACH_BYTES_WRITTEN),
-            (Metric::FunctionsScheduled, fields),
+            (Metric::FunctionsScheduled, first),
             (
                 Metric::ScheduledFunctionArgsBytes,
-                fields * Limits::STEP_ARGUMENT_BYTES,
+                first * Limits::STEP_ARGUMENT_BYTES,
             ),
         ])
     }

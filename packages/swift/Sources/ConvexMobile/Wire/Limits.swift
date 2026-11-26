@@ -55,11 +55,6 @@ extension Wire {
     static let viewContainerIndexRanges: Int = 3
     static let mintPage: Int = 32
     static let stepArgumentBytes: Int = 256
-    static let detachDocumentsRead: Int = 4
-    static let detachBytesRead: Int = 8192
-    static let detachIndexRanges: Int = 4
-    static let detachDocumentsWritten: Int = 1
-    static let detachBytesWritten: Int = 256
     static let uploadBytesRead: Int = 512
     static let recordCommands: Int = 256
     static let pushContexts: Int = 64

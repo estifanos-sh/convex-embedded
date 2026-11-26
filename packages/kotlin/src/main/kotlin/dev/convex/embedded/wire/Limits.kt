@@ -58,11 +58,6 @@ internal object Limits {
   const val viewContainerIndexRanges: Long = 3L
   const val mintPage: Long = 32L
   const val stepArgumentBytes: Long = 256L
-  const val detachDocumentsRead: Long = 4L
-  const val detachBytesRead: Long = 8192L
-  const val detachIndexRanges: Long = 4L
-  const val detachDocumentsWritten: Long = 1L
-  const val detachBytesWritten: Long = 256L
   const val uploadBytesRead: Long = 512L
   const val recordCommands: Long = 256L
   const val pushContexts: Long = 64L

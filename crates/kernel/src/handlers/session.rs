@@ -1245,7 +1245,7 @@ impl<'a, 'e> Session<'a, 'e> {
                     .map_err(typed)?;
                 meter.merged(&def.name, id, written.written, &written.merged, false)
             }
-            RunWrite::Delete { .. } => meter.deleted(def.merge_fields.len()),
+            RunWrite::Delete { id, .. } => meter.deleted(&def.name, id, def.merge_fields.len()),
             RunWrite::Patch { id, .. } | RunWrite::Replace { id, .. } => meter.rewritten(
                 &def.name,
                 id,

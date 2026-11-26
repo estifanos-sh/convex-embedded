@@ -118,7 +118,7 @@ export const LIMITS_DECLARATION = {
    * record's inserts reach, besides two copies of the table's name; `field*`, each collaborative
    * field a record writes: its `B` read in the run beyond the value the device counts, and its
    * record and queue rows beyond the changes; `lineageBytesRead`, the lineage row read for each row
-   * a lineage lookup sends and each row with collaborative fields the run deletes (a row it reads, by `get` or a query, reads none: a
+   * a lineage lookup sends (a row it reads, by `get` or a query, reads none: a
    * cloud deployment counts 1 a nested call that reads and writes its row, its point read, as the
    * device does); `componentRowBytes` the row a mutation of the component's reads and writes, a
    * call of the component's spending no more than the reads the device's own run of it counts (1
@@ -141,10 +141,7 @@ export const LIMITS_DECLARATION = {
    * `mintPage`: the ids one `mints` page files (`component/sequenced/lineage.ts`), which the
    * replay's `fields/named` binding of a record's arguments reads for each minted id they hold;
    * `stepArgumentBytes`: the arguments of a step the component schedules itself (a sequencer wake,
-   * a field's reap, a pass's run), a `fieldRef` or a key at most; `detach*`, each collaborative
-   * field of a row a record deletes (`component/sequenced/detached.ts`): its marker and head read,
-   * then its first pin, or without a head its first rendered and kept documents, and its marker
-   * written. `uploadBytesRead`: the upload row read for each file a record's run stores, which the
+   * a field's reap, a pass's run), a `fieldRef` or a marker's id at most. `uploadBytesRead`: the upload row read for each file a record's run stores, which the
    * replay answers that file by (`component/uploads.ts`).
    */
   replayDocumentsRead: 16,
@@ -169,11 +166,6 @@ export const LIMITS_DECLARATION = {
   viewContainerIndexRanges: 3,
   mintPage: 32,
   stepArgumentBytes: 256,
-  detachDocumentsRead: 4,
-  detachBytesRead: 8192,
-  detachIndexRanges: 4,
-  detachDocumentsWritten: 1,
-  detachBytesWritten: 256,
   uploadBytesRead: 512,
   /**
    * The sequenced protocol's bound on one record: the edits it carries across its fields.

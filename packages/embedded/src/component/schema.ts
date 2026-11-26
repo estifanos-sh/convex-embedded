@@ -297,7 +297,7 @@ export default defineSchema({
   }).index("by_prefix", ["prefix"]),
 
   /** Each pass in flight, by the one key its work names, with where its next step resumes. */
-  passes: defineTable({ key: v.string(), work: workValidator }).index("by_key", ["key"]),
+  passes: defineTable({ work: workValidator }),
 
   revisions: defineTable({
     revId: v.string(),

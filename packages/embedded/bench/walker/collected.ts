@@ -7,6 +7,7 @@
 import { Collect } from "../../src/component/sequenced/collect";
 import type { Work } from "../../src/component/pass";
 import { EmbeddedInvariantError } from "../../src/lib/error";
+import { Limit } from "../../src/lib/limit";
 import type { Collected } from "../../../../docs/spec/fields/log.yaml";
 
 type Key = string | number | bigint;
@@ -111,7 +112,13 @@ class Model {
             gte: (field: string, value: Key) => (constraints.push({ op: "gte", field, value }), q),
           };
           range(q);
-          return this.table(name).range(constraints);
+          const docs = this.table(name).range(constraints);
+          return Object.assign(docs, {
+            first: async () => {
+              for await (const doc of docs) return doc;
+              return null;
+            },
+          });
         },
       }),
       delete: async (id: string) => {
@@ -139,8 +146,14 @@ export class CollectCost {
       }
       model.table("fieldControl").insert({ field });
     }
-    const collect = new Collect(model.db as never);
-    let work: Work = { pass: "collect", table: "notes", rowId: "n", fields };
+    const unspent = Object.fromEntries(
+      Limit.METRICS.map((metric) => [metric, { used: 0, remaining: Limit.OF[metric] }]),
+    );
+    const collect = new Collect({
+      db: model.db,
+      meta: { getTransactionMetrics: async () => unspent },
+    } as never);
+    let work: Work = { pass: "collect", rows: [{ table: "notes", rowId: "n", fields }] };
     let steps = 0;
     let most = 0;
     let walked = 0;

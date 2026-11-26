@@ -58,11 +58,6 @@ impl Limits {
     pub const VIEW_CONTAINER_INDEX_RANGES: usize = 3;
     pub const MINT_PAGE: usize = 32;
     pub const STEP_ARGUMENT_BYTES: usize = 256;
-    pub const DETACH_DOCUMENTS_READ: usize = 4;
-    pub const DETACH_BYTES_READ: usize = 8_192;
-    pub const DETACH_INDEX_RANGES: usize = 4;
-    pub const DETACH_DOCUMENTS_WRITTEN: usize = 1;
-    pub const DETACH_BYTES_WRITTEN: usize = 256;
     pub const UPLOAD_BYTES_READ: usize = 512;
     pub const RECORD_COMMANDS: usize = 256;
     pub const PUSH_CONTEXTS: usize = 64;

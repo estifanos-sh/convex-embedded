@@ -6,13 +6,13 @@ import { Collect } from "./sequenced/collect";
 import { Stamp } from "./stamp";
 import { internalMutation } from "./server";
 
-/** One step of the pass `key` names (`Pass`). */
+/** One step of the pass `marker` holds (`Pass`). */
 export const pass = internalMutation({
-  args: { key: v.string() },
+  args: { marker: v.id("passes") },
   returns: v.null(),
-  handler: async (ctx, { key }) => {
+  handler: async (ctx, { marker }) => {
     if ((await new Stamp(ctx.db).read()) !== "current") return null;
-    await new Pass(ctx).run(key, (work) => new Collect(ctx.db).step(work));
+    await new Pass(ctx).run(marker, (work) => new Collect(ctx).step(work));
     return null;
   },
 });

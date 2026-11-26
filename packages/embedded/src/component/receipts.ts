@@ -60,7 +60,7 @@ export const refuse = mutation({
   },
   returns: admittedValidator,
   handler: async (ctx, { gone, held, ...args }) => {
-    for (const work of gone) await new Collect(ctx.db).start(new Pass(ctx), work);
+    await new Collect(ctx).start(new Pass(ctx), gone);
     const admissions = new Admissions(ctx);
     const replicas = await admissions.next(args);
     const answered = replicas.answer();

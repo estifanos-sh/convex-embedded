@@ -1171,7 +1171,7 @@ export const collect = mutation({
   },
   returns: v.null(),
   handler: async (ctx, { rows }) => {
-    for (const work of rows) await new Collect(ctx.db).start(new Pass(ctx), work);
+    await new Collect(ctx).start(new Pass(ctx), rows);
     return null;
   },
 });
