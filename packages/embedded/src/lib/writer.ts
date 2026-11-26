@@ -240,23 +240,37 @@ export class Writer {
   }
 
   /**
-   * UTF-8 text behind its byte length, encoded in place through a view bounded to the most bytes
-   * it can take. Text encodes to at least a byte per UTF-16 unit, so the prefix is sized for its
-   * unit count; only text whose encoding needs a wider prefix than that moves forward to make room.
+   * UTF-8 text behind its byte length, encoded in place. Text encodes to at least a byte per UTF-16
+   * unit, so a byte a unit is reserved first, which ASCII fills exactly, and only the units
+   * `encodeInto` could not fit reserve three bytes each: a room holding a frame grows by what the
+   * frame wrote, not by three times its units. The prefix is sized for the unit count; only text
+   * whose encoding needs a wider prefix than that moves forward to make room.
    */
   str(value: string): void {
-    const most = value.length * 3;
-    this.reserve(Writer.width(most) + most);
-    const buffer = this.buffer;
     let at = this.at;
     const width = Writer.width(value.length);
     const start = at + width;
-    const { written } = encoder.encodeInto(
-      value,
-      new Uint8Array(buffer.buffer, buffer.byteOffset + start, most),
-    );
+    this.reserve(width + value.length);
+    let read = 0;
+    let written = 0;
+    for (;;) {
+      const into = encoder.encodeInto(
+        read === 0 ? value : value.slice(read),
+        this.buffer.subarray(start + written),
+      );
+      read += into.read;
+      written += into.written;
+      if (read === value.length) break;
+      this.at = start + written;
+      this.reserve((value.length - read) * 3);
+    }
     const wider = Writer.width(written) - width;
-    if (wider > 0) buffer.copyWithin(start + wider, start, start + written);
+    if (wider > 0) {
+      this.at = start + written;
+      this.reserve(wider);
+      this.buffer.copyWithin(start + wider, start, start + written);
+    }
+    const buffer = this.buffer;
     let rest = written;
     for (; rest >= 0x80; rest = Math.floor(rest / 0x80)) buffer[at++] = (rest % 0x80) | 0x80;
     buffer[at++] = rest;
