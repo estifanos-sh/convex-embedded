@@ -82,25 +82,29 @@ export const LIMITS_DECLARATION = {
   /**
    * What a push holds back for each record it runs (`component/meter.ts`): `settle*`, what settling
    * a refused record reads after its run; `callIndexRanges`, what the transaction holds free as one
-   * nested call starts, past what its function's modules read. A device's run of a record it will
-   * push holds the same back.
+   * nested call starts: the most a record's first two calls' modules read together on a cloud
+   * deployment, its transport's 12 index ranges and the component's 5, a call of a module already
+   * loaded in the transaction reading none (2026-11-25), so it holds any one call's load. A device's
+   * run of a record it will push holds the same back.
    */
   settleDocumentsRead: 256,
   settleBytesRead: 1_048_576,
   settleIndexRanges: 128,
-  callIndexRanges: 128,
+  callIndexRanges: 17,
   /**
    * What the deployment's run of a page's query spends past its handler's reads, which a
    * replicated query's reads outside its paginated read are held to Convex's limits less, on the
    * device and on the deployment alike ({@link Query}, `server/query.ts` `PAGE_LIMITS`), so a
    * query the deployment refuses `limitExceeded` is refused on the device too: the room the page
-   * call holds free past a nested call (`callIndexRanges`), the run's load and the secret it reads
-   * (17 index ranges and one document of 104 bytes on a cloud deployment, its first run,
-   * 2026-11-25), and the page call's own reads before its first run, a document's worth at most.
+   * call holds free past a nested call (`callIndexRanges`, 17), the run's load and the secret it
+   * reads (17 index ranges and one document of 104 bytes on a cloud deployment, its first run,
+   * 2026-11-25), and the page call's own reads before its first run, counted from `server/pull.ts`
+   * rather than measured: the component's load (5) and its contract, epoch and admission rows,
+   * three ranges and documents of a component row's bytes (`componentRowBytes`) each.
    */
-  pageDocumentsRead: 64,
-  pageBytesRead: 1_048_576,
-  pageIndexRanges: 256,
+  pageDocumentsRead: 4,
+  pageBytesRead: 1024,
+  pageIndexRanges: 42,
   /**
    * The most the deployment's replay of a record spends beyond what its handler's own reads and
    * writes count (`server/mutation.ts` `replay`), which a device's meter adds to its run of a
@@ -125,8 +129,8 @@ export const LIMITS_DECLARATION = {
    * inserted reading instead its place as it is taken (a cloud deployment counts 8 for a record's
    * first, its load among them, and 1 for each later one, 2026-11-10).
    * `loadIndexRanges`: what a function's modules read at its first nested call beyond its later
-   * calls, 2 on the local backend for the component as its package exports it, the one way an
-   * application installs it (bundled from its source tree, every call reads 33 more);
+   * calls, the most measured on a cloud deployment: a transport module's 12, the component's 5
+   * (2026-11-25);
    * `foldIndexRanges`, `bornIndexRanges` and `bornContainerIndexRanges`, what a push holds back to
    * fold the fields a record names (`fields/born`): the fold's call once a record, and
    * each field's reads in it, its log, root and rendered (3 to 5 on the local backend by kind), and
@@ -156,7 +160,7 @@ export const LIMITS_DECLARATION = {
   fieldBytesWritten: 2048,
   lineageBytesRead: 512,
   componentRowBytes: 256,
-  loadIndexRanges: 7,
+  loadIndexRanges: 12,
   foldIndexRanges: 12,
   bornIndexRanges: 5,
   bornContainerIndexRanges: 9,
