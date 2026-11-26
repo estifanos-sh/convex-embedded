@@ -4,6 +4,7 @@ use value::{Digest, Domain, Hasher, Limits, Writer};
 
 use crate::key::{KEY_ID, authored, strong, verify};
 use crate::layout::{Anchor, Body, Entry, Kind, Link, Member, Name, Op, Sender, Wrap};
+use crate::wrap::wrappable;
 use crate::{Device, Entropy, Holder, Key, Message, SealError, agreement, unwrap, wrap};
 
 /// What an entry's and a sender record's signatures are made under, apart from every other use of
@@ -19,11 +20,17 @@ pub struct Recipient {
     pub recipient: [u8; 32],
 }
 
-/// What a verifier holds beside the log it verifies: the account logs it has verified, by root,
-/// and the recipients each key was wrapped to, by the key's id, in member order.
+/// What a verifier holds beside the log it verifies: the account logs it has verified, by root
+/// and by each entry's digest, the recipients each key was wrapped to, by the key's id, in member
+/// order, and whether each account log is read to the length the deployment last answered.
 pub trait Held {
     fn account(&self, root: &Digest) -> Option<&Log>;
     fn recipients(&self, key: &[u8; KEY_ID]) -> Option<&[Recipient]>;
+    /// The account log holding the entry whose digest is `tip`.
+    fn anchored(&self, tip: &Digest) -> Option<&Log>;
+    /// Whether `root`'s log is held as far as the deployment last answered it, so an entry it
+    /// lacks is not coming (docs/spec/sync/keys.yaml, Anchored).
+    fn read(&self, root: &Digest) -> bool;
 }
 
 /// A log's generation as its holder verified it: the key's id and public half, the devices that
@@ -79,9 +86,12 @@ impl Generation {
         self.sealers.contains(signer) || self.account(held, signer).is_some()
     }
 
-    /// The member account an audience entry's signer signs for; while none is found and an
-    /// account it is wrapped to is held shorter than the entry's anchor, without the generation
-    /// it is wrapped at, that account's log is waited for (docs/spec/sync/keys.yaml, Anchored).
+    /// The member account an audience entry's signer signs for: the account whose log holds its
+    /// anchor's tip, never one a device key copied into another account resolves to, while that
+    /// account is a member and the signer a device of the generation it is wrapped at. While no
+    /// held log holds the tip and an account it is wrapped to is held shorter than the anchor and
+    /// not yet read as far as the deployment answered, that account's log is waited for
+    /// (docs/spec/sync/keys.yaml, Anchored).
     fn admitted(
         &self,
         held: &dyn Held,
@@ -89,31 +99,55 @@ impl Generation {
         signer: &[u8; 32],
         anchor: &Anchor,
     ) -> Result<Digest, SealError> {
-        match self.account(held, signer) {
-            Some(account) if members.get(&account) == Some(&Kind::Account) => Ok(account),
-            Some(_) => Err(SealError::unadmitted("an audience entry's signer")),
-            None => {
-                let behind = self.accounts.iter().find(|(account, recipient)| {
-                    wrapped_at(held, account, recipient).is_none()
-                        && held
-                            .account(account)
-                            .is_some_and(|log| log.length < u64::from(anchor.length))
-                });
-                Err(behind.map_or_else(
-                    || SealError::unadmitted("an audience entry's signer"),
-                    |(account, _)| SealError::behind(*account),
-                ))
-            }
+        let Some(account) = held.anchored(&anchor.tip).map(|log| log.root) else {
+            let behind = self.accounts.keys().find(|account| {
+                !held.read(account)
+                    && held
+                        .account(account)
+                        .is_some_and(|log| log.length < u64::from(anchor.length))
+            });
+            return Err(behind.map_or_else(
+                || SealError::unadmitted("an anchor no member's log holds"),
+                |account| SealError::behind(*account),
+            ));
+        };
+        let recipient = self
+            .accounts
+            .get(&account)
+            .ok_or_else(|| SealError::unadmitted("an audience entry's signer"))?;
+        let generation = wrapped(held, &account, recipient)?;
+        if members.get(&account) != Some(&Kind::Account)
+            || !(generation.signers.contains_key(signer)
+                || self.signers.get(signer) == Some(&account))
+        {
+            return Err(SealError::unadmitted("an audience entry's signer"));
         }
+        Ok(account)
     }
 
-    fn wrap(&mut self, held: &dyn Held, account: &Digest, recipient: &[u8; 32]) {
+    /// Wraps `account` at its generation `at`, whose public half is `recipient`.
+    fn wrap(&mut self, account: &Digest, recipient: &[u8; 32], at: &Self) {
         self.accounts.insert(*account, *recipient);
-        if let Some(generation) = wrapped_at(held, account, recipient) {
-            for device in generation.signers.keys() {
-                self.signers.insert(*device, *account);
-            }
+        for device in at.signers.keys() {
+            self.signers.insert(*device, *account);
         }
+    }
+}
+
+/// The generation of `account`'s held log whose public half is `recipient`, waited for while that
+/// log is not yet read as far as the deployment answered, and refused once it is
+/// (docs/spec/sync/keys.yaml, Recipient, Anchored).
+fn wrapped<'h>(
+    held: &'h dyn Held,
+    account: &Digest,
+    recipient: &[u8; 32],
+) -> Result<&'h Generation, SealError> {
+    match wrapped_at(held, account, recipient) {
+        Some(generation) => Ok(generation),
+        None if held.read(account) => Err(SealError::unadmitted(
+            "a recipient no generation of its account's log names",
+        )),
+        None => Err(SealError::behind(*account)),
     }
 }
 
@@ -166,6 +200,10 @@ pub struct Log {
     /// it, which a re-key carries only while its account holds it (docs/spec/sync/keys.yaml,
     /// Anchored).
     adders: BTreeMap<[u8; 32], [u8; 32]>,
+    /// Each member an audience removed past its first `Key` and not added since, last: the device
+    /// whose `Remove` removed it and the account it signed for, which a re-key undoes once that
+    /// account no longer holds the device (docs/spec/sync/keys.yaml, Anchored).
+    removers: BTreeMap<[u8; 32], ([u8; 32], Digest)>,
     /// Each member an audience removed, last: the `Remove`'s place.
     removals: BTreeMap<Digest, u64>,
     /// The log an audience succeeds, at the length and tip its creator verified it to
@@ -261,6 +299,7 @@ impl Log {
             joining,
             admissions: BTreeMap::new(),
             adders: BTreeMap::new(),
+            removers: BTreeMap::new(),
             removals: BTreeMap::new(),
             succeeds: None,
             coded: None,
@@ -507,6 +546,26 @@ impl Log {
         }
     }
 
+    /// An account's entries' digests, in log order: what each audience entry's anchor names.
+    #[must_use]
+    pub fn digests(&self) -> &[Digest] {
+        &self.tips
+    }
+
+    /// The length of an account's log once the `Key` of its generation whose public half is
+    /// `recipient` joined it (docs/spec/sync/keys.yaml, Anchored).
+    #[must_use]
+    pub fn keyed(&self, recipient: &[u8; 32]) -> Option<u64> {
+        let at = self.publics.get(recipient)?;
+        self.generations.get(*at).map(|generation| generation.at)
+    }
+
+    /// The length of `account`'s log an audience's entries' anchors have reached.
+    #[must_use]
+    pub fn reached(&self, account: &Digest) -> Option<u64> {
+        self.reached.get(account).copied()
+    }
+
     /// This account's log as a device holds it, which each audience entry it signs is anchored to
     /// (docs/spec/sync/keys.yaml, Anchored).
     #[must_use]
@@ -542,7 +601,12 @@ impl Log {
                 if joining != recipient.is_some() {
                     return Err(SealError::malformed("an add's recipient"));
                 }
+                let at = match recipient {
+                    Some(recipient) => Some((recipient, wrapped(held, &member.key, recipient)?)),
+                    None => None,
+                };
                 self.add(member)?;
+                self.removers.remove(&member.key);
                 match account {
                     Some(by) => {
                         self.admissions.insert(member.key, (by, self.length));
@@ -551,8 +615,8 @@ impl Log {
                     None => self.joining.push((member.key, signer, self.length)),
                 }
                 if let Some(generation) = self.generations.last_mut() {
-                    if let Some(recipient) = recipient {
-                        generation.wrap(held, &member.key, recipient);
+                    if let Some((recipient, at)) = at {
+                        generation.wrap(&member.key, recipient, at);
                     }
                     if member.kind == Kind::Sealer {
                         generation.sealers.insert(member.key);
@@ -562,6 +626,9 @@ impl Log {
             Op::Remove { member } if matches!(member.kind, Kind::Account | Kind::Sealer) => {
                 self.remove(member)?;
                 self.adders.remove(&member.key);
+                if let Some(by) = account {
+                    self.removers.insert(member.key, (signer, by));
+                }
                 self.removals.insert(member.key, self.length);
             }
             Op::Key {
@@ -631,9 +698,10 @@ impl Log {
             {
                 continue;
             }
+            let at = wrapped(held, &each.member.key, &each.recipient)?;
             counted += 1;
             commit(&mut commitment, each);
-            generation.wrap(held, &each.member.key, &each.recipient);
+            generation.wrap(&each.member.key, &each.recipient, at);
         }
         let accounts = self
             .members
@@ -711,10 +779,16 @@ impl Log {
         Ok(())
     }
 
-    /// Refuses a `Key` naming an id or a public half an earlier generation named.
+    /// Refuses a `Key` naming an id or a public half an earlier generation named, or a public
+    /// half no wrap reaches (docs/spec/sync/keys.yaml, Strict).
     fn fresh(&self, id: &[u8; KEY_ID], recipient: &[u8; 32]) -> Result<(), SealError> {
         if self.ids.contains_key(id) || self.publics.contains_key(recipient) {
             return Err(SealError::unadmitted("a key an earlier generation named"));
+        }
+        if !wrappable(recipient) {
+            return Err(SealError::unadmitted(
+                "a key whose public half no wrap reaches",
+            ));
         }
         Ok(())
     }
@@ -822,6 +896,15 @@ impl Log {
     #[must_use]
     pub fn adder(&self, member: &[u8; 32]) -> Option<&[u8; 32]> {
         self.adders.get(member)
+    }
+
+    /// Each member removed past the audience's first `Key` and not added since, with the device
+    /// whose `Remove` removed it last and the account that device signed for
+    /// (docs/spec/sync/keys.yaml, Anchored).
+    pub fn removers(&self) -> impl Iterator<Item = (&[u8; 32], &[u8; 32], &Digest)> + '_ {
+        self.removers
+            .iter()
+            .map(|(member, (device, by))| (member, device, by))
     }
 
     /// Whether `key` is a device of this account at its tip.

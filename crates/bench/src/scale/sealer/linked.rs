@@ -22,6 +22,14 @@ impl Held for Nothing {
     fn recipients(&self, _: &[u8; KEY_ID]) -> Option<&[Recipient]> {
         None
     }
+
+    fn anchored(&self, _: &Digest) -> Option<&Log> {
+        None
+    }
+
+    fn read(&self, _: &Digest) -> bool {
+        true
+    }
 }
 
 #[derive(Default)]

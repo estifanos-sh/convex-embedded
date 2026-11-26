@@ -50,7 +50,7 @@ impl Count {
 }
 
 /// A verifier's holdings: the account logs it verified and each key's recipients, the wrap rows'
-/// columns.
+/// columns; every account log is held as the deployment answered it, so none is read short.
 #[derive(Default)]
 struct Holdings {
     accounts: BTreeMap<Digest, Log>,
@@ -64,6 +64,16 @@ impl Held for Holdings {
 
     fn recipients(&self, key: &[u8; KEY_ID]) -> Option<&[Recipient]> {
         self.recipients.get(key).map(Vec::as_slice)
+    }
+
+    fn anchored(&self, tip: &Digest) -> Option<&Log> {
+        self.accounts
+            .values()
+            .find(|log| log.digests().contains(tip))
+    }
+
+    fn read(&self, _: &Digest) -> bool {
+        true
     }
 }
 

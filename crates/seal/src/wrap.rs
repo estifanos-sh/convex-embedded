@@ -19,6 +19,42 @@ fn info(root: &Digest, id: &[u8; KEY_ID], recipient: &[u8; 32]) -> Result<Messag
     })
 }
 
+/// The X25519 public keys of small order, the top bit aside as RFC 7748 masks it, as libsodium's
+/// `has_small_order` lists them: an agreement with each is all zero, which HPKE refuses to wrap to.
+const SMALL: [[u8; 32]; 7] = [
+    [0x00; 32],
+    small(0x01, 0x00, 0x00),
+    [
+        0xe0, 0xeb, 0x7a, 0x7c, 0x3b, 0x41, 0xb8, 0xae, 0x16, 0x56, 0xe3, 0xfa, 0xf1, 0x9f, 0xc4,
+        0x6a, 0xda, 0x09, 0x8d, 0xeb, 0x9c, 0x32, 0xb1, 0xfd, 0x86, 0x62, 0x05, 0x16, 0x5f, 0x49,
+        0xb8, 0x00,
+    ],
+    [
+        0x5f, 0x9c, 0x95, 0xbc, 0xa3, 0x50, 0x8c, 0x24, 0xb1, 0xd0, 0xb1, 0x55, 0x9c, 0x83, 0xef,
+        0x5b, 0x04, 0x44, 0x5c, 0xc4, 0x58, 0x1c, 0x8e, 0x86, 0xd8, 0x22, 0x4e, 0xdd, 0xd0, 0x9f,
+        0x11, 0x57,
+    ],
+    small(0xec, 0xff, 0x7f),
+    small(0xed, 0xff, 0x7f),
+    small(0xee, 0xff, 0x7f),
+];
+
+/// A key of `first`, then `fill`, then `last`.
+const fn small(first: u8, fill: u8, last: u8) -> [u8; 32] {
+    let mut out = [fill; 32];
+    out[0] = first;
+    out[31] = last;
+    out
+}
+
+/// Whether a wrap reaches `recipient`: an X25519 key not of small order
+/// (docs/spec/sync/keys.yaml, Strict).
+pub(crate) fn wrappable(recipient: &[u8; 32]) -> bool {
+    let mut masked = *recipient;
+    masked[31] &= 0x7f;
+    !SMALL.contains(&masked)
+}
+
 /// Wraps `key` of the keyring `root` to the X25519 `recipient`: HPKE base mode (RFC 9180), single
 /// shot, its ephemeral key drawn from the sealing stream.
 ///
