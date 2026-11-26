@@ -6,9 +6,27 @@ Keyed:
   rule: >-
     A cell, map key or set member renders the last write placed on it (`Assign`, `Unset`, `Add`,
     `Remove`, `Cell`, `Clear`), whoever wrote it, last by its push's stamp, then writer, counter and
-    op index, as the last commit wins in Convex; unset and cleared render absent. A count sums its
+    op index, as the last commit wins in Convex, but where one principal's session writes stand in
+    session order (Framed); unset and cleared render absent. A count sums its
     differences, alike in any order while each sum is an integer within 2^53.
   from: []
+
+Framed:
+  rule: >-
+    One principal's session writes stand in session order, whatever order they commit in: a held
+    field's record its device sent in a frame is ranked `(stamp, writer, counter, op index)` by its
+    frame's Lamport stamp, and its push states the stamp. A framed put, remove, unset or clear
+    stands only past the floor its name holds, the rank of the last framed reset of the same
+    principal applied there, or of an unset at a name above it; a framed count difference sums only
+    past that floor too, and leaves it. A framed reset sets the floor, and any other write clears
+    it: an unframed write and another principal's keep commit order, as in Convex. A reset that
+    clears a name keeps the name's floor with it, and an unset keeps the head of a map one later
+    write of the principal left a key under.
+  from: [Keyed, sync/peers.Stamp, principles.NoLoss, principles.Convex]
+  source:
+    - name: Lamport, Time, Clocks, and the Ordering of Events in a Distributed System (1978)
+      what: a total order consistent with causality from a logical clock and a tie-break by process
+      url: https://lamport.azurewebsites.net/pubs/time-clocks.pdf
 
 Exact:
   rule: >-

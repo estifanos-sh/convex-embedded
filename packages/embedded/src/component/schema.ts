@@ -381,6 +381,9 @@ export default defineSchema({
     wake: v.optional(v.string()),
     /** A hosted run's row: the table its field's row is in, which the table pass reads by. */
     hosted: v.optional(v.string()),
+    /** The partition key of the principal whose device logged it, which ranks its framed
+     * records (docs/spec/fields/conflicts.yaml, Keyed). */
+    principal: v.optional(v.string()),
   })
     .index("by_cursor", ["field", "ts", "seq"])
     .index("by_own", ["field", "writer", "ts", "seq"])

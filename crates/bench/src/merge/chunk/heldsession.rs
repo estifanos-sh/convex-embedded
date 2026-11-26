@@ -52,6 +52,9 @@ use super::heldkinds::{Hosted, answered};
 use super::world::{Out, Random, writer};
 use crate::HEAP;
 
+/// The one principal every session of the harness signs in as.
+const PRINCIPAL: [u8; sequence::chunk::rank::PRINCIPAL] = [7; sequence::chunk::rank::PRINCIPAL];
+
 /// What a count per release may grow by from N to 10N records: a linear total is flat per
 /// release, a quadratic one grows tenfold.
 const GROWTH: f64 = 1.5;
@@ -690,6 +693,7 @@ fn deliver(
                             frame.stamp,
                             u64::try_from(seq + 1).unwrap_or(0),
                             &frame.rows,
+                            PRINCIPAL,
                         )
                         .map_err(held)
                 });
@@ -1357,7 +1361,7 @@ fn release(name: &str, case: Case) -> Out<Json> {
     scratch.name(Some(1));
     scratch.decide(0, None).map_err(held)?;
     scratch
-        .place((0, framed), counter, 1, record + 1, &rows)
+        .place((0, framed), counter, 1, record + 1, &rows, PRINCIPAL)
         .map_err(held)?;
     let placed_record = scratch
         .containers_mut()
@@ -1418,7 +1422,7 @@ fn release(name: &str, case: Case) -> Out<Json> {
     let placed = fields
         .get_mut(NAME)
         .ok_or("a field")?
-        .place((0, framed), counter, 1, record + 1, &rows)
+        .place((0, framed), counter, 1, record + 1, &rows, PRINCIPAL)
         .map_err(held)?;
     if placed {
         device.placed(vec![PlacedHeld {
@@ -1804,7 +1808,7 @@ fn dangling(name: &str) -> Out<Json> {
     field.name(Some(1));
     field.decide(0, None).map_err(held)?;
     field
-        .place((0, writer(0)), counter, 1, 1, &rows)
+        .place((0, writer(0)), counter, 1, 1, &rows, PRINCIPAL)
         .map_err(held)?;
     let placed = shaped(name, &field.read().map_err(held)?);
     let leaf = |v: i64| {
@@ -1955,7 +1959,7 @@ fn rebased(name: &str, left: Left) -> Out<Json> {
             .ok_or("a framed record")?;
         field.decide(0, None).map_err(held)?;
         field
-            .place((0, writer(0)), counter, 1, 6, &rows)
+            .place((0, writer(0)), counter, 1, 6, &rows, PRINCIPAL)
             .map_err(held)?;
         Dot::member(0, counter)
     };
@@ -2128,7 +2132,7 @@ fn late_row(name: &str) -> Out<Json> {
         let at = u32::try_from(who).map_err(|_| "member")?;
         member
             .field
-            .place((at, writer(who)), counter, stamp, 1, &rows)
+            .place((at, writer(who)), counter, stamp, 1, &rows, PRINCIPAL)
             .map_err(held)?;
         member.field.decide(at, None).map_err(held)?;
         Ok(())
@@ -2381,7 +2385,7 @@ fn offline_row(name: &str) -> Out<Json> {
     let member = peers.get_mut(1).ok_or("a member")?;
     member
         .field
-        .place((0, writer(0)), counter, stamp, 1, &rows)
+        .place((0, writer(0)), counter, stamp, 1, &rows, PRINCIPAL)
         .map_err(held)?;
     member.field.decide(0, None).map_err(held)?;
     let sender = peers.get_mut(2).ok_or("a member")?;
@@ -2550,7 +2554,7 @@ fn collided(name: &str) -> Out<Json> {
         let at = u32::try_from(*who).map_err(|_| "member")?;
         witness
             .field
-            .place((at, writer(*who)), *counter, *stamp, 1, rows)
+            .place((at, writer(*who)), *counter, *stamp, 1, rows, PRINCIPAL)
             .map_err(held)?;
         witness.field.decide(at, None).map_err(held)?;
     }

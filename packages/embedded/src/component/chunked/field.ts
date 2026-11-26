@@ -33,6 +33,7 @@ import { Author, type El, type Inc, Key, OWN, type Run, Runs } from "../../seque
 import { KeyMap, KeyMaps } from "../../sequence/chunk/map";
 import { Marks, type Shown } from "../../sequence/chunk/marks";
 import type { Op } from "../../sequence/chunk/op";
+import type { Rank } from "../../sequence/chunk/rank";
 import { Router } from "../../sequence/chunk/router";
 import { Seg, type Span, Text } from "../../sequence/chunk/text";
 import { type Kind, Schema } from "../../sequence/schema";
@@ -652,7 +653,7 @@ export class Field {
    * entry past the chunk bound before any applies, then its trees' first, so one past its
    * {@link Depth} puts back only trees, and its texts' last, whose chunks {@link need} read. A record
    * that stops at a document its reader has not read is put back from every container. */
-  #record(edits: readonly Edited[], own: number): Error | undefined {
+  #record(edits: readonly Edited[], own: number, rank?: Rank): Error | undefined {
     for (const edited of edits) {
       const over = Fold.oversized(edited.ops);
       if (over !== undefined) return over;
@@ -661,7 +662,7 @@ export class Field {
     try {
       for (const edited of this.#ordered(edits)) {
         const part = this.#part(edited.address);
-        const refused = part.record(edited.ops, own);
+        const refused = part.record(edited.ops, own, rank);
         if (refused !== undefined) {
           for (const each of done) each.undo();
           return refused;
@@ -686,8 +687,13 @@ export class Field {
 
   /** A record's ops applied, its bytes the ones {@link judge} found; a record the fold refuses is
    * put back whole and its refusal answered. */
-  async apply(edits: readonly Edited[], own: number, judged: Judged): Promise<Error | undefined> {
-    const refused = await this.#loaded(() => this.#record(edits, own));
+  async apply(
+    edits: readonly Edited[],
+    own: number,
+    judged: Judged,
+    rank?: Rank,
+  ): Promise<Error | undefined> {
+    const refused = await this.#loaded(() => this.#record(edits, own, rank));
     if (refused === undefined) this.bytes = judged.bytes;
     return refused;
   }

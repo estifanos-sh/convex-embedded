@@ -19,14 +19,17 @@ import { LIMITS } from "../../lib/limits";
 import { Writer as Bytes } from "../../lib/writer";
 import type { Edited } from "../../sequence/chunk/fold";
 import type { Op } from "../../sequence/chunk/op";
+import { PRINCIPAL, Rank } from "../../sequence/chunk/rank";
 import type { Kind } from "../../sequence/schema";
+import { Hex } from "../../lib/digest";
 import type { Doc, Id } from "../server";
 import { Field, type Judged, type Written } from "./field";
-import { Records } from "./records";
+import { type Logged, Records } from "./records";
 import { type Store, stored } from "./store";
 import { type Cursor, UNFOLDED, type Version, sameVersion, digest } from "./version";
 import type { Collected, Holding, Settled, Wedged } from "../../../../../docs/spec/fields/log.yaml";
 import type { Born, Last, Versioned } from "../../../../../docs/spec/fields/merge.yaml";
+import type { Framed } from "../../../../../docs/spec/fields/conflicts.yaml";
 
 /** Why a fold flips a record, and the code its marker carries (build4.md §4, build5.md §4.3). */
 export const FLIPS = {
@@ -49,6 +52,9 @@ export const ROWS = 1024;
 /** The last commit timestamp a row can carry: a row the transaction itself inserted holds the
  * commit placeholder, which sorts at the int64 maximum, past it. */
 const END = 2n ** 63n - 2n;
+
+/** A principal's partition key: this prefix, then the hex of its digest (`server/principal.ts`). */
+const PREFIX = "ik_";
 
 export interface Asked {
   readonly field: string;
@@ -242,7 +248,8 @@ export class Folding {
           const judged: Judged = await field.judge(ops, own);
           if (judged.held) flip = "held";
           else if (judged.bytes > bound) flip = "bound";
-          else if ((await field.apply(ops, own, judged)) !== undefined) flip = "limit";
+          else if ((await field.apply(ops, own, judged, Folding.#rank(row, record))) !== undefined)
+            flip = "limit";
         }
         if (flip !== undefined) flipped.push({ counter: record.counter, code: FLIPS[flip] });
         changed = true;
@@ -327,10 +334,21 @@ export class Folding {
       const judged = await field.judge(ops, own);
       if (judged.held) throw new ConvexError({ code: FLIPS.held });
       if (judged.bytes > bound) throw new ConvexError({ code: FLIPS.bound });
-      if ((await field.apply(ops, own, judged)) !== undefined)
+      if ((await field.apply(ops, own, judged, Folding.#rank(row, record))) !== undefined)
         throw new ConvexError({ code: FLIPS.limit });
     }
     await this.store.delete("chunkRows", row._id);
+  }
+
+  /** {@link Framed}: the rank of `record` of `row`, a framed record its principal's device logged;
+   * none for any other. */
+  static #rank(this: void, row: Doc<"chunkRows">, record: Logged): Rank | undefined {
+    if (record.stamp === undefined || row.principal === undefined) return undefined;
+    const principal = Hex.decode(row.principal.slice(PREFIX.length));
+    const writer = Hex.decode(row.writer);
+    if (principal === undefined || writer === undefined || !row.principal.startsWith(PREFIX))
+      return undefined;
+    return new Rank(principal.subarray(0, PRINCIPAL), record.stamp, writer, record.counter);
   }
 
   /** Whether every op of `row` folds to one state whatever rows fold before or after it. A row

@@ -145,7 +145,7 @@ export class Keyeds {
     let root: Value = Schema.empty(this.kind) ?? null;
     for (const chunk of slots)
       for (const slot of chunk.entries)
-        root = Keyeds.#place(this.kind, root, slot.name, slot.value);
+        if (slot.value !== undefined) root = Keyeds.#place(this.kind, root, slot.name, slot.value);
     return root;
   }
 
@@ -260,7 +260,7 @@ export class Keyeds {
    * `written`, in key order ({@link Diff}). The entries are read where they stand: no value is
    * rendered or spelled to compare, so a write costs the keys it walks and the edits it authors. */
   diff(slots: readonly Slots[], written: Value): Op[] {
-    const held = slots.flatMap((chunk) => chunk.entries);
+    const held = slots.flatMap((chunk) => chunk.live);
     const out: [string[], Edit][] = [];
     Keyeds.#at(this.kind, [], { slots: held, from: 0, to: held.length, prefix: 0 }, written, out);
     return out.map(([path, edit]) => ({ kind: "keyed", path, edit, spans: [] }));

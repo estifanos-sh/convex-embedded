@@ -27,6 +27,7 @@ export interface Logging {
     readonly seed?: string;
     /** The writer's `S` once the row's records applied, which the log keeps beside it. */
     readonly kept?: Kept;
+    readonly principal?: string;
   }[];
   /** Markers whose refusals a fence made durable, all of whose counters `acked` covers (build4.md
    * §2). */
@@ -65,6 +66,7 @@ export class Log {
         wake: row.wake,
         ...(row.pair === undefined ? {} : { pair: row.pair }),
         ...(row.seed === undefined ? {} : { seed: row.seed }),
+        ...(row.principal === undefined ? {} : { principal: row.principal }),
       });
       ids.push(id);
       if (row.kept !== undefined) await this.#keep(row.field, logging.writer, id, row.kept);

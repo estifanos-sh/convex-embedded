@@ -1422,10 +1422,10 @@ fn held_samples(keys: &mut Keys<'_>) -> Result<(), StorageError> {
         Some(
             sequence::chunk::keyed::Slots::new(
                 1,
-                vec![sequence::chunk::keyed::Slot {
-                    name: std::sync::Arc::from(&b"key"[..]),
-                    value: value(),
-                }],
+                vec![sequence::chunk::keyed::Slot::plain(
+                    std::sync::Arc::from(&b"key"[..]),
+                    value(),
+                )],
             )
             .encode(),
         ),

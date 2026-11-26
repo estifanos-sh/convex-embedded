@@ -29,6 +29,7 @@ use sequence::chunk::list;
 use sequence::chunk::map::{Map, Maps};
 use sequence::chunk::op::Op;
 use sequence::chunk::pages::Page;
+use sequence::chunk::rank::{PRINCIPAL, Rank as Framed};
 use sequence::chunk::router::{Entry, Router};
 use sequence::chunk::text::{Seg, Span, Text, count};
 use sequence::{Kind, Writer};
@@ -461,6 +462,12 @@ pub struct Containers {
     /// status answered here, none where it answered none decided (docs/spec/sync/peers.yaml,
     /// Released).
     decided: BTreeMap<u32, Option<u64>>,
+    /// The principal of the session whose frames this member placed, which ranks them
+    /// (docs/spec/fields/conflicts.yaml, Framed).
+    principal: Option<[u8; PRINCIPAL]>,
+    /// The greatest stamp of each principal's floors the chunks landed since the store last took
+    /// them, which its clock absorbs (docs/spec/sync/peers.yaml, Stamp).
+    absorbed: FxHashMap<[u8; PRINCIPAL], u64>,
     /// Records a window stepped over.
     pub windowed: std::cell::Cell<u64>,
     /// Every record below it is on the wire: where a mint, a size or a send starts.
@@ -580,6 +587,8 @@ impl Containers {
             session: None,
             indexes: BTreeMap::new(),
             decided: BTreeMap::new(),
+            principal: None,
+            absorbed: FxHashMap::default(),
             unsent: 0,
             windowed: std::cell::Cell::new(0),
             sequence: 0,
@@ -634,6 +643,19 @@ impl Containers {
             None if record.stamp == 0 => (u64::MAX, self.session.unwrap_or(ALONE), record.counter),
             None => (record.stamp, self.session.unwrap_or(ALONE), record.counter),
         }
+    }
+
+    /// docs/spec/fields/conflicts.yaml, Framed: the rank a placed record's keyed resets fold at,
+    /// its principal's framed record: none for an own record, which stands above every placed
+    /// one until it lands, nor for one placed before this member knew its principal.
+    fn framing(&self, record: &Pending) -> Option<Framed> {
+        let (Some(_), Some(principal), Some(writer)) =
+            (record.author, self.principal, record.writer)
+        else {
+            return None;
+        };
+        let counter = u64::try_from(record.counter).ok()?;
+        (record.stamp > 0).then(|| Framed::new(principal, record.stamp, writer, counter))
     }
 
     /// Every pending record, own and placed, in rank order.
@@ -754,11 +776,17 @@ impl Containers {
         }
         for (at, head) in self.head.iter().enumerate() {
             let address = self.addresses.get(at).ok_or_else(|| lost("container"))?;
-            let edits: Vec<(Dot, &[sequence::chunk::op::Op])> = records
+            let edits: Vec<(Dot, Option<Framed>, &[sequence::chunk::op::Op])> = records
                 .iter()
-                .flat_map(|record| record.edits.iter().map(|edited| (record.dot(), edited)))
-                .filter(|(_, edited)| edited.address == *address)
-                .map(|(counter, edited)| (counter, edited.ops.as_slice()))
+                .flat_map(|record| {
+                    let rank = self.framing(record);
+                    record
+                        .edits
+                        .iter()
+                        .map(move |edited| (record.dot(), rank, edited))
+                })
+                .filter(|(_, _, edited)| edited.address == *address)
+                .map(|(dot, rank, edited)| (dot, rank, edited.ops.as_slice()))
                 .collect();
             if edits.is_empty() {
                 continue;
@@ -808,7 +836,8 @@ impl Containers {
                 Content::Keyed => fold.keyed(directory, kind),
                 Content::Text | Content::Marks => fold,
             };
-            for (dot, ops) in &edits {
+            for (dot, rank, ops) in &edits {
+                fold.ranked(*rank);
                 let refused = match undos.as_deref_mut() {
                     Some(undos) => {
                         let (refused, undo) = undo::folded(&mut fold, content, ops, &[own])
@@ -1477,21 +1506,15 @@ impl Containers {
         let mut then: Vec<(&[u8], &Value)> = Vec::new();
         let mut now: Vec<(&[u8], &Value)> = Vec::new();
         for number in group {
-            for slot in now_docs
-                .slots
-                .get(number)
-                .into_iter()
-                .flat_map(|slots| slots.entries.iter())
-            {
-                then.push((&*slot.name, &slot.value));
+            for slot in now_docs.slots.get(number).into_iter().flat_map(Slots::live) {
+                if let Some(value) = &slot.value {
+                    then.push((&*slot.name, value));
+                }
             }
-            for slot in folded
-                .slots
-                .get(number)
-                .into_iter()
-                .flat_map(|slots| slots.entries.iter())
-            {
-                now.push((&*slot.name, &slot.value));
+            for slot in folded.slots.get(number).into_iter().flat_map(Slots::live) {
+                if let Some(value) = &slot.value {
+                    now.push((&*slot.name, value));
+                }
             }
         }
         then.sort_by(|a, b| a.0.cmp(b.0));
@@ -1600,10 +1623,13 @@ impl Containers {
             if value.is_none() && difference != 0 {
                 return false;
             }
-            match value {
-                Some(value) => drop(cutting.put(name, value)),
-                None => drop(cutting.take(&name)),
-            }
+            let held = heads
+                .directory
+                .find(&name)
+                .ok()
+                .and_then(|number| heads.slots.get(&number))
+                .and_then(|slots| slots.slot(&name));
+            rejoin(&mut cutting, held, name, value);
             true
         }) && cutting.entries.drain(..).all(|slot| {
             match heads.directory.find(&slot.name) {
@@ -1675,7 +1701,10 @@ impl Containers {
                 Ordering::Equal => (now.next(), then.next()),
             };
             let name = left.or(right).map(|slot| &*slot.name);
-            let (left, right) = (left.map(|slot| &slot.value), right.map(|slot| &slot.value));
+            let (left, right) = (
+                left.and_then(|slot| slot.value.as_ref()),
+                right.and_then(|slot| slot.value.as_ref()),
+            );
             if let (Some(name), true) = (name, left != right) {
                 apart.push((name, left, right));
             }
@@ -1736,10 +1765,8 @@ impl Containers {
             puts.push((name, value));
         }
         for (name, value) in puts {
-            match value {
-                Some(value) => drop(view.put(name, value)),
-                None => drop(view.take(&name)),
-            }
+            let held = head.slot(&name);
+            rejoin(view, held, name, value);
         }
         true
     }
@@ -2390,6 +2417,15 @@ impl Containers {
             }
         }
         self.sequence += 1;
+        for floor in heads
+            .iter()
+            .flat_map(|(_, head)| head.slots.iter())
+            .flat_map(|slots| slots.entries.iter())
+            .filter_map(|slot| slot.floor.as_ref())
+        {
+            let held = self.absorbed.entry(floor.principal).or_default();
+            *held = (*held).max(floor.stamp);
+        }
         let mut landing = Landing::default();
         for (address, head) in heads {
             let at = self
@@ -2576,7 +2612,9 @@ impl Containers {
         counter: i64,
         (stamp, frame): (u64, u64),
         edits: Vec<Edited>,
+        principal: [u8; PRINCIPAL],
     ) -> Result<bool, StorageError> {
+        self.principal = Some(principal);
         let dot = Dot {
             place: Place::Member(author),
             counter,
@@ -2832,7 +2870,7 @@ impl Containers {
             let added = reached_name
                 .clone()
                 .filter(|name| stood.iter().all(|(held, _)| held != name));
-            for (name, value) in added.map(|name| (name, None)).into_iter().chain(stood) {
+            for (name, slot) in added.map(|name| (name, None)).into_iter().chain(stood) {
                 let directory = if view.directory.shelves().is_empty() {
                     &head.directory
                 } else {
@@ -2845,18 +2883,25 @@ impl Containers {
                         .cloned()
                         .unwrap_or_else(|| Slots::new(number, Vec::new()))
                 });
-                let value = match (&value, sum, slots.get(&name)) {
-                    (Some(Value::Int64(_)), Some(difference), Some(Value::Int64(standing)))
-                        if reached_name.as_deref() == Some(&*name) =>
-                    {
-                        standing.checked_sub(difference).map(Value::Int64).or(value)
+                let summed = match (&slot, sum, slots.get(&name)) {
+                    (
+                        Some(
+                            prior @ Slot {
+                                value: Some(Value::Int64(_)),
+                                ..
+                            },
+                        ),
+                        Some(difference),
+                        Some(Value::Int64(standing)),
+                    ) if reached_name.as_deref() == Some(&*name) => {
+                        standing.checked_sub(difference).map(|sum| Slot {
+                            value: Some(Value::Int64(sum)),
+                            ..prior.clone()
+                        })
                     }
-                    _ => value,
+                    _ => None,
                 };
-                match value {
-                    Some(value) => drop(slots.put(name, value)),
-                    None => drop(slots.take(&name)),
-                }
+                slots.restore(&name, summed.or(slot));
             }
         }
         for chunk in undo.chunks {
@@ -2890,6 +2935,15 @@ impl Containers {
         let rank = self.rank(record);
         self.ranks.remove(&rank);
         self.undos.remove(&record.dot());
+    }
+
+    /// docs/spec/sync/peers.yaml, Stamp: the greatest stamp of `principal`'s floors the chunks
+    /// landed since the last take, 0 for none; the rest are dropped with it.
+    pub fn absorbed(&mut self, principal: [u8; PRINCIPAL]) -> u64 {
+        std::mem::take(&mut self.absorbed)
+            .get(&principal)
+            .copied()
+            .unwrap_or_default()
     }
 
     /// docs/spec/sync/peers.yaml, Indexed: member `place`'s writer holds `index` in the field's
@@ -3354,6 +3408,20 @@ type Routed = (
 /// index: each page whose entries one head chunk holds and no `changed` item of container `at`
 /// falls among, whole, to be grafted by pointer, and the entries of every other page one by one,
 /// apart from the changed, which hold the head's.
+/// `name` in `view` holding `value` as a jump to the head leaves it, the floor the head holds at
+/// it kept with it (docs/spec/fields/conflicts.yaml, Framed).
+fn rejoin(view: &mut Slots, head: Option<&Slot>, name: Arc<[u8]>, value: Option<Value>) {
+    let (floor, strip) = head.map_or((None, false), |slot| (slot.floor, slot.strip));
+    let named = Arc::clone(&name);
+    let slot = (value.is_some() || floor.is_some()).then_some(Slot {
+        name,
+        value,
+        floor,
+        strip,
+    });
+    view.restore(&named, slot);
+}
+
 fn routed(
     at: usize,
     taken: &[Ids],

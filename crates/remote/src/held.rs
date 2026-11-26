@@ -850,7 +850,7 @@ impl Held {
         name: &str,
         counter: i64,
         cursor: &mut Option<(i64, usize)>,
-    ) -> Out<(Vec<Edited>, Pair, bool)> {
+    ) -> Out<(Vec<Edited>, Pair, u64, bool)> {
         self.hold(name);
         let held = field(fields, name)?;
         let limit = if let Some((_, limit)) = cursor.filter(|(last, _)| *last < counter) {
@@ -869,14 +869,14 @@ impl Held {
         *cursor = Some((counter, limit));
         let pair = self.holding(name)?.pair();
         let minted = held.mint(limit, self.writer, pair)?;
-        let pair = held
+        let (pair, stamp) = held
             .record(counter)
-            .ok_or_else(|| broken("a held record a push names"))?
-            .pair;
+            .map(|record| (record.pair, record.stamp))
+            .ok_or_else(|| broken("a held record a push names"))?;
         let rows = held
             .rows(counter)
             .ok_or_else(|| broken("a held record a push names"))?;
-        Ok((rows, pair, !minted.is_empty()))
+        Ok((rows, pair, stamp, !minted.is_empty()))
     }
 
     /// The push lane's call goes on the wire carrying `entries`, the held records its records

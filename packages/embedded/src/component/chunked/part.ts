@@ -22,6 +22,7 @@ import { List } from "../../sequence/chunk/list";
 import type { KeyMaps } from "../../sequence/chunk/map";
 import { Marks, type Stretches } from "../../sequence/chunk/marks";
 import type { Op } from "../../sequence/chunk/op";
+import type { Rank } from "../../sequence/chunk/rank";
 import type { Router } from "../../sequence/chunk/router";
 import { type Slot, Slots } from "../../sequence/chunk/slots";
 import { Scalars, type Span } from "../../sequence/chunk/text";
@@ -84,8 +85,13 @@ export class Part {
   }
 
   /** One record's ops on this container, or the fold's refusal, the record put back. */
-  record(ops: readonly Op[], own: number): Error | undefined {
-    return this.#fold.record(ops, [own]);
+  record(ops: readonly Op[], own: number, rank?: Rank): Error | undefined {
+    this.#fold.ranked(rank);
+    try {
+      return this.#fold.record(ops, [own]);
+    } finally {
+      this.#fold.ranked(undefined);
+    }
   }
 
   /** The last record put back, as its fold's journal holds it. */

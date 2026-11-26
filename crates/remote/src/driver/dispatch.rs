@@ -179,7 +179,7 @@ impl Minting {
                 entry.row_id = hosted;
             }
             let mut at = self.cursors.get(&entry.held).copied();
-            let (ops, pair, fence) = fields.minted(&entry.held, |holds| {
+            let (ops, pair, stamp, fence) = fields.minted(&entry.held, |holds| {
                 held.minted(&mut holds.fields, &entry.held, entry.counter, &mut at)
                     .map_err(|error| storage::StorageError::Invariant(error.to_string()))
             })?;
@@ -195,6 +195,7 @@ impl Minting {
                 rows.push((edited.address, row));
             }
             entry.minted = Some((rows, pair));
+            entry.stamp = stamp;
             entries.push((entry.held.clone(), entry.counter));
         }
         Ok(entries)

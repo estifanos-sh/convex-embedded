@@ -30,6 +30,7 @@ use super::marks::{self, Frame, Marks, Shown, Stretch};
 use super::mint::{Minted, mint};
 use super::op::Op;
 use super::pages::Pages;
+use super::rank::Rank;
 use super::router::{Entry, Router};
 use super::text::{Seg, Span, Text, count};
 use super::tree;
@@ -465,6 +466,10 @@ pub struct Fold<'a> {
     marked: usize,
     kept: usize,
     met: usize,
+    /// The rank of the record folding, none for an unframed one, and the place of the op folding
+    /// among its ops (docs/spec/fields/conflicts.yaml, Framed).
+    rank: Option<Rank>,
+    op: u32,
     #[cfg(feature = "bench")]
     acyclic: bool,
 }
@@ -508,9 +513,17 @@ impl<'a> Fold<'a> {
             marked: 0,
             kept: 0,
             met: 0,
+            rank: None,
+            op: 0,
             #[cfg(feature = "bench")]
             acyclic: true,
         }
+    }
+
+    /// The records folded next are framed at `rank`, none for unframed ones: their keyed resets
+    /// stand in session order among the same principal's (docs/spec/fields/conflicts.yaml, Framed).
+    pub const fn ranked(&mut self, rank: Option<Rank>) {
+        self.rank = rank;
     }
 
     /// The fold of a keyed container of `kind`, finding its entries through `directory`.
@@ -704,7 +717,8 @@ impl<'a> Fold<'a> {
         if let Some(over) = oversized(ops) {
             return Ok(Some(over));
         }
-        for op in ops {
+        for (at, op) in ops.iter().enumerate() {
+            self.op = u32::try_from(at).unwrap_or(u32::MAX);
             self.step(op, names)?;
         }
         Ok(None)

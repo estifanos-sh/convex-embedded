@@ -614,13 +614,14 @@ impl Txn<'_> {
             }
         }
         let mut placed = Vec::with_capacity(held.len());
+        let principal = principal(&self.identity_key.read());
         let written = self.held_with(&names, &mut |holds| {
             for (name, (_, _, _, counter, rows)) in names.iter().zip(held) {
                 let Some(field) = holds.fields.get_mut(name) else {
                     continue;
                 };
                 field.name(Some(me));
-                if field.place((author, writer), *counter, stamp, frame, rows)? {
+                if field.place((author, writer), *counter, stamp, frame, rows, principal)? {
                     placed.push((name.clone(), *counter));
                 }
             }
@@ -683,12 +684,15 @@ impl Txn<'_> {
         names: impl IntoIterator<Item = &'n String>,
     ) -> Result<(), StorageError> {
         let identity = self.identity_key.read();
+        let principal = principal(&identity);
         let Holds { fields, places, .. } = holds;
+        let mut absorbed = 0;
         for reference in names {
             let (Some(field), Some(place)) = (fields.get_mut(reference), places.get(reference))
             else {
                 continue;
             };
+            absorbed = absorbed.max(field.absorbed(principal));
             if field.flushed() {
                 continue;
             }
@@ -701,7 +705,7 @@ impl Txn<'_> {
             };
             self.driver.keys(&mut |keys| keys.held_write(at, &flush))?;
         }
-        Ok(())
+        self.session_absorb(absorbed)
     }
 
     /// The view of the held field `field` of the row `row` of `table` while it holds a record the
@@ -735,3 +739,13 @@ impl Txn<'_> {
 
 /// The rows a placement's views moved, and each record it placed as `(field, counter)`.
 type Placement = (Vec<(String, String)>, Vec<(String, i64)>);
+
+/// The rank bytes of the principal whose partition key is `identity`: its digest's hex after
+/// `ik_` (docs/spec/fields/conflicts.yaml, Framed).
+fn principal(identity: &str) -> [u8; sequence::chunk::rank::PRINCIPAL] {
+    let digest = identity
+        .strip_prefix("ik_")
+        .and_then(value::Hex::decode)
+        .unwrap_or_default();
+    sequence::chunk::rank::Rank::principal(&digest)
+}

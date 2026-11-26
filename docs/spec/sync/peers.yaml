@@ -19,7 +19,10 @@ Stamp:
     first sent; the store keeps it, and the store's clock is never fed a peer's time. A frame's
     counter is its record's dot, one past the record's counter, so an author's first record is frame
     1 and a counter of 0 holds none; every record below the front of the member's queue is decided,
-    its own floor whatever records it pushed before a session framed any.
+    its own floor whatever records it pushed before a session framed any. A held record's push
+    states its frame's stamp, which ranks its keyed resets (fields/conflicts.yaml, Framed), and the
+    clock absorbs the greatest stamp of the member's principal among the floors of the chunks it
+    lands, so every frame it stamps after outranks every reset it landed.
   from: [Effects, principles.Deterministic, principles.Events]
   source:
     - name: Lamport, Time, Clocks, and the Ordering of Events in a Distributed System (1978)
@@ -58,8 +61,10 @@ Placed:
     author, place `1 + m` member `m`. A member folds every record over the deployment's copy in
     rank order, `(stamp, author, counter)`, its own unsent records above every placed one, so a
     record placed below one already folded takes back those above it, newest first, and folds them
-    again over it: every member holds one view whatever order the frames reached it in. Each placed
-    record is kept with the field's saved state, and a reopen folds it again.
+    again over it: every member holds one view whatever order the frames reached it in. A placed
+    record's keyed resets fold at its rank against the floors the deployment's chunks carry
+    (fields/conflicts.yaml, Framed), as the deployment's fold will. Each placed record is kept with
+    the field's saved state, and a reopen folds it again.
   from:
     [
       Effects,

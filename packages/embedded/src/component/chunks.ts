@@ -37,6 +37,8 @@ const rowValidator = v.object({
   pair: v.optional(pairValidator),
   seed: v.optional(v.string()),
   kept: v.optional(keptValidator),
+  /** The partition key of the principal the call's device signed in as. */
+  principal: v.optional(v.string()),
 });
 
 const askedValidator = {

@@ -126,6 +126,7 @@ impl PushEnvelope {
                     counter: entry.counter,
                     argument: entry.argument,
                     minted: None,
+                    stamp: 0,
                 })
             })
             .collect::<RemoteResult<Vec<_>>>()?;
@@ -359,7 +360,8 @@ impl FieldRow {
 /// One held field a record wrote (`arch/writers/wcutover-wire.md`, Push): its table, row and
 /// name, the field's name in the store's held fields, its record counter there, the declared
 /// argument the write took as its whole value, the capability the device holds of it, and,
-/// once the call that carries it mints it, its row and the pair the row keyed against.
+/// once the call that carries it mints it, its row, the pair the row keyed against and the stamp
+/// its frame went with, 0 for a record no session framed (docs/spec/sync/peers.yaml, Stamp).
 #[derive(Debug, Clone, PartialEq)]
 pub struct HeldEntry {
     pub table: String,
@@ -370,6 +372,7 @@ pub struct HeldEntry {
     pub argument: Option<String>,
     pub grant: Option<(String, i64)>,
     pub minted: Option<(Vec<Addressed>, crate::held::Pair)>,
+    pub stamp: u64,
 }
 
 /// One container's row of a minted record: the container's address and its row's bytes.
@@ -377,7 +380,7 @@ pub type Addressed = (Vec<String>, Vec<u8>);
 
 impl HeldEntry {
     fn json(&self) -> Json<'_> {
-        let mut entry = Vec::with_capacity(11);
+        let mut entry = Vec::with_capacity(12);
         if let Some(argument) = &self.argument {
             entry.push(("argument", Json::Text(argument)));
         }
@@ -426,6 +429,14 @@ impl HeldEntry {
                     .collect(),
             ),
         ));
+        if self.stamp > 0 {
+            entry.push((
+                "stamp",
+                Json::Owned(Value::Float64(Number::encode(
+                    i64::try_from(self.stamp).unwrap_or(i64::MAX),
+                ))),
+            ));
+        }
         entry.push(("table", Json::Text(&self.table)));
         if let Some((_, up_to)) = &self.grant {
             entry.push(("upTo", Json::Owned(Value::Int64(*up_to))));

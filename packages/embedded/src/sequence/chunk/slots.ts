@@ -3,7 +3,8 @@
  * before.
  *
  * ```text
- * slots = uv(n) (uv(shared) lp(rest) value)*
+ * slots = uv(n) (uv(shared) lp(rest) uv(tag) value? rank?)*
+ *         -- tag 1 a value, 2 a floor, 4 a strip's
  * ```
  *
  * `crates/sequence/src/chunk/keyed.rs` is the same.
@@ -13,12 +14,22 @@ import type { Value } from "convex/values";
 import { Reader } from "../../lib/reader";
 import { Writer as Bytes } from "../../lib/writer";
 import type { Inc } from "./key";
+import { Rank } from "./rank";
+import type { Framed } from "../../../../../docs/spec/fields/conflicts.yaml";
 
-/** One entry: its name and its value. */
+/** One entry: its name, its value, none once a framed reset cleared it, and the floor the last
+ * framed reset at it left ({@link Framed}). A strip's floor covers every name under the entry's
+ * too. */
 export interface Slot {
   readonly name: Uint8Array;
-  value: Value;
+  value: Value | undefined;
+  floor?: Rank;
+  strip?: boolean;
 }
+
+const VALUED = 1;
+const FLOORED = 2;
+const STRIPPED = 4;
 
 /** A chunk of a keyed container: its entries in name order. */
 export class Slots {
@@ -68,38 +79,138 @@ export class Slots {
     return [false, lo];
   }
 
+  /** The value `name` holds, none where it holds none or a reset cleared it. */
   get(name: Uint8Array): Value | undefined {
-    const [found, at] = this.#search(name);
-    return found ? this.entries[at]?.value : undefined;
+    return this.slot(name)?.value;
   }
 
-  /** `name` holding `value`; answers whether the entries changed. */
-  put(name: Uint8Array, value: Value): boolean {
+  slot(name: Uint8Array): Slot | undefined {
+    const [found, at] = this.#search(name);
+    return found ? this.entries[at] : undefined;
+  }
+
+  /** The entries that hold a value, in name order. */
+  get live(): Slot[] {
+    return this.entries.filter((slot) => slot.value !== undefined);
+  }
+
+  /** `name` holding `value`, its floor `floor`: a framed reset's rank, none for any other write,
+   * which clears it. Answers whether the entry changed. */
+  put(name: Uint8Array, value: Value, floor?: Rank): boolean {
     const [found, at] = this.#search(name);
     const slot = found ? this.entries[at] : undefined;
     if (slot !== undefined) {
-      if (Slots.same(slot.value, value)) return false;
+      const same =
+        Slots.#floors(slot.floor, floor) &&
+        slot.strip !== true &&
+        slot.value !== undefined &&
+        Slots.same(slot.value, value);
       slot.value = value;
-      return true;
+      Slots.#floor(slot, floor, false);
+      return !same;
     }
-    this.entries.splice(at, 0, { name, value });
+    const added: Slot = { name, value };
+    Slots.#floor(added, floor, false);
+    this.entries.splice(at, 0, added);
     return true;
   }
 
-  /** Every entry whose name `prefix` opens taken out; answers how many. */
-  strip(prefix: Uint8Array): number {
-    const [, from] = this.#search(prefix);
-    let to = from;
-    while (to < this.entries.length && Slots.opens(this.entries[to]?.name ?? prefix, prefix)) to++;
-    this.entries.splice(from, to - from);
-    return to - from;
+  /** A declared map's or set's head at `name` where it holds no value, its floor as it stood. */
+  reach(name: Uint8Array, head: Value): boolean {
+    const [found, at] = this.#search(name);
+    const slot = found ? this.entries[at] : undefined;
+    if (slot === undefined) {
+      this.entries.splice(at, 0, { name, value: head });
+      return true;
+    }
+    if (slot.value !== undefined) return false;
+    slot.value = head;
+    return true;
   }
 
-  /** `name` taken out; answers whether it stood. */
-  take(name: Uint8Array): boolean {
+  /** A count's sum at `name` moved to `sum`, its floor as it stood: a sum is no reset. */
+  sum(name: Uint8Array, sum: bigint): boolean {
     const [found, at] = this.#search(name);
-    if (found) this.entries.splice(at, 1);
-    return found;
+    const slot = found ? this.entries[at] : undefined;
+    if (slot === undefined) {
+      this.entries.splice(at, 0, { name, value: sum });
+      return true;
+    }
+    const same = slot.value === sum;
+    slot.value = sum;
+    return !same;
+  }
+
+  /** `name` taken out: kept cleared under `floor` for a framed reset, removed for any other
+   * write. Answers whether the entry changed. */
+  take(name: Uint8Array, floor?: Rank): boolean {
+    const [found, at] = this.#search(name);
+    const slot = found ? this.entries[at] : undefined;
+    if (slot === undefined) return floor !== undefined && this.marked(name, floor, false);
+    if (floor === undefined) {
+      this.entries.splice(at, 1);
+      return true;
+    }
+    const same = slot.value === undefined && floor.equals(slot.floor) && slot.strip !== true;
+    slot.value = undefined;
+    Slots.#floor(slot, floor, false);
+    return !same;
+  }
+
+  /** Every entry whose name `prefix` opens taken out, but one a later framed reset of the same
+   * principal left, which stands where it is: in session order it was written after the strip.
+   * Answers how many entries changed and how many stood. */
+  strip(prefix: Uint8Array, rank?: Rank): [number, number] {
+    const [, from] = this.#search(prefix);
+    let taken = 0;
+    let stood = 0;
+    let at = from;
+    for (let slot = this.entries[at]; slot !== undefined; slot = this.entries[at]) {
+      if (!Slots.opens(slot.name, prefix)) break;
+      const outranked =
+        Slots.order(slot.name, prefix) !== 0 && rank !== undefined && !rank.admits(slot.floor);
+      if (outranked) {
+        stood += 1;
+        at += 1;
+      } else {
+        this.entries.splice(at, 1);
+        taken += 1;
+      }
+    }
+    return [taken, stood];
+  }
+
+  /** `name` marked by a framed reset of rank `floor`, a strip's covering the names under it:
+   * cleared, or holding `head`, the head it keeps for the entries a strip left under it. */
+  marked(name: Uint8Array, floor: Rank, strip: boolean, head?: Value): boolean {
+    const [found, at] = this.#search(name);
+    const slot = found ? this.entries[at] : undefined;
+    if (slot === undefined) {
+      const added: Slot = { name, value: head };
+      Slots.#floor(added, floor, strip);
+      this.entries.splice(at, 0, added);
+      return true;
+    }
+    const same =
+      floor.equals(slot.floor) &&
+      (slot.strip === true) === strip &&
+      (slot.value === undefined
+        ? head === undefined
+        : head !== undefined && Slots.same(slot.value, head));
+    slot.value = head;
+    Slots.#floor(slot, floor, strip);
+    return !same;
+  }
+
+  static #floor(this: void, slot: Slot, floor: Rank | undefined, strip: boolean): void {
+    if (floor === undefined) delete slot.floor;
+    else slot.floor = floor;
+    if (strip) slot.strip = true;
+    else delete slot.strip;
+  }
+
+  static #floors(this: void, left: Rank | undefined, right: Rank | undefined): boolean {
+    return left === undefined ? right === undefined : left.equals(right);
   }
 
   write(out: Bytes): void {
@@ -115,7 +226,13 @@ export class Slots {
         shared++;
       out.u32(shared);
       out.bytes(slot.name.subarray(shared));
-      out.value(slot.value);
+      const tag =
+        (slot.value === undefined ? 0 : VALUED) |
+        (slot.floor === undefined ? 0 : FLOORED) |
+        (slot.strip === true ? STRIPPED : 0);
+      out.u32(tag);
+      if (slot.value !== undefined) out.value(slot.value);
+      slot.floor?.write(out);
       prev = slot.name;
     }
   }
@@ -129,7 +246,7 @@ export class Slots {
   clone(): Slots {
     return new Slots(
       this.number,
-      this.entries.map((slot) => ({ name: slot.name, value: slot.value })),
+      this.entries.map((slot) => ({ ...slot })),
     );
   }
 
@@ -146,7 +263,17 @@ export class Slots {
       name.set(before.subarray(0, shared));
       name.set(rest, shared);
       if (prev !== undefined && Slots.order(name, prev) <= 0) reader.refuse("names in order");
-      entries.push({ name, value: reader.value() });
+      const tag = reader.u32();
+      if (
+        tag > (VALUED | FLOORED | STRIPPED) ||
+        (tag & (VALUED | FLOORED)) === 0 ||
+        ((tag & STRIPPED) !== 0 && (tag & FLOORED) === 0)
+      )
+        reader.refuse("an entry holding a value or a floor");
+      const slot: Slot = { name, value: (tag & VALUED) === 0 ? undefined : reader.value() };
+      if ((tag & FLOORED) !== 0) slot.floor = Rank.read(reader);
+      if ((tag & STRIPPED) !== 0) slot.strip = true;
+      entries.push(slot);
       prev = name;
     }
     return new Slots(number, entries);

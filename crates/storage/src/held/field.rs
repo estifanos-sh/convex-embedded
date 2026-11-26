@@ -25,6 +25,7 @@ pub struct Recorded<'a> {
     pub phase: Phase,
     pub writer: Option<Writer>,
     pub pair: Pair,
+    pub stamp: u64,
 }
 
 impl Field {
@@ -134,6 +135,7 @@ impl Field {
                 phase: record.phase,
                 writer: record.writer,
                 pair: record.pair,
+                stamp: 0,
             })),
             Self::Kinds(containers) => {
                 Box::new(containers.records.values().map(|record| Recorded {
@@ -142,6 +144,7 @@ impl Field {
                     phase: record.phase,
                     writer: record.writer,
                     pair: record.pair,
+                    stamp: record.stamp,
                 }))
             }
         }
@@ -156,6 +159,7 @@ impl Field {
                 phase: record.phase,
                 writer: record.writer,
                 pair: record.pair,
+                stamp: 0,
             }),
             Self::Kinds(containers) => containers.records.get(&counter).map(|record| Recorded {
                 counter,
@@ -163,6 +167,7 @@ impl Field {
                 phase: record.phase,
                 writer: record.writer,
                 pair: record.pair,
+                stamp: record.stamp,
             }),
         }
     }
@@ -393,6 +398,15 @@ impl Field {
         }
     }
 
+    /// docs/spec/sync/peers.yaml, Stamp: the greatest stamp of `principal`'s floors the chunks
+    /// landed since the last take.
+    pub fn absorbed(&mut self, principal: [u8; sequence::chunk::rank::PRINCIPAL]) -> u64 {
+        match self {
+            Self::Text(_) => 0,
+            Self::Kinds(containers) => containers.absorbed(principal),
+        }
+    }
+
     /// This member's place while a session is open (docs/spec/sync/peers.yaml, Placed).
     pub fn name(&mut self, session: Option<u32>) {
         if let Self::Kinds(containers) = self {
@@ -425,13 +439,14 @@ impl Field {
         stamp: u64,
         frame: u64,
         rows: &[u8],
+        principal: [u8; sequence::chunk::rank::PRINCIPAL],
     ) -> Result<bool, StorageError> {
         let Self::Kinds(containers) = self else {
             return Ok(false);
         };
         let edits = super::session::read(rows)
             .map_err(|refusal| super::flush::unread("a frame's held rows", &refusal))?;
-        containers.place(author, counter, (stamp, frame), edits)
+        containers.place(author, counter, (stamp, frame), edits, principal)
     }
 
     /// docs/spec/sync/peers.yaml, Return: whether own record `counter` stands on a record another

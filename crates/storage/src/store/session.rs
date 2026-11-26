@@ -228,6 +228,19 @@ impl Txn<'_> {
         self.driver.keys(&mut |keys| keys.session_head(&identity))
     }
 
+    /// docs/spec/sync/peers.yaml, Stamp: the clock past `stamp`, the greatest of this principal's
+    /// floors landed chunks carried, so every frame it stamps after outranks what it landed. A
+    /// store that never opened a session keeps no clock, and stamps its first from its open.
+    pub(super) fn session_absorb(&self, stamp: u64) -> Result<(), StorageError> {
+        if stamp == 0 {
+            return Ok(());
+        }
+        match self.session_head()? {
+            Some(head) if head.stamp < stamp => self.session_head_write(Head { stamp, ..head }),
+            Some(_) | None => Ok(()),
+        }
+    }
+
     /// The open session's member index, read from its head once a partition.
     pub(super) fn session_member(&self) -> Result<Option<u32>, StorageError> {
         match self.store().peers.read() {

@@ -18,6 +18,7 @@
 //! - `op`: a record's ops and the answer that carries them.
 //! - `fold`: the kind-generic fold, view and diff.
 //! - `pages`: a chunk's sequences held as pages.
+//! - `rank`: a framed write's rank, a keyed entry's floor.
 //! - `writers`: the field's writer dictionary, which keys name by index.
 //!
 //! `packages/embedded/src/sequence/chunk` is the same core in TypeScript.
@@ -34,6 +35,7 @@ pub mod marks;
 pub mod mint;
 pub mod op;
 pub mod pages;
+pub mod rank;
 pub mod router;
 pub mod text;
 pub mod tree;

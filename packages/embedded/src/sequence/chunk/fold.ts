@@ -33,7 +33,8 @@ import { Chunk } from "./codec";
 import { type Hung, Ids, Index, type Item, type ItemId, type Kept, Node, type Then } from "./items";
 import { type Identity, List, type Written as Listed } from "./list";
 import { type Author, Element, type Inc, Key, type Run, Runs } from "./key";
-import { Keyeds } from "./keyed";
+import { Keyeds, type Plan } from "./keyed";
+import type { Rank } from "./rank";
 import { Directory } from "./shelves";
 import { Slots } from "./slots";
 import { KeyMap, KeyMaps, type Moved } from "./map";
@@ -44,7 +45,7 @@ import type { Entry, Router } from "./router";
 import { Seats } from "./seats";
 import { Scalars, Seg, type Span, Text } from "./text";
 import { Tree, type Written as Nested } from "./tree";
-import type { Cycle, Retracted } from "../../../../../docs/spec/fields/conflicts.yaml";
+import type { Cycle, Framed, Retracted } from "../../../../../docs/spec/fields/conflicts.yaml";
 import type {
   Diff,
   Nesting,
@@ -319,6 +320,10 @@ export class Fold {
   readonly #seenSlots = new Map<Inc, Slots>();
   #kept = 0;
   #met = 0;
+  /** The rank of the record folding, none for an unframed one, and the place of the op folding
+   * among its ops ({@link Framed}). */
+  #rank: Rank | undefined;
+  #op = 0;
 
   /** `index`: a list's id index, through which its ops find their items. `directory` and `kind`: a
    * keyed container's, through which its ops find their entries. */
@@ -332,6 +337,12 @@ export class Fold {
     readonly kind: Kind = { kind: "cell" },
   ) {
     this.#keyeds = new Keyeds(kind);
+  }
+
+  /** The records folded next are framed at `rank`, none for unframed ones: their keyed resets
+   * stand in session order among the same principal's ({@link Framed}). */
+  ranked(rank: Rank | undefined): void {
+    this.#rank = rank;
   }
 
   /** A chunk of the container, read once a fold. */
@@ -434,6 +445,7 @@ export class Fold {
       for (const op of ops) this.step(op, names);
       return undefined;
     }
+    this.#op = 0;
     const journal: Journal = {
       chunks: new Map(),
       ids: new Map(),
@@ -449,7 +461,10 @@ export class Fold {
     };
     this.#journal = journal;
     try {
-      for (const op of ops) this.step(op, names);
+      for (const [at, op] of ops.entries()) {
+        this.#op = at;
+        this.step(op, names);
+      }
     } catch (error) {
       this.#revert(journal);
       throw error;
@@ -606,20 +621,39 @@ export class Fold {
     }
   }
 
-  /** One keyed op in commit order. */
+  /** One keyed op in commit order, a framed one where its rank stands over the floors it meets
+   * ({@link Framed}). */
   #keyed(op: Op): void {
     if (op.kind !== "keyed") return unkinded(this.content);
     const plan = this.#keyeds.plan(op.path, op.edit);
+    const rank = this.#rank?.at(this.#op);
     const docs = new Set<Doc>();
+    if (rank === undefined || this.#admitted(plan, rank, docs)) this.#act(plan, rank, docs);
+    this.#tally(docs);
+  }
+
+  /** Whether an op of `rank` stands over every floor its plan meets: a strip's above each name it
+   * reaches, and the one at the name it writes. */
+  #admitted(plan: Plan, rank: Rank, docs: Set<Doc>): boolean {
+    for (const name of plan.heads) {
+      const slot = this.#file(name, docs)[1].slot(name);
+      if (slot?.strip === true && !rank.admits(slot.floor)) return false;
+    }
+    const act = plan.act;
+    if (act.kind === "none") return true;
+    return rank.admits(this.#file(act.name, docs)[1].slot(act.name)?.floor);
+  }
+
+  #act(plan: Plan, rank: Rank | undefined, docs: Set<Doc>): void {
     for (const name of plan.heads) {
       const [number, slots] = this.#file(name, docs);
-      if (slots.get(name) === undefined && slots.put(name, null)) this.#stocked(number);
+      if (slots.get(name) === undefined && slots.reach(name, null)) this.#stocked(number);
     }
     const act = plan.act;
     switch (act.kind) {
       case "put": {
         const [number, slots] = this.#file(act.name, docs);
-        if (slots.put(act.name, act.value)) this.#stocked(number);
+        if (slots.put(act.name, act.value, rank)) this.#stocked(number);
         break;
       }
       case "sum": {
@@ -631,25 +665,38 @@ export class Fold {
           throw new EmbeddedInvariantError(
             "sequence: a count's entry that is not an integer sum within 64 bits",
           );
-        if (slots.put(act.name, sum)) this.#stocked(number);
+        if (slots.sum(act.name, sum)) this.#stocked(number);
         break;
       }
       case "take": {
         const [number, slots] = this.#file(act.name, docs);
-        if (slots.take(act.name)) this.#stocked(number);
+        if (slots.take(act.name, rank)) this.#stocked(number);
         break;
       }
-      case "strip": {
-        let number: Inc | undefined = this.directory.find(act.name);
-        while (number !== undefined) {
-          if (this.#slotted(number, docs).strip(act.name) > 0) this.#stocked(number);
-          number = this.directory.after(number, act.name);
-        }
+      case "strip":
+        this.#strip(act.name, rank, docs);
         break;
-      }
       case "none":
     }
-    this.#tally(docs);
+  }
+
+  /** Every entry under `prefix` taken out, but one a later framed reset of the same principal
+   * left; a framed strip marks `prefix` with its rank, which covers every name under it, and
+   * keeps the head it held while entries stand under it. */
+  #strip(prefix: Uint8Array, rank: Rank | undefined, docs: Set<Doc>): void {
+    const first = this.directory.find(prefix);
+    const head = this.#slotted(first, docs).get(prefix);
+    let standing = 0;
+    let number: Inc | undefined = first;
+    while (number !== undefined) {
+      const [taken, left] = this.#slotted(number, docs).strip(prefix, rank);
+      if (taken > 0) this.#stocked(number);
+      standing += left;
+      number = this.directory.after(number, prefix);
+    }
+    if (rank === undefined) return;
+    const kept = standing > 0 ? head : undefined;
+    if (this.#slotted(first, docs).marked(prefix, rank, true, kept)) this.#stocked(first);
   }
 
   /** The chunk that holds `name`, read once a fold. */

@@ -420,8 +420,9 @@ export class Heads {
         throw hostedError("EMBEDDED_INVARIANT", "a held record judged out of its order");
       const { ops } = prepared;
       const wrote = written(holding.place);
+      const stamped = held.stamp === undefined ? {} : { stamp: held.stamp };
       if (wrote === undefined) {
-        holding.logged.push({ counter: held.counter, ops });
+        holding.logged.push({ counter: held.counter, ops, ...stamped });
         answers.push({ verdict: "applied" });
         continue;
       }
@@ -433,7 +434,7 @@ export class Heads {
       holding.shown = undefined;
       const correction = await holding.head.correct(wrote);
       if (correction === undefined) throw new ConvexError({ embeddedUnread: true });
-      holding.logged.push({ counter: held.counter, ops, correction });
+      holding.logged.push({ counter: held.counter, ops, correction, ...stamped });
       answers.push({
         verdict: "replaced",
         correction: stored(Addressed.encode(correction)),
@@ -476,6 +477,7 @@ export class Heads {
         records: stored(new Records(holding.logged).encode()),
         last: last.counter,
         wake,
+        ...(identity === undefined ? {} : { principal: identity }),
         ...(holding.pair === undefined ? {} : { pair: holding.pair }),
         ...(holding.started ? {} : { seed: digest(holding.checked.value) }),
         ...(kept === undefined ? {} : { kept }),

@@ -2225,7 +2225,7 @@ fn resent(kept: bool) -> Out<(Pair, Pair, usize)> {
     world.exchange(0)?;
     let device = world.device(0)?;
     let (_, counter, _) = lost.records.first().ok_or("resent: a record")?;
-    let (_, resent, fence) = device
+    let (_, resent, _, fence) = device
         .held
         .minted(&mut device.fields, FIELD, *counter, &mut None)
         .map_err(|error| format!("minted: {error}"))?;
