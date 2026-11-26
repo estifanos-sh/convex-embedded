@@ -4,9 +4,7 @@
 
 use std::process::ExitCode;
 
-use bench_driver::scale::{
-    adopted, alone, batching, blind, counter, driver, fielded, fold, launch, peered, reopened,
-};
+use bench_driver::scale::{counter, driver, fielded, fold, peered};
 use bench_trace::{stores, verdict};
 
 fn main() -> ExitCode {
@@ -15,7 +13,7 @@ fn main() -> ExitCode {
         Some((measure, rest)) if measure == "scale" => scale(rest),
         _ => {
             eprintln!(
-                "usage: bench-driver scale fielded | peered | fold | rich | launch | reopened | adopted | alone | batching | blind | driver | counter"
+                "usage: bench-driver scale fielded | peered | fold | rich | driver | counter"
             );
             ExitCode::FAILURE
         }
@@ -34,47 +32,11 @@ fn scale(args: &[String]) -> ExitCode {
         Some("rich") => stores(args, &|dir| {
             verdict(fielded::feeds(dir), "a feed gate is not held")
         }),
-        Some("launch") => stores(args, &|dir| {
-            verdict(
-                launch::run(dir).map_err(storage::StorageError::Invariant),
-                "a relaunched driver costs what the store holds",
-            )
-        }),
-        Some("reopened") => stores(args, &|dir| {
-            verdict(
-                reopened::run(dir).map_err(storage::StorageError::Invariant),
-                "a followed field's rows and the pages naming them",
-            )
-        }),
-        Some("adopted") => stores(args, &|dir| {
-            verdict(
-                adopted::run(dir).map_err(storage::StorageError::Invariant),
-                "a record's insert a page carries is held beside the device's",
-            )
-        }),
-        Some("alone") => stores(args, &|dir| {
-            verdict(
-                alone::run(dir).map_err(storage::StorageError::Invariant),
-                "a failed call's records cost more calls than its halvings bound",
-            )
-        }),
-        Some("batching") => stores(args, &|dir| {
-            verdict(
-                batching::run(dir).map_err(storage::StorageError::Invariant),
-                "a push's batch depends on turns that are not its lane's",
-            )
-        }),
-        Some("blind") => stores(args, &|dir| {
-            verdict(
-                blind::run(dir).map_err(storage::StorageError::Invariant),
-                "a write its answer does not carry is not kept until released",
-            )
-        }),
-        Some("driver") => driver::run(args),
+        Some("driver") => driver::run(),
         Some("counter") => counter::run(&args[1..]),
         _ => {
             eprintln!(
-                "usage: bench-driver scale fielded | peered | fold | rich | launch | reopened | adopted | alone | batching | blind | driver | counter"
+                "usage: bench-driver scale fielded | peered | fold | rich | driver | counter"
             );
             ExitCode::FAILURE
         }

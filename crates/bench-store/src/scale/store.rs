@@ -25,7 +25,6 @@
 //! - `pull written` (S10): a settlement answering `n` rows the replica already holds as they are
 //!   pulled, counted in the bytes the store's files grow: a known row rewrites no head and leaves
 //!   no tombstone of a record it never held, so the settlement writes what its own row costs.
-//!   Alone as `scale settles <dir>` with the other settlement gates.
 //! - `held row` (B4, B8): one page holding `n` rows, its retained result splicing each in, counted
 //!   in the bytes the store holds a row once it lands: a row's document, its id mapping and head,
 //!   its page membership and its place in the result, so a row costs the same at any `n`.
@@ -38,7 +37,6 @@
 //!   counted in the bytes the store holds.
 //! - `commit` (D2, S3): a replicated insert, and a patch of a queued row, counted in the point
 //!   reads and writes the commit made by keyspace, its allocations and the bytes its files took.
-//!   Alone as `scale commit <dir>`.
 //! - `uploads`: the next upload claimed past a walk's place once the walk holds the `n` before it,
 //!   as a drain holds those the deployment refused, counted in the entries stepped onto.
 
@@ -306,15 +304,11 @@ fn nested(dir: &Path, n: usize) -> Result<u64, StorageError> {
     Ok(u64::try_from(usage.live).unwrap_or_default())
 }
 
-/// Every gate group `store` runs, in its order; `reverse` runs them last to first, so each one's
-/// lines can be shown not to depend on what ran before it in the process.
-pub fn run(dir: &Path, reverse: bool) -> Result<(), StorageError> {
-    let mut groups: [&Group<'_>; 7] = [
+/// Every gate group `store` runs, in its order.
+pub fn run(dir: &Path) -> Result<(), StorageError> {
+    let groups: [&Group<'_>; 7] = [
         &plans, &counts, &settles, &queues, &bytes, &sessions, &commit,
     ];
-    if reverse {
-        groups.reverse();
-    }
     let mut flat = true;
     for group in groups {
         flat &= group(dir)?;

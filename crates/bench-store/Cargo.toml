@@ -1,6 +1,6 @@
 [package]
 name = "bench-store"
-description = "The store domain's gates, never shipped: the device store, its cipher, outbox, LSM, search, index order and block, and sealing's acts"
+description = "The store domain's gates, never shipped: the device store, its cipher, outbox, LSM, search, index order, and sealing's acts"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -18,7 +18,6 @@ device = []
 [dependencies]
 bench-trace = { workspace = true }
 lsm = { workspace = true, features = ["bench"] }
-lz4_flex = { workspace = true }
 seal = { workspace = true }
 sequence = { workspace = true, features = ["bench"] }
 serde_json = { workspace = true }

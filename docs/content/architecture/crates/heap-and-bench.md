@@ -26,7 +26,7 @@ incremental: counted rows do not depend on codegen units) by `packages/embedded/
 | Crate                 | What it holds                                                                                                   | Driven by                                           |
 | --------------------- | --------------------------------------------------------------------------------------------------------------- | --------------------------------------------------- |
 | `crates/bench-trace`  | the library every binary shares: the gate lines, the counting allocator, the store key, the fixtures            |                                                     |
-| `crates/bench-store`  | `scale`: the device store, its cipher, outbox, `lsm`, search, index order, block, sealing's acts                | `node packages/embedded/bench/run.ts --race scale`  |
+| `crates/bench-store`  | `scale`: the device store, its cipher, outbox, `lsm`, search, index order, sealing's acts                       | `node packages/embedded/bench/run.ts --race scale`  |
 | `crates/bench-driver` | `scale`: the replication driver, its pages, pushes and held fields, over the deployment stand-in                | `node packages/embedded/bench/run.ts --race scale`  |
 | `crates/bench-core`   | `scale`: the core over an application's pack, and the native host loop                                          | `node packages/embedded/bench/run.ts --race scale`  |
 | `crates/bench-merge`  | `merge`: the chunk core's and the fold's laws, their TypeScript ports' parity; `scale engine`                   | `node packages/embedded/bench/run.ts --race merge`  |

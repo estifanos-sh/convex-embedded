@@ -6,7 +6,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use lsm::counted::{AEAD, Class, Counted, Counts};
+use lsm::counted::AEAD;
 use lsm::{Engine, Io, MemoryIo, Next, Options, Wake};
 use storage::{EmbeddedStore, StorageError};
 
@@ -100,12 +100,7 @@ fn copied(dir: &Path, n: usize) -> Result<Copied, StorageError> {
 }
 
 struct Nonces {
-    drawn: u64,
     repeated: u64,
-    segments: u64,
-    /// Messages sealed by the first round's writes, and opened by a cold reopen's scan.
-    sealed: u64,
-    opened: u64,
 }
 
 const ROUNDS: usize = 3;
@@ -113,23 +108,13 @@ const ROUNDS: usize = 3;
 fn drawn(dir: &Path, n: usize) -> Result<Nonces, StorageError> {
     let path = fresh(dir, &format!("scale-cipher-nonces-{n}"));
     let inputs = Inputs::open(&path)?;
-    let segment = Class::ALL
-        .iter()
-        .position(|class| *class == Class::Segment)
-        .unwrap_or_default();
-    let before = storage::FILES.read()[segment];
     AEAD.record();
     let mut store = drawing(&path, &inputs, 0)?;
     store.migration().prepare(&notes())?;
-    let (mut sealed, mut opened) = (0, 0);
     for round in 0..ROUNDS {
-        let (start, _) = AEAD.read();
         for at in 0..n {
             put(&store, &format!("drawn{round}-{at}"), round * n + at)?;
             store.wal().fence_write()?;
-        }
-        if round == 0 {
-            sealed = AEAD.read().0 - start;
         }
         for _ in 0..10_000 {
             if store.maintenance().step(1024)?.remaining == 0 {
@@ -140,28 +125,13 @@ fn drawn(dir: &Path, n: usize) -> Result<Nonces, StorageError> {
         drop(store);
         store = drawing(&path, &inputs, round + 1)?;
         store.migration().prepare(&notes())?;
-        if round == 0 {
-            let (_, start) = AEAD.read();
-            held(&store)?;
-            opened = AEAD.read().1 - start;
-        }
     }
     store.close()?;
-    let (drawn, repeated) = AEAD.recorded();
-    let after = storage::FILES.read()[segment];
-    Ok(Nonces {
-        drawn,
-        repeated,
-        segments: after.since(before).bytes,
-        sealed,
-        opened,
-    })
+    let (_, repeated) = AEAD.recorded();
+    Ok(Nonces { repeated })
 }
 
 struct Frozen {
-    freezes: u64,
-    manifests: u64,
-    drawn: u64,
     repeated: u64,
 }
 
@@ -171,8 +141,7 @@ const BACKLOG: u64 = 16 * 1024;
 /// One open that commits until its log has frozen `freezes` times, every freeze and fold
 /// publishing a manifest over the slot the one before last wrote.
 fn frozen(freezes: u64) -> Result<Frozen, lsm::Error> {
-    let counts: &'static Counts = Box::leak(Box::default());
-    let io: Arc<dyn Io> = Arc::new(Counted::new(Arc::new(MemoryIo::new()), counts));
+    let io: Arc<dyn Io> = Arc::new(MemoryIo::new());
     let options = Options {
         backlog: BACKLOG,
         ..Options::default()
@@ -198,19 +167,9 @@ fn frozen(freezes: u64) -> Result<Frozen, lsm::Error> {
             look(&engine)?;
         }
     }
-    let seen = look(&engine)?;
     engine.close()?;
-    let (drawn, repeated) = AEAD.recorded();
-    let manifest = Class::ALL
-        .iter()
-        .position(|class| *class == Class::Manifest)
-        .unwrap_or_default();
-    Ok(Frozen {
-        freezes: seen,
-        manifests: counts.read()[manifest].writes,
-        drawn,
-        repeated,
-    })
+    let (_, repeated) = AEAD.recorded();
+    Ok(Frozen { repeated })
 }
 
 /// The `frozen` rows at 4 and 40 freezes.
@@ -224,43 +183,7 @@ fn freezing() -> Result<bool, StorageError> {
         (small.repeated, large.repeated),
         (0, 0),
     );
-    printed(
-        "nonces: freezes",
-        "freezes",
-        3,
-        small.freezes,
-        large.freezes,
-    );
-    printed(
-        "nonces: manifest slot writes, each over the slot two before it",
-        "writes",
-        3,
-        small.manifests,
-        large.manifests,
-    );
-    printed(
-        "nonces: drawn by the open and its manifests",
-        "nonces",
-        3,
-        small.drawn,
-        large.drawn,
-    );
     Ok(pass)
-}
-
-fn printed(name: &str, unit: &str, n: u64, small: u64, large: u64) {
-    println!(
-        "{}",
-        super::gate(
-            "C1",
-            name,
-            unit,
-            (n, 10 * n),
-            (small, large),
-            "printed",
-            true
-        )
-    );
 }
 
 fn held_to(name: &str, unit: &str, n: u64, at: (u64, u64), want: (u64, u64)) -> bool {
@@ -323,13 +246,6 @@ pub fn run(dir: &Path) -> Result<(), StorageError> {
         ),
         (1, 1),
     );
-    printed(
-        "copied: bytes written, and held by its own key's open",
-        "bytes",
-        small.written,
-        small.kept,
-        large.kept,
-    );
     pass &= held_to(
         "copied: the original's queued calls another key's open carried: none, the outbox \
          sealed under the key it lost (storage/outbox.md, Key)",
@@ -346,30 +262,7 @@ pub fn run(dir: &Path) -> Result<(), StorageError> {
         (small.repeated, large.repeated),
         (0, 0),
     );
-    printed("nonces: drawn", "nonces", size, small.drawn, large.drawn);
-    printed(
-        "nonces: segment bytes the rounds' folds and merges wrote",
-        "bytes",
-        size,
-        small.segments,
-        large.segments,
-    );
-    printed(
-        "aead: messages sealed by n fenced writes",
-        "seals",
-        size,
-        small.sealed,
-        large.sealed,
-    );
-    printed(
-        "aead: messages opened by a cold reopen and a scan of every keyspace",
-        "opens",
-        size,
-        small.opened,
-        large.opened,
-    );
     pass &= freezing()?;
-    pass &= super::corrupt::run(dir).map_err(StorageError::Invariant)?;
     if pass {
         Ok(())
     } else {

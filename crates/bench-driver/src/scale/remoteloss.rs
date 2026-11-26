@@ -604,8 +604,6 @@ struct Durable {
     twice: u64,
     stalled: u64,
     lost: u64,
-    fences: u64,
-    retired: u64,
     resent: u64,
 }
 
@@ -627,14 +625,10 @@ fn durable(dir: &Path, n: usize) -> Result<Durable, String> {
     held.wal()
         .fence_write()
         .map_err(|error| error.to_string())?;
-    let before = held.wal().fences().map_err(|error| error.to_string())?;
     let mut played = Played::new();
     played.answers = 8;
     let mut device = Device::open(Arc::clone(&held), entropy.read())?.imaging(&path, &copy)?;
     device.turn(&mut played)?;
-    let fences = held.wal().fences().map_err(|error| error.to_string())? - before;
-    let kept = played.replicas.values().map(|row| row.receipts.len()).sum();
-    let retired = count(n).saturating_sub(count(kept));
     played.answers = usize::MAX;
     drop(device);
     drop(held);
@@ -667,8 +661,6 @@ fn durable(dir: &Path, n: usize) -> Result<Durable, String> {
         twice: played.twice(),
         stalled,
         lost: count(lost),
-        fences,
-        retired,
         resent: count(played.receipted),
     })
 }
@@ -776,7 +768,6 @@ fn uploading(dir: &Path, n: usize, failing: Failing, label: &str) -> Result<Uplo
 struct Thrown {
     disclosed: u64,
     calls: u64,
-    batches: u64,
     starts: u64,
     stalled: u64,
     refused: u64,
@@ -816,7 +807,6 @@ fn thrown(dir: &Path, n: usize, throwing: Throwing, label: &str) -> Result<Throw
     Ok(Thrown {
         disclosed: count(disclosed),
         calls: count(played.threw),
-        batches: count(played.batches),
         starts,
         stalled: device.queued()?,
         refused: count(refused.len()),
@@ -973,30 +963,6 @@ fn durables(dir: &Path, n: usize) -> Result<bool, String> {
         n as u64,
         small.lost,
         large.lost,
-    );
-    println!(
-        "{}",
-        super::gate(
-            "M1",
-            "durable: fences a run took, beside the store's first",
-            "fences",
-            (n as u64, 10 * n as u64),
-            (small.fences, large.fences),
-            "printed",
-            true
-        )
-    );
-    println!(
-        "{}",
-        super::gate(
-            "M1",
-            "durable: receipts the deployment retired",
-            "receipts",
-            (n as u64, 10 * n as u64),
-            (small.retired, large.retired),
-            "printed",
-            true
-        )
     );
     let resent = small.resent > 0 && large.resent > 0;
     println!(
@@ -1313,20 +1279,6 @@ fn timeouts(dir: &Path, n: usize) -> Result<bool, String> {
             (small.applied, large.applied),
             &format!("= n - {refused}"),
             small.applied + refused == sizes.0 && large.applied + refused == sizes.1,
-        );
-        line(
-            "calls failed",
-            "calls",
-            (small.calls, large.calls),
-            "reported",
-            true,
-        );
-        line(
-            "calls",
-            "calls",
-            (small.batches, large.batches),
-            "reported",
-            true,
         );
         line(
             "replication ended",

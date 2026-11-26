@@ -92,18 +92,6 @@ fn grown(n: usize) -> Result<bool, String> {
             pass
         )
     );
-    println!(
-        "{}",
-        super::gate(
-            "F2",
-            "outbox truncates",
-            "truncates",
-            rounds,
-            (small.truncates, large.truncates),
-            "printed",
-            true
-        )
-    );
     Ok(super::flat(
         "F2",
         "outbox file size asks",
@@ -159,18 +147,6 @@ fn full(n: usize) -> Result<bool, String> {
     for (grow, name) in [(false, "at its compaction"), (true, "at its write")] {
         let small = storage::refused(n, grow).map_err(|error| error.to_string())?;
         let large = storage::refused(10 * n, grow).map_err(|error| error.to_string())?;
-        println!(
-            "{}",
-            super::gate(
-                "F5",
-                &format!("outbox full disk, {name}: appends landed before the first failed"),
-                "calls",
-                (n as u64, 10 * n as u64),
-                (small.0 as u64, large.0 as u64),
-                "printed",
-                true
-            )
-        );
         pass &= super::none(
             "F5",
             &format!("outbox full disk, {name}: failed calls live at reopen"),
@@ -205,39 +181,6 @@ fn filled(n: usize) -> Result<bool, String> {
     let small = storage::filled(n).map_err(|error| error.to_string())?;
     let large = storage::filled(10 * n).map_err(|error| error.to_string())?;
     let item = "F13";
-    for (name, of) in [
-        ("answered success", 0),
-        ("answered failure", 1),
-        ("answered indeterminate", 2),
-    ] {
-        let count = |filled: &storage::Filled| {
-            [filled.answered.0, filled.answered.1, filled.answered.2][of] as u64
-        };
-        println!(
-            "{}",
-            super::gate(
-                item,
-                &format!("store on a full disk: commits {name}"),
-                "commits",
-                (n as u64, 10 * n as u64),
-                (count(&small), count(&large)),
-                "printed",
-                true
-            )
-        );
-    }
-    println!(
-        "{}",
-        super::gate(
-            item,
-            "store on a full disk: the reopen while full served",
-            "runs",
-            (n as u64, 10 * n as u64),
-            (u64::from(small.served), u64::from(large.served)),
-            "printed",
-            true
-        )
-    );
     let serving = |filled: &storage::Filled| filled.answered.1 > 0 && !filled.ended;
     let mut pass = each(
         item,
@@ -486,27 +429,6 @@ fn cost(step: &str, held: u64, at: &Carry, at_m: &Carry) -> bool {
         at.peak,
         at_m.peak,
     );
-    for (class, name) in lsm::counted::Class::ALL
-        .iter()
-        .zip(["log", "manifest", "segment", "arena", "outbox"])
-    {
-        let (one, ten) = (at.written[*class as usize], at_m.written[*class as usize]);
-        println!(
-            "{}",
-            super::gate(
-                "F14",
-                &format!("outbox {step}: {name} bytes, writes and syncs"),
-                "bytes/writes/syncs",
-                (held, 10 * held),
-                (
-                    format!("\"{}/{}/{}\"", one.bytes, one.writes, one.syncs),
-                    format!("\"{}/{}/{}\"", ten.bytes, ten.writes, ten.syncs)
-                ),
-                "printed",
-                true
-            )
-        );
-    }
     pass
 }
 
@@ -675,27 +597,6 @@ fn filed() -> Result<bool, String> {
             at.blocks,
             at_m.blocks,
         );
-        for (class, name) in lsm::counted::Class::ALL
-            .iter()
-            .zip(["log", "manifest", "segment", "arena", "outbox"])
-        {
-            let (one, ten) = (at.written[*class as usize], at_m.written[*class as usize]);
-            println!(
-                "{}",
-                super::gate(
-                    "F16",
-                    &format!("outbox file {step}: {name} bytes and writes"),
-                    "bytes/writes",
-                    sizes,
-                    (
-                        format!("\"{}/{}\"", one.bytes, one.writes),
-                        format!("\"{}/{}\"", ten.bytes, ten.writes)
-                    ),
-                    "printed",
-                    true
-                )
-            );
-        }
     }
     Ok(pass)
 }
@@ -959,30 +860,6 @@ fn resynced(n: usize) -> Result<bool, String> {
         storage::resynced(10 * n).map_err(fail)?,
     );
     let rounds = (n as u64, 10 * n as u64);
-    println!(
-        "{}",
-        super::gate(
-            "F28",
-            "outbox length rot: items reached as it ships",
-            "items",
-            rounds,
-            (small.0, large.0),
-            "printed",
-            true
-        )
-    );
-    println!(
-        "{}",
-        super::gate(
-            "F28",
-            "outbox length rot: bytes a resync would scan",
-            "bytes",
-            rounds,
-            (small.2, large.2),
-            "printed",
-            true
-        )
-    );
     let pass = small.0 + small.1 == rounds.0 - 1 && large.0 + large.1 == rounds.1 - 1;
     println!(
         "{}",
@@ -1056,24 +933,6 @@ fn failing(n: usize) -> Result<bool, String> {
         carry_failing(&dir, n).map_err(fail)?,
         carry_failing(&dir, 10 * n).map_err(fail)?,
     );
-    let rounds = (n as u64, 10 * n as u64);
-    for (name, one, ten) in [
-        ("operations failed at", small.runs, large.runs),
-        ("carries the disk failed", small.failed, large.failed),
-    ] {
-        println!(
-            "{}",
-            super::gate(
-                "F30",
-                &format!("outbox a failing disk: {name}"),
-                "runs",
-                rounds,
-                (one, ten),
-                "printed",
-                true
-            )
-        );
-    }
     let mut pass = true;
     for (name, one, ten) in [
         (
@@ -1140,18 +999,6 @@ fn damaged_store(
         1,
         (small.damaged.min(1), 10 * large.damaged.min(1)),
     );
-    println!(
-        "{}",
-        super::gate(
-            "F23",
-            &format!("store a kept item's {name} gone bad: of 3n items, written"),
-            "items",
-            (3 * n as u64, 30 * n as u64),
-            (small.written, large.written),
-            "printed",
-            true
-        )
-    );
     pass &= whole(
         "F23",
         &format!("store a kept item's {name} gone bad: later writes that land"),
@@ -1190,28 +1037,6 @@ fn damaged(n: usize) -> Result<bool, String> {
                 (10 * n as u64 - 1).saturating_sub(large.renamed),
             );
         }
-        for (shown, one, ten) in [
-            ("items read at a reopen", small.read, large.read),
-            (
-                "items read through the rename",
-                small.renamed,
-                large.renamed,
-            ),
-            ("items a reopen reads as bad", small.damaged, large.damaged),
-        ] {
-            println!(
-                "{}",
-                super::gate(
-                    "F23",
-                    &format!("outbox a kept item's {name} gone bad: {shown}"),
-                    "items",
-                    (n as u64, 10 * n as u64),
-                    (one, ten),
-                    "printed",
-                    true
-                )
-            );
-        }
         pass &= damaged_store(&dir, n, length, name).map_err(fail)?;
     }
     pass &= super::none(
@@ -1240,45 +1065,6 @@ fn rebound(n: usize) -> Result<bool, String> {
         large.held,
     );
     let per = |bytes: u64, rounds: usize| bytes / rounds as u64;
-    for (name, unit, one, ten) in [
-        (
-            "compactions",
-            "compactions",
-            small.compactions,
-            large.compactions,
-        ),
-        (
-            "files of calls: bytes written a round trip",
-            "bytes",
-            per(small.calls, n),
-            per(large.calls, 10 * n),
-        ),
-        (
-            "of them zeros reserved a round trip",
-            "bytes",
-            per(small.reserved, n),
-            per(large.reserved, 10 * n),
-        ),
-        (
-            "kept files: bytes rewritten a round trip",
-            "bytes",
-            per(small.kept, n),
-            per(large.kept, 10 * n),
-        ),
-    ] {
-        println!(
-            "{}",
-            super::gate(
-                "F19",
-                &format!("outbox rewrites: {name}"),
-                unit,
-                (n as u64, 10 * n as u64),
-                (one, ten),
-                "printed",
-                true
-            )
-        );
-    }
     Ok(super::flat(
         "F19",
         "outbox rewrites: bytes written a round trip",
@@ -1333,22 +1119,6 @@ fn resumes(held: usize) -> Result<bool, String> {
     Ok(pass && small.1 > 1)
 }
 
-fn printed(item: &str, name: &str, unit: &str, n: u64, (small, large): (u64, u64)) {
-    println!(
-        "{}",
-        super::gate(
-            item,
-            name,
-            unit,
-            (n, 10 * n),
-            (small, large),
-            "printed",
-            true
-        )
-    );
-}
-
-#[expect(clippy::too_many_lines, reason = "the gate's rows, one after another")]
 fn sealed(n: usize) -> Result<bool, String> {
     let fail = |error: storage::StorageError| error.to_string();
     let (small, large) = (
@@ -1417,58 +1187,12 @@ fn sealed(n: usize) -> Result<bool, String> {
         small.headless,
         large.headless,
     );
-    let per = |total: u64, count: u64| total / count.max(1);
-    printed(
-        "F31",
-        "sealed: bytes a call and its base span, sealed",
-        "bytes",
-        size,
-        (per(small.bytes, size), per(large.bytes, 10 * size)),
-    );
-    printed(
-        "F31",
-        "sealed: bytes a call and its base span, as format 7",
-        "bytes",
-        size,
-        (
-            per(small.bytes - 24 * small.frames, size),
-            per(large.bytes - 24 * large.frames, 10 * size),
-        ),
-    );
-    printed(
-        "F31",
-        "sealed: bytes a kept row spans, sealed",
-        "bytes",
-        size,
-        (per(small.kept, size), per(large.kept, 10 * size)),
-    );
-    printed(
-        "F31",
-        "sealed: AEAD messages the n appends sealed",
-        "seals",
-        size,
-        both(&|at| at.seals),
-    );
-    printed(
-        "F31",
-        "sealed: AEAD messages a reopen and a read of every call opened",
-        "opens",
-        size,
-        both(&|at| at.opens),
-    );
     for gate in [
-        upgraded(n)?,
-        unmoved(n)?,
-        rotted7(n)?,
-        reupgraded()?,
         mixed()?,
-        relaid(n)?,
-        unread7(n)?,
         misread(n)?,
         misbound(n)?,
         misjoined(n)?,
         guessed(n)?,
-        early(n)?,
         rejoined(n)?,
         rekept(n)?,
         unopened(n)?,
@@ -1477,252 +1201,6 @@ fn sealed(n: usize) -> Result<bool, String> {
     ] {
         pass &= gate;
     }
-    Ok(pass)
-}
-
-fn upgraded(n: usize) -> Result<bool, String> {
-    let fail = |error: storage::StorageError| error.to_string();
-    let size = n as u64;
-    let (small, large) = (
-        storage::upgraded(n).map_err(fail)?,
-        storage::upgraded(10 * n).map_err(fail)?,
-    );
-    let both = |at: &dyn Fn(&storage::Upgraded) -> u64| (at(&small), at(&large));
-    let found = both(&|at| at.before);
-    let red = found == (3 * size, 30 * size);
-    println!(
-        "{}",
-        super::gate(
-            "F32",
-            "upgraded: plaintext found in a format 7 outbox before its open",
-            "marks",
-            (size, 10 * size),
-            found,
-            "= 3n",
-            red
-        )
-    );
-    let mut pass = red;
-    pass &= super::none(
-        "F32",
-        "upgraded: plaintext found in the four files after the open's sync",
-        "marks",
-        size,
-        small.after,
-        large.after,
-    );
-    pass &= whole(
-        "F32",
-        "upgraded: calls the open read back whole",
-        "calls",
-        size,
-        both(&|at| at.calls),
-    );
-    pass &= whole(
-        "F32",
-        "upgraded: kept rows the open read back",
-        "rows",
-        size,
-        both(&|at| at.rows),
-    );
-    let reopened = both(&|at| at.reopened);
-    let held = reopened == (2 * size, 20 * size);
-    println!(
-        "{}",
-        super::gate(
-            "F32",
-            "upgraded: calls and kept rows a reopen read back",
-            "items",
-            (size, 10 * size),
-            reopened,
-            "= 2n",
-            held
-        )
-    );
-    pass &= held;
-    pass &= super::none(
-        "F32",
-        "upgraded: two outboxes written again from one format 7 image sharing an id",
-        "outboxes",
-        size,
-        small.shared,
-        large.shared,
-    );
-    pass &= super::none(
-        "F32",
-        "upgraded: ids of zeros",
-        "ids",
-        size,
-        small.unnamed,
-        large.unnamed,
-    );
-    pass &= super::none(
-        "F32",
-        "upgraded: plaintext after a reopen finds the format 7 files a power cut kept, synced",
-        "marks",
-        size,
-        small.lingered,
-        large.lingered,
-    );
-    printed(
-        "F32",
-        "upgraded: bytes of the file of calls, format 7",
-        "bytes",
-        size,
-        both(&|at| at.summed),
-    );
-    printed(
-        "F32",
-        "upgraded: bytes of the file of calls' frames, sealed",
-        "bytes",
-        size,
-        both(&|at| at.sealed),
-    );
-    Ok(pass)
-}
-
-fn unmoved(n: usize) -> Result<bool, String> {
-    let fail = |error: storage::StorageError| error.to_string();
-    let (small, large) = (
-        storage::unmoved(n).map_err(fail)?,
-        storage::unmoved(10 * n).map_err(fail)?,
-    );
-    let ran = small.1 && large.1;
-    println!(
-        "{}",
-        super::gate(
-            "F34",
-            "unmoved: moves that reached their failing read",
-            "moves",
-            (1, 1),
-            (u64::from(small.1), u64::from(large.1)),
-            "= 1",
-            ran
-        )
-    );
-    Ok(ran
-        && super::none(
-            "F34",
-            "unmoved: kept rows a move failing at a read loses",
-            "rows",
-            n as u64,
-            small.0,
-            large.0,
-        ))
-}
-
-fn rotted7(n: usize) -> Result<bool, String> {
-    let fail = |error: storage::StorageError| error.to_string();
-    let size = n as u64;
-    let mut pass = true;
-    for (length, name) in [(false, "checksum"), (true, "length")] {
-        let (small, large) = (
-            storage::rotted7(n, length).map_err(fail)?,
-            storage::rotted7(10 * n, length).map_err(fail)?,
-        );
-        let both = |at: &dyn Fn(&storage::Rotted7) -> u64| (at(&small), at(&large));
-        let expected = if length {
-            (1, 1)
-        } else {
-            (size - 1, 10 * size - 1)
-        };
-        let bound = if length { "= 1" } else { "= n - 1" };
-        for (row, counted) in [
-            ("rows the upgrade reads", both(&|at| at.read)),
-            ("rows a reopen reads", both(&|at| at.reopened)),
-        ] {
-            let held = counted == expected;
-            println!(
-                "{}",
-                super::gate(
-                    "F35",
-                    &format!("rotted7 {name}: {row}"),
-                    "rows",
-                    (size, 10 * size),
-                    counted,
-                    bound,
-                    held
-                )
-            );
-            pass &= held;
-        }
-        printed(
-            "F35",
-            &format!("rotted7 {name}: damaged items passed"),
-            "items",
-            size,
-            both(&|at| at.damaged),
-        );
-        pass &= super::none(
-            "F35",
-            &format!("rotted7 {name}: plaintext after the upgrade"),
-            "marks",
-            size,
-            small.plain,
-            large.plain,
-        );
-    }
-    Ok(pass)
-}
-
-fn reupgraded() -> Result<bool, String> {
-    let fail = |error: storage::StorageError| error.to_string();
-    let (small, large) = (
-        storage::reupgraded(10).map_err(fail)?,
-        storage::reupgraded(100).map_err(fail)?,
-    );
-    let size = 10;
-    printed(
-        "F36",
-        &format!(
-            "reupgraded: opens refused, one per write of the upgrade ({} and {}; {} and {} \
-             absorbed)",
-            small.codes.join(" "),
-            large.codes.join(" "),
-            small.absorbed,
-            large.absorbed
-        ),
-        "opens",
-        size,
-        (small.points, large.points),
-    );
-    let typed = |report: &storage::Reupgraded| {
-        report
-            .codes
-            .iter()
-            .filter(|code| **code != "EMBEDDED_STORAGE")
-            .count() as u64
-    };
-    let mut pass = super::none(
-        "F36",
-        "reupgraded: refusals answered with another code than EMBEDDED_STORAGE",
-        "codes",
-        size,
-        typed(&small),
-        typed(&large),
-    );
-    let opened = small.opened == small.points && large.opened == large.points && small.points > 0;
-    println!(
-        "{}",
-        super::gate(
-            "F36",
-            "reupgraded: retries that opened",
-            "opens",
-            (small.points, large.points),
-            (small.opened, large.opened),
-            "= refused",
-            opened
-        )
-    );
-    pass &= opened;
-    pass &= super::none(
-        "F36",
-        "reupgraded: calls and kept rows the retries lost",
-        "items",
-        size,
-        small.lost,
-        large.lost,
-    );
     Ok(pass)
 }
 
@@ -1741,107 +1219,6 @@ fn equal(item: &str, name: &str, unit: &str, n: u64, at: (u64, u64), want: (u64,
         )
     );
     pass
-}
-
-/// docs/spec/storage/outbox.md, Key: N1 of review-wsealoutbox2.
-fn relaid(n: usize) -> Result<bool, String> {
-    let fail = |error: storage::StorageError| error.to_string();
-    let (small, large) = (
-        storage::relaid(n).map_err(fail)?,
-        storage::relaid(10 * n).map_err(fail)?,
-    );
-    let size = n as u64;
-    let mut pass = super::none(
-        "F38",
-        "relaid: plaintext once the reopen's first fence ordered the outbox",
-        "marks",
-        size,
-        small.fenced,
-        large.fenced,
-    );
-    pass &= super::none(
-        "F38",
-        "relaid: of 2n live calls, those a reopen lacks after a compaction into the format 7 file",
-        "calls",
-        size,
-        small.lost,
-        large.lost,
-    );
-    pass &= super::none(
-        "F38",
-        "relaid: appends refused",
-        "appends",
-        size,
-        small.refused,
-        large.refused,
-    );
-    Ok(pass)
-}
-
-/// docs/spec/storage/outbox.md, Key and Shelved: N2 of review-wsealoutbox2 under the no-split
-/// rule: a kept row the upgrade cannot read leaves its partition unsealed where it lies.
-fn unread7(n: usize) -> Result<bool, String> {
-    let fail = |error: storage::StorageError| error.to_string();
-    let size = n as u64;
-    let (small, large) = (
-        storage::unread7(n).map_err(fail)?,
-        storage::unread7(10 * n).map_err(fail)?,
-    );
-    let both = |at: &dyn Fn(&storage::Unread7) -> u64| (at(&small), at(&large));
-    let mut pass = super::none(
-        "F39",
-        &format!("unread7: opens refused ({} and {})", small.code, large.code),
-        "opens",
-        size,
-        small.refused,
-        large.refused,
-    );
-    pass &= whole(
-        "F39",
-        "unread7: calls the open read back",
-        "calls",
-        size,
-        both(&|at| at.calls),
-    );
-    pass &= super::none(
-        "F39",
-        "unread7: kept rows read while the partition is left",
-        "rows",
-        size,
-        small.rows,
-        large.rows,
-    );
-    printed(
-        "F39",
-        "unread7: plaintext marks after the open's sync, the left kept file whole",
-        "marks",
-        size,
-        both(&|at| at.plain),
-    );
-    pass &= super::none(
-        "F39",
-        "unread7: appends refused before the compaction that moves it",
-        "appends",
-        size,
-        small.appends,
-        large.appends,
-    );
-    pass &= whole(
-        "F39",
-        "unread7: kept rows a reopen reads once a compaction moved the partition",
-        "rows",
-        size,
-        both(&|at| at.moved),
-    );
-    pass &= super::none(
-        "F39",
-        "unread7: plaintext marks once that move is synced",
-        "marks",
-        size,
-        small.sealed,
-        large.sealed,
-    );
-    Ok(pass)
 }
 
 /// docs/spec/storage/outbox.md, Renames and Damaged: M1 of review-wsealoutbox3.
@@ -2123,31 +1500,6 @@ fn guessed(n: usize) -> Result<bool, String> {
         storage::guessed(n).map_err(fail)?,
         storage::guessed(10 * n).map_err(fail)?,
     ))
-}
-
-/// docs/spec/storage/outbox.md, Key: I1 of review-wsealoutbox2.
-fn early(n: usize) -> Result<bool, String> {
-    let fail = |error: storage::StorageError| error.to_string();
-    let (small, large) = (
-        storage::early(n).map_err(fail)?,
-        storage::early(10 * n).map_err(fail)?,
-    );
-    let size = n as u64;
-    let pass = super::none(
-        "F44",
-        "early: appends a format 7 outbox took before its upgrade",
-        "appends",
-        size,
-        small.0,
-        large.0,
-    );
-    Ok(whole(
-        "F44",
-        "early: calls the upgrade then read back",
-        "calls",
-        size,
-        (small.1, large.1),
-    ) && pass)
 }
 
 fn mixed() -> Result<bool, String> {

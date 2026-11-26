@@ -358,7 +358,6 @@ version = "0.0.0"
 dependencies = [
  "bench-trace",
  "lsm",
- "lz4_flex",
  "seal",
  "sequence",
  "serde_json",

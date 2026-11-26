@@ -3377,14 +3377,9 @@ fn as_i64(value: usize) -> i64 {
     i64::try_from(value).unwrap_or(i64::MAX)
 }
 
-pub fn run(args: &[String]) -> ExitCode {
+pub fn run() -> ExitCode {
     let dir = std::env::temp_dir().join(format!("remote-driver-{}", std::process::id()));
-    let only = args.get(1).is_some_and(|only| only == "turns");
-    let ran = if only {
-        super::turns::run(&dir)
-    } else {
-        everything(&dir)
-    };
+    let ran = everything(&dir);
     std::fs::remove_dir_all(&dir).ok();
     match ran {
         Ok(true) => ExitCode::SUCCESS,

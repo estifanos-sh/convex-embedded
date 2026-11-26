@@ -115,12 +115,6 @@ pub fn stores(
     }
 }
 
-/// Whether `args` asks a harness to run its gate groups last to first (`--reverse`), which shows
-/// each group's lines independent of what ran before it.
-pub fn reverse(args: &[String]) -> bool {
-    args.iter().any(|arg| arg == "--reverse")
-}
-
 pub fn lines(lines: Result<Vec<String>, String>) -> ExitCode {
     match lines {
         Ok(lines) => {

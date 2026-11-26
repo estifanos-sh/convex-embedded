@@ -36,10 +36,9 @@ use std::ops::{Bound, ControlFlow};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Instant;
 
 use lsm::counted::{Class, Counted, Counts};
-use lsm::{Engine, Error, File, FsIo, Io, MemoryIo, Next, Options, Order, Phase, PoolIo, Wake};
+use lsm::{Engine, Error, File, Io, MemoryIo, Next, Options, Order, Phase, Wake};
 
 use crate::HEAP;
 
@@ -211,12 +210,11 @@ fn churned(n: u32) -> Result<bool, Error> {
     Ok(pass)
 }
 
-/// The steps of one scan in hundredths, the bytes written per byte changed in hundredths, and
-/// the deletions folds and merges wrote, of a queue or an index churn of `n` operations.
+/// The steps of one scan in hundredths and the bytes written per byte changed in hundredths, of a
+/// queue or an index churn of `n` operations.
 struct Drained {
     steps: u64,
     amplified: u64,
-    deletions: u64,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -328,12 +326,10 @@ fn drain(n: u32, shape: Shape) -> Result<Drained, Error> {
             }
         }
     }
-    let deletions = engine.counters().deletions;
     Ok(Drained {
         steps: 100 * steps / scans.max(1),
         amplified: 100 * counts.read().iter().map(|tally| tally.bytes).sum::<u64>()
             / changed.max(1),
-        deletions,
     })
 }
 
@@ -357,18 +353,6 @@ fn drained(n: u32) -> Result<bool, Error> {
             u64::from(n),
             small.amplified,
             large.amplified,
-        );
-        println!(
-            "{}",
-            super::gate(
-                "deletions",
-                &format!("{name} deletions written"),
-                "deletions",
-                (u64::from(n), 10 * u64::from(n)),
-                (small.deletions, large.deletions),
-                "reported",
-                true,
-            )
         );
     }
     Ok(pass)
@@ -723,9 +707,6 @@ fn seeks(n: u32) -> Result<bool, Error> {
 struct Closed {
     syncs: u64,
     orders: u64,
-    log: u64,
-    manifest: u64,
-    segment: u64,
     replayed: u64,
     cut: u64,
 }
@@ -744,52 +725,15 @@ fn closed(commits: u32) -> Result<Closed, Error> {
     let after = counts.read();
     drop(engine);
     let took = |class: Class| after[class as usize].since(before[class as usize]);
-    let ops = |class: Class| class_ops(&took(class));
     let opened = counts.read();
     drop(Engine::open(Arc::clone(&shared), "closed")?);
     let log = counts.read()[Class::Log as usize].since(opened[Class::Log as usize]);
     Ok(Closed {
         syncs: Class::ALL.iter().map(|&at| took(at).syncs).sum(),
         orders: Class::ALL.iter().map(|&at| took(at).orders).sum(),
-        log: ops(Class::Log),
-        manifest: ops(Class::Manifest),
-        segment: ops(Class::Segment),
         replayed: log.fetched,
         cut: log.truncates + log.orders,
     })
-}
-
-const fn class_ops(tally: &lsm::counted::Tally) -> u64 {
-    tally.syncs + tally.orders
-}
-
-fn close_time(commits: u32, stores: u32) -> Result<(u64, u64), Error> {
-    let dir = std::env::temp_dir().join("device-harness").join("closing");
-    let (mut whole, mut first) = (0, 0);
-    for store in 0..stores {
-        let at = dir.join(format!("store-{commits}-{store}"));
-        std::fs::remove_dir_all(&at).ok();
-        let names: Vec<String> = (0..16).map(|slot| format!("slot-{slot}")).collect();
-        let names: Vec<&str> = names.iter().map(String::as_str).collect();
-        let pool = PoolIo::open(FsIo::open(&at)?.files(&names)?)?;
-        let engine = Arc::new(Engine::open(Arc::new(pool), "closed")?);
-        for at in 0..commits {
-            let mut txn = engine.transaction();
-            txn.write(key(at), vec![1; VALUE]);
-            txn.commit(false)?;
-        }
-        let maintenance = engine.maintenance();
-        let started = Instant::now();
-        maintenance.close()?;
-        first += u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
-        while maintenance.read()?.phase != Phase::Closed {
-            maintenance.step(lsm::STEP)?;
-        }
-        whole += u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
-        drop(engine);
-        std::fs::remove_dir_all(&at).ok();
-    }
-    Ok((whole, first))
 }
 
 enum Taped {
@@ -1428,18 +1372,6 @@ fn cuts(commits: u32) -> Result<CutTally, Error> {
 /// Prints the cuts tried, and answers whether each path the scripts must take was taken.
 fn tried(n: u32, small: &CutTally, large: &CutTally) -> bool {
     let sizes = (u64::from(n), 10 * u64::from(n));
-    println!(
-        "{}",
-        super::gate(
-            "close",
-            "close: cuts and failed writes tried",
-            "cuts",
-            sizes,
-            (small.cuts, large.cuts),
-            "printed",
-            true
-        )
-    );
     let lost = small.retired > 0 && large.retired > 0;
     println!(
         "{}",
@@ -1471,38 +1403,6 @@ fn tried(n: u32, small: &CutTally, large: &CutTally) -> bool {
 
 fn closing(n: u32) -> Result<bool, Error> {
     let (small, large) = (closed(n)?, closed(10 * n)?);
-    let printed = |name: &str, unit: &str, one: u64, ten: u64| {
-        println!(
-            "{}",
-            super::gate(
-                "close",
-                name,
-                unit,
-                (u64::from(n), 10 * u64::from(n)),
-                (one, ten),
-                "printed",
-                true
-            )
-        );
-    };
-    printed("close: syncs", "syncs", small.syncs, large.syncs);
-    printed("close: barriers", "orders", small.orders, large.orders);
-    printed("close: log's", "syncs and orders", small.log, large.log);
-    printed(
-        "close: manifest's",
-        "syncs and orders",
-        small.manifest,
-        large.manifest,
-    );
-    printed(
-        "close: segment's",
-        "syncs and orders",
-        small.segment,
-        large.segment,
-    );
-    let (one, ten) = (close_time(n, 32)?, close_time(10 * n, 32)?);
-    printed("close: 32 closes on real files", "us", one.0, ten.0);
-    printed("close: their first fences alone", "us", one.1, ten.1);
     let total = |closed: &Closed| closed.syncs + closed.orders;
     let bound = total(&small) <= 3 && total(&large) <= 3;
     println!(

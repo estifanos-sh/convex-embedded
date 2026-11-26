@@ -5,21 +5,6 @@ use std::path::Path;
 
 use super::store::{Flaw, Recovery, corrupt as probe};
 
-fn printed(item: &str, name: &str, unit: &str, n: u64, small: u64, large: u64) {
-    println!(
-        "{}",
-        super::gate(
-            item,
-            name,
-            unit,
-            (n, 10 * n),
-            (small, large),
-            "printed",
-            true
-        )
-    );
-}
-
 fn equal(
     item: &str,
     name: &str,
@@ -37,7 +22,6 @@ fn equal(
     pass
 }
 
-#[expect(clippy::too_many_lines, reason = "one harness, its flaws in one table")]
 pub fn run(dir: &Path) -> Result<bool, String> {
     let n = 8;
     let mut pass = true;
@@ -92,14 +76,6 @@ pub fn run(dir: &Path) -> Result<bool, String> {
             (small.opens, large.opens),
             (opens, opens),
         );
-        printed(
-            item,
-            &format!("corrupt {name}: the open that serves again emptied the store"),
-            "opens",
-            size,
-            u64::from(small.emptied),
-            u64::from(large.emptied),
-        );
         let held = if emptied { (size, 10 * size) } else { (0, 0) };
         pass &= equal(
             item,
@@ -127,22 +103,6 @@ pub fn run(dir: &Path) -> Result<bool, String> {
             again,
             want,
         );
-        for (unit, small, large) in [
-            ("reads", small.work.reads, large.work.reads),
-            ("bytes read", small.work.fetched, large.work.fetched),
-            ("writes", small.work.writes, large.work.writes),
-            ("bytes written", small.work.bytes, large.work.bytes),
-            ("syncs", small.work.syncs, large.work.syncs),
-        ] {
-            printed(
-                item,
-                &format!("corrupt {name}: reopen and carry {unit}"),
-                unit,
-                size,
-                small,
-                large,
-            );
-        }
     }
     Ok(pass)
 }
