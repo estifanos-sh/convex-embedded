@@ -49,7 +49,8 @@ const HELP = `node packages/embedded/bench/run.ts [options]   (lists are comma-s
                             on browser devices
   --domain register|staging|held
                             with --race trace: the domain (staging has no port yet)
-  --n N                     with --race trace: the trace's size (default 100)
+  --n N                     with --race trace: the trace's size (default 1000 for held,
+                            100 for the others)
   --host browser|node|bun   with --race product or slot: browsers (default), or Node or Bun
                             processes on the addon
   --venue backend|cloud     with --race product: replicating with a private local backend
@@ -1263,7 +1264,7 @@ const main = async (): Promise<void> => {
     if (domain === undefined)
       throw new Error(`--race trace --domain is register, staging or held, not ${values.domain}`);
     const [seed] = numbers(values.seed ?? "1") ?? [];
-    const [n] = numbers(values.n ?? "100") ?? [];
+    const [n] = numbers(values.n ?? (domain === "held" ? "1000" : "100")) ?? [];
     if (seed === undefined || n === undefined) throw new Error("--seed and --n are one count each");
     await traceRace(out(`trace-${domain}`), domain, seed, n);
     return;

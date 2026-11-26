@@ -130,7 +130,8 @@ fold every sequence of `lean/fixtures` and of a trace the oracle draws (`oracle 
 every record unframed, must part from the oracle on some line (docs/spec/fields/conflicts.yaml,
 Framed; `bench/runner/oracle.ts`).
 `run.ts --race trace --domain <register|staging|held> [--seed s] [--n n]` is one domain's trace race:
-the oracle draws the trace `s` names (default 1) at `n` (default 100) and at `10n`, each port of the
+the oracle draws the trace `s` names (default 1) at `n` (default 1000 for held, whose cost gates
+need steady state, else 100) and at `10n`, each port of the
 domain prints its lines for both, and the race prints the first line each port parts at (with the
 trace's op that produced it) and one gate line per port and size, the parity's (no line parts) and
 the control's (some line parts). The staging domain (`lean/Oracle/Staging.lean`, the keyrings'
