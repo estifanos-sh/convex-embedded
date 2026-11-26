@@ -91,14 +91,17 @@ export const LIMITS_DECLARATION = {
   settleIndexRanges: 128,
   callIndexRanges: 128,
   /**
-   * What one run of a page's query may read beside the rows of its paginated read, which the
-   * deployment tiles into pieces, and beside its render of the rows' collaborative fields
-   * (`server/query.ts`, `PAGE_LIMITS`). A device's run of a replicated query is held to the same,
-   * so a query the deployment refuses `limitExceeded` is refused on the device too.
+   * What the deployment's run of a page's query spends past its handler's reads, which a
+   * replicated query's reads outside its paginated read are held to Convex's limits less, on the
+   * device and on the deployment alike ({@link Query}, `server/query.ts` `PAGE_LIMITS`), so a
+   * query the deployment refuses `limitExceeded` is refused on the device too: the room the page
+   * call holds free past a nested call (`callIndexRanges`), the run's load and the secret it reads
+   * (17 index ranges and one document of 104 bytes on a cloud deployment, its first run,
+   * 2026-11-25), and the page call's own reads before its first run, a document's worth at most.
    */
-  pageDocumentsRead: 2048,
-  pageBytesRead: 2_097_152,
-  pageIndexRanges: 512,
+  pageDocumentsRead: 64,
+  pageBytesRead: 1_048_576,
+  pageIndexRanges: 256,
   /**
    * The most the deployment's replay of a record spends beyond what its handler's own reads and
    * writes count (`server/mutation.ts` `replay`), which a device's meter adds to its run of a

@@ -1,5 +1,4 @@
 import { Hex } from "../../lib/digest";
-import { LIMITS } from "../../lib/limits";
 import { Row } from "../../sequence/fold/row";
 import { Writer } from "../../sequence/id";
 import type { Doc, Id, MutationCtx, QueryCtx } from "../server";
@@ -67,10 +66,11 @@ const OWN = 9_223_372_036_854_775_807n;
 /** {@link Cursor} */
 export class Log {
   static readonly OWN = OWN;
+  /** What one page of a field's log reads at most, so the tails a walk reads (`server/budget.ts`, `TAILS`) leave its page room. */
   static readonly PAGE: Allowance = {
     bytes: SLICE_BYTES,
-    documents: LIMITS.pageDocumentsRead,
-    ranges: LIMITS.pageIndexRanges,
+    documents: 2048,
+    ranges: 512,
   };
   /** {@link Tail}: a field's reads past its rows: `moved`, `fieldLive`, two log ranges, `Showing.get`. */
   static readonly FIELD = { documents: 5, ranges: 7 } as const;

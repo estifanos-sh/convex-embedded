@@ -59,14 +59,17 @@ const entries = {
     tagged: { kind: "mutation", placement: "replicated", visibility: "public" },
   },
   ceilings: {
+    all: { kind: "query", placement: "replicated", visibility: "public" },
     ends: { kind: "mutation", placement: "replicated", visibility: "public" },
     fails: { kind: "mutation", placement: "replicated", visibility: "internal" },
     fill: { kind: "mutation", placement: "replicated", visibility: "public" },
+    joined: { kind: "query", placement: "replicated", visibility: "public" },
     keeps: { kind: "mutation", placement: "replicated", visibility: "public" },
     mixed: { kind: "mutation", placement: "replicated", visibility: "internal" },
     mixes: { kind: "mutation", placement: "replicated", visibility: "public" },
     own: { kind: "mutation", placement: "replicated", visibility: "public" },
     owners: { kind: "query", placement: "replicated", visibility: "public" },
+    patch: { kind: "mutation", placement: "replicated", visibility: "public" },
     peek: { kind: "query", placement: "replicated", visibility: "public" },
     revise: { kind: "mutation", placement: "replicated", visibility: "internal" },
     saves: { kind: "mutation", placement: "replicated", visibility: "public" },
@@ -86,12 +89,16 @@ const entries = {
     view: { kind: "query", placement: "remote", visibility: "public" },
   },
   controls: {
+    all: { kind: "query", placement: "remote", visibility: "public" },
     bump: { kind: "mutation", placement: "remote", visibility: "public" },
     empty: { kind: "query", placement: "remote", visibility: "public" },
+    fill: { kind: "mutation", placement: "remote", visibility: "public" },
     heads: { kind: "query", placement: "remote", visibility: "public" },
+    joined: { kind: "query", placement: "remote", visibility: "public" },
     keyed: { kind: "mutation", placement: "remote", visibility: "public" },
     kinds: { kind: "query", placement: "remote", visibility: "public" },
     noop: { kind: "mutation", placement: "remote", visibility: "public" },
+    patch: { kind: "mutation", placement: "remote", visibility: "public" },
     point: { kind: "query", placement: "remote", visibility: "public" },
     revise: { kind: "mutation", placement: "remote", visibility: "public" },
     rows: { kind: "query", placement: "remote", visibility: "public" },
@@ -575,7 +582,7 @@ const entries = {
 
 export const embeddedManifest = /* @__PURE__ */ stampManifest(entries, analysis);
 
-export const moduleGraphHash = "0550f8d61367a82cf2f08af3df2a37446c23b6f331f97af49e2b2311385316cc";
+export const moduleGraphHash = "d7a24e81fe7cce6adddc7b84ab94f61271920d7166ea64280d5d024d3f47cd89";
 
 export const schemaHash = "9e29c8773a6250310bfbe4088b537065cb6175618bfcb9cb13612a4a60f10170";
 

@@ -21,14 +21,17 @@ export const { replicated, revisions } = new Module<typeof schema>({
   analysis,
   manifest: {
     ceilings: {
+      all: "query",
       ends: "mutation",
       fails: "internal mutation",
       fill: "mutation",
+      joined: "query",
       keeps: "mutation",
       mixed: "internal mutation",
       mixes: "mutation",
       own: "mutation",
       owners: "query",
+      patch: "mutation",
       peek: "query",
       revise: "internal mutation",
       saves: "mutation",

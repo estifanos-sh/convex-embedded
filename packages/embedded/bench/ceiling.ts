@@ -2,7 +2,8 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 import { ConvexHttpClient } from "convex/browser";
-import { getFunctionName, makeFunctionReference } from "convex/server";
+import { type FunctionReference, getFunctionName, makeFunctionReference } from "convex/server";
+import type { Value } from "convex/values";
 
 import { Footprint } from "./linear/footprint";
 import type { Row } from "./linear/measure";
@@ -35,6 +36,13 @@ const got = makeFunctionReference<"query">("nests:get");
 const list = makeFunctionReference<"query">("nests:list");
 const plainSeed = makeFunctionReference<"mutation">("controls:seed");
 const plainNests = makeFunctionReference<"mutation">("plain:nests");
+const patched = makeFunctionReference<"mutation">("ceilings:patch");
+const all = makeFunctionReference<"query">("ceilings:all");
+const joined = makeFunctionReference<"query">("ceilings:joined");
+const plainFill = makeFunctionReference<"mutation">("controls:fill");
+const plainPatch = makeFunctionReference<"mutation">("controls:patch");
+const plainAll = makeFunctionReference<"query">("controls:all");
+const plainJoined = makeFunctionReference<"query">("controls:joined");
 
 const NESTED = 160;
 const SEEDED = 20;
@@ -61,6 +69,26 @@ const SHAPED: Record<string, { views: boolean; excess?: { at: number; within: nu
   moved: { views: false, excess: { at: 0, within: 0 } },
 };
 const SHAPED_CALLS = 16;
+/**
+ * The `parity` stage's ops, each at `n` and `m`, the most of it plain Convex runs in one
+ * transaction: what a replicated op of each completes, online and, for a query, offline too, at
+ * least `m` less what {@link PARITY_EPSILON} leaves the handler of its metric.
+ */
+const PARITY: { op: "inserts" | "patches" | "collect" | "join"; n: number; m: number }[] = [
+  { op: "inserts", n: 1600, m: 16_000 },
+  { op: "patches", n: 400, m: 4000 },
+  { op: "collect", n: 3000, m: 30_000 },
+  { op: "join", n: 600, m: 4000 },
+];
+/**
+ * What the replicated run of an op may fall short of plain Convex's, in that op's own unit: the
+ * documents written of exactly-once (its admission row and its receipt), the ranges of the loads
+ * a push's calls make past the one a plain mutation's module makes and the admission's read (12
+ * for the transport and 5 for the component on a cloud deployment, 2026-11-25), and none for a
+ * read whose rows stay under Convex's.
+ */
+const PARITY_EPSILON = { inserts: 2, patches: 32, collect: 0, join: 32 } as const;
+const SEEDED_ROWS = 1000;
 /** `mixes` of the `deep` field: an item holding `width` items, or `width` holding `width` each. */
 const DEEP: [string, number][] = [
   ["deep2", 1],
@@ -134,6 +162,11 @@ type Verdicts = {
  */
 export class CeilingCheck {
   constructor(private readonly setting: Setting) {}
+
+  /** The `parity` stage alone ({@link Parity}). */
+  async parity(): Promise<void> {
+    await new Parity(this.setting).run();
+  }
 
   async run(): Promise<void> {
     const { url, scale, out, stores, guardMs } = this.setting;
@@ -561,6 +594,170 @@ export class CeilingCheck {
     for (const failure of failures) console.error(`ceiling: ${failure}`);
     if (out !== undefined) {
       const path = `${out}.backend.${scale}.ceiling.json`;
+      await mkdir(dirname(path), { recursive: true });
+      await writeFile(path, JSON.stringify(report, null, 2));
+    }
+    process.exit(failures.length === 0 ? 0 : 1);
+  }
+}
+
+/**
+ * The `parity` stage ({@link Predicted} against plain Convex): each op of {@link PARITY} as plain
+ * Convex runs it (`controls:*`) and as a replicated function a device runs (`ceilings:*`), at `n`
+ * and `m`, the replicated one at `m` less {@link PARITY_EPSILON}. A write the device commits must
+ * be applied; a query must answer whole online, from the deployment's page, and offline, from the
+ * device's store. Red where plain Convex completes and the replicated op does not.
+ */
+class Parity {
+  constructor(private readonly setting: Setting) {}
+
+  async run(): Promise<void> {
+    const { url, scale, out, stores, guardMs } = this.setting;
+    const verdict = new Verdict(out, scale, "parity");
+    let stage = "start";
+    const guard = setTimeout(
+      () => verdict.fail(`the check stalled past its guard at ${stage}`),
+      guardMs,
+    );
+    const started = performance.now();
+    const device = new Replica(join(stores, `parity-${crypto.randomUUID().slice(0, 8)}.db`), url);
+    await device.open(true);
+    const plain =
+      this.setting.plain === undefined
+        ? new ConvexHttpClient(url)
+        : new ConvexHttpClient(this.setting.plain);
+    const caught = async (work: () => Promise<unknown>): Promise<string> => {
+      try {
+        const answer = await work();
+        return typeof answer === "number" ? String(answer) : "applied";
+      } catch (error) {
+        const text = String(error);
+        return /Too many|limitExceeded/.test(text) ? "limit" : text.slice(0, 300);
+      }
+    };
+    const written = async (
+      reference: FunctionReference<"mutation">,
+      args: Record<string, Value>,
+    ): Promise<string> => {
+      const ran = await caught(async () => await device.mutation(reference, args));
+      if (ran === "limit" || !/^(applied|\d+)$/.test(ran)) return `device: ${ran}`;
+      await device.idle();
+      const name = getFunctionName(reference);
+      return Settled.outcome(device.settled.findLast((held) => held.function === name));
+    };
+    const answered = (reference: FunctionReference<"query">, args: Record<string, Value>) =>
+      new Promise<string>((resolve) => {
+        let stop = () => {};
+        stop = device.watch(
+          reference,
+          args,
+          (answer: unknown) => {
+            stop();
+            resolve(String(answer));
+          },
+          (error: unknown) => {
+            stop();
+            const text = String(error);
+            resolve(/Too many|limitExceeded/.test(text) ? "limit" : text.slice(0, 300));
+          },
+        );
+      });
+    const seeded = async (run: string, rows: number): Promise<void> => {
+      for (let from = 0; from < rows; from += SEEDED_ROWS) {
+        const count = Math.min(SEEDED_ROWS, rows - from);
+        const outcome = await written(fill, { run, rows: count, bytes: 0, last: 0, dry: false });
+        if (outcome !== "applied") throw new Error(`parity: seeding ${run} ${outcome}`);
+        await plain.mutation(plainSeed, { run, count, from });
+      }
+    };
+    const rows: Record<string, unknown>[] = [];
+    const failures: string[] = [];
+    for (const { op, n, m } of PARITY) {
+      const run = `parity-${op}-${crypto.randomUUID().slice(0, 8)}`;
+      stage = `${op} seed`;
+      if (op !== "inserts" && op !== "collect") await seeded(run, m);
+      for (const [size, at] of [
+        ["n", n],
+        ["m", m],
+      ] as const) {
+        stage = `${op} ${size}`;
+        if (op === "collect") await seeded(`${run}-${size}`, at);
+        const ours = size === "n" ? at : at - PARITY_EPSILON[op];
+        const row: Record<string, unknown> = { op, size, plainAt: at, oursAt: ours };
+        if (op === "inserts") {
+          row.plain = await caught(
+            async () => await plain.mutation(plainFill, { run: `${run}-${size}`, count: at }),
+          );
+          row.online = await written(fill, {
+            run: `${run}-${size}`,
+            rows: ours,
+            bytes: 0,
+            last: 0,
+            dry: false,
+          });
+        } else if (op === "patches") {
+          row.plain = await caught(
+            async () => await plain.mutation(plainPatch, { run, count: at }),
+          );
+          row.online = await written(patched, { run, count: ours });
+        } else {
+          const [reference, control] = op === "collect" ? [all, plainAll] : [joined, plainJoined];
+          const args: Record<string, Value> =
+            op === "collect" ? { run: `${run}-${size}` } : { run, count: ours };
+          row.plain = await caught(
+            async () => await plain.query(control, op === "collect" ? args : { run, count: at }),
+          );
+          row.online = await answered(reference, args);
+          await device.online(false);
+          row.offline = await caught(async () => await device.query(reference, args));
+          await device.online(true);
+        }
+        const fits = (outcome: unknown, want: number) =>
+          outcome === "applied" || outcome === String(want);
+        const complete =
+          fits(row.online, ours) && (row.offline === undefined || fits(row.offline, ours));
+        row.pass = !fits(row.plain, at) || complete;
+        rows.push(row);
+        console.log(`parity: ${JSON.stringify(row)}`);
+        if (row.pass !== true)
+          failures.push(
+            `${op} at ${String(ours)}: plain ${String(row.plain)} at ${String(at)}, online ${String(row.online)}${row.offline === undefined ? "" : `, offline ${JSON.stringify(row.offline)}`}`,
+          );
+      }
+    }
+    await device.destroy();
+    const ended = performance.now();
+    clearTimeout(guard);
+    const row: Row = {
+      browser: "node",
+      scale,
+      subject: "embedded",
+      workload: "parity",
+      phase: "once",
+      ops: rows.length,
+      ms: ended - started,
+      io: undefined,
+      memory: { process: Footprint.read() },
+    };
+    const report = {
+      browser: "node",
+      rows: [row],
+      timed: [(performance.timeOrigin + started) / 1000, (performance.timeOrigin + ended) / 1000],
+      check: {
+        pass: failures.length === 0,
+        failures,
+        root: "not exposed by the product",
+        lost: 0,
+        intended: { heads: 0, rejected: 0 },
+        happened: { heads: 0, rejected: 0 },
+        cascade: { count: 0, records: 0, fraction: 0 },
+        devices: [{ device: 0, idle: true, valuesMatch: failures.length === 0 }],
+      },
+      stats: { parity: rows },
+    };
+    for (const failure of failures) console.error(`parity: ${failure}`);
+    if (out !== undefined) {
+      const path = `${out}.backend.${scale}.parity.json`;
       await mkdir(dirname(path), { recursive: true });
       await writeFile(path, JSON.stringify(report, null, 2));
     }

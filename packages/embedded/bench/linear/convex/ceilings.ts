@@ -408,3 +408,42 @@ export const keeps = replicated.mutation({
     return { ...spent, revIds: made };
   },
 });
+
+/** The `parity` stage's patches: the run's first `count` rows, each body written again. */
+export const patch = replicated.mutation({
+  args: { run: v.string(), count: v.number() },
+  handler: async (ctx, { run, count }) => {
+    const rows = await ctx.db
+      .query("ceilings")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .take(count);
+    for (const row of rows) await ctx.db.patch(row._id, { body: `${row.body}!` });
+    return rows.length;
+  },
+});
+
+/** The `parity` stage's read: every row of the run, outside paginate. */
+export const all = replicated.query({
+  args: { run: v.string() },
+  handler: async (ctx, { run }) =>
+    (
+      await ctx.db
+        .query("ceilings")
+        .withIndex("by_run", (q) => q.eq("run", run))
+        .collect()
+    ).length,
+});
+
+/** The `parity` stage's join: the run's first `count` rows, each read again by id. */
+export const joined = replicated.query({
+  args: { run: v.string(), count: v.number() },
+  handler: async (ctx, { run, count }) => {
+    const rows = await ctx.db
+      .query("ceilings")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .take(count);
+    let found = 0;
+    for (const row of rows) if ((await ctx.db.get(row._id)) !== null) found += 1;
+    return found;
+  },
+});

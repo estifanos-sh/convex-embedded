@@ -211,6 +211,8 @@ import type { Rendered } from "../../../docs/spec/fields/lineage.yaml";
  * - `ceiling`: {@link Predicted}: the largest replicated write a device runs, its
  *   replay's spend predicted, is applied by the deployment, and the next larger is refused on the
  *   device `limitExceeded` (`ceiling.ts`).
+ * - `parity`: {@link Predicted} against plain Convex: each op at N and 10N as plain Convex runs
+ *   it and as a replicated function runs it, written and read online and offline (`ceiling.ts`).
  * - `hosted-list`: a client's direct call appends to a list of 1,000 to 8,192 items, each append
  *   applied within the deployment's limits, its wall time reported; then one write of a list of
  *   8,192 items and one of a tree of 8,192 nodes are applied, and one placing an item past them is
@@ -514,6 +516,7 @@ const SPECS: Record<string, Spec> = {
   nested: { devices: 1, notes: 0, into: one },
   joined: { devices: 1, notes: 0, into: one },
   ceiling: { devices: 1, notes: 0, into: one },
+  parity: { devices: 1, notes: 0, into: one },
   unread: { devices: 1, notes: 0, into: one },
   removed: { devices: 2, notes: 0, into: one },
   disclosed: { devices: 1, notes: 0, into: one },
@@ -856,6 +859,17 @@ if (workload === "search") {
   await new JoinedCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "ceiling") {
   await new CeilingCheck({ url, scale, operations, out, stores, settleMs, guardMs, plain }).run();
+} else if (workload === "parity") {
+  await new CeilingCheck({
+    url,
+    scale,
+    operations,
+    out,
+    stores,
+    settleMs,
+    guardMs,
+    plain,
+  }).parity();
 } else if (workload === "parts") {
   await new PartsCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "removed") {

@@ -33,9 +33,9 @@ impl Limits {
     pub const SETTLE_BYTES_READ: usize = 1_048_576;
     pub const SETTLE_INDEX_RANGES: usize = 128;
     pub const CALL_INDEX_RANGES: usize = 128;
-    pub const PAGE_DOCUMENTS_READ: usize = 2_048;
-    pub const PAGE_BYTES_READ: usize = 2_097_152;
-    pub const PAGE_INDEX_RANGES: usize = 512;
+    pub const PAGE_DOCUMENTS_READ: usize = 64;
+    pub const PAGE_BYTES_READ: usize = 1_048_576;
+    pub const PAGE_INDEX_RANGES: usize = 256;
     pub const REPLAY_DOCUMENTS_READ: usize = 16;
     pub const REPLAY_BYTES_READ: usize = 16_384;
     pub const REPLAY_INDEX_RANGES: usize = 64;

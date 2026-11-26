@@ -12,7 +12,7 @@ import { ConvexError, v } from "convex/values";
 
 import { components } from "./mount";
 import { Seal } from "../../../src/lib/seal";
-import { LIMITS } from "../../../src/lib/limits";
+import { Log } from "../../../src/component/sequenced/log";
 import schema from "./schema";
 
 type Model = DataModelFromSchemaDefinition<typeof schema>;
@@ -293,11 +293,7 @@ export const tail = query({
   handler: async (ctx, { field, cursor, upTo }) => {
     const [read] = await ctx.runQuery(components.embedded.fields.tails, {
       fields: [{ field, cursor, ...(upTo === undefined ? {} : { upTo }) }],
-      room: {
-        bytes: LIMITS.pageBytesRead,
-        documents: LIMITS.pageDocumentsRead,
-        ranges: LIMITS.pageIndexRanges,
-      },
+      room: Log.PAGE,
     });
     return read ?? null;
   },

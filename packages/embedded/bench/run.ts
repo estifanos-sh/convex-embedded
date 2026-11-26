@@ -146,6 +146,7 @@ const CHECKS = [
   "nested",
   "joined",
   "ceiling",
+  "parity",
   "unread",
   "removed",
   "disclosed",

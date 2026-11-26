@@ -196,3 +196,51 @@ export const shapePage = query({
       .withIndex("by_run", (q) => q.eq("run", run))
       .paginate(paginationOpts),
 });
+
+/** The `parity` stage's plain control for `ceilings:patch`. */
+export const patch = mutation({
+  args: { run: v.string(), count: v.number() },
+  handler: async (ctx, { run, count }) => {
+    const rows = await ctx.db
+      .query("controlRows")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .take(count);
+    for (const row of rows) await ctx.db.patch(row._id, { body: `${row.body}!` });
+    return rows.length;
+  },
+});
+
+/** The `parity` stage's plain control for `ceilings:fill`'s inserts. */
+export const fill = mutation({
+  args: { run: v.string(), count: v.number() },
+  handler: async (ctx, { run, count }) => {
+    for (let n = 0; n < count; n += 1) await ctx.db.insert("controlRows", { run, n, body: "" });
+    return null;
+  },
+});
+
+/** The `parity` stage's plain control for `ceilings:all`. */
+export const all = query({
+  args: { run: v.string() },
+  handler: async (ctx, { run }) =>
+    (
+      await ctx.db
+        .query("controlRows")
+        .withIndex("by_run", (q) => q.eq("run", run))
+        .collect()
+    ).length,
+});
+
+/** The `parity` stage's plain control for `ceilings:joined`. */
+export const joined = query({
+  args: { run: v.string(), count: v.number() },
+  handler: async (ctx, { run, count }) => {
+    const rows = await ctx.db
+      .query("controlRows")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .take(count);
+    let found = 0;
+    for (const row of rows) if ((await ctx.db.get(row._id)) !== null) found += 1;
+    return found;
+  },
+});

@@ -30,9 +30,9 @@ extension Wire {
     static let settleBytesRead: Int = 1048576
     static let settleIndexRanges: Int = 128
     static let callIndexRanges: Int = 128
-    static let pageDocumentsRead: Int = 2048
-    static let pageBytesRead: Int = 2097152
-    static let pageIndexRanges: Int = 512
+    static let pageDocumentsRead: Int = 64
+    static let pageBytesRead: Int = 1048576
+    static let pageIndexRanges: Int = 256
     static let replayDocumentsRead: Int = 16
     static let replayBytesRead: Int = 16384
     static let replayIndexRanges: Int = 64

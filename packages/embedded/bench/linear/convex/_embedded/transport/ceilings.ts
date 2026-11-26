@@ -6,14 +6,17 @@ import { Runs, Transport } from "@estifanos-sh/convex-embedded/internal/replicat
 import * as $app from "../../ceilings.js";
 
 const $transports = Transport.of($app, "ceilings", [
+  "all",
   "ends",
   "fails",
   "fill",
+  "joined",
   "keeps",
   "mixed",
   "mixes",
   "own",
   "owners",
+  "patch",
   "peek",
   "revise",
   "saves",
@@ -24,14 +27,17 @@ const $transports = Transport.of($app, "ceilings", [
 ]);
 
 export const {
+  all,
   ends,
   fails,
   fill,
+  joined,
   keeps,
   mixed,
   mixes,
   own,
   owners,
+  patch,
   peek,
   revise,
   saves,

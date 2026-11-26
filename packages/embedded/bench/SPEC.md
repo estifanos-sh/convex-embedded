@@ -489,7 +489,11 @@ in Convex's text at the handler's own read that crosses its handed limit, and th
 lands, docs/spec/mutations/nested.yaml, Seated and Serial, `bench/nested.ts`), `ceiling` (the
 largest replicated write a device runs, by dry runs, of growing rows and of more rows: the write a
 page under it is applied by the deployment, the write a page over it is refused `limitExceeded` on
-the device, docs/spec/runtime/limits/transactions.yaml, Predicted, `bench/ceiling.ts`), `hosted-list` (a
+the device, docs/spec/runtime/limits/transactions.yaml, Predicted, `bench/ceiling.ts`), `parity` (each op
+at N and 10N as plain Convex runs it in one transaction and as a replicated function a device runs:
+1,600 and 16,000 inserts, 400 and 4,000 patches, a `.collect()` of 3,000 and 30,000 rows and a
+`db.get` join of 600 and 4,000, the replicated one short by its exactly-once constant only; the
+write applied, the query answered online and offline, `bench/ceiling.ts`), `hosted-list` (a
 client's direct call appends 10 items to a list of 1,000, 2,000, 4,000 and 8,182 items, the last
 ending on Convex's 8,192 array items: each append applied within the deployment's limits, its wall
 time reported, docs/spec/fields/hosted.yaml, Write; then one hosted write of a list of 8,192 items and

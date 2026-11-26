@@ -53,9 +53,9 @@ type TransactionLimits = { bytesRead: number; databaseQueries: number; documents
 
 type EmbeddedComponent = ComponentApi<string | undefined>;
 export const PAGE_LIMITS: Partial<Usage> = {
-  documentsRead: LIMITS.pageDocumentsRead,
-  bytesRead: LIMITS.pageBytesRead,
-  databaseQueries: LIMITS.pageIndexRanges,
+  documentsRead: LIMITS.documentsRead - LIMITS.pageDocumentsRead,
+  bytesRead: LIMITS.bytesRead - LIMITS.pageBytesRead,
+  databaseQueries: LIMITS.indexRanges - LIMITS.pageIndexRanges,
 };
 
 export type FunctionManifest = Record<
