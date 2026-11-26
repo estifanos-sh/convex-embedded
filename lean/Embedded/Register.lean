@@ -810,6 +810,24 @@ theorem front_collects (P : Nat) (rs : List Replica) (hr : Rising rs) (l : List 
     exact ⟨hp, front_below rs hr x hx r.L hL⟩
   · simp only [Above]
 
+/-- **(e″) The front needs every replica.** `front_collects` holds only where every op still to
+come is `Later` over all of `P`'s replicas. A front taken over the replicas `[⟨3, [5]⟩]` alone
+collects `P`'s floor at stamp 3, and a replica outside them, which admitted 1 and still sends
+its frame stamped 2, then overwrites the value that floor kept: collected first, the older frame
+applies; kept, it is skipped. So the deployment's front is the least admitted stamp over every
+replica of the principal it lists, and a replica it does not list collects nothing below its
+first frame. -/
+theorem front_needs_every_replica :
+    let rs : List Replica := [⟨3, [5]⟩]
+    let late : Eff Nat := ⟨.framed 0 ⟨2, 1, 0, 0, 0⟩, .reset (.val 1), 2⟩
+    let s : Slot Nat := { content := .val 5, floor := some (0, ⟨3, 0, 0, 0, 0⟩), src := some 1 }
+    ¬ Later 0 rs late ∧ Later 0 (rs ++ [⟨1, [2]⟩]) late ∧
+      collect 0 (front rs) (fold [late] s) ≠ collect 0 (front rs) (fold [late] (collect 0 (front rs) s)) ∧
+      front (rs ++ [⟨1, [2]⟩]) = 1 := by
+  refine ⟨?_, ?_, by decide, by decide⟩
+  · simp [Later]
+  · simp [Later]
+
 /-! ## (f) Cost: register compares per op -/
 
 /-- A value with the steps counted to reach it. -/
@@ -939,6 +957,18 @@ theorem capped_floor (s : Slot V) (P : Nat) (r : Rank) (hr : r.L = cap) (c : Con
 /-- Refusing above the cap alone bricks: a device that absorbed a frame stamped at the cap
 needs a stamp past it, which is refused, and every later stamp is past it too. -/
 example : admissible (cap + 1) = false := by decide
+
+/-! ## C4: the front reaches every clock -/
+
+/-- **C4 Clock.** A device whose clock absorbed the front `F` its answer carries stamps its next
+frame past `F`, below the cap: every frame it sends after is `Above` the front, which is what
+`collect_fold` asks of the ops still to come (R3 `Rising` for this replica). -/
+theorem clock_absorbs_front (clock F : Nat) (hF : F < cap) : F < stamp (max clock F) := by
+  unfold stamp; omega
+
+/-- Without the absorb a device whose clock trails the front stamps at or below it, and its
+frame is not `Above` the front: a floor the front collected no longer skips it. -/
+example : ¬ (1 < stamp 0) := by decide
 
 /-! ## Defects in the rules as ruled -/
 
