@@ -955,8 +955,10 @@ export class EmbeddedClient implements QuerySource {
   /**
    * Argument and result images are only rendered when someone observes the trace, and never show
    * a code or a sealed value ({@link Recorded}): a mutation's image waits for the runner to name
-   * its sealed arguments, and is never set if it cannot; an answer's size waits for the fields its
-   * schema seals, and is never set beside a document holding one.
+   * its sealed arguments, and an action's for the fields its schema seals, every argument of an
+   * action redacted while any is sealed, for an action hands its arguments to mutations whole;
+   * neither is set if it cannot be; an answer's size waits for the fields its schema seals, and is
+   * never set beside a document holding one.
    */
   private async record<T>(
     kind: "query" | "mutation" | "action" | "upload",
@@ -967,7 +969,14 @@ export class EmbeddedClient implements QuerySource {
   ): Promise<T> {
     const observed = this.tracer.observed;
     const keys = name.startsWith(`${KEYS}:`);
-    const named = observed && !keys && kind === "mutation" ? runner?.sealed(name) : undefined;
+    const named =
+      !observed || keys || runner === undefined
+        ? undefined
+        : kind === "mutation"
+          ? runner.sealed(name)
+          : kind === "action"
+            ? this.sealed(runner).then((fields) => (fields.size === 0 ? [] : Object.keys(args)))
+            : undefined;
     const image =
       !observed || named !== undefined ? undefined : redacted(args, keys ? Object.keys(args) : []);
     return this.tracer.span(
