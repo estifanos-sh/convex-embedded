@@ -12,7 +12,7 @@ use pack::Renamed;
 
 pub use performer::CemPerformer;
 
-use super::{BridgeError, dial, json_read, json_write, open};
+use super::{BridgeError, dial, json_read, open};
 use crate::{Answer, Host, Settled as Settle};
 
 /// Owned byte buffer returned across the C ABI.
@@ -756,30 +756,6 @@ pub unsafe extern "C" fn cem_json_read(
         json_read(text)
     })
     .map_or_else(CemBuffer::empty, CemBuffer::from_vec)
-}
-
-/// The Convex JSON text of the value the `len` bytes at `bytes` encode, in a buffer the host frees
-/// with `cem_buffer_free`.
-///
-/// On failure this returns an empty buffer whose `ptr` is null and writes a UTF-8 error into
-/// `error` when it is non-null.
-///
-/// # Safety
-///
-/// As `cem_json_read`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn cem_json_write(
-    bytes: *const u8,
-    len: usize,
-    error: *mut CemBuffer,
-) -> CemBuffer {
-    ffi_result(error, || {
-        // SAFETY: the caller's contract above.
-        json_write(unsafe { borrowed(bytes, len) }?)
-    })
-    .map_or_else(CemBuffer::empty, |text| {
-        CemBuffer::from_vec(text.into_bytes())
-    })
 }
 
 /// Releases a buffer returned by this library.

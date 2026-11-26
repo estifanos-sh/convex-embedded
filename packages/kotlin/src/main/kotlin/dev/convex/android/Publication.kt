@@ -1,6 +1,5 @@
 package dev.convex.android
 
-import dev.convex.embedded.host.Native
 import dev.convex.embedded.wire.CoreAnswer
 import dev.convex.embedded.wire.WatchEdit
 import java.util.IdentityHashMap
@@ -16,16 +15,14 @@ internal class Publication(
     val answer: CoreAnswer?,
     val edits: List<WatchEdit>?,
     private val puts: ByteArray?,
-    private val parse: (ByteArray) -> JsonElement = { tree(Native.jsonWrite(it)) },
+    private val parse: (ByteArray) -> JsonElement = ::values,
 ) {
     class Landed(val tree: JsonElement, val landing: Landing)
-
-    class Whole(val json: ByteArray, val tree: JsonElement)
 
     private var parsed: JsonArray? = null
     private val landed = IdentityHashMap<JsonElement, Landed?>()
     private val written = IdentityHashMap<JsonElement, String>()
-    private var whole: Whole? = null
+    private var whole: JsonElement? = null
 
     /** The landings run: one per distinct tree the subscribers hold. */
     var lands = 0
@@ -46,9 +43,8 @@ internal class Publication(
         return made
     }
 
-    /** The whole answer [value] encodes: its Convex JSON and tree, read once. */
-    fun whole(value: ByteArray): Whole =
-        whole ?: Native.jsonWrite(value).let { Whole(it, tree(it)) }.also { whole = it }
+    /** The tree of the whole answer [value] encodes, read once. */
+    fun whole(value: ByteArray): JsonElement = whole ?: values(value).also { whole = it }
 
     /** The JSON of a landed [tree], written once. */
     fun json(tree: JsonElement, capacity: Int): String = written.getOrPut(tree) { tree.json(capacity) }

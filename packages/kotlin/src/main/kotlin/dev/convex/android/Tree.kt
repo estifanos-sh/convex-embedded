@@ -1,6 +1,10 @@
 package dev.convex.android
 
+import dev.convex.embedded.wire.Limits
 import dev.convex.embedded.wire.WatchEdit
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.Base64
 import java.util.Collections
 import java.util.IdentityHashMap
 import kotlinx.serialization.DeserializationStrategy
@@ -18,6 +22,228 @@ import kotlinx.serialization.json.JsonUnquotedLiteral
 import kotlinx.serialization.json.jsonPrimitive
 
 internal fun tree(utf8: ByteArray): JsonElement = Parse(utf8).root()
+
+/** The tree of the value `encoded` holds in the one encoding `crates/value` writes. */
+internal fun values(encoded: ByteArray): JsonElement = Values(encoded).root()
+
+/**
+ * Reads the value encoding straight into the tree [tree] reads from the Convex JSON
+ * `storage::json::write` spells for it, so an answer reaches the application's decoder with no
+ * JSON between them; objects at a depth share names, as [Parse]'s do.
+ */
+private class Values(private val bytes: ByteArray) {
+    private var at = 0
+    private val names = ArrayList<Array<String>>()
+
+    fun root(): JsonElement {
+        val node = value(0)
+        if (at != bytes.size) throw unparsed()
+        return node
+    }
+
+    private fun byte(): Int {
+        if (at >= bytes.size) throw unparsed()
+        return bytes[at++].toInt() and 0xff
+    }
+
+    private fun varint(): Long {
+        var value = 0L
+        var shift = 0
+        while (true) {
+            val byte = byte()
+            if (shift >= 64) throw unparsed()
+            value = value or ((byte and 0x7f).toLong() shl shift)
+            if (byte < 0x80) return value
+            shift += 7
+        }
+    }
+
+    /** A length, which counts bytes still to come. */
+    private fun count(): Int {
+        val count = varint()
+        if (count < 0 || count > bytes.size - at) throw unparsed()
+        return count.toInt()
+    }
+
+    private fun text(length: Int): String {
+        at += length
+        return String(bytes, at - length, length, Charsets.UTF_8)
+    }
+
+    private fun base64(from: Int, length: Int): JsonPrimitive =
+        JsonPrimitive(Base64.getEncoder().encodeToString(bytes.copyOfRange(from, from + length)))
+
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    private fun value(depth: Int): JsonElement = when (byte()) {
+        NULL -> JsonNull
+        INT64 -> {
+            val zigzag = varint()
+            val value = (zigzag ushr 1) xor -(zigzag and 1)
+            tagged(INTEGER, Base64.getEncoder().encodeToString(ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).putLong(value).array()))
+        }
+        FLOAT64 -> {
+            if (at + 8 > bytes.size) throw unparsed()
+            val bits = ByteBuffer.wrap(bytes, at, 8).order(ByteOrder.LITTLE_ENDIAN).getLong()
+            val value = Double.fromBits(bits)
+            at += 8
+            if (value.isNaN() && bits != NAN) throw unparsed()
+            if (value.isFinite() && bits != NEGATIVE_ZERO) JsonUnquotedLiteral(spelled(value)) else JsonObject(Fields(FLOAT, arrayOf<JsonElement>(base64(at - 8, 8))))
+        }
+        FALSE -> FALSE_NODE
+        TRUE -> TRUE_NODE
+        STRING -> JsonPrimitive(text(count()))
+        ID -> JsonPrimitive(minted())
+        BYTES -> {
+            val length = count()
+            at += length
+            JsonObject(Fields(BYTES_NAME, arrayOf<JsonElement>(base64(at - length, length))))
+        }
+        COMMIT_TS -> JsonObject(Fields(COMMIT_TS_NAME, arrayOf<JsonElement>(JsonNull)))
+        ARRAY -> {
+            if (depth >= Limits.valueNesting) throw unparsed()
+            val count = count()
+            JsonArray(Array(count) { value(depth + 1) }.asList())
+        }
+        OBJECT -> fields(depth)
+        else -> throw unparsed()
+    }
+
+    private fun tagged(name: Array<String>, text: String): JsonObject = JsonObject(Fields(name, arrayOf<JsonElement>(JsonPrimitive(text))))
+
+    private fun fields(depth: Int): JsonObject {
+        if (depth >= Limits.valueNesting) throw unparsed()
+        val count = count()
+        while (names.size <= depth) names.add(emptyArray())
+        val last = names[depth]
+        var named: Array<String>? = null
+        val nodes = Array<JsonElement>(count) { JsonNull }
+        for (index in 0 until count) {
+            val held = last.getOrNull(index)
+            val key = key(held)
+            if (named == null && key !== held) named = Array(count) { if (it < index) last[it] else "" }
+            if (named != null) {
+                if (index > 0 && order(named[index - 1], key) >= 0) throw unparsed()
+                named[index] = key
+            }
+            nodes[index] = value(depth + 1)
+        }
+        val shared = named ?: if (count == last.size) last else last.copyOfRange(0, count)
+        names[depth] = shared
+        return JsonObject(Fields(shared, nodes))
+    }
+
+    /** A field's name, [same] itself where the bytes spell it, as only an ASCII name's can. */
+    private fun key(same: String?): String {
+        val length = count()
+        if (same != null && same.length == length) {
+            var index = 0
+            while (index < length && same[index] < '\u0080' && bytes[at + index].toInt() == same[index].code) index++
+            if (index == length) {
+                at += length
+                return same
+            }
+        }
+        return text(length)
+    }
+
+    /** The text of a minted id (`Minted` in `crates/value`): its table, `|`, its sixteen bytes' digits, then a Fletcher-16 of the table and the bytes, low first. */
+    private fun minted(): String {
+        val length = count()
+        if (length == 0 || length + 16 > bytes.size - at) throw unparsed()
+        val out = StringBuilder(length + 37)
+        var low = 0
+        var high = 0
+        for (index in at until at + length) {
+            low = (low + (bytes[index].toInt() and 0xff)) and 0xff
+            high = (high + low) and 0xff
+        }
+        out.append(text(length)).append('|')
+        repeat(16) {
+            val byte = bytes[at++].toInt() and 0xff
+            low = (low + byte) and 0xff
+            high = (high + low) and 0xff
+            out.append(HEX[byte ushr 4]).append(HEX[byte and 0xf])
+        }
+        out.append(HEX[low ushr 4]).append(HEX[low and 0xf]).append(HEX[high ushr 4]).append(HEX[high and 0xf])
+        return out.toString()
+    }
+
+    private companion object {
+        const val NULL = 0
+        const val INT64 = 1
+        const val FLOAT64 = 2
+        const val FALSE = 3
+        const val TRUE = 4
+        const val STRING = 5
+        const val BYTES = 6
+        const val ARRAY = 7
+        const val OBJECT = 8
+        const val COMMIT_TS = 9
+        const val ID = 10
+        const val NAN = 0x7ff8_0000_0000_0000L
+        const val NEGATIVE_ZERO = Long.MIN_VALUE
+        val INTEGER = arrayOf("\$integer")
+        val FLOAT = arrayOf("\$float")
+        val BYTES_NAME = arrayOf("\$bytes")
+        val COMMIT_TS_NAME = arrayOf("\$commitTs")
+        val TRUE_NODE = JsonPrimitive(true)
+        val FALSE_NODE = JsonPrimitive(false)
+    }
+}
+
+/**
+ * `value`, finite and not negative zero, as JavaScript's `Number.prototype.toString` spells it and
+ * `storage::json::number` writes it: an integral value below 2^53 its digits, any other the digits
+ * [Double.toString] writes, placed by ECMA-262's Number::toString.
+ */
+private fun spelled(value: Double): String {
+    val magnitude = Math.abs(value)
+    if (magnitude < 9007199254740992.0 && magnitude == Math.floor(magnitude)) return value.toLong().toString()
+    val written = magnitude.toString()
+    val digits = StringBuilder(24)
+    var whole = 0
+    var leading = 0
+    var exponent = 0
+    var sign = 1
+    var fraction = false
+    var scaled = false
+    for (char in written) {
+        when {
+            char == '.' -> fraction = true
+            char == 'E' -> scaled = true
+            char == '-' -> sign = -1
+            scaled -> exponent = exponent * 10 + (char - '0')
+            else -> {
+                if (!fraction) whole++
+                if (digits.isEmpty() && char == '0') leading++ else digits.append(char)
+            }
+        }
+    }
+    while (digits.isNotEmpty() && digits[digits.length - 1] == '0') digits.setLength(digits.length - 1)
+    val k = digits.length
+    val n = whole + sign * exponent - leading
+    val out = StringBuilder(k + 8)
+    if (value < 0) out.append('-')
+    when {
+        n in k..21 -> {
+            out.append(digits)
+            repeat(n - k) { out.append('0') }
+        }
+        n in 1..21 -> out.append(digits, 0, n).append('.').append(digits, n, k)
+        n in -5..0 -> {
+            out.append("0.")
+            repeat(-n) { out.append('0') }
+            out.append(digits)
+        }
+        else -> {
+            val e = n - 1
+            out.append(digits[0])
+            if (k > 1) out.append('.').append(digits, 1, k)
+            out.append('e').append(if (e < 0) '-' else '+').append(Math.abs(e))
+        }
+    }
+    return out.toString()
+}
 
 /** Reads JSON as kotlinx does; objects at a depth share names, and a field spelled as the last object's there shares its node. */
 private class Parse(private val text: ByteArray) {

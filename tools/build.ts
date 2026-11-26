@@ -826,7 +826,6 @@ const C_SYMBOLS = [
   "cem_map",
   "cem_place",
   "cem_json_read",
-  "cem_json_write",
   "cem_buffer_free",
 ];
 const JNI_SYMBOLS = [
@@ -844,7 +843,6 @@ const JNI_SYMBOLS = [
   "fileImport",
   "fileFill",
   "jsonRead",
-  "jsonWrite",
   "close",
   "attach",
   "settle",

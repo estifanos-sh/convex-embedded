@@ -61,25 +61,36 @@ sealed interface Value {
   data object CommitTs : Value
 }
 
-/** A minted id: `<table>|<32 lowercase hex digits>`, which the value encoding writes as `Tag.ID`. */
+/**
+ * A minted id: `<table>|<36 lowercase hex digits>`, its sixteen bytes and then two check bytes, a
+ * Fletcher-16 of the table's UTF-8 and the bytes (`Minted` in `crates/value`), which the value
+ * encoding writes as `Tag.ID`.
+ */
 private object Minted {
-  const val SUFFIX = 33
+  const val DIGITS = 36
 
-  /** Where the table of the id `text` spells ends, or -1 for text of any other shape. */
+  /** Where the table of the id `text` spells ends, or -1 for text of any other shape or whose check fails. */
   fun split(text: String): Int {
-    val split = text.length - SUFFIX
+    val split = text.length - DIGITS - 1
     if (split <= 0 || text[split] != '|') return -1
     for (index in split + 1 until text.length) {
       val code = text[index]
       if (code < '0' || (code > '9' && code < 'a') || code > 'f') return -1
     }
-    return if (text.indexOf('|') == split) split else -1
+    if (text.indexOf('|') != split) return -1
+    val check = check(text.substring(0, split), pack(text, split))
+    for (index in 0 until 2) {
+      val from = split + 33 + index * 2
+      if ((nibble(text[from]) shl 4) or nibble(text[from + 1]) != check[index]) return -1
+    }
+    return split
   }
 
   fun text(table: String, bits: ByteArray): String {
-    val digits = CharArray(32)
-    for (index in 0 until 16) {
-      val byte = bits[index].toInt() and 0xff
+    val check = check(table, bits)
+    val digits = CharArray(DIGITS)
+    for (index in 0 until 18) {
+      val byte = if (index < 16) bits[index].toInt() and 0xff else check[index - 16]
       digits[index * 2] = HEX[byte ushr 4]
       digits[index * 2 + 1] = HEX[byte and 0xf]
     }
@@ -93,6 +104,16 @@ private object Minted {
       bits[index] = ((nibble(text[from]) shl 4) or nibble(text[from + 1])).toByte()
     }
     return bits
+  }
+
+  private fun check(table: String, bits: ByteArray): IntArray {
+    var low = 0
+    var high = 0
+    for (byte in table.toByteArray(Charsets.UTF_8) + bits) {
+      low = (low + (byte.toInt() and 0xff)) and 0xff
+      high = (high + low) and 0xff
+    }
+    return intArrayOf(low, high)
   }
 
   private fun nibble(code: Char): Int = if (code <= '9') code - '0' else code - 'a' + 10

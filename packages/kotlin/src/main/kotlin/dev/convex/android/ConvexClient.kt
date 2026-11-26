@@ -2,6 +2,7 @@ package dev.convex.android
 
 import android.content.Context
 import android.util.Log
+import dev.convex.embedded.wire.CallKind
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -14,6 +15,8 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.Contextual
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.modules.SerializersModule
 import kotlinx.serialization.modules.contextual
 import kotlinx.serialization.serializer
@@ -123,6 +126,19 @@ open class ConvexClient(
         )
 
     /**
+     * The result of the call [name] as the tree the application's decoder reads: the device's own
+     * answer read straight from its value encoding, or the JSON a client [ffiClientFactory] made
+     * answers.
+     */
+    @PublishedApi
+    internal suspend fun result(kind: CallKind, name: String, args: Map<String, Any?>?): JsonElement {
+        val encoded = args?.mapValues { it.value.toJsonElement().toString() } ?: mapOf()
+        val client = ffiClient
+        if (client is MobileConvexClient) return client.run(kind, name, encoded)
+        return jsonApi.parseToJsonElement(if (kind == CallKind.Mutation) client.mutation(name, encoded) else client.action(name, encoded))
+    }
+
+    /**
      * A [Flow] of [WebSocketState].
      *
      * Will change states as the underlying state of the WebSocket connection to Convex changes.
@@ -194,10 +210,9 @@ open class ConvexClient(
      */
     suspend inline fun <reified T> action(name: String, args: Map<String, Any?>? = null): T {
         try {
-            val jsonData = ffiClient.action(name,
-                args?.mapValues { it.value.toJsonElement().toString() } ?: mapOf())
+            val result = result(CallKind.Action, name, args)
             try {
-                return jsonApi.decodeFromString<T>(jsonData)
+                return jsonApi.decodeFromJsonElement<T>(result)
             } catch (e: Throwable) {
                 throw InternalError(
                     "Failed to decode JSON, ensure you're using types compatible with Convex in your return value",
@@ -245,10 +260,9 @@ open class ConvexClient(
      */
     suspend inline fun <reified T> mutation(name: String, args: Map<String, Any?>? = null): T {
         try {
-            val jsonData = ffiClient.mutation(name,
-                args?.mapValues { it.value.toJsonElement().toString() } ?: mapOf())
+            val result = result(CallKind.Mutation, name, args)
             try {
-                return jsonApi.decodeFromString<T>(jsonData)
+                return jsonApi.decodeFromJsonElement<T>(result)
             } catch (e: Throwable) {
                 throw InternalError(
                     "Failed to decode JSON, ensure you're using types compatible with Convex in your return value",

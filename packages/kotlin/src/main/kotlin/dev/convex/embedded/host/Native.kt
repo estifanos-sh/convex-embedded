@@ -62,9 +62,6 @@ internal object Native {
   /** The value encoding of the Convex value the Convex JSON `text` spells. */
   external fun jsonRead(text: String): ByteArray
 
-  /** The UTF-8 of the Convex JSON text of the value `bytes` encodes. */
-  external fun jsonWrite(bytes: ByteArray): ByteArray
-
   /**
    * Opens the store at `path` under `key`, read from its slot and copied before this returns, its
    * effects reaching `performer`; `settled` receives its handle.

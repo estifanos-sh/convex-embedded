@@ -113,9 +113,3 @@ fn dial(deployment: &str, header: String) -> Option<String> {
 fn json_read(text: &str) -> BridgeResult<Vec<u8>> {
     Ok(storage::json::value(text).map_err(Failure::from)?.encode())
 }
-
-/// The Convex JSON of the value `bytes` encodes: how a native SDK hands an answer to the
-/// application's decoder, as Convex's own clients do.
-fn json_write(bytes: &[u8]) -> BridgeResult<String> {
-    Ok(storage::json::encoded(bytes).map_err(Failure::from)?)
-}

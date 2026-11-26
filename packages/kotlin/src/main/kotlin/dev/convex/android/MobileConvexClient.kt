@@ -136,21 +136,21 @@ class MobileConvexClient(
 
     /** Runs the query [name] once, on the device or the deployment where it is placed. */
     override suspend fun query(name: String, args: Map<String, String>): String =
-        run(CallKind.Query, name, args)
+        run(CallKind.Query, name, args).json(64)
 
     /**
      * Runs the mutation [name]: a replicated or device-only one answers once committed to the
      * store's file, online or offline; a plain Convex one once the deployment answers.
      */
     override suspend fun mutation(name: String, args: Map<String, String>): String =
-        run(CallKind.Mutation, name, args)
+        run(CallKind.Mutation, name, args).json(64)
 
     /**
      * Runs the action [name]: a device-only one on the device, a Convex one on the deployment, once,
      * failing `EMBEDDED_OFFLINE` when it cannot be reached.
      */
     override suspend fun action(name: String, args: Map<String, String>): String =
-        run(CallKind.Action, name, args)
+        run(CallKind.Action, name, args).json(64)
 
     /**
      * Holds the query [name] for [subscriber]: online, its first result is the deployment's copy,
@@ -257,7 +257,8 @@ class MobileConvexClient(
         }
     }
 
-    private suspend fun run(kind: CallKind, name: String, args: Map<String, String>): String {
+    /** The result of the call [name], read into the tree the application's decoder reads. */
+    internal suspend fun run(kind: CallKind, name: String, args: Map<String, String>): JsonElement {
         val landed = if (kind == CallKind.Mutation) handed.make() else null
         var opened = false
         try {
@@ -298,7 +299,7 @@ class MobileConvexClient(
                 val node = held?.let(publication::landing)
                 if (node != null) {
                     memo.replay(node.landing)
-                    return landed(node.tree, null, publication)
+                    return landed(node.tree, publication)
                 }
                 if (!waiting) unheld()
                 waiting = true
@@ -310,7 +311,7 @@ class MobileConvexClient(
                     answer is CoreAnswer.Returned -> {
                         val whole = publication.whole(answer.value)
                         memo = Memo()
-                        landed(whole.tree, if (subscriber is TypedSubscriber) null else String(whole.json, Charsets.UTF_8), publication)
+                        landed(whole, publication)
                     }
                     answer is CoreAnswer.Threw -> deliver(failed(answer.failure))
                     answer is CoreAnswer.Failed -> deliver(Held.Error(text(answer.failure), null, answer.failure.code, answer.failure.refusal))
@@ -323,9 +324,9 @@ class MobileConvexClient(
             }
         }
 
-        private fun landed(node: JsonElement, json: String?, publication: Publication): () -> Unit {
+        private fun landed(node: JsonElement, publication: Publication): () -> Unit {
             tree = node
-            val typed = subscriber as? TypedSubscriber ?: return deliver(Held.Data((json ?: publication.json(node, spelled)).also { spelled = it.length }))
+            val typed = subscriber as? TypedSubscriber ?: return deliver(Held.Data(publication.json(node, spelled).also { spelled = it.length }))
             return typed.decoded(node, memo)
         }
 
@@ -366,8 +367,8 @@ class MobileConvexClient(
             }
         }
 
-        /** The Convex JSON of the value `bytes` encodes, written by the core. */
-        fun json(bytes: ByteArray): String = String(Native.jsonWrite(bytes), Charsets.UTF_8)
+        /** The Convex JSON of the value `bytes` encodes. */
+        fun json(bytes: ByteArray): String = values(bytes).json(bytes.size + (bytes.size shr 1))
 
         fun json(value: Value): String = json(Writer().also { it.value(value) }.finish())
 
@@ -385,9 +386,9 @@ class MobileConvexClient(
             return Held.Error((data as? Value.Str)?.value ?: json, json)
         }
 
-        fun value(answer: CoreAnswer): String =
+        fun value(answer: CoreAnswer): JsonElement =
             when (answer) {
-                is CoreAnswer.Returned -> json(answer.value)
+                is CoreAnswer.Returned -> values(answer.value)
                 is CoreAnswer.Threw -> throw exception(failed(answer.failure))
                 is CoreAnswer.Left ->
                     throw coded("EMBEDDED_RUNTIME", "The store moved to another identity partition while this work ran; it was not applied.")
