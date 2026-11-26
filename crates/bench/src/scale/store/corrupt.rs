@@ -9,9 +9,9 @@ use super::{applied, io, notes, put, upload};
 #[derive(Clone, Copy)]
 pub(in super::super) enum Flaw {
     Block,
+    /// A frame of the outbox's current file of calls with frames after it.
     Frame,
-    /// The salt a run's first frame carries, a frame after it vouching for it.
-    Salt,
+    /// The outbox's last frame.
     Tail,
     Arena,
 }
@@ -77,10 +77,35 @@ pub(super) fn flip(file: &str, bytes: &mut [u8], at: usize) -> Result<(), Storag
 }
 
 pub(super) const SLOT: usize = 4096;
-/// A log frame's header: its length, sequence and the sync it records, then its log's salt when
-/// the sync's top bit is set (docs/spec/storage/cipher.md, Nonce).
-pub(super) const FRAMED: usize = 20;
-pub(super) const CARRIES: u64 = 1 << 63;
+
+/// The current file of calls beside the store at `path`, the one whose header names the later
+/// epoch, and where each of its frames starts (docs/spec/storage/outbox.md, Version and Frame).
+fn calls(path: &str) -> Result<(String, Vec<u8>, Vec<usize>), StorageError> {
+    let epoch = |bytes: &[u8]| {
+        bytes
+            .get(12..20)
+            .and_then(|word| <[u8; 8]>::try_from(word).ok())
+            .map(u64::from_be_bytes)
+    };
+    let (file, bytes) = (0..2)
+        .map(|at| format!("{path}-outbox-{at}"))
+        .filter_map(|file| std::fs::read(&file).ok().map(|bytes| (file, bytes)))
+        .filter(|(_, bytes)| epoch(bytes).is_some())
+        .max_by_key(|(_, bytes)| epoch(bytes))
+        .ok_or_else(|| StorageError::Invariant("the image holds no file of calls".to_owned()))?;
+    let mut frames = Vec::new();
+    let mut at = storage::FRAMES;
+    while let Some(length) = bytes
+        .get(at..at + 4)
+        .and_then(|length| <[u8; 4]>::try_from(length).ok())
+        .map(u32::from_be_bytes)
+        .filter(|&length| length > 0)
+    {
+        frames.push(at);
+        at += 4 + lsm::NONCE + length as usize + lsm::TAG;
+    }
+    Ok((file, bytes, frames))
+}
 
 pub(super) fn arena(path: &str) -> Result<(), StorageError> {
     for name in ["store.blob.0", "store.blob.1"] {
@@ -129,7 +154,7 @@ pub(super) fn damage(
     flaw: Flaw,
     image: &str,
 ) -> Result<String, StorageError> {
-    let path = if matches!(flaw, Flaw::Frame | Flaw::Salt | Flaw::Tail) {
+    let path = if matches!(flaw, Flaw::Frame | Flaw::Tail) {
         let image = fresh(dir, image);
         for entry in std::fs::read_dir(Path::new(written).parent().unwrap_or(dir))
             .map_err(|error| io(&error))?
@@ -149,54 +174,14 @@ pub(super) fn damage(
     };
     drop(store);
     match flaw {
-        Flaw::Frame | Flaw::Salt | Flaw::Tail => {
-            let logs = slots(&path, "store.log.");
-            let (file, mut bytes) = logs
-                .iter()
-                .map(|log| std::fs::read(log).map(|bytes| (log.clone(), bytes)))
-                .filter_map(Result::ok)
-                .max_by_key(|(_, bytes)| bytes.len())
-                .ok_or_else(|| StorageError::Invariant("the image holds no log".to_owned()))?;
-            let word = |at: usize| {
-                bytes
-                    .get(at..at + 8)
-                    .and_then(|word| <[u8; 8]>::try_from(word).ok())
-                    .map_or_default(u64::from_le_bytes)
-            };
-            let mut frames = Vec::new();
-            let mut at = SLOT;
-            while let Some(len) = bytes
-                .get(at..at + 4)
-                .and_then(|len| <[u8; 4]>::try_from(len).ok())
-                .map(u32::from_le_bytes)
-                .filter(|&len| len > 0)
-            {
-                let synced = word(at + 12);
-                let head = FRAMED + if synced & CARRIES == 0 { 0 } else { lsm::NONCE };
-                frames.push((at, word(at + 4), synced & !CARRIES, head));
-                at += head + len as usize + lsm::TAG;
+        Flaw::Frame | Flaw::Tail => {
+            let (file, mut bytes, frames) = calls(&path)?;
+            let target = match flaw {
+                Flaw::Tail => frames.last(),
+                _ => frames.get(frames.len() / 2),
             }
-            let vouched: Vec<&(usize, u64, u64, usize)> = frames
-                .windows(2)
-                .filter(|pair| pair[1].2 > pair[0].1)
-                .map(|pair| &pair[0])
-                .collect();
-            let (target, into) = match flaw {
-                Flaw::Tail => (frames.last(), None),
-                Flaw::Salt => (
-                    frames.iter().find(|frame| {
-                        frame.3 > FRAMED
-                            && frames
-                                .iter()
-                                .any(|later| later.1 > frame.1 && later.2 > frame.1)
-                    }),
-                    Some(FRAMED),
-                ),
-                _ => (vouched.get(vouched.len() / 2).copied(), None),
-            };
-            let target = target
-                .ok_or_else(|| StorageError::Invariant("the log holds no frame".to_owned()))?;
-            flip(&file, &mut bytes, target.0 + into.unwrap_or(target.3))?;
+            .ok_or_else(|| StorageError::Invariant("the outbox holds no frame".to_owned()))?;
+            flip(&file, &mut bytes, target + 4 + lsm::NONCE)?;
         }
         Flaw::Arena => arena(&path)?,
         Flaw::Block => {}
@@ -219,7 +204,6 @@ pub(super) fn keyed(
 }
 
 /// The core's close and reopen of an ended instance, played with the instance still held.
-#[expect(clippy::too_many_lines, reason = "one harness, its flaws in one table")]
 pub(in super::super) fn corrupt(
     dir: &Path,
     n: usize,
@@ -228,7 +212,6 @@ pub(in super::super) fn corrupt(
     let label = match flaw {
         Flaw::Block => "block",
         Flaw::Frame => "frame",
-        Flaw::Salt => "salt",
         Flaw::Tail => "tail",
         Flaw::Arena => "arena",
     };
@@ -273,7 +256,7 @@ pub(in super::super) fn corrupt(
             store.outbox().carry().err()
         }
         Flaw::Arena => chunk(&store, content).err(),
-        Flaw::Frame | Flaw::Salt | Flaw::Tail => None,
+        Flaw::Frame | Flaw::Tail => None,
     };
     if let Some(error) = met {
         answered = Some(error.code());

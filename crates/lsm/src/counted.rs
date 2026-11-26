@@ -391,3 +391,50 @@ impl Aead {
         (drawn + repeated, repeated)
     }
 }
+
+/// What transactions touch, for the bench alone: while [`Touched::record`] holds, the key of every
+/// point read and of every staged write or deletion, in the order made.
+pub struct Touched {
+    keys: std::sync::Mutex<Option<Keys>>,
+}
+
+/// The keys [`Touched`] holds, each with how it was touched.
+pub type Keys = Vec<(Touch, Vec<u8>)>;
+
+/// How a transaction touched a key.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum Touch {
+    Read,
+    Write,
+}
+
+pub static TOUCHED: Touched = Touched {
+    keys: std::sync::Mutex::new(None),
+};
+
+impl Touched {
+    pub(crate) fn touch(&self, touch: Touch, key: &[u8]) {
+        if let Ok(mut keys) = self.keys.lock()
+            && let Some(keys) = keys.as_mut()
+        {
+            keys.push((touch, key.to_vec()));
+        }
+    }
+
+    /// Starts recording, the record emptied.
+    pub fn record(&self) {
+        if let Ok(mut keys) = self.keys.lock() {
+            *keys = Some(Vec::new());
+        }
+    }
+
+    /// What was recorded since [`Self::record`], recording stopped.
+    #[must_use]
+    pub fn take(&self) -> Keys {
+        self.keys
+            .lock()
+            .ok()
+            .and_then(|mut keys| keys.take())
+            .unwrap_or_default()
+    }
+}

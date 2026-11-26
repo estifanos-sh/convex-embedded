@@ -83,13 +83,6 @@ impl Engine {
         Self::clears(state).is_some() || Self::clear_freezes(state) || Self::clear_due(state)
     }
 
-    /// Whether the live log holds less than a step of zeros past its last frame: the step that
-    /// finds it so writes another step of them, so commits land in bytes the file already holds
-    /// between one and two steps ahead. The zeros are a step's work but no commit's debt.
-    pub(super) fn reserving(state: &State) -> bool {
-        state.phase == Phase::Open && state.log.ahead() < STEP as u64
-    }
-
     /// Bytes of work due by the time the log reaches its backlog: the frozen log's fold and the
     /// merges under way or called for. The fold a log past its backlog calls for is the next
     /// log's commits' to owe.
@@ -151,12 +144,12 @@ impl Engine {
     /// The segments and merge outputs a fold may add to: the option's bound, raised to three per
     /// level of the store (its levels, those the folds landing during its largest merge make,
     /// and the merges' outputs), so a fold never waits on a merge that grows with the store; and
-    /// within what the files hold beside the manifest, both logs and a spare one, a fold's segment
-    /// and the files the owner reserved.
+    /// within what the files hold beside the manifest, a fold's segment and the files the owner
+    /// reserved, its journal's among them.
     pub(crate) fn bound(&self, state: &State) -> usize {
         let wanted = self.options.files.max(4 * self.levels(state) + 2);
         self.io.capacity().map_or(wanted, |capacity| {
-            wanted.min(capacity.saturating_sub(5 + self.options.reserved))
+            wanted.min(capacity.saturating_sub(2 + self.options.reserved))
         })
     }
 

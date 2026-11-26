@@ -1,7 +1,9 @@
 //! A field's first state, its flush and its open.
 
 use crate::error::StorageError;
-use crate::held::flush::{Doc, Flush, Stored, Writing, mapped, shape, unmapped, unshape};
+use crate::held::flush::{
+    Doc, Flush, Stored, Writing, laid, mapped, relaid, shape, unlaid, unmapped, unshape,
+};
 use crate::held::record::{Dot, Mutation};
 use crate::held::view::lost;
 use rustc_hash::FxHashMap;
@@ -38,6 +40,7 @@ impl Containers {
             )?;
         }
         field.unsaved_shapes = (0..field.head.len()).collect();
+        field.unsaved_directories = (0..field.head.len()).collect();
         Ok(field)
     }
 
@@ -103,6 +106,9 @@ impl Containers {
                 chunks.retain(|inc, _| router.holds(*inc));
             }
             self.unsaved_shapes.insert(at);
+            if relaid(&was.directory, &head.directory) {
+                self.unsaved_directories.insert(at);
+            }
             let content = *self.contents.get(at).ok_or_else(|| lost("container"))?;
             landing.keep(at, content, was, head, &touched);
         }
@@ -214,6 +220,7 @@ impl Containers {
     pub fn flushed(&self) -> bool {
         self.unsaved_docs.is_empty()
             && self.unsaved_shapes.is_empty()
+            && self.unsaved_directories.is_empty()
             && self.unsaved_records.is_empty()
             && self.unsaved_maps.is_empty()
     }
@@ -237,8 +244,14 @@ impl Containers {
                 ordinal(at)?,
                 Doc::Container,
                 0,
-                Some(shape(&docs.router, &docs.index, &docs.directory)?),
+                Some(shape(&docs.router, &docs.index)?),
             ));
+        }
+        for at in std::mem::take(&mut self.unsaved_directories) {
+            let docs = self.head.get(at).ok_or_else(|| lost("container"))?;
+            flush
+                .docs
+                .push((ordinal(at)?, Doc::Directory, 0, Some(laid(&docs.directory))));
         }
         for (at, doc, number) in std::mem::take(&mut self.unsaved_docs) {
             let docs = self.head.get(at).ok_or_else(|| lost("container"))?;
@@ -258,7 +271,9 @@ impl Containers {
                         .map_err(crate::fields::engine)?,
                 )],
                 Doc::Slots => vec![(doc, number, docs.slots.get(&number).map(Slots::encode))],
-                Doc::Map | Doc::Container | Doc::Page => vec![(doc, number, None)],
+                Doc::Map | Doc::Container | Doc::Page | Doc::Directory => {
+                    vec![(doc, number, None)]
+                }
             };
             let at = ordinal(at)?;
             flush.docs.extend(
@@ -306,9 +321,8 @@ impl Containers {
             let unread = |refusal: Refusal| crate::held::flush::unread("a held doc", &refusal);
             let held = pages.get(at).ok_or_else(|| lost("container"))?;
             match doc {
-                Doc::Container => {
-                    (docs.router, docs.index, docs.directory) = unshape(bytes)?;
-                }
+                Doc::Container => (docs.router, docs.index) = unshape(bytes)?,
+                Doc::Directory => docs.directory = unlaid(bytes)?,
                 Doc::Chunk if matches!(content, Content::List | Content::Tree) => {
                     let chunk = field
                         .paged
@@ -347,6 +361,7 @@ impl Containers {
             }
         }
         field.unsaved_shapes.clear();
+        field.unsaved_directories.clear();
         field.stale = true;
         Ok(field)
     }

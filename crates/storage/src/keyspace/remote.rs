@@ -121,7 +121,7 @@ impl Keys<'_> {
         watermark: &str,
         row: &Watermark,
     ) -> Result<(), StorageError> {
-        self.remote_delete(identity, watermark)?;
+        self.remote_unqueue(identity, watermark)?;
         if row.queued {
             let entry = self.envelope_key(identity, row.commit_seq, watermark)?;
             let queue = self.envelopes(identity)?;
@@ -138,6 +138,14 @@ impl Keys<'_> {
         identity: &str,
         watermark: &str,
     ) -> Result<(), StorageError> {
+        self.remote_unqueue(identity, watermark)?;
+        let key = self.watermark_key(identity, watermark)?.into_bytes();
+        self.delete(key);
+        Ok(())
+    }
+
+    /// Takes the watermark `watermark` out of the queue of pushes, if it is queued.
+    fn remote_unqueue(&mut self, identity: &str, watermark: &str) -> Result<(), StorageError> {
         if let Some(held) = self.remote_read(identity, watermark)?
             && held.queued
         {
@@ -146,8 +154,6 @@ impl Keys<'_> {
             self.queue_delete(&queue, entry)?;
             self.count_add(identity, Count::Envelopes, -1)?;
         }
-        let key = self.watermark_key(identity, watermark)?.into_bytes();
-        self.delete(key);
         Ok(())
     }
 

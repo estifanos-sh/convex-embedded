@@ -1,4 +1,6 @@
-use super::{ORIGIN_FLAGS_NONE, OriginKind, RowHead, StorageError, Txn, origin_key, push_encode};
+use super::{
+    FxHashSet, ORIGIN_FLAGS_NONE, OriginKind, RowHead, StorageError, Txn, origin_key, push_encode,
+};
 use crate::push::{Image, Push, Runtime, Unset};
 use crate::types::{Origin, OriginRecord};
 use value::{Object, Value};
@@ -240,6 +242,11 @@ impl Txn<'_> {
             at
         };
         push.runtime_at = u32::try_from(at).map_err(|_| unheld())?;
+        let minted: FxHashSet<(&str, &str)> = push
+            .inserts
+            .iter()
+            .map(|insert| (insert.table.as_str(), insert.local_id.as_str()))
+            .collect();
         let mut unset = Vec::new();
         for (at, image) in push.after_images.iter_mut().enumerate() {
             let Image::Value {
@@ -253,7 +260,12 @@ impl Txn<'_> {
             };
             let key = origin_key(&[table.as_bytes(), row_id.as_bytes()]);
             let whole = std::mem::replace(value, Value::Object(Object::new()));
-            match self.queued_base_read(&key)? {
+            let base = if minted.contains(&(table.as_str(), row_id.as_str())) {
+                None
+            } else {
+                self.queued_base_read(&key)?
+            };
+            match base {
                 None if matches!(whole, Value::Object(_)) => {
                     self.origin_record_put(&key, &Origin::QueuedBase(whole))?;
                 }

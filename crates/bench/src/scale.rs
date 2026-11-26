@@ -447,6 +447,10 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             verdict(refs::run(dir), "a refs gate is not held")
         }),
         #[cfg(not(target_arch = "wasm32"))]
+        Some("commit") => stores(args, &|dir| {
+            verdict(store::commit(dir), "a commit gate is not flat")
+        }),
+        #[cfg(not(target_arch = "wasm32"))]
         Some("bytes") => stores(args, &|dir| {
             verdict(store::bytes(dir), "a bytes gate is not flat")
         }),

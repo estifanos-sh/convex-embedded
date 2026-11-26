@@ -37,7 +37,9 @@ pub use call::Controls;
 pub use call::{ROW_BOUND, Sweep};
 pub use containers::{Containers, Docs, Draft, Folds, Head};
 pub use field::{Field, Recorded};
-pub use flush::{Doc, Flush, Stored, Unsaved, Writing, mapped, shape, unmapped, unshape};
+pub use flush::{
+    Doc, Flush, Stored, Unsaved, Writing, laid, mapped, relaid, shape, unlaid, unmapped, unshape,
+};
 pub use record::{
     Anchor, Delete, Dot, Insert, Mutation, Pair, Phase, Place, Record, Target, Version,
 };

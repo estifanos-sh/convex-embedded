@@ -2333,6 +2333,9 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("sealed") => Some(sealed(100)),
         Some("grown") => Some(grown(1_000)),
         Some("unread") => Some(unread_page(10)),
+        Some("corrupt") => Some(super::corrupt::run(
+            &std::env::temp_dir().join("device-harness"),
+        )),
         _ => None,
     };
     if let Some(alone) = alone {

@@ -36,6 +36,9 @@
 //!   engine's scans step onto.
 //! - `churn` (B3): `n` scheduled jobs run to the end and past Convex's retention of a finished job,
 //!   counted in the bytes the store holds.
+//! - `commit` (D2, S3): a replicated insert, and a patch of a queued row, counted in the point
+//!   reads and writes the commit made by keyspace, its allocations and the bytes its files took.
+//!   Alone as `scale commit <dir>`.
 //! - `uploads`: the next upload claimed past a walk's place once the walk holds the `n` before it,
 //!   as a drain holds those the deployment refused, counted in the entries stepped onto.
 
@@ -51,11 +54,13 @@ use value::Object;
 use crate::HEAP;
 use crate::fixture::fresh;
 
+mod commit;
 mod corrupt;
 mod cut;
 mod damage;
 mod kept;
 mod notes;
+pub(crate) use commit::commit;
 pub(super) use corrupt::{Flaw, Recovery, corrupt};
 pub(super) use cut::{cut_held, cut_sent, foreign, resumed};
 use damage::{applied, io, local, newer, reopen, requeued, unanswered};
@@ -304,7 +309,9 @@ fn nested(dir: &Path, n: usize) -> Result<u64, StorageError> {
 /// Every gate group `store` runs, in its order; `reverse` runs them last to first, so each one's
 /// lines can be shown not to depend on what ran before it in the process.
 pub(crate) fn run(dir: &Path, reverse: bool) -> Result<(), StorageError> {
-    let mut groups: [&Group<'_>; 6] = [&plans, &counts, &settles, &queues, &bytes, &sessions];
+    let mut groups: [&Group<'_>; 7] = [
+        &plans, &counts, &settles, &queues, &bytes, &sessions, &commit,
+    ];
     if reverse {
         groups.reverse();
     }

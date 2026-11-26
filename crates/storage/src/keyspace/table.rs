@@ -635,33 +635,38 @@ impl Keys<'_> {
             usize::MAX,
             &mut |fields, value| {
                 let key = fields.rest().to_vec();
-                let label = match key.first() {
-                    Some(&TABLES) => {
-                        let mut fields = Fields::new(&key, 1);
-                        fields.ordinal()?;
-                        let tag = fields.tag()?;
-                        Table::FROZEN
-                            .iter()
-                            .chain(&Table::GENERATION)
-                            .find(|table| **table as u8 == tag)
-                            .map_or_else(|| format!("table {tag}"), |table| format!("{table:?}"))
-                    }
-                    Some(&super::documents::DOCUMENTS) => {
-                        let mut fields = Fields::new(&key, 1);
-                        fields.ordinal()?;
-                        fields.ordinal()?;
-                        fields.ordinal()?;
-                        super::documents::Documents::space(fields.tag()?)
-                    }
-                    Some(&super::names::NAMES) => "Names".to_owned(),
-                    Some(&super::marks::MARKS) => "Marks".to_owned(),
-                    Some(space) => format!("space {space:#x}"),
-                    None => "empty".to_owned(),
-                };
-                out.push((label, key, value.to_vec()));
+                out.push((label(&key)?, key, value.to_vec()));
                 Ok(true)
             },
         )?;
         Ok(out)
     }
+}
+
+/// The keyspace `key` lies in, or its table under [`TABLES`].
+#[cfg(feature = "bench")]
+pub(crate) fn label(key: &[u8]) -> Result<String, StorageError> {
+    Ok(match key.first() {
+        Some(&TABLES) => {
+            let mut fields = Fields::new(key, 1);
+            fields.ordinal()?;
+            let tag = fields.tag()?;
+            Table::FROZEN
+                .iter()
+                .chain(&Table::GENERATION)
+                .find(|table| **table as u8 == tag)
+                .map_or_else(|| format!("table {tag}"), |table| format!("{table:?}"))
+        }
+        Some(&super::documents::DOCUMENTS) => {
+            let mut fields = Fields::new(key, 1);
+            fields.ordinal()?;
+            fields.ordinal()?;
+            fields.ordinal()?;
+            super::documents::Documents::space(fields.tag()?)
+        }
+        Some(&super::names::NAMES) => "Names".to_owned(),
+        Some(&super::marks::MARKS) => "Marks".to_owned(),
+        Some(space) => format!("space {space:#x}"),
+        None => "empty".to_owned(),
+    })
 }

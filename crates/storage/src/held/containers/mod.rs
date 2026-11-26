@@ -567,6 +567,8 @@ pub struct Containers {
     /// container's shape, each record.
     unsaved_docs: BTreeSet<(usize, Doc, Inc)>,
     unsaved_shapes: BTreeSet<usize>,
+    /// Each container whose directory a fold laid out anew.
+    unsaved_directories: BTreeSet<usize>,
     unsaved_records: BTreeSet<Dot>,
     unsaved_maps: Vec<(usize, Map)>,
     /// The pages the store holds of each list chunk and index chunk.
@@ -683,6 +685,7 @@ impl Containers {
             folds: Box::default(),
             unsaved_docs: BTreeSet::new(),
             unsaved_shapes: (0..head_len).collect(),
+            unsaved_directories: (0..head_len).collect(),
             unsaved_records: BTreeSet::new(),
             unsaved_maps: Vec::new(),
             paged: Paged::default(),

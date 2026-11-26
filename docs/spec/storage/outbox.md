@@ -175,8 +175,8 @@ names (its frozen log's while a fold is under way), retired by the publish that 
 it folded into, every batch once a clear empties the log, and every batch of a store other than the
 file's last store record. A freeze orders the outbox before the manifest naming the next log
 (storage/durability.md, Order), so no manifest names a first batch a power cut can take from the
-outbox. Dead batches and store records count as dead bytes, which a compaction reclaims (Compact),
-as the log's recycled file is written over (storage/maintenance.md, Recycle).
+outbox. Dead batches and store records count as dead bytes, which a compaction reclaims (Compact;
+storage/maintenance.md, Recycle).
 
 ## Framed
 

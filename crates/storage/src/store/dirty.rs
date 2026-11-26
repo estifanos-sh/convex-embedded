@@ -91,15 +91,16 @@ impl Txn<'_> {
     ) -> Result<(), StorageError> {
         self.commit_seq_note(commit_seq);
         let identity = self.identity_key.read();
-        let mut base = if fresh {
-            None
-        } else {
-            let head = self.remote_doc_read(&row.table, &row.document_id)?;
-            Some(Base {
-                server_document_id: head.as_ref().map(|head| head.server_document_id.clone()),
-                projection_hash: head.and_then(|head| head.server_base),
-            })
-        };
+        if fresh {
+            return self
+                .driver
+                .keys(&mut |keys| keys.dirty_minted(&identity, row, op, commit_seq, now_ms));
+        }
+        let head = self.remote_doc_read(&row.table, &row.document_id)?;
+        let mut base = Some(Base {
+            server_document_id: head.as_ref().map(|head| head.server_document_id.clone()),
+            projection_hash: head.and_then(|head| head.server_base),
+        });
         self.driver.keys(&mut |keys| {
             keys.dirty_write(&identity, row, op, commit_seq, now_ms, None, base.take())
         })

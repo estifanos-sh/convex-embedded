@@ -249,8 +249,6 @@ pub(crate) struct State {
     /// The stamp of the last operation applied: each operation of a commit takes the next.
     stamp: u64,
     pub(crate) log: Log,
-    /// docs/spec/storage/maintenance.md, Recycle: the last folded log's file and generation.
-    spare: Option<(u64, Log)>,
     slots: Slots,
     pub(crate) manifest: Manifest,
     pub(crate) ended: bool,
@@ -278,13 +276,12 @@ pub(crate) struct State {
 
 impl Engine {
     /// Deletes every file the store named `name` keeps in `io`. The manifest goes first, so a
-    /// delete cut short leaves an empty store whose open collects the logs and segments left.
+    /// delete cut short leaves an empty store whose open collects the segments left.
     pub fn delete(io: &dyn Io, name: &str) -> Result<(), Error> {
         io.delete(&format!("{name}.manifest"))?;
         let segments = format!("{name}.segment.");
-        let logs = format!("{name}.log.");
         for file in io.names()? {
-            if file.starts_with(&segments) || file.starts_with(&logs) {
+            if file.starts_with(&segments) {
                 io.delete(&file)?;
             }
         }
@@ -298,10 +295,25 @@ impl Engine {
     }
 
     /// Opens the store named `name`: its newest manifest, the segments it names, and the valid
-    /// prefix of its log, under the bench's one key.
+    /// prefix of its journal, under the bench's one key.
     #[cfg(feature = "bench")]
     pub fn open(io: Arc<dyn Io>, name: &str) -> Result<Self, Error> {
-        Self::open_with(io, name, Options::default(), &crate::cipher::bench(), None)
+        Self::spooled(io, name, Options::default())
+    }
+
+    /// Opens the store named `name` to run by `options` under the bench's one key, its commits in
+    /// a [`crate::Spool`], a file of `io`'s beside those `options.reserved` keeps.
+    #[cfg(feature = "bench")]
+    pub fn spooled(io: Arc<dyn Io>, name: &str, options: Options) -> Result<Self, Error> {
+        let journal: Arc<dyn Journal> = Arc::new(crate::Spool::open(
+            io.as_ref(),
+            &format!("{name}.log.spool"),
+        )?);
+        let options = Options {
+            reserved: options.reserved + 1,
+            ..options
+        };
+        Self::open_with(io, name, options, &crate::cipher::bench(), &journal)
     }
 
     /// The manifest of the store named `name` and the cipher it is sealed under, a new store's
@@ -322,14 +334,14 @@ impl Engine {
     }
 
     /// Opens the store named `name` to run by `options`, sealed under `key`, its commits in
-    /// `journal` when one is given and otherwise in log files of its own. A store whose manifest
-    /// `key` does not open is refused, corrupt, before any other file is read.
+    /// `journal`. A store whose manifest `key` does not open is refused, corrupt, before any
+    /// other file is read.
     pub fn open_with(
         io: Arc<dyn Io>,
         name: &str,
         options: Options,
         key: &Key,
-        journal: Option<Arc<dyn Journal>>,
+        journal: &Arc<dyn Journal>,
     ) -> Result<Self, Error> {
         let (slots, manifest, cipher) = Self::keyed(io.as_ref(), name, key)?;
         let cache = Arc::new(Cache::new(options.cache));
@@ -339,10 +351,7 @@ impl Engine {
             .map(|id| Segment::open(io.as_ref(), name, *id, &cache, &cipher).map(Arc::new))
             .collect::<Result<Arc<[_]>, _>>()?;
         let mut stamp = 0;
-        let (frozen, live, mut log) = match journal {
-            Some(journal) => Self::journaled(&journal, &manifest, &cipher, &mut stamp)?,
-            None => Self::logged(io.as_ref(), name, &manifest, &cipher, &mut stamp)?,
-        };
+        let (frozen, live, mut log) = Self::journaled(journal, &manifest, &mut stamp)?;
         if let Some(frozen) = frozen.as_ref().and_then(|frozen| frozen.log.as_ref()) {
             log.inherit(frozen);
         }
@@ -358,7 +367,6 @@ impl Engine {
             retired: Vec::new(),
             stamp,
             log,
-            spare: None,
             slots,
             manifest,
             ended: false,
@@ -395,41 +403,6 @@ impl Engine {
         })
     }
 
-    /// The frozen and live logs of `manifest` in files of their own, replayed.
-    fn logged(
-        io: &dyn Io,
-        name: &str,
-        manifest: &Manifest,
-        cipher: &Arc<Cipher>,
-        stamp: &mut u64,
-    ) -> Result<(Option<Frozen>, Mem, Log), Error> {
-        let frozen = manifest
-            .frozen
-            .map(|(generation, first)| {
-                let mut mem = Mem::default();
-                Log::open(io, &Log::name(name, generation), first, cipher, &mut |op| {
-                    Self::replay(&mut mem, op, stamp);
-                })
-                .map(|log| Frozen {
-                    left: mem.memtable.work(),
-                    log: Some(log),
-                    mem,
-                    generation,
-                    taken: 0,
-                })
-            })
-            .transpose()?;
-        let mut live = Mem::default();
-        let log = Log::open(
-            io,
-            &Log::name(name, manifest.generation),
-            manifest.first,
-            cipher,
-            &mut |op| Self::replay(&mut live, op, stamp),
-        )?;
-        Ok((frozen, live, log))
-    }
-
     /// The frozen and live logs of `manifest` as spans of `journal`'s batches, replayed: the
     /// batches from the frozen log's first on, each one sequence past the one before; a batch
     /// out of that order, or a store needing a batch the journal no longer holds, is the store's
@@ -437,7 +410,6 @@ impl Engine {
     fn journaled(
         journal: &Arc<dyn Journal>,
         manifest: &Manifest,
-        cipher: &Arc<Cipher>,
         stamp: &mut u64,
     ) -> Result<(Option<Frozen>, Mem, Log), Error> {
         let from = manifest.frozen.map_or(manifest.first, |(_, first)| first);
@@ -490,13 +462,12 @@ impl Engine {
                 journal,
                 manifest.store,
                 (manifest.first, bytes, durable),
-                cipher,
             )),
             mem,
             generation,
             taken: 0,
         });
-        let log = Log::journaled(journal, manifest.store, (next, live_bytes, durable), cipher);
+        let log = Log::journaled(journal, manifest.store, (next, live_bytes, durable));
         Ok((frozen, live, log))
     }
 
@@ -589,20 +560,11 @@ impl Engine {
             return;
         };
         let segments = format!("{name}.segment.");
-        let logs = format!("{name}.log.");
-        let current = Log::name(name, manifest.generation);
-        let frozen = manifest
-            .frozen
-            .map(|(generation, _)| Log::name(name, generation));
         for file in held {
-            let named = if let Some(id) = file.strip_prefix(&segments) {
+            let named = file.strip_prefix(&segments).is_none_or(|id| {
                 id.parse::<u64>()
                     .is_ok_and(|id| manifest.segments.contains(&id))
-            } else if file.starts_with(&logs) {
-                file == current || frozen.as_ref() == Some(&file)
-            } else {
-                true
-            };
+            });
             if !named {
                 io.delete(&file).ok();
             }
@@ -776,6 +738,8 @@ impl Transaction {
 
     pub fn read(&self, key: &[u8]) -> Result<Option<Vec<u8>>, Error> {
         self.engine.operations.fetch_add(1, Ordering::Relaxed);
+        #[cfg(feature = "bench")]
+        crate::counted::TOUCHED.touch(crate::counted::Touch::Read, key);
         match self.overlay.points.get(key) {
             Some(value) => Ok(value.as_deref().map(<[u8]>::to_vec)),
             None if self.overlay.ranges.covers(key) => Ok(None),
@@ -798,6 +762,8 @@ impl Transaction {
         visit: &mut dyn FnMut(&[u8]),
     ) -> Result<bool, Error> {
         self.engine.operations.fetch_add(1, Ordering::Relaxed);
+        #[cfg(feature = "bench")]
+        crate::counted::TOUCHED.touch(crate::counted::Touch::Read, key);
         match self.overlay.points.get(key) {
             Some(Some(value)) => {
                 visit(value);
@@ -819,6 +785,10 @@ impl Transaction {
         self.engine
             .operations
             .fetch_add(keys.len() as u64, Ordering::Relaxed);
+        #[cfg(feature = "bench")]
+        for key in keys {
+            crate::counted::TOUCHED.touch(crate::counted::Touch::Read, key);
+        }
         self.version()?.read_many(&self.overlay, keys, visit)
     }
 
@@ -875,14 +845,18 @@ impl Transaction {
     }
 
     pub fn write(&mut self, key: impl Into<Vec<u8>>, value: impl Into<Vec<u8>>) {
-        self.overlay.write(
-            key.into().into_boxed_slice(),
-            value.into().into_boxed_slice(),
-        );
+        let key = key.into();
+        #[cfg(feature = "bench")]
+        crate::counted::TOUCHED.touch(crate::counted::Touch::Write, &key);
+        self.overlay
+            .write(key.into_boxed_slice(), value.into().into_boxed_slice());
     }
 
     pub fn delete(&mut self, key: impl Into<Vec<u8>>) {
-        self.overlay.delete(key.into().into_boxed_slice());
+        let key = key.into();
+        #[cfg(feature = "bench")]
+        crate::counted::TOUCHED.touch(crate::counted::Touch::Write, &key);
+        self.overlay.delete(key.into_boxed_slice());
     }
 
     /// Deletes every key in `[lower, upper)`, including what the transaction staged there.

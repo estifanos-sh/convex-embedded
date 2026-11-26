@@ -1,7 +1,7 @@
 //! `cipher`: the store sealed at rest (docs/spec/storage/cipher.md), each counted at `n` and `10n`
 //! rows: a closed store's files copied beside it and opened under another key, and under its own
-//! (Foreign); the nonces drawn across rounds of writes, merges and reopens, and across a log
-//! recycled over and over and its manifest's slots rewritten in place, none twice (Nonce);
+//! (Foreign); the nonces drawn across rounds of writes, merges and reopens, and across freeze
+//! after freeze with its manifest's slots rewritten in place, none twice (Nonce);
 //! the AEAD calls a write and a cold scan make; and the tamper rows, `corrupt` (Tamper).
 use std::path::Path;
 use std::sync::Arc;
@@ -158,20 +158,19 @@ fn drawn(dir: &Path, n: usize) -> Result<Nonces, StorageError> {
     })
 }
 
-struct Recycled {
+struct Frozen {
     freezes: u64,
     manifests: u64,
     drawn: u64,
     repeated: u64,
 }
 
-/// The log backlog of the `recycled` row: a few commits' worth, so each freeze comes soon.
+/// The log backlog of the `frozen` row: a few commits' worth, so each freeze comes soon.
 const BACKLOG: u64 = 16 * 1024;
 
-/// One open that commits until its log has frozen `freezes` times, every freeze after the first
-/// writing over the log the fold before it emptied (docs/spec/storage/maintenance.md, Recycle),
-/// and every freeze and fold publishing a manifest over the slot the one before last wrote.
-fn recycled(freezes: u64) -> Result<Recycled, lsm::Error> {
+/// One open that commits until its log has frozen `freezes` times, every freeze and fold
+/// publishing a manifest over the slot the one before last wrote.
+fn frozen(freezes: u64) -> Result<Frozen, lsm::Error> {
     let counts: &'static Counts = Box::leak(Box::default());
     let io: Arc<dyn Io> = Arc::new(Counted::new(Arc::new(MemoryIo::new()), counts));
     let options = Options {
@@ -179,13 +178,7 @@ fn recycled(freezes: u64) -> Result<Recycled, lsm::Error> {
         ..Options::default()
     };
     AEAD.record();
-    let engine = Arc::new(Engine::open_with(
-        io,
-        "recycled",
-        options,
-        &lsm::bench_key(),
-        None,
-    )?);
+    let engine = Arc::new(Engine::spooled(io, "frozen", options)?);
     let (mut seen, mut frozen, mut at) = (0, false, 0u32);
     let mut look = |engine: &Engine| -> Result<u64, lsm::Error> {
         let now = engine.logs()?[1] > 0;
@@ -212,7 +205,7 @@ fn recycled(freezes: u64) -> Result<Recycled, lsm::Error> {
         .iter()
         .position(|class| *class == Class::Manifest)
         .unwrap_or_default();
-    Ok(Recycled {
+    Ok(Frozen {
         freezes: seen,
         manifests: counts.read()[manifest].writes,
         drawn,
@@ -220,19 +213,19 @@ fn recycled(freezes: u64) -> Result<Recycled, lsm::Error> {
     })
 }
 
-/// The `recycled` rows at 3 and 39 recycles.
-fn recycling() -> Result<bool, StorageError> {
+/// The `frozen` rows at 4 and 40 freezes.
+fn freezing() -> Result<bool, StorageError> {
     let engine = |error: lsm::Error| StorageError::Invariant(error.to_string());
-    let (small, large) = (recycled(4).map_err(engine)?, recycled(40).map_err(engine)?);
+    let (small, large) = (frozen(4).map_err(engine)?, frozen(40).map_err(engine)?);
     let pass = held_to(
-        "nonces: drawn twice across a log recycled 3 and 39 times and its manifest's rewrites",
+        "nonces: drawn twice across 4 and 40 freezes and their manifests' rewrites",
         "nonces",
         3,
         (small.repeated, large.repeated),
         (0, 0),
     );
     printed(
-        "nonces: freezes, each after the first over a recycled log",
+        "nonces: freezes",
         "freezes",
         3,
         small.freezes,
@@ -246,7 +239,7 @@ fn recycling() -> Result<bool, StorageError> {
         large.manifests,
     );
     printed(
-        "nonces: drawn by the recycled log's open",
+        "nonces: drawn by the open and its manifests",
         "nonces",
         3,
         small.drawn,
@@ -375,7 +368,7 @@ pub(super) fn run(dir: &Path) -> Result<(), StorageError> {
         small.opened,
         large.opened,
     );
-    pass &= recycling()?;
+    pass &= freezing()?;
     pass &= super::corrupt::run(dir).map_err(StorageError::Invariant)?;
     if pass {
         Ok(())

@@ -2,7 +2,7 @@
 
 use crate::error::StorageError;
 use crate::held::fine::Reading;
-use crate::held::flush::Doc;
+use crate::held::flush::{Doc, relaid};
 use crate::held::record::Mutation;
 use crate::held::view::lost;
 use sequence::chunk::fold::{self, Doc as Read};
@@ -193,6 +193,9 @@ impl Containers {
             }
             docs.router = head.router;
             docs.index = head.index;
+            if relaid(&docs.directory, &head.directory) {
+                self.unsaved_directories.insert(at);
+            }
             docs.directory = head.directory;
             let content = *self.contents.get(at).ok_or_else(|| lost("container"))?;
             landing.keep(at, content, was, docs, &touched);

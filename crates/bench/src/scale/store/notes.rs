@@ -110,6 +110,14 @@ pub(super) fn settle(
 }
 
 pub(super) fn open_notes(dir: &Path, label: &str) -> Result<EmbeddedStore, StorageError> {
+    open_with(dir, label, &notes())
+}
+
+pub(super) fn open_with(
+    dir: &Path,
+    label: &str,
+    schema: &StoreSchema,
+) -> Result<EmbeddedStore, StorageError> {
     let path = fresh(dir, label);
     let inputs = crate::fixture::inputs::Inputs::open(&path)?;
     let store = EmbeddedStore::open(
@@ -120,7 +128,7 @@ pub(super) fn open_notes(dir: &Path, label: &str) -> Result<EmbeddedStore, Stora
         crate::KEY,
         inputs.now,
     )?;
-    store.migration().prepare(&notes())?;
+    store.migration().prepare(schema)?;
     Ok(store)
 }
 

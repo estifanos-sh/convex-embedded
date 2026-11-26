@@ -1,11 +1,10 @@
 //! A flush, a freeze and a fold, and the engine's close.
 
-use crate::log::Log;
+use crate::Error;
 use crate::maintenance::{Maintenance, Phase};
 use crate::manifest::Manifest;
 use crate::segment::Segment;
 use crate::version::Mem;
-use crate::{Error, Io};
 use std::sync::{Arc, PoisonError};
 
 #[cfg(feature = "bench")]
@@ -28,82 +27,30 @@ impl Engine {
         synced
     }
 
-    /// A fresh, empty log file. It needs no sync before a manifest names it: whatever a crash
-    /// leaves in it (nothing, its header, or what its slot held before) holds no frame carrying
-    /// the log's first sequence, since every frame of a retired log precedes it, so an open finds
-    /// the log empty and cuts the rest; the fence that first syncs a frame of it syncs the file.
-    pub(super) fn fresh(io: &dyn Io, name: &str) -> Result<(), Error> {
-        io.open(name)?.truncate(0)
-    }
-
-    /// Freezes the log for a sliced fold: syncs it, starts the next log, and publishes a manifest
+    /// Freezes the log for a sliced fold: orders it, starts the next log, and publishes a manifest
     /// naming both and `segments`, so later commits land in the next log while the frozen one is
     /// folded. Answers the frozen log it displaced: a fold that just finished freezes the next in
-    /// the same publish that names its segment, and the next log is the spare or else the folded
-    /// log itself (docs/spec/storage/maintenance.md, Recycle), whose answer then holds no log.
-    #[expect(
-        clippy::unused_result_ok,
-        reason = "a file left behind is one no manifest names, which the next open's collection \
-            deletes"
-    )]
+    /// the same publish that names its segment.
     pub(super) fn freeze(
         &self,
         state: &mut State,
         segments: Vec<u64>,
     ) -> Result<Option<Frozen>, Error> {
-        let io = self.io.as_ref();
         state.log.order()?;
-        let lent = state.spare.is_none();
-        let spare = state.spare.take().or_else(|| {
-            let frozen = state.frozen.as_mut()?;
-            frozen.log.take().map(|log| (frozen.generation, log))
-        });
-        let generation = spare.as_ref().map_or_else(
-            || {
-                let frozen = state
-                    .frozen
-                    .as_ref()
-                    .map_or_default(|frozen| frozen.generation);
-                state.manifest.generation.max(frozen) + 1
-            },
-            |(generation, _)| *generation,
-        );
-        let name = Log::name(&self.name, generation);
+        let frozen = state
+            .frozen
+            .as_ref()
+            .map_or_default(|frozen| frozen.generation);
         let next = Manifest {
             version: state.manifest.version + 1,
             store: state.manifest.store,
-            generation,
+            generation: state.manifest.generation.max(frozen) + 1,
             first: state.log.next(),
             frozen: Some((state.manifest.generation, state.manifest.first)),
             segments,
         };
-        let published = match &spare {
-            Some(_) => state.slots.publish(&next, &self.cipher),
-            None if state.log.journal() => state.slots.publish(&next, &self.cipher),
-            None => Self::fresh(io, &name).and_then(|()| state.slots.publish(&next, &self.cipher)),
-        };
-        if let Err(error) = published {
-            match spare {
-                Some((_, log)) if lent => {
-                    if let Some(frozen) = state.frozen.as_mut() {
-                        frozen.log = Some(log);
-                    }
-                }
-                Some(spare) => state.spare = Some(spare),
-                // A published manifest would name an empty log a reopen recreates, so the file
-                // is freed unless the publish left the store unknown. The next freeze names this
-                // log again, so its delete is durable: a crash never leaves two files of one name.
-                None if error != Error::Indeterminate => {
-                    io.delete(&name).ok();
-                }
-                None => {}
-            }
-            return Err(error);
-        }
-        let mut log = match spare {
-            Some((_, log)) => log.recycle(next.first),
-            None => state.log.following(io, &name, next.first)?,
-        };
+        state.slots.publish(&next, &self.cipher)?;
+        let mut log = state.log.following(next.first);
         log.inherit(&state.log);
         let retired = std::mem::replace(&mut state.manifest, next);
         log.retire(&state.manifest);
@@ -198,21 +145,10 @@ impl Engine {
                     match job.builder.finish(&self.cache) {
                         Ok(segment) => match self.fold_publish(&mut state, segment) {
                             Ok(retired) => {
-                                let spare = match retired {
-                                    Some(Frozen {
-                                        log: Some(log),
-                                        generation,
-                                        ..
-                                    }) => state.spare.replace((generation, log)),
-                                    Some(_) if state.frozen.is_none() => {
-                                        state.log.empty();
-                                        state.spare.take()
-                                    }
-                                    _ => None,
-                                };
-                                drop(state);
-                                if let Some((generation, _)) = spare {
-                                    self.io.retire(&Log::name(&self.name, generation))?;
+                                if retired.is_some_and(|frozen| frozen.log.is_none())
+                                    && state.frozen.is_none()
+                                {
+                                    state.log.empty();
                                 }
                                 return Ok((done, Progress::Done));
                             }

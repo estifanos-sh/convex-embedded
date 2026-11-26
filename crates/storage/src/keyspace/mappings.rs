@@ -348,6 +348,20 @@ impl Keys<'_> {
         Ok(())
     }
 
+    /// Writes the first mapping of a row whose id this commit minted, which no record holds
+    /// (docs/spec/storage/ids.md, Minted).
+    pub(crate) fn id_mapping_minted(
+        &mut self,
+        identity: &str,
+        mapping: &IdMapping,
+    ) -> Result<(), StorageError> {
+        let key = self
+            .mapping_key(identity, &mapping.table, &mapping.local_id)?
+            .into_bytes();
+        self.write(key, encode(mapping, None));
+        Ok(())
+    }
+
     pub(crate) fn id_mapping_delete(
         &mut self,
         identity: &str,

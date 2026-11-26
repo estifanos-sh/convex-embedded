@@ -44,16 +44,12 @@ or a structure check refuses are Corrupt.
 
 ## Torn
 
-Each log frame records the first frame no completed sync had covered when it was written, never one
-past itself. A frame that fails where a frame after it records a sync that covered it is corrupt
-(Corrupt); any other failed frame is a torn tail, cut with what follows. The frames after it are
-those that follow it whole, each the next sequence, and each is read by its header alone, not its
-tag: they are sealed under their run's salt, which the failed frame may be the one to carry
-(storage/cipher.md, Nonce), so rot in that salt is corrupt, never a tail cut with every durable
-frame of the run; and a frame written before the sync that made the failed one durable vouches for
-nothing, so the ones after it are read on. A garbled length field or salt mark leaves no next frame
-to find, so it reads as a torn tail, as does damage to a durable frame no frame after it vouches
-for.
+A store's log is a span of its outbox's batches (storage/outbox.md, Batch), which the outbox reads
+up to the first frame that fails and cuts past (storage/outbox.md, Tail and Cut). The open replays
+the batches from the first its manifest names, each the next sequence; one out of sequence, or a
+batch the store needs that the outbox no longer holds, is corrupt (Corrupt), since the outbox was
+ordered before every manifest naming the batches after it (storage/outbox.md, Recycled), and a
+torn tail the outbox cut held no batch a sync had covered.
 
 ## Watches
 

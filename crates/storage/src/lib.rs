@@ -77,6 +77,23 @@ pub static UNFILED_DELETES: std::sync::atomic::AtomicU64 = std::sync::atomic::At
 /// Every file operation the store's files took, by class, which the bench reads.
 #[cfg(feature = "bench")]
 pub static FILES: lsm::counted::Counts = lsm::counted::Counts::new();
+/// The point reads and the writes `work` made, by the keyspace or table each key lies in, for the
+/// bench alone: `[reads, writes]` a label.
+#[cfg(feature = "bench")]
+pub fn touched(
+    work: &mut dyn FnMut() -> Result<(), StorageError>,
+) -> Result<std::collections::BTreeMap<String, [u64; 2]>, StorageError> {
+    lsm::counted::TOUCHED.record();
+    let done = work();
+    let keys = lsm::counted::TOUCHED.take();
+    done?;
+    let mut out = std::collections::BTreeMap::<String, [u64; 2]>::new();
+    for (touch, key) in keys {
+        let slot = usize::from(touch == lsm::counted::Touch::Write);
+        out.entry(keyspace::table::label(&key)?).or_default()[slot] += 1;
+    }
+    Ok(out)
+}
 #[cfg(feature = "bench")]
 pub use store::Ranked;
 #[cfg(feature = "bench")]

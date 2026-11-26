@@ -9,6 +9,8 @@
 use super::views::id::HOSTED_TABLE_META;
 use std::iter::successors;
 
+use sequence::chunk::items::Index;
+use sequence::chunk::router::Router;
 use value::Hex;
 
 use super::migration::copy::ReplicaCursor;
@@ -1375,16 +1377,13 @@ fn held_samples(keys: &mut Keys<'_>) -> Result<(), StorageError> {
         1,
         Some(crate::held::mapped(&map)?),
     ));
-    flush.docs.push((
-        1,
-        crate::held::Doc::Container,
-        0,
-        Some(crate::held::shape(
-            &sequence::chunk::router::Router::default(),
-            &sequence::chunk::items::Index::default(),
-            &sequence::chunk::keyed::Directory::empty(1),
-        )?),
-    ));
+    let (router, index) = (Router::default(), Index::default());
+    let shape = crate::held::shape(&router, &index)?;
+    let laid = crate::held::laid(&sequence::chunk::keyed::Directory::empty(1));
+    flush.docs.extend([
+        (1, crate::held::Doc::Container, 0, Some(shape)),
+        (1, crate::held::Doc::Directory, 0, Some(laid)),
+    ]);
     let ids = sequence::chunk::items::Ids::new(
         1,
         vec![sequence::chunk::items::Placed {

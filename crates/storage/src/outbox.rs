@@ -464,25 +464,26 @@ impl Called {
     }
 
     /// The call read through `names` (docs/spec/storage/outbox.md, Renames): every row it names
-    /// and every id its values spell.
-    fn rename(&mut self, names: &FxHashMap<String, String>) {
+    /// and every id its values spell. Answers whether a rename reached it.
+    fn rename(&mut self, names: &FxHashMap<String, String>) -> bool {
         if names.is_empty() {
-            return;
+            return false;
         }
-        rename(&mut self.args, names);
+        let mut reached = renamed(&mut self.args, names);
         for (_, row) in &mut self.inserts {
-            *row = resolve(names, row).to_owned();
+            reached |= renamed_id(row, names);
         }
         for image in &mut self.images {
             let (Image::Value { row_id, .. } | Image::Deleted { row_id, .. }) = image;
-            *row_id = resolve(names, row_id).to_owned();
+            reached |= renamed_id(row_id, names);
             if let Image::Value { value, .. } = image {
-                rename(value, names);
+                reached |= renamed(value, names);
             }
         }
         if let Some(receipt) = &mut self.receipt {
-            rename(&mut receipt.result, names);
+            reached |= renamed(&mut receipt.result, names);
         }
+        reached
     }
 }
 
@@ -3437,20 +3438,29 @@ impl Outbox {
     }
 
     /// The body of `call`, as `source` holds it among `rows`, read through `bound`: a coded
-    /// call's as it lies while nothing is bound, any other read whole and coded, each image
-    /// rebuilt from the base it stands on (docs/spec/storage/outbox.md, Coded).
+    /// call no rename reaches as it lies, any other read whole and coded, each image rebuilt from
+    /// the base it stands on (docs/spec/storage/outbox.md, Coded).
     fn call_body(
         source: &(Arc<dyn lsm::File>, Form),
         rows: &Rows,
         bound: &FxHashMap<String, String>,
         call: &Call,
     ) -> Result<Vec<u8>, StorageError> {
-        if call.coded && bound.is_empty() {
-            return Self::read_at(source, call.spot);
+        if !call.coded {
+            let mut called = Self::called(source, rows, call)?;
+            called.rename(bound);
+            return Ok(called.body());
         }
-        let mut called = Self::called(source, rows, call)?;
-        called.rename(bound);
-        Ok(called.body())
+        let bytes = Self::read_at(source, call.spot)?;
+        if bound.is_empty() {
+            return Ok(bytes);
+        }
+        let mut called = Called::decode(&bytes)?;
+        Ok(if called.rename(bound) {
+            called.body()
+        } else {
+            bytes
+        })
     }
 
     /// `call` read whole, each image of a call of an earlier kind rebuilt from its base.
@@ -4517,25 +4527,31 @@ pub(crate) fn resolve<'a>(names: &'a FxHashMap<String, String>, id: &'a str) -> 
 /// Every string of `value` that `names` renames, replaced by what it is named now: an id is a
 /// string no other value spells.
 pub(crate) fn rename(value: &mut Value, names: &FxHashMap<String, String>) {
+    renamed(value, names);
+}
+
+/// [`rename`], answering whether it replaced any string.
+fn renamed(value: &mut Value, names: &FxHashMap<String, String>) -> bool {
     match value {
-        Value::String(text) => {
-            let current = resolve(names, text);
-            if current != text.as_str() {
-                *text = current.to_owned();
-            }
-        }
-        Value::Array(items) => {
-            for item in items {
-                rename(item, names);
-            }
-        }
-        Value::Object(fields) => {
-            for field in fields.values_mut() {
-                rename(field, names);
-            }
-        }
-        _ => {}
+        Value::String(text) => renamed_id(text, names),
+        Value::Array(items) => items
+            .iter_mut()
+            .fold(false, |reached, item| renamed(item, names) | reached),
+        Value::Object(fields) => fields
+            .values_mut()
+            .fold(false, |reached, field| renamed(field, names) | reached),
+        _ => false,
     }
+}
+
+/// `id` replaced by what `names` names it now, answering whether it was renamed.
+fn renamed_id(id: &mut String, names: &FxHashMap<String, String>) -> bool {
+    let current = resolve(names, id);
+    if current == id.as_str() {
+        return false;
+    }
+    *id = current.to_owned();
+    true
 }
 
 /// A probe's arguments: an object of `fields`, each a string.

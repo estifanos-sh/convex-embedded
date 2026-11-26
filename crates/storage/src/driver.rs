@@ -384,14 +384,11 @@ impl Driver {
         let outbox = Arc::new(Guarded::new(outbox));
         let journal: Arc<dyn lsm::Journal> = Arc::new(Journal(Arc::clone(&outbox)));
         // The engine's open frees the slots of files a crash left before the arenas take theirs.
-        let opened =
-            lsm::Engine::open_with(Arc::clone(io), name, Self::options(), key, Some(journal))
-                .map_err(|error| match error {
-                    lsm::Error::Corrupt { .. } => {
-                        StorageError::IncompatibleStore(error.to_string())
-                    }
-                    other => engine(other),
-                })?;
+        let opened = lsm::Engine::open_with(Arc::clone(io), name, Self::options(), key, &journal)
+            .map_err(|error| match error {
+            lsm::Error::Corrupt { .. } => StorageError::IncompatibleStore(error.to_string()),
+            other => engine(other),
+        })?;
         let arenas = Arenas::open(io.as_ref(), name, opened.cipher()).map_err(engine)?;
         Ok(Self {
             engine: Arc::new(opened),

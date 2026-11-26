@@ -43,7 +43,7 @@ and a manifest the deletion of the files it retires.
 ## Ownership
 
 A fold or merge owns its output until a manifest names it: a failed step, close or discard retires it
-unless its publish may have landed (`Indeterminate`); an open deletes unnamed segments and logs.
+unless its publish may have landed (`Indeterminate`); an open deletes unnamed segments.
 
 ## Names
 

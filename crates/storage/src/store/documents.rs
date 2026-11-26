@@ -717,6 +717,12 @@ impl Txn<'_> {
         }
         self.write_rows(batch, &rows)?;
         for mapping in &batch.id_mappings {
+            if mapping.mapping == IdMappingContent::Local
+                && rows.fresh(&mapping.table, &mapping.local_id)
+            {
+                self.id_minted(mapping)?;
+                continue;
+            }
             let mapping = self.id_mapping_kept(mapping)?;
             self.id_write(&mapping)?;
         }

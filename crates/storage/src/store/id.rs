@@ -24,6 +24,12 @@ impl Txn<'_> {
             .keys(&mut |keys| keys.id_mapping_write(&identity, mapping))
     }
 
+    pub(super) fn id_minted(&self, mapping: &IdMapping) -> Result<(), StorageError> {
+        let identity = self.identity_key.read();
+        self.driver
+            .keys(&mut |keys| keys.id_mapping_minted(&identity, mapping))
+    }
+
     /// Keeps `table`'s deployment table number as the row the deployment answered at snapshot
     /// `at` shows it, and the table that number names. Every id of one table incarnation carries
     /// its number, and a row the deployment holds at a snapshot belongs to the incarnation live

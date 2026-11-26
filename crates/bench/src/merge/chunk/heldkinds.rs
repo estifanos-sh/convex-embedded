@@ -13,7 +13,7 @@ use sequence::Kind;
 use sequence::chunk::fold::{Bound, Content, Edited, Fold};
 use sequence::chunk::key::Inc;
 use serde_json::{Value, json};
-use storage::held::{Containers, Docs, Dot, Field, Head, Mutation};
+use storage::held::{Containers, Doc, Docs, Dot, Field, Head, Mutation};
 use storage::{EmbeddedStore, FieldAt};
 use value::{Object, Writer as Bytes};
 
@@ -363,9 +363,25 @@ fn row(name: &str, writes: usize) -> Out<Value> {
         (0u64, 0u64, 0u64, 0u64);
     let mut rekey_bytes = 0u64;
     let (mut rebases, mut rebase_bytes, mut rebase_fold_bytes) = (0usize, 0u64, 0u64);
+    let (mut laid_bytes, mut whole_bytes) = (0usize, 0usize);
     let mut flush = |field: &mut Containers, store: &EmbeddedStore| -> Out<()> {
         let flush = field.flush().map_err(held)?;
         flushes += 1;
+        for (at, doc, _, bytes) in &flush.docs {
+            match doc {
+                Doc::Directory => laid_bytes += bytes.as_ref().map_or_default(Vec::len),
+                Doc::Container => {
+                    let mut out = Bytes::new();
+                    if let Some(docs) = field.head.get(*at as usize) {
+                        docs.directory
+                            .write(&mut out)
+                            .map_err(|error| error.to_string())?;
+                    }
+                    whole_bytes += out.finish().len();
+                }
+                _ => {}
+            }
+        }
         records_written += flush.records.len();
         bytes_written += flush.head.len()
             + flush
@@ -485,6 +501,8 @@ fn row(name: &str, writes: usize) -> Out<Value> {
         "flushes": flushes,
         "recordsWritten/write": ratio(records_written, writes),
         "bytesWritten/write": ratio(bytes_written, writes),
+        "directoryBytes/write": ratio(laid_bytes, writes),
+        "directoryWholeEachShape/write": ratio(whole_bytes, writes),
         "folds/write": per(live_folds.0),
         "diffBytes/write": per(diff_bytes),
         "writeBytes/write": per(write_bytes),

@@ -29,8 +29,8 @@
 //! - Scans and merges past range deletions that end at every offset of a block read the rows
 //!   written (docs/spec/storage/segments.md, Clear).
 //! - A close (docs/spec/storage/close.md, Steps): its syncs, time and every cut of it, and every
-//!   cut of a clear's fold and merge, each `Scripted` one, and every offset of the first frames
-//!   written over a recycled log's (docs/spec/storage/maintenance.md, Recycle).
+//!   cut of a clear's fold and merge, each `Scripted` one, its commits in a [`lsm::Spool`] the cuts
+//!   tear as they tear the outbox (docs/spec/storage/outbox.md, Tail).
 use std::collections::BTreeMap;
 use std::ops::{Bound, ControlFlow};
 use std::process::ExitCode;
@@ -130,13 +130,7 @@ fn churn(n: u32, deletes: Deletes) -> Result<Churned, Error> {
         backlog: BACKLOG,
         ..Options::default()
     };
-    let engine = Arc::new(Engine::open_with(
-        Arc::clone(&shared),
-        "churn",
-        options,
-        &lsm::bench_key(),
-        None,
-    )?);
+    let engine = Arc::new(Engine::spooled(Arc::clone(&shared), "churn", options)?);
     let mut changed = 0;
     for start in (0..n).step_by(BATCH as usize) {
         let mut txn = engine.transaction();
@@ -172,13 +166,7 @@ fn churn(n: u32, deletes: Deletes) -> Result<Churned, Error> {
     }
     engine.close()?;
     drop(engine);
-    let engine = Engine::open_with(
-        Arc::clone(&shared),
-        "churn",
-        options,
-        &lsm::bench_key(),
-        None,
-    )?;
+    let engine = Engine::spooled(Arc::clone(&shared), "churn", options)?;
     host(&engine, Wake::Idle)?;
     drop(engine);
     let live = u64::from(n.div_ceil(10)) * (key(0).len() + VALUE + 9) as u64;
@@ -267,13 +255,7 @@ fn drain(n: u32, shape: Shape) -> Result<Drained, Error> {
         ..Options::default()
     };
     let shared: Arc<dyn Io> = Arc::new(Counted::new(Arc::new(MemoryIo::new()), counts));
-    let engine = Arc::new(Engine::open_with(
-        shared,
-        "drain",
-        options,
-        &lsm::bench_key(),
-        None,
-    )?);
+    let engine = Arc::new(Engine::spooled(shared, "drain", options)?);
     let (mut changed, mut scans, mut steps) = (0u64, 0u64, 0u64);
     let mut scan = |engine: &Arc<Engine>, lower: &[u8], upper: &[u8], limit: usize| {
         let before = engine.counters().steps;
@@ -400,13 +382,7 @@ fn scanned(n: u32, limits: &[usize]) -> Result<Vec<(u64, u64, u64)>, Error> {
         ..Options::default()
     };
     let io: Arc<dyn Io> = Arc::new(MemoryIo::new());
-    let engine = Arc::new(Engine::open_with(
-        Arc::clone(&io),
-        "scanned",
-        options,
-        &lsm::bench_key(),
-        None,
-    )?);
+    let engine = Arc::new(Engine::spooled(Arc::clone(&io), "scanned", options)?);
     for start in (0..n).step_by(BATCH as usize) {
         let mut txn = engine.transaction();
         for at in start..(start + BATCH).min(n) {
@@ -417,13 +393,7 @@ fn scanned(n: u32, limits: &[usize]) -> Result<Vec<(u64, u64, u64)>, Error> {
     }
     engine.close()?;
     drop(engine);
-    let engine = Arc::new(Engine::open_with(
-        io,
-        "scanned",
-        options,
-        &lsm::bench_key(),
-        None,
-    )?);
+    let engine = Arc::new(Engine::spooled(io, "scanned", options)?);
     host(&engine, Wake::Idle)?;
     let mut out = Vec::new();
     for &limit in limits {
@@ -482,16 +452,13 @@ fn scans(n: u32) -> Result<bool, Error> {
     Ok(pass)
 }
 
-/// Entries a first page steps onto once the `n` rows before it are deleted, with no close since.
+/// Entries a first page steps onto once the `n` rows before it are deleted, with no close since:
+/// the deletions since the last clear's freeze, which the dead count calls once they weigh a
+/// step's work, so a page and a step's worth of them at most, wherever the deletions stopped
+/// (docs/spec/storage/segments.md, Clear).
 fn walked(n: u32) -> Result<u64, Error> {
     let io: Arc<dyn Io> = Arc::new(MemoryIo::new());
-    let engine = Arc::new(Engine::open_with(
-        io,
-        "walked",
-        Options::default(),
-        &lsm::bench_key(),
-        None,
-    )?);
+    let engine = Arc::new(Engine::spooled(io, "walked", Options::default())?);
     for start in (0..n + 64).step_by(BATCH as usize) {
         let mut txn = engine.transaction();
         for at in start..(start + BATCH).min(n + 64) {
@@ -1015,30 +982,24 @@ fn fates(ops: &[Taped], seed: u64) -> Vec<u8> {
         .collect()
 }
 
-/// The image a cut leaves, and whether it tore a frame written over a recycled log's old frames.
-fn cut_image(ops: &[Taped], seed: u64, torn: Option<usize>) -> Result<(MemoryIo, bool), Error> {
+/// The image a cut leaves, and whether it lost a truncate of the journal's file: a retire
+/// whose frames below the retired sequence the next open finds again.
+fn cut_image(ops: &[Taped], seed: u64) -> Result<(MemoryIo, bool), Error> {
     let io = MemoryIo::new();
-    let mut recycled = false;
-    let last = ops.len().saturating_sub(1);
-    for (index, (op, fate)) in ops.iter().zip(fates(ops, seed)).enumerate() {
+    let mut retired = false;
+    for (op, fate) in ops.iter().zip(fates(ops, seed)) {
         match op {
+            Taped::Truncate { file, .. } if !matches!(fate, 1 | 2) => {
+                retired |= file.ends_with(".log.spool");
+            }
             Taped::Write { file, at, bytes } => {
-                let log = file.contains(".log.");
-                let file = io.open(file)?;
-                let landed = match (torn.filter(|_| index == last), fate) {
-                    (Some(_), BROKEN) => &[],
-                    (Some(torn), _) => &bytes[..torn.min(bytes.len())],
-                    (None, 2) => bytes.as_slice(),
-                    (None, 1) => &bytes[..bytes.len() / 2],
-                    (None, _) => &[],
+                let landed = match fate {
+                    2 => bytes.as_slice(),
+                    1 => &bytes[..bytes.len() / 2],
+                    _ => &[],
                 };
-                if log && landed.len() < bytes.len() && !landed.is_empty() {
-                    let mut held = vec![0; bytes.len()];
-                    let read = file.read(*at, &mut held)?;
-                    recycled |= held[..read].iter().any(|byte| *byte != 0);
-                }
                 if !landed.is_empty() {
-                    file.write(*at, landed)?;
+                    io.open(file)?.write(*at, landed)?;
                 }
             }
             Taped::Truncate { file, size } if matches!(fate, 1 | 2) => {
@@ -1048,7 +1009,7 @@ fn cut_image(ops: &[Taped], seed: u64, torn: Option<usize>) -> Result<(MemoryIo,
             _ => {}
         }
     }
-    Ok((io, recycled))
+    Ok((io, retired))
 }
 
 type Rows = BTreeMap<Vec<u8>, Vec<u8>>;
@@ -1057,7 +1018,6 @@ type Rows = BTreeMap<Vec<u8>, Vec<u8>>;
 enum Scripted {
     Held,
     Folding,
-    Recycled,
     Clearing,
     Marked,
     Beside,
@@ -1164,7 +1124,6 @@ struct Script {
     fences: Vec<(usize, usize)>,
     closed: usize,
     failed: bool,
-    reopened: usize,
     landed: u64,
     misread: u64,
 }
@@ -1272,10 +1231,6 @@ fn clear(
     };
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "one scripted power-cut run, step by step"
-)]
 fn script(commits: u32, scripted: Scripted, fail: usize) -> Result<Script, Error> {
     let tape = Arc::new(Tape::default());
     let io: Arc<dyn Io> = Arc::new(TapedIo {
@@ -1283,20 +1238,14 @@ fn script(commits: u32, scripted: Scripted, fail: usize) -> Result<Script, Error
         tape: Arc::clone(&tape),
     });
     let options = Options {
-        backlog: if matches!(scripted, Scripted::Folding | Scripted::Recycled) {
+        backlog: if scripted == Scripted::Folding {
             512
         } else {
             BACKLOG
         },
         ..Options::default()
     };
-    let mut engine = Arc::new(Engine::open_with(
-        Arc::clone(&io),
-        "cut",
-        options,
-        &lsm::bench_key(),
-        None,
-    )?);
+    let engine = Arc::new(Engine::spooled(Arc::clone(&io), "cut", options)?);
     tape.fail.store(fail, Ordering::Relaxed);
     let keys = (commits / 2).max(4);
     let mut rows = Rows::new();
@@ -1307,7 +1256,6 @@ fn script(commits: u32, scripted: Scripted, fail: usize) -> Result<Script, Error
         fences: Vec::new(),
         closed: usize::MAX,
         failed: false,
-        reopened: usize::MAX,
         landed: 0,
         misread: 0,
     };
@@ -1322,24 +1270,11 @@ fn script(commits: u32, scripted: Scripted, fail: usize) -> Result<Script, Error
             | Scripted::Landing
             | Scripted::Called
             | Scripted::Merging => apply_marked(commit, &mut txn, &mut next),
-            Scripted::Held | Scripted::Folding | Scripted::Recycled => {
-                apply(commit, keys, &mut txn, &mut next);
-            }
+            Scripted::Held | Scripted::Folding => apply(commit, keys, &mut txn, &mut next),
         }
         made.commit(txn, &mut rows, next);
         if commit == commits / 2 && engine.flush(false).is_ok() {
             made.fences.push((tape.len(), made.states.len() - 1));
-            if scripted == Scripted::Recycled {
-                drop(engine);
-                made.reopened = tape.len();
-                let Ok(reopened) =
-                    Engine::open_with(Arc::clone(&io), "cut", options, &lsm::bench_key(), None)
-                else {
-                    made.failed = true;
-                    return Ok(made);
-                };
-                engine = Arc::new(reopened);
-            }
         }
         if scripted != Scripted::Held {
             let maintenance = engine.maintenance();
@@ -1354,10 +1289,7 @@ fn script(commits: u32, scripted: Scripted, fail: usize) -> Result<Script, Error
         }
     }
     let maintenance = engine.maintenance();
-    if !matches!(
-        scripted,
-        Scripted::Held | Scripted::Folding | Scripted::Recycled
-    ) {
+    if !matches!(scripted, Scripted::Held | Scripted::Folding) {
         clear(&engine, scripted, fail, &mut made, &mut rows);
     }
     if maintenance.close().is_ok() {
@@ -1383,17 +1315,14 @@ fn script(commits: u32, scripted: Scripted, fail: usize) -> Result<Script, Error
 #[derive(Default)]
 struct CutTally {
     cuts: u64,
-    recycled: u64,
     lost: u64,
     doubled: u64,
     unopened: u64,
     again: u64,
     failed: u64,
-    torn: u64,
-    twice: u64,
-    reopened: u64,
     landed: u64,
     misread: u64,
+    retired: u64,
 }
 
 fn rows_of(engine: &Arc<Engine>) -> Result<Rows, Error> {
@@ -1404,13 +1333,7 @@ fn rows_of(engine: &Arc<Engine>) -> Result<Rows, Error> {
         .collect())
 }
 
-fn cut_once(
-    made: &Script,
-    ops: &[Taped],
-    seed: u64,
-    torn: Option<usize>,
-    tally: &mut CutTally,
-) -> Result<(), Error> {
+fn cut_once(made: &Script, ops: &[Taped], seed: u64, tally: &mut CutTally) -> Result<(), Error> {
     tally.cuts += 1;
     let at = ops.len();
     let last = made
@@ -1423,8 +1346,8 @@ fn cut_once(
         .take_while(|(fenced, _)| *fenced <= at)
         .last()
         .map_or_default(|&(_, state)| state);
-    let (image, recycled) = cut_image(ops, seed, torn)?;
-    tally.recycled += u64::from(recycled);
+    let (image, retired) = cut_image(ops, seed)?;
+    tally.retired += u64::from(retired);
     let io: Arc<dyn Io> = Arc::new(image);
     let Ok(engine) = Engine::open(Arc::clone(&io), "cut").map(Arc::new) else {
         tally.unopened += 1;
@@ -1451,60 +1374,11 @@ fn cut_once(
     Ok(())
 }
 
-const RECYCLED: u32 = 400;
-
-const TORN: u32 = 4;
-
-/// docs/spec/storage/maintenance.md, Recycle: the first frames over old ones, torn at every offset.
-fn tear(made: &Script, ops: &[Taped], tally: &mut CutTally) -> Result<(), Error> {
-    let image = MemoryIo::new();
-    let mut written: BTreeMap<&str, (u32, u32)> = BTreeMap::new();
-    for (index, op) in ops.iter().enumerate() {
-        match op {
-            Taped::Write { file, at, bytes } => {
-                let held = image.open(file)?;
-                let mut old = vec![0; bytes.len()];
-                let read = held.read(*at, &mut old)?;
-                let over = old[..read].iter().any(|byte| *byte != 0);
-                if file.contains(".log.") && over {
-                    let (recycles, frames) = written.entry(file).or_insert((0, 0));
-                    if *at == 0 {
-                        *recycles += 1;
-                        *frames = 0;
-                        tally.twice += u64::from(*recycles == 2);
-                        tally.reopened += u64::from(index > made.reopened);
-                    }
-                    if *frames < TORN {
-                        *frames += 1;
-                        for torn in 0..bytes.len() {
-                            for seed in [1, 2] {
-                                tally.torn += 1;
-                                let before = tally.doubled + tally.lost;
-                                cut_once(made, &ops[..=index], seed, Some(torn), tally)?;
-                                if tally.doubled + tally.lost > before
-                                    && tally.doubled + tally.lost < 12
-                                {
-                                }
-                            }
-                        }
-                    }
-                }
-                held.write(*at, bytes)?;
-            }
-            Taped::Truncate { file, size } => image.open(file)?.truncate(*size)?,
-            Taped::Delete { file } => image.delete(file)?,
-            Taped::Order | Taped::Sync { .. } => {}
-        }
-    }
-    Ok(())
-}
-
 fn cuts(commits: u32) -> Result<CutTally, Error> {
     let mut tally = CutTally::default();
     for scripted in [
         Scripted::Held,
         Scripted::Folding,
-        Scripted::Recycled,
         Scripted::Clearing,
         Scripted::Marked,
         Scripted::Beside,
@@ -1521,7 +1395,6 @@ fn cuts(commits: u32) -> Result<CutTally, Error> {
             | Scripted::Landing
             | Scripted::Called
             | Scripted::Merging => 14,
-            Scripted::Recycled => RECYCLED,
             Scripted::Held | Scripted::Folding => commits,
         };
         let made = script(commits, scripted, 0)?;
@@ -1533,11 +1406,8 @@ fn cuts(commits: u32) -> Result<CutTally, Error> {
         let ops = made.tape.ops.lock().unwrap_or_else(PoisonError::into_inner);
         for at in 0..=ops.len() {
             for seed in 0..4 {
-                cut_once(&made, &ops[..at], seed, None, &mut tally)?;
+                cut_once(&made, &ops[..at], seed, &mut tally)?;
             }
-        }
-        if scripted == Scripted::Recycled {
-            tear(&made, &ops, &mut tally)?;
         }
         let writes = ops
             .iter()
@@ -1548,7 +1418,7 @@ fn cuts(commits: u32) -> Result<CutTally, Error> {
             let made = script(commits, scripted, fail)?;
             let ops = made.tape.ops.lock().unwrap_or_else(PoisonError::into_inner);
             for seed in 0..2 {
-                cut_once(&made, &ops, seed, None, &mut tally)?;
+                cut_once(&made, &ops, seed, &mut tally)?;
             }
         }
     }
@@ -1556,7 +1426,7 @@ fn cuts(commits: u32) -> Result<CutTally, Error> {
 }
 
 /// Prints the cuts tried, and answers whether each path the scripts must take was taken.
-fn recycled(n: u32, small: &CutTally, large: &CutTally) -> bool {
+fn tried(n: u32, small: &CutTally, large: &CutTally) -> bool {
     let sizes = (u64::from(n), 10 * u64::from(n));
     println!(
         "{}",
@@ -1570,47 +1440,33 @@ fn recycled(n: u32, small: &CutTally, large: &CutTally) -> bool {
             true
         )
     );
-    let mut pass = true;
-    for (name, unit, one, ten) in [
-        (
-            "close: cuts tearing a frame written over a recycled log's",
+    let lost = small.retired > 0 && large.retired > 0;
+    println!(
+        "{}",
+        super::gate(
+            "close",
+            "close: cuts that lost a journal's retire",
             "cuts",
-            small.recycled,
-            large.recycled,
-        ),
-        (
-            "close: cuts tearing a recycled log's first frames at every offset",
-            "cuts",
-            small.torn,
-            large.torn,
-        ),
-        (
-            "close: log files recycled twice",
-            "files",
-            small.twice,
-            large.twice,
-        ),
-        (
-            "close: log files recycled after an open deleted the spare",
-            "files",
-            small.reopened,
-            large.reopened,
-        ),
-        (
+            sizes,
+            (small.retired, large.retired),
+            "> 0",
+            lost
+        )
+    );
+    let held = lost && small.landed > 0 && large.landed > 0;
+    println!(
+        "{}",
+        super::gate(
+            "close",
             "close: writes landed between a clear's plan and publish",
             "commits",
-            small.landed,
-            large.landed,
-        ),
-    ] {
-        let held = one > 0 && ten > 0;
-        println!(
-            "{}",
-            super::gate("close", name, unit, sizes, (one, ten), "> 0", held)
-        );
-        pass &= held;
-    }
-    pass
+            sizes,
+            (small.landed, large.landed),
+            "> 0",
+            held
+        )
+    );
+    held
 }
 
 fn closing(n: u32) -> Result<bool, Error> {
@@ -1679,7 +1535,7 @@ fn closing(n: u32) -> Result<bool, Error> {
         large.cut,
     );
     let (small, large) = (cuts(n)?, cuts(10 * n)?);
-    pass &= recycled(n, &small, &large);
+    pass &= tried(n, &small, &large);
     for (name, one, ten) in [
         (
             "a script's close that did not end",
@@ -1733,14 +1589,21 @@ pub(crate) fn run() -> ExitCode {
     };
     match (walked(20_000), walked(200_000)) {
         (Ok(small), Ok(large)) => {
-            flat &= super::flat(
-                "walk",
-                "first page past deletions",
-                "entries",
-                20_000,
-                small,
-                large,
+            let most = 64 + (lsm::STEP / VALUE) as u64;
+            let pass = small.max(large) <= most;
+            println!(
+                "{}",
+                super::gate(
+                    "walk",
+                    "first page past deletions",
+                    "entries",
+                    (20_000, 200_000),
+                    (small, large),
+                    &format!("<= {most}: a page and a step of dead entries"),
+                    pass,
+                )
             );
+            flat &= pass;
         }
         (Err(error), _) | (_, Err(error)) => {
             eprintln!("scale: {error}");

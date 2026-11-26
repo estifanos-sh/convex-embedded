@@ -138,23 +138,14 @@ impl Engine {
     /// finished.
     pub(crate) fn step(&self, budget: usize) -> Result<Step, Error> {
         let mut work = self.work.lock().unwrap_or_else(PoisonError::into_inner);
-        let (phase, budget, reserved) = {
+        let (phase, budget) = {
             let mut state = self.state()?;
             state.stepping = false;
             state.failed = false;
-            let reserved = if Self::reserving(&state) {
-                state.log.reserve(STEP)?;
-                STEP
-            } else {
-                0
-            };
             let owed = usize::try_from(state.debt).unwrap_or(usize::MAX);
-            (state.phase, budget.max(owed.min(STEP)), reserved)
+            (state.phase, budget.max(owed.min(STEP)))
         };
-        let stepped = match budget.saturating_sub(reserved) {
-            0 => Ok(0),
-            left => self.stepped(&mut work, phase, left),
-        };
+        let stepped = self.stepped(&mut work, phase, budget);
         let mut state = self.state()?;
         let result = match stepped {
             Err(Error::Indeterminate) => {
@@ -179,7 +170,7 @@ impl Engine {
                     self.cache.clear();
                 }
                 Ok(Step {
-                    work: done + reserved,
+                    work: done,
                     remaining: self.pending(&state),
                 })
             }
@@ -222,12 +213,7 @@ impl Engine {
         } else {
             0
         };
-        let reserving = if Self::reserving(state) {
-            STEP as u64
-        } else {
-            0
-        };
-        called + Self::owed(state) + reserving + u64::from(Self::clearing(state))
+        called + Self::owed(state) + u64::from(Self::clearing(state))
     }
 
     pub(super) fn stored(state: &State) -> Stored {

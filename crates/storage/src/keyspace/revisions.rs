@@ -240,6 +240,33 @@ impl Keys<'_> {
         Ok(())
     }
 
+    /// Writes the first dirty head of a row whose id this commit minted, which no head holds
+    /// (docs/spec/storage/ids.md, Minted).
+    pub(crate) fn dirty_minted(
+        &mut self,
+        identity: &str,
+        row: &RowKey,
+        op: RowChangeOp,
+        commit_seq: i64,
+        now_ms: i64,
+    ) -> Result<(), StorageError> {
+        let dirty = Dirty {
+            row: row.clone(),
+            op,
+            first_commit_seq: commit_seq,
+            updated_commit_seq: commit_seq,
+            created_time: now_ms,
+            updated_time: now_ms,
+            server_document_id: None,
+            base_projection_hash: None,
+            committed_at: None,
+        };
+        self.dirty_index(identity, &dirty)?;
+        let key = self.dirty_key(identity, row)?.into_bytes();
+        self.write(key, dirty.encode());
+        Ok(())
+    }
+
     pub(crate) fn dirty_delete(
         &mut self,
         identity: &str,

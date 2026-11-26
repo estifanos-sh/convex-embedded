@@ -28,7 +28,7 @@ exit from a slot no read will ever take whole; a delete the platform refuses lea
 ## Units
 
 Every unit the engine and the arenas lay down is one AES-256-GCM message (NIST SP 800-38D) under the
-store's key: a log frame, a segment block, a segment's table, a manifest slot, an arena record. Its
+store's key: a segment block, a segment's table, a manifest slot, an arena record. Its
 16-byte tag is the unit's one integrity check, in place of the checksum it replaces; a unit is
 sealed and opened in place, in the buffer it is written from or read into, so sealing copies no
 unit and allocates nothing a unit. The outbox's headers and frames are sealed under the same key in
@@ -52,9 +52,6 @@ with block counter 0, with the unit's position added into its last eight bytes. 
 from 1 under every nonce, so no salt is a keystream or tag-mask block. A salt is a pseudorandom
 96-bit value, and the open's random salt keeps the salts of different opens apart.
 
-- A log frame is sealed at its sequence under its log's salt. The frame that first seals under a
-  salt carries it in its header (the synced mark's top bit set); every later frame derives its
-  nonce, and stores none.
 - A segment block is sealed at its number, and a segment's table at 2^64 − 1, past every block,
   under the segment's salt, which its footer stores in place of the table's nonce.
 
@@ -63,16 +60,8 @@ Each salt seals each position at most once:
 - A segment's salt is drawn when its builder opens and truncates the file, and no other builder
   seals under it. A builder writes each block number once. A failed write is retried with the same
   ciphertext, and a retried fold or merge opens a new builder.
-- A log's salt lives from its first frame until the log is recycled, emptied or reopened, or a
-  write is withdrawn. Within that run, each frame takes the next sequence. Each of those events
-  is the only way a sequence is written again, and each one ends the run, so the next frame draws
-  and carries a fresh salt:
-  - a recycled log's first frame, at offset 0, carries one;
-  - a torn tail is cut by the next open, which seals nothing under any earlier open's salt;
-  - a withdrawn write is cut, and the next frame draws again.
-- A salt is kept only once the frame carrying it is written. A crash between drawing a salt and
-  writing it leaves a salt that no frame on disk names, or a torn frame the next open cuts.
-  Nothing seals under that salt again, since no later open draws it.
+- A log's batches are sealed by the outbox, in its frames (storage/outbox.md, Batch), never by the
+  engine.
 
 So a nonce repeats only where two salts, or a salt and an open's salt, land within the positions
 the other reaches. N salted runs and opens whose units number T in all repeat a nonce with odds
@@ -88,7 +77,7 @@ reads in another's place, at another offset, in another segment or in another st
 same key.
 
 Where a unit lies is all it binds, not when it was written: an older copy of a unit put back in its
-own place (a manifest slot, a log frame that carries its salt at its sequence, a segment's file
+own place (a manifest slot, a segment's file
 under its id, an arena record at its offset) opens, as an older copy of the whole store does. The
 cipher keeps a store's bytes secret and in place, not fresh; whoever can write the files can make
 it end (Tamper) or stand on an earlier state, never read it.
@@ -96,7 +85,7 @@ it end (Tamper) or stand on an earlier state, never read it.
 ## Store
 
 A store's id is sixteen bytes of the entropy of the open that created it, held in its manifest. Every
-store publishes its first manifest as it is created, before any log frame, so a manifest is always
+store publishes its first manifest as it is created, before any batch, so a manifest is always
 there to refuse a foreign key (Foreign).
 
 ## Foreign
@@ -112,7 +101,7 @@ its unsent writes are lost by design, as a wiped device's are.
 ## Tamper
 
 A unit whose tag does not hold, anywhere after the manifest, is refused as a failed checksum is
-(storage/end.md, Corrupt; Torn for a log frame): never read as data, never a panic, and the bytes it
+(storage/end.md, Corrupt): never read as data, never a panic, and the bytes it
 covers are left as the file gave them.
 
 ## Outbox

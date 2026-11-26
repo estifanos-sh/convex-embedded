@@ -34,7 +34,6 @@ const DATA: usize = 1 + 16 + 32;
 #[derive(Clone, Copy)]
 #[repr(u8)]
 pub enum Kind {
-    Frame = 1,
     Block = 2,
     Table = 3,
     Manifest = 4,

@@ -112,15 +112,23 @@ impl Txn<'_> {
             }),
             crate::types::CommitMutation::None => None,
         };
+        let minted: super::super::FxHashSet<(&str, &str)> = push
+            .inserts
+            .iter()
+            .map(|insert| (insert.table.as_str(), insert.local_id.as_str()))
+            .collect();
         let mut images = Vec::with_capacity(push.after_images.len());
         for image in &push.after_images {
             let (Image::Value { table, row_id, .. } | Image::Deleted { table, row_id }) = image;
             if table == super::super::revision::REVISIONS {
                 continue;
             }
-            let hosted = self
-                .id_read(table, row_id)?
-                .and_then(|mapping| mapping.convex_id().map(str::to_owned));
+            let hosted = if minted.contains(&(table.as_str(), row_id.as_str())) {
+                None
+            } else {
+                self.id_read(table, row_id)?
+                    .and_then(|mapping| mapping.convex_id().map(str::to_owned))
+            };
             let mut image = image.clone();
             match &mut image {
                 Image::Value { row_id, value, .. } => {

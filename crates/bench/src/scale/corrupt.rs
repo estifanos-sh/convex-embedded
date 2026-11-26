@@ -42,20 +42,19 @@ pub(super) fn run(dir: &Path) -> Result<bool, String> {
     let n = 8;
     let mut pass = true;
     for (flaw, name, answered, opens, emptied, refused) in [
+        (Flaw::Frame, "frame", None, 1, true, true),
+        (Flaw::Tail, "tail", None, 1, false, false),
         (
-            Flaw::Block,
-            "block",
+            Flaw::Arena,
+            "arena",
             Some("EMBEDDED_STORE_ENDED"),
             2,
             true,
             true,
         ),
-        (Flaw::Frame, "frame", None, 1, true, true),
-        (Flaw::Salt, "salt", None, 1, true, true),
-        (Flaw::Tail, "tail", None, 1, false, false),
         (
-            Flaw::Arena,
-            "arena",
+            Flaw::Block,
+            "block",
             Some("EMBEDDED_STORE_ENDED"),
             2,
             true,

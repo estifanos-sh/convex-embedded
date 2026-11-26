@@ -39,6 +39,8 @@ mod pool;
 mod range;
 mod ranged;
 mod segment;
+#[cfg(feature = "bench")]
+mod spool;
 mod version;
 
 pub use block::{pack, unpack};
@@ -58,3 +60,5 @@ pub use log::Journal;
 pub use maintenance::{Load, Maintenance, Next, Phase, Pressure, Wake};
 pub use memory::MemoryIo;
 pub use pool::PoolIo;
+#[cfg(feature = "bench")]
+pub use spool::Spool;

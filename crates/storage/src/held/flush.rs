@@ -9,7 +9,7 @@ use rustc_hash::FxHashMap;
 use sequence::chunk::codec::Chunk;
 use sequence::chunk::items::Index;
 use sequence::chunk::key::{Inc, Run};
-use sequence::chunk::keyed::Directory;
+use sequence::chunk::keyed::{Directory, Shelf};
 use sequence::chunk::map::{Map, Maps};
 use sequence::chunk::router::Router;
 use sequence::chunk::text::{Seg, Text, count};
@@ -28,10 +28,12 @@ pub enum Doc {
     Map = 1,
     Ids = 2,
     Slots = 3,
-    /// A container's router, id index and directory, at number 0.
+    /// A container's router and id index, at number 0.
     Container = 4,
     /// A page of a list chunk or an index chunk, at the id its header names.
     Page = 5,
+    /// A container's directory as it lays its chunks out, at number 0.
+    Directory = 6,
 }
 
 impl Doc {
@@ -44,6 +46,7 @@ impl Doc {
             3 => Some(Self::Slots),
             4 => Some(Self::Container),
             5 => Some(Self::Page),
+            6 => Some(Self::Directory),
             _ => None,
         }
     }
@@ -88,30 +91,70 @@ impl Writing {
     }
 }
 
-/// A container's router, id index and directory as its store holds them.
-pub fn shape(
-    router: &Router,
-    index: &Index,
-    directory: &Directory,
-) -> Result<Vec<u8>, StorageError> {
+/// A container's router and id index as its store holds them.
+pub fn shape(router: &Router, index: &Index) -> Result<Vec<u8>, StorageError> {
     let mut out = Bytes::new();
     router.write(&mut out);
     index.write(&mut out).map_err(crate::fields::engine)?;
-    directory.write(&mut out).map_err(crate::fields::engine)?;
     Ok(out.finish())
 }
 
 /// [`shape`]'s bytes read back.
-pub fn unshape(bytes: &[u8]) -> Result<(Router, Index, Directory), StorageError> {
+pub fn unshape(bytes: &[u8]) -> Result<(Router, Index), StorageError> {
     let mut reader = Reader::new(bytes);
     let read = |reader: &mut Reader<'_>| -> Result<_, Refusal> {
         let router = Router::read(reader)?;
         let index = Index::read(reader)?;
-        let directory = Directory::read(reader)?;
         reader.finish()?;
-        Ok((router, index, directory))
+        Ok((router, index))
     };
     read(&mut reader).map_err(|refusal| unread("a held container", &refusal))
+}
+
+/// A container's directory as its store holds it: each chunk's number and least name, in order.
+/// A chunk's version and entries are the fold's own, which the device never reads, so the store
+/// writes the directory only when a fold lays its chunks out anew, never for a write inside one.
+#[must_use]
+pub fn laid(directory: &Directory) -> Vec<u8> {
+    let mut out = Bytes::new();
+    out.count(directory.shelves().len());
+    for shelf in directory.shelves() {
+        out.u32(shelf.number);
+        out.bytes(&shelf.first);
+    }
+    out.finish()
+}
+
+/// [`laid`]'s bytes read back, each chunk's version and entries 0.
+pub fn unlaid(bytes: &[u8]) -> Result<Directory, StorageError> {
+    let mut reader = Reader::new(bytes);
+    let read = |reader: &mut Reader<'_>| -> Result<_, Refusal> {
+        let n = reader.count()?;
+        let mut shelves = Vec::with_capacity(n.min(reader.rest().len()));
+        for _ in 0..n {
+            shelves.push(Shelf {
+                number: reader.u32()?,
+                first: reader.bytes()?,
+                version: 0,
+                entries: 0,
+            });
+        }
+        reader.finish()?;
+        Ok(Directory::new(shelves))
+    };
+    read(&mut reader).map_err(|refusal| unread("a held directory", &refusal))
+}
+
+/// Whether `now` lays its chunks out as `was` does: the same chunks, in order, each from the
+/// same least name.
+#[must_use]
+pub fn relaid(was: &Directory, now: &Directory) -> bool {
+    was.shelves().len() != now.shelves().len()
+        || was
+            .shelves()
+            .iter()
+            .zip(now.shelves())
+            .any(|(was, now)| was.number != now.number || was.first != now.first)
 }
 
 /// A map's bytes.
@@ -281,11 +324,7 @@ impl Chars {
                 0,
                 Doc::Container,
                 0,
-                Some(shape(
-                    &self.view.router,
-                    &Index::default(),
-                    &Directory::default(),
-                )?),
+                Some(shape(&self.view.router, &Index::default())?),
             ));
         }
         let chunks = std::mem::take(&mut self.unsaved.chunks);
@@ -346,7 +385,9 @@ impl Saved {
                     by_inc.insert(*number, chunk);
                 }
                 Doc::Map => maps.insert(unmapped(bytes)?),
-                Doc::Ids | Doc::Slots | Doc::Page => return Err(lost("text field's index")),
+                Doc::Ids | Doc::Slots | Doc::Page | Doc::Directory => {
+                    return Err(lost("text field's index"));
+                }
             }
         }
         let mut chunks = Vec::new();

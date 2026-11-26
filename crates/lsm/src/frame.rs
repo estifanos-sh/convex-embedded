@@ -1,22 +1,15 @@
-//! The log frame: `[payload length u32][sequence u64][synced u64]`, then `[salt 12]` when the
-//! synced mark's top bit is set, then `[payload][tag 16]`. Its payload is sealed under the store's
-//! key and the nonce its log's salt and its sequence make, with the header and the store's id its
-//! additional data, so the tag covers the sequence, the synced mark, the salt and the payload
-//! (docs/spec/storage/end.md, Torn; docs/spec/storage/cipher.md, Nonce). A sequence counts
-//! commits, so a synced mark never reaches the top bit. A payload is its operations, each
-//! `[kind u8][key length varint][key]` and, for a write, `[value length varint][value]`.
+//! A commit's batch: its operations, each `[kind u8][key length varint][key]` and, for a write,
+//! `[value length varint][value]`, which the journal frames and seals beside the calls the commit
+//! wrote (docs/spec/storage/outbox.md, Batch).
 
 use std::sync::Arc;
 
 use crate::Error;
-use crate::cipher::{Cipher, Data, Kind, NONCE, TAG};
 use crate::segment::Keyed;
 use crate::version::Copied;
 
+/// The bytes a batch's frame header takes, counted with its tag in a log's size.
 pub(crate) const HEADER: usize = 20;
-/// The header of a frame that carries its log's salt.
-const SALTED: usize = HEADER + NONCE;
-const CARRIES: u64 = 1 << 63;
 const WRITE: u8 = 1;
 const DELETE: u8 = 2;
 const RANGE: u8 = 3;
@@ -141,63 +134,6 @@ impl Field {
     }
 }
 
-/// The header of a frame whose payload is `size` bytes and carries `sequence` and `synced`, with
-/// `salt` when the frame is the first its log seals under it; the header's bytes are those of
-/// its answer up to the length it answers.
-pub(crate) fn header(
-    size: usize,
-    sequence: u64,
-    synced: u64,
-    salt: Option<&[u8; NONCE]>,
-) -> ([u8; SALTED], usize) {
-    let mut header = [0; SALTED];
-    header[0..4].copy_from_slice(&length(size).to_le_bytes());
-    header[4..12].copy_from_slice(&sequence.to_le_bytes());
-    let Some(salt) = salt else {
-        header[12..20].copy_from_slice(&synced.to_le_bytes());
-        return (header, HEADER);
-    };
-    header[12..20].copy_from_slice(&(synced | CARRIES).to_le_bytes());
-    header[HEADER..].copy_from_slice(salt);
-    (header, SALTED)
-}
-
-/// The additional data of the frame `header` begins.
-pub(crate) fn data(cipher: &Cipher, header: &[u8]) -> Data {
-    Data::new(Kind::Frame, cipher.store(), &[header])
-}
-
-/// The bytes of the header at the start of `bytes`.
-fn headed(bytes: &[u8]) -> Option<usize> {
-    let synced = u64::from_le_bytes(*bytes.get(12..)?.first_chunk()?);
-    Some(if synced & CARRIES == 0 {
-        HEADER
-    } else {
-        SALTED
-    })
-}
-
-/// The salt the frame at the start of `bytes` carries.
-pub(crate) fn salt(bytes: &[u8]) -> Option<[u8; NONCE]> {
-    (headed(bytes)? == SALTED).then_some(*bytes.get(HEADER..)?.first_chunk()?)
-}
-
-/// The sequence the frame at the start of `bytes` names and the sync it records, read from its
-/// header without its tag (docs/spec/storage/end.md, Torn).
-pub(crate) fn stamped(bytes: &[u8]) -> Option<(u64, u64)> {
-    let sequence = u64::from_le_bytes(*bytes.get(4..)?.first_chunk()?);
-    let synced = u64::from_le_bytes(*bytes.get(12..)?.first_chunk()?) & !CARRIES;
-    Some((sequence, synced))
-}
-
-/// The bytes a frame spans, its header, payload and tag, read from its header.
-pub(crate) fn spans(bytes: &[u8]) -> Option<usize> {
-    let size = u32::from_le_bytes(*bytes.first_chunk()?);
-    usize::try_from(size)
-        .ok()?
-        .checked_add(headed(bytes)? + TAG)
-}
-
 /// Appends `op` to `out` up to its second field (a write's value, a range's upper bound), and
 /// answers that field: the caller writes it next.
 pub(crate) fn head<'a>(out: &mut Vec<u8>, op: &'a Op) -> Option<&'a [u8]> {
@@ -214,43 +150,7 @@ pub(crate) fn head<'a>(out: &mut Vec<u8>, op: &'a Op) -> Option<&'a [u8]> {
     Some(second)
 }
 
-/// The frame at the start of `bytes` when it is whole, carries `sequence`, and opens under the
-/// salt it carries or else `salt`, opened in place: its operations, its length and its synced
-/// mark, `salt` then the one it opened under. Anything else ends the log, and leaves `bytes` and
-/// `salt` as they were.
-pub(crate) fn decode<'a>(
-    bytes: &'a mut [u8],
-    sequence: u64,
-    salt: &mut Option<[u8; NONCE]>,
-    cipher: &Cipher,
-) -> Option<(Vec<Framed<'a>>, usize, u64)> {
-    let carried = self::salt(bytes);
-    let at = headed(bytes)?;
-    let (header, rest) = bytes.split_at_mut_checked(at)?;
-    let header = &*header;
-    let size = usize::try_from(u32::from_le_bytes(*header.first_chunk()?)).ok()?;
-    let stamped = u64::from_le_bytes(*header[4..].first_chunk()?);
-    let synced = u64::from_le_bytes(*header[12..].first_chunk()?) & !CARRIES;
-    let under = carried.or(*salt)?;
-    let (payload, rest) = rest.split_at_mut_checked(size)?;
-    let tag = rest.get(..TAG)?;
-    if stamped != sequence
-        || !cipher.open(
-            &data(cipher, header),
-            &Cipher::at(under, sequence),
-            payload,
-            tag,
-        )
-    {
-        return None;
-    }
-    let payload = &*payload;
-    let ops = ops(payload).ok()?;
-    *salt = Some(under);
-    Some((ops, header.len() + size + TAG, synced))
-}
-
-/// The operations of a payload whose tag held, so its varints are read lax.
+/// The operations of a batch the journal opened, so its varints are read lax.
 pub(crate) fn ops(payload: &[u8]) -> Result<Vec<Framed<'_>>, Error> {
     let mut out = Vec::new();
     let mut payload = value::Lax::new(payload);

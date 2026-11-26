@@ -5,11 +5,13 @@
 //!   placed; held while a session is open; and `[Session][identity][writer]` → the member whose
 //!   frames carry that field writer's rows;
 //! - frames: `[SessionFrames][identity][author][counter]` → flags (the member knows the author's
-//!   chain through the frame (Chain), a verdict named the record rejected (Released), and the
-//!   frame is the member's own call's), the chain (8 bytes, zero where unknown), the frame,
-//!   encoded, and for the member's own call its mutation id, so a send that finds the frame alone
-//!   still writes the call's framed record (docs/spec/storage/outbox.md, Framed): an author's
-//!   last key is its entry in the member's vector (Link), so no vector is kept beside them;
+//!   chain through the frame (Chain), a verdict named the record rejected (Released), the record
+//!   holds the author's signature, and the frame is the member's own call's), the frame, encoded,
+//!   for the member's own call its mutation id, so a send that finds the frame alone still writes
+//!   the call's framed record (docs/spec/storage/outbox.md, Framed), then the chain (8 bytes) where
+//!   known and the signature (64 bytes) where held, last so a frame neither pays for them: an
+//!   author's last key is its entry in the member's vector (Link), so no vector is kept beside
+//!   them;
 //! - cells: `[SessionCells][identity][table][row][field]` → the key of the write a field shows and
 //!   what the field held before the session's first write to it; the field `""` is the row's own
 //!   cell, a session's insert or delete of it, a deleted row's naming every delete placed of it;
@@ -227,7 +229,6 @@ pub(crate) enum Wait {
 /// A frame's signature by its author's device key (docs/spec/sync/peers.yaml, Signed).
 pub type Signature = [u8; 64];
 
-/// A held frame's record: its flags, the chain, the author's signature, and the frame.
 /// A frame record's first byte: the author's chain through it is known.
 const KNOWN: u8 = 1;
 /// A frame record's first byte: a verdict named the record rejected (docs/spec/sync/peers.yaml,
@@ -237,40 +238,55 @@ const REJECTED: u8 = 2;
 const SIGNED: u8 = 4;
 /// A frame record's first byte: the frame's mutation id follows it.
 const CALLED: u8 = 8;
-/// Where a frame record's frame begins: past its flags, chain and signature.
-const FRAMED: usize = 73;
+/// The bytes a frame record's chain and signature take at its end, by its flags.
+const fn trailing(flags: u8) -> usize {
+    (if flags & KNOWN == 0 { 0 } else { 8 }) + if flags & SIGNED == 0 { 0 } else { 64 }
+}
 
-fn chained(bytes: &[u8]) -> Result<(Frame, Option<Chain>), StorageError> {
-    let mut input = Reader::new(bytes);
-    let flags = input.byte().map_err(|_| corrupt("a chain"))?;
-    let chain = input.array::<8>().map_err(|_| corrupt("a chain"))?;
-    input.array::<64>().map_err(|_| corrupt("a signature"))?;
+/// A frame record's flags, and its bytes past them less the chain and signature at its end.
+fn opened(bytes: &[u8]) -> Result<(u8, &[u8]), StorageError> {
+    let (&flags, rest) = bytes.split_first().ok_or_else(|| corrupt("a chain"))?;
     if flags & !(KNOWN | REJECTED | SIGNED | CALLED) != 0 {
         return Err(corrupt("a chain"));
     }
-    let chain = (flags & KNOWN != 0).then_some(chain);
-    let frame = Frame::decode(&mut input).map_err(|_| corrupt("a frame"))?;
+    let body = rest
+        .len()
+        .checked_sub(trailing(flags))
+        .ok_or_else(|| corrupt("a chain"))?;
+    Ok((flags, &rest[..body]))
+}
+
+fn chained(bytes: &[u8]) -> Result<(Frame, Option<Chain>), StorageError> {
+    let (flags, body) = opened(bytes)?;
+    let frame = Frame::decode(&mut Reader::new(body)).map_err(|_| corrupt("a frame"))?;
+    let chain = match bytes.get(1 + body.len()..9 + body.len()) {
+        Some(chain) if flags & KNOWN != 0 => {
+            Some(chain.try_into().map_err(|_| corrupt("a chain"))?)
+        }
+        _ => None,
+    };
     Ok((frame, chain))
 }
 
 fn called(bytes: &[u8]) -> Result<Option<String>, StorageError> {
-    let mut input = Reader::new(bytes);
-    let flags = input.byte().map_err(|_| corrupt("a chain"))?;
+    let (flags, body) = opened(bytes)?;
     if flags & CALLED == 0 {
         return Ok(None);
     }
-    input.array::<8>().map_err(|_| corrupt("a chain"))?;
-    input.array::<64>().map_err(|_| corrupt("a signature"))?;
+    let mut input = Reader::new(body);
     Frame::decode(&mut input).map_err(|_| corrupt("a frame"))?;
     input.str().map(Some).map_err(|_| corrupt("a frame's call"))
 }
 
 fn signed(bytes: &[u8]) -> Result<Option<Signature>, StorageError> {
-    let mut input = Reader::new(bytes);
-    let flags = input.byte().map_err(|_| corrupt("a chain"))?;
-    input.array::<8>().map_err(|_| corrupt("a chain"))?;
-    let signature = input.array::<64>().map_err(|_| corrupt("a signature"))?;
-    Ok((flags & SIGNED != 0).then_some(signature))
+    let (flags, _) = opened(bytes)?;
+    if flags & SIGNED == 0 {
+        return Ok(None);
+    }
+    let at = bytes.len() - 64;
+    Ok(Some(
+        bytes[at..].try_into().map_err(|_| corrupt("a signature"))?,
+    ))
 }
 
 #[cold]
@@ -467,28 +483,28 @@ impl Keys<'_> {
         if let Some(call) = call {
             measured.str(call);
         }
-        let mut out = Writer::with_capacity(measured.size() + FRAMED);
-        out.byte(0);
-        out.raw(&[0; FRAMED - 1]);
+        let room = 1 + measured.size() + trailing(KNOWN | SIGNED);
+        let mut out = Writer::with_capacity(room);
+        out.byte(if call.is_some() { CALLED } else { 0 });
         frame.encode(&mut out);
         if let Some(call) = call {
             out.str(call);
         }
         let mut bytes = out.finish();
-        let framed = bytes.get(FRAMED..FRAMED + length).unwrap_or_default();
+        let framed = bytes.get(1..=length).unwrap_or_default();
         let chain = prior.map(|prior| prior.chain(framed));
         let signature = sign(framed);
-        let mut flags = if call.is_some() { CALLED } else { 0 };
-        if let (Some(chain), Some(head)) = (chain, bytes.get_mut(1..9)) {
+        let mut flags = 0;
+        if let Some(chain) = chain {
             flags |= KNOWN;
-            head.copy_from_slice(&chain);
+            bytes.extend_from_slice(&chain);
         }
-        if let (Some(signature), Some(head)) = (signature, bytes.get_mut(9..FRAMED)) {
+        if let Some(signature) = signature {
             flags |= SIGNED;
-            head.copy_from_slice(&signature);
+            bytes.extend_from_slice(&signature);
         }
         if let Some(head) = bytes.first_mut() {
-            *head = flags;
+            *head |= flags;
         }
         self.write(key, bytes);
         Ok((length, chain))
