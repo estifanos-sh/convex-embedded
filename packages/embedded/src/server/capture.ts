@@ -44,7 +44,7 @@ import type {
 } from "../../../../docs/spec/fields/log.yaml";
 import type { Accessors, Capability, Returned } from "../../../../docs/spec/fields/disclosure.yaml";
 import type { Written } from "../../../../docs/spec/mutations/settlement.yaml";
-import type { Owned } from "../../../../docs/spec/mutations/replay.yaml";
+import type { Deployment, Owned } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Seated } from "../../../../docs/spec/mutations/nested.yaml";
 import type { Grown } from "../../../../docs/spec/queries/pagination.yaml";
 
@@ -61,6 +61,8 @@ export function memberKey(table: string, rowId: string): string {
 export class Capture implements HostedWriter {
   private readonly real: HostedReader;
   private readonly tables: ReadonlySet<string>;
+  /** {@link Deployment}: the tables only the deployment holds, which a mutation reaches as Convex does. */
+  readonly #hosted: ReadonlySet<string>;
   /** What a mutation wrote through this capture. */
   readonly ledger = new Ledger(async (table, id, field) => {
     const row = await this.known(table, id);
@@ -140,6 +142,7 @@ export class Capture implements HostedWriter {
     this.bounds = new Bounds(ctx, installation.component.rows.span, keys);
     this.lineages = new Lineages(ctx, installation);
     this.tables = new Set([...installation.tableNames, ...installation.placements.remoteTables]);
+    this.#hosted = new Set(writes === undefined ? [] : installation.placements.remoteTables);
     this.reads = paging && writes === undefined ? new Reads(installation.indexes) : undefined;
   }
 
@@ -174,11 +177,14 @@ export class Capture implements HostedWriter {
     const [table, id] =
       address.length === 2 ? address : this.lineages.address(address[0], this.tables);
     if (table === undefined || id === undefined) return null;
+    if (this.#hosted.has(table))
+      return await this.turn.after(async () => await this.real.get(table, id));
     ensureReplicatedTable(this.installation.tableNames, table);
     return await this.turn.after(async () => await this.#held(table, await this.row(table, id)));
   }
 
-  query(table: string): ProjectedQuery {
+  query(table: string): ProjectedQuery | ReturnType<HostedReader["query"]> {
+    if (this.#hosted.has(table)) return this.real.query(table);
     ensureReplicatedTable(this.installation.tableNames, table);
     return new ProjectedQuery(this, table, this.real.query(table), () => this.real.query(table));
   }
@@ -198,6 +204,8 @@ export class Capture implements HostedWriter {
   }
 
   async insert<T extends string>(table: T, handed: GenericDocument): Promise<GenericId<T>> {
+    if (this.#hosted.has(table))
+      return await this.turn.after(async () => await this.writer().insert(table, handed));
     ensureReplicatedTable(this.installation.tableNames, table);
     const value = Capture.#unversioned(this.installation.mergeFields.get(table), owned(handed));
     bounded(value, this.idLength(table, value));
@@ -221,6 +229,7 @@ export class Capture implements HostedWriter {
     maybeValue?: PatchValue<GenericDocument>,
   ): Promise<void> {
     const [table, id, value] = this.write(tableOrId, idOrValue, maybeValue);
+    if (this.#hosted.has(table)) return await this.writer().patch(table, id, value);
     this.collaborative(table, id, value, false);
     const merged = this.installation.mergeFields.get(table);
     if (Object.keys(value).every((field) => merged?.has(field) === true)) {
@@ -287,6 +296,7 @@ export class Capture implements HostedWriter {
     maybeValue?: GenericDocument,
   ): Promise<void> {
     const [table, id, value] = this.write(tableOrId, idOrValue, maybeValue);
+    if (this.#hosted.has(table)) return await this.writer().replace(table, id, value);
     this.collaborative(table, id, value, true);
     this.ledger.track(table, id, true);
     this.#replaced.add(memberKey(table, id));
@@ -311,6 +321,7 @@ export class Capture implements HostedWriter {
 
   async #delete(tableOrId: string, maybeId?: GenericId<string>): Promise<void> {
     const [table, id] = maybeId === undefined ? this.located(tableOrId) : [tableOrId, maybeId];
+    if (this.#hosted.has(table)) return await this.writer().delete(table, id);
     this.ledger.track(table, id, true);
     this.ledger.drop(table, id);
     await this.writer().delete(table, id);

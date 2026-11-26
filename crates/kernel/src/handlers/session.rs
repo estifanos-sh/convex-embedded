@@ -266,26 +266,39 @@ impl<'a, 'e> Session<'a, 'e> {
         }
     }
 
-    /// The definition of `table`. A table of the deployment's own is refused as the deployment
-    /// refuses a replicated function's access to it (`ensureReplicatedTable`); a name in no schema
-    /// is unknown.
-    pub(crate) fn def(&self, table: &str) -> Result<Arc<TableDef>, Fault> {
-        self.env.store.table(table).map_err(|_| {
-            if self.env.registry.hosts(table) {
-                let caller = if self.state.device {
-                    "Local"
-                } else {
-                    "Replicated"
-                };
-                return unsupported(&format!(
-                    "{caller} functions cannot access non-replicated table {table}."
-                ));
+    /// The definition of `table`. A table of the deployment's own is the deployment's to reach
+    /// (`deployment`); a name in no schema is unknown.
+    pub(crate) fn def(&mut self, table: &str) -> Result<Arc<TableDef>, Fault> {
+        match self.env.store.table(table) {
+            Ok(def) => Ok(def),
+            Err(_) if self.env.registry.hosts(table) => {
+                Err(self.deployment(&format!("non-replicated table {table}")))
             }
-            fault(
+            Err(_) => Err(fault(
                 "EMBEDDED_INVALID_ARGUMENT",
                 &format!("unknown table: {table}"),
-            )
-        })
+            )),
+        }
+    }
+
+    /// A reach of what only the deployment holds, `what`: a replicated mutation's commits nothing
+    /// and is the deployment's to decide, whatever its handler does with the refusal, as a withheld
+    /// row's is (docs/spec/mutations/replay.yaml, Deployment); a local function's and a query's
+    /// are refused as the deployment refuses them.
+    #[cold]
+    #[optimize(size)]
+    #[inline(never)]
+    fn deployment(&mut self, what: &str) -> Fault {
+        if self.state.device {
+            return unsupported(&format!("Local functions cannot access {what}."));
+        }
+        if !self.state.mutation {
+            return unsupported(&format!("Replicated functions cannot access {what}."));
+        }
+        self.state.forwarded = true;
+        typed(StorageError::Pending(format!(
+            "{what}, which the deployment holds"
+        )))
     }
 
     /// Refuses a table the function's placement may not reach.
@@ -454,11 +467,7 @@ impl<'a, 'e> Session<'a, 'e> {
             op::FILE_STORE => self.file_store(argument)?,
             op::FILE_GET => self.file_get(argument)?,
             op::KEYS => self.keys(argument)?,
-            op::SIGN_JWT => {
-                return Err(unsupported(
-                    "ctx.auth.signJwt() signs with the deployment's key, which a device does not hold: sign the token in a mutation the deployment runs.",
-                ));
-            }
+            op::SIGN_JWT => return Err(self.deployment("ctx.auth.signJwt(), the deployment's key")),
             _ => {
                 return Err(fault(
                     "EMBEDDED_INVARIANT",

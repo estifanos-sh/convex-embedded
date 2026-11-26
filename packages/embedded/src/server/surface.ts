@@ -1,6 +1,6 @@
 import type { TableNamesInDataModel } from "convex/server";
 
-import type { EmbeddedSchema, ReplicatedDataModel } from "../schema/define";
+import type { EmbeddedSchema, ReachedDataModel, ReplicatedDataModel } from "../schema/define";
 import type { Installation } from "./installation";
 import { Replicated, type Registrar } from "./replicated";
 import { Revisions } from "./revisions";
@@ -14,7 +14,7 @@ import { Revisions } from "./revisions";
  */
 export class Surface<Schema extends EmbeddedSchema = EmbeddedSchema> {
   readonly #installation: Installation;
-  readonly replicated: Replicated<ReplicatedDataModel<Schema>>;
+  readonly replicated: Replicated<ReplicatedDataModel<Schema>, ReachedDataModel<Schema>>;
 
   constructor(installation: Installation, registrar: Registrar) {
     this.#installation = installation;

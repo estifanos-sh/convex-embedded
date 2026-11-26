@@ -12,7 +12,7 @@ Convex's `defineSchema` options. Each table says where its rows live:
 | ------------------------------ | ------------------------------------------------- | ----------------------------------------------------------------------- |
 | `replicatedTable(fields)`      | on the deployment and each device that reads them | `replicated.*` on either side; plain Convex functions on the deployment |
 | `localTable(fields)`           | on this device only                               | `local.*`                                                               |
-| `defineTable(fields)` (Convex) | on the deployment only                            | plain Convex functions                                                  |
+| `defineTable(fields)` (Convex) | on the deployment only                            | plain Convex functions; `replicated.mutation` on the deployment         |
 
 Each takes what Convex's `defineTable` takes: a field map, or a document validator, an object or
 a union of objects (`replicatedTable(v.union(v.object({ kind: v.literal("posted"), ... }), ...))`),
@@ -22,9 +22,12 @@ collaborative field (`e.text()` and the rest) is merged at its path in every row
 one inside a union member is refused `EMBEDDED_DEFINITION` when the schema is defined.
 
 Indexes and search indexes work on replicated and local tables, on the device as on the
-deployment; a staged or vector index is the deployment's alone. A replicated function that reads a
-table which is not replicated fails `EMBEDDED_UNSUPPORTED`, and is refused by the type checker:
-a replicated function's `ctx` names only the replicated tables.
+deployment; a staged or vector index is the deployment's alone. A replicated mutation reads and
+writes a table only the deployment holds as Convex does: its device run commits nothing, and the
+deployment runs the call, so online it answers as a plain Convex mutation does and offline it is
+refused `EMBEDDED_PENDING`. A replicated query that reads such a table fails
+`EMBEDDED_UNSUPPORTED`, and is refused by the type checker: a replicated query's `ctx` names only
+the replicated tables.
 
 ## Shared helpers
 
@@ -34,7 +37,7 @@ as `_generated/server` does for the whole schema. A helper that both a replicate
 plain Convex one call is typed on them, and a plain function's `ctx` passes for it. A hosted row
 holds no collaborative field, so such a helper reads one only from a replicated `ctx`. A helper typed
 on the deployment's whole data model (`QueryCtx` from `_generated/server`) refuses a replicated
-`ctx`, whose functions cannot reach a hosted-only table.
+`ctx`, whose queries cannot reach a hosted-only table.
 
 <!-- sample: demos/notes/convex/lib/attachments.ts -->
 
@@ -157,8 +160,9 @@ globals and Convex's errors for what Convex refuses. Four differences are delibe
   `EMBEDDED_DEFINITION` an application whose device functions import a `.wasm` file or read the `WebAssembly` global.
   Put such work in a plain Convex function.
 - **No signing key.** `ctx.auth.signJwt` signs with the deployment's key, which never ships to
-  a device: any device run that calls it is refused `EMBEDDED_UNSUPPORTED`, and
-  the deployment's run signs as Convex's does. Sign tokens in a plain Convex mutation.
+  a device: a replicated mutation that calls it commits nothing on the device and the deployment
+  runs the call, signing as Convex's does (offline, `EMBEDDED_PENDING`); any other device run that
+  calls it is refused `EMBEDDED_UNSUPPORTED`.
 - **No function handles.** A handle names a function the deployment holds:
   `createFunctionHandle` (and `log.audit`, whose log is the deployment's) in a device run is
   refused `EMBEDDED_UNSUPPORTED`, and the deployment's run answers as Convex's does. A

@@ -27,9 +27,10 @@ Url:
 
 Jwt:
   rule: >-
-    A device's `ctx.auth.signJwt` is refused, no device holding the deployment's key; the
-    deployment's run signs as Convex does.
-  from: [principles.Authorization]
+    No device holds the deployment's key: a replicated mutation's `ctx.auth.signJwt` is the
+    deployment's to decide (mutations/replay.yaml, Deployment), and any other device run's is
+    refused; the deployment's run signs as Convex does.
+  from: [principles.Authorization, mutations/replay.Deployment]
 
 Handles:
   rule: >-

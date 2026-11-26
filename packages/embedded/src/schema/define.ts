@@ -51,6 +51,7 @@ import {
 } from "./table";
 import type { StoreSchema, TableDef } from "../storage/types";
 import type { Rendered } from "../../../../docs/spec/fields/log.yaml";
+import type { Deployment } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Audience, Unindexed } from "../../../../docs/spec/fields/sealed.yaml";
 
 type SourceTableTypes<Schema> = Schema extends EmbeddedSchema<infer Tables> ? Tables : never;
@@ -93,6 +94,11 @@ type HostedTables<Tables extends GenericSchema> = {
     ? ProjectTable<Tables[Name]>
     : Tables[Name];
 };
+type ReachedTables<Tables extends GenericSchema> = {
+  [
+    Name in keyof Tables as TablePlacementType<Tables[Name]> extends "local" ? never : Name
+  ]: Tables[Name];
+};
 type ReplicatedTables<Tables extends GenericSchema> = {
   [
     Name in keyof Tables as TablePlacementType<Tables[Name]> extends "replicated" ? Name : never
@@ -124,6 +130,15 @@ export type ServerDataModel<Schema extends EmbeddedSchema> = DataModelFromSchema
  */
 export type ReplicatedDataModel<Schema extends EmbeddedSchema> = DataModelFromSchemaDefinition<
   SchemaDefinition<ReplicatedTables<SourceTableTypes<Schema>>, true>
+>;
+/**
+ * What a replicated mutation's `ctx` reaches: the replicated tables, collaborative fields included,
+ * and the deployment's own, whose runs the deployment decides ({@link Deployment}).
+ *
+ * @internal
+ */
+export type ReachedDataModel<Schema extends EmbeddedSchema> = DataModelFromSchemaDefinition<
+  SchemaDefinition<ReachedTables<SourceTableTypes<Schema>>, true>
 >;
 /**
  * Device-local data model containing local and replicated tables.

@@ -227,7 +227,20 @@ Extra:
 
 Deployment:
   rule: >-
-    A replicated function's read of a deployment-only table (a plain `defineTable`, `kind: "table"` in
-    the pack) is `EMBEDDED_UNSUPPORTED` with the deployment's words on both sides; a name in no schema
-    is `EMBEDDED_INVALID_ARGUMENT`.
-  from: [principles.Authorization, principles.Typed]
+    A replicated mutation reaches what only the deployment holds (a deployment-only table, a plain
+    `defineTable`, `kind: "table"` in the pack, and `ctx.auth.signJwt`) as Convex does: its device
+    run commits and records nothing, whatever its handler does with the refusal, and is the
+    deployment's to decide as a withheld row's run is (fields/disclosure.yaml, Withheld): reachable,
+    the deployment runs the call (mutations/online.yaml, Deployment), its `ctx.db` reading and
+    writing such a table straight through Convex's, with no record, lineage or log of those rows;
+    offline, `EMBEDDED_PENDING`. A replicated query's reach and a local function's are
+    `EMBEDDED_UNSUPPORTED` with the deployment's words on both sides; a name in no schema is
+    `EMBEDDED_INVALID_ARGUMENT`.
+  from:
+    [
+      principles.Convex,
+      principles.Authorization,
+      principles.Typed,
+      fields/disclosure.Withheld,
+      mutations/online.Deployment,
+    ]

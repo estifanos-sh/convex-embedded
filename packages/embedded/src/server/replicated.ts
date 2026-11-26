@@ -179,11 +179,16 @@ export interface Registrar {
 /**
  * The builders for functions that can execute on a device as well as on the deployment. Each
  * takes a Convex definition, or a bare handler, and returns the registered function to export, as Convex's `query`
- * and `mutation` do; its `ctx.db` reaches the replicated tables only. See `/guide/functions`.
+ * and `mutation` do; a query's `ctx.db` reaches the replicated tables, and a mutation's the
+ * deployment's own too, whose runs the deployment decides. See `/guide/functions`.
  *
  * @typeParam DataModel The replicated data model of the application schema.
+ * @typeParam Reached What a mutation's `ctx.db` reaches: the replicated tables and the deployment's.
  */
-export class Replicated<DataModel extends GenericDataModel> {
+export class Replicated<
+  DataModel extends GenericDataModel,
+  Reached extends GenericDataModel = DataModel,
+> {
   /**
    * A query that runs on the device against the rows it holds, and on the deployment. Online, a
    * device's answer waits for the deployment's copy of what it reads; offline the store answers.
@@ -233,8 +238,8 @@ export class Replicated<DataModel extends GenericDataModel> {
    * deployment's run.
    */
   readonly mutation: Builder<
-    EmbeddedMutationCtx<DataModel>,
-    GenericMutationCtx<DataModel>,
+    EmbeddedMutationCtx<Reached>,
+    GenericMutationCtx<Reached>,
     "mutation",
     "public"
   > = (definition) =>
@@ -244,8 +249,8 @@ export class Replicated<DataModel extends GenericDataModel> {
    * scheduler calls it, writing replicated tables as a device's replay does.
    */
   readonly internalMutation: Builder<
-    EmbeddedMutationCtx<DataModel>,
-    GenericMutationCtx<DataModel>,
+    EmbeddedMutationCtx<Reached>,
+    GenericMutationCtx<Reached>,
     "mutation",
     "internal"
   > = (definition) =>

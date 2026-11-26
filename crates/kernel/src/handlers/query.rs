@@ -314,7 +314,7 @@ impl Session<'_, '_> {
         clippy::too_many_lines,
         reason = "one arm for each source type Convex serializes"
     )]
-    fn source(&self, query: &Value) -> Result<Stream, Fault> {
+    fn source(&mut self, query: &Value) -> Result<Stream, Fault> {
         let source = query
             .get("source")
             .ok_or_else(|| invalid("a query names its source"))?;

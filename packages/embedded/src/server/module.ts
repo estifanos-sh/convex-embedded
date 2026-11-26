@@ -1,4 +1,4 @@
-import type { EmbeddedSchema, ReplicatedDataModel } from "../schema/define";
+import type { EmbeddedSchema, ReachedDataModel, ReplicatedDataModel } from "../schema/define";
 import type { EmbeddedComponent } from "./define";
 import { Deployment } from "./deployment";
 import { Installation } from "./installation";
@@ -30,15 +30,16 @@ const PLACED = {
 export type Placed = keyof typeof PLACED;
 
 /**
- * A replicated function's context over `Schema`'s replicated tables, as the generated
- * `_embedded/<module>.ts` exports it. Written over the schema, so a data model that is not
- * assignable to Convex's `GenericDataModel` where a table's type recurses (`e.tree`) still names it.
+ * A replicated function's context over `Schema`'s replicated tables, and a mutation's over the
+ * deployment's own too, as the generated `_embedded/<module>.ts` exports it. Written over the
+ * schema, so a data model that is not assignable to Convex's `GenericDataModel` where a table's
+ * type recurses (`e.tree`) still names it.
  */
 export type QueryCtxOf<Schema extends EmbeddedSchema> = EmbeddedQueryCtx<
   ReplicatedDataModel<Schema>
 >;
 export type MutationCtxOf<Schema extends EmbeddedSchema> = EmbeddedMutationCtx<
-  ReplicatedDataModel<Schema>
+  ReachedDataModel<Schema>
 >;
 
 /**
