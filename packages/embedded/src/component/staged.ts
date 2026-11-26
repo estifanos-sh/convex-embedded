@@ -99,8 +99,10 @@ export class Staged {
     if (staged !== members)
       throw refused(`a key of ${staged} staged wraps for ${members} members of ${this.#root}`);
     await this.ctx.db.patch("stagings", head._id, { state: "keyed" });
-    for (const other of await this.#lives())
-      if (other._id !== head._id && other.state === "live") await this.#end(other, "reaped");
+    for (const other of await this.#lives()) {
+      if (other._id === head._id) other.state = "keyed";
+      else if (other.state === "live") await this.#end(other, "reaped");
+    }
     if (previous === undefined) return;
     const before = await this.#staging(previous);
     if (before?.state === "keyed") await this.#end(before, "superseded");
@@ -123,6 +125,7 @@ export class Staged {
     const first = removes[0];
     if (first === undefined) return;
     if (Hex.encode(first.entry.body.prev) === this.keyring.head) {
+      if (head.count > 0) this.#reaping = true;
       head.run += 1;
       head.base = this.keyring.head;
       head.from = this.keyring.length;
@@ -200,6 +203,8 @@ export class Staged {
         throw refused(`generation ${key} of ${this.#root} staged by another device`);
       return held;
     }
+    for (const other of await this.#lives())
+      if (other.device === device && other.state === "live") await this.#end(other, "reaped");
     const id = await this.ctx.db.insert("stagings", {
       keyring: this.keyring._id,
       key,

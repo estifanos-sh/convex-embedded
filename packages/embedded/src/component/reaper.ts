@@ -17,7 +17,7 @@ type Table = TableNamesInDataModel<DataModel>;
  * and reaps every other live staging, and a `Remove` taints a staging it reaches ({@link Staged});
  * each step deletes at most `STEP` rows of what they left, a superseded generation's wraps but
  * those whose recipient its `Key` filed, a reaped or tainted staging's wraps, the staged
- * `Remove`s of every run of a staging its `Key` did not take, or every row of a root another's
+ * `Remove`s of every run of a staging its `Key` did not take, and of a live one's earlier runs, or every row of a root another's
  * first `Key` outran, and starts the next step until none is left. A keyed generation's filed
  * wraps are kept, for a device verifying the log from its root. Steps of one keyring started
  * twice delete what the first left, nothing twice.
@@ -47,7 +47,32 @@ export class Reaper {
         left = await this.#staging(staging, left);
       }
     }
+    if (left > 0) {
+      const lives = await this.ctx.db
+        .query("stagings")
+        .withIndex("by_keyring_and_state", (q) => q.eq("keyring", keyring).eq("state", "live"))
+        .collect();
+      for (const staging of lives) {
+        if (left === 0) break;
+        left = await this.#stale(staging, left);
+      }
+    }
     if (left === 0) await this.start(keyring);
+  }
+
+  /** The staged `Remove`s of the runs a live staging has restarted past, never its current run. */
+  async #stale(staging: Doc<"stagings">, budget: number): Promise<number> {
+    const { keyring, key, run } = staging;
+    return await this.#delete(
+      "entries",
+      await this.ctx.db
+        .query("entries")
+        .withIndex("by_keyring_and_staged_and_run", (q) =>
+          q.eq("keyring", keyring).eq("staged", key).lt("run", run),
+        )
+        .take(budget),
+      budget,
+    );
   }
 
   /**

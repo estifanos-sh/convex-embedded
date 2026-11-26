@@ -518,7 +518,8 @@ Staged:
     entry ordered ahead of it is kept by its device and signed again so, while the generation it
     replaces is still the newest and every member it wrapped is named at the recipient it wrapped.
     A `Remove` of a member a live staging holds a wrap to taints it, as the deployment holds that
-    wrap; another generation's `Key` reaps it, and the device then stages a fresh key. Every check
+    wrap; another generation's `Key`, or a fresh generation its own stager begins, reaps it, so a
+    device holds one live staging a keyring, and the device then stages a fresh key. Every check
     runs in the transaction of the write it guards. A `Key` files as recipients, by the marks on
     their wraps, only the members whose recipient differs from the generation before it, or who are
     new since it, every member of a keyring's first, so a generation writes one row a member
@@ -686,7 +687,8 @@ Retained:
     `Remove` taints a staging it reaches, and a reap pass, a scheduled internal mutation each step
     of which deletes at most 2,048 rows and starts the next while any is left, deletes a superseded
     generation's wraps but those whose recipient its `Key` filed, a reaped or tainted staging's
-    wraps, the staged `Remove`s of every run of a staging its `Key` did not take, and every row of a
+    wraps, the staged `Remove`s of every run of a staging its `Key` did not take and of a live one's earlier
+    runs, and every row of a
     root another root's first `Key` outran; a wrap of any generation but the newest or one staged
     is refused, so a keyring holds one wrap a member of its newest generation however often it is
     re-keyed, and a `Remove` deletes the removed member's wrap. A newest key opens every earlier one

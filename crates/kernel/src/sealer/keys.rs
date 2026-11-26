@@ -3721,11 +3721,17 @@ impl Keys {
         }
         let stored = keyed(&bytes, bytes.len().saturating_sub(1), &filed);
         let length = held + u64::try_from(bytes.len()).unwrap_or(u64::MAX);
-        // Members the entries add again have no seat before them, so their wraps ride the `Key`.
-        wraps.sort_by_key(|(member, _)| rejoined.contains(member));
+        // Members the entries add again are named only past a staged `Remove`, so their wraps ride the
+        // `Key`'s call, after the `Add`s.
+        let rides: BTreeSet<Digest> = rejoined
+            .iter()
+            .copied()
+            .chain(readd.iter().map(|member| member.key))
+            .collect();
+        wraps.sort_by_key(|(member, _)| rides.contains(member));
         let tail = wraps
             .iter()
-            .filter(|(member, _)| rejoined.contains(member))
+            .filter(|(member, _)| rides.contains(member))
             .count();
         let (appended, pages) = self.paged(Some(&root), &id, bytes, leaving, (wraps, tail));
         self.proposals.insert(appended, root);
