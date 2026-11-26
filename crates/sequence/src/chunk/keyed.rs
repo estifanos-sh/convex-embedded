@@ -598,6 +598,18 @@ pub fn reaches(kind: &Kind, path: &[String], edit: &Edit) -> Result<Option<Reach
     })
 }
 
+/// A name a keyed op resets, and whether the reset covers the names under it, a strip's.
+pub type Reset = (Arc<[u8]>, bool);
+
+/// The name `edit` at `path` in a container of `kind` resets: none for a sum or a reach.
+pub fn resets(kind: &Kind, path: &[String], edit: &Edit) -> Result<Option<Reset>, Error> {
+    Ok(match plan(kind, path, edit)?.act {
+        Act::Put(name, _) | Act::Take(name) => Some((name, false)),
+        Act::Strip(prefix) => Some((prefix, true)),
+        Act::Sum(..) | Act::None => None,
+    })
+}
+
 /// Every name `edit` at `path` reads or writes: the heads it defaults and the entry it puts, sums
 /// or takes. A strip names none, its prefix being a range.
 pub fn names(kind: &Kind, path: &[String], edit: &Edit) -> Result<Option<Vec<Arc<[u8]>>>, Error> {

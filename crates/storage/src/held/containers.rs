@@ -2676,47 +2676,80 @@ impl Containers {
         self.enter(dot, record)
     }
 
-    /// docs/spec/sync/peers.yaml, Return: whether own record `counter` stands on a record another
-    /// member's frame placed: one in the view when it was written, still placed, whose fold read a
-    /// document its fold read. Each such record was placed before it was written, so no two own
-    /// records of two members stand on each other.
-    pub fn stands(&mut self, counter: i64) -> Result<bool, StorageError> {
+    /// docs/spec/sync/peers.yaml, Waited: whether own record `counter` sums a count that a placed
+    /// record it saw resets, one the deployment has not admitted, so that it goes after it.
+    pub fn rests(&mut self, counter: i64) -> Result<bool, StorageError> {
         self.fresh()?;
-        let Some(seen) = self.records.get(&counter).map(|record| record.sequence) else {
+        let Some(record) = self.records.get(&counter) else {
             return Ok(false);
         };
-        let mine = Dot::own(counter);
-        self.folds.asked += 1;
-        if self.folds.items.loose.contains(&mine) {
-            self.folds.items.tighten.insert(mine);
-            self.fresh()?;
-        }
-        let mut loose = Vec::new();
-        let mut walked = 0;
-        let mut found = false;
-        'docs: for doc in self.readers.reads(mine).into_iter().flatten() {
-            self.folds.reads += 1;
-            for dot in self.readers.placed_below(doc, seen) {
-                walked += 1;
-                if !self.folds.items.loose.contains(&dot) {
-                    found = true;
-                    break 'docs;
+        let mut sums = BTreeSet::new();
+        for edited in &record.edits {
+            let Some(at) = self
+                .addresses
+                .iter()
+                .position(|held| *held == edited.address)
+            else {
+                continue;
+            };
+            let kind = self.kinds.get(at).ok_or_else(|| lost("container"))?;
+            for op in &edited.ops {
+                if let sequence::chunk::op::Op::Keyed { path, edit } = op
+                    && let Some((name, Some(_))) = sequence::chunk::keyed::reaches(kind, path, edit)
+                        .map_err(crate::fields::engine)?
+                {
+                    sums.insert((at, name));
                 }
-                loose.push(dot);
             }
         }
-        self.folds.sharing += walked;
-        if found || loose.is_empty() {
-            return Ok(found);
+        if sums.is_empty() {
+            return Ok(false);
         }
-        self.folds.items.tighten.extend(loose);
-        self.fresh()?;
-        Ok(self
-            .readers
-            .reads(mine)
-            .into_iter()
-            .flatten()
-            .any(|doc| self.readers.placed_below(doc, seen).next().is_some()))
+        let seen = record.sequence;
+        let mine = Dot::own(counter);
+        self.folds.asked += 1;
+        let mut placed = FxHashSet::default();
+        for doc in self.readers.reads(mine).into_iter().flatten() {
+            self.folds.reads += 1;
+            placed.extend(self.readers.placed_below(doc, seen));
+        }
+        self.folds.sharing += placed.len() as u64;
+        for dot in placed {
+            let Some(record) = self.foreign.get(&dot) else {
+                continue;
+            };
+            for edited in &record.edits {
+                let Some(at) = self
+                    .addresses
+                    .iter()
+                    .position(|held| *held == edited.address)
+                else {
+                    continue;
+                };
+                let kind = self.kinds.get(at).ok_or_else(|| lost("container"))?;
+                for op in &edited.ops {
+                    let sequence::chunk::op::Op::Keyed { path, edit } = op else {
+                        continue;
+                    };
+                    let Some((name, under)) = sequence::chunk::keyed::resets(kind, path, edit)
+                        .map_err(crate::fields::engine)?
+                    else {
+                        continue;
+                    };
+                    let rests = if under {
+                        sums.range((at, Arc::clone(&name))..)
+                            .next()
+                            .is_some_and(|(held, sum)| *held == at && sum.starts_with(&name))
+                    } else {
+                        sums.contains(&(at, name))
+                    };
+                    if rests {
+                        return Ok(true);
+                    }
+                }
+            }
+        }
+        Ok(false)
     }
 
     /// docs/spec/sync/peers.yaml, Released: member `author`'s pushes are decided through record

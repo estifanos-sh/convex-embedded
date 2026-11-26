@@ -649,13 +649,13 @@ impl Txn<'_> {
         Ok(Some(sequence::Writer::replica(&replica).0.to_vec()))
     }
 
-    /// docs/spec/sync/peers.yaml, Return: whether a held record of `held` stands on a record
-    /// another member's frame placed, still placed.
-    pub(crate) fn held_stands(&self, held: &[HeldRow]) -> Result<bool, StorageError> {
+    /// docs/spec/sync/peers.yaml, Waited: whether a held record of `held` sums a count a placed
+    /// record it saw resets, one the deployment has not admitted.
+    pub(crate) fn held_rests(&self, held: &[HeldRow]) -> Result<bool, StorageError> {
         let mut holds = self.holds()?;
         for row in held {
             if let Some(field) = holds.fields.get_mut(&row.field)
-                && field.stands(row.counter)?
+                && field.rests(row.counter)?
             {
                 return Ok(true);
             }

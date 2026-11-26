@@ -1069,7 +1069,7 @@ fn row(name: &str, members: usize, records: usize, start: u32, mix: Mix) -> Out<
             }
             let mut take = 0;
             for counter in unsent_here {
-                if member.field.stands(counter).map_err(held)? {
+                if member.field.rests(counter).map_err(held)? {
                     break;
                 }
                 take += 1;
@@ -1839,14 +1839,14 @@ fn dangling(name: &str) -> Out<Json> {
         .map_err(held)?
         .ok_or("an own record")?;
     let shown = field.read().map_err(held)?;
-    let stood = field.stands(own).map_err(held)?;
+    let stood = field.rests(own).map_err(held)?;
     field.forget(Dot::member(0, counter)).map_err(held)?;
     let retracted = field.read().map_err(held)?;
     field
         .mint(8, writer(1), storage::held::Pair::default())
         .map_err(held)?;
     let containers = field.containers_mut().ok_or("a kind")?;
-    let waits = containers.stands(own).map_err(held)?;
+    let waits = containers.rests(own).map_err(held)?;
     let sent = if waits {
         Vec::new()
     } else {

@@ -449,12 +449,12 @@ impl Field {
         containers.place(author, counter, (stamp, frame), edits, principal)
     }
 
-    /// docs/spec/sync/peers.yaml, Return: whether own record `counter` stands on a record another
-    /// member's frame placed, still placed.
-    pub fn stands(&mut self, counter: i64) -> Result<bool, StorageError> {
+    /// docs/spec/sync/peers.yaml, Waited: whether own record `counter` sums a count a placed
+    /// record it saw resets, one the deployment has not admitted.
+    pub fn rests(&mut self, counter: i64) -> Result<bool, StorageError> {
         match self {
             Self::Text(_) => Ok(false),
-            Self::Kinds(containers) => containers.stands(counter),
+            Self::Kinds(containers) => containers.rests(counter),
         }
     }
 

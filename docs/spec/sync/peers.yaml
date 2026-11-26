@@ -503,11 +503,8 @@ Return:
     standing on a field-log row that record's frame placed here, is pushed once that record is
     admitted, or once its author has left the link set with no record of it here; an own record
     whose field rows stand on such a row waits too while the member holds the row unanswered, for
-    only the member's own answer lowers it (fields/log.Lowered). An own held record whose fold read
-    a document a held record another member's frame placed had read, placed before it, waits, and
-    every later own record with it, while that record stays placed here, so the deployment folds
-    what it stands on first; the wait ends on that record's status (Released), each record waiting
-    only on what its author saw, so no two wait on each other. A record pushed past such an
+    only the member's own answer lowers it (fields/log.Lowered). An own held record waits as
+    Waited says, and every later own record with it. A record pushed past such an
     absent author lands what its run wrote, and that author's record, pushed by its author or by an
     end that holds it and reaches no member, is answered from its receipt beside it, writing nothing
     (mutations/admission.yaml, Resend): nothing is lost, and the duplicate push is the escape's one
@@ -522,12 +519,24 @@ Return:
     [
       Link,
       Tree,
+      Waited,
       fields/log.Lowered,
       mutations/admission.Carried,
       mutations/admission.Verdict,
       principles.NoLoss,
     ]
 
+Waited:
+  rule: >-
+    An own held record whose count difference sums a name a held record another member's frame
+    placed resets, placed before it and not yet admitted (a put, a remove or an unset at the name or
+    above it), is pushed after that record is admitted or refused, its wait ending on that record's
+    status (Released), and never restates the reset: so the reset commits before every sum that saw
+    it, and the deployment's fold counts each difference once over it. Every other held record
+    places and pushes with no wait, each keyed reset standing or skipped by its rank
+    (fields/conflicts.yaml, Framed). Each record waits only on what its author saw, so no two wait
+    on each other.
+  from: [fields/conflicts.Framed, Stamp, principles.NoLoss, principles.Events]
 Carried:
   rule: >-
     A record to carry crosses a link toward an end that must push it, by custody or by need. By

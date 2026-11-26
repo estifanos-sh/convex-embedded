@@ -756,7 +756,7 @@ impl Links {
             self.standing.insert(counter);
             self.solo.insert(counter);
         }
-        if store.fields().held_stands(&push.held)? {
+        if store.fields().held_rests(&push.held)? {
             self.standing.insert(counter);
         }
         if !travels(&push) || push.fields.iter().any(|field| field.expected.is_some()) {
@@ -783,7 +783,7 @@ impl Links {
             let stands = match self.records.get(&(self.me, counter)) {
                 Some(record) => {
                     store.fields().stands(&record.push.fields)?
-                        || store.fields().held_stands(&record.push.held)?
+                        || store.fields().held_rests(&record.push.held)?
                 }
                 None => false,
             };
