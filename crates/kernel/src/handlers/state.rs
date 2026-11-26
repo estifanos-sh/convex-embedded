@@ -195,6 +195,11 @@ pub(crate) struct Stream {
     pub(crate) after: Option<Vec<ColValue>>,
     pub(crate) last: Option<Vec<ColValue>>,
     pub(crate) buffer: Buffer,
+    /// The rows its next read asks for, doubling from one while it is iterated: a chunk goes to
+    /// the handler whole, and Convex charges and files only the rows its iterator returned
+    /// (convex-backend `IndexRange::start_next`), so a handler that stops early is charged at
+    /// most twice what it took. A read that consumes all it asks for (`collect`, `take`, a
+    /// search's page) asks for its limit at once.
     pub(crate) hint: usize,
     pub(crate) emitted: usize,
     pub(crate) exhausted: bool,

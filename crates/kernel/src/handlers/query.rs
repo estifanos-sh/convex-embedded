@@ -1265,6 +1265,7 @@ impl Session<'_, '_> {
                 _ => 0,
             });
         stream.limit = Some(stream.limit.unwrap_or(usize::MAX).min(skip + size));
+        stream.hint = usize::MAX;
         while !stream.exhausted && stream.limit != Some(0) {
             self.fetch(stream)?;
         }
