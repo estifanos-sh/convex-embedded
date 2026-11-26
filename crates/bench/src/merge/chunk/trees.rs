@@ -108,6 +108,7 @@ impl Tree {
                     node: Some(Node {
                         parent: parents.get(*node).copied().flatten().map(id),
                     }),
+                    floor: None,
                 });
             }
             let items = group

@@ -94,23 +94,24 @@ export class Slots {
     return this.entries.filter((slot) => slot.value !== undefined);
   }
 
-  /** `name` holding `value`, its floor `floor`: a framed reset's rank, none for any other write,
-   * which clears it. Answers whether the entry changed. */
-  put(name: Uint8Array, value: Value, floor?: Rank): boolean {
+  /** `name` holding `value`, written at `rank`: a framed reset's, none for any other write.
+   * Answers whether the entry changed. */
+  put(name: Uint8Array, value: Value, rank?: Rank): boolean {
     const [found, at] = this.#search(name);
     const slot = found ? this.entries[at] : undefined;
     if (slot !== undefined) {
+      const [floor, strip] = Slots.#floored(slot, rank, false);
       const same =
         Slots.#floors(slot.floor, floor) &&
-        slot.strip !== true &&
+        (slot.strip === true) === strip &&
         slot.value !== undefined &&
         Slots.same(slot.value, value);
       slot.value = value;
-      Slots.#floor(slot, floor, false);
+      Slots.#floor(slot, floor, strip);
       return !same;
     }
     const added: Slot = { name, value };
-    Slots.#floor(added, floor, false);
+    Slots.#floor(added, rank, false);
     this.entries.splice(at, 0, added);
     return true;
   }
@@ -141,25 +142,28 @@ export class Slots {
     return !same;
   }
 
-  /** `name` taken out: kept cleared under `floor` for a framed reset, removed for any other
-   * write. Answers whether the entry changed. */
-  take(name: Uint8Array, floor?: Rank): boolean {
+  /** `name` taken out, written at `rank`: kept cleared where a floor stands after it, removed
+   * where none does. Answers whether the entry changed. */
+  take(name: Uint8Array, rank?: Rank): boolean {
     const [found, at] = this.#search(name);
     const slot = found ? this.entries[at] : undefined;
-    if (slot === undefined) return floor !== undefined && this.marked(name, floor, false);
+    if (slot === undefined) return rank !== undefined && this.marked(name, rank, false);
+    const [floor, strip] = Slots.#floored(slot, rank, false);
     if (floor === undefined) {
       this.entries.splice(at, 1);
       return true;
     }
-    const same = slot.value === undefined && floor.equals(slot.floor) && slot.strip !== true;
+    const same =
+      slot.value === undefined && floor.equals(slot.floor) && (slot.strip === true) === strip;
     slot.value = undefined;
-    Slots.#floor(slot, floor, false);
+    Slots.#floor(slot, floor, strip);
     return !same;
   }
 
   /** Every entry whose name `prefix` opens taken out, but one a later framed reset of the same
    * principal left, which stands where it is: in session order it was written after the strip.
-   * Answers how many entries changed and how many stood. */
+   * An entry under a floor the strip does not move is kept cleared under it. Answers how many
+   * entries changed and how many stood. */
   strip(prefix: Uint8Array, rank?: Rank): [number, number] {
     const [, from] = this.#search(prefix);
     let taken = 0;
@@ -169,8 +173,14 @@ export class Slots {
       if (!Slots.opens(slot.name, prefix)) break;
       const outranked =
         Slots.order(slot.name, prefix) !== 0 && rank !== undefined && !rank.admits(slot.floor);
+      const floor = slot.floor;
+      const floored = floor !== undefined && (rank === undefined || !rank.moves(floor));
       if (outranked) {
         stood += 1;
+        at += 1;
+      } else if (floored) {
+        if (slot.value !== undefined) taken += 1;
+        slot.value = undefined;
         at += 1;
       } else {
         this.entries.splice(at, 1);
@@ -180,19 +190,20 @@ export class Slots {
     return [taken, stood];
   }
 
-  /** `name` marked by a framed reset of rank `floor`, a strip's covering the names under it:
-   * cleared, or holding `head`, the head it keeps for the entries a strip left under it. */
-  marked(name: Uint8Array, floor: Rank, strip: boolean, head?: Value): boolean {
+  /** `name` marked by a framed reset of `rank`, a strip's covering the names under it: cleared,
+   * or holding `head`, the head it keeps for the entries a strip left under it. */
+  marked(name: Uint8Array, rank: Rank, marking: boolean, head?: Value): boolean {
     const [found, at] = this.#search(name);
     const slot = found ? this.entries[at] : undefined;
     if (slot === undefined) {
       const added: Slot = { name, value: head };
-      Slots.#floor(added, floor, strip);
+      Slots.#floor(added, rank, marking);
       this.entries.splice(at, 0, added);
       return true;
     }
+    const [floor, strip] = Slots.#floored(slot, rank, marking);
     const same =
-      floor.equals(slot.floor) &&
+      Slots.#floors(slot.floor, floor) &&
       (slot.strip === true) === strip &&
       (slot.value === undefined
         ? head === undefined
@@ -200,6 +211,18 @@ export class Slots {
     slot.value = head;
     Slots.#floor(slot, floor, strip);
     return !same;
+  }
+
+  /** The floor and strip mark `held` keeps after a write of `rank` ({@link Framed}). */
+  static #floored(
+    this: void,
+    held: Slot,
+    rank: Rank | undefined,
+    strip: boolean,
+  ): [Rank | undefined, boolean] {
+    return rank !== undefined && rank.moves(held.floor)
+      ? [rank, strip]
+      : [held.floor, held.strip === true];
   }
 
   static #floor(this: void, slot: Slot, floor: Rank | undefined, strip: boolean): void {

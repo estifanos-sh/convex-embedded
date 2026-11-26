@@ -1410,6 +1410,7 @@ fn held_samples(keys: &mut Keys<'_>) -> Result<(), StorageError> {
             run: Rc::from([sequence::chunk::key::El::Inc(1)].as_slice()),
             off: 0,
             node: None,
+            floor: None,
         }],
     );
     for (doc, number, bytes) in crate::held::paged::Paged::default().ids(1, 1, Some(&ids))? {

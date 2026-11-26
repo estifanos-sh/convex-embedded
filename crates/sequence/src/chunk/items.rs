@@ -11,9 +11,10 @@
 //!
 //! ```text
 //! items     = (slot zig(counter) value)*        -- one a position, in key order
-//! ids       = bool(tree) uv(n) (slot zig(counter) uv(shared) uv(more) element* zig(offset) node?)*
-//!             uv(kept) (slot zig(counter) then)*
+//! ids       = bool(tree) uv(n) (slot zig(counter) uv(shared) uv(more) element* zig(offset) node?
+//!             floor)* uv(kept) (slot zig(counter) then floor)*
 //! node      = opt(slot zig(counter))              -- a tree's: its parent
+//! floor     = opt(rank)                           -- a framed move's (rank.rs)
 //! then      = 0 | 1 run zig(offset) | 2 run zig(offset) opt(slot zig(counter))  -- a kept drop,
 //!             a list's kept move, a tree's with its parent
 //! directory = uv(n) (u32(chunk) slot zig(counter) u32(version) u32(entries))*
@@ -32,6 +33,7 @@ use super::codec::{Names, read_run, read_slot, run, slot};
 use super::directory::{Directory, Edge, Shelf as Chunk};
 use super::key::{Author, Inc, Key, Minter, Run, Who};
 use super::pages::{Pages, Weighed};
+use super::rank::Rank;
 use crate::error::Error;
 
 /// An item's id: its author and the counter its insert took.
@@ -154,13 +156,15 @@ impl Items {
 }
 
 /// One entry of the id index: an item's id and the key it stood at when the entry was written,
-/// and a tree's node.
+/// a tree's node, and the floor the last framed move of it left (docs/spec/fields/merge.yaml,
+/// Last).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Placed {
     pub id: ItemId,
     pub run: Run,
     pub off: i64,
     pub node: Option<Node>,
+    pub floor: Option<Rank>,
 }
 
 /// A tree node's place in its tree: its parent, none for a root.
@@ -203,6 +207,7 @@ impl Placed {
         if let Some(node) = &self.node {
             node.write(out)?;
         }
+        floor(out, self.floor.as_ref());
         Ok(())
     }
 
@@ -228,11 +233,13 @@ pub enum Then {
     Move { run: Run, off: i64, parent: Hung },
 }
 
-/// A drop or a move kept for its item's put, in the index chunk the item's id routes to.
+/// A drop or a move kept for its item's put, in the index chunk the item's id routes to, a framed
+/// move's with its rank.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Kept {
     pub id: ItemId,
     pub then: Then,
+    pub rank: Option<Rank>,
 }
 
 /// An index chunk: its entries in id order, and what it keeps for items not put yet, in id order.
@@ -355,6 +362,7 @@ impl Ids {
                     }
                 }
             }
+            floor(out, kept.rank.as_ref());
         }
         Ok(())
     }
@@ -398,7 +406,8 @@ impl Ids {
                     Then::Move { run, off, parent }
                 }
             };
-            kept.push(Kept { id, then });
+            let rank = read_floor(reader)?;
+            kept.push(Kept { id, then, rank });
         }
         Ok(kept)
     }
@@ -487,9 +496,31 @@ pub fn read_entries(reader: &mut Reader<'_>, n: usize, tree: bool) -> Result<Vec
         } else {
             None
         };
-        entries.push(Placed { id, run, off, node });
+        let floor = read_floor(reader)?;
+        entries.push(Placed {
+            id,
+            run,
+            off,
+            node,
+            floor,
+        });
     }
     Ok(entries)
+}
+
+fn floor(out: &mut Bytes, floor: Option<&Rank>) {
+    out.bool(floor.is_some());
+    if let Some(floor) = floor {
+        floor.write(out);
+    }
+}
+
+fn read_floor(reader: &mut Reader<'_>) -> Result<Option<Rank>, Refusal> {
+    if reader.bool()? {
+        Rank::read(reader).map(Some)
+    } else {
+        Ok(None)
+    }
 }
 
 /// Items in order, as a list chunk spells them.

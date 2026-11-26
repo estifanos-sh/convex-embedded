@@ -278,7 +278,11 @@ impl Message {
                 };
                 let author = input.u32()?;
                 let counter = input.u64()?;
+                let at = input.at();
                 let stamp = input.u64()?;
+                if stamp > sequence::SAFE {
+                    return Err(input.refusal_at(at, "a stamp within 2^53 - 1"));
+                }
                 let needs = input.list(&mut |input| Need::decode(input))?;
                 let held = input.list(&mut |input| HeldWrite::decode(input))?;
                 let writer = input.option(&mut |input| input.bytes())?;

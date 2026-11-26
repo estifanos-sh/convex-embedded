@@ -19,7 +19,7 @@ import { type Pair, type Version, digest } from "../component/chunked/version";
 import type { Edited } from "../sequence/chunk/fold";
 import { Row } from "../sequence/chunk/op";
 import type { Kind } from "../sequence/schema";
-import { hostedError } from "../lib/error";
+import { hostedError, inadmissible } from "../lib/error";
 import { LIMITS } from "../lib/limits";
 import type { Refused } from "../component/sequenced/answers";
 import type { HeldAnswer, HeldCall, HeldField, Pushed } from "./batch";
@@ -420,6 +420,8 @@ export class Heads {
         throw hostedError("EMBEDDED_INVARIANT", "a held record judged out of its order");
       const { ops } = prepared;
       const wrote = written(holding.place);
+      if (held.stamp !== undefined && !(Number.isSafeInteger(held.stamp) && held.stamp > 0))
+        throw inadmissible("limitExceeded", "a frame stamped past 2^53 - 1");
       const stamped = held.stamp === undefined ? {} : { stamp: held.stamp };
       if (wrote === undefined) {
         holding.logged.push({ counter: held.counter, ops, ...stamped });

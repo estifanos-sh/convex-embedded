@@ -5,6 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use rustc_hash::{FxHashMap, FxHashSet};
+use sequence::SAFE;
 use value::{Object, Value, Writer};
 
 use super::{CommitOptions, CommitResult, CommitSource, RowKey, StorageError, Txn};
@@ -480,7 +481,7 @@ impl Txn<'_> {
                     return Ok(Some(frame));
                 }
                 stamped = true;
-                head.stamp += 1;
+                head.stamp = (head.stamp + 1).min(SAFE);
                 frame.stamp = head.stamp;
                 keys.session_head_write(&identity, head)?;
                 let prior = match counter.checked_sub(1) {
@@ -537,7 +538,7 @@ impl Txn<'_> {
     pub(super) fn session_note(&self) -> Result<u64, StorageError> {
         self.atomic(|| {
             let mut head = self.session_head()?.ok_or_else(closed)?;
-            head.stamp += 1;
+            head.stamp = (head.stamp + 1).min(SAFE);
             self.session_head_write(head)?;
             Ok(head.stamp)
         })

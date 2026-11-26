@@ -46,6 +46,7 @@ import { Seats } from "./seats";
 import { Scalars, Seg, type Span, Text } from "./text";
 import { Tree, type Written as Nested } from "./tree";
 import type { Cycle, Framed, Retracted } from "../../../../../docs/spec/fields/conflicts.yaml";
+import type { Last } from "../../../../../docs/spec/fields/merge.yaml";
 import type {
   Diff,
   Nesting,
@@ -756,12 +757,17 @@ export class Fold {
   }
 
   /** What an ahead drop or move keeps of an item the container does not hold, in the index chunk
-   * its id routes to: a drop kept already stands over a move, a later move replaces one. */
+   * its id routes to: a drop kept already stands over a move, a later move replaces one whose
+   * rank it stands past ({@link Last}). */
   #keep(id: ItemId, then: Then, docs: Set<Doc>): void {
+    const rank = then.kind === "move" ? this.#rank?.at(this.#op) : undefined;
     const ids = this.#entry(id, docs);
     const had = ids.awaits(id);
     if (had?.after.kind === "drop") return;
-    ids.keep({ id, after: then });
+    if (had !== undefined && rank !== undefined && !rank.admits(had.rank)) return;
+    const kept =
+      had !== undefined && !(rank !== undefined && rank.moves(had.rank)) ? had.rank : rank;
+    ids.keep(kept === undefined ? { id, after: then } : { id, after: then, rank: kept });
     if (had === undefined) this.#kept += 1;
   }
 
@@ -828,19 +834,23 @@ export class Fold {
     const key = pieces[0];
     if (key === undefined || pieces.length !== 1) return unkeyed();
     if (!Runs.equal(key.run, placed.run) || key.off !== placed.off)
-      this.#entry(id, docs).set({ id, run: key.run, off: key.off, node: placed.node });
+      this.#entry(id, docs).set({ ...placed, run: key.run, off: key.off });
     const inc = incOf(key.run);
     docs.add(`c${inc}`);
     this.chunk(inc);
     return key;
   }
 
-  /** A list's move: the item to the one key `span` names, when the list holds it and no item
-   * stands there; its entry keeps its node. Answers whether it moved. The key is translated only
-   * for an item the list holds, so a move of one another writer dropped reads no map. */
+  /** A list's move: the item to the one key `span` names, when the list holds it, no item stands
+   * there and the move's rank stands past the item's floor ({@link Last}); its entry keeps its
+   * node. Answers whether it moved. The key is translated only for an item the list holds, so a
+   * move of one another writer dropped reads no map. */
   #moved(id: ItemId, span: Span, names: readonly number[], docs: Set<Doc>): boolean {
+    const rank = this.#rank?.at(this.#op);
     const key = this.#locate(id, docs);
     if (key === undefined) return false;
+    const floor = this.#entry(id, docs).get(id)?.floor;
+    if (rank !== undefined && !rank.admits(floor)) return false;
     const pieces = this.#translate(span, names, docs);
     const to = pieces[0];
     if (to === undefined || pieces.length !== 1) return unkeyed();
@@ -852,7 +862,13 @@ export class Fold {
     if (item === undefined) return false;
     target.put(this.router, new Seg(to.run, to.off, 1, ""), [item]);
     const ids = this.#entry(id, docs);
-    ids.set({ id, run: to.run, off: to.off, node: ids.get(id)?.node });
+    const moved = rank !== undefined && rank.moves(floor) ? rank : floor;
+    const node = ids.get(id)?.node;
+    ids.set(
+      moved === undefined
+        ? { id, run: to.run, off: to.off, node }
+        : { id, run: to.run, off: to.off, node, floor: moved },
+    );
     return true;
   }
 
@@ -893,6 +909,16 @@ export class Fold {
           if (kept.after.kind === "move") {
             this.#entry(kept.id, docs).met(kept.id);
             this.#arrive(item, kept.after, [piece.run, piece.off + at], node, docs, out);
+            const ids = this.#entry(kept.id, docs);
+            const placed = ids.get(kept.id);
+            if (placed !== undefined) {
+              const { id, run, off, node: hung } = placed;
+              ids.set(
+                kept.rank === undefined
+                  ? { id, run, off, node: hung }
+                  : { id, run, off, node: hung, floor: kept.rank },
+              );
+            }
           }
         }
         this.#seat(piece.run, piece.off + start, batch, node, docs, out);

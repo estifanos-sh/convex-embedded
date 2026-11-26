@@ -2,7 +2,7 @@
  * A framed write's rank ({@link Framed}): one principal's session writes stand in session order,
  * whatever order they commit in, and every other write in commit order. A keyed entry a framed
  * reset wrote keeps that reset's rank as its floor; a framed op of the same principal at or below
- * the floor is no work, and any other write clears it.
+ * the floor is no work, and only that principal's framed resets move it.
  *
  * ```text
  * rank = raw(principal 8) u64(stamp) raw(writer 17) u64(counter) u32(op)
@@ -41,6 +41,13 @@ export class Rank {
   admits(floor: Rank | undefined): boolean {
     if (floor === undefined || !Rank.#same(floor.principal, this.principal)) return true;
     return this.#order(floor) > 0;
+  }
+
+  /** Whether a framed reset of this rank sets the floor where `floor` stands: where none stands,
+   * and over its own principal's. Every other write leaves a floor standing, so a write its
+   * principal superseded is never brought back by a write between them. */
+  moves(floor: Rank | undefined): boolean {
+    return floor === undefined || Rank.#same(floor.principal, this.principal);
   }
 
   /** Whether two ranks name one op. */

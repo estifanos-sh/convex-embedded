@@ -90,6 +90,7 @@ impl Field {
                     run: Run::clone(&run),
                     off: i64::try_from(off).unwrap_or(i64::MAX),
                     node: tree.then(Node::default),
+                    floor: None,
                 });
             }
             let items: Vec<Item> = group

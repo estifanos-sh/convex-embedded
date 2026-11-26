@@ -139,6 +139,15 @@ impl Slot {
 /// An entry a keyed op changed, by its name, as it stood: none for one it added.
 pub type Stood = (Arc<[u8]>, Option<Slot>);
 
+/// The floor and strip mark `held` keeps after a write of `rank` (docs/spec/fields/conflicts.yaml,
+/// Framed).
+fn floored(held: &Slot, rank: Option<Rank>, strip: bool) -> (Option<Rank>, bool) {
+    match rank {
+        Some(rank) if rank.moves(held.floor.as_ref()) => (Some(rank), strip),
+        _ => (held.floor, held.strip),
+    }
+}
+
 /// The tag of an entry's encoding: whether it holds a value, a floor, and whether the floor is a
 /// strip's.
 const VALUED: u32 = 1;
@@ -178,20 +187,21 @@ impl Slots {
         self.entries.iter().filter(|slot| slot.value.is_some())
     }
 
-    /// `name` holding `value`, its floor `floor`: a framed reset's rank, none for any other
-    /// write, which clears it. Answers whether the entry changed.
-    pub fn put(&mut self, name: Arc<[u8]>, value: Value, floor: Option<Rank>) -> bool {
+    /// `name` holding `value`, written at `rank`: a framed reset's, none for any other write.
+    /// Answers whether the entry changed.
+    pub fn put(&mut self, name: Arc<[u8]>, value: Value, rank: Option<Rank>) -> bool {
         match self.search(&name) {
             Ok(at) => self.entries.get_mut(at).is_some_and(|slot| {
+                let (floor, strip) = floored(slot, rank, false);
                 let same = slot.floor == floor
-                    && !slot.strip
+                    && slot.strip == strip
                     && slot
                         .value
                         .as_ref()
                         .is_some_and(|held| Values::same(held, &value));
                 slot.value = Some(value);
                 slot.floor = floor;
-                slot.strip = false;
+                slot.strip = strip;
                 !same
             }),
             Err(at) => {
@@ -200,7 +210,7 @@ impl Slots {
                     Slot {
                         name,
                         value: Some(value),
-                        floor,
+                        floor: rank,
                         strip: false,
                     },
                 );
@@ -243,46 +253,57 @@ impl Slots {
         }
     }
 
-    /// `name` taken out: kept cleared under `floor` for a framed reset, removed for any other
-    /// write. Answers whether the entry changed.
-    pub fn take(&mut self, name: &[u8], floor: Option<Rank>) -> bool {
+    /// `name` taken out, written at `rank`: kept cleared where a floor stands after it, removed
+    /// where none does. Answers whether the entry changed.
+    pub fn take(&mut self, name: &[u8], rank: Option<Rank>) -> bool {
         let Ok(at) = self.search(name) else {
-            return floor.is_some_and(|floor| {
-                self.mark(name.into(), floor, false);
+            return rank.is_some_and(|rank| {
+                self.mark(name.into(), rank, false);
                 true
             });
         };
-        match floor {
-            None => {
-                self.entries.remove(at);
-                true
-            }
-            Some(floor) => self.entries.get_mut(at).is_some_and(|slot| {
-                let same = slot.value.is_none() && slot.floor == Some(floor) && !slot.strip;
-                slot.value = None;
-                slot.floor = Some(floor);
-                slot.strip = false;
-                !same
-            }),
+        let Some((floor, strip)) = self.entries.get(at).map(|slot| floored(slot, rank, false))
+        else {
+            return false;
+        };
+        if floor.is_none() {
+            self.entries.remove(at);
+            return true;
         }
+        self.entries.get_mut(at).is_some_and(|slot| {
+            let same = slot.value.is_none() && slot.floor == floor && slot.strip == strip;
+            slot.value = None;
+            slot.floor = floor;
+            slot.strip = strip;
+            !same
+        })
     }
 
     /// Every entry whose name `prefix` opens taken out, but one a later framed reset of the same
     /// principal left, which stands where it is: in session order it was written after the strip.
-    /// Answers how many entries changed and how many stood.
+    /// An entry under a floor the strip does not move is kept cleared under it. Answers how many
+    /// entries changed and how many stood.
     pub fn strip(&mut self, prefix: &[u8], rank: Option<&Rank>) -> (usize, usize) {
         let from = self.entries.partition_point(|slot| *slot.name < *prefix);
         let mut taken = 0;
         let mut stood = 0;
         let mut at = from;
-        while let Some(slot) = self.entries.get(at) {
+        while let Some(slot) = self.entries.get_mut(at) {
             if !slot.name.starts_with(prefix) {
                 break;
             }
             let outranked =
                 *slot.name != *prefix && rank.is_some_and(|rank| !rank.admits(slot.floor.as_ref()));
+            let floored = slot
+                .floor
+                .is_some_and(|floor| rank.is_none_or(|rank| !rank.moves(Some(&floor))));
             if outranked {
                 stood += 1;
+                at += 1;
+            } else if floored {
+                if slot.value.take().is_some() {
+                    taken += 1;
+                }
                 at += 1;
             } else {
                 self.entries.remove(at);
@@ -292,24 +313,27 @@ impl Slots {
         (taken, stood)
     }
 
-    /// `name` marked by a framed reset of rank `floor`, a strip's covering the names under it:
+    /// `name` marked by a framed reset of `rank`, a strip's covering the names under it:
     /// cleared, unless `head` is the head it keeps for the entries a strip left under it.
-    pub fn mark(&mut self, name: Arc<[u8]>, floor: Rank, strip: bool) -> bool {
-        self.marked(name, floor, strip, None)
+    pub fn mark(&mut self, name: Arc<[u8]>, rank: Rank, strip: bool) -> bool {
+        self.marked(name, rank, strip, None)
     }
 
     /// [`Slots::mark`], `name` keeping `head` as its value.
     pub fn marked(
         &mut self,
         name: Arc<[u8]>,
-        floor: Rank,
+        rank: Rank,
         strip: bool,
         head: Option<&Value>,
     ) -> bool {
+        let (floor, strip) = self
+            .slot(&name)
+            .map_or((Some(rank), strip), |held| floored(held, Some(rank), strip));
         let slot = Slot {
             name,
             value: head.cloned(),
-            floor: Some(floor),
+            floor,
             strip,
         };
         match self.search(&slot.name) {

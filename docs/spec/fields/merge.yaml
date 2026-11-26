@@ -358,8 +358,11 @@ Last:
   rule: >-
     Concurrent moves of one list item or tree node resolve by commit order: the move committed last
     stands, as the last committed `patch` of a plain Convex column does, whatever order the writers
-    authored them in or the ids under their origins.
-  from: [principles.Convex, principles.Deterministic]
+    authored them in or the ids under their origins; except that one principal's framed moves stand
+    in rank order under the item's floor, as its keyed resets do (fields/conflicts.yaml, Framed). A move
+    that does not move its item leaves the floor as it stood, and an ahead move kept for its item's
+    put keeps its rank and gives it to the item it places.
+  from: [fields/conflicts.Framed, principles.Convex, principles.Deterministic]
 
 Rules:
   rule: >-

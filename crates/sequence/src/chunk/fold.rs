@@ -888,19 +888,42 @@ impl<'a> Fold<'a> {
     }
 
     /// What an ahead drop or move keeps of an item the container does not hold, in the index
-    /// chunk its id routes to: a drop kept already stands over a move, a later move replaces one.
+    /// chunk its id routes to: a drop kept already stands over a move, a later move replaces one
+    /// whose rank it stands past (docs/spec/fields/merge.yaml, Last).
     pub(super) fn keep(
         &mut self,
         id: &ItemId,
         then: Then,
         docs: &mut FxHashSet<Doc>,
     ) -> Result<(), Error> {
+        let rank = match then {
+            Then::Drop => None,
+            Then::Move { .. } => self.rank.map(|rank| rank.at(self.op)),
+        };
         let ids = self.entry(id, docs)?;
-        let had = ids.awaits(id).map(|kept| kept.then == Then::Drop);
-        if had == Some(true) {
-            return Ok(());
+        let had = ids
+            .awaits(id)
+            .map(|kept| (kept.then == Then::Drop, kept.rank));
+        match had {
+            Some((true, _)) => return Ok(()),
+            Some((false, floor)) if rank.is_some_and(|rank| !rank.admits(floor.as_ref())) => {
+                return Ok(());
+            }
+            Some((false, floor)) if !rank.is_some_and(|rank| rank.moves(floor.as_ref())) => {
+                ids.keep(Kept {
+                    id: *id,
+                    then,
+                    rank: floor,
+                });
+                return Ok(());
+            }
+            _ => {}
         }
-        ids.keep(Kept { id: *id, then });
+        ids.keep(Kept {
+            id: *id,
+            then,
+            rank,
+        });
         self.kept += usize::from(had.is_none());
         Ok(())
     }
@@ -1006,6 +1029,7 @@ impl<'a> Fold<'a> {
                 run: Run::clone(&key.run),
                 off: key.off,
                 node: placed.node,
+                floor: placed.floor,
             });
         }
         let inc = inc_of(&key.run)?;
@@ -1014,9 +1038,10 @@ impl<'a> Fold<'a> {
         Ok(Some(key))
     }
 
-    /// A list's move: the item to the one key `span` names, when the list holds it and no item
-    /// stands there; its entry keeps its node. Answers whether it moved. The key is translated
-    /// only for an item the list holds, so a move of one another writer dropped reads no map.
+    /// A list's move: the item to the one key `span` names, when the list holds it, no item
+    /// stands there and the move's rank stands past the item's floor; its entry keeps its node.
+    /// Answers whether it moved. The key is translated only for an item the list holds, so a move
+    /// of one another writer dropped reads no map.
     fn moved(
         &mut self,
         id: &ItemId,
@@ -1024,7 +1049,15 @@ impl<'a> Fold<'a> {
         names: &[u32],
         docs: &mut FxHashSet<Doc>,
     ) -> Result<bool, Error> {
+        let rank = self.rank.map(|rank| rank.at(self.op));
         if let Some(key) = self.locate(id, docs)? {
+            let floor = self
+                .entry(id, docs)?
+                .get(id)
+                .and_then(|placed| placed.floor);
+            if rank.is_some_and(|rank| !rank.admits(floor.as_ref())) {
+                return Ok(false);
+            }
             let mut to = self.translate(span, names, docs)?;
             let (Some(to), true) = (to.pop(), to.is_empty()) else {
                 return Err(unkeyed());
@@ -1051,6 +1084,7 @@ impl<'a> Fold<'a> {
                         run: to.run,
                         off: to.off,
                         node,
+                        floor: rank.filter(|rank| rank.moves(floor.as_ref())).or(floor),
                     });
                     return Ok(true);
                 }
@@ -1111,10 +1145,14 @@ impl<'a> Fold<'a> {
                         continue;
                     };
                     self.met += 1;
-                    if let Then::Move { run, off, parent } = kept.then {
-                        self.entry(&kept.id, docs)?.met(&kept.id);
+                    let Kept { id, then, rank } = kept;
+                    if let Then::Move { run, off, parent } = then {
+                        self.entry(&id, docs)?.met(&id);
                         let home = (&piece.run, piece.off + count(at));
                         self.arrive(item, (run, off), parent, home, node, docs, &mut out)?;
+                        if let Some(placed) = self.entry(&id, docs)?.get_mut(&id) {
+                            placed.floor = rank;
+                        }
                     }
                 }
                 self.seat(
@@ -1182,6 +1220,7 @@ impl<'a> Fold<'a> {
                     run: Run::clone(run),
                     off: from + count(at),
                     node: node.cloned(),
+                    floor: None,
                 });
             }
         }

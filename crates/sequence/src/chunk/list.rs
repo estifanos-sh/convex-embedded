@@ -411,6 +411,7 @@ pub fn remint(
                     run: Run::clone(&seg.run),
                     off: seg.off + count(at),
                     node: None,
+                    floor: None,
                 });
                 minted.push(item);
             }

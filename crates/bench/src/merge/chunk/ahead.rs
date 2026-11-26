@@ -121,6 +121,7 @@ impl Field {
                     run: Rc::clone(&run),
                     off: at,
                     node: (content == Content::Tree).then_some(Node { parent: None }),
+                    floor: None,
                 })
                 .collect();
             let (made, ids) =

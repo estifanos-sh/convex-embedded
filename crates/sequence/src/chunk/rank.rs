@@ -1,7 +1,8 @@
 //! A framed write's rank (docs/spec/fields/conflicts.yaml, Framed): one principal's session writes
 //! stand in session order, whatever order they commit in, and every other write in commit order.
 //! A keyed entry a framed reset wrote keeps that reset's rank as its floor; a framed op of the
-//! same principal at or below the floor is no work, and any other write clears it.
+//! same principal at or below the floor is no work, and only that principal's framed resets move
+//! it.
 //!
 //! ```text
 //! rank = raw(principal 8) u64(stamp) raw(writer 17) u64(counter) u32(op)
@@ -66,6 +67,14 @@ impl Rank {
         floor.is_none_or(|floor| {
             floor.principal != self.principal || self.order(floor) == Ordering::Greater
         })
+    }
+
+    /// Whether a framed reset of this rank sets the floor where `floor` stands: where none
+    /// stands, and over its own principal's. Every other write leaves a floor standing, so a
+    /// write its principal superseded is never brought back by a write between them.
+    #[must_use]
+    pub fn moves(&self, floor: Option<&Self>) -> bool {
+        floor.is_none_or(|floor| floor.principal == self.principal)
     }
 
     fn order(&self, other: &Self) -> Ordering {

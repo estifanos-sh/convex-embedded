@@ -18,10 +18,12 @@ Framed:
     frame's Lamport stamp, and its push states the stamp. A framed put, remove, unset or clear
     stands only past the floor its name holds, the rank of the last framed reset of the same
     principal applied there, or of an unset at a name above it; a framed count difference sums only
-    past that floor too, and leaves it. A framed reset sets the floor, and any other write clears
-    it: an unframed write and another principal's keep commit order, as in Convex. A reset that
-    clears a name keeps the name's floor with it, and an unset keeps the head of a map one later
-    write of the principal left a key under.
+    past that floor too, and leaves it. A framed reset sets the floor where none stands or over its
+    own principal's; every other write applies in commit order, as in Convex, and leaves the floor
+    standing, so a write its principal superseded never returns over a write committed between
+    them. A reset that clears a name keeps the name's floor with it, and an unset keeps the head of
+    a map one later write of the principal left a key under. A frame stamped at 2^53 - 1 ranks as
+    unframed.
   from: [Keyed, sync/peers.Stamp, principles.NoLoss, principles.Convex]
   source:
     - name: Lamport, Time, Clocks, and the Ordering of Events in a Distributed System (1978)

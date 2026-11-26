@@ -12,9 +12,10 @@
  *
  * ```text
  * items     = (slot zig(counter) value)*        -- one a position, in key order
- * ids       = bool(tree) uv(n) (slot zig(counter) uv(shared) uv(more) element* zig(offset) node?)*
- *             uv(kept) (slot zig(counter) then)*
+ * ids       = bool(tree) uv(n) (slot zig(counter) uv(shared) uv(more) element* zig(offset) node?
+ *             floor)* uv(kept) (slot zig(counter) then floor)*
  * node      = opt(slot zig(counter))              -- a tree's: its parent
+ * floor     = opt(rank)                           -- a framed move's (rank.ts)
  * then      = 0 | 1 run zig(offset) | 2 run zig(offset) opt(slot zig(counter))  -- a kept drop,
  *             a list's kept move, a tree's with its parent
  * directory = uv(n) (u32(chunk) slot zig(counter) u32(version) u32(entries))*
@@ -33,8 +34,10 @@ import { Writer as Bytes } from "../../lib/writer";
 import { INDEXED, type Names, Spelling } from "./codec";
 import { Directory, type Edge, type Shelf as Chunked } from "./directory";
 import { Author, type Inc, type Run } from "./key";
+import { Rank } from "./rank";
 import type { Opaque } from "../../../../../docs/spec/fields/kinds.yaml";
 import type { Ahead } from "../../../../../docs/spec/sync/peers.yaml";
+import type { Last } from "../../../../../docs/spec/fields/merge.yaml";
 
 const sign = (a: number, b: number): number => (a < b ? -1 : a > b ? 1 : 0);
 
@@ -129,12 +132,13 @@ export class Node {
 }
 
 /** One entry of the id index: an item's id and the key it stood at when the entry was written,
- * and a tree's node. */
+ * a tree's node, and the floor the last framed move of it left ({@link Last}). */
 export interface Placed {
   readonly id: ItemId;
   readonly run: Run;
   readonly off: number;
   readonly node: Node | undefined;
+  readonly floor?: Rank;
 }
 
 /** What a move named of a tree's parent: nothing for a list's item, a root, or a node. */
@@ -149,10 +153,12 @@ export type Then =
   | { readonly kind: "drop" }
   | { readonly kind: "move"; readonly run: Run; readonly off: number; readonly parent: Hung };
 
-/** A drop or a move kept for its item's put, in the index chunk the item's id routes to. */
+/** A drop or a move kept for its item's put, in the index chunk the item's id routes to, a framed
+ * move's with its rank. */
 export interface Kept {
   readonly id: ItemId;
   readonly after: Then;
+  readonly rank?: Rank;
 }
 
 /** An index chunk: its entries in id order, and what it keeps for items not put yet, in id
@@ -238,16 +244,17 @@ export class Ids {
     for (const kept of this.kept) {
       kept.id.write(out, INDEXED);
       const then = kept.after;
-      if (then.kind === "drop") {
-        out.u32(0);
-        continue;
+      if (then.kind === "drop") out.u32(0);
+      if (then.kind === "move") {
+        out.u32(then.parent.kind === "list" ? 1 : 2);
+        Spelling.run(out, then.run, undefined, 0, INDEXED);
+        out.i64(then.off);
+        if (then.parent.kind !== "list") {
+          out.bool(then.parent.kind === "under");
+          if (then.parent.kind === "under") then.parent.id.write(out, INDEXED);
+        }
       }
-      out.u32(then.parent.kind === "list" ? 1 : 2);
-      Spelling.run(out, then.run, undefined, 0, INDEXED);
-      out.i64(then.off);
-      if (then.parent.kind === "list") continue;
-      out.bool(then.parent.kind === "under");
-      if (then.parent.kind === "under") then.parent.id.write(out, INDEXED);
+      Ids.#floor(out, kept.rank);
     }
   }
 
@@ -257,6 +264,16 @@ export class Ids {
     Spelling.run(out, entry.run, prev?.run, 0, INDEXED);
     out.i64(entry.off);
     entry.node?.write(out);
+    Ids.#floor(out, entry.floor);
+  }
+
+  static #floor(this: void, out: Bytes, floor: Rank | undefined): void {
+    out.bool(floor !== undefined);
+    floor?.write(out);
+  }
+
+  static #floored(this: void, reader: Reader): Rank | undefined {
+    return reader.bool() ? Rank.read(reader) : undefined;
   }
 
   encode(): Uint8Array {
@@ -283,7 +300,9 @@ export class Ids {
       const id = ItemId.read(reader, INDEXED);
       const [run] = Spelling.readRun(reader, entries[entries.length - 1]?.run, [], INDEXED);
       const off = reader.i64();
-      entries.push({ id, run, off, node: tree ? Node.read(reader) : undefined });
+      const node = tree ? Node.read(reader) : undefined;
+      const floor = Ids.#floored(reader);
+      entries.push(floor === undefined ? { id, run, off, node } : { id, run, off, node, floor });
     }
     const held = reader.count();
     const kept: Kept[] = [];
@@ -291,7 +310,12 @@ export class Ids {
       const id = ItemId.read(reader, INDEXED);
       const tag = reader.tag(3);
       if (tag === 0) {
-        kept.push({ id, after: { kind: "drop" } });
+        const rank = Ids.#floored(reader);
+        kept.push(
+          rank === undefined
+            ? { id, after: { kind: "drop" } }
+            : { id, after: { kind: "drop" }, rank },
+        );
         continue;
       }
       const [run] = Spelling.readRun(reader, undefined, [], INDEXED);
@@ -302,7 +326,9 @@ export class Ids {
           : reader.bool()
             ? { kind: "under", id: ItemId.read(reader, INDEXED) }
             : { kind: "root" };
-      kept.push({ id, after: { kind: "move", run, off, parent } });
+      const rank = Ids.#floored(reader);
+      const after: Then = { kind: "move", run, off, parent };
+      kept.push(rank === undefined ? { id, after } : { id, after, rank });
     }
     return new Ids(number, entries, kept);
   }

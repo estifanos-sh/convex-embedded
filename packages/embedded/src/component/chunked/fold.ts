@@ -343,7 +343,12 @@ export class Folding {
   /** {@link Framed}: the rank of `record` of `row`, a framed record its principal's device logged;
    * none for any other. */
   static #rank(this: void, row: Doc<"chunkRows">, record: Logged): Rank | undefined {
-    if (record.stamp === undefined || row.principal === undefined) return undefined;
+    if (
+      record.stamp === undefined ||
+      record.stamp >= Number.MAX_SAFE_INTEGER ||
+      row.principal === undefined
+    )
+      return undefined;
     const principal = Hex.decode(row.principal.slice(PREFIX.length));
     const writer = Hex.decode(row.writer);
     if (principal === undefined || writer === undefined || !row.principal.startsWith(PREFIX))

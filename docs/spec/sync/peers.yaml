@@ -22,7 +22,10 @@ Stamp:
     its own floor whatever records it pushed before a session framed any. A held record's push
     states its frame's stamp, which ranks its keyed resets (fields/conflicts.yaml, Framed), and the
     clock absorbs the greatest stamp of the member's principal among the floors of the chunks it
-    lands, so every frame it stamps after outranks every reset it landed.
+    lands, so every frame it stamps after outranks every reset it landed. The clock stops at
+    2^53 - 1, the greatest integer Convex's numbers hold exactly: a frame stamped there ranks as
+    unframed, and a frame or push stamped past it is refused (`EMBEDDED_INADMISSIBLE`
+    `limitExceeded` on the deployment), writes nothing and is neither placed nor absorbed.
   from: [Effects, principles.Deterministic, principles.Events]
   source:
     - name: Lamport, Time, Clocks, and the Ordering of Events in a Distributed System (1978)

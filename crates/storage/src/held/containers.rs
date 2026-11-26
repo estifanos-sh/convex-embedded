@@ -32,7 +32,7 @@ use sequence::chunk::pages::Page;
 use sequence::chunk::rank::{PRINCIPAL, Rank as Framed};
 use sequence::chunk::router::{Entry, Router};
 use sequence::chunk::text::{Seg, Span, Text, count};
-use sequence::{Kind, Writer};
+use sequence::{Kind, SAFE, Writer};
 use value::{Reader, Refusal, Value, Writer as Bytes};
 
 use super::fine::{Fine, Reading, Standing};
@@ -655,7 +655,8 @@ impl Containers {
             return None;
         };
         let counter = u64::try_from(record.counter).ok()?;
-        (record.stamp > 0).then(|| Framed::new(principal, record.stamp, writer, counter))
+        (record.stamp > 0 && record.stamp < SAFE)
+            .then(|| Framed::new(principal, record.stamp, writer, counter))
     }
 
     /// Every pending record, own and placed, in rank order.
@@ -1309,6 +1310,7 @@ impl Containers {
                                 run: key.run,
                                 off,
                                 node: None,
+                                floor: None,
                             },
                         )?;
                     }
@@ -1350,6 +1352,7 @@ impl Containers {
                         run: key.run,
                         off: key.off,
                         node: None,
+                        floor: None,
                     }),
                 };
                 self.folds.items.resets.insert((at, id), shown);
