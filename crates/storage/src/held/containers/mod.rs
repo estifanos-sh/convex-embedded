@@ -301,13 +301,34 @@ enum Moved {
 const ALONE: u32 = u32::MAX;
 
 /// A head's landing, kept while a live client can still name a version before it: each keyed
-/// container's docs it replaced as they stood before, the ops that take each sequence container
-/// back over it ([`undone`]), and the records of this device it folded.
+/// container's docs it replaced as they stood before, what takes each sequence container back
+/// over it, and the records of this device it folded.
 #[derive(Clone, Debug, Default)]
 struct Landed {
     replaced: Vec<(usize, Docs)>,
-    undo: Vec<(usize, Vec<Op>)>,
+    undo: Vec<Undo>,
     folded: Vec<Rc<Draft>>,
+}
+
+/// What takes a sequence container back over a landing: the docs it replaced, and the chunks it
+/// wrote with the index that places their items, as they stood after it. Its ops ([`undone`])
+/// walk both, so they are made when a base before the landing first asks for them, not at every
+/// landing, which no write may ever base before.
+#[derive(Clone, Debug)]
+struct Undo {
+    at: usize,
+    content: Content,
+    was: Docs,
+    now: Docs,
+    touched: Vec<Inc>,
+    ops: std::cell::OnceCell<Vec<Op>>,
+}
+
+impl Undo {
+    fn ops(&self) -> &[Op] {
+        self.ops
+            .get_or_init(|| undone(self.content, &self.was, &self.now, &self.touched))
+    }
 }
 
 impl Landed {
@@ -318,10 +339,28 @@ impl Landed {
             self.replaced.push((at, was));
             return;
         }
-        let ops = undone(content, &was, now, touched);
-        if !ops.is_empty() {
-            self.undo.push((at, ops));
+        if was.chunks.is_empty() && touched.is_empty() {
+            return;
         }
+        let mut after = Docs {
+            chunks: touched
+                .iter()
+                .filter_map(|inc| Some((*inc, now.chunks.get(inc)?.clone())))
+                .collect(),
+            ..Docs::default()
+        };
+        if matches!(content, Content::List | Content::Tree) {
+            after.index = now.index.clone();
+            after.ids.clone_from(&now.ids);
+        }
+        self.undo.push(Undo {
+            at,
+            content,
+            was,
+            now: after,
+            touched: touched.to_vec(),
+            ops: std::cell::OnceCell::new(),
+        });
     }
 }
 

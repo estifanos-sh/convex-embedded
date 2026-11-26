@@ -6,7 +6,7 @@ use crate::held::fine::Reading;
 use crate::held::record::Dot;
 use crate::held::view::{inc_of, lost};
 use rustc_hash::{FxHashMap, FxHashSet};
-use sequence::chunk::fold::{Content, Doc as Read, Fold};
+use sequence::chunk::fold::{Content, Doc as Read, Fold, Folded};
 use sequence::chunk::items::ItemId;
 use sequence::chunk::key::Inc;
 use sequence::chunk::rank::Rank as Framed;
@@ -128,21 +128,7 @@ impl Containers {
             if !(folded.chunks.is_empty() && folded.ids.is_empty() && folded.slots.is_empty()) {
                 self.shifted.set(true);
             }
-            for chunk in folded.chunks {
-                traced.written.push((at, Read::Chunk(chunk.inc)));
-                docs.chunks.insert(chunk.inc, chunk);
-            }
-            for ids in folded.ids {
-                traced.written.push((at, Read::Ids(ids.number)));
-                docs.ids.insert(ids.number, ids);
-            }
-            for slots in folded.slots {
-                traced.written.push((at, Read::Slots(slots.number)));
-                docs.slots.insert(slots.number, slots);
-            }
-            docs.router = folded.router;
-            docs.index = folded.index;
-            docs.directory = folded.directory;
+            written(docs, folded, at, &mut traced.written);
         }
         Ok(refusal)
     }
@@ -539,4 +525,23 @@ impl Joins {
             seeds.push((at, Read::Entry(id)));
         }
     }
+}
+
+/// `folded` written into container `at`'s `docs`, each document it wrote named in `written`.
+fn written(docs: &mut Docs, folded: Folded, at: usize, written: &mut Vec<(usize, Read)>) {
+    for chunk in folded.chunks {
+        written.push((at, Read::Chunk(chunk.inc)));
+        docs.chunks.insert(chunk.inc, chunk);
+    }
+    for ids in folded.ids {
+        written.push((at, Read::Ids(ids.number)));
+        docs.ids.insert(ids.number, ids);
+    }
+    for slots in folded.slots {
+        written.push((at, Read::Slots(slots.number)));
+        docs.slots.insert(slots.number, slots);
+    }
+    docs.router = folded.router;
+    docs.index = folded.index;
+    docs.directory = folded.directory;
 }

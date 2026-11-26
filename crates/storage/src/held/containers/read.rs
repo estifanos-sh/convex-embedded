@@ -138,9 +138,9 @@ impl Containers {
                     merge(slot, docs);
                 }
             }
-            for (at, ops) in &landing.undo {
-                if let Some(slot) = undo.get_mut(*at) {
-                    slot.extend(ops.iter().cloned());
+            for each in &landing.undo {
+                if let Some(slot) = undo.get_mut(each.at) {
+                    slot.extend(each.ops().iter().cloned());
                 }
             }
         }
