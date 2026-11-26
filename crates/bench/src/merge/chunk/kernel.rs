@@ -119,7 +119,7 @@ fn capped(second: bool) -> Out<(String, Ran)> {
     seeded.ack(client, version).map_err(|error| held(&error))?;
     let mut counter = 1;
     land(&mut seeded, &mut counter, Some("XY"))?;
-    let mut field = Field::Text(seeded);
+    let mut field = Field::Text(Box::new(seeded));
     let mut handler = |value: &value::Value| -> Result<value::Value, Failed> {
         Ok(value::Value::String(text(value).chars().take(4).collect()))
     };
@@ -156,7 +156,7 @@ fn handed() -> Out<(String, Ran)> {
     let mut counter = 1;
     land(&mut seeded, &mut counter, None)?;
     land(&mut seeded, &mut counter, Some("X"))?;
-    let mut field = Field::Text(seeded);
+    let mut field = Field::Text(Box::new(seeded));
     let mut handler = |value: &value::Value| -> Result<value::Value, Failed> { Ok(value.clone()) };
     let argument = value::Value::String("a".to_owned());
     let ran = run(

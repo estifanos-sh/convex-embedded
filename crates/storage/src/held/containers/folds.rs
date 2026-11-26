@@ -279,11 +279,10 @@ impl Containers {
         seeds: &mut Vec<(usize, Read)>,
         joins: &mut Joins,
     ) {
-        let rank = self.pending(dot).map(|record| self.rank(record));
+        for (rank, at, id) in self.fine.wrote(dot) {
+            joins.wrote(at, id, rank, seeds);
+        }
         for read in self.unnote(dot) {
-            if let (Read::Item(id), Some(rank)) = (read.1, rank) {
-                joins.wrote(read.0, id, rank, seeds);
-            }
             if !self.itemwise(read.0, &read.1) && docs.insert(read) {
                 seeds.push(read);
             }
@@ -390,6 +389,7 @@ impl Containers {
                             Some(kept) => ids.keep(kept.clone()),
                             None => drop(ids.met(&id)),
                         }
+                        ids.refloor(&id, head.ids.get(&number));
                     }
                 }
             }

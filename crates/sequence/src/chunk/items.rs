@@ -305,6 +305,21 @@ impl Ids {
         }
     }
 
+    /// The floors framed sets left on `id`'s item put back to those `from` holds, none where it
+    /// holds none.
+    pub fn refloor(&mut self, id: &ItemId, from: Option<&Self>) {
+        let span = |sets: &[Assigned]| {
+            let start = sets.partition_point(|set| set.id.order(id) == Ordering::Less);
+            let end = sets.partition_point(|set| set.id.order(id) != Ordering::Greater);
+            start..end
+        };
+        let held = from
+            .and_then(|from| from.sets.get(span(&from.sets)))
+            .unwrap_or_default();
+        let at = span(&self.sets);
+        self.sets.splice(at, held.iter().cloned());
+    }
+
     fn sought(&self, id: &ItemId) -> Result<usize, usize> {
         self.kept.binary_search_by(|kept| kept.id.order(id))
     }

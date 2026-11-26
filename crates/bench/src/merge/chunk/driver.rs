@@ -1025,8 +1025,9 @@ impl World {
         let mut devices = Vec::new();
         let mut ledger = Ledger::default();
         for index in 0..config.devices {
-            let field =
-                Field::Text(Chars::born(&text, &config.bound).map_err(|error| held(&error))?);
+            let field = Field::Text(Box::new(
+                Chars::born(&text, &config.bound).map_err(|error| held(&error))?,
+            ));
             let mut driver = Held::new(writer(index + 1));
             driver.controls = config.controls;
             driver.hold(FIELD);
@@ -2538,7 +2539,9 @@ fn reopened(n: usize, seed: u32) -> Out<(Failures, Option<usize>)> {
     device.held.hold(FIELD);
     device.fields.insert(
         FIELD.to_owned(),
-        Field::Text(Chars::born(&unseen, &config.bound).map_err(|error| held(&error))?),
+        Field::Text(Box::new(
+            Chars::born(&unseen, &config.bound).map_err(|error| held(&error))?,
+        )),
     );
     device.offline = true;
     device.delivered = 0;

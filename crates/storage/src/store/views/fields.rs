@@ -145,9 +145,8 @@ impl Fields<'_> {
         self.store.read(|txn| txn.fields_answers())
     }
 
-    /// docs/spec/sync/peers.yaml, Waited: the placed record, `(author, counter)`, whose reset a
-    /// held record of `held` sums a count of, one the deployment has not admitted; none where
-    /// none is.
+    /// docs/spec/sync/peers.yaml, Waited: the placed record, `(author, counter)`, a held record
+    /// of `held` stands on, one the deployment has not admitted; none where none is.
     pub fn held_resting(
         &self,
         held: &[crate::push::HeldRow],

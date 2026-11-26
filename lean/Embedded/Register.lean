@@ -1032,4 +1032,97 @@ arrive stands (the (P2) counterexample above); the chain in the rank orders them
 `chained` is flipped. -/
 example : (⟨1, 0, 1, 7, 0⟩ : Rank) < ⟨1, 0, 1, 8, 0⟩ := by decide
 
+/-! ## (f) Waited over a tree's entries
+
+`docs/spec/sync/peers.yaml, Waited`, the case the sum rule missed. A tree's op names the index
+entries of the nodes it reads and writes, and the deployment's fold of an op whose node or parent
+holds no entry is no work (`crates/sequence/src/chunk/fold/nodes.rs`). An own record that went
+out before a placed record it saw put a node, or dropped one, lands an order its author never
+saw: a child put under the placed node is lost, and a drop of it is undone when the put commits
+after. The rule waits on a placed record whose entry the own record read or wrote, or whose read
+entry it wrote: the orders of two records the rule lets go in either order fold alike. -/
+
+/-- A tree's op: a node put under a parent (none, a root), or a node's drop. -/
+inductive TOp where
+  | put (x : Nat) (p : Option Nat)
+  | drop (x : Nat)
+deriving DecidableEq, Repr
+
+/-- The entries an op reads: the parent it climbs from, or the node it drops. -/
+def TOp.reads : TOp → List Nat
+  | .put _ p => p.toList
+  | .drop x => [x]
+
+/-- The entries an op writes. -/
+def TOp.writes : TOp → List Nat
+  | .put x _ => [x]
+  | .drop x => [x]
+
+/-- The index: each node's parent. -/
+abbrev Tree := List (Nat × Option Nat)
+
+/-- Whether the walk from `x` to its root meets an entry at every node, within `n` steps. -/
+def climbs (t : Tree) : Nat → Option Nat → Bool
+  | _, none => true
+  | 0, some _ => false
+  | n + 1, some x =>
+    match t.lookup x with
+    | some p => climbs t n p
+    | none => false
+
+def standing (t : Tree) (x : Option Nat) : Bool := climbs t (t.length + 1) x
+
+/-- The deployment's fold of one op: a put under a parent that does not stand, or a drop of a
+node that does not, is no work. -/
+def tstep (t : Tree) : TOp → Tree
+  | .put x p => if standing t p && (t.lookup x).isNone then (x, p) :: t else t
+  | .drop x => if standing t (some x) then t.filter (·.1 != x) else t
+
+def tfold (l : List TOp) : Tree := l.foldl tstep []
+
+/-- The nodes `1`, `2` and `3` the fold leaves standing. -/
+def shown (t : Tree) : List Nat := [1, 2, 3].filter fun x => standing t (some x)
+
+/-- Waited: own ops `o` wait on the placed record's ops `p` when one reads or writes an entry
+the other writes. -/
+def rests (o p : List TOp) : Bool :=
+  o.any fun a => p.any fun b =>
+    (a.reads ++ a.writes).any b.writes.contains || a.writes.any b.reads.contains
+
+/-- The sum rule alone (R2): a tree's op sums no count, so it never waits. -/
+def restsSums (_ _ : List TOp) : Bool := false
+
+/-- Lost: the own record puts `2` under the placed record's `1`; committed first, the put is no
+work. The rule waits, the sum rule does not. -/
+example : shown (tfold [.put 1 none, .put 2 (some 1)]) = [1, 2] ∧
+    shown (tfold [.put 2 (some 1), .put 1 none]) = [1] ∧
+    rests [.put 2 (some 1)] [.put 1 none] = true ∧
+    restsSums [.put 2 (some 1)] [.put 1 none] = false := by
+  decide
+
+/-- Resurrected: the own record drops the placed record's `1`; committed first, the drop is no
+work and the put that commits after stands. -/
+example : shown (tfold [.put 1 none, .drop 1]) = [] ∧
+    shown (tfold [.drop 1, .put 1 none]) = [1] ∧
+    rests [.drop 1] [.put 1 none] = true := by
+  decide
+
+/-- Every op over nodes `1` and `2`. -/
+def tops : List TOp :=
+  [.put 1 none, .put 1 (some 2), .put 2 none, .put 2 (some 1), .drop 1, .drop 2]
+
+/-- **The narrow wait is sound over one op each.** Over every placed op `b` and own op `a`, the
+two commit orders fold alike unless the rule waits, so only the pairs it holds in order can
+differ. -/
+theorem waited_sound : ∀ a ∈ tops, ∀ b ∈ tops,
+    rests [a] [b] = false → shown (tfold [a, b]) = shown (tfold [b, a]) := by
+  decide
+
+/-- **And it waits for less than every shared read.** Two puts under one placed parent read the
+same entry and fold alike in both orders; the rule lets them go. -/
+example : rests [.put 2 (some 1)] [.put 3 (some 1)] = false ∧
+    shown (tfold [.put 1 none, .put 2 (some 1), .put 3 (some 1)]) =
+      shown (tfold [.put 1 none, .put 3 (some 1), .put 2 (some 1)]) := by
+  decide
+
 end Embedded

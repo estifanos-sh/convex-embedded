@@ -48,6 +48,11 @@ impl Fold<'_> {
                     } else {
                         entries.awaits(&item.id).cloned()
                     };
+                    if stands {
+                        // The item stands from this put's earlier fold or its landing: the
+                        // entry is still this record's write (docs/spec/sync/peers.yaml, Waited).
+                        self.trace(Doc::Item(item.id));
+                    }
                     if !stands && kept.is_none() {
                         batch.push(item);
                         continue;

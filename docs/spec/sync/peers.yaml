@@ -531,14 +531,19 @@ Return:
 
 Waited:
   rule: >-
-    An own held record whose count difference sums a name a held record another member's frame
-    placed resets, placed before it and not yet admitted (a put, a remove or an unset at the name or
-    above it), is pushed after that record is admitted or refused, its wait ending on that record's
-    status (Released), and never restates the reset: so the reset commits before every sum that saw
-    it, and the deployment's fold counts each difference once over it. Every other held record
+    An own held record waits on a held record another member's frame placed, placed before it and
+    not yet admitted, that it stands on: one whose reset (a put, a remove or an unset at the name or
+    above it) its count difference sums the name of, or one whose fold and its own read one item's
+    index entry, a list's or a tree's, that either fold wrote (the item put, moved or removed, its
+    parent or its neighbour read). It is pushed after that record is admitted or refused, its wait
+    ending on that record's status (Released), and never restates the reset: so what it stands on
+    commits first, the deployment's fold counts each difference once over the reset, and every
+    item an op names stands there as its author saw it, none put under a parent the deployment
+    holds no entry of and lost, none dropped before its put and kept. Every other held record
     places and pushes with no wait, each keyed reset standing or skipped by its rank
-    (fields/conflicts.yaml, Framed). Each record waits only on what its author saw, so no two wait
-    on each other.
+    (fields/conflicts.yaml, Framed), and two ops that only read one entry, or touch apart ones,
+    fold alike in either order. Each record waits only on what its author saw, so no two wait on
+    each other.
   from: [fields/conflicts.Framed, Stamp, principles.NoLoss, principles.Events]
 Carried:
   rule: >-

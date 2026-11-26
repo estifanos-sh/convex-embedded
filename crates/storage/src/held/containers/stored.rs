@@ -354,6 +354,13 @@ impl Containers {
                 .map_err(|refusal| crate::held::flush::unread("a held record", &refusal))?;
             if !record.hidden {
                 field.ranks.insert(field.rank(&record), record.dot());
+                if record.author.is_some() {
+                    let resets = field.resets_of(&record)?;
+                    field
+                        .frames
+                        .resets
+                        .file(record.dot(), record.sequence, resets);
+                }
             }
             match record.author {
                 Some(_) => drop(field.foreign.insert(record.dot(), record)),

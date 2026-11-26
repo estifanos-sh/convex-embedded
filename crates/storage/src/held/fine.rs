@@ -202,6 +202,16 @@ impl Fine {
         }
     }
 
+    /// The item entries pending record `dot`'s fold wrote, by container, at the rank it holds.
+    pub(super) fn wrote(&self, dot: Dot) -> impl Iterator<Item = (Rank, usize, ItemId)> + '_ {
+        self.held.get(&dot).into_iter().flat_map(|(rank, reads)| {
+            reads.iter().filter_map(move |(at, doc)| match doc {
+                Reading::Item(id) => Some((*rank, *at, *id)),
+                Reading::Name(..) | Reading::Scan => None,
+            })
+        })
+    }
+
     /// Whether a pending record below `rank` wrote item `id`'s entry in container `at`.
     /// The pending records that wrote `id`'s entry in container `at`, least rank first.
     pub(super) fn writers(&self, at: usize, id: &ItemId) -> impl Iterator<Item = (Rank, Dot)> + '_ {

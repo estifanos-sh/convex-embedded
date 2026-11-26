@@ -43,6 +43,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use remote::held::{Admission, Chunks, Fields, Held, Named, Page, Status, Transition};
 use sequence::Kind;
 use sequence::chunk::fold::Edited;
+use sequence::chunk::rank::Rank;
 use serde_json::{Value as Json, json};
 use storage::held::{Containers, Dot, Field, Mutation, Phase, reindexed};
 use storage::{FieldAt, PlacedHeld};
@@ -749,6 +750,8 @@ struct Pushed {
     author: u32,
     counter: i64,
     seq: usize,
+    /// The stamp of the frame that carried it, 0 for a record no frame did.
+    stamp: u64,
     edits: Vec<Edited>,
 }
 
@@ -809,7 +812,21 @@ fn land(
         .iter()
         .map(|pushed| (pushed.author, pushed.counter, pushed.edits.clone()))
         .collect();
-    let heads = hosted.fold(&records)?;
+    let ranks: Vec<Option<Rank>> = batch
+        .iter()
+        .map(|pushed| {
+            let counter = u64::try_from(pushed.counter).ok()?;
+            (pushed.stamp > 0).then(|| {
+                Rank::new(
+                    PRINCIPAL,
+                    pushed.stamp,
+                    writer(pushed.author as usize),
+                    counter,
+                )
+            })
+        })
+        .collect();
+    let heads = hosted.framed(&records, &ranks)?;
     let mut released = Released::default();
     for (me, member) in peers.iter_mut().enumerate() {
         let me = u32::try_from(me).map_err(|_| "member")?;
@@ -1089,6 +1106,7 @@ fn row(name: &str, members: usize, records: usize, start: u32, mix: Mix) -> Out<
                     author: place,
                     counter,
                     seq,
+                    stamp: frames.get(seq).map_or_default(|frame| frame.stamp),
                     edits,
                 });
             }
@@ -2155,6 +2173,7 @@ fn late_row(name: &str) -> Out<Json> {
         author: 0,
         counter,
         seq: 0,
+        stamp: 0,
         edits,
     };
     let indexed: BTreeSet<u32> = BTreeSet::from([0]);
@@ -2540,6 +2559,7 @@ fn collided(name: &str) -> Out<Json> {
             author: at,
             counter,
             seq: 0,
+            stamp: 0,
             edits,
         });
         frames.push((who, counter, stamp, rows));
@@ -2652,6 +2672,7 @@ fn hot(records: usize) -> Out<Json> {
             author: 0,
             counter,
             seq: 0,
+            stamp: 0,
             edits,
         };
         land(

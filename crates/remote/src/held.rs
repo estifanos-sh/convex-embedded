@@ -1490,7 +1490,10 @@ impl Held {
         let mut held = Self::new(durable.writer);
         held.retired.clone_from(&durable.retired);
         for (name, kept) in &durable.fields {
-            fields.insert(name.clone(), Field::Text(Chars::open(&kept.saved)?));
+            fields.insert(
+                name.clone(),
+                Field::Text(Box::new(Chars::open(&kept.saved)?)),
+            );
             held.hold(name);
             let holding = held.holding(name)?;
             holding.answered = kept.answered;

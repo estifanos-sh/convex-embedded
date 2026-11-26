@@ -4,15 +4,13 @@ use crate::error::StorageError;
 use crate::held::record::{Dot, Mutation, Place};
 use crate::held::session;
 use crate::held::view::lost;
-use rustc_hash::FxHashSet;
 use sequence::Writer;
-use sequence::chunk::fold::Edited;
+use sequence::chunk::fold::{Doc as Read, Edited};
 use sequence::chunk::rank::PRINCIPAL;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
-use std::sync::Arc;
 
-use super::{Containers, Draft, Landed, Rank};
+use super::{Containers, Draft, Landed, Rank, Reset};
 
 impl Containers {
     /// docs/spec/sync/peers.yaml, Released: a record leaves pending, this device's own or another
@@ -34,6 +32,7 @@ impl Containers {
             return true;
         }
         self.unnote(dot);
+        self.frames.resets.unfile(dot);
         self.ranks.remove(&self.rank(&record));
         let record = Rc::new(record);
         self.landed.push(Rc::clone(&record));
@@ -146,8 +145,8 @@ impl Containers {
         self.enter(dot, record)
     }
 
-    /// docs/spec/sync/peers.yaml, Waited: whether own record `counter` sums a count that a placed
-    /// record it saw resets, one the deployment has not admitted, so that it goes after it.
+    /// docs/spec/sync/peers.yaml, Waited: whether own record `counter` stands on a placed record
+    /// it saw, one the deployment has not admitted, so that it goes after it.
     pub fn rests(&mut self, counter: i64) -> Result<bool, StorageError> {
         Ok(self.resting(counter)?.is_some())
     }
@@ -155,6 +154,53 @@ impl Containers {
     /// The placed record, `(author, counter)`, own record `counter` rests on ([`Self::rests`]).
     pub fn resting(&mut self, counter: i64) -> Result<Option<(u32, u64)>, StorageError> {
         self.fresh()?;
+        let Some(seen) = self.records.get(&counter).map(|record| record.sequence) else {
+            return Ok(None);
+        };
+        let reads = self.folds.reads;
+        let rest = match self.entry_rest(Dot::own(counter), seen) {
+            Some(dot) => Some(dot),
+            None => self.sum_rest(counter, seen)?,
+        };
+        self.folds.asked += u64::from(self.folds.reads > reads);
+        Ok(rest.and_then(|dot| match dot.place {
+            Place::Member(author) => Some((author, u64::try_from(dot.counter).ok()?)),
+            Place::Own => None,
+        }))
+    }
+
+    /// A placed record below sequence `seen` whose fold read an item's entry `mine`'s fold read,
+    /// one of the two having written it.
+    fn entry_rest(&mut self, mine: Dot, seen: u64) -> Option<Dot> {
+        let mut sharing = 0;
+        let mut rest = None;
+        for &(at, doc) in self.readers.reads(mine).into_iter().flatten() {
+            let Read::Entry(id) = doc else {
+                continue;
+            };
+            self.folds.reads += 1;
+            rest = if self.fine.writers(at, &id).any(|(_, writer)| writer == mine) {
+                sharing += 1;
+                self.readers.placed_below(&(at, doc), seen).next()
+            } else {
+                self.fine
+                    .writers(at, &id)
+                    .map(|(_, writer)| writer)
+                    .filter(|writer| matches!(writer.place, Place::Member(_)))
+                    .inspect(|_| sharing += 1)
+                    .find(|writer| self.placed_at(*writer).is_some_and(|placed| placed < seen))
+            };
+            if rest.is_some() {
+                break;
+            }
+        }
+        self.folds.sharing += sharing;
+        rest
+    }
+
+    /// A placed record below sequence `seen` that resets a name own record `counter` sums a
+    /// count of.
+    fn sum_rest(&mut self, counter: i64, seen: u64) -> Result<Option<Dot>, StorageError> {
         let Some(record) = self.records.get(&counter) else {
             return Ok(None);
         };
@@ -180,54 +226,39 @@ impl Containers {
         if sums.is_empty() {
             return Ok(None);
         }
-        let seen = record.sequence;
-        let mine = Dot::own(counter);
-        self.folds.asked += 1;
-        let mut placed = FxHashSet::default();
-        for doc in self.readers.reads(mine).into_iter().flatten() {
+        let mut rest = None;
+        for (at, name) in &sums {
             self.folds.reads += 1;
-            placed.extend(self.readers.placed_below(doc, seen));
+            let (first, looked) = self.frames.resets.first(*at, name, seen);
+            self.folds.sharing += looked;
+            rest = rest.into_iter().chain(first).min();
         }
-        self.folds.sharing += placed.len() as u64;
-        for dot in placed {
-            let Some(record) = self.foreign.get(&dot) else {
+        Ok(rest.map(|(_, dot)| dot))
+    }
+
+    /// The names `record`'s keyed ops reset, by container, and whether each reset covers the
+    /// names under it.
+    pub(super) fn resets_of(&self, record: &Draft) -> Result<Vec<Reset>, StorageError> {
+        let mut resets = Vec::new();
+        for edited in &record.edits {
+            let Some(at) = self
+                .addresses
+                .iter()
+                .position(|held| *held == edited.address)
+            else {
                 continue;
             };
-            for edited in &record.edits {
-                let Some(at) = self
-                    .addresses
-                    .iter()
-                    .position(|held| *held == edited.address)
-                else {
-                    continue;
-                };
-                let kind = self.kinds.get(at).ok_or_else(|| lost("container"))?;
-                for op in &edited.ops {
-                    let sequence::chunk::op::Op::Keyed { path, edit } = op else {
-                        continue;
-                    };
-                    let Some((name, under)) = sequence::chunk::keyed::resets(kind, path, edit)
+            let kind = self.kinds.get(at).ok_or_else(|| lost("container"))?;
+            for op in &edited.ops {
+                if let sequence::chunk::op::Op::Keyed { path, edit } = op
+                    && let Some((name, under)) = sequence::chunk::keyed::resets(kind, path, edit)
                         .map_err(crate::fields::engine)?
-                    else {
-                        continue;
-                    };
-                    let rests = if under {
-                        sums.range((at, Arc::clone(&name))..)
-                            .next()
-                            .is_some_and(|(held, sum)| *held == at && sum.starts_with(&name))
-                    } else {
-                        sums.contains(&(at, name))
-                    };
-                    if let (true, Place::Member(author)) = (rests, dot.place) {
-                        return Ok(Some((
-                            author,
-                            u64::try_from(dot.counter).unwrap_or_default(),
-                        )));
-                    }
+                {
+                    resets.push((at, under, name));
                 }
             }
         }
-        Ok(None)
+        Ok(resets)
     }
 
     /// docs/spec/sync/peers.yaml, Released: member `author`'s pushes are decided through record
@@ -269,12 +300,14 @@ impl Containers {
     /// them (docs/spec/fields/conflicts.yaml, Framed), so the order frames arrive in changes no
     /// framed write's outcome.
     pub(super) fn enter(&mut self, dot: Dot, record: Draft) -> Result<bool, StorageError> {
+        let resets = self.resets_of(&record)?;
         let mut view = std::mem::take(&mut self.view);
         let mut traced = self.traces.take().unwrap_or_default();
         let folded = self.fold_into(&[], &[], &mut view, &[&record], &mut traced);
         self.view = view;
         self.stale |= folded.is_err();
         folded?;
+        self.frames.resets.file(dot, record.sequence, resets);
         self.ranks.insert(self.rank(&record), dot);
         self.foreign.insert(dot, record);
         self.unsaved_records.insert(dot);

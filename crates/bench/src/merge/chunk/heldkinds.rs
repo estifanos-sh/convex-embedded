@@ -12,6 +12,7 @@ use remote::held::{
 use sequence::Kind;
 use sequence::chunk::fold::{Bound, Content, Edited, Fold};
 use sequence::chunk::key::Inc;
+use sequence::chunk::rank::Rank;
 use serde_json::{Value, json};
 use storage::held::{Containers, Doc, Docs, Dot, Field, Head, Mutation};
 use storage::{EmbeddedStore, FieldAt};
@@ -100,13 +101,28 @@ impl Hosted {
         &mut self,
         records: &[(u32, i64, Vec<Edited>)],
     ) -> Out<Vec<(Vec<String>, Head)>> {
+        self.framed(records, &[])
+    }
+
+    /// [`Hosted::fold`], each record ranked by its frame as its push states it, `ranks` beside
+    /// `records`, as the deployment folds a session's pushes (docs/spec/fields/conflicts.yaml,
+    /// Framed); a record with none folds unframed.
+    pub(super) fn framed(
+        &mut self,
+        records: &[(u32, i64, Vec<Edited>)],
+        ranks: &[Option<Rank>],
+    ) -> Out<Vec<(Vec<String>, Head)>> {
         self.version += 1;
         let mut heads = Vec::new();
         for (at, address) in self.addresses.iter().enumerate() {
-            let ops: Vec<(u32, &Edited)> = records
+            let ops: Vec<(u32, Option<Rank>, &Edited)> = records
                 .iter()
-                .flat_map(|(writer, _, edits)| edits.iter().map(move |edited| (*writer, edited)))
-                .filter(|(_, edited)| edited.address == *address)
+                .enumerate()
+                .flat_map(|(k, (writer, _, edits))| {
+                    let rank = ranks.get(k).copied().flatten();
+                    edits.iter().map(move |edited| (*writer, rank, edited))
+                })
+                .filter(|(_, _, edited)| edited.address == *address)
                 .collect();
             if ops.is_empty() {
                 continue;
@@ -129,7 +145,8 @@ impl Hosted {
                 Content::Keyed => fold.keyed(directory, kind.clone()),
                 Content::Text | Content::Marks => fold,
             };
-            for (writer, edited) in ops {
+            for (writer, rank, edited) in ops {
+                fold.ranked(rank);
                 if let Some(refused) = fold
                     .record(&edited.ops, &[writer])
                     .map_err(|e| e.to_string())?
@@ -1069,7 +1086,7 @@ fn counted(landing: Landing) -> Out<Value> {
     let field = Containers::empty(Kind::Count).map_err(held)?;
     let mut hosted = Hosted::new(&field);
     let mut fields = Fields::new();
-    fields.insert(NAME.to_owned(), Field::Kinds(field));
+    fields.insert(NAME.to_owned(), Field::Kinds(Box::new(field)));
     let mut device = Held::new(writer(0));
     device.hold(NAME);
     let first = Transition {

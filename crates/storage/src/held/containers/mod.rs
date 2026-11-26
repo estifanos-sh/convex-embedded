@@ -455,6 +455,76 @@ struct Itemwise {
     tighten: BTreeSet<Dot>,
 }
 
+/// The placed records in the view that reset a keyed name (docs/spec/sync/peers.yaml, Waited):
+/// by container, whether the reset covers the names under it, a strip's, and name, in the order
+/// they were placed; and each record's resets, which it leaves with.
+#[derive(Default)]
+struct Resets {
+    names: FxHashMap<(usize, bool), Named>,
+    records: FxHashMap<Dot, (u64, Vec<Reset>)>,
+}
+
+/// The placed records that reset each name of one container, by the sequence each was placed at.
+type Named = BTreeMap<Arc<[u8]>, BTreeSet<(u64, Dot)>>;
+
+/// A name a placed record's keyed op resets: its container, whether the reset covers the names
+/// under it, and the name.
+type Reset = (usize, bool, Arc<[u8]>);
+
+impl Resets {
+    fn file(&mut self, dot: Dot, sequence: u64, resets: Vec<Reset>) {
+        if resets.is_empty() {
+            return;
+        }
+        for (at, under, name) in &resets {
+            self.names
+                .entry((*at, *under))
+                .or_default()
+                .entry(Arc::clone(name))
+                .or_default()
+                .insert((sequence, dot));
+        }
+        self.records.insert(dot, (sequence, resets));
+    }
+
+    fn unfile(&mut self, dot: Dot) {
+        let Some((sequence, resets)) = self.records.remove(&dot) else {
+            return;
+        };
+        for (at, under, name) in resets {
+            if let Some(names) = self.names.get_mut(&(at, under))
+                && let Some(placed) = names.get_mut(&name)
+            {
+                placed.remove(&(sequence, dot));
+                if placed.is_empty() {
+                    names.remove(&name);
+                }
+            }
+        }
+    }
+
+    /// The first placed record below sequence `seen` that resets `name` of container `at`, or
+    /// strips a prefix of it, and the names looked at for it.
+    fn first(&self, at: usize, name: &[u8], seen: u64) -> (Option<(u64, Dot)>, u64) {
+        let exact = self
+            .names
+            .get(&(at, false))
+            .and_then(|names| names.get(name));
+        let under = self.names.get(&(at, true)).into_iter().flat_map(|names| {
+            (0..=name.len()).filter_map(|end| name.get(..end).and_then(|prefix| names.get(prefix)))
+        });
+        let mut looked = 0;
+        let first = exact
+            .into_iter()
+            .chain(under)
+            .inspect(|_| looked += 1)
+            .filter_map(|placed| placed.first().copied())
+            .filter(|(sequence, _)| *sequence < seen)
+            .min();
+        (first, looked)
+    }
+}
+
 /// What ranks the frames a member placed (docs/spec/fields/conflicts.yaml, Framed): the
 /// principal of its session, and the greatest stamp of each principal's floors the chunks landed
 /// since the store last took them, which its clock absorbs (docs/spec/sync/peers.yaml, Stamp).
@@ -467,6 +537,7 @@ struct Frames {
     /// writing records now gives each: 0 while no session frames them.
     own: Option<Writer>,
     stamp: u64,
+    resets: Resets,
 }
 
 impl Frames {

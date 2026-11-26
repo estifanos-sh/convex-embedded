@@ -13,8 +13,8 @@ use super::{Chars, Containers, Saved};
 use crate::error::StorageError;
 
 pub enum Field {
-    Text(Chars),
-    Kinds(Containers),
+    Text(Box<Chars>),
+    Kinds(Box<Containers>),
 }
 
 /// A pending record as the driver reads it, of either representation.
@@ -35,19 +35,25 @@ impl Field {
     /// build5.md §2.2), as the deployment's first state builds it.
     pub fn seed(kind: &Kind, value: Option<&Value>) -> Result<Self, StorageError> {
         match (kind, value) {
-            (Kind::Text, Some(Value::String(text))) => Ok(Self::Text(Chars::seed(text)?)),
-            (Kind::Text, _) => Ok(Self::Text(Chars::seed("")?)),
-            (_, Some(value)) => Ok(Self::Kinds(Containers::seed(kind.clone(), value)?)),
-            (_, None) => Ok(Self::Kinds(Containers::empty(kind.clone())?)),
+            (Kind::Text, Some(Value::String(text))) => Ok(Self::Text(Box::new(Chars::seed(text)?))),
+            (Kind::Text, _) => Ok(Self::Text(Box::new(Chars::seed("")?))),
+            (_, Some(value)) => Ok(Self::Kinds(Box::new(Containers::seed(
+                kind.clone(),
+                value,
+            )?))),
+            (_, None) => Ok(Self::Kinds(Box::new(Containers::empty(kind.clone())?))),
         }
     }
 
     /// The field of `kind` its store's entries hold.
     pub fn open(kind: &Kind, stored: &Stored) -> Result<Self, StorageError> {
         if Writing::decode(&stored.head)?.containers {
-            return Ok(Self::Kinds(Containers::open(kind.clone(), stored)?));
+            return Ok(Self::Kinds(Box::new(Containers::open(
+                kind.clone(),
+                stored,
+            )?)));
         }
-        Ok(Self::Text(Chars::open(&Saved::decode(stored)?)?))
+        Ok(Self::Text(Box::new(Chars::open(&Saved::decode(stored)?)?)))
     }
 
     #[must_use]
@@ -464,8 +470,8 @@ impl Field {
         containers.place(author, counter, (stamp, frame), edits, principal)
     }
 
-    /// docs/spec/sync/peers.yaml, Waited: whether own record `counter` sums a count a placed
-    /// record it saw resets, one the deployment has not admitted.
+    /// docs/spec/sync/peers.yaml, Waited: whether own record `counter` stands on a placed record
+    /// it saw, one the deployment has not admitted.
     pub fn rests(&mut self, counter: i64) -> Result<bool, StorageError> {
         Ok(self.resting(counter)?.is_some())
     }

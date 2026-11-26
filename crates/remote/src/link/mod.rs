@@ -121,7 +121,7 @@ pub struct Counts {
 }
 
 /// What an own record stands on: the least other member's row of its fields the store holds
-/// unanswered, and the least placed record whose reset one of its held records rests on.
+/// unanswered, and the least placed record one of its held records rests on.
 #[derive(Clone, Copy, Debug, Default)]
 struct Stood {
     row: Option<(u32, u64)>,
@@ -356,7 +356,7 @@ pub struct Links {
     /// unanswered (docs/spec/sync/peers.yaml, Return).
     standing: BTreeSet<u64>,
     /// Each standing record by the least other member's row it stands on, `(author, counter)`,
-    /// and by the least placed reset it rests on, with those keys by the record: an answer looks
+    /// and by the least placed record it rests on, with those keys by the record: an answer looks
     /// again only at the records standing on the rows the store answered, or resting on records
     /// an admission reached, so the answers a session takes cost the records they reach
     /// (docs/spec/principles.yaml, Cost).

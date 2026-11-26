@@ -652,8 +652,8 @@ impl Txn<'_> {
         Ok((principal, own))
     }
 
-    /// docs/spec/sync/peers.yaml, Waited: the least placed record, `(author, counter)`, whose
-    /// reset a held record of `held` sums a count of, one the deployment has not admitted.
+    /// docs/spec/sync/peers.yaml, Waited: the least placed record, `(author, counter)`, a held
+    /// record of `held` stands on, one the deployment has not admitted.
     pub(crate) fn held_resting(
         &self,
         held: &[HeldRow],
