@@ -166,10 +166,16 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Defini
       }: Record<string, unknown> & { [Transport.FIELD]: MutationTransport },
     ): Promise<Replayed | Pending | Joined | Forwarded> => {
       sealed.ensure(authored);
-      const opened: Opened =
+      const room =
         "replay" in transport
-          ? { count: 1, room: transport.replay.room }
-          : { count: 0, room: "join" in transport ? transport.join.room : undefined };
+          ? transport.replay.room
+          : "join" in transport
+            ? transport.join.room
+            : undefined;
+      const opened: Opened = {
+        count: "replay" in transport ? 1 : 0,
+        ...(room === undefined ? {} : { room }),
+      };
       const guarded = Transport.ctx(Meter.guard(ctx, opened), replayable ? "public" : "internal");
       if ("join" in transport) return await run.joined(guarded, authored, transport.join, opened);
       const { name } = await guarded.meta.getFunctionMetadata();

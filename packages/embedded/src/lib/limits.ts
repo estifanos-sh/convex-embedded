@@ -62,7 +62,6 @@ export const LIMITS = {
   uploadBytesRead: 512,
   recordCommands: 256,
   pushContexts: 64,
-  replayContexts: 8,
   settleContexts: 2,
   sequencerBatch: 32,
   sequencerRelay: 2000,

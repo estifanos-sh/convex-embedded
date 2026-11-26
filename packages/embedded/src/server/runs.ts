@@ -70,8 +70,16 @@ export class Runs {
     });
   }
 
-  async run({ records, tails, rows, chain: carried, ...common }: RunRequest): Promise<Ran> {
-    const opened: Opened = { count: 1, room: common.room };
+  async run({
+    records,
+    tails,
+    rows,
+    chain: carried,
+    first: lone,
+    ...common
+  }: RunRequest): Promise<Ran> {
+    const room = common.room;
+    const opened: Opened = { count: 1, ...(lone === true || room === undefined ? {} : { room }) };
     const guarded = Meter.guard(this.ctx, opened);
     const meter = new Meter(this.ctx);
     const answers: Replayed[] = [];
@@ -143,6 +151,13 @@ export class Runs {
       if (at > 0 && answered.bytes + answered.largest > common.bytes) {
         ended = { at, why: "bytes" };
         break;
+      }
+      if (at > 0 && room !== undefined) {
+        if (opened.count >= room) {
+          ended = { at, why: "room" };
+          break;
+        }
+        opened.room = room;
       }
       const before = Runs.#writes(metrics);
       const refs = record.pushed.fields.map(({ table, rowId, field }) =>

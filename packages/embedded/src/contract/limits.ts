@@ -3,7 +3,6 @@ import type {
   Predicted,
   Query,
   Room,
-  System,
 } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 
 import type { Commands } from "../../../../docs/spec/fields/kinds.yaml";
@@ -15,8 +14,8 @@ import type { Born } from "../../../../docs/spec/fields/log.yaml";
  * from it, so neither language holds a copy of its own: the document bounds ({@link Document}), a
  * replicated query's page reads ({@link Query}), a replay's spend ({@link Predicted}) and what a
  * push holds back to fold ({@link Born}).
- * `recordCommands` holds {@link Commands}, `pushContexts` and `replayContexts` {@link System},
- * `settleContexts` {@link Room}, and the `sequencer*` bounds.
+ * `recordCommands` holds {@link Commands}, `pushContexts` and `settleContexts` {@link Room}, and
+ * the `sequencer*` bounds.
  */
 export const LIMITS_DECLARATION = {
   /**
@@ -177,7 +176,6 @@ export const LIMITS_DECLARATION = {
    */
   recordCommands: 256,
   pushContexts: 64,
-  replayContexts: 8,
   settleContexts: 2,
   /**
    * The sequencer's declared bounds, which no transaction metric decides:

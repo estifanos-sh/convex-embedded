@@ -18,6 +18,7 @@ import type { Holding, Lowered, Unlanded, Written } from "../../../../docs/spec/
 import type { Principal } from "../../../../docs/spec/sync/auth/partitions.yaml";
 import type { Framed, Seated as SeatedLaw } from "../../../../docs/spec/mutations/nested.yaml";
 import type { Indexed, Signed } from "../../../../docs/spec/sync/peers.yaml";
+import type { Room } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 
 /**
  * A runtime identity as every request carries it. The contract id is any string here, so a
@@ -268,7 +269,7 @@ export const replayValidator = v.object({
   named: leftValidator.named,
   numbers: leftValidator.numbers,
   unmetered: readValidator,
-  room: v.number(),
+  room: v.optional(v.number()),
   run: v.optional(preparedValidator),
   heads: v.optional(v.array(headValidator)),
   /** {@link CarriedLaw}: the record was pushed by another device than its author's. */
@@ -300,9 +301,10 @@ const usageValidator = v.object({
   fileReadBytes: v.optional(v.number()),
 });
 
-/** {@link Runs} */
+/** {@link Runs}; `first`, a run that begins its call, runs its first record past the room ({@link Room}). */
 export const runValidator = v.object({
   ...replayValidator.omit("seq", "pushed", "run", "heads").fields,
+  first: v.optional(v.literal(true)),
   bytes: v.number(),
   rows: preparedValidator.fields.rows,
   chain: preparedValidator.fields.from,
@@ -334,7 +336,7 @@ export type Ran = Infer<typeof ranValidator>;
 /**
  * How far a joined run has gone: the order its rows and values were first written in, and how many
  * rows it inserted, in all and of each table, functions it scheduled, upload URLs it made, files it
- * stored and revisions it named, and the nested calls its handlers and the whole tree opened.
+ * stored and revisions it named, and the nested calls the whole tree opened.
  */
 export const countersValidator = v.object({
   order: v.number(),
@@ -344,7 +346,6 @@ export const countersValidator = v.object({
   files: v.number(),
   named: v.number(),
   tables: v.record(v.string(), v.number()),
-  calls: v.number(),
   contexts: v.number(),
 });
 export type Counters = Infer<typeof countersValidator>;

@@ -32,8 +32,8 @@ export type Read = Infer<typeof readValidator>;
 /** {@link System}, {@link Room} */
 export interface Opened {
   count: number;
-  /** The contexts the push handed a record's replay, its transport among them. */
-  readonly room?: number;
+  /** The contexts the push handed a record's replay, its transport among them; none for a call's first record. */
+  room?: number;
   past?: Error;
 }
 

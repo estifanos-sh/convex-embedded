@@ -250,7 +250,7 @@ Tail:
     its own rows inserted and deleted (Asked); a row of any other kind is absorbed by none, for a
     stale view reads no row its own push logged, so a record's tail of a list holds one row more
     for each earlier record of its push that wrote the list, as many as the push's records at most
-    (runtime/limits/transactions.yaml, System) and none for the items the list holds; a record of
+    (runtime/limits/transactions.yaml, Room) and none for the items the list holds; a record of
     a later push carries besides only the
     deletes and marks its absorbed rows put on what the state folds, and the ids they name, so its
     tail grows with the pushes before it by what their rows did to the state, never by how many

@@ -31,7 +31,7 @@ import type { Framed, Seated, Serial } from "../../../../docs/spec/mutations/nes
 import type { Made } from "../../../../docs/spec/mutations/revisions.yaml";
 import type { Carried } from "../../../../docs/spec/mutations/admission.yaml";
 import type { Members } from "../../../../docs/spec/runtime/meta.yaml";
-import type { Guarded, System } from "../../../../docs/spec/runtime/limits/transactions.yaml";
+import type { Guarded } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 
 type Ctx = GenericMutationCtx<GenericDataModel>;
 type MutationHandler = (ctx: MutationCtx, args: Record<string, unknown>) => unknown;
@@ -59,10 +59,7 @@ export class Run {
   /** {@link Snapshot} */
   readonly #before: Read;
   #calls: Read = Meter.UNREAD;
-  /** {@link System}: the nested calls the record's handlers made, a device's replay alone bounded. */
-  #opens = 0;
   readonly #handed: readonly Named[];
-  readonly #bounded: boolean;
   #settling = false;
   #late: Error | undefined;
   #joined = false;
@@ -83,7 +80,6 @@ export class Run {
     joining?: Join,
     private readonly opened: Opened = { count: 0 },
   ) {
-    this.#bounded = replayed !== undefined || joining?.replay !== undefined;
     this.#carried = replayed?.replay.carried === true || joining?.carried === true;
     const joined = joining?.replay;
     this.#replay =
@@ -169,7 +165,6 @@ export class Run {
       uploads: this.uploads.count,
       files: this.files.count,
       ...this.revisions.counters,
-      calls: this.#opens,
       contexts: this.opened.count,
     };
   }
@@ -245,11 +240,6 @@ export class Run {
 
   /** {@link Guarded}: a call of the handler's starts only while its metrics hold a call's load back. */
   async #guard(): Promise<void> {
-    if (
-      this.#bounded &&
-      ++this.#opens + LIMITS.replayContexts + LIMITS.settleContexts > LIMITS.pushContexts
-    )
-      throw (this.#late ??= inadmissible("limitExceeded", Limit.contexts()));
     const metrics = await this.ctx.meta.getTransactionMetrics();
     Meter.held(Meter.spent(metrics, this.#standing), Meter.CALL);
   }
@@ -276,7 +266,6 @@ export class Run {
     this.uploads.hold(counters.uploads);
     this.files.hold(counters.files);
     this.revisions.hold(counters);
-    this.#opens = counters.calls;
     this.opened.count = counters.contexts;
   }
 

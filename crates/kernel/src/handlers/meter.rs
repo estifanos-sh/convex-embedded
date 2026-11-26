@@ -185,18 +185,6 @@ fn too_large(name: &str, bytes: usize) -> StorageError {
     StorageError::Exceeded(arguments_text(name, bytes))
 }
 
-/// docs/spec/runtime/limits/transactions.yaml, System
-#[cold]
-#[optimize(size)]
-#[inline(never)]
-fn opens_past() -> StorageError {
-    StorageError::Exceeded(format!(
-        "A record's replay opens at most {} nested calls, {} of them its own",
-        Limits::PUSH_CONTEXTS - Limits::SETTLE_CONTEXTS,
-        Limits::REPLAY_CONTEXTS
-    ))
-}
-
 #[cold]
 #[optimize(size)]
 #[inline(never)]
@@ -409,8 +397,6 @@ struct Replay {
     frames: Vec<Frame>,
     /// The nested call that returned last, until its answer reaches its caller.
     answering: Option<Frame>,
-    /// docs/spec/runtime/limits/transactions.yaml, System: the nested calls the run made.
-    opens: usize,
 }
 
 /// An id a revision's value holds, and whether its lineage is another id than its own.
@@ -899,11 +885,6 @@ impl Meter {
         let component = name.starts_with(COMPONENT);
         if mutation && !component && arguments > Limits::FUNCTION_ARGUMENT_BYTES {
             return Err(too_large(name, arguments));
-        }
-        replay.opens += 1;
-        if replay.opens + Limits::REPLAY_CONTEXTS + Limits::SETTLE_CONTEXTS > Limits::PUSH_CONTEXTS
-        {
-            return Err(opens_past());
         }
         let load = Self::load(&mut replay.loaded, name);
         if !component {

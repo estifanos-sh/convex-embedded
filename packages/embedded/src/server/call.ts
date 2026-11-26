@@ -346,7 +346,7 @@ export class Call {
                 named: lineages.known(),
                 numbers: lineages.numbers,
                 unmetered: this.#unmetered,
-                room: LIMITS.pushContexts - this.#opened.count - LIMITS.settleContexts - births,
+                ...(at === 0 ? {} : { room }),
                 ...(preparing === undefined ? {} : { heads: [...preparing.held] }),
               },
             },
@@ -462,6 +462,7 @@ export class Call {
       numbers: lineages.numbers,
       unmetered: this.#unmetered,
       room: first.room,
+      ...(at === 0 ? { first: true as const } : {}),
       bytes: LIMITS.functionResultBytes - this.#result.bytes - this.#result.largest,
       rows: named(),
       tails: tailed(),
@@ -628,7 +629,7 @@ export class Call {
           ),
           this.#costliest === 0
             ? LIMITS.arrayItems
-            : Math.max(0, Math.floor(left / this.#costliest)),
+            : Math.max(1, Math.floor(left / this.#costliest)),
         );
     if (this.#born.size > 0) await this.#birth();
     this.#marks.add("call", this.#calling);
