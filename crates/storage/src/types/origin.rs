@@ -190,13 +190,12 @@ impl Origin {
 }
 
 /// Why a migration set one originated record aside. A quarantined record keeps the payload it
-/// held, checked by its digest; a discarded one keeps only the digest.
+/// held; a discarded one keeps only why.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct OriginDisposition {
     pub migration_id: String,
     pub reason: String,
     pub prior_payload: Option<Vec<u8>>,
-    pub prior_payload_hash: Vec<u8>,
 }
 
 impl OriginDisposition {
@@ -206,7 +205,6 @@ impl OriginDisposition {
             .text(&self.migration_id)
             .text(&self.reason)
             .opt_bytes(self.prior_payload.as_deref())
-            .bytes(&self.prior_payload_hash)
             .into_bytes()
     }
 
@@ -216,7 +214,6 @@ impl OriginDisposition {
             migration_id: values.text()?,
             reason: values.text()?,
             prior_payload: values.opt_bytes()?.map(<[u8]>::to_vec),
-            prior_payload_hash: values.bytes()?.to_vec(),
         };
         values.end()?;
         Ok(disposition)

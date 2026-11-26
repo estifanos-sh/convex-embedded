@@ -68,7 +68,6 @@ pub(crate) struct OriginRecord {
     pub record_key: Vec<u8>,
     pub flags: i64,
     pub payload: Vec<u8>,
-    pub payload_hash: Vec<u8>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]

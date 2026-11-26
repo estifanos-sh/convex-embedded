@@ -2,7 +2,7 @@
 //! of a generation keeps (a queued push's envelope, the accepted row a pending write stands on),
 //! which a migration carries from its source generation's records.
 //!
-//! - records: `[Origin][generation][identity][kind][record key]` → flags, payload and its hash;
+//! - records: `[Origin][generation][identity][kind][record key]` → flags and payload;
 //!
 //! A record's kind follows its identity in the key, so the records of one kind are one range per
 //! identity.
@@ -30,7 +30,6 @@ fn record_decode(
         record_key,
         flags: values.int()?,
         payload: values.bytes()?.to_vec(),
-        payload_hash: values.bytes()?.to_vec(),
     })
 }
 
@@ -88,10 +87,9 @@ impl Keys<'_> {
                 &record.record_key,
             )?
             .into_bytes();
-        let value = Record::with_capacity(record.payload.len() + record.payload_hash.len() + 24)
+        let value = Record::with_capacity(record.payload.len() + 16)
             .int(record.flags)
-            .bytes(&record.payload)
-            .bytes(&record.payload_hash);
+            .bytes(&record.payload);
         self.write(key, value.into_bytes());
         Ok(())
     }
@@ -164,26 +162,18 @@ impl Keys<'_> {
             .transpose()
     }
 
-    /// The payload hash of a record, read from its stored bytes without copying its payload.
-    pub(crate) fn origin_hash_read(
+    /// Whether a record is held, read without copying its payload.
+    pub(crate) fn origin_held(
         &mut self,
         generation: i64,
         identity: &str,
         kind: i64,
         record_key: &[u8],
-    ) -> Result<Option<Vec<u8>>, StorageError> {
+    ) -> Result<bool, StorageError> {
         let key = self.origin_key(generation, identity, kind, record_key);
-        let mut hash = None;
-        self.read_with(key?, &mut |bytes| {
-            let mut values = Values::new(bytes);
-            hash = Some(
-                values
-                    .int()
-                    .and_then(|_| values.bytes())
-                    .and_then(|_| values.bytes().map(<[u8]>::to_vec)),
-            );
-        })?;
-        hash.transpose()
+        let mut held = false;
+        self.read_with(key?, &mut |_| held = true)?;
+        Ok(held)
     }
 
     /// The payload of a record whose payload is one byte string (a push envelope's), read from

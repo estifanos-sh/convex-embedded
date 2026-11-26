@@ -200,8 +200,8 @@ pub(crate) mod codec;
 mod migration;
 
 use codec::{
-    json_decode, origin_disposition_decode, origin_hash, origin_key, origin_record_check,
-    push_decode, push_encode, record_mutation, resolve_pending_commit_ts,
+    json_decode, origin_disposition_decode, origin_key, origin_record_check, push_decode,
+    push_encode, record_mutation, resolve_pending_commit_ts,
 };
 
 use crate::types::Ident;

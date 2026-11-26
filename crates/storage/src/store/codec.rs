@@ -59,21 +59,9 @@ pub(super) fn origin_disposition_decode(
     }
     let disposition = OriginDisposition::decode(&record.payload)?;
     if record.flags == ORIGIN_FLAG_QUARANTINED {
-        let payload = disposition.prior_payload.as_deref().ok_or_else(|| {
-            StorageError::IncompatibleStore(
-                "quarantine disposition has no retained payload".to_owned(),
-            )
-        })?;
-        let actual_hash = origin_hash(
-            &record.identity_key,
-            record.kind,
-            &record.record_key,
-            ORIGIN_FLAGS_NONE,
-            payload,
-        );
-        if disposition.prior_payload_hash != actual_hash {
+        if disposition.prior_payload.is_none() {
             return Err(StorageError::IncompatibleStore(
-                "quarantined originated record prior-payload checksum mismatch".to_owned(),
+                "quarantine disposition has no retained payload".to_owned(),
             ));
         }
     } else if disposition.prior_payload.is_some() {
@@ -84,37 +72,9 @@ pub(super) fn origin_disposition_decode(
     Ok(disposition)
 }
 
-pub(super) fn origin_hash(
-    identity_key: &str,
-    kind: i64,
-    record_key: &[u8],
-    flags: i64,
-    payload: &[u8],
-) -> Vec<u8> {
-    let mut hash = value::Hasher::new(value::Domain::ORIGIN);
-    hash.bytes(identity_key.as_bytes())
-        .fixed(&kind.to_be_bytes())
-        .bytes(record_key)
-        .fixed(&flags.to_be_bytes())
-        .bytes(payload);
-    hash.finish().to_vec()
-}
-
-/// The record as a candidate copies it: its checksum and every payload it holds are checked, so
-/// a copy never carries bytes the target could not read.
+/// The record as a candidate copies it: every payload it holds is decoded, so a copy never
+/// carries bytes the target could not read.
 pub(super) fn origin_record_check(record: &OriginRecord) -> Result<(), StorageError> {
-    let expected = origin_hash(
-        &record.identity_key,
-        record.kind,
-        &record.record_key,
-        record.flags,
-        &record.payload,
-    );
-    if expected != record.payload_hash {
-        return Err(StorageError::IncompatibleStore(
-            "originated record checksum mismatch; candidate copy stopped".to_owned(),
-        ));
-    }
     match record.flags {
         ORIGIN_FLAGS_NONE => Origin::decode(record.kind, &record.payload).map(|_| ()),
         ORIGIN_FLAG_QUARANTINED | ORIGIN_FLAG_DISCARDED => {

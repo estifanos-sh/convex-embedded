@@ -21,8 +21,6 @@ export class Domain {
   static readonly AUTHENTICATED_IDENTITY = new Domain(
     "convex-embedded/merge/authenticated-identity",
   );
-  /** An origin record's content. */
-  static readonly ORIGIN = new Domain("convex-embedded/store/origin");
   /** The local id a hosted row lands under. */
   static readonly PROJECTION_LOCAL_ID = new Domain("convex-embedded/store/projection-local-id");
   /** The revisions row a revision id names. */
@@ -116,7 +114,6 @@ export class Domain {
     ["FILE", Domain.FILE],
     ["FIELD_LINEAGE_KEY", Domain.FIELD_LINEAGE_KEY],
     ["AUTHENTICATED_IDENTITY", Domain.AUTHENTICATED_IDENTITY],
-    ["ORIGIN", Domain.ORIGIN],
     ["PROJECTION_LOCAL_ID", Domain.PROJECTION_LOCAL_ID],
     ["REVISION_ROW", Domain.REVISION_ROW],
     ["ARCHIVE", Domain.ARCHIVE],

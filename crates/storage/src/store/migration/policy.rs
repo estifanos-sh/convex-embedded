@@ -6,7 +6,7 @@ use crate::keyspace::record::{Record, Values};
 use crate::push::{Image, Push};
 use crate::store::{
     MigrationStep, ORIGIN_FLAG_DISCARDED, ORIGIN_FLAG_QUARANTINED, ORIGIN_FLAGS_NONE, OriginCursor,
-    OriginKind, OriginRecord, StorageError, Txn, json_decode, origin_hash, origin_key, push_decode,
+    OriginKind, OriginRecord, StorageError, Txn, json_decode, origin_key, push_decode,
     record_mutation,
 };
 use crate::types::{Origin, OriginDisposition};
@@ -95,10 +95,8 @@ impl Txn<'_> {
             migration_id: migration_id.to_owned(),
             reason: reason.to_owned(),
             prior_payload: (!discard).then_some(record.payload),
-            prior_payload_hash: record.payload_hash,
         }
         .encode();
-        let payload_hash = origin_hash(identity_key, kind, record_key, flags, &payload);
         self.origin_record_write(
             generation,
             &OriginRecord {
@@ -107,7 +105,6 @@ impl Txn<'_> {
                 record_key: record_key.to_vec(),
                 flags,
                 payload,
-                payload_hash,
             },
         )
     }
@@ -265,18 +262,6 @@ impl Txn<'_> {
                 || record.flags & (ORIGIN_FLAG_QUARANTINED | ORIGIN_FLAG_DISCARDED) != 0
             {
                 continue;
-            }
-            let expected = origin_hash(
-                &record.identity_key,
-                record.kind,
-                &record.record_key,
-                record.flags,
-                &record.payload,
-            );
-            if record.payload_hash != expected {
-                return Err(StorageError::IncompatibleStore(
-                    "originated record checksum mismatch; the store was preserved".to_owned(),
-                ));
             }
             let mut push = envelope_decode(record)?;
             self.queued_read(generation, &record.identity_key, &mut push)?;

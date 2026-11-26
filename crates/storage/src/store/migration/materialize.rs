@@ -6,7 +6,7 @@ use crate::store::{
     DocWrite, FxHashSet, MigrationStep, ORIGIN_FLAG_DISCARDED, ORIGIN_FLAG_QUARANTINED,
     OriginCursor, OriginKind, OriginRecord, REMOTE_PUSH_ENVELOPE_PREFIX, RowChangeOp, RowHead,
     RowKey, StorageError, TablePlacement, Txn, json_decode, millis, origin_disposition_decode,
-    origin_hash, origin_key, push_decode, record_mutation,
+    origin_key, push_decode, record_mutation,
 };
 use crate::types::Origin;
 use value::Value;
@@ -115,18 +115,6 @@ impl Txn<'_> {
         generation: i64,
         record: &OriginRecord,
     ) -> Result<(), StorageError> {
-        let expected = origin_hash(
-            &record.identity_key,
-            record.kind,
-            &record.record_key,
-            record.flags,
-            &record.payload,
-        );
-        if expected != record.payload_hash {
-            return Err(StorageError::IncompatibleStore(
-                "originated record checksum mismatch; candidate was not activated".to_owned(),
-            ));
-        }
         if record.flags & (ORIGIN_FLAG_QUARANTINED | ORIGIN_FLAG_DISCARDED) != 0 {
             origin_disposition_decode(record)?;
             return Ok(());
@@ -309,7 +297,7 @@ impl Txn<'_> {
         }
         let identity = self.identity_key.read();
         let accepted = self.driver.keys(&mut |keys| {
-            keys.origin_hash_read(
+            keys.origin_held(
                 keys.generation,
                 &identity,
                 OriginKind::RemoteProjection as i64,
@@ -317,7 +305,7 @@ impl Txn<'_> {
             )
         })?;
         drop(identity);
-        Ok(accepted.is_none() && self.remote_doc_read(table, id)?.is_some())
+        Ok(!accepted && self.remote_doc_read(table, id)?.is_some())
     }
 
     fn materialize_push_envelope(

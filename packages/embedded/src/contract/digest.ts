@@ -31,7 +31,6 @@ export const DIGEST_DECLARATION = {
     about: "An authenticated identity's key.",
   },
 
-  origin: { path: "store/origin", hash: "sha256", about: "An origin record's content." },
   projectionLocalId: {
     path: "store/projection-local-id",
     hash: "sha256",

@@ -1,6 +1,4 @@
-use super::{
-    ORIGIN_FLAGS_NONE, OriginKind, RowHead, StorageError, Txn, origin_hash, origin_key, push_encode,
-};
+use super::{ORIGIN_FLAGS_NONE, OriginKind, RowHead, StorageError, Txn, origin_key, push_encode};
 use crate::push::{Image, Push, Runtime, Unset};
 use crate::types::{Origin, OriginRecord};
 use value::{Object, Value};
@@ -40,7 +38,6 @@ impl Txn<'_> {
         payload: Vec<u8>,
     ) -> Result<(), StorageError> {
         let kind = kind as i64;
-        let payload_hash = origin_hash(identity_key, kind, record_key, ORIGIN_FLAGS_NONE, &payload);
         self.origin_record_write(
             generation,
             &OriginRecord {
@@ -49,7 +46,6 @@ impl Txn<'_> {
                 record_key: record_key.to_vec(),
                 flags: ORIGIN_FLAGS_NONE,
                 payload,
-                payload_hash,
             },
         )
     }

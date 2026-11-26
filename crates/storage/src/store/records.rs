@@ -338,7 +338,6 @@ fn dispositions() -> [(i64, Vec<u8>); 2] {
             migration_id: "migration".to_owned(),
             reason: "reason".to_owned(),
             prior_payload: (flags == ORIGIN_FLAG_QUARANTINED).then(|| vec![1, 2, 3]),
-            prior_payload_hash: vec![8; 32],
         };
         (flags, disposition.encode())
     })
@@ -752,7 +751,6 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                         record_key: vec![at],
                         flags,
                         payload,
-                        payload_hash: vec![8; 32],
                     },
                 )
             };

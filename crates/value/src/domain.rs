@@ -11,8 +11,6 @@ impl Domain {
     /// An authenticated identity's key.
     pub const AUTHENTICATED_IDENTITY: Self =
         Self::new(b"convex-embedded/merge/authenticated-identity\0");
-    /// An origin record's content.
-    pub const ORIGIN: Self = Self::new(b"convex-embedded/store/origin\0");
     /// The local id a hosted row lands under.
     pub const PROJECTION_LOCAL_ID: Self = Self::new(b"convex-embedded/store/projection-local-id\0");
     /// The revisions row a revision id names.
@@ -106,7 +104,6 @@ impl Domain {
         ("FILE", Self::FILE),
         ("FIELD_LINEAGE_KEY", Self::FIELD_LINEAGE_KEY),
         ("AUTHENTICATED_IDENTITY", Self::AUTHENTICATED_IDENTITY),
-        ("ORIGIN", Self::ORIGIN),
         ("PROJECTION_LOCAL_ID", Self::PROJECTION_LOCAL_ID),
         ("REVISION_ROW", Self::REVISION_ROW),
         ("ARCHIVE", Self::ARCHIVE),
