@@ -704,6 +704,14 @@ impl seal::Held for Alone {
     fn recipients(&self, _: &[u8; seal::KEY_ID]) -> Option<&[Recipient]> {
         None
     }
+
+    fn anchored(&self, _: &Digest) -> Option<&Log> {
+        None
+    }
+
+    fn read(&self, _: &Digest) -> bool {
+        true
+    }
 }
 
 /// S4-a: an account log whose device adds a second recovery member, and one adding the first.

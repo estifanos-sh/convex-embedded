@@ -1289,12 +1289,12 @@ impl Keys {
     /// docs/spec/sync/keys.yaml, Generation: each audience a seal waits on whose newest generation
     /// wraps another member behind that member's newest, re-keyed to every member's newest, so a
     /// device a member removed opens no value sealed after.
-    fn rekey_behind(&mut self, entropy: &mut Entropy) -> Result<bool, seal::SealError> {
+    fn rekey_behind(&mut self, entropy: &mut Entropy) -> bool {
         if self.stale() {
-            return Ok(false);
+            return false;
         }
         let Some(own) = self.account.as_ref().map(|account| account.root) else {
-            return Ok(false);
+            return false;
         };
         let behind = &self.behind;
         self.wanted.retain(|name| behind.contains(name));
@@ -1321,7 +1321,7 @@ impl Keys {
         for name in ready {
             moved |= self.rekey(entropy, &name, &[], Vec::new()).unwrap_or(false);
         }
-        Ok(moved)
+        moved
     }
 
     fn verify_ring(&mut self, name: &(String, String), successor: bool) {
@@ -2997,13 +2997,9 @@ impl Keys {
 
     /// Settles what each owed membership can now append: an audience with no keyring rooted with
     /// its first members, a member added with a wrap of the newest generation.
-    fn add(
-        &mut self,
-        store: &EmbeddedStore,
-        entropy: &mut Entropy,
-    ) -> Result<bool, seal::SealError> {
+    fn add(&mut self, store: &EmbeddedStore, entropy: &mut Entropy) -> bool {
         let Some(account) = self.account.as_ref().map(|account| account.root) else {
-            return Ok(false);
+            return false;
         };
         let owed: Vec<Owed> = self.owed.values().cloned().collect();
         self.counted.owing += u64::try_from(owed.len()).unwrap_or(u64::MAX);
@@ -3097,6 +3093,18 @@ impl Keys {
                 _ => {}
             }
         }
+        self.root_owed(entropy, account, rooting) || moved
+    }
+
+    /// Roots each audience `rooting` holds owes for, lifting an owe only once the append
+    /// carrying it is staged.
+    fn root_owed(
+        &mut self,
+        entropy: &mut Entropy,
+        account: Digest,
+        rooting: BTreeMap<(String, String), Vec<(Joining, Owed)>>,
+    ) -> bool {
+        let mut moved = false;
         // docs/spec/sync/keys.yaml, Ordered: an owe leaves `owed` only once the append carrying
         // it is staged, so one an append fails to sign stays owed and no audience's failure
         // stops another's.
@@ -3113,7 +3121,7 @@ impl Keys {
                 moved = true;
             }
         }
-        Ok(moved)
+        moved
     }
 
     /// docs/spec/sync/keys.yaml, Added: whether the membership row `owed` names was delivered
@@ -3562,15 +3570,15 @@ impl Keys {
     /// newest generation is wrapped to an older generation of the account, re-keyed past it, so a
     /// device the account removed opens no value sealed after; derived from the logs and wraps
     /// held, so a restart between the account's `Key` and an audience's re-keys it still.
-    fn rekey_stale(&mut self, entropy: &mut Entropy) -> Result<bool, seal::SealError> {
+    fn rekey_stale(&mut self, entropy: &mut Entropy) -> bool {
         if self.stale() {
-            return Ok(false);
+            return false;
         }
         let Some(own) = self.account.as_ref().map(|account| account.root) else {
-            return Ok(false);
+            return false;
         };
         let Some((_, public)) = self.holdings.accounts.get(&own).and_then(Log::key) else {
-            return Ok(false);
+            return false;
         };
         let public = *public;
         let stale: Vec<(String, String)> = self
@@ -3597,15 +3605,15 @@ impl Keys {
         for name in stale {
             moved |= self.rekey(entropy, &name, &[], Vec::new()).unwrap_or(false);
         }
-        Ok(moved)
+        moved
     }
 
     /// docs/spec/sync/keys.yaml, Added: the `Remove`, and a fresh generation past it, of each
     /// account of a user whose membership row this device holds deleted that the log added since
     /// the delete was delivered, so a delete never forgets an `Add` ordered after it.
-    fn unadd(&mut self, entropy: &mut Entropy) -> Result<bool, seal::SealError> {
+    fn unadd(&mut self, entropy: &mut Entropy) -> bool {
         let Some(own) = self.account.as_ref().map(|account| account.root) else {
-            return Ok(false);
+            return false;
         };
         let mut removals: BTreeMap<(String, String), Vec<Digest>> = BTreeMap::new();
         for key in &self.unadded {
@@ -3641,7 +3649,7 @@ impl Keys {
                     .unwrap_or(false);
             }
         }
-        Ok(moved)
+        moved
     }
 
     /// docs/spec/sync/keys.yaml, Generation and Linked: the `Remove` of this account's device
@@ -5028,10 +5036,10 @@ impl Keys {
             }
         }
         self.prune();
-        moved |= self.add(store, entropy).unwrap_or(false);
-        moved |= self.rekey_stale(entropy).unwrap_or(false);
-        moved |= self.rekey_behind(entropy).unwrap_or(false);
-        moved |= self.unadd(entropy).unwrap_or(false);
+        moved |= self.add(store, entropy);
+        moved |= self.rekey_stale(entropy);
+        moved |= self.rekey_behind(entropy);
+        moved |= self.unadd(entropy);
         moved |= self.relink(entropy).unwrap_or(false);
         moved |= self.reroot(entropy).unwrap_or(false);
         self.keep(store)?;
@@ -5644,9 +5652,7 @@ impl Bench {
     /// # Errors
     /// A generation the keys could not sign.
     pub fn rotate(&mut self) -> Result<bool, String> {
-        self.keys
-            .rekey_stale(&mut self.entropy)
-            .map_err(|error| error.to_string())
+        Ok(self.keys.rekey_stale(&mut self.entropy))
     }
 
     /// Appends a successor of each split audience, as a turn does (docs/spec/sync/keys.yaml,
@@ -5705,9 +5711,7 @@ impl Bench {
     /// # Errors
     /// A membership the keys could not sign.
     pub fn advance(&mut self, store: &EmbeddedStore) -> Result<bool, String> {
-        self.keys
-            .add(store, &mut self.entropy)
-            .map_err(|error| error.to_string())
+        Ok(self.keys.add(store, &mut self.entropy))
     }
 
     /// One turn's advance over `store` as the core runs it: the account's root once `find`
