@@ -1,0 +1,885 @@
+import { ConvexError, type Value } from "convex/values";
+import type { GenericDataModel, GenericMutationCtx } from "convex/server";
+
+import { ReplicaId } from "../component/replicaid";
+import { Meter, type Opened } from "../component/meter";
+import type { Dropped } from "../component/sequenced/collect";
+import { Lineage } from "../component/sequenced/lineage";
+import { Handed } from "../component/sequenced/handed";
+import type { Refused } from "../component/sequenced/answers";
+import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY, type WireContractId } from "../contract/wire";
+import { Hex } from "../lib/digest";
+import { hostedError, replicaRefused } from "../lib/error";
+import { Limit, type Usage } from "../lib/limit";
+import { LIMITS } from "../lib/limits";
+import { record as recordOf } from "../lib/record";
+import { DocumentSize } from "../lib/size";
+import { Writer } from "../sequence/id";
+import { Schema } from "../sequence/schema";
+import {
+  type Batch,
+  type BatchAnswer,
+  type HeldAnswer,
+  Envelopes,
+  type Ran,
+  type RecordAnswer,
+  type Replayed,
+  type RunRequest,
+} from "./batch";
+import { Chain } from "./chain";
+import { Heads, type Preparing } from "./heads";
+import type { Place } from "./folds";
+import { Lineages } from "./lineage";
+import type { Installation } from "./installation";
+import { Marks } from "./marks";
+import { Plan } from "./plan";
+import { Principal } from "./principal";
+import { assertReplicated } from "./query";
+import { Runs } from "./runs";
+import { Settle } from "./settle";
+import { Transport } from "./transport";
+import type { Born, Collected, Delta, Snapshot, Tail } from "../../../../docs/spec/fields/log.yaml";
+import type { Verdicts } from "../../../../docs/spec/fields/merge.yaml";
+import type { Refused as Reclaimed } from "../../../../docs/spec/sync/reclaim.yaml";
+import type { Pushed } from "../../../../docs/spec/sync/reset.md";
+import type { Admitted, Run } from "../../../../docs/spec/mutations/replay.yaml";
+import type { Carried } from "../../../../docs/spec/sync/push.yaml";
+import type { Partitioned } from "../../../../docs/spec/mutations/admission.yaml";
+import type {
+  Line,
+  Room,
+  Started,
+  System,
+} from "../../../../docs/spec/runtime/limits/transactions.yaml";
+
+const PUSH = "embedded:push";
+type Ctx = GenericMutationCtx<GenericDataModel>;
+type Entry = Batch["records"][number];
+
+/** What a shared run holds of each record it runs, to settle it and to cut the run to size. */
+interface Held {
+  pushed: Entry;
+  rows: Partial<Usage>;
+  record: Entry;
+  refs: ReadonlySet<string>;
+  names: ReadonlySet<string>;
+  bytes: number;
+}
+
+/** What a record's run reads once its admission and lookups are paid. */
+interface Bound {
+  fields: Entry["fields"];
+  rows: Partial<Usage>;
+  authored: Record<string, unknown>;
+  limits: Awaited<ReturnType<Meter["residual"]>>;
+  began: number;
+  room: number;
+}
+
+/**
+ * One push call's run of a batch: {@link Run}, {@link Pushed}, {@link Admitted}, {@link Line},
+ * {@link Reclaimed}, {@link Delta}, {@link Born}, {@link Started}, {@link System}, {@link Room}.
+ * It ends when every record is answered or the call's room is spent.
+ */
+export class Call {
+  /**
+   * What a call holds back once its first record ran: a refusal's reserve below the line at which
+   * Convex warns of a transaction near its limits ({@link Meter.LINE}).
+   */
+  static readonly #LATER: Partial<Usage> = Meter.plus(Meter.SETTLE, Meter.LINE);
+  readonly #meter: Meter;
+  readonly #marks = new Marks();
+  readonly #calling: number;
+  readonly #opened: Opened = { count: 0 };
+  readonly #guarded: Ctx;
+  readonly #writer: ArrayBuffer;
+  readonly #marked: { carried?: true };
+  readonly #lineages: Lineages;
+  readonly #plan: Plan;
+  readonly #answers: RecordAnswer[] = [];
+  readonly #result = { bytes: DocumentSize.value({ answers: [], room: 0 }), largest: 0 };
+  readonly #written = new Map<string, { table: string; rowId: string }>();
+  readonly #tails = new Map<string, Handed>();
+  readonly #woken = new Map<string, string>();
+  readonly #born = new Map<string, unknown>();
+  readonly #carried = new Map<number, NonNullable<Ran["refused"]>>();
+  readonly #unnamed = new Set<string>();
+  #identity: string | undefined;
+  #heads: Heads | undefined;
+  /** The counter the replica is settled through, once a record of this call was reclaimed. */
+  #reclaimed: number | undefined;
+  /** {@link Admitted} */
+  #through = -1;
+  #folds: Partial<Usage> = {};
+  #hold: Partial<Usage> = {};
+  #costliest = 0;
+  #cut = false;
+  #bound = Number.POSITIVE_INFINITY;
+  #formed = 0;
+  #most: Partial<Usage> = {};
+  #ran: Usage | undefined;
+  #lookedMost = 0;
+  #unmetered = Meter.UNREAD;
+
+  constructor(
+    private readonly ctx: Ctx,
+    private readonly request: Batch,
+    private readonly installation: Installation,
+    private readonly contractId: WireContractId,
+  ) {
+    this.#marked = request.carried === true ? { carried: true as const } : {};
+    this.#writer = Writer.replica(request.replicaId).bytes.slice().buffer;
+    this.#meter = new Meter(ctx);
+    this.#calling = this.#marks.now();
+    this.#guarded = Meter.guard(ctx, this.#opened);
+    this.#lineages = new Lineages(this.#guarded, installation);
+    this.#plan = new Plan(
+      ctx,
+      this.#guarded,
+      installation,
+      request,
+      this.#writer,
+      this.#marks,
+      this.#lineages,
+      this.#written,
+      this.#tails,
+    );
+  }
+
+  async run(): Promise<BatchAnswer> {
+    const { ctx, request, installation } = this;
+    this.#identity = (await Principal.open(this.#guarded))?.key;
+    const key = this.#identity ?? EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY;
+    if (request.partition === undefined ? request.acked < 0 : request.partition !== key)
+      return {
+        answers: request.records.map(() => Call.#unbound()),
+        room: await Call.#room(this.#meter, {}, undefined, {}, 0, { bytes: 0, largest: 0 }),
+      };
+    await this.#asked();
+    if (
+      request.held !== undefined &&
+      request.held.writer !== Hex.encode(new Uint8Array(this.#writer))
+    )
+      throw hostedError("EMBEDDED_INVALID_ARGUMENT", "a push's held writer is not its replica's");
+    if (request.held !== undefined) Call.#members(request.held.members);
+    this.#heads =
+      request.held === undefined
+        ? undefined
+        : new Heads(
+            ctx,
+            installation,
+            request.held,
+            [
+              ...new Map(
+                (
+                  await this.#lineages.bindFields(request.records.flatMap(({ held }) => held ?? []))
+                ).map(
+                  ({ field, table, rowId, name }) =>
+                    [field, { field, table, rowId, name }] as const,
+                ),
+              ).values(),
+            ],
+            request.records.map(({ held }) => held ?? []),
+          );
+    for (let at = 0; !this.#cut && at < request.records.length; at += 1) {
+      const step = await this.#record(at);
+      if (step === "end") break;
+      if (step === "cut") {
+        this.#cut = true;
+        break;
+      }
+      at += step;
+    }
+    return await this.#finish();
+  }
+
+  /** The answers the replica asked for again, while the call's result has room for them. */
+  async #asked(): Promise<void> {
+    const { request } = this;
+    if (request.asked === undefined || request.asked.length === 0) return;
+    for (const told of await this.#guarded.runMutation(this.installation.component.receipts.asked, {
+      replicaId: request.replicaId,
+      ...(this.#identity === undefined ? {} : { identity: this.#identity }),
+      root: request.replicaRoot,
+      epoch: request.epoch,
+      records: request.asked,
+    })) {
+      if (
+        this.#answers.length > 0 &&
+        this.#result.bytes + this.#result.largest > LIMITS.functionResultBytes
+      ) {
+        this.#cut = true;
+        break;
+      }
+      this.#answer({ ...told, rows: [] });
+      if (told.handle === undefined)
+        this.#reclaimed = Math.max(this.#reclaimed ?? told.readyThrough, told.readyThrough);
+      else this.#through = Math.max(this.#through, told.readyThrough);
+    }
+  }
+
+  /**
+   * One record's turn: how far past it the next turn starts (a shared run answers several, a
+   * rerun takes it again), or the call's end.
+   */
+  async #record(at: number): Promise<number | "cut" | "end"> {
+    const { request, installation } = this;
+    const lineages = this.#lineages;
+    const pushed = request.records[at];
+    if (pushed === undefined) return "end";
+    const used = Meter.usage(await this.#meter.metrics());
+    if (this.#ran !== undefined) this.#most = Meter.most(this.#most, this.#ran, used);
+    this.#ran = used;
+    if (this.#reclaimed !== undefined) {
+      this.#answer({ outcome: "out-of-order", readyThrough: this.#reclaimed, rows: [] });
+      return 0;
+    }
+    const began = this.#opened.count;
+    const births = Math.ceil((this.#born.size + pushed.fields.length) / LIMITS.arrayItems);
+    const room = LIMITS.pushContexts - this.#opened.count - LIMITS.settleContexts - births;
+    if (
+      at > 0 &&
+      (this.#result.bytes + this.#result.largest > LIMITS.functionResultBytes || room < 1)
+    )
+      return "cut";
+    if (pushed.counter <= this.#through) {
+      await this.#refuse(pushed, Runs.limited("a record its replica already answered"));
+      return 0;
+    }
+    const rows = this.#rows(pushed);
+    this.#hold = Meter.max(this.#hold, rows);
+    const reserve = Meter.plus(
+      Meter.plus(at === 0 ? Meter.SETTLE : Call.#LATER, this.#folds),
+      rows,
+    );
+    const { args, ...rest } = pushed;
+    lineages.clear();
+    const ids = [args, pushed.fields.map(({ rowId }) => rowId)];
+    const inserting = pushed.inserts.flatMap(({ localId }) =>
+      localId === undefined ? [] : [localId],
+    );
+    const looked = lineages.asked(ids, inserting);
+    this.#lookedMost = Math.max(this.#lookedMost, looked);
+    const need = Meter.plus(reserve, Meter.record(looked));
+    const short = Meter.short(await this.#meter.metrics(), need);
+    if (short !== undefined) {
+      // The lookup a bound claim needs is the cost the record is short of, so it claims raw.
+      if (at === 0) await this.#refuse(pushed, Runs.limited(short), [], false);
+      return "cut";
+    }
+    if (pushed.oversize !== undefined) {
+      await this.#refuse(pushed, Runs.limited(Limit.arguments(PUSH, pushed.oversize)));
+      return 0;
+    }
+    if (pushed.failed !== undefined) {
+      await this.#refuse(pushed, {
+        code: "EMBEDDED_REJECTED",
+        reason: Runs.bounded(pushed.failed),
+      });
+      return 0;
+    }
+    const stray = lineages.stray(pushed.fields);
+    if (stray !== undefined) {
+      await this.#refuse(pushed, {
+        code: "EMBEDDED_REJECTED",
+        reason: Runs.bounded(`Embedded field row ${stray} is not an id of its replicated table.`),
+      });
+      return 0;
+    }
+    await lineages.find(ids, inserting);
+    const authored = await lineages.bind(recordOf(args) ?? {});
+    const fields = await lineages.bindFields(pushed.fields);
+    const limits = await this.#meter.residual(reserve);
+    const refs = new Set([...Call.#refs(fields), ...this.#unnamed]);
+    const failed = this.#carried.get(at);
+    const plan = this.#plan;
+    let shared = false;
+    try {
+      assertReplicated(installation.manifest, pushed.functionName, "mutation");
+      if (Object.hasOwn(authored, Transport.FIELD))
+        throw hostedError(
+          "EMBEDDED_INVALID_ARGUMENT",
+          `Embedded mutation argument ${Transport.FIELD} is reserved.`,
+        );
+      if (failed !== undefined) throw new ConvexError({ [Transport.RUN]: failed });
+      shared = true;
+      if (plan.stale(at, at)) plan.prepared.delete(at);
+      if (!plan.prepared.has(at)) await plan.prepare(at, room, this.#through);
+      else if (plan.prepared.has(at + 1) && at + 1 < this.#bound && !plan.stale(at + 1, at))
+        await plan.headed(at, room);
+      if (plan.prepared.has(at) && plan.prepared.has(at + 1) && at + 1 < this.#bound)
+        return await this.#shared(at, pushed, { fields, rows, authored, limits, began, room });
+      shared = false;
+      plan.prepared.delete(at);
+      const { record: holdingRecord, preparing } = await this.#holding(pushed);
+      if (preparing?.kind === "refused") {
+        await this.#refuse(pushed, Heads.rejected(preparing.code), [], true, preparing.held);
+        return 0;
+      }
+      const alone = this.#marks.now();
+      const replayed = Call.#replayed(
+        await this.ctx.runMutation(
+          Transport.reference<"mutation">(pushed.functionName),
+          {
+            ...authored,
+            [Transport.FIELD]: {
+              replay: {
+                ...this.#marked,
+                deployment: request.deployment,
+                replicaId: request.replicaId,
+                replicaRoot: request.replicaRoot,
+                ...(this.#identity === undefined ? {} : { identity: this.#identity }),
+                contractId: this.contractId,
+                epoch: request.epoch,
+                acked: request.acked,
+                seq: at + 1,
+                pushed: { ...rest, fields },
+                written: [...this.#written.values()],
+                tails: [...refs].flatMap((field) => {
+                  const tail = this.#tails.get(field);
+                  return tail === undefined ? [] : [{ field, tail: tail.wire }];
+                }),
+                woken: [...refs].flatMap((field) => {
+                  const job = this.#woken.get(field);
+                  return job === undefined ? [] : [{ field, job }];
+                }),
+                named: lineages.known(),
+                numbers: lineages.numbers,
+                unmetered: this.#unmetered,
+                room: LIMITS.pushContexts - this.#opened.count - LIMITS.settleContexts - births,
+                ...(preparing === undefined ? {} : { heads: [...preparing.held] }),
+              },
+            },
+          },
+          { transactionLimits: limits },
+        ),
+      );
+      this.#marks.add("alone", alone);
+      this.#counted(began, replayed);
+      Transport.why("record", at, "alone");
+      await this.#settled(pushed, rows, replayed, await this.#judged(holdingRecord, replayed));
+      return 0;
+    } catch (error) {
+      return await this.#failed(error, at, pushed, shared, failed, fields);
+    }
+  }
+
+  /** A shared run of the prepared records from `at`: how many past `at` it answered. */
+  async #shared(at: number, pushed: Entry, first: Bound): Promise<number> {
+    const { ctx, request } = this;
+    const plan = this.#plan;
+    const lineages = this.#lineages;
+    const records: RunRequest["records"] = [];
+    const held: Held[] = [];
+    const shown = new Set<string>();
+    let unheld: Extract<Preparing, { kind: "refused" }> | undefined;
+    for (let next = at; next < this.#bound; next += 1) {
+      const record = request.records[next];
+      const seen = plan.prepared.get(next)?.seen;
+      if (record === undefined || seen === undefined || (next > at && plan.stale(next, at))) break;
+      const { record: holdingRecord, preparing } = await this.#holding(record);
+      if (preparing?.kind === "refused") {
+        if (next === at) unheld = preparing;
+        break;
+      }
+      const { args: given, ...other } = record;
+      const fields = next === at ? first.fields : await lineages.bindFields(record.fields);
+      const rows = next === at ? first.rows : this.#rows(record);
+      const heads = preparing?.held.map(({ read, ...head }) => {
+        const field = `${head.table}\u0000${head.rowId}\u0000${head.name}`;
+        if (shown.has(field)) return head;
+        shown.add(field);
+        return { ...head, read };
+      });
+      const entry: RunRequest["records"][number] = {
+        functionName: record.functionName,
+        args: next === at ? first.authored : await lineages.bind(recordOf(given) ?? {}),
+        seq: next + 1,
+        pushed: { ...other, fields },
+        need: Meter.plus(Meter.plus(Meter.plus(Call.#LATER, this.#folds), rows), Meter.record(0)),
+        rows,
+        seen: [...seen],
+        ...(heads === undefined ? {} : { heads }),
+      };
+      records.push(entry);
+      const refs = Call.#refs(fields);
+      held.push({
+        pushed: record,
+        rows,
+        record: holdingRecord,
+        refs,
+        names: new Set([
+          ...refs,
+          ...[...fields, ...(record.held ?? [])].map(
+            ({ table, rowId }) => `${table}\u0000${rowId}`,
+          ),
+        ]),
+        bytes: DocumentSize.value(entry),
+      });
+    }
+    if (unheld !== undefined) {
+      plan.prepared.clear();
+      await this.#refuse(pushed, Heads.rejected(unheld.code), [], true, unheld.held);
+      return 0;
+    }
+    this.#bound = Number.POSITIVE_INFINITY;
+    const reference = Transport.run(Transport.module(pushed.functionName));
+    const tailed = (): RunRequest["tails"] =>
+      [...new Set(held.flatMap(({ refs }) => [...refs]))].flatMap((field) => {
+        const tail = this.#tails.get(field);
+        return tail === undefined ? [] : [{ field, tail: tail.wire }];
+      });
+    const uses = new Map<string, number>();
+    for (const { names } of held)
+      for (const name of names) uses.set(name, (uses.get(name) ?? 0) + 1);
+    const named = (): RunRequest["rows"] =>
+      [...uses.keys()].flatMap((name) => plan.gathered.get(name) ?? []);
+    const carrying = (): NonNullable<RunRequest["chain"]> => {
+      const met = new Set<string>();
+      return records.flatMap((_, k) =>
+        plan.chained(at + k).flatMap((field) => {
+          if (met.has(field)) return [];
+          met.add(field);
+          const leaf = plan.leaves.get(field);
+          return leaf === undefined || plan.prepared.get(at + k)?.prior.get(field) !== leaf.at
+            ? []
+            : [{ field, value: leaf.value }];
+        }),
+      );
+    };
+    const run: RunRequest = {
+      ...this.#marked,
+      deployment: request.deployment,
+      replicaId: request.replicaId,
+      replicaRoot: request.replicaRoot,
+      ...(this.#identity === undefined ? {} : { identity: this.#identity }),
+      contractId: this.contractId,
+      epoch: request.epoch,
+      acked: request.acked,
+      written: [...this.#written.values()],
+      woken: [...this.#woken].map(([field, job]) => ({ field, job })),
+      named: lineages.known(),
+      numbers: lineages.numbers,
+      unmetered: this.#unmetered,
+      room: first.room,
+      bytes: LIMITS.functionResultBytes - this.#result.bytes - this.#result.largest,
+      rows: named(),
+      tails: tailed(),
+      chain: carrying(),
+      records: [],
+    };
+    const sizes = new Map([
+      ...run.rows.map(
+        (row) => [`${row.table}\u0000${row.rowId}`, DocumentSize.value(row)] as const,
+      ),
+      ...run.tails.map((tail) => [tail.field, DocumentSize.value(tail)] as const),
+    ]);
+    let over =
+      DocumentSize.value([{ [Transport.FIELD]: run }]) +
+      held.reduce((sum, { bytes }) => sum + bytes, 0) -
+      LIMITS.functionArgumentBytes;
+    while (over > 0 && records.length > 1) {
+      const popped = held.pop();
+      records.pop();
+      over -= popped?.bytes ?? 0;
+      for (const name of popped?.names ?? []) {
+        const left = (uses.get(name) ?? 0) - 1;
+        if (left > 0) uses.set(name, left);
+        else {
+          uses.delete(name);
+          over -= sizes.get(name) ?? 0;
+        }
+      }
+    }
+    run.records = records;
+    run.rows = named();
+    run.tails = tailed();
+    run.chain = carrying();
+    this.#formed += 1;
+    const running = this.#marks.now();
+    const done: Ran = await ctx.runMutation(
+      reference,
+      { [Transport.FIELD]: run },
+      { transactionLimits: first.limits },
+    );
+    this.#marks.add("run", running);
+    const after = Meter.usage(await this.#meter.metrics());
+    if (this.#ran !== undefined)
+      this.#most = Meter.max(
+        this.#most,
+        Meter.times(Meter.most({}, this.#ran, after), 1 / Math.max(1, done.answers.length)),
+      );
+    this.#ran = after;
+    this.#opened.count += done.contexts;
+    this.#costliest = Math.max(
+      this.#costliest,
+      (this.#opened.count - first.began) / Math.max(1, done.answers.length),
+    );
+    Transport.why(
+      "run",
+      at,
+      records.length,
+      done.answers.length,
+      done.contexts,
+      done.ended?.why ?? (done.refused === undefined ? "end" : "refused"),
+    );
+    for (const [k, replayed] of done.answers.entries()) {
+      const record = held[k];
+      if (record === undefined) break;
+      this.#learned(replayed);
+      await this.#settled(
+        record.pushed,
+        record.rows,
+        replayed,
+        await this.#judged(record.record, replayed),
+      );
+    }
+    this.#heads?.unrun();
+    const chain = new Chain(run.chain);
+    for (const [k, record] of records.slice(0, done.answers.length).entries()) {
+      chain.step(
+        record,
+        chain.bases(
+          record,
+          record.pushed.fields.map((field) =>
+            plan.gathered.get(`${field.table}\u0000${field.rowId}`),
+          ),
+        ),
+      );
+      for (const field of plan.chained(at + k))
+        plan.leaves.set(field, { value: chain.left(field), at: at + k });
+    }
+    for (let index = at; index < at + done.answers.length; index += 1) plan.prepared.delete(index);
+    if (done.refused !== undefined) plan.prepared.clear();
+    if (done.refused !== undefined) this.#carried.set(at + done.refused.at, done.refused);
+    return done.answers.length - 1;
+  }
+
+  /** A record's run that threw: taken again past a carried failure, or refused, or the end. */
+  async #failed(
+    error: unknown,
+    at: number,
+    pushed: Entry,
+    shared: boolean,
+    failed: NonNullable<Ran["refused"]> | undefined,
+    fields: readonly { table: string; rowId: string }[],
+  ): Promise<number | "cut"> {
+    if (Heads.unread(error)) throw error;
+    this.#heads?.unrun();
+    const failing = failed ?? Runs.failed(error);
+    if (failing !== undefined && failed === undefined) {
+      Transport.why("rerun", at, failing.at);
+      this.#carried.set(at + failing.at, failing);
+      this.#bound = at + failing.at;
+      return -1;
+    }
+    Transport.why("error", at, shared && failing === undefined ? "shared" : "record");
+    this.#plan.prepared.clear();
+    const unadmitted = shared && failing === undefined ? Call.#unadmitted(error) : undefined;
+    if (unadmitted !== undefined && unadmitted > pushed.counter) {
+      this.#bound = at + unadmitted - pushed.counter;
+      return -1;
+    }
+    if (unadmitted === pushed.counter) {
+      await this.#refuse(pushed, Runs.limited("a record its replica already answered"));
+      return 0;
+    }
+    const limit = failing === undefined ? await Runs.limit(this.#meter, error) : failing.limit;
+    if (shared && failing === undefined && (limit === undefined || at === 0)) throw error;
+    if (limit !== undefined && at > 0) return "cut";
+    this.#opened.count =
+      LIMITS.pushContexts - LIMITS.settleContexts - Math.ceil(this.#born.size / LIMITS.arrayItems);
+    await this.#refuse(
+      pushed,
+      failing?.error ?? (await Runs.refusal(this.ctx, error, limit)),
+      await this.#gone(fields),
+    );
+    return 0;
+  }
+
+  async #finish(): Promise<BatchAnswer> {
+    const { request } = this;
+    const landed =
+      (await this.#heads?.log(
+        ({ table, rowId }) => this.#written.has(`${table}\u0000${rowId}`),
+        this.#identity,
+      )) ?? [];
+    if (this.#born.size > 0) {
+      if (this.#ran !== undefined)
+        this.#most = Meter.most(this.#most, this.#ran, await this.#meter.used());
+      this.#ran = undefined;
+      this.#most = Meter.plus(this.#most, Meter.times(this.#folds, 1 / this.#answers.length));
+    }
+    const left =
+      LIMITS.pushContexts -
+      this.#opened.count -
+      LIMITS.settleContexts -
+      Math.ceil(this.#born.size / LIMITS.arrayItems);
+    const room = this.#cut
+      ? 0
+      : Math.min(
+          await Call.#room(
+            this.#meter,
+            this.#most,
+            this.#ran,
+            Meter.plus(this.#folds, this.#hold),
+            this.#lookedMost,
+            this.#result,
+          ),
+          this.#costliest === 0
+            ? LIMITS.arrayItems
+            : Math.max(0, Math.floor(left / this.#costliest)),
+        );
+    if (this.#born.size > 0) await this.#birth();
+    this.#marks.add("call", this.#calling);
+    this.#marks.line(
+      "call",
+      request.records.length,
+      this.#answers.length,
+      this.#opened.count,
+      this.#formed,
+      room,
+      this.#cut ? "cut" : "end",
+    );
+    if (request.carried === true)
+      return {
+        answers: this.#answers.map(({ outcome, readyThrough }) => ({
+          outcome,
+          readyThrough,
+          rows: [],
+        })),
+        room,
+      };
+    return { answers: this.#answers, room, ...(landed.length === 0 ? {} : { chunks: landed }) };
+  }
+
+  #answer(held: RecordAnswer): void {
+    const bytes = DocumentSize.value(held);
+    this.#result.bytes += bytes;
+    this.#result.largest = Math.max(this.#result.largest, bytes);
+    this.#answers.push(held);
+  }
+
+  async #refuse(
+    pushed: Entry,
+    error: Refused,
+    gone: Dropped[] = [],
+    lookup = true,
+    held?: readonly HeldAnswer[],
+  ): Promise<void> {
+    const { request } = this;
+    const raw = recordOf(pushed.args) ?? {};
+    const args = lookup ? await this.#lineages.bind(raw) : raw;
+    const { admitted, ...refused } = await this.#guarded.runMutation(
+      this.installation.component.receipts.refuse,
+      {
+        writer: this.#writer,
+        ...(this.#identity === undefined ? {} : { identity: this.#identity }),
+        root: request.replicaRoot,
+        envelope: Envelopes.of(request.deployment, request.replicaId, this.contractId, {
+          ...pushed,
+          args,
+        }),
+        clock: pushed.clock,
+        minted: pushed.minted,
+        ...(pushed.chain === undefined ? {} : { chain: pushed.chain }),
+        rows: pushed.fields.map(({ row }) => row),
+        acked: request.acked,
+        error,
+        epoch: request.epoch,
+        gone,
+        ...(held === undefined ? {} : { held: [...held] }),
+      },
+    );
+    this.#answer({ ...refused, rows: [] });
+    if (admitted) return;
+    this.#through = Math.max(this.#through, refused.readyThrough);
+    if (refused.outcome === "reclaimed" || refused.outcome === "acked")
+      this.#reclaimed = Math.max(this.#reclaimed ?? refused.readyThrough, refused.readyThrough);
+  }
+
+  async #before({ table, rowId, name }: Place): Promise<Value | undefined> {
+    if (!this.#written.has(`${table}\u0000${rowId}`)) return undefined;
+    const id = this.ctx.db.normalizeId(table, rowId);
+    const value: Value | undefined = (id === null ? null : await this.ctx.db.get(table, id))?.[
+      name
+    ];
+    return value;
+  }
+
+  async #holding(pushed: Entry): Promise<{ record: Entry; preparing?: Preparing }> {
+    const heads = this.#heads;
+    if (heads === undefined || pushed.held === undefined) return { record: pushed };
+    const record = { ...pushed, held: await this.#lineages.bindFields(pushed.held) };
+    return { record, preparing: await heads.prepare(record, (place) => this.#before(place)) };
+  }
+
+  async #judged(record: Entry, replayed: Replayed): Promise<HeldAnswer[] | undefined> {
+    return this.#heads === undefined || record.held === undefined
+      ? undefined
+      : await this.#heads.judge(
+          record,
+          ({ table, rowId, name }) =>
+            replayed.heads?.find(
+              (entry) => entry.table === table && entry.rowId === rowId && entry.name === name,
+            )?.written,
+        );
+  }
+
+  async #settled(
+    pushed: Entry,
+    rows: Partial<Usage>,
+    replayed: Replayed,
+    held?: readonly HeldAnswer[],
+  ): Promise<void> {
+    const {
+      heads: _heads,
+      written: wrote,
+      tails: read,
+      woken: moved,
+      born: started,
+      named: _named,
+      numbers: _numbers,
+      unmetered: _unmetered,
+      contexts: _contexts,
+      ...replied
+    } = replayed;
+    const named = Call.#refs(await this.#lineages.bindFields(pushed.fields));
+    for (const row of wrote) this.#written.set(`${row.table}\u0000${row.rowId}`, row);
+    for (const { field, tail } of read) {
+      this.#tails.set(field, (this.#tails.get(field) ?? new Handed()).merge(tail));
+      if (!named.has(field)) this.#unnamed.add(field);
+    }
+    for (const { field, job } of moved) this.#woken.set(field, job);
+    for (const { field, kind } of started) this.#born.set(field, kind);
+    if ([...named, ...started.map(({ field }) => field)].some((field) => this.#born.has(field)))
+      this.#folds = Meter.plus(this.#folds, rows);
+    const verdicts = Call.#verdicts(held ?? []);
+    this.#answer(verdicts.length === 0 ? replied : { ...replied, held: verdicts });
+  }
+
+  #learned({ unmetered: snapshot, named: known, numbers }: Replayed): void {
+    this.#unmetered = Meter.more(this.#unmetered, snapshot);
+    this.#lineages.hand(known, numbers);
+  }
+
+  #counted(began: number, replayed: Replayed): void {
+    this.#opened.count += replayed.contexts;
+    this.#costliest = Math.max(this.#costliest, this.#opened.count - began);
+    this.#learned(replayed);
+  }
+
+  /** {@link Verdicts}: the held verdicts up to the last one not applied, for a device reads an
+   * absent one as applied. */
+  static #verdicts(this: void, held: readonly HeldAnswer[]): HeldAnswer[] {
+    const last = held.findLastIndex(({ verdict }) => verdict !== "applied");
+    return held.slice(0, last + 1);
+  }
+
+  /** {@link Born} */
+  async #birth(): Promise<void> {
+    const { fields } = this.installation.component;
+    const all = [...this.#born].map(([field, kind]) => ({ field, kind }));
+    try {
+      for (let at = 0; at < all.length; at += LIMITS.arrayItems)
+        await this.#guarded.runMutation(
+          fields.born,
+          { fields: all.slice(at, at + LIMITS.arrayItems) },
+          { transactionLimits: await this.#meter.residual(Meter.SETTLE) },
+        );
+    } catch (error) {
+      throw (await this.#meter.refuse(error)) ?? error;
+    }
+  }
+
+  /** {@link Carried}, {@link Snapshot} */
+  static async #room(
+    meter: Meter,
+    most: Partial<Usage>,
+    ran: Usage | undefined,
+    held: Partial<Usage>,
+    looked: number,
+    result: { readonly bytes: number; readonly largest: number },
+  ): Promise<number> {
+    const metrics = await meter.metrics();
+    const each = ran === undefined ? most : Meter.most(most, ran, Meter.usage(metrics));
+    const line = Meter.plus(Call.#LATER, held);
+    const need = Meter.max(Meter.plus(line, Meter.record(looked)), Meter.plus(line, each));
+    if (Meter.short(metrics, need) !== undefined) return 0;
+    const answered =
+      result.largest === 0
+        ? Number.POSITIVE_INFINITY
+        : Math.floor((LIMITS.functionResultBytes - result.bytes) / result.largest);
+    return Math.max(0, Math.min(LIMITS.arrayItems, answered, Meter.many(metrics, each, need) + 1));
+  }
+
+  /** {@link Collected}, {@link Snapshot}, {@link Room} */
+  async #gone(fields: readonly { table: string; rowId: string }[]): Promise<Dropped[]> {
+    const { kinds } = this.installation;
+    const unwritten = [
+      ...new Map(fields.map((row) => [`${row.table}\u0000${row.rowId}`, row])),
+    ].flatMap(([key, row]) => (this.#written.has(key) ? [] : [row]));
+    if (unwritten.length === 0) return [];
+    const standing = await Settle.stand(this.#guarded, unwritten);
+    return unwritten
+      .filter((_, at) => standing[at] !== true)
+      .map(({ table, rowId }) => ({
+        table,
+        rowId,
+        fields: [...(kinds.get(table)?.keys() ?? [])].map((named) =>
+          Lineage.ref(table, rowId, named),
+        ),
+      }));
+  }
+
+  #rows(pushed: Entry): Partial<Usage> {
+    return Meter.born(
+      pushed.fields.length,
+      pushed.fields.reduce((sum, { table, field }) => {
+        const kind = this.installation.kinds.get(table)?.get(field);
+        return sum + (kind === undefined ? 0 : Schema.containers(kind));
+      }, 0),
+      pushed.fields.reduce((bytes, { row }) => bytes + row.byteLength, 0),
+    );
+  }
+
+  /** The counter of a shared run's record its replica's admission row answered ({@link Admitted}). */
+  static #unadmitted(this: void, error: unknown): number | undefined {
+    const data = error instanceof ConvexError ? recordOf(error.data) : undefined;
+    return data?.code === "EMBEDDED_INVALID_ARGUMENT" && typeof data.unadmitted === "number"
+      ? data.unadmitted
+      : undefined;
+  }
+
+  /** {@link Tail} */
+  static #refs(
+    this: void,
+    fields: readonly { table: string; rowId: string; field: string }[],
+  ): Set<string> {
+    return new Set(fields.map(({ table, rowId, field }) => Lineage.ref(table, rowId, field)));
+  }
+
+  /** {@link Partitioned} */
+  static #unbound(this: void): RecordAnswer {
+    return { outcome: "unbound", readyThrough: -1, rows: [] };
+  }
+
+  /** A record's answer as its replicated mutation returned it. */
+  static #replayed(this: void, value: unknown): Replayed {
+    const answered = recordOf(value);
+    if (typeof answered?.outcome !== "string" || !Array.isArray(answered.rows))
+      throw hostedError(
+        "EMBEDDED_INVARIANT",
+        "An Embedded mutation transport answered a replay with no record answer.",
+      );
+    // The transport's own return, which its validator checked.
+    return answered as Replayed;
+  }
+
+  /** `Held::carry` names each writer once, and a writer is a replica. */
+  static #members(this: void, members: readonly string[]): void {
+    if (new Set(members).size !== members.length)
+      throw hostedError("EMBEDDED_INVALID_ARGUMENT", "a push's held members repeat a writer");
+    if (members.some((member) => ReplicaId.decode(member) === undefined)) throw replicaRefused();
+  }
+}

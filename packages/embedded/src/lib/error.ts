@@ -437,6 +437,21 @@ export function peerRefused(
 }
 
 /**
+ * The `ConvexError` deployment code throws for a replica id that is not one.
+ *
+ * @internal
+ */
+export function replicaRefused(): ConvexError<{
+  code: EmbeddedErrorCode | typeof EMBEDDED_SNAPSHOT_STALE;
+  message: string;
+}> {
+  return hostedError(
+    "EMBEDDED_INVALID_ARGUMENT",
+    "Replica ID must be a nonzero lowercase 32-hex value.",
+  );
+}
+
+/**
  * The `ConvexError` deployment code throws for a write past a bound, as the device refuses it.
  *
  * @internal
