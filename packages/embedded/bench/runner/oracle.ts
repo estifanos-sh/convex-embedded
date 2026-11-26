@@ -4,7 +4,8 @@
  * sorted) per sequence or call of the same trace file. A port is right when its lines equal the
  * oracle's; a red names the first line that parts and the op of the trace that produced it. A
  * port's `plain` control (every record unframed, so no rank is compared) must part from the oracle
- * on some line, or the comparison would hold for a port that ranks nothing.
+ * on some line, or the comparison would hold for a port that ranks nothing; the held domain's
+ * (no own record waits) likewise, or it would hold for a port that never waits.
  */
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -12,10 +13,10 @@ import { join } from "node:path";
 import { type Json, record, records } from "./json.ts";
 import type { Workspace } from "./workspace.ts";
 
-export type Domain = "register" | "staging";
+export type Domain = "register" | "staging" | "held";
 
 export const decodeDomain = (input: string | undefined): Domain | undefined =>
-  input === "register" || input === "staging" ? input : undefined;
+  input === "register" || input === "staging" || input === "held" ? input : undefined;
 
 /** A program printing a domain's lines for the trace path after `args`, then `plain` for its
  * control. */
@@ -167,7 +168,9 @@ export class Oracle {
         ? records(trace)[index]?.name
         : record(trace) && Array.isArray(trace.calls)
           ? trace.calls[index]
-          : undefined;
+          : record(trace) && Array.isArray(trace.ops)
+            ? trace.ops[index]
+            : undefined;
     const [a, b] = [ours, theirs].map((line): unknown =>
       line === undefined ? undefined : JSON.parse(line),
     );

@@ -737,6 +737,11 @@ pub(super) fn run(arguments: &[String]) -> Out<()> {
                 Err(format!("chunk held session: {}", red.join("; ")))
             };
         }
+        [command, path, rest @ ..]
+            if command == "trace" && rest.iter().all(|each| each == "plain") && rest.len() <= 1 =>
+        {
+            return super::heldtrace::run(path, !rest.is_empty());
+        }
         [command] if command == "late" => {
             let mut red = Vec::new();
             super::heldsession::late(&mut red)?;
@@ -781,7 +786,7 @@ pub(super) fn run(arguments: &[String]) -> Out<()> {
         }
         _ => {
             return Err(
-                "usage: bench-merge merge chunk held [contract <seeds> [ghost|visible|adopt|root|skip] | base [writer|unacked] | kinds [<kind>] | runs | session [<kind> [<members> [<records> [<mix>]]]] | release | late | collide | hot]"
+                "usage: bench-merge merge chunk held [contract <seeds> [ghost|visible|adopt|root|skip] | base [writer|unacked] | kinds [<kind>] | runs | session [<kind> [<members> [<records> [<mix>]]]] | release | late | collide | hot | trace <file> [plain]]"
                     .to_owned(),
             )
         }

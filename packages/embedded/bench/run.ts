@@ -55,7 +55,8 @@ const HELP = `node packages/embedded/bench/run.ts [options]   (lists are comma-s
                             a second process's open waits for the first's close (bench/lease),
                             or one domain's trace: the Lean oracle draws it, its ports print
                             their lines for it at --n and 10x, line for line against the oracle's
-  --domain register|staging with --race trace: the domain (staging has no port yet)
+  --domain register|staging|held
+                            with --race trace: the domain (staging has no port yet)
   --n N                     with --race trace: the trace's size (default 100)
   --host browser|node|bun   browsers (default), or Node or Bun processes on the addon
   --venue device|backend|cloud
@@ -1250,6 +1251,12 @@ const registerPorts = (runner: string, harness: string): Port[] => [
   { name: "typescript", program: "node", args: [runner, "chunk", "oracle"] },
 ];
 
+/** The held domain's port: the Rust core's held containers
+ * (`crates/bench-merge/src/merge/chunk/heldtrace.rs`). */
+const heldPorts = (harness: string): Port[] => [
+  { name: "rust", program: harness, args: ["merge", "chunk", "held", "trace"] },
+];
+
 /**
  * One domain's trace race: the oracle draws the trace `seed` names at `n` and at `10n`, and each
  * port of the domain prints its lines for both; the diff and one gate line per port and size
@@ -1287,18 +1294,20 @@ const traceRace = async (
     });
   } else {
     await workspace.cargo("-p", "bench-merge", "--profile", "trace");
-    await workspace.must(workspace.vp, ["build", "--config", "bench/walker.config.ts"], {
-      cwd: workspace.package,
-    });
+    const harness = join(workspace.target, "trace/bench-merge");
+    if (domain === "register")
+      await workspace.must(workspace.vp, ["build", "--config", "bench/walker.config.ts"], {
+        cwd: workspace.package,
+      });
     const runner = join(workspace.package, "node_modules/.cache/walker-build/walker.mjs");
-    const ports = registerPorts(runner, join(workspace.target, "trace/bench-merge"));
+    const ports = domain === "register" ? registerPorts(runner, harness) : heldPorts(harness);
     const [small, large] = sizes.map((size) => {
-      const source = at(prefix, `register-source-${seed}-${size}.json`);
+      const source = at(prefix, `${domain}-source-${seed}-${size}.json`);
       oracle.draw(seed, size, source);
       return oracle.compare(
         `${seed}-${size}`,
         source,
-        at(prefix, `register-${seed}-${size}.json`),
+        at(prefix, `${domain}-${seed}-${size}.json`),
         ports,
       );
     });
@@ -1306,7 +1315,7 @@ const traceRace = async (
       const [a, b] = [small[index], large[index]];
       if (a === undefined || b === undefined) continue;
       red.push(...a.red, ...b.red);
-      const gate = { item: "trace register", n, m: 10 * n };
+      const gate = { item: `trace ${domain}`, n, m: 10 * n };
       gates.push(
         {
           ...gate,
@@ -1499,7 +1508,7 @@ const main = async (): Promise<void> => {
   if (values.race === "trace") {
     const domain = decodeDomain(values.domain);
     if (domain === undefined)
-      throw new Error(`--race trace --domain is register or staging, not ${values.domain}`);
+      throw new Error(`--race trace --domain is register, staging or held, not ${values.domain}`);
     const [seed] = numbers(values.seed ?? "1") ?? [];
     const [n] = numbers(values.n ?? "100") ?? [];
     if (seed === undefined || n === undefined) throw new Error("--seed and --n are one count each");

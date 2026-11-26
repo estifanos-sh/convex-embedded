@@ -84,6 +84,7 @@ mod held;
 mod heldkinds;
 mod heldruns;
 mod heldsession;
+mod heldtrace;
 mod hostile;
 mod keyed;
 mod kinds;

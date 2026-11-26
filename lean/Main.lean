@@ -1,3 +1,4 @@
+import Oracle.Held
 import Oracle.Register
 import Oracle.Staging
 
@@ -6,18 +7,19 @@ import Oracle.Staging
 
 `oracle <domain> gen <seed> <n>` prints a trace the seed names, `oracle <domain> check <trace>`
 the canonical JSON lines (keys sorted) the domain's model gives for one; a port prints the same
-lines for the same trace. The domains are `register` (`Oracle/Register.lean`) and `staging`
-(`Oracle/Staging.lean`).
+lines for the same trace. The domains are `register` (`Oracle/Register.lean`), `staging`
+(`Oracle/Staging.lean`) and `held` (`Oracle/Held.lean`).
 -/
 
 open Lean
 
 def usage : String :=
-  "usage: oracle <register|staging> gen <seed> <n> | oracle <register|staging> check <trace.json>"
+  "usage: oracle <register|staging|held> gen <seed> <n> | oracle <register|staging|held> check <trace.json>"
 
 def domain : String → Option ((Nat → Nat → Json) × (Json → Except String (Array Json)))
   | "register" => some (Oracle.Register.gen, Oracle.Register.check)
   | "staging" => some (Oracle.Staging.gen, Oracle.Staging.check)
+  | "held" => some (Oracle.Held.gen, Oracle.Held.check)
   | _ => none
 
 def main (args : List String) : IO UInt32 := do

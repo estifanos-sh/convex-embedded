@@ -54,7 +54,8 @@ use super::world::{Out, Random, writer};
 use crate::HEAP;
 
 /// The one principal every session of the harness signs in as.
-const PRINCIPAL: [u8; sequence::chunk::rank::PRINCIPAL] = [7; sequence::chunk::rank::PRINCIPAL];
+pub(super) const PRINCIPAL: [u8; sequence::chunk::rank::PRINCIPAL] =
+    [7; sequence::chunk::rank::PRINCIPAL];
 
 /// What a count per release may grow by from N to 10N records: a linear total is flat per
 /// release, a quadratic one grows tenfold.
@@ -66,7 +67,7 @@ const KINDS: [&str; 5] = ["set", "count", "map", "list", "tree"];
     clippy::needless_pass_by_value,
     reason = "a harness: every store error becomes its report"
 )]
-fn held(error: storage::StorageError) -> String {
+pub(super) fn held(error: storage::StorageError) -> String {
     error.to_string()
 }
 
@@ -110,7 +111,7 @@ impl Mix {
     }
 }
 
-fn kind_of(name: &str) -> Kind {
+pub(super) fn kind_of(name: &str) -> Kind {
     match name {
         "list" => Kind::List(Box::new(Kind::Value)),
         "tree" => Kind::Tree(Box::new(Kind::Map(Vec::new()))),
@@ -122,25 +123,25 @@ fn kind_of(name: &str) -> Kind {
 
 /// One record on its way: the stamp it went with, the field's counter, its rows as the frame
 /// carries them, and its author's vector at send.
-struct Sent {
-    stamp: u64,
-    counter: i64,
-    rows: Vec<u8>,
-    seen: Vec<usize>,
+pub(super) struct Sent {
+    pub(super) stamp: u64,
+    pub(super) counter: i64,
+    pub(super) rows: Vec<u8>,
+    pub(super) seen: Vec<usize>,
 }
 
-struct Member {
-    field: Field,
-    stamp: u64,
-    placed: Vec<usize>,
-    inbox: Vec<(usize, usize)>,
+pub(super) struct Member {
+    pub(super) field: Field,
+    pub(super) stamp: u64,
+    pub(super) placed: Vec<usize>,
+    pub(super) inbox: Vec<(usize, usize)>,
     /// The authors whose status this member has answered, before which their records are held
     /// out (docs/spec/sync/peers.yaml, Released).
-    answered: Vec<bool>,
+    pub(super) answered: Vec<bool>,
 }
 
 impl Member {
-    fn containers(&mut self) -> Out<&mut Containers> {
+    pub(super) fn containers(&mut self) -> Out<&mut Containers> {
         self.field
             .containers_mut()
             .ok_or_else(|| "a kind".to_owned())
@@ -162,7 +163,7 @@ struct Effect {
 /// Removes the item `taken` from `values` at any depth, naming it alone in `gone`: what hangs
 /// under it when the record commits goes with it there (docs/spec/fields/conflicts.yaml,
 /// Retracted).
-fn without(values: &mut Vec<Value>, taken: u32, gone: &mut Vec<u32>) -> bool {
+pub(super) fn without(values: &mut Vec<Value>, taken: u32, gone: &mut Vec<u32>) -> bool {
     let at = values.iter().position(|value| match value {
         Value::Object(fields) => {
             matches!(fields.get("v"), Some(Value::Int64(v)) if u32::try_from(*v) == Ok(taken))
@@ -209,7 +210,7 @@ fn tree_items(nodes: &[Value], out: &mut Vec<u32>) {
 }
 
 /// A view as the gates edit it: a tree's nodes each holding its children.
-fn shaped(name: &str, view: &Value) -> Value {
+pub(super) fn shaped(name: &str, view: &Value) -> Value {
     if name == "tree" {
         crate::nested::nested(view)
     } else {
@@ -218,7 +219,7 @@ fn shaped(name: &str, view: &Value) -> Value {
 }
 
 /// An edited view as the engines take it: a tree's nodes each naming its parent.
-fn written_as(name: &str, written: Value) -> Value {
+pub(super) fn written_as(name: &str, written: Value) -> Value {
     if name == "tree" {
         crate::nested::flat(&written)
     } else {
@@ -746,20 +747,20 @@ struct Counts {
 /// A record as its author's send let it go: its author's place, its counter, its frame's place
 /// among its author's frames and its edits, each member named by its place, its index in the
 /// deployment's dictionary (docs/spec/sync/peers.yaml, Indexed).
-struct Pushed {
-    author: u32,
-    counter: i64,
-    seq: usize,
+pub(super) struct Pushed {
+    pub(super) author: u32,
+    pub(super) counter: i64,
+    pub(super) seq: usize,
     /// The stamp of the frame that carried it, 0 for a record no frame did.
-    stamp: u64,
-    edits: Vec<Edited>,
+    pub(super) stamp: u64,
+    pub(super) edits: Vec<Edited>,
 }
 
 /// What one landing did on each member: the records the landing itself folded again (the jump,
 /// and every record a newly indexed member's records name), then those an own release and a
 /// placed release folded again, by the records each released.
 #[derive(Default)]
-struct Released {
+pub(super) struct Released {
     window: Vec<Value>,
     landed: u64,
     own: u64,
@@ -799,7 +800,7 @@ fn checked(containers: &mut Containers, step: &str, me: u32, released: &mut Rele
 /// are retracted; then `refused`'s records the deployment refused, which their author refuses
 /// and every other member retracts unfolded. `late`: the view the landing leaves a member whose
 /// placed records of the landed authors were indexed by the chunks alone, kept in `window`.
-fn land(
+pub(super) fn land(
     peers: &mut [Member],
     hosted: &mut Hosted,
     batch: &[&Pushed],
