@@ -29,19 +29,19 @@ public final class MobileConvexClient: MobileConvexClientProtocol, @unchecked Se
 
   /// Runs the query `name` once, on the device or the deployment where it is placed.
   public func query(name: String, args: [String: String]) async throws -> String {
-    try await run(.query, name, args)
+    try await run(.query, name, args).json(capacity: 256)
   }
 
   /// Runs the mutation `name`: a replicated or device-only one answers once committed to the
   /// store's file, online or offline; a plain Convex one once the deployment answers.
   public func mutation(name: String, args: [String: String]) async throws -> String {
-    try await run(.mutation, name, args)
+    try await run(.mutation, name, args).json(capacity: 256)
   }
 
   /// Runs the action `name`: a device-only one on the device, a Convex one on the deployment, once,
   /// failing `EMBEDDED_OFFLINE` when it cannot be reached.
   public func action(name: String, args: [String: String]) async throws -> String {
-    try await run(.action, name, args)
+    try await run(.action, name, args).json(capacity: 256)
   }
 
   /// Holds the query `name` for `subscriber`: online, its first result is the deployment's copy, and
@@ -131,9 +131,9 @@ public final class MobileConvexClient: MobileConvexClientProtocol, @unchecked Se
     }
   }
 
-  private func run(_ kind: Wire.CallKind, _ name: String, _ args: [String: String]) async throws
-    -> String
-  {
+  /// The tree of what the call `name` returned, which ``ConvexClient`` decodes as it decodes a
+  /// subscription's, with no JSON written or parsed between.
+  func run(_ kind: Wire.CallKind, _ name: String, _ args: [String: String]) async throws -> Node {
     let landed = kind == .mutation ? handed.make() : nil
     let device: Host
     let request: Wire.CallRequest
@@ -165,13 +165,14 @@ public final class MobileConvexClient: MobileConvexClientProtocol, @unchecked Se
     }
   }
 
-  fileprivate static func json(_ encoded: [UInt8]) throws -> String {
-    try Core.json(encoded)
+  /// The Convex JSON of the value `encoded` encodes, as `storage::json::write` spells it.
+  private static func json(_ node: Node, _ encoded: [UInt8]) -> String {
+    node.json(capacity: encoded.count + encoded.count / 2)
   }
 
-  private static func value(_ answer: Wire.CoreAnswer) throws -> String {
+  private static func value(_ answer: Wire.CoreAnswer) throws -> Node {
     switch answer {
-    case .returned(let value): return try json(value)
+    case .returned(let value): return try Node.read(value)
     case .threw(let failure): throw try thrown(failure)
     case .left:
       throw coded(
@@ -187,14 +188,17 @@ public final class MobileConvexClient: MobileConvexClientProtocol, @unchecked Se
       if let code = failure.code { return coded(code, failure.message, failure.refusal) }
       return .ServerError(msg: failure.message)
     }
-    return .ConvexError(data: try json(data.encoded))
+    let node = try Node.read(data.encoded)
+    return .ConvexError(data: json(node, data.encoded))
   }
 
   /// The message and data a subscriber's `onError` takes for what a handler threw.
   fileprivate static func held(_ failure: Wire.Failure) throws -> (String, String?) {
     guard let data = failure.data else { return (failure.message, nil) }
-    let json = try json(data.encoded)
-    return ((try? JSONDecoder().decode(String.self, from: Data(json.utf8))) ?? json, json)
+    let node = try Node.read(data.encoded)
+    let text = json(node, data.encoded)
+    guard case .string(let message) = node.kind else { return (text, text) }
+    return (message, text)
   }
 
   private static func coded(_ code: String, _ message: String, _ refusal: String? = nil) -> ClientError {
@@ -342,7 +346,7 @@ private final class Watcher: Watching {
           self.held = node
           return typed.decoded(node: node)
         }
-        let (json, node) = try publication.spell(value, MobileConvexClient.json)
+        let (json, node) = try publication.spell(value)
         self.held = node
         spelled = json.utf8.count
         return { subscriber.onUpdate(value: json) }

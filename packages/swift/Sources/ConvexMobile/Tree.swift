@@ -34,8 +34,13 @@ final class Node {
     decoded = held.made.isEmpty ? held : Decodes(replacing: old)
   }
 
+  /// The value `encoded` encodes, read straight from the value encoding into the tree `read(json:)`
+  /// builds from its Convex JSON, with no JSON written or parsed between.
   static func read(_ encoded: [UInt8]) throws -> Node {
-    try Core.json(encoded, read(utf8:))
+    try encoded.withUnsafeBufferPointer { bytes in
+      var values = Values(bytes)
+      return try values.document()
+    }
   }
 
   static func read(json: String) throws -> Node {
@@ -501,6 +506,178 @@ extension Array {
     made.append(contentsOf: put)
     made.append(contentsOf: self[end...])
     return made
+  }
+}
+
+/// The value encoding (`Value` in `crates/value`) read straight into nodes, each the node `Reader`
+/// reads from the Convex JSON `storage::json::write` spells of it: an `Int64`, bytes, a float JSON
+/// has no number for and a pending commit timestamp as their tagged objects, a minted id as the
+/// text it spells, and a float an integer wherever that JSON spells it with neither fraction nor
+/// exponent within 64 bits. A run of records (`Tag::RECORDS`) is refused, as that JSON refuses it.
+private struct Values {
+  private enum Tag {
+    static let null: UInt8 = 0
+    static let int64: UInt8 = 1
+    static let float64: UInt8 = 2
+    static let `false`: UInt8 = 3
+    static let `true`: UInt8 = 4
+    static let string: UInt8 = 5
+    static let bytes: UInt8 = 6
+    static let array: UInt8 = 7
+    static let object: UInt8 = 8
+    static let commitTs: UInt8 = 9
+    static let id: UInt8 = 10
+  }
+
+  private static let hex = Array("0123456789abcdef".utf8)
+
+  private let bytes: UnsafeBufferPointer<UInt8>
+  private var at = 0
+  private var items: [Node] = []
+  private var fields: [Node.Field] = []
+
+  init(_ bytes: UnsafeBufferPointer<UInt8>) {
+    self.bytes = bytes
+  }
+
+  /// What `Reader` throws for text it cannot read, so the client reports both alike.
+  private static var corrupt: CocoaError { CocoaError(.propertyListReadCorrupt) }
+
+  mutating func document() throws -> Node {
+    let node = try value(0)
+    guard at == bytes.count else { throw Values.corrupt }
+    return node
+  }
+
+  private mutating func byte() throws -> UInt8 {
+    guard at < bytes.count else { throw Values.corrupt }
+    defer { at += 1 }
+    return bytes[at]
+  }
+
+  private mutating func varint() throws -> UInt64 {
+    var value: UInt64 = 0
+    var shift: UInt64 = 0
+    while true {
+      let byte = try byte()
+      guard shift < 64 else { throw Values.corrupt }
+      value |= UInt64(byte & 0x7f) << shift
+      if byte & 0x80 == 0 { return value }
+      shift += 7
+    }
+  }
+
+  /// A length, which counts bytes still to come.
+  private mutating func count() throws -> Int {
+    let count = try varint()
+    guard count <= UInt64(bytes.count - at) else { throw Values.corrupt }
+    return Int(count)
+  }
+
+  private mutating func take(_ count: Int) throws -> UnsafeBufferPointer<UInt8> {
+    guard count <= bytes.count - at else { throw Values.corrupt }
+    defer { at += count }
+    return UnsafeBufferPointer(rebasing: bytes[at..<(at + count)])
+  }
+
+  private mutating func text() throws -> String {
+    String(decoding: try take(try count()), as: UTF8.self)
+  }
+
+  private mutating func value(_ depth: Int) throws -> Node {
+    switch try byte() {
+    case Tag.null: return Node(.null)
+    case Tag.int64:
+      let zigzag = try varint()
+      let value = Int64(bitPattern: (zigzag >> 1) ^ (0 &- (zigzag & 1)))
+      return withUnsafeBytes(of: value.littleEndian) { Values.tagged("$integer", Data($0)) }
+    case Tag.float64:
+      let raw = try take(8)
+      var bits: UInt64 = 0
+      for (index, byte) in raw.enumerated() { bits |= UInt64(byte) << (8 * UInt64(index)) }
+      return Values.number(Double(bitPattern: bits), raw)
+    case Tag.false: return Node(.bool(false))
+    case Tag.true: return Node(.bool(true))
+    case Tag.string: return Node(.string(try text()))
+    case Tag.id:
+      let table = try take(try count())
+      return Node(.string(Values.minted(table, try take(16))))
+    case Tag.bytes: return Values.tagged("$bytes", Data(try take(try count())))
+    case Tag.commitTs: return Node(.object([(key: "$commitTs", node: Node(.null))]))
+    case Tag.array:
+      guard depth < Wire.Limits.valueNesting else { throw Values.corrupt }
+      let count = try count()
+      let start = items.count
+      for _ in 0..<count { items.append(try value(depth + 1)) }
+      let node = Node(.array([].spliced(0, 0, items[start...])))
+      items.removeSubrange(start...)
+      return node
+    case Tag.object:
+      guard depth < Wire.Limits.valueNesting else { throw Values.corrupt }
+      let count = try count()
+      let start = fields.count
+      for _ in 0..<count {
+        let key = try text()
+        if fields.count > start, !(fields[fields.count - 1].key < key) { throw Values.corrupt }
+        fields.append((key: key, node: try value(depth + 1)))
+      }
+      let node = Node(.object([].spliced(0, 0, fields[start...])))
+      fields.removeSubrange(start...)
+      return node
+    default: throw Values.corrupt
+    }
+  }
+
+  private static func tagged(_ tag: String, _ bytes: Data) -> Node {
+    Node(.object([(key: tag, node: Node(.string(bytes.base64EncodedString())))]))
+  }
+
+  /// `value` as `Reader` reads the number `storage::json::number` spells, or its `$float` where
+  /// JSON has none: an integral double below 2^53 is that integer, and one up to 2^64 the integer
+  /// its shortest round-tripping digits spell, as JavaScript writes it and `JSONDecoder` reads it.
+  private static func number(_ value: Double, _ raw: UnsafeBufferPointer<UInt8>) -> Node {
+    if value == 0, value.sign == .plus { return Node(.integer(0, negative: false)) }
+    guard value.isFinite, value != 0 else { return tagged("$float", Data(raw)) }
+    let magnitude = value.magnitude
+    guard magnitude.rounded(.towardZero) == magnitude, magnitude < 0x1p64 else {
+      return Node(.number(value))
+    }
+    if magnitude < 0x1p53 { return Node(.integer(UInt64(magnitude), negative: value < 0)) }
+    var spelled: [UInt8] = []
+    Node.number(magnitude, &spelled)
+    var whole: UInt64 = 0
+    for digit in spelled {
+      let (tens, over) = whole.multipliedReportingOverflow(by: 10)
+      let (sum, past) = tens.addingReportingOverflow(UInt64(digit - UInt8(ascii: "0")))
+      if over || past { return Node(.number(value)) }
+      whole = sum
+    }
+    return Node(.integer(whole, negative: value < 0))
+  }
+
+  /// The text of the id of `table` whose sixteen bytes are `bits` (`Minted` in `crates/value`):
+  /// the table, `|`, the bytes' digits, then a Fletcher-16 of the table and the bytes, low first.
+  private static func minted(_ table: UnsafeBufferPointer<UInt8>, _ bits: UnsafeBufferPointer<UInt8>) -> String {
+    var (low, high): (UInt8, UInt8) = (0, 0)
+    var text: [UInt8] = []
+    text.reserveCapacity(table.count + 37)
+    text.append(contentsOf: table)
+    text.append(UInt8(ascii: "|"))
+    for byte in table {
+      low = low &+ byte
+      high = high &+ low
+    }
+    for byte in bits {
+      low = low &+ byte
+      high = high &+ low
+      text.append(hex[Int(byte >> 4)])
+      text.append(hex[Int(byte & 0x0f)])
+    }
+    for byte in [low, high] {
+      text.append(hex[Int(byte >> 4)])
+      text.append(hex[Int(byte & 0x0f)])
+    }
+    return String(decoding: text, as: UTF8.self)
   }
 }
 

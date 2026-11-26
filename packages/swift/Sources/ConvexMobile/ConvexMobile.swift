@@ -26,7 +26,7 @@ import os
 /// try await client.mutation("meta:updateLikes", with: ["id": id, "delta": 1.0])
 /// ```
 public class ConvexClient {
-  let ffiClient: MobileConvexClientProtocol
+  let ffiClient: MobileConvexClient
   fileprivate let webSocketStateAdapter = WebSocketStateAdapter()
 
   /// Creates a new instance of ``ConvexClient``.
@@ -42,7 +42,7 @@ public class ConvexClient {
       store: store)
   }
 
-  init(ffiClient: MobileConvexClientProtocol) {
+  init(ffiClient: MobileConvexClient) {
     self.ffiClient = ffiClient
   }
 
@@ -95,7 +95,7 @@ public class ConvexClient {
   public func mutation<T: Decodable>(_ name: String, with args: [String: ConvexEncodable?]? = nil)
     async throws -> T
   {
-    try await callForResult(name: name, args: args, remoteCall: ffiClient.mutation)
+    try await callForResult(name: name, args: args, remoteCall: { try await self.ffiClient.run(.mutation, $0, $1) })
   }
 
   /// Executes the mutation with the given `name` and `args` without returning a result.
@@ -128,7 +128,7 @@ public class ConvexClient {
   public func action<T: Decodable>(_ name: String, with args: [String: ConvexEncodable?]? = nil)
     async throws -> T
   {
-    return try await callForResult(name: name, args: args, remoteCall: ffiClient.action)
+    return try await callForResult(name: name, args: args, remoteCall: { try await self.ffiClient.run(.action, $0, $1) })
   }
 
   /// Executes the action with the given `name` and `args` without returning a result.
@@ -155,15 +155,15 @@ public class ConvexClient {
   )
     async throws -> T
   {
-    let rawResult = try await remoteCall(
+    let result = try await remoteCall(
       name,
       args?.mapValues({ v in
         try v?.convexEncode() ?? "null"
       }) ?? [:])
-    return try JSONDecoder().decode(T.self, from: Data(rawResult.utf8))
+    return try result.decode(T.self)
   }
 
-  typealias RemoteCall = (String, [String: String]) async throws -> String
+  typealias RemoteCall = (String, [String: String]) async throws -> Node
 
   /// Returns once every write committed before the call is durable on the device, surviving a
   /// power cut.
@@ -437,7 +437,7 @@ public class ConvexClientWithAuth<T>: ConvexClient {
     super.init(deploymentUrl: deploymentUrl, store: store)
   }
 
-  init(ffiClient: MobileConvexClientProtocol, authProvider: any AuthProvider<T>) {
+  init(ffiClient: MobileConvexClient, authProvider: any AuthProvider<T>) {
     self.authProvider = authProvider
     self.authState = authSession.authState
     super.init(ffiClient: ffiClient)

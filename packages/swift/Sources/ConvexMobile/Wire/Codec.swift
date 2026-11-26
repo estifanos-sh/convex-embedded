@@ -15,8 +15,8 @@ extension Wire {
     let failure: Failure
   }
 
-  /// A Convex value as its encoding (`crates/value`): the host never looks inside one, since the
-  /// core reads and writes its Convex JSON (`cem_json_read`, `cem_json_write`).
+  /// A Convex value as its encoding (`crates/value`): the core reads the arguments' Convex JSON
+  /// (`cem_json_read`), and the host reads the encoding straight into its tree (`Node.read`).
   struct Value {
     var encoded: [UInt8]
   }

@@ -52,10 +52,10 @@ final class Publication {
   }
 
   /// The Convex JSON of the whole answer `value` encodes, and its tree, read once.
-  func spell(_ value: [UInt8], _ json: ([UInt8]) throws -> String) throws -> (json: String, node: Node) {
+  func spell(_ value: [UInt8]) throws -> (json: String, node: Node) {
     if let spelled { return spelled }
-    let text = try json(value)
-    let made = (json: text, node: try Node.read(json: text))
+    let node = try read(value)
+    let made = (json: node.json(capacity: value.count + value.count / 2), node: node)
     spelled = made
     return made
   }
