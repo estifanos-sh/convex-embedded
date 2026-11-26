@@ -7,7 +7,8 @@
  * on some line, or the comparison would hold for a port that ranks nothing; the held domain's
  * (no own record waits) likewise, and its first parted line must be a landing, the only op a push
  * to the deployment is, or it would hold for a port that never waits. A port that stops on an
- * error parts at every line it did not print.
+ * error parts at every line it did not print. A held port's landing line also carries its `cost`,
+ * counters the oracle has no model of: the comparison drops it and sums it by field.
  */
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -28,7 +29,10 @@ export interface Port {
   readonly args: readonly string[];
 }
 
-/** One port's comparison with the oracle on one trace. */
+/** A field's counters, summed over its landings. */
+export type Cost = Readonly<Record<string, number>>;
+
+/** One port's comparison with the oracle on one trace, and its landings' costs by field. */
 interface Parity {
   readonly trace: string;
   readonly port: string;
@@ -37,6 +41,7 @@ interface Parity {
   readonly plainParted: number;
   readonly uncovered: number;
   readonly red: readonly string[];
+  readonly costs: ReadonlyMap<string, Cost>;
 }
 
 /** What of a trace's sequences the ports cover: none holding an item name, and none with two
@@ -133,7 +138,7 @@ export class Oracle {
         port,
         drawn && coverage !== undefined ? coverage.sequences - coverage.covered : 0,
       );
-      const { red, ...counts } = parity;
+      const { red, costs, ...counts } = parity;
       console.log(JSON.stringify({ domain: this.domain, ...coverage, ...counts }));
       return parity;
     });
@@ -147,12 +152,24 @@ export class Oracle {
     port: Port,
     uncovered: number,
   ): Parity {
+    const costs = new Map<string, Record<string, number>>();
     const read = (plain: boolean): string[] =>
       Oracle.split(
         this.workspace.read(port.program, [...port.args, path, ...(plain ? ["plain"] : [])], {
           check: false,
         }),
-      ).map((line) => Oracle.canonical(JSON.parse(line)));
+      ).map((text) => {
+        const line: unknown = JSON.parse(text);
+        if (!record(line) || !record(line.cost)) return Oracle.canonical(line);
+        const { cost, ...outcome } = line;
+        if (!plain && typeof line.field === "string") {
+          const sums = costs.get(line.field) ?? {};
+          for (const [counter, count] of Object.entries(cost))
+            if (typeof count === "number") sums[counter] = (sums[counter] ?? 0) + count;
+          costs.set(line.field, sums);
+        }
+        return Oracle.canonical(outcome);
+      });
     const theirs = read(false);
     const lines = Math.max(ours.length, theirs.length);
     let parted = 0;
@@ -184,7 +201,7 @@ export class Oracle {
             `op ${JSON.stringify(op)}, not a landing`,
         );
     }
-    return { trace, port: port.name, lines, parted, plainParted, uncovered, red };
+    return { trace, port: port.name, lines, parted, plainParted, uncovered, red, costs };
   }
 
   private oracle(...args: string[]): string {

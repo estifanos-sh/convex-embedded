@@ -146,8 +146,18 @@ refused; its line per op is the views the op changed: a list's, set's or tree's 
 (`crates/bench-merge/src/merge/chunk/heldtrace.rs`), drives the real held containers through
 `chunk held session`'s members and landing; its `plain` control pushes every own record without
 asking whether it waits, and parts where an item hung under a placed one lands before it
-(docs/spec/sync/peers.yaml, Placed, Released and Waited). `chunk held session` keeps the plain
-rows' counts at N and 10N, the reopen and the refold checks; what a view shows is the trace's.
+(docs/spec/sync/peers.yaml, Placed, Released and Waited). Each landing's line also carries its
+`cost`, which the comparison drops and the race sums by field: the records the landing, the own
+release and the placed release folded again, the fold counters a landing moves, and the checks of
+each view and tree index entry against a fold of every pending record again. A field's cost per
+landed record at `10n` is gated within 1.5 times its cost at `n` (refolds per landed, own and
+placed release, spread, changed, resets and chunks per landed, items walked a chunk, placed records
+looked at a read; records folded, folded again from the head and asked about to tighten a
+closure, per landed and per placed record: each placement's line carries those three), and its
+diverged views, index entries apart and whole refolds at none
+(docs/spec/principles.yaml, Cost). `chunk held session` keeps the plain rows at eight members, the
+trace drawing four: their counts at N and 10N, the reopen, the work-left and the refold checks;
+what a view shows is the trace's.
 `run.ts --race nearby` is the `nearby` product check: two Node devices on the addon, each with a
 store of its own (laid out by `bench-peer book lay`) and an endpoint that advertises itself by DNS-SD and
 browses the local network, each told the other's key as its core's wanted set, whose `browse`

@@ -6,7 +6,8 @@
 //! are placed below a record already folded. Then the deployment lands round by round, each member
 //! pushing its own records up to the first that waits, member 1's records no other member's saw
 //! refused. What each member's view shows at each step is the held trace's
-//! (`chunk held trace`, `lean/Oracle/Held.lean`, every kind and mix); these rows count the cost.
+//! (`chunk held trace`, `lean/Oracle/Held.lean`, every kind and mix), which also counts its
+//! landings' cost at four members; these rows count it at eight.
 //!
 //! Counted: the bytes of a record's rows as a frame carries them, the bytes a placement
 //! allocates, and the records a release or a landing folds again, an own record's beside a placed
@@ -467,15 +468,15 @@ pub(super) struct Pushed {
 /// placed release folded again, by the records each released.
 #[derive(Default)]
 pub(super) struct Released {
-    landed: u64,
-    own: u64,
-    placed: u64,
-    landing_refolds: u64,
-    own_refolds: u64,
-    placed_refolds: u64,
-    checks: u64,
-    diverged: u64,
-    entries_apart: u64,
+    pub(super) landed: u64,
+    pub(super) own: u64,
+    pub(super) placed: u64,
+    pub(super) landing_refolds: u64,
+    pub(super) own_refolds: u64,
+    pub(super) placed_refolds: u64,
+    pub(super) checks: u64,
+    pub(super) diverged: u64,
+    pub(super) entries_apart: u64,
 }
 
 /// Holds `containers`' view to a fold of every pending record again over the head, and its
@@ -1302,7 +1303,7 @@ pub(super) fn run(
         if only.is_some_and(|only| only != name) {
             continue;
         }
-        for members in [2, 8] {
+        for members in [8] {
             if size.is_some_and(|size| size != members) {
                 continue;
             }

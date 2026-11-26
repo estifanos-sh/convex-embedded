@@ -10,6 +10,7 @@ import { basename, dirname, join, relative, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { parseArgs } from "node:util";
 
+import type { Cost as Linear } from "../../../docs/spec/principles.yaml";
 import { Backend } from "../../../tools/backend.ts";
 import { Cloud } from "./runner/cloud.ts";
 import { LogTail } from "./logtail.ts";
@@ -18,7 +19,7 @@ import { type Json, load, record } from "./runner/json.ts";
 import { Folds } from "./runner/merge.ts";
 import { Monitor } from "./runner/monitor.ts";
 import { NearbyCheck } from "./runner/nearby.ts";
-import { type Domain, decodeDomain, Oracle, type Port } from "./runner/oracle.ts";
+import { type Cost, type Domain, decodeDomain, Oracle, type Port } from "./runner/oracle.ts";
 import { gaps, revisions, type Span } from "./runner/machine.ts";
 import { Scale } from "./runner/scale.ts";
 import { Tap } from "./runner/tap.ts";
@@ -935,10 +936,72 @@ const heldPorts = (harness: string): Port[] => [
   { name: "rust", program: harness, args: ["merge", "chunk", "held", "trace"] },
 ];
 
+/** What a held landing's or placement's count per record may grow by from n to 10n ({@link Linear}): linear work
+ * is flat per record, a quadratic grows tenfold. */
+const growth = 1.5;
+
+/** Each held cost a landing's or a placement's line carries, per record: its counter over its
+ * records, times how many each record counts (a comparison walks two chunks). */
+const heldCosts = [
+  ["refolds/landed", "landingRefolds", "landings", 1],
+  ["spread/landed", "spread", "landings", 1],
+  ["refolds/ownRelease", "ownRefolds", "own", 1],
+  ["refolds/placedRelease", "placedRefolds", "placed", 1],
+  ["changed/landed", "changed", "landings", 1],
+  ["resets/landed", "resets", "landings", 1],
+  ["chunks/landed", "chunks", "landings", 1],
+  ["walked/chunk", "walked", "chunks", 2],
+  ["sharing/read", "sharing", "reads", 1],
+  ["folds/landed", "records", "landings", 1],
+  ["rebuilt/landed", "rebuilt", "landings", 1],
+  ["tightened/landed", "tightened", "landings", 1],
+  ["folds/placement", "placedRecords", "placements", 1],
+  ["rebuilt/placement", "placedRebuilt", "placements", 1],
+  ["tightened/placement", "placedTightened", "placements", 1],
+] as const;
+
+/** The held counters that are wrong at any count: a view or a tree's index entry apart from a
+ * fold of every pending record again, and a landing that folds every record again. */
+const heldWrongs = ["diverged", "entriesApart", "whole"] as const;
+
+/**
+ * Each field's held costs at n and 10n, a gate a cost per record (within {@link growth} of its
+ * count at n) and one a wrong count (none at either size), and a red line for each that fails.
+ */
+const costGates = (
+  small: ReadonlyMap<string, Cost>,
+  large: ReadonlyMap<string, Cost>,
+  n: number,
+  red: string[],
+): Json[] =>
+  [...new Set([...small.keys(), ...large.keys()])].sort().flatMap((field) => {
+    const gate = { item: `trace held ${field}`, n, m: 10 * n };
+    const [a, b] = [small.get(field) ?? {}, large.get(field) ?? {}];
+    const per = (cost: Cost, counter: string, records: string, each: number): number =>
+      Math.round(((cost[counter] ?? 0) / Math.max(1, (cost[records] ?? 0) * each)) * 100) / 100;
+    const costs = heldCosts.map(([name, counter, records, each]) => {
+      const [at, atM] = [per(a, counter, records, each), per(b, counter, records, each)];
+      const pass = atM <= at * growth + 0.05;
+      if (!pass) red.push(`held trace ${field} ${name}: ${atM} at ${10 * n} against ${at} at ${n}`);
+      return { ...gate, gate: name, unit: "per record", at, atM, bound: `<= ${growth}x`, pass };
+    });
+    const wrongs = heldWrongs.map((counter) => {
+      const [at, atM] = [a[counter] ?? 0, b[counter] ?? 0];
+      const pass = at === 0 && atM === 0;
+      if (!pass)
+        red.push(
+          `held trace ${field} ${counter}: ${atM} at ${10 * n}, ${at} at ${n}, of ${b.checks ?? 0} and ${a.checks ?? 0} checks`,
+        );
+      return { ...gate, gate: counter, unit: "count", at, atM, bound: "0", pass };
+    });
+    return [...costs, ...wrongs];
+  });
+
 /**
  * One domain's trace race: the oracle draws the trace `seed` names at `n` and at `10n`, and each
  * port of the domain prints its lines for both; the diff and one gate line per port and size
- * follow, the parity's (no line parts) and the `plain` control's (some line parts). The staging
+ * follow, the parity's (no line parts) and the `plain` control's (some line parts), and the held
+ * domain's costs per landed record at n against 10n ({@link costGates}). The staging
  * domain has no port yet: its oracle's lines print alone, gated on one line a call.
  */
 const traceRace = async (
@@ -1015,6 +1078,7 @@ const traceRace = async (
           pass: a.plainParted > 0 && b.plainParted > 0,
         },
       );
+      if (domain === "held") gates.push(...costGates(a.costs, b.costs, n, red));
       if (domain === "register")
         gates.push({
           ...gate,

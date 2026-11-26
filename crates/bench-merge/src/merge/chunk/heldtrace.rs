@@ -13,8 +13,16 @@
 //! record without asking whether it waits, so its lines part from the oracle's; it differs from
 //! the port in nothing else, and every error is an error in both, but one: once a landing has
 //! pushed a record the port would wait on, the views are no longer the oracle's and the trace's
-//! later writes name items the control lost, so the first write or delivery it cannot take ends
-//! its lines there.
+//! later writes name items the control lost, so the first op it cannot take ends its lines
+//! there. The port's first error on a field is that field's line from then on, the other fields
+//! going on, so one field's error leaves the others' lines and costs whole. A landing's and a
+//! placement's line also carries its `cost`, which the oracle has none of and the race compares
+//! without: over every member, the records the landing, the own release and the placed release
+//! folded again ([`super::heldsession::Released`]), the fold counters a landing moves, and the
+//! checks of each view and tree index entry against a fold of every pending record again; and
+//! the records a placement folded, folded again from the head, and asked about to tighten a
+//! closure; for the race to gate per landed or placed record at n against 10n
+//! (docs/spec/principles.yaml, Cost).
 
 use std::collections::BTreeSet;
 
@@ -29,6 +37,30 @@ use super::heldsession::{
 };
 use super::world::{Out, writer};
 
+/// The fold counters a landing's `cost` carries, as the oracle's race names them; a placement's
+/// carries the last three.
+const FOLDS: [&str; 12] = [
+    "changed",
+    "resets",
+    "walked",
+    "chunks",
+    "spread",
+    "whole",
+    "asked",
+    "reads",
+    "sharing",
+    "records",
+    "rebuilt",
+    "tightened",
+];
+
+/// The fold counters a placement's `cost` carries, by the names the race reads them under.
+const PLACED: [(&str, &str); 3] = [
+    ("records", "placedRecords"),
+    ("rebuilt", "placedRebuilt"),
+    ("tightened", "placedTightened"),
+];
+
 /// One field's session: its kind, whether its items move, each member and its writer, the
 /// deployment, every author's frames and the members the deployment has indexed.
 struct Session {
@@ -41,6 +73,9 @@ struct Session {
     sent: Vec<Vec<Sent>>,
     indexed: BTreeSet<u32>,
     landed: BTreeSet<(u32, usize)>,
+    /// The first op the port could not take, after which the field's every line is that error
+    /// and the trace's other fields go on.
+    broken: Option<String>,
 }
 
 fn count(json: &Json, what: &str) -> Out<usize> {
@@ -153,6 +188,7 @@ impl Session {
             sent: (0..members).map(|_| Vec::new()).collect(),
             indexed: BTreeSet::new(),
             landed: BTreeSet::new(),
+            broken: None,
         })
     }
 
@@ -343,7 +379,7 @@ impl Session {
         refuse: &BTreeSet<(u32, usize)>,
         cap: usize,
         plain: bool,
-    ) -> Out<bool> {
+    ) -> Out<(bool, Json)> {
         let members = u32::try_from(self.members.len()).map_err(|_| "members")?;
         let mut batch = Vec::new();
         let mut parts = false;
@@ -400,15 +436,54 @@ impl Session {
             .extend(folding.iter().map(|pushed| pushed.author));
         let folding: Vec<&Pushed> = folding.iter().collect();
         let refusing: Vec<&Pushed> = refusing.iter().collect();
-        land(
+        let released = land(
             &mut self.members,
             &mut self.hosted,
             &folding,
             &self.indexed,
             &refusing,
-            false,
+            true,
         )?;
-        Ok(parts)
+        let mut cost = Map::new();
+        for (name, count) in [
+            ("landings", released.landed * u64::from(members)),
+            ("landingRefolds", released.landing_refolds),
+            ("own", released.own),
+            ("ownRefolds", released.own_refolds),
+            ("placed", released.placed),
+            ("placedRefolds", released.placed_refolds),
+            ("checks", released.checks),
+            ("diverged", released.diverged),
+            ("entriesApart", released.entries_apart),
+        ] {
+            cost.insert(name.to_owned(), json!(count));
+        }
+        Ok((parts, Json::Object(cost)))
+    }
+
+    /// Every member's fold counters [`FOLDS`] names, summed.
+    fn folds(&mut self) -> Out<[u64; FOLDS.len()]> {
+        let mut sums = [0; FOLDS.len()];
+        for member in &mut self.members {
+            let folds = &member.containers()?.folds;
+            for (sum, each) in sums.iter_mut().zip([
+                folds.changed,
+                folds.resets,
+                folds.walked,
+                folds.chunks,
+                folds.spread,
+                folds.whole,
+                folds.asked,
+                folds.reads,
+                folds.sharing,
+                folds.records,
+                folds.rebuilt,
+                folds.tightened,
+            ]) {
+                *sum += each;
+            }
+        }
+        Ok(sums)
     }
 
     /// Member `me`'s view as the oracle's line shows it.
@@ -467,6 +542,75 @@ fn numbers(json: &Json, what: &str) -> Out<Vec<usize>> {
         .collect()
 }
 
+/// One op of the trace over its field: the views of the members it changed and, for a landing,
+/// its cost and whether `plain` pushed a record the port would wait on.
+fn take(
+    session: &mut Session,
+    op: &Json,
+    members: usize,
+    plain: bool,
+) -> Out<(Json, Option<Json>, bool)> {
+    let at = |k: usize| count(&op[k], "a member");
+    let before = session.folds()?;
+    let (changed, cost, parts): (Vec<usize>, _, _) = match op[0].as_str() {
+        Some("write") => {
+            let me = at(2)?;
+            session.write(me, op[3].as_array().ok_or("a write's ops")?)?;
+            (vec![me], None, false)
+        }
+        Some("deliver") => {
+            let me = at(2)?;
+            session.deliver(me, at(3)?)?;
+            let mut cost = Map::new();
+            cost.insert("placements".to_owned(), json!(1));
+            for ((name, after), before) in FOLDS.iter().zip(session.folds()?).zip(before) {
+                if let Some((_, placed)) = PLACED.iter().find(|(each, _)| each == name) {
+                    cost.insert((*placed).to_owned(), json!(after - before));
+                }
+            }
+            (vec![me], Some(Json::Object(cost)), false)
+        }
+        Some("land") => {
+            let refuse = op[4]
+                .as_array()
+                .ok_or("a land's refusals")?
+                .iter()
+                .map(|pair| {
+                    Ok((
+                        u32::try_from(count(&pair[0], "a refused author")?)
+                            .map_err(|_| "a refused author")?,
+                        count(&pair[1], "a refused frame")?,
+                    ))
+                })
+                .collect::<Out<BTreeSet<(u32, usize)>>>()?;
+            let cap = if op[5].is_null() {
+                usize::MAX
+            } else {
+                count(&op[5], "a land's cap")?
+            };
+            let (parts, mut cost) = session.land(
+                &numbers(&op[2], "a land's order")?,
+                &numbers(&op[3], "a land's skips")?,
+                &refuse,
+                cap,
+                plain,
+            )?;
+            if let Json::Object(cost) = &mut cost {
+                for ((name, after), before) in FOLDS.iter().zip(session.folds()?).zip(before) {
+                    cost.insert((*name).to_owned(), json!(after - before));
+                }
+            }
+            ((0..members).collect(), Some(cost), parts)
+        }
+        _ => return Err(format!("no op {op}")),
+    };
+    let mut views = Map::new();
+    for me in changed {
+        views.insert(me.to_string(), session.view(me)?);
+    }
+    Ok((Json::Object(views), cost, parts))
+}
+
 pub(super) fn run(path: &str, plain: bool) -> Out<()> {
     let text = std::fs::read_to_string(path).map_err(|error| format!("{path}: {error}"))?;
     let trace: Json = serde_json::from_str(&text).map_err(|error| format!("{path}: {error}"))?;
@@ -482,63 +626,28 @@ pub(super) fn run(path: &str, plain: bool) -> Out<()> {
             .iter_mut()
             .find(|session| session.name == field)
             .ok_or("a field the trace does not declare")?;
-        let at = |k: usize| count(&op[k], "a member");
-        let changed: Vec<usize> = match op[0].as_str() {
-            Some("write") => {
-                let me = at(2)?;
-                match session.write(me, op[3].as_array().ok_or("a write's ops")?) {
-                    Err(_) if plain && diverged => return Ok(()),
-                    taken => taken.map_err(|error| format!("op {step}: {error}"))?,
+        let line = match &session.broken {
+            Some(error) => json!({"step": step, "field": field, "error": error}),
+            None => match take(session, op, members, plain) {
+                Err(_) if plain && diverged => return Ok(()),
+                Err(error) if plain => return Err(format!("op {step}: {error}")),
+                Err(error) => {
+                    let error = format!("op {step}: {error}");
+                    eprintln!("{field}: {error}");
+                    session.broken = Some(error.clone());
+                    json!({"step": step, "field": field, "error": error})
                 }
-                vec![me]
-            }
-            Some("deliver") => {
-                let me = at(2)?;
-                match session.deliver(me, at(3)?) {
-                    Err(_) if plain && diverged => return Ok(()),
-                    taken => taken.map_err(|error| format!("op {step}: {error}"))?,
+                Ok((views, cost, parts)) => {
+                    diverged |= parts;
+                    let mut line = json!({"step": step, "field": field, "views": views});
+                    if let (Some(cost), Json::Object(line)) = (cost, &mut line) {
+                        line.insert("cost".to_owned(), cost);
+                    }
+                    line
                 }
-                vec![me]
-            }
-            Some("land") => {
-                let refuse = op[4]
-                    .as_array()
-                    .ok_or("a land's refusals")?
-                    .iter()
-                    .map(|pair| {
-                        Ok((
-                            u32::try_from(count(&pair[0], "a refused author")?)
-                                .map_err(|_| "a refused author")?,
-                            count(&pair[1], "a refused frame")?,
-                        ))
-                    })
-                    .collect::<Out<BTreeSet<(u32, usize)>>>()?;
-                let cap = if op[5].is_null() {
-                    usize::MAX
-                } else {
-                    count(&op[5], "a land's cap")?
-                };
-                diverged |= session
-                    .land(
-                        &numbers(&op[2], "a land's order")?,
-                        &numbers(&op[3], "a land's skips")?,
-                        &refuse,
-                        cap,
-                        plain,
-                    )
-                    .map_err(|error| format!("op {step}: {error}"))?;
-                (0..members).collect()
-            }
-            _ => return Err(format!("op {step}: no op {op}")),
+            },
         };
-        let mut views = Map::new();
-        for me in changed {
-            views.insert(me.to_string(), session.view(me)?);
-        }
-        println!(
-            "{}",
-            json!({"step": step, "field": field, "views": Json::Object(views)})
-        );
+        println!("{line}");
     }
     Ok(())
 }
