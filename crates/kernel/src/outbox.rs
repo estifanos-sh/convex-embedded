@@ -374,9 +374,12 @@ impl Outbox {
         let Some((subscribers, held)) = self.fan.reach(watch) else {
             return;
         };
+        let mut shape = None;
         let edits = match (held, &answer) {
-            (Some(previous), Some(CoreAnswer::Returned { value })) => {
-                edits::between(previous, value)
+            (Some((previous, Some(mut held))), Some(CoreAnswer::Returned { value })) => {
+                let edits = edits::between(previous, &mut held, value);
+                shape = edits.is_some().then_some(held);
+                edits
             }
             _ => None,
         };
@@ -401,7 +404,7 @@ impl Outbox {
             };
             self.hand(&effect, Some(client), true);
         }
-        self.fan.published(watch, at, answer.or(edited));
+        self.fan.published(watch, at, answer.or(edited), shape);
     }
 
     /// docs/spec/fields/sealed.yaml, Pending: a keyring answer moved, so each delivery a key held

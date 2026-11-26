@@ -122,12 +122,22 @@ pub fn dial(deployment: &str, header: Option<String>) -> Option<(String, String)
     ))
 }
 
-/// How many edits turn the answer `previous` into `next`, as a publish computes them, for the
-/// gate that counts what computing them costs; `None` when `next` replaces it whole.
+/// How many edits turn the answer `previous` into `next`, as a publish computes them from the
+/// shape it kept of `previous`, for the gate that counts what computing them costs; `None` when
+/// `next` replaces it whole.
 #[cfg(feature = "bench")]
 #[must_use]
 pub fn edits(previous: &[u8], next: &[u8]) -> Option<usize> {
-    edits::between(previous, next).map(|(edits, _)| edits.len())
+    let mut shape = edits::Shape::of(previous)?;
+    edits::between(previous, &mut shape, next).map(|(edits, _)| edits.len())
+}
+
+/// The edits from `previous` to `next` and the bytes of `next` computing them walked, past the
+/// compares of the bytes around what changed: what the publish diff scans.
+#[cfg(feature = "bench")]
+#[must_use]
+pub fn diff_scanned(previous: &[u8], next: &[u8]) -> Option<(usize, usize)> {
+    edits::walked(previous, next)
 }
 
 /// The meter's frames and lookups driven alone: each check's name, what it measured and what it

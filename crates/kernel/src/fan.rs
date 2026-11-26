@@ -6,6 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use binding::{CallRequest, CoreAnswer, CoreInput, Writer};
 use value::{Digest, Domain};
 
+use crate::edits::Shape;
+
 /// The watches the core opens for itself to answer a query call carry this bit, which no host's
 /// subscriber numbering reaches, and no watch a subscriber shares.
 pub(crate) const FIRST: u32 = 1 << 31;
@@ -22,21 +24,25 @@ struct Shared {
 }
 
 enum Last {
-    Value(Vec<u8>),
+    /// A value, with its shape when it has one, which the next publication's edits read it by.
+    Value(Vec<u8>, Option<Shape>),
     Other(Box<CoreAnswer>),
 }
 
 impl Last {
-    fn new(answer: CoreAnswer) -> Self {
+    fn new(answer: CoreAnswer, shape: Option<Shape>) -> Self {
         match answer {
-            CoreAnswer::Returned { value } => Self::Value(value),
+            CoreAnswer::Returned { value } => {
+                let shape = shape.or_else(|| Shape::of(&value));
+                Self::Value(value, shape)
+            }
             answer => Self::Other(Box::new(answer)),
         }
     }
 
     fn answer(&self) -> CoreAnswer {
         match self {
-            Self::Value(value) => CoreAnswer::Returned {
+            Self::Value(value, _) => CoreAnswer::Returned {
                 value: value.clone(),
             },
             Self::Other(answer) => (**answer).clone(),
@@ -267,21 +273,32 @@ impl Fan {
         Some((watch, at))
     }
 
-    /// The subscribers of `watch` and the value they hold, as it publishes: `None` for a watch
-    /// no subscriber holds.
-    pub(crate) fn reach(&self, watch: u32) -> Option<(Vec<u32>, Option<&[u8]>)> {
-        let shared = self.shared.get(&watch)?;
-        let value = match &shared.last {
-            Some((_, Last::Value(value))) => Some(value.as_slice()),
+    /// The subscribers of `watch` and the value they hold with its shape, which the shape is
+    /// taken from, as it publishes: `None` for a watch no subscriber holds.
+    pub(crate) fn reach(
+        &mut self,
+        watch: u32,
+    ) -> Option<(Vec<u32>, Option<(&[u8], Option<Shape>)>)> {
+        let shared = self.shared.get_mut(&watch)?;
+        let ids = shared.ids();
+        let value = match &mut shared.last {
+            Some((_, Last::Value(value, shape))) => Some((value.as_slice(), shape.take())),
             _ => None,
         };
-        Some((shared.ids(), value))
+        Some((ids, value))
     }
 
-    /// `watch` published `answer` at `at`, which each of its subscribers holds from now on.
-    pub(crate) fn published(&mut self, watch: u32, at: i64, answer: Option<CoreAnswer>) {
+    /// `watch` published `answer` at `at`, which each of its subscribers holds from now on, of
+    /// `shape` when the edits that published it left it one.
+    pub(crate) fn published(
+        &mut self,
+        watch: u32,
+        at: i64,
+        answer: Option<CoreAnswer>,
+        shape: Option<Shape>,
+    ) {
         if let Some(shared) = self.shared.get_mut(&watch) {
-            shared.last = answer.map(|answer| (at, Last::new(answer)));
+            shared.last = answer.map(|answer| (at, Last::new(answer, shape)));
         }
     }
 
