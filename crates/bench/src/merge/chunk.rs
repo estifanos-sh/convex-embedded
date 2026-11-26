@@ -60,6 +60,11 @@
 //! - `chunk keyedcost` counts an object holding a set of 2,000 and 20,000 members written by 10
 //!   and 100 writers: documents an op within 1.5x at 10x members and at 10x writers, the count
 //!   and the set exact;
+//! - `chunk oracle <fixture> [plain]` folds the keyed register's Lean fixtures (`lean/fixtures`)
+//!   through the keyed containers in each commit order, rank order and device order, one line a
+//!   sequence as `lake exe register` prints its folds (`chunk/oracle.rs`); `plain` folds every
+//!   record unframed, which must differ from the oracle. `bench/walker.ts chunk oracle` prints
+//!   the same lines;
 //! - `chunk kinds <seeds>` runs every kind's field, an object's nested containers among them,
 //!   through `fold::render` and `fold::diff` (`kinds.rs`): a lone writer's every write renders back
 //!   as written, and one line a config with a digest of every render, row and chunk.
@@ -112,6 +117,7 @@ mod laws;
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
 mod link;
 mod lists;
+mod oracle;
 #[cfg(not(target_arch = "wasm32"))]
 mod replica;
 mod search;
@@ -656,6 +662,7 @@ pub(crate) fn run(arguments: &[String]) -> Result<(), String> {
         [command, seeds, rest @ ..] if command == "keyed" => keyed(seeds, rest.first()),
         [command] if command == "keyedcost" => keyedcost(),
         [command] if command == "keyedhostile" => keyedhostile(),
+        [command, path, rest @ ..] if command == "oracle" => oracle::run(path, rest.first()),
         [command, seeds] if command == "kinds" => kinds::run(
             seeds
                 .parse()
@@ -672,7 +679,7 @@ pub(crate) fn run(arguments: &[String]) -> Result<(), String> {
         #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
         [command, rest @ ..] if command == "link" => link::run_case(rest),
         _ => Err(
-            "usage: chunk search <seeds> [control] | chunk marks <seeds> [untranslated|positional|reverse] | chunk hostile | chunk ahead | chunk markcost | chunk codec | chunk typing | chunk containers | chunk lists <seeds> [key] | chunk listcost | chunk laws | chunk trees <seeds> [cycles] | chunk treecost | chunk keyed <seeds> [unordered] | chunk keyedcost | chunk keyedhostile | chunk kinds <seeds>"
+            "usage: chunk search <seeds> [control] | chunk marks <seeds> [untranslated|positional|reverse] | chunk hostile | chunk ahead | chunk markcost | chunk codec | chunk typing | chunk containers | chunk lists <seeds> [key] | chunk listcost | chunk laws | chunk trees <seeds> [cycles] | chunk treecost | chunk keyed <seeds> [unordered] | chunk keyedcost | chunk keyedhostile | chunk oracle <fixture> [plain] | chunk kinds <seeds>"
                 .to_owned(),
         ),
     }

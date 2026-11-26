@@ -8,7 +8,8 @@
  * search (`chunklists.ts`); `trees <seeds>` the trees search (`chunktrees.ts`); `keyed <seeds>
  * [unordered]` the keyed values' search and `keyedhostile` their bounds (`chunkkeyed.ts`);
  * `kinds <seeds>` every kind through a field's render and diff, nested containers among them
- * (`chunkkinds.ts`). Every line must match the Rust core's.
+ * (`chunkkinds.ts`); `oracle <fixture> [plain]` the keyed register's Lean fixtures
+ * (`chunkoracle.ts`). Every line must match the Rust core's.
  */
 import type { Value } from "convex/values";
 
@@ -30,6 +31,7 @@ import { Aheads } from "./chunkahead";
 import { Keyed } from "./chunkkeyed";
 import { Kinds } from "./chunkkinds";
 import { Lists } from "./chunklists";
+import { Oracle } from "./chunkoracle";
 import { Trees } from "./chunktrees";
 
 /** k4fix's seeded generator, the same in both ports. */
@@ -1183,6 +1185,7 @@ export class ChunkParity {
     if (command === "keyed") return Keyed.run(Number(seeds), flag);
     if (command === "keyedhostile") return Keyed.hostile();
     if (command === "kinds") return Kinds.run(Number(seeds));
+    if (command === "oracle") return Oracle.run(seeds, flag);
     if (command === "hostile") {
       process.stdout.write(`${JSON.stringify(hostile())}\n`);
       return true;

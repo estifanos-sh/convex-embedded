@@ -161,18 +161,28 @@ export class Slots {
   }
 
   /** Every entry whose name `prefix` opens taken out, but one a later framed reset of the same
-   * principal left, which stands where it is: in session order it was written after the strip.
-   * An entry under a floor the strip does not move is kept cleared under it. Answers how many
-   * entries changed and how many stood. */
-  strip(prefix: Uint8Array, rank?: Rank): [number, number] {
+   * principal left, at it or at a strip's name between `prefix` and it, which stands where it is:
+   * in session order it was written after the strip. An entry under a floor the strip does not
+   * move is kept cleared under it. `above` holds the names of the strips under `prefix` that
+   * outrank `rank`, carried from the chunks before in name order. Answers how many entries
+   * changed and how many stood. */
+  strip(prefix: Uint8Array, rank: Rank | undefined, above: Uint8Array[]): [number, number] {
     const [, from] = this.#search(prefix);
     let taken = 0;
     let stood = 0;
     let at = from;
     for (let slot = this.entries[at]; slot !== undefined; slot = this.entries[at]) {
       if (!Slots.opens(slot.name, prefix)) break;
-      const outranked =
+      for (
+        let mark = above.at(-1);
+        mark !== undefined && !Slots.opens(slot.name, mark);
+        mark = above.at(-1)
+      )
+        above.pop();
+      const outranks =
         Slots.order(slot.name, prefix) !== 0 && rank !== undefined && !rank.admits(slot.floor);
+      if (outranks && slot.strip === true) above.push(slot.name);
+      const outranked = outranks || above.length > 0;
       const floor = slot.floor;
       const floored = floor !== undefined && (rank === undefined || !rank.moves(floor));
       if (outranked) {

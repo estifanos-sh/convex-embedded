@@ -149,7 +149,8 @@ impl Fold<'_> {
     }
 
     /// Every entry under `prefix` taken out, but one a later framed reset of the same principal
-    /// left; a framed strip marks `prefix` with its rank, which covers every name under it, and
+    /// left at it or at a name above it (docs/spec/fields/conflicts.yaml, Framed); a framed strip
+    /// marks `prefix` with its rank, which covers every name under it, and
     /// keeps the head it held while entries stand under it.
     fn strip(
         &mut self,
@@ -167,6 +168,7 @@ impl Fold<'_> {
             stood.push((Arc::clone(&prefix), None));
         }
         let mut standing = 0;
+        let mut above = Vec::new();
         let mut number = first;
         loop {
             let slots = self.load_slots(number, docs)?;
@@ -182,7 +184,7 @@ impl Fold<'_> {
                         .map(|slot| (Arc::clone(&slot.name), Some(slot.clone()))),
                 );
             }
-            let (taken, left) = slots.strip(&prefix, rank.as_ref());
+            let (taken, left) = slots.strip(&prefix, rank.as_ref(), &mut above);
             if taken > 0 {
                 self.restocked.insert(number);
             }

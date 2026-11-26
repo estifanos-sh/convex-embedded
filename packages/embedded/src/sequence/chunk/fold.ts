@@ -682,15 +682,16 @@ export class Fold {
   }
 
   /** Every entry under `prefix` taken out, but one a later framed reset of the same principal
-   * left; a framed strip marks `prefix` with its rank, which covers every name under it, and
-   * keeps the head it held while entries stand under it. */
+   * left at it or at a name above it ({@link Framed}); a framed strip marks `prefix` with its rank,
+   * which covers every name under it, and keeps the head it held while entries stand under it. */
   #strip(prefix: Uint8Array, rank: Rank | undefined, docs: Set<Doc>): void {
     const first = this.directory.find(prefix);
     const head = this.#slotted(first, docs).get(prefix);
     let standing = 0;
+    const above: Uint8Array[] = [];
     let number: Inc | undefined = first;
     while (number !== undefined) {
-      const [taken, left] = this.#slotted(number, docs).strip(prefix, rank);
+      const [taken, left] = this.#slotted(number, docs).strip(prefix, rank, above);
       if (taken > 0) this.#stocked(number);
       standing += left;
       number = this.directory.after(number, prefix);

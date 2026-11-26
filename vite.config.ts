@@ -221,6 +221,20 @@ export default defineConfig({
           "node tools/build.ts clippy",
         ],
       },
+      // The keyed register's Lean model (`lean/`): every theorem compiles, none left to `sorry` or
+      // trusted to `native_decide`'s compiled evaluation.
+      lean: {
+        command:
+          "! grep -rnwE 'sorry|native_decide' lean/Main.lean lean/Embedded.lean lean/Embedded && cd lean && lake build Embedded register",
+        cache: {
+          input: [
+            "lean/**/*.lean",
+            "lean/lakefile.lean",
+            "lean/lake-manifest.json",
+            "lean/lean-toolchain",
+          ],
+        },
+      },
       // The crate half of `no-core-async` (`deny.toml`): no executor or channel crate ships.
       bans: { command: "cargo deny check bans" },
       // Type-checks the Swift and Kotlin libraries against the core's header and wire types
@@ -256,6 +270,7 @@ export default defineConfig({
           "clippy",
           "bans",
           "hosts",
+          "lean",
         ],
       },
       // Unused files, exports and types, layer boundaries, and the production graph.

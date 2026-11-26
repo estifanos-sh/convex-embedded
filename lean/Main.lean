@@ -5,9 +5,13 @@ import Embedded.Register
 /-!
 # `lake exe register`: the keyed register as an oracle
 
-Reads a JSON list of sequences on stdin and prints one canonical JSON line per sequence (keys
-sorted): for each commit order, the deployment's fold and the fold of a member that holds every
-landed record in rank order; for each device, its placed state.
+Reads a JSON list of sequences from the file its argument names (stdin without one) and prints
+one canonical JSON line per sequence (keys sorted): for each commit order, the deployment's fold
+and the fold of a member that holds every landed record in rank order; for each device, its
+placed state. A name's state is its value, the record whose put or count stands there (null for
+none and for a sum's), and its floor: the principal and the rank `[L, writer, frame, chain, op]`,
+the chain left out while `chained` is false. `crates/bench/src/merge/chunk/oracle.rs` and
+`packages/embedded/bench/walker/chunkoracle.ts` print the same folds over the two ports.
 
 Input, per sequence:
 - `name`;
@@ -205,10 +209,14 @@ def stateJson (inp : Input) (all : List Embedded.Name) (rs : List (Record Json))
       let key := (Json.arr (n.toArray.map fun k => inp.table.back.getD k Json.null)).compress
       let floor := match f with
         | none => Json.null
-        | some (p, r) => Json.mkObj [("principal", Json.str (inp.principals.getD p "")),
-            ("rank", Json.arr #[toJson r.L, Json.str (inp.writers.getD r.writer ""),
-              toJson r.frame, toJson r.chain, toJson r.op])]
-      let src := match sl.src with | some i => toJson i | none => Json.null
+        | some (p, r) =>
+          let chain := if chained then #[toJson r.chain] else #[]
+          Json.mkObj [("principal", Json.str (inp.principals.getD p "")),
+            ("rank", Json.arr (#[toJson r.L, Json.str (inp.writers.getD r.writer ""),
+              toJson r.frame] ++ chain ++ #[toJson r.op]))]
+      let src := match sl.content, sl.src with
+        | .none, _ | _, none => Json.null
+        | _, some i => toJson i
       some (key, Json.mkObj [("value", contentJson c), ("by", src), ("floor", floor)])
 
 def resetsAt (o : Op Json) (n : Embedded.Name) : Bool :=
@@ -261,12 +269,63 @@ def runSeq (seq : Json) : Except String Json := do
   return Json.mkObj [("name", ← seq.getObjVal? "name"), ("orders", Json.arr orders),
     ("devices", Json.mkObj devices.toList), ("absorbed", toJson (absorbed inp))]
 
+/-! ## Generated sequences
+
+`lake exe register fixture nested <path>` writes them. Each folds in every commit order. -/
+
+partial def orders : List Nat → List (List Nat)
+  | [] => [[]]
+  | xs => xs.flatMap fun x => (orders (xs.erase x)).map (x :: ·)
+
+def record (id : Nat) (principal : Option String) (L : Nat) (writer : String) (frame : Nat)
+    (ops : List Json) : Json :=
+  Json.mkObj [("id", toJson id), ("principal", (principal.map Json.str).getD Json.null),
+    ("L", toJson L), ("writer", Json.str writer), ("frame", toJson frame), ("chain", toJson 0),
+    ("ops", Json.arr ops.toArray), ("before", Json.arr #[])]
+
+def named (segments : List String) : Json := Json.arr (segments.map Json.str).toArray
+
+def sequence (name : String) (records : List Json) : Json :=
+  let ids := (List.range records.length).map (· + 1)
+  Json.mkObj [("name", Json.str name), ("records", Json.arr records.toArray),
+    ("orders", Json.arr ((orders ids).map toJson).toArray), ("devices", Json.mkObj [])]
+
+/-- A strip under a strip that outranks it, at a name between: the deeper strip's rank stands at
+every name under it (docs/spec/fields/conflicts.yaml, Framed: "or of an unset at a name above
+it"), so a write left under it, plain or a sum, outlives the outranked strip above. -/
+def nested : Json := Json.arr #[
+  sequence "nested-plain" [
+    record 1 (some "P") 7 "WA" 1 [Json.arr #["strip", named ["F", "k", "a"], Json.arr #[]]],
+    record 2 none 0 "WZ" 1 [Json.arr #["put", named ["F", "k", "a", "n"], "w"]],
+    record 3 (some "P") 5 "WB" 1 [Json.arr #["strip", named ["F", "k"], Json.arr #[]]]],
+  sequence "nested-sum" [
+    record 1 (some "P") 7 "WA" 1 [Json.arr #["strip", named ["F", "k", "a"], Json.arr #[]]],
+    record 2 (some "P") 8 "WA" 2 [Json.arr #["sum", named ["F", "k", "a", "c"], toJson 1]],
+    record 3 (some "P") 5 "WB" 1 [Json.arr #["strip", named ["F", "k"], Json.arr #[]]]],
+  sequence "nested-below" [
+    record 1 (some "P") 3 "WA" 1 [Json.arr #["strip", named ["F", "k", "a"], Json.arr #[]]],
+    record 2 none 0 "WZ" 1 [Json.arr #["put", named ["F", "k", "a", "n"], "w"]],
+    record 3 (some "P") 5 "WB" 1 [Json.arr #["strip", named ["F", "k"], Json.arr #[]]]],
+  sequence "nested-deep" [
+    record 1 (some "P") 9 "WA" 1 [Json.arr #["strip", named ["F", "k", "a", "b"], Json.arr #[]]],
+    record 2 none 0 "WZ" 1 [Json.arr #["put", named ["F", "k", "a", "b", "n"], "w"],
+      Json.arr #["put", named ["F", "k", "a", "m"], "v"]],
+    record 3 (some "P") 6 "WB" 1 [Json.arr #["strip", named ["F", "k", "a"], Json.arr #[]],
+      Json.arr #["sum", named ["F", "k", "a", "b", "c"], toJson 2]],
+    record 4 (some "P") 4 "WC" 1 [Json.arr #["strip", named ["F", "k"], Json.arr #[]]],
+    record 5 (some "P") 10 "WA" 2 [Json.arr #["sum", named ["F", "k", "a", "b", "c"], toJson 1]]]]
+
 partial def readAll (h : IO.FS.Stream) (acc : String) : IO String := do
   let line ← h.getLine
   if line.isEmpty then return acc else readAll h (acc ++ line)
 
-def main : IO UInt32 := do
-  let text ← readAll (← IO.getStdin) ""
+def main (args : List String) : IO UInt32 := do
+  if let ["fixture", "nested", path] := args then
+    IO.FS.writeFile path (nested.compress ++ "\n")
+    return 0
+  let text ← match args with
+    | [path] => IO.FS.readFile path
+    | _ => readAll (← IO.getStdin) ""
   match Json.parse text >>= (·.getArr?) with
   | .error e => IO.eprintln e; return 1
   | .ok seqs =>

@@ -280,10 +280,17 @@ impl Slots {
     }
 
     /// Every entry whose name `prefix` opens taken out, but one a later framed reset of the same
-    /// principal left, which stands where it is: in session order it was written after the strip.
-    /// An entry under a floor the strip does not move is kept cleared under it. Answers how many
-    /// entries changed and how many stood.
-    pub fn strip(&mut self, prefix: &[u8], rank: Option<&Rank>) -> (usize, usize) {
+    /// principal left, at it or at a strip's name between `prefix` and it, which stands where it
+    /// is: in session order it was written after the strip. An entry under a floor the strip does
+    /// not move is kept cleared under it. `above` holds the names of the strips under `prefix`
+    /// that outrank `rank`, carried from the chunks before in name order. Answers how many entries
+    /// changed and how many stood.
+    pub fn strip(
+        &mut self,
+        prefix: &[u8],
+        rank: Option<&Rank>,
+        above: &mut Vec<Arc<[u8]>>,
+    ) -> (usize, usize) {
         let from = self.entries.partition_point(|slot| *slot.name < *prefix);
         let mut taken = 0;
         let mut stood = 0;
@@ -292,8 +299,18 @@ impl Slots {
             if !slot.name.starts_with(prefix) {
                 break;
             }
-            let outranked =
+            while above
+                .last()
+                .is_some_and(|mark| !slot.name.starts_with(mark))
+            {
+                above.pop();
+            }
+            let outranks =
                 *slot.name != *prefix && rank.is_some_and(|rank| !rank.admits(slot.floor.as_ref()));
+            if outranks && slot.strip {
+                above.push(Arc::clone(&slot.name));
+            }
+            let outranked = outranks || !above.is_empty();
             let floored = slot
                 .floor
                 .is_some_and(|floor| rank.is_none_or(|rank| !rank.moves(Some(&floor))));

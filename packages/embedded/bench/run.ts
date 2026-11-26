@@ -12,6 +12,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readdirSync,
+  readFileSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -1406,6 +1407,146 @@ const chunkParity = async (runner: string, prefix: string): Promise<string[]> =>
         JSON.stringify(JSON.parse(a)) !== JSON.stringify(JSON.parse(b))
       )
         red.push(`chunk ${args.join(" ")} line ${index + 1}: rust ${a} typescript ${b}`);
+    }
+  }
+  return [...red, ...registerParity(runner, harness, prefix)];
+};
+
+/** A canonical spelling of `value`: every object's keys in order. */
+const canonical = (value: unknown): string =>
+  Array.isArray(value)
+    ? `[${value.map(canonical).join(",")}]`
+    : record(value)
+      ? `{${Object.keys(value)
+          .sort()
+          .map((key) => `${JSON.stringify(key)}:${canonical(value[key])}`)
+          .join(",")}}`
+      : JSON.stringify(value);
+
+/** What the ports print of an oracle line: its folds, without its checks of the input. */
+const folds = (line: unknown): string =>
+  canonical(
+    record(line)
+      ? {
+          name: line.name,
+          devices: line.devices,
+          orders: records(line.orders).map(({ commit, deployment, rank }) => ({
+            commit,
+            deployment,
+            rank,
+          })),
+        }
+      : line,
+  );
+
+/** The names a fixture record's ops write, each spelled without its closing bracket, and whether
+ * the op strips every name it opens. */
+const written = (held: Json): [boolean, string][] =>
+  (Array.isArray(held.ops) ? held.ops : []).flatMap((op: unknown) =>
+    Array.isArray(op) ? [[op[0] === "strip", JSON.stringify(op[1]).slice(0, -1)]] : [],
+  );
+
+/** Whether two fixture records write one name: one's op names it, or strips a name the other's
+ * names. */
+const touch = (a: Json, b: Json): boolean => {
+  const opens = (prefix: string, name: string): boolean =>
+    name.startsWith(prefix) && name.slice(prefix.length).startsWith(",");
+  return written(a).some(([strips, name]) =>
+    written(b).some(
+      ([others, other]) =>
+        name === other || (strips && opens(name, other)) || (others && opens(other, name)),
+    ),
+  );
+};
+
+/**
+ * The keyed register's parity with its Lean model (`lean/Main.lean`): `lake exe register`, the
+ * Rust core (`crates/bench/src/merge/chunk/oracle.rs`) and the TypeScript core
+ * (`bench/walker/chunkoracle.ts`) fold each fixture's sequences the keyed register covers, line
+ * for line, and each port's `plain` control, every record unframed, must part from the oracle.
+ * The fixtures are `lean/fixtures` and the oracle's generated `nested` sequences, strips under a
+ * strip that outranks them.
+ * Covered: no item name (`#`: a list's or tree's moves, which the chunk core ranks under one
+ * floor an item and the model under one a field), and no two framed records of one rank without
+ * the chain writing one name (the model's P2, which the outbox change's chain gives).
+ */
+const registerParity = (runner: string, harness: string, prefix: string): string[] => {
+  const lean = join(workspace.root, "lean");
+  const red: string[] = [];
+  const generated = at(prefix, "register-nested-source.json");
+  workspace.read("lake", ["exe", "register", "fixture", "nested", generated], { cwd: lean });
+  for (const [fixture, source] of [
+    ["hard", join(lean, "fixtures/hard.json")],
+    ["rand", join(lean, "fixtures/rand.json")],
+    ["nested", generated],
+  ]) {
+    const parsed: unknown = JSON.parse(readFileSync(source, "utf8"));
+    const sequences = records(parsed);
+    let items = 0;
+    let tied = 0;
+    const covered = sequences.filter((sequence) => {
+      const listed = records(sequence.records);
+      if (listed.some((held) => written(held).some(([, name]) => name.includes('"#"')))) {
+        items += 1;
+        return false;
+      }
+      const ranks = new Map<string, Json[]>();
+      for (const held of listed)
+        if (typeof held.principal === "string") {
+          const rank = JSON.stringify([held.L, held.writer, held.frame]);
+          ranks.set(rank, [...(ranks.get(rank) ?? []), held]);
+        }
+      const ties = [...ranks.values()].some((same) =>
+        same.some((a, index) => same.slice(index + 1).some((b) => touch(a, b))),
+      );
+      tied += Number(ties);
+      return !ties;
+    });
+    const orders = covered.reduce(
+      (sum, sequence) => sum + (Array.isArray(sequence.orders) ? sequence.orders.length : 0),
+      0,
+    );
+    const path = at(prefix, `register-${fixture}.json`);
+    writeFileSync(path, JSON.stringify(covered));
+    const lines = (output: string): string[] =>
+      output
+        .trim()
+        .split("\n")
+        .map((line) => canonical(JSON.parse(line)));
+    const ours = workspace
+      .read("lake", ["exe", "register", path], { cwd: lean })
+      .trim()
+      .split("\n")
+      .map((line) => folds(JSON.parse(line)));
+    for (const [port, program, args] of [
+      ["rust", harness, ["merge", "chunk", "oracle", path]],
+      ["typescript", "node", [runner, "chunk", "oracle", path]],
+    ] as const) {
+      const theirs = lines(workspace.read(program, args));
+      let parted = 0;
+      for (let index = 0; index < Math.max(ours.length, theirs.length); index++) {
+        const [a, b] = [ours[index], theirs[index]];
+        if (a === b) continue;
+        parted += 1;
+        red.push(`register ${fixture} ${port} line ${index + 1}: lean ${a} ${port} ${b}`);
+      }
+      const plain = lines(workspace.read(program, [...args, "plain"]));
+      const controlled = plain.filter((line, index) => line !== ours[index]).length;
+      if (controlled === 0)
+        red.push(`register ${fixture} ${port}: the plain control parted from no line`);
+      console.log(
+        JSON.stringify({
+          register: fixture,
+          port,
+          sequences: sequences.length,
+          covered: covered.length,
+          items,
+          tied,
+          orders,
+          parted,
+          plainParted: controlled,
+        }),
+      );
     }
   }
   return red;

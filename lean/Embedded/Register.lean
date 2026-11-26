@@ -1,8 +1,10 @@
 /-!
 # The keyed register of P2P Design S
 
-The executable model of `docs/spec/fields/conflicts.yaml, Keyed` under Design S as ruled on
-2026-11-25: one principal's framed writes stand in rank order, every other write in commit order.
+The executable model of `docs/spec/fields/conflicts.yaml, Framed` under Design S as ruled on
+2026-11-25: one principal's framed writes stand in rank order, every other write in commit order,
+and only the principal's own framed reset moves its floor (`Rank::moves` in
+`crates/sequence/src/chunk/rank.rs`): a plain write or another principal's leaves it standing.
 
 A keyed container maps names to slots. A slot holds a value, a count or nothing (a tombstone),
 the record that wrote it, and an optional floor: the principal and rank of the framed reset that
@@ -15,7 +17,8 @@ set_option linter.unusedSimpArgs false
 namespace Embedded
 
 /-- A rank `(L, writer, frame, chain, op index)`, compared lexicographically. Writer and chain
-are interned in their own order by the oracle, so comparing the numbers compares the originals. -/
+are interned in their own order by the oracle, so comparing the numbers compares the originals.
+While `chained` is false a record ranks with chain 0, as main does. -/
 structure Rank where
   L : Nat
   writer : Nat
@@ -65,7 +68,15 @@ inductive Who where
   | plain
 deriving DecidableEq, Repr
 
-/-- The floor an applied reset leaves: its own rank when framed, none when plain (C3). -/
+/-- The floor an applied reset leaves where `f` stood: its own where none stands or over its own
+principal's; every other write leaves `f` standing. -/
+def Who.moves : Who → Option (Nat × Rank) → Option (Nat × Rank)
+  | .framed p r, none => some (p, r)
+  | .framed p r, some (q, f) => if q = p then some (p, r) else some (q, f)
+  | .plain, f => f
+
+/-- The floor C3 left: a framed reset's own rank, none for a plain one. Kept for the defect it
+shows (`c3_resurrects`). -/
 def Who.floor : Who → Option (Nat × Rank)
   | .framed p r => some (p, r)
   | .plain => none
@@ -107,12 +118,12 @@ def blocks : Option (Nat × Rank) → Who → Bool
   | some (q, f), .framed p r => q == p && !decide (f < r)
   | _, _ => false
 
-/-- One op at one name. An applied reset sets the floor when framed and clears it when plain
-(C3); a sum never moves the floor (sums commute, the floor orders resets). -/
+/-- One op at one name. An applied reset moves the floor as `Who.moves` says; a sum never moves
+it (sums commute, the floor orders resets). -/
 def step (s : Slot V) (e : Eff V) : Slot V :=
   if blocks s.floor e.who then s else
   match e.act with
-  | .reset c => { content := c, floor := e.who.floor, src := some e.src }
+  | .reset c => { content := c, floor := e.who.moves s.floor, src := some e.src }
   | .sum d => { s with content := s.content.add d, src := none }
 
 def fold (l : List (Eff V)) (s : Slot V) : Slot V := l.foldl step s
@@ -135,6 +146,23 @@ deriving DecidableEq, Repr
 
 def PEff.eff (P : Nat) (e : PEff V) : Eff V := ⟨.framed P e.r, e.act, e.src⟩
 
+/-- No other principal's floor stands at the slot: `P`'s framed ops there compare ranks. Where
+another principal's floor stands, `P`'s resets apply in commit order and leave it (`Who.moves`),
+so the theorems over `P`'s ops below each hold over a slot `P` owns or no one does. -/
+def Mine (P : Nat) (s : Slot V) : Prop := ∀ q f, s.floor = some (q, f) → q = P
+
+theorem mine_step (P : Nat) (s : Slot V) (e : PEff V) (h : Mine P s) : Mine P (step s (e.eff P)) := by
+  intro q f hf
+  unfold step at hf
+  split at hf
+  · exact h q f hf
+  · rcases e with ⟨er, ea, es⟩
+    rcases hs : s.floor with _ | ⟨q', f'⟩
+    · cases ea <;> simp_all [PEff.eff, Who.moves]
+    · have := h q' f' hs
+      subst this
+      cases ea <;> simp_all [PEff.eff, Who.moves]
+
 def PEff.isSum (e : PEff V) : Bool :=
   match e.act with
   | .sum _ => true
@@ -156,7 +184,8 @@ theorem Content.add_comm (c : Content V) (a b : Int) :
     (c.add a).add b = (c.add b).add a := by
   cases c <;> simp [Content.add] <;> omega
 
-theorem swap (P : Nat) (t : Slot V) (x e : PEff V) (hr : e.r < x.r) (hc : ¬ x.clash e) :
+theorem swap (P : Nat) (t : Slot V) (x e : PEff V) (hm : Mine P t) (hr : e.r < x.r)
+    (hc : ¬ x.clash e) :
     step (step t (x.eff P)) (e.eff P) = step (step t (e.eff P)) (x.eff P) := by
   have hna : ¬ x.r < e.r := Rank.lt_asymm hr
   rcases x with ⟨xr, xa, xs⟩
@@ -165,16 +194,17 @@ theorem swap (P : Nat) (t : Slot V) (x e : PEff V) (hr : e.r < x.r) (hc : ¬ x.c
   simp only at hr hna
   rcases t with ⟨tc, tf, ts⟩
   rcases tf with _ | ⟨q, f⟩
-  · cases xa <;> cases ea <;> simp_all [step, blocks, PEff.eff, Who.floor, Content.add_comm]
-  · by_cases hq : q = P
-    · subst hq
-      by_cases h1 : f < er
-      · have h2 : f < xr := Rank.lt_trans h1 hr
-        cases xa <;> cases ea <;> simp_all [step, blocks, PEff.eff, Who.floor, Content.add_comm]
-      · by_cases h2 : f < xr
-        · cases xa <;> cases ea <;> simp_all [step, blocks, PEff.eff, Who.floor, Content.add_comm]
-        · cases xa <;> cases ea <;> simp_all [step, blocks, PEff.eff, Who.floor, Content.add_comm]
-    · cases xa <;> cases ea <;> simp_all [step, blocks, PEff.eff, Who.floor, Content.add_comm]
+  · clear hm
+    cases xa <;> cases ea <;> simp_all [step, blocks, PEff.eff, Who.moves, Content.add_comm]
+  · have hq : q = P := hm q f rfl
+    clear hm
+    subst hq
+    by_cases h1 : f < er
+    · have h2 : f < xr := Rank.lt_trans h1 hr
+      cases xa <;> cases ea <;> simp_all [step, blocks, PEff.eff, Who.moves, Content.add_comm]
+    · by_cases h2 : f < xr
+      · cases xa <;> cases ea <;> simp_all [step, blocks, PEff.eff, Who.moves, Content.add_comm]
+      · cases xa <;> cases ea <;> simp_all [step, blocks, PEff.eff, Who.moves, Content.add_comm]
 
 /-! ## (a) One principal's framed ops fold in rank order -/
 
@@ -200,15 +230,16 @@ def effs (P : Nat) (l : List (PEff V)) : List (Eff V) := l.map (PEff.eff P)
 
 def Sorted (l : List (PEff V)) : Prop := l.Pairwise (fun a b => ¬ b.r < a.r)
 
-theorem pass (P : Nat) (e : PEff V) : ∀ (m : List (PEff V)) (t : Slot V),
+theorem pass (P : Nat) (e : PEff V) : ∀ (m : List (PEff V)) (t : Slot V), Mine P t →
     (∀ x ∈ m, e.r < x.r ∧ ¬ x.clash e) →
     step (fold (effs P m) t) (e.eff P) = fold (effs P m) (step t (e.eff P))
-  | [], _, _ => rfl
-  | x :: xs, t, h => by
+  | [], _, _, _ => rfl
+  | x :: xs, t, hm, h => by
     have hx := h x (by simp)
-    have ih := pass P e xs (step t (x.eff P)) (fun y hy => h y (by simp [hy]))
+    have ih := pass P e xs (step t (x.eff P)) (mine_step P t x hm)
+      (fun y hy => h y (by simp [hy]))
     simp only [effs, List.map_cons, fold_cons] at ih ⊢
-    rw [ih, swap P t x e hx.1 hx.2]
+    rw [ih, swap P t x e hm hx.1 hx.2]
 
 theorem mem_ins {e y : PEff V} : ∀ {m : List (PEff V)}, y ∈ ins e m ↔ y = e ∨ y ∈ m
   | [] => by simp [ins]
@@ -247,11 +278,11 @@ theorem sorted_ins (e : PEff V) : ∀ {m : List (PEff V)}, Sorted m → Sorted (
       · exact hnlt
       · exact hs.1 y hy
 
-theorem step_ins (P : Nat) (e : PEff V) : ∀ (m : List (PEff V)) (t : Slot V),
+theorem step_ins (P : Nat) (e : PEff V) : ∀ (m : List (PEff V)) (t : Slot V), Mine P t →
     Sorted m → (∀ x ∈ m, ¬ (e.r < x.r ∧ x.clash e)) →
     step (fold (effs P m) t) (e.eff P) = fold (effs P (ins e m)) t
-  | [], _, _, _ => rfl
-  | x :: xs, t, hs, hc => by
+  | [], _, _, _, _ => rfl
+  | x :: xs, t, hm, hs, hc => by
     have hs' := hs
     unfold Sorted at hs'
     rw [List.pairwise_cons] at hs'
@@ -269,9 +300,10 @@ theorem step_ins (P : Nat) (e : PEff V) : ∀ (m : List (PEff V)) (t : Slot V),
             · exact h ▸ hlt
             · exact absurd h (hs'.1 y hy)
         exact ⟨hey, fun hcl => hc y hy ⟨hey, hcl⟩⟩
-      rw [pass P e (x :: xs) t hall]
+      rw [pass P e (x :: xs) t hm hall]
       rfl
-    · have ih := step_ins P e xs (step t (x.eff P)) hs'.2 (fun y hy => hc y (by simp [hy]))
+    · have ih := step_ins P e xs (step t (x.eff P)) (mine_step P t x hm) hs'.2
+        (fun y hy => hc y (by simp [hy]))
       simp only [effs, List.map_cons, fold_cons] at ih ⊢
       exact ih
 
@@ -304,9 +336,10 @@ theorem sorted_rsort : ∀ (l : List (PEff V)), Sorted (rsort l) := by
   | snoc l e ih => rw [rsort_snoc]; exact sorted_ins e ih
 
 /-- **(a) Rank order.** For one principal's framed ops at one name, folding them in their
-arrival order gives what folding them in rank order gives, over any slot, provided no reset
-arrives after a sum of the same principal that outranks it (`RBS`). -/
-theorem rank_order (P : Nat) (s : Slot V) :
+arrival order gives what folding them in rank order gives, over any slot no other principal's
+floor holds (`Mine`), provided no reset arrives after a sum of the same principal that outranks
+it (`RBS`). -/
+theorem rank_order (P : Nat) (s : Slot V) (hm : Mine P s) :
     ∀ (l : List (PEff V)), RBS l → fold (effs P l) s = fold (effs P (rsort l)) s := by
   intro l
   induction l using snoc_induction with
@@ -314,7 +347,7 @@ theorem rank_order (P : Nat) (s : Slot V) :
   | snoc l e ih =>
     intro h
     have ⟨hl, he⟩ := rbs_snoc h
-    rw [rsort_snoc, ← step_ins P e (rsort l) s (sorted_rsort l)
+    rw [rsort_snoc, ← step_ins P e (rsort l) s hm (sorted_rsort l)
       (fun x hx => he x (mem_rsort.mp hx))]
     simp only [effs, List.map_append, List.map_cons, List.map_nil, fold_append, fold_cons,
       fold_nil]
@@ -367,11 +400,11 @@ theorem strict_rsort (l : List (PEff V)) (hd : l.Pairwise (fun a b => a.r ≠ b.
   exact ((sorted_rsort l).and hd').imp fun ⟨h1, h2⟩ => Rank.lt_of_not_lt_of_ne h1 (Ne.symm h2)
 
 /-- **(a) Arrival order.** Two arrival orders of the same framed ops of one principal, with
-distinct ranks and each `RBS`, fold to the same slot. -/
-theorem arrival_free (P : Nat) (s : Slot V) (l1 l2 : List (PEff V)) (hp : l1 ~ l2)
+distinct ranks and each `RBS`, fold to the same slot over a slot `P` owns or no one does. -/
+theorem arrival_free (P : Nat) (s : Slot V) (hm : Mine P s) (l1 l2 : List (PEff V)) (hp : l1 ~ l2)
     (hd : l1.Pairwise (fun a b => a.r ≠ b.r)) (h1 : RBS l1) (h2 : RBS l2) :
     fold (effs P l1) s = fold (effs P l2) s := by
-  rw [rank_order P s l1 h1, rank_order P s l2 h2]
+  rw [rank_order P s hm l1 h1, rank_order P s hm l2 h2]
   have hd2 : l2.Pairwise (fun a b => a.r ≠ b.r) := hp.pairwise hd (fun h => Ne.symm h)
   rw [eq_of_perm_sorted (((perm_rsort l1).trans hp).trans (perm_rsort l2).symm)
     (strict_rsort l1 hd) (strict_rsort l2 hd2)]
@@ -404,8 +437,19 @@ def Op.at : Op V → Name → Option (Act V)
   | .strip k keep, n => if k.isPrefixOf n && !keep.contains n then some (.reset .none) else none
   | .sum m d, n => if m = n then some (.sum d) else none
 
+/-- The greatest integer a Convex number holds exactly, `Number.MAX_SAFE_INTEGER`. -/
+def cap : Nat := 2 ^ 53 - 1
+
+/-- A frame at the cap ranks by commit order: its ops are plain (they move no floor and no floor
+skips them). Below the cap it ranks by its stamp. -/
+def Who.at (p : Nat) (r : Rank) : Who := if r.L < cap then .framed p r else .plain
+
+/-- Whether a record's chain ranks it. Main ranks `(stamp, writer, counter, op index)`; the chain
+tie-break arrives with the Frozen outbox change (docs/spec/storage/outbox.md), which flips this. -/
+def chained : Bool := false
+
 /-- A record: framed by a principal at `(L, writer, frame, chain)`, or plain. Its op at index
-`i` ranks `(L, writer, frame, chain, i)`. -/
+`i` ranks `(L, writer, frame, chain, i)`, the chain 0 while `chained` is false. -/
 structure Record (V : Type) where
   id : Nat
   principal : Option Nat
@@ -416,11 +460,12 @@ structure Record (V : Type) where
   ops : List (Op V)
 deriving Repr
 
-def Record.rank (r : Record V) (i : Nat) : Rank := ⟨r.L, r.writer, r.frame, r.chain, i⟩
+def Record.rank (r : Record V) (i : Nat) : Rank :=
+  ⟨r.L, r.writer, r.frame, if chained then r.chain else 0, i⟩
 
 def Record.who (r : Record V) (i : Nat) : Who :=
   match r.principal with
-  | some p => .framed p (r.rank i)
+  | some p => Who.at p (r.rank i)
   | none => .plain
 
 def Record.from (r : Record V) (n : Name) : Nat → List (Op V) → List (Eff V)
@@ -465,13 +510,13 @@ theorem floor_rises (s : Slot V) (P : Nat) (f r : Rank) (a : Act V) (i : Nat)
     ∃ g, (step s ⟨.framed P r, a, i⟩).floor = some (P, g) ∧ ¬ g < f := by
   by_cases h : f < r
   · cases a with
-    | reset c => exact ⟨r, by simp [step, blocks, hf, h, Who.floor], Rank.lt_asymm h⟩
+    | reset c => exact ⟨r, by simp [step, blocks, hf, h, Who.moves], Rank.lt_asymm h⟩
     | sum d => exact ⟨f, by simp [step, blocks, hf, h], Rank.lt_irrefl f⟩
   · exact ⟨f, by rw [no_loss s P f r a i hf h]; exact hf, Rank.lt_irrefl f⟩
 
 /-- Within one record, a later op outranks an earlier one (C2: the op index is in the rank). -/
-theorem record_rank_lt (r : Record V) {i j : Nat} (h : i < j) : r.rank i < r.rank j := by
-  exact Or.inr ⟨rfl, Or.inr ⟨rfl, Or.inr ⟨rfl, Or.inr ⟨rfl, h⟩⟩⟩⟩
+theorem record_rank_lt (r : Record V) {i j : Nat} (h : i < j) : r.rank i < r.rank j :=
+  Or.inr ⟨rfl, Or.inr ⟨rfl, Or.inr ⟨rfl, Or.inr ⟨rfl, h⟩⟩⟩⟩
 
 /-- The C2 shapes hold. `[take x, put x 7]` in one record leaves 7, and `[strip k, sum k/c +5]`
 leaves the 5. -/
@@ -502,19 +547,29 @@ frames in commit order `T`. The two agree when:
 - (P1) every op after the head is a framed op of one principal `P`;
 - (P2) the ops' ranks are distinct;
 - (P3) both orders are `RBS` (no reset after a sum of `P` that outranks it);
-- (P4) `A` and `T` hold the same ops. -/
-theorem placed (P : Nat) (s0 : Slot V) (H : List (Eff V)) (A T : List (PEff V)) (hp : A ~ T)
+- (P4) `A` and `T` hold the same ops;
+- (P5) the head leaves no other principal's floor at the name (`Mine`). -/
+theorem placed (P : Nat) (s0 : Slot V) (H : List (Eff V)) (hm : Mine P (fold H s0))
+    (A T : List (PEff V)) (hp : A ~ T)
     (hd : T.Pairwise (fun a b => a.r ≠ b.r)) (hA : RBS A) (hT : RBS T) :
     fold (H ++ effs P A) s0 = fold (H ++ effs P T) s0 := by
   rw [fold_append, fold_append]
-  exact arrival_free P _ A T hp (hp.symm.pairwise hd (fun h => Ne.symm h)) hA hT
+  exact arrival_free P _ hm A T hp (hp.symm.pairwise hd (fun h => Ne.symm h)) hA hT
 
 /-- Drop (P1), a plain write: commit order puts it between two framed puts, the device places
 it last. -/
-example : fold [(⟨.framed 0 ⟨10, 0, 0, 0, 0⟩, .reset (.val 1), 1⟩ : Eff Nat),
-      ⟨.plain, .reset (.val 9), 2⟩, ⟨.framed 0 ⟨3, 1, 0, 0, 0⟩, .reset (.val 2), 3⟩] {} ≠
-    fold [⟨.framed 0 ⟨3, 1, 0, 0, 0⟩, .reset (.val 2), 3⟩,
-      ⟨.framed 0 ⟨10, 0, 0, 0, 0⟩, .reset (.val 1), 1⟩, ⟨.plain, .reset (.val 9), 2⟩] {} := by
+example : fold [(⟨.framed 0 ⟨3, 1, 0, 0, 0⟩, .reset (.val 2), 3⟩ : Eff Nat),
+      ⟨.plain, .reset (.val 9), 2⟩, ⟨.framed 0 ⟨10, 0, 0, 0, 0⟩, .reset (.val 1), 1⟩] {} ≠
+    fold [⟨.framed 0 ⟨10, 0, 0, 0, 0⟩, .reset (.val 1), 1⟩,
+      ⟨.framed 0 ⟨3, 1, 0, 0, 0⟩, .reset (.val 2), 3⟩, ⟨.plain, .reset (.val 9), 2⟩] {} := by
+  decide
+
+/-- Drop (P5): another principal's floor at the name, and `P`'s two resets stand in arrival
+order under it. -/
+example : fold (effs 0 [(⟨r2, .reset (.val 2), 2⟩ : PEff Nat), ⟨r1, .reset (.val 1), 1⟩])
+      { floor := some (1, r1) } ≠
+    fold (effs 0 [(⟨r1, .reset (.val 1), 1⟩ : PEff Nat), ⟨r2, .reset (.val 2), 2⟩])
+      { floor := some (1, r1) } := by
   decide
 
 /-- Drop (P1), a second principal: each principal's floor ignores the other's rank, so the
@@ -583,16 +638,23 @@ theorem sums_fold (P : Nat) (ar : Rank) : ∀ (bs : List (PEff V)) (ds : List In
 /-- **(d) The narrow wait loses no increment.** A record's sums over a reset they saw: the reset
 `a` (count to `c`) commits first (R2 as ruled, the sum's push waits for `a`'s admission) and
 every sum outranks it (R3). In that order each increment lands on the reset, once, and the
-reset's floor stands. -/
-theorem wait_counts (P : Nat) (s : Slot V) (a : PEff V) (c : Content V) (ha : a.act = .reset c)
+reset's floor stands where no other principal's held the name (`Mine`). -/
+theorem wait_counts (P : Nat) (s : Slot V) (hm : Mine P s) (a : PEff V) (c : Content V)
+    (ha : a.act = .reset c)
     (hs : blocks s.floor (.framed P a.r) = false) (bs : List (PEff V)) (ds : List Int)
     (hd : bs.map (·.act) = ds.map .sum) (hb : ∀ b ∈ bs, a.r < b.r) :
     (fold (effs P (a :: bs)) s).content = c.addAll ds ∧
       (fold (effs P (a :: bs)) s).floor = some (P, a.r) := by
+  have hmv : (Who.framed P a.r).moves s.floor = some (P, a.r) := by
+    rcases hf : s.floor with _ | ⟨q, f⟩
+    · rfl
+    · have := hm q f hf
+      subst this
+      simp [Who.moves]
   have h0 : step s (a.eff P) = { content := c, floor := some (P, a.r), src := some a.src } := by
     rcases a with ⟨ar, aa, asrc⟩
-    simp only at ha; subst ha
-    simp [step, PEff.eff, hs, Who.floor]
+    simp only at ha hmv; subst ha
+    simp [step, PEff.eff, hs, hmv]
   have := sums_fold P a.r bs ds c (some a.src) hd hb
   simp only [effs, List.map_cons, fold_cons, h0] at this ⊢
   exact this
@@ -612,11 +674,13 @@ def collect (P F : Nat) (s : Slot V) : Slot V :=
   | none => s
 
 /-- The ops that can still arrive after the collection: every framed op of `P` stamped above
-`F`. A replica's frames reach the deployment in its own order and its stamps rise, so when `F`
-is the least admitted stamp over `P`'s replicas, every later frame of `P` is above it. -/
+`F`, and plain ones. A replica's frames reach the deployment in its own order and its stamps
+rise, so when `F` is the least admitted stamp over `P`'s replicas, every later frame of `P` is
+above it. Another principal's framed op is outside it (`collect_other`): its reset leaves `P`'s
+floor standing, where over the collected floor it sets its own. -/
 def Above (P F : Nat) (e : Eff V) : Prop :=
   match e.who with
-  | .framed p r => p = P → F < r.L
+  | .framed p r => p = P ∧ F < r.L
   | .plain => True
 
 theorem collect_step (P F : Nat) (s : Slot V) (e : Eff V) (he : Above P F e) :
@@ -630,13 +694,12 @@ theorem collect_step (P F : Nat) (s : Slot V) (e : Eff V) (he : Above P F e) :
       subst hq
       rcases w with ⟨p, r⟩ | _
       · simp only [Above] at he
-        by_cases hp : q = p
-        · have hlt : f < r := absorb_rank f r (by have := he hp.symm; omega)
-          subst hp
-          cases a <;> simp [step, blocks, hlt, collect, hfl, Who.floor]
-        · have hp' : p ≠ q := fun h => hp h.symm
-          cases a <;> simp [step, blocks, hp, hp', collect, hfl, Who.floor]
-      · cases a <;> simp [step, blocks, collect, hfl, Who.floor]
+        obtain ⟨hp, hF⟩ := he
+        subst hp
+        have hlt : f < r := absorb_rank f r (by omega)
+        have hnr : ¬ r.L ≤ F := by omega
+        cases a <;> simp [step, blocks, hlt, collect, hfl, hnr, Who.moves]
+      · cases a <;> simp [step, blocks, collect, hfl, Who.moves]
     · have hcol : collect P F ({ content := sc, floor := some (q, f), src := ss } : Slot V) =
           { content := sc, floor := some (q, f), src := ss } := by simp [collect, hc]
       rw [hcol]
@@ -657,6 +720,14 @@ theorem collect_fold (P F : Nat) : ∀ (l : List (Eff V)) (s : Slot V), (∀ e �
     rw [collect_fold P F l (step s e) (fun x hx => h x (by simp [hx])),
       collect_step P F s e (h e (by simp)),
       ← collect_fold P F l (step (collect P F s) e) (fun x hx => h x (by simp [hx]))]
+
+/-- Outside `Above`: another principal's reset over `P`'s collectable floor. Kept, the floor
+stands and is collected after; collected first, the reset leaves its own floor. -/
+theorem collect_other : collect 0 1 (step ({ content := .val 5, floor := some (0, r1) } : Slot Nat)
+      ⟨.framed 1 r2, .reset (.val 7), 2⟩) ≠
+    collect 0 1 (step (collect 0 1 { content := .val 5, floor := some (0, r1) })
+      ⟨.framed 1 r2, .reset (.val 7), 2⟩) := by
+  decide
 
 theorem collect_content (P F : Nat) (s : Slot V) : (collect P F s).content = s.content := by
   unfold collect; split
@@ -685,11 +756,13 @@ instance : Monad Counted where
 def Counted.tick (a : α) : Counted α := ⟨a, 1⟩
 
 /-- A container header on the path to a name: no strip, a framed strip's mark, or a plain
-strip (which clears the floors under it, C3). -/
+strip, which leaves the floors under it standing. A framed strip's mark moves a floor as its
+reset does (`Who.moves`), the greater of its own principal's. -/
 def mark : Option Who → Option (Nat × Rank) → Option (Nat × Rank)
   | none, acc => acc
-  | some .plain, _ => none
-  | some (.framed p r), some (q, f) => if q = p ∧ r < f then some (q, f) else some (p, r)
+  | some .plain, acc => acc
+  | some (.framed p r), some (q, f) =>
+    if q = p then (if r < f then some (q, f) else some (p, r)) else some (q, f)
   | some (.framed p r), none => some (p, r)
 
 /-- The floor an op meets at a name: one compare per header from the root down, then one at the
@@ -754,19 +827,12 @@ theorem floorAt_needs_slot (path : List (Option Who)) (p : Nat) (r : Rank) :
 
 /-! ## C6: the stamp cap -/
 
-/-- The greatest integer a Convex number holds exactly, `Number.MAX_SAFE_INTEGER`. -/
-def cap : Nat := 2 ^ 53 - 1
-
 /-- A framed record stamped above the cap is refused `EMBEDDED_INADMISSIBLE` `limitExceeded`
 and writes nothing; no device absorbs or places it. -/
 def admissible (L : Nat) : Bool := L ≤ cap
 
 /-- A device's next stamp: one past its clock, held at the cap. -/
 def stamp (clock : Nat) : Nat := min (clock + 1) cap
-
-/-- A frame at the cap ranks by commit order: its ops are plain (they clear floors and no floor
-skips them). Below the cap it ranks by its stamp. -/
-def Who.at (p : Nat) (r : Rank) : Who := if r.L < cap then .framed p r else .plain
 
 /-- **C6 Admissible.** Every stamp a device makes is admitted. -/
 theorem stamp_admissible (clock : Nat) : admissible (stamp clock) = true := by
@@ -785,19 +851,22 @@ theorem never_bricked (s : Slot V) (P clock : Nat) (f : Rank) (hf : s.floor = so
     simp [step, blocks, hf, this]
   · simp [step, blocks]
 
-/-- The bad frame's floor is gone after that write: a stamp below the cap leaves its own floor,
-one at the cap leaves none. -/
-theorem bricked_floor_cleared (s : Slot V) (P clock : Nat) (f : Rank)
+/-- Below the cap that write moves the bad frame's floor to its own rank. -/
+theorem bricked_floor_moves (s : Slot V) (P clock : Nat) (f : Rank)
     (hf : s.floor = some (P, f)) (habs : f.L ≤ clock) (r : Rank) (hr : r.L = stamp clock)
-    (c : Content V) (i : Nat) :
-    (step s ⟨Who.at P r, .reset c, i⟩).floor ≠ some (P, f) := by
-  unfold Who.at
-  split
-  · rename_i hlt
-    have hfr : f < r := absorb_rank f r (by simp only [stamp] at hr; omega)
-    have hne : r ≠ f := fun h => by rw [h] at hfr; exact Rank.lt_irrefl f hfr
-    simp [step, blocks, hf, hfr, Who.floor, hne]
-  · simp [step, blocks, Who.floor]
+    (hlt : r.L < cap) (c : Content V) (i : Nat) :
+    (step s ⟨Who.at P r, .reset c, i⟩).floor = some (P, r) := by
+  have hfr : f < r := absorb_rank f r (by simp only [stamp] at hr; omega)
+  simp [Who.at, hlt, step, blocks, hf, hfr, Who.moves]
+
+/-- At the cap the write is plain and leaves the bad frame's floor standing, which skips no later
+write of `P`: a clock at the cap stamps at the cap, so every later write is plain too. -/
+theorem capped_stays (clock : Nat) (h : cap ≤ clock) : stamp clock = cap := by
+  unfold stamp; omega
+
+theorem capped_floor (s : Slot V) (P : Nat) (r : Rank) (hr : r.L = cap) (c : Content V)
+    (i : Nat) : (step s ⟨Who.at P r, .reset c, i⟩).floor = s.floor := by
+  simp [Who.at, hr, step, blocks, Who.moves]
 
 /-- Refusing above the cap alone bricks: a device that absorbed a frame stamped at the cap
 needs a stamp past it, which is refused, and every later stamp is past it too. -/
@@ -805,26 +874,41 @@ example : admissible (cap + 1) = false := by decide
 
 /-! ## Defects in the rules as ruled -/
 
+/-- The register as C3 ruled it: an applied reset sets its own floor when framed and clears it
+when plain. -/
+def stepC3 (s : Slot V) (e : Eff V) : Slot V :=
+  if blocks s.floor e.who then s else
+  match e.act with
+  | .reset c => { content := c, floor := e.who.floor, src := some e.src }
+  | .sum d => { s with content := s.content.add d, src := none }
+
 /-- **Defect: C3 resurrects a superseded write.** `b` (rank `L = 1`) happened before `a`
 (`L = 2`, its author saw `b`); `a` commits, a plain write `W` commits, then `b`'s own push
-lands. W clears `a`'s floor, so `b` applies and stands over both `W` and the write `a` that
-superseded it: by `s.py`'s causal rule, a loss. No sequence of the fixtures has a plain write
-after the head, so the 65 and the random sessions cannot show it. -/
-example : (fold [(⟨.framed 0 r2, .reset (.val 2), 2⟩ : Eff Nat), ⟨.plain, .reset (.val 9), 9⟩,
-    ⟨.framed 0 r1, .reset (.val 1), 1⟩] {}).content = .val 1 := by
+lands. Under C3, W clears `a`'s floor, so `b` applies and stands over both `W` and the write `a`
+that superseded it: by `s.py`'s causal rule, a loss. `step` leaves `a`'s floor standing under
+`W`, so `b` is skipped and `W`, the last write not superseded, stands. -/
+theorem c3_resurrects :
+    ([(⟨.framed 0 r2, .reset (.val 2), 2⟩ : Eff Nat), ⟨.plain, .reset (.val 9), 9⟩,
+      ⟨.framed 0 r1, .reset (.val 1), 1⟩].foldl stepC3 {}).content = .val 1 ∧
+    (fold [(⟨.framed 0 r2, .reset (.val 2), 2⟩ : Eff Nat), ⟨.plain, .reset (.val 9), 9⟩,
+      ⟨.framed 0 r1, .reset (.val 1), 1⟩] {}).content = .val 9 := by
   decide
 
-/-- The register if a plain write left the floor in place (the alternative to C3). -/
-def stepKeep (s : Slot V) (e : Eff V) : Slot V :=
-  if blocks s.floor e.who then s else
-  match e.act, e.who with
-  | .reset c, .plain => { content := c, floor := s.floor, src := some e.src }
-  | .reset c, w => { content := c, floor := w.floor, src := some e.src }
-  | .sum d, _ => { s with content := s.content.add d, src := none }
+/-- The same shape across principals: another principal's reset between `a` and `b` leaves `a`'s
+floor too, where a rule that let it set its own would hand `b` the name. -/
+example : (fold [(⟨.framed 0 r2, .reset (.val 2), 2⟩ : Eff Nat),
+    ⟨.framed 1 r1, .reset (.val 9), 9⟩, ⟨.framed 0 r1, .reset (.val 1), 1⟩] {}).content =
+      .val 9 := by
+  decide
 
-/-- Under it the same trace leaves `W`, the last write not superseded. -/
-example : ([(⟨.framed 0 r2, .reset (.val 2), 2⟩ : Eff Nat), ⟨.plain, .reset (.val 9), 9⟩,
-    ⟨.framed 0 r1, .reset (.val 1), 1⟩].foldl stepKeep {}).content = .val 9 := by
+/-- **Defect of the per-name projection across principals.** `P`'s put at `x` (rank 3) leaves
+`P`'s floor; `Q`'s strip of a map above `x` (rank 5) reaches `x` as a reset that leaves `P`'s
+floor standing, so nothing at `x` keeps the strip's rank, and `Q`'s own outranked put (rank 4)
+stands over it. Main keeps the strip's rank at the map's name and refuses that put (Framed: "or
+of an unset at a name above it"). Every theorem above holds one principal a name (`Mine`). -/
+example : (fold [(⟨.framed 0 ⟨3, 0, 0, 0, 0⟩, .reset (.val 1), 1⟩ : Eff Nat),
+    ⟨.framed 1 ⟨5, 1, 0, 0, 0⟩, .reset .none, 2⟩, ⟨.framed 1 ⟨4, 1, 1, 0, 0⟩, .reset (.val 2), 3⟩]
+    {}).content = .val 2 := by
   decide
 
 /-- The register if an applied framed sum set the floor, as "an applied framed op sets the
@@ -844,9 +928,10 @@ example : ([(⟨.framed 0 r2, .sum 1, 2⟩ : Eff Nat), ⟨.framed 0 r1, .sum 1, 
       .count 2 := by
   decide
 
-/-- **Defect of the brief's rank `(L, writer, frame, op)`: copies tie.** Two copies of one frame
+/-- **Defect of main's rank `(L, writer, frame, op)`: copies tie.** Two copies of one frame
 (same writer and frame, different chains) rank equal without the chain, and the first to
-arrive stands (the (P2) counterexample above); the chain in the rank orders them. -/
+arrive stands (the (P2) counterexample above); the chain in the rank orders them, once
+`chained` is flipped. -/
 example : (⟨1, 0, 1, 7, 0⟩ : Rank) < ⟨1, 0, 1, 8, 0⟩ := by decide
 
 end Embedded
