@@ -343,20 +343,16 @@ impl Ids {
             .and_then(|index| self.entries.get(index))
     }
 
-    pub fn get_mut(&mut self, id: &ItemId) -> Option<&mut Placed> {
-        self.search(id)
-            .ok()
-            .and_then(|index| self.entries.get_mut(index))
+    /// `id`'s entry changed by `change`, if it holds one.
+    pub fn update<R>(&mut self, id: &ItemId, change: impl FnOnce(&mut Placed) -> R) -> Option<R> {
+        let index = self.search(id).ok()?;
+        self.entries.update(index, change)
     }
 
     /// Writes `id`'s entry, adding it where its id sorts.
     pub fn set(&mut self, placed: Placed) {
         match self.search(&placed.id) {
-            Ok(index) => {
-                if let Some(entry) = self.entries.get_mut(index) {
-                    *entry = placed;
-                }
-            }
+            Ok(index) => drop(self.entries.update(index, |entry| *entry = placed)),
             Err(index) => self.entries.insert(index, placed),
         }
     }

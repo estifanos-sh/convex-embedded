@@ -46,6 +46,7 @@ impl Containers {
         traced.docs.clear();
         traced.spans.clear();
         traced.names.clear();
+        traced.written.clear();
         self.traces = Some(traced);
     }
 

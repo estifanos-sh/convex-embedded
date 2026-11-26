@@ -345,12 +345,17 @@ impl Chunk {
             .map(Some)
     }
 
-    /// The item at `key`, if one stands there.
-    pub fn item(&mut self, router: &Router, key: &Span) -> Result<Option<&mut Item>, crate::Error> {
+    /// The item at `key` changed by `change`, if one stands there.
+    pub fn item<R>(
+        &mut self,
+        router: &Router,
+        key: &Span,
+        change: impl FnOnce(&mut Item) -> R,
+    ) -> Result<Option<R>, crate::Error> {
         let held = self.text.held(router, key)?;
         let at = held.pieces.first().map(|piece| piece.at);
         let list = &mut self.listed()?.list;
-        Ok(at.and_then(|at| list.get_mut(at)))
+        Ok(at.and_then(|at| list.update(at, change)))
     }
 
     /// Places an insert's chars, unmarked (docs/spec/fields/conflicts.yaml, Marks): a char an

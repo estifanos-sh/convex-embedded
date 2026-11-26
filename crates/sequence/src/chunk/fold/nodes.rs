@@ -177,13 +177,11 @@ impl Fold<'_> {
         if !self.moved(id, span, names, docs)? {
             return Ok(());
         }
-        if let Some(moved) = self
-            .entry(id, docs)?
-            .get_mut(id)
-            .and_then(|placed| placed.node.as_mut())
-        {
-            moved.parent = parent;
-        }
+        self.entry(id, docs)?.update(id, |placed| {
+            if let Some(moved) = placed.node.as_mut() {
+                moved.parent = parent;
+            }
+        });
         Ok(())
     }
 

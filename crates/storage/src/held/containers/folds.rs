@@ -129,12 +129,15 @@ impl Containers {
                 self.shifted.set(true);
             }
             for chunk in folded.chunks {
+                traced.written.push((at, Read::Chunk(chunk.inc)));
                 docs.chunks.insert(chunk.inc, chunk);
             }
             for ids in folded.ids {
+                traced.written.push((at, Read::Ids(ids.number)));
                 docs.ids.insert(ids.number, ids);
             }
             for slots in folded.slots {
+                traced.written.push((at, Read::Slots(slots.number)));
                 docs.slots.insert(slots.number, slots);
             }
             docs.router = folded.router;

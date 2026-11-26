@@ -412,14 +412,16 @@ fn by_key(fold: &mut Fold<'_>, op: &Op, seen: Option<&Span>, own: u32, fresh: &m
         let chunk = fold.chunk(*inc).map_err(fault)?;
         match op {
             Op::Set { key, value, .. } => {
-                if let Some(item) = chunk.item(&router, &piece).map_err(fault)?
-                    && let Value::Object(object) = &mut item.value
-                {
-                    match value {
-                        Some(value) => object.insert(key.as_str(), value.clone()),
-                        None => object.remove(key),
-                    };
-                }
+                chunk
+                    .item(&router, &piece, |item| {
+                        if let Value::Object(object) = &mut item.value {
+                            match value {
+                                Some(value) => object.insert(key.as_str(), value.clone()),
+                                None => object.remove(key),
+                            };
+                        }
+                    })
+                    .map_err(fault)?;
             }
             Op::Move { span, .. } => {
                 let Some(item) = chunk.take(&router, &piece).map_err(fault)? else {
@@ -958,16 +960,16 @@ fn apply(
             }
         }
         Op::Set { id, key, value } => {
-            if let Some(at) = find(view, id_of(id)?)
-                && let Some(Value::Object(object)) = view
-                    .item(router, &at)
-                    .map_err(fault)?
-                    .map(|item| &mut item.value)
-            {
-                match value {
-                    Some(value) => object.insert(key.as_str(), value.clone()),
-                    None => object.remove(key),
-                };
+            if let Some(at) = find(view, id_of(id)?) {
+                view.item(router, &at, |item| {
+                    if let Value::Object(object) = &mut item.value {
+                        match value {
+                            Some(value) => object.insert(key.as_str(), value.clone()),
+                            None => object.remove(key),
+                        };
+                    }
+                })
+                .map_err(fault)?;
             }
         }
         Op::Insert { .. }

@@ -71,9 +71,8 @@ impl Fold<'_> {
                         self.entry(&id, docs)?.met(&id);
                         let home = (&piece.run, piece.off + count(at));
                         self.arrive(item, (run, off), parent, home, node, docs, &mut out)?;
-                        if let Some(placed) = self.entry(&id, docs)?.get_mut(&id) {
-                            placed.floor = rank;
-                        }
+                        self.entry(&id, docs)?
+                            .update(&id, |placed| placed.floor = rank);
                     }
                 }
                 self.seat(
@@ -281,19 +280,18 @@ impl Fold<'_> {
                 self.entry(id, docs)?.assign(*id, key, rank);
             }
             let chunk = self.held.get_mut(&inc_of(&at.run)?).ok_or_else(unread)?;
-            if let Some(item) = chunk.item(&self.router, &at)? {
-                let Value::Object(object) = &mut item.value else {
-                    return Err(Error::mismatch("a set on an item that is not an object"));
-                };
-                match value {
-                    Some(value) => {
-                        object.insert(key, value.clone());
+            chunk
+                .item(&self.router, &at, |item| {
+                    let Value::Object(object) = &mut item.value else {
+                        return Err(Error::mismatch("a set on an item that is not an object"));
+                    };
+                    match value {
+                        Some(value) => drop(object.insert(key, value.clone())),
+                        None => drop(object.remove(key)),
                     }
-                    None => {
-                        object.remove(key);
-                    }
-                }
-            }
+                    Ok(())
+                })?
+                .transpose()?;
         }
         Ok(())
     }

@@ -376,6 +376,8 @@ struct Traces {
     docs: Vec<(Dot, usize, Read)>,
     spans: Vec<(Dot, usize, std::ops::Range<usize>)>,
     names: Names,
+    /// The documents the folds wrote, by container.
+    written: Vec<(usize, Read)>,
 }
 
 impl Traces {

@@ -28,9 +28,10 @@ pub trait Weighed {
 
 #[cfg(feature = "bench")]
 thread_local! {
-    /// The pages and nodes descents, scans and recounts have looked at on this thread. A bench
-    /// counter only: shipped builds hold no state.
+    /// The pages and nodes descents, scans and recounts have looked at on this thread, and the
+    /// elements weighed. Bench counters only: shipped builds hold no state.
     static STEPS: Cell<u64> = const { Cell::new(0) };
+    static WEIGHED: Cell<u64> = const { Cell::new(0) };
 }
 
 /// The pages and nodes looked at on this thread so far.
@@ -38,6 +39,14 @@ thread_local! {
 #[must_use]
 pub fn steps() -> u64 {
     STEPS.with(Cell::get)
+}
+
+/// The elements weighed on this thread so far: an edit weighs at most four, the two weights it
+/// changes before and after (amp-engine.md, fix 2).
+#[cfg(feature = "bench")]
+#[must_use]
+pub fn weighed() -> u64 {
+    WEIGHED.with(Cell::get)
 }
 
 #[cfg_attr(
@@ -64,15 +73,54 @@ fn own<T: Clone>(items: &mut Rc<Vec<T>>, more: usize) -> &mut Vec<T> {
     Rc::make_mut(items)
 }
 
+/// `item`'s bytes after `prev`, counted.
+fn weight<T: Weighed>(item: &T, prev: Option<&T>) -> usize {
+    #[cfg(feature = "bench")]
+    WEIGHED.with(|weighed| weighed.set(weighed.get() + 1));
+    item.bytes(prev)
+}
+
 /// The bytes of `items` in order, each weighed after the one before it.
 fn weigh<T: Weighed>(items: &[T]) -> usize {
     let mut prev = None;
     let mut bytes = 0;
     for item in items {
-        bytes += item.bytes(prev);
+        bytes += weight(item, prev);
         prev = Some(item);
     }
     bytes
+}
+
+/// The weights of `items` from `from` to before `to`, the first after the one before it: what an
+/// edit between them changes, for an element's weight reads only the one before it.
+fn window<T: Weighed>(items: &[T], from: usize, to: usize) -> usize {
+    let to = to.min(items.len());
+    let mut bytes = 0;
+    for at in from..to {
+        if let Some(item) = items.get(at) {
+            bytes += weight(item, at.checked_sub(1).and_then(|prev| items.get(prev)));
+        }
+    }
+    bytes
+}
+
+/// `held`'s elements changed by `change`, with room for `more`, its bytes moved by the weights of
+/// `from..to` before against those of `from..to` after, `to` moved by the elements the change
+/// added or took: every weight outside reads the same element before it, so the page stays
+/// exact.
+fn reweigh<T: Clone + Weighed, R>(
+    held: &mut Page<T>,
+    (from, to): (usize, usize),
+    more: usize,
+    change: impl FnOnce(&mut Vec<T>) -> R,
+) -> R {
+    let items = own(&mut held.items, more);
+    let was = window(items, from, to);
+    let before = items.len();
+    let out = change(items);
+    let to = (to + items.len()).saturating_sub(before);
+    held.bytes = held.bytes.saturating_sub(was) + window(items, from, to);
+    out
 }
 
 /// One page: its elements, shared between copies, and their bytes.
@@ -300,23 +348,6 @@ impl<T: Clone> Node<T> {
         };
         node.recount();
         out
-    }
-
-    /// Element `index` to change in place, each node on the way copied when another copy holds
-    /// it; lengths are unchanged.
-    fn element(this: &mut Rc<Self>, index: usize) -> Option<&mut T> {
-        let node = Rc::make_mut(this);
-        match &mut node.kids {
-            Kids::Pages(pages) => {
-                let (page, at) = place(pages.iter().map(|page| page.items.len()), index);
-                let held = pages.get_mut(page)?;
-                own(&mut held.items, 0).get_mut(at)
-            }
-            Kids::Nodes(nodes) => {
-                let (kid, at) = place(nodes.iter().map(|node| node.len), index);
-                Self::element(nodes.get_mut(kid)?, at)
-            }
-        }
     }
 
     /// Every element changed by `change`, each page and node settled after.
@@ -554,12 +585,12 @@ impl<T: Clone + Weighed> From<Vec<T>> for Pages<T> {
         let (mut n, mut bytes) = (0, 0);
         let mut prev: Option<&T> = None;
         for item in &items {
-            let weight = item.bytes(prev);
-            if n > 0 && bytes + weight > PAGE {
+            let weighs = weight(item, prev);
+            if n > 0 && bytes + weighs > PAGE {
                 cuts.push((n, bytes));
-                (n, bytes) = (0, item.bytes(None));
+                (n, bytes) = (0, weight(item, None));
             } else {
-                bytes += weight;
+                bytes += weighs;
             }
             n += 1;
             prev = Some(item);
@@ -846,26 +877,20 @@ impl<T: Clone + Weighed> Pages<T> {
         let mut change = Some(change);
         self.edit(index, |pages, page, at| {
             let held = pages.get_mut(page)?;
-            let out = own(&mut held.items, 0)
-                .get_mut(at)
-                .and_then(|each| change.take().map(|change| change(each)));
+            let out = reweigh(held, (at, at + 2), 0, |items| {
+                items
+                    .get_mut(at)
+                    .and_then(|each| change.take().map(|change| change(each)))
+            });
             settle(pages, page);
             out
         })
     }
 
-    /// Element `index` to change in place; its page is weighed again at the next write that
-    /// reaches it.
-    pub fn get_mut(&mut self, index: usize) -> Option<&mut T> {
-        if index >= self.len() {
-            return None;
-        }
-        Node::element(self.root.as_mut()?, index)
-    }
-
-    pub fn last_mut(&mut self) -> Option<&mut T> {
+    /// The last element changed by `change`, its page settled after.
+    pub fn update_last<R>(&mut self, change: impl FnOnce(&mut T) -> R) -> Option<R> {
         let last = self.len().checked_sub(1)?;
-        self.get_mut(last)
+        self.update(last, change)
     }
 
     /// The elements from `at` on, taken out.
@@ -924,17 +949,19 @@ impl<T: Clone + Weighed> Pages<T> {
             };
             let last = page + 1 >= pages.len();
             let Some(held) = pages.get_mut(page) else {
+                let bytes = weight(&item, None);
                 pages.push(Page {
                     items: Rc::new(vec![item]),
-                    bytes: 0,
+                    bytes,
                 });
                 settle(pages, 0);
                 return;
             };
+            let at = at.min(held.items.len());
             if last && at >= held.items.len() {
-                let bytes = item.bytes(held.items.last());
+                let bytes = weight(&item, held.items.last());
                 if held.bytes + bytes > PAGE {
-                    let bytes = item.bytes(None);
+                    let bytes = weight(&item, None);
                     pages.push(Page {
                         items: Rc::new(vec![item]),
                         bytes,
@@ -942,8 +969,7 @@ impl<T: Clone + Weighed> Pages<T> {
                     return;
                 }
             }
-            let each = own(&mut held.items, 1);
-            each.insert(at.min(each.len()), item);
+            reweigh(held, (at, at + 1), 1, |each| each.insert(at, item));
             settle(pages, page);
         });
     }
@@ -991,7 +1017,7 @@ impl<T: Clone + Weighed> Pages<T> {
             if at >= held.items.len() {
                 return None;
             }
-            let item = own(&mut held.items, 0).remove(at);
+            let item = reweigh(held, (at, at + 2), 0, |each| each.remove(at));
             settle(pages, page);
             Some(item)
         })
@@ -1008,13 +1034,12 @@ impl<T: Clone + Weighed> Pages<T> {
                 let Some(held) = pages.get_mut(page) else {
                     return 0;
                 };
-                let each = own(&mut held.items, 0);
-                let n = (each.len().saturating_sub(at)).min(left);
-                each.drain(at..at + n);
-                if each.is_empty() {
+                let n = (held.items.len().saturating_sub(at)).min(left);
+                reweigh(held, (at, at + n + 1), 0, |each| {
+                    drop(each.drain(at..at + n));
+                });
+                if held.items.is_empty() {
                     pages.remove(page);
-                } else if let Some(held) = pages.get_mut(page) {
-                    held.bytes = weigh(&held.items);
                 }
                 n
             });
@@ -1042,9 +1067,11 @@ impl<T: Clone + Weighed> Pages<T> {
             }
             let page = page.min(pages.len() - 1);
             if let Some(held) = pages.get_mut(page) {
-                let each = own(&mut held.items, items.size_hint().0);
-                let at = at.min(each.len());
-                each.splice(at..at, items);
+                let at = at.min(held.items.len());
+                let more = items.size_hint().0;
+                reweigh(held, (at, at + 1), more, |each| {
+                    drop(each.splice(at..at, items));
+                });
             }
             settle(pages, page);
         });
@@ -1054,34 +1081,41 @@ impl<T: Clone + Weighed> Pages<T> {
 /// Page `page` of a leaf under the bound: split at its middle by bytes past it, removed when
 /// empty, joined with a neighbour when both together hold at most half the bound. The right half
 /// of a split keeps the room the page had, so pages grow as one vector does, each element copied
-/// once a doubling, rather than the half copied exact and then again at its next insert.
+/// once a doubling, rather than the half copied exact and then again at its next insert. Its
+/// bytes are exact as it comes, and each half's and a join's stay exact: the first element of a
+/// page weighs as no element precedes it, the one weight a cut or a join changes.
 fn settle<T: Clone + Weighed>(pages: &mut Vec<Page<T>>, page: usize) {
     let Some(held) = pages.get_mut(page) else {
         return;
     };
-    held.bytes = weigh(&held.items);
     if held.items.is_empty() {
         pages.remove(page);
         return;
     }
     if held.bytes > PAGE && held.items.len() > 1 {
+        let total = held.bytes;
         let items = own(&mut held.items, 0);
-        let half = held.bytes / 2;
-        let mut sum = 0;
-        let mut cut = items.len() - 1;
+        let half = total / 2;
+        let last = items.len() - 1;
+        let (mut sum, mut left, mut cut) = (0, 0, last);
         let mut prev = None;
         for (at, item) in items.iter().enumerate() {
-            sum += item.bytes(prev);
+            left = sum;
+            sum += weight(item, prev);
             prev = Some(item);
             if sum >= half {
-                cut = (at + 1).min(items.len() - 1);
+                if at < last {
+                    (cut, left) = (at + 1, sum);
+                } else {
+                    cut = at;
+                }
                 break;
             }
         }
+        let joined = window(items, cut, cut + 1);
         let mut rest = Vec::with_capacity(items.capacity());
-        rest.extend(items.drain(cut.max(1)..));
-        let left = weigh(items);
-        let right = weigh(&rest);
+        rest.extend(items.drain(cut..));
+        let right = total.saturating_sub(left + joined) + window(&rest, 0, 1);
         held.bytes = left;
         pages.insert(
             page + 1,
@@ -1100,8 +1134,10 @@ fn settle<T: Clone + Weighed>(pages: &mut Vec<Page<T>>, page: usize) {
         };
         if a.bytes + b.bytes <= PAGE / 2 {
             let b = pages.remove(right);
-            let bytes = b.bytes;
+            let first = window(&b.items, 0, 1);
             if let Some(a) = pages.get_mut(left) {
+                let joined = b.items.first().map_or(0, |b0| weight(b0, a.items.last()));
+                let bytes = b.bytes.saturating_sub(first) + joined;
                 let each = own(&mut a.items, b.items.len());
                 match Rc::try_unwrap(b.items) {
                     Ok(items) => each.extend(items),

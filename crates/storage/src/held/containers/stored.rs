@@ -13,6 +13,7 @@ use sequence::chunk::keyed::Slots;
 use value::{Refusal, Value};
 
 use super::{Containers, Docs, Draft, Landed, Traces, ordinal};
+use sequence::chunk::fold::Doc as Read;
 
 impl Containers {
     /// The first state of a field no answer holds yet: each container empty, the row's `value`
@@ -48,6 +49,10 @@ impl Containers {
         record: &Draft,
         next: Option<&mut Inc>,
     ) -> Result<Landed, StorageError> {
+        if record.edits.len() <= 1 && !self.acks.values().any(|ack| *ack <= self.sequence) {
+            self.headed_alone(record, next)?;
+            return Ok(Landed::default());
+        }
         let mut landing = Landed::default();
         let mut over = vec![Docs::default(); self.head.len()];
         let cut = next.is_some();
@@ -103,6 +108,62 @@ impl Containers {
         }
         self.stale = true;
         Ok(landing)
+    }
+
+    /// [`Containers::headed`] of a record of one container where no live client trails the
+    /// landing, so none bases before it and it keeps nothing of the head as it stood: the head's
+    /// documents are moved into the fold and written where they stand, so a page no other copy
+    /// holds is never copied (amp-engine.md R2), and only the documents the fold wrote are saved
+    /// again. A record refused in its one container folds nothing of it, so the head stands.
+    fn headed_alone(&mut self, record: &Draft, next: Option<&mut Inc>) -> Result<(), StorageError> {
+        let mut over: Vec<Docs> = self
+            .head
+            .iter_mut()
+            .map(|head| Docs {
+                chunks: std::mem::take(&mut head.chunks),
+                ids: std::mem::take(&mut head.ids),
+                slots: std::mem::take(&mut head.slots),
+                ..Docs::default()
+            })
+            .collect();
+        let cut = next.is_some();
+        let mut traced = Traces::default();
+        let folded = self.fold_cut(&[], &[], &mut over, &[record], &mut traced, next);
+        let written = std::mem::take(&mut traced.written);
+        for (at, folded) in over.into_iter().enumerate() {
+            let head = self.head.get_mut(at).ok_or_else(|| lost("container"))?;
+            head.chunks = folded.chunks;
+            head.ids = folded.ids;
+            head.slots = folded.slots;
+            if !folded.router.entries().is_empty() {
+                head.router = folded.router;
+            }
+            if !folded.index.shelves().is_empty() {
+                head.index = folded.index;
+            }
+            if !folded.directory.shelves().is_empty() {
+                head.directory = folded.directory;
+            }
+            if cut {
+                let Docs { chunks, router, .. } = head;
+                chunks.retain(|inc, _| router.holds(*inc));
+            }
+        }
+        if let Some(refused) = folded? {
+            self.stale = true;
+            return Err(refused);
+        }
+        for (at, doc) in written {
+            match doc {
+                Read::Chunk(inc) => self.unsaved_docs.insert((at, Doc::Chunk, inc)),
+                Read::Ids(number) => self.unsaved_docs.insert((at, Doc::Ids, number)),
+                Read::Slots(number) => self.unsaved_docs.insert((at, Doc::Slots, number)),
+                Read::Map(_) | Read::Entry(_) | Read::Scan | Read::Item(_) => false,
+            };
+            self.unsaved_shapes.insert(at);
+        }
+        self.stale = true;
+        Ok(())
     }
 
     /// docs/spec/mutations/scheduler.yaml, Unreplicated: the local record `counter` folds into

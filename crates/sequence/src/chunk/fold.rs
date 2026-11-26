@@ -877,17 +877,21 @@ pub fn cut(chunk: &Chunk, maps: &Maps, router: &Router) -> Result<Vec<Chunk>, Er
             let (text, after) = rest.split_at(super::text::byte(rest, piece.len));
             rest = after;
             let to = made.get_mut(part).ok_or_else(uncut)?;
-            match to.text.segs.last_mut() {
-                Some(last) if last.run == piece.run && last.end() == piece.off => {
+            let joined = to.text.segs.update_last(|last| {
+                let joins = last.run == piece.run && last.end() == piece.off;
+                if joins {
                     last.text.push_str(text);
                     last.len += piece.len;
                 }
-                _ => to.text.segs.push(Seg {
+                joins
+            });
+            if joined != Some(true) {
+                to.text.segs.push(Seg {
                     run: piece.run,
                     off: piece.off,
                     len: piece.len,
                     text: text.to_owned(),
-                }),
+                });
             }
             let range = ranges.get_mut(part).ok_or_else(uncut)?;
             range.get_or_insert((at, at)).1 = at + piece.len;
