@@ -134,17 +134,14 @@ impl Holds {
         Ok(())
     }
 
-    /// The sequence of each of the fields `names` the store holds, each one's moved view
-    /// answered so that what moves after shows.
-    fn states(&mut self, names: &[String]) -> Result<BTreeMap<String, u64>, StorageError> {
-        let mut states = BTreeMap::new();
-        for name in names {
-            if let Some(field) = self.fields.get_mut(name) {
-                field.moved()?;
-                states.insert(name.clone(), field.sequence());
-            }
-        }
-        Ok(states)
+    /// The sequence of each of the fields `names` the store holds. Its moved bit stays as it is:
+    /// a view that moved since its document was last written, in a pass that did not name it or
+    /// by a read that folded it, shows at the end of this pass.
+    fn states(&self, names: &[String]) -> BTreeMap<String, u64> {
+        names
+            .iter()
+            .filter_map(|name| Some((name.clone(), self.fields.get(name)?.sequence())))
+            .collect()
     }
 
     /// Each of the fields `before` names whose head or view moved since, with where it renders
@@ -326,6 +323,7 @@ impl Txn<'_> {
                 return Err(unheld());
             };
             let shown = held.read()?;
+            held.moved()?;
             if shown != value {
                 rendered.push(((table.clone(), document_id.clone(), field.clone()), shown));
             }
@@ -395,7 +393,7 @@ impl Txn<'_> {
         work: &mut dyn FnMut(&mut Holds) -> Result<(), StorageError>,
     ) -> Result<Written, StorageError> {
         let mut holds = self.holds()?;
-        let before = holds.states(names)?;
+        let before = holds.states(names);
         holds.rejected.clear();
         work(&mut holds)?;
         self.held_landed(&mut holds, &before)?;

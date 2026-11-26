@@ -509,9 +509,10 @@ pub struct Containers {
     /// Released).
     decided: BTreeMap<u32, Option<u64>>,
     frames: Box<Frames>,
-    /// Whether a fold wrote the view, or put a document of it back to the head's, since
-    /// [`Containers::moved`] last answered: a store decides from it, not from a render, whether
-    /// the field's row shows a new view.
+    /// Whether a fold wrote the view, or put a document of it back to the head's, since the
+    /// field's row last showed it, which [`Containers::moved`] answers and clears: a store
+    /// decides from it, not from a render, whether the row shows a new view, and only a write
+    /// of the row clears it.
     shifted: std::cell::Cell<bool>,
     /// Records a window stepped over.
     pub windowed: std::cell::Cell<u64>,
