@@ -44,6 +44,15 @@ const KEPT: u8 = 5;
 const FRAMED: u8 = 6;
 /// docs/spec/storage/outbox.md, Coded: a committed write, its body the value codec's.
 const CODED: u8 = 7;
+/// docs/spec/storage/outbox.md, Batch: a batch's operations, from the record's body past its
+/// marks: their one LZ4 block, then their length.
+fn unpacked(packed: &[u8]) -> Result<Vec<u8>, StorageError> {
+    let (block, size) = packed
+        .split_last_chunk::<4>()
+        .ok_or_else(|| unreadable("a batch lacks its length"))?;
+    lsm::unpack(block, u32::from_be_bytes(*size) as usize).map_err(io)
+}
+
 /// The first kind a version that does not know it passes over.
 const PRIVATE: u8 = 0x80;
 /// The store a file's batches after it are of (docs/spec/storage/outbox.md, Batch).
@@ -2918,7 +2927,7 @@ impl Outbox {
                 } = record
                     && sequence >= from
                 {
-                    apply(sequence, synced, ops);
+                    apply(sequence, synced, &unpacked(ops)?);
                 }
             }
         }
@@ -2974,9 +2983,13 @@ impl Outbox {
             let mut marks = [0; 16];
             marks[..8].copy_from_slice(&batch.sequence.to_be_bytes());
             marks[8..].copy_from_slice(&batch.synced.to_be_bytes());
+            let size = u32::try_from(batch.ops.len()).map_err(|_| oversized())?;
+            let mut packed = Vec::new();
+            lsm::pack(batch.ops, &mut packed).map_err(io)?;
+            packed.extend_from_slice(&size.to_be_bytes());
             staged.begin(BATCH)?;
             staged.piece(Piece::Fixed(marks));
-            staged.piece(Piece::Bytes(batch.ops));
+            staged.piece(Piece::Owned(packed));
             staged.taken.push(Taken::Batch(batch.sequence));
         }
         let file = Arc::clone(&self.files[self.current]);

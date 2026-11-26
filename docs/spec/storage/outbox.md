@@ -133,7 +133,7 @@ whose first byte is `{` is one record of the table above, as every frame of form
 | `0x06` | a call's framing (Framed): the id's length (`u32`) and UTF-8 bytes, `u32` writer, `u64` frame, `u64` stamp, 16-byte line, 16-byte root, 8-byte chain |
 | `0x07` | a committed write in the value codec (Coded)                                                                                                         |
 | `0x80` | the store the batches after it are of: its 16-byte id (Batch)                                                                                        |
-| `0x81` | a batch: `u64` sequence, `u64` synced, then the engine's operations as its log frame lays them (Batch)                                               |
+| `0x81` | a batch: `u64` sequence, `u64` synced, then the engine's operations as its log frame lays them, as one LZ4 block, then their length, `u32` (Batch)   |
 
 A kind from `0x80` is the store's, its body of the store's layout and never frozen: a version that
 does not know it passes it over, as it passes the store it cannot read (Recovery). A kind below

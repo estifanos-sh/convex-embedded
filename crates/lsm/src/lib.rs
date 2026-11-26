@@ -41,6 +41,7 @@ mod ranged;
 mod segment;
 mod version;
 
+pub use block::{pack, unpack};
 pub use checksum::Running;
 pub use checksum::of as checksum;
 #[cfg(feature = "bench")]
