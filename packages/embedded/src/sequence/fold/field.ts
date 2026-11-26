@@ -678,7 +678,6 @@ export class Fold {
         ops.push(op);
       }
       this.#reach.seal();
-      this.#nests(ops);
     } catch (error) {
       this.#reach.seal();
       for (let undo = ops.length - 1; undo >= 0; undo--) {
@@ -1400,46 +1399,6 @@ export class Fold {
     this.#forget(at);
   }
 
-  /** {@link Depth} */
-  #nests(ops: readonly Op[]): void {
-    for (const op of ops) {
-      const { form } = op;
-      const items =
-        form.kind === "place"
-          ? form.values.map((_, at) => form.first.add(at))
-          : form.kind === "move"
-            ? [form.item]
-            : [];
-      const kind = Schema.at(this.kind, op.path);
-      const held = this.#containers.get(slot(op.path))?.container;
-      if (items.length === 0 || kind?.kind !== "tree" || held?.kind !== "list") continue;
-      const base = this.#nesting(op.path);
-      for (const item of items) {
-        const level = base + 2 * held.list.level(item, this.work);
-        const value = this.#item(
-          Seen.all(),
-          [held.list, kind.item],
-          [...op.path],
-          item,
-          Math.max(level - 1, 0),
-        );
-        if (level + nesting(value) > LIMITS.documentNesting) deep();
-      }
-    }
-  }
-
-  /** {@link Depth} */
-  #nesting(path: Path): number {
-    let depth = this.level;
-    for (const [at, step] of path.entries()) {
-      depth += 1;
-      const held = this.#containers.get(slot(path.slice(0, at)))?.container;
-      if ("item" in step && held?.kind === "list" && held.list.tree)
-        depth += 2 * held.list.level(step.item, this.work);
-    }
-    return depth;
-  }
-
   /** {@link Filter} */
   value(frontier: Frontier | undefined): Value {
     if (frontier !== undefined && this.#rows.below(frontier, undefined)) mismatch(BENEATH);
@@ -2070,14 +2029,7 @@ export class Fold {
         if (held?.kind !== "list") return [[], true];
         const overlay = held.list.overlay(rows, seen, this.work);
         const out: Value[] = [];
-        this.#items(
-          seen,
-          [held.list, kind.item],
-          [overlay, new Map()],
-          path,
-          [undefined, depth + 1],
-          out,
-        );
+        this.#items(seen, [held.list, kind.item], [overlay, new Map()], path, depth + 1, out);
         return [out, true];
       }
       case "value":
@@ -2085,29 +2037,45 @@ export class Fold {
     }
   }
 
-  /** A sibling list's items at a view into `out`, a tree's each followed by its subtree, each
-   * node but a root naming its `parent`. */
+  /** A list's items at a view into `out`, a tree's in pre-order, each node but a root naming its
+   * `parent`. The walk keeps its own stack, so a tree's height is no depth of the call stack. */
   #items(
     seen: Seen,
     [list, each]: readonly [List, Kind],
     [overlay, memo]: readonly [Overlay, Map<string, boolean>],
     path: Step[],
-    [parent, depth]: readonly [Id | undefined, number],
+    depth: number,
     out: Value[],
   ): void {
     if (depth > LIMITS.documentNesting) deep();
-    const ids: Id[] = [];
-    list.rendered(this.#rows, seen, overlay, parent, memo, this.work, (item) => {
-      ids.push(item);
-      return true;
-    });
-    for (const id of ids) {
+    const stack: [Id | undefined, Id][] = [];
+    let parent: Id | undefined;
+    for (;;) {
+      const at = stack.length;
+      const above = parent;
+      list.rendered(this.#rows, seen, overlay, above, memo, this.work, (item) => {
+        stack.push([above, item]);
+        return true;
+      });
+      for (let lo = at, hi = stack.length - 1; lo < hi; lo++, hi--) {
+        const [low, high] = [stack[lo], stack[hi]];
+        if (low === undefined || high === undefined) break;
+        [stack[lo], stack[hi]] = [high, low];
+      }
+      const top = stack.pop();
+      if (top === undefined) return;
+      const [under, id] = top;
       const value = this.#item(seen, [list, each], path, id, depth);
       const fields = Values.object(value);
       out.push(
-        parent === undefined || fields === undefined ? value : { ...fields, parent: parent.text },
+        under === undefined || fields === undefined ? value : { ...fields, parent: under.text },
       );
-      if (list.tree) this.#items(seen, [list, each], [overlay, memo], path, [id, depth], out);
+      if (!list.tree) {
+        for (let next = stack.pop(); next !== undefined; next = stack.pop())
+          out.push(this.#item(seen, [list, each], path, next[1], depth));
+        return;
+      }
+      parent = id;
     }
   }
 

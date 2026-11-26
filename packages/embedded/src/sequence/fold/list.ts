@@ -19,8 +19,7 @@ import {
 } from "./rows";
 import { look, type Move, type Overlay, type Place, Stance } from "./stance";
 import type { Work } from "./work";
-import type { Filter, Pending, Purged, Seed } from "../../../../../docs/spec/fields/merge.yaml";
-import type { Depth } from "../../../../../docs/spec/runtime/limits/fields.yaml";
+import type { Pending, Purged, Seed } from "../../../../../docs/spec/fields/merge.yaml";
 import type {
   Origins,
   Placements,
@@ -929,18 +928,6 @@ export class List {
       }
       this.#refresh(item, scope);
     }
-  }
-
-  /** {@link Filter} */
-  /** {@link Depth} */
-  level(item: Id, work: Work): number {
-    let level = 0;
-    for (let at = this.#current.get(item.key)?.parent; at !== undefined;) {
-      work.climbed += 1;
-      level += 1;
-      at = this.#current.get(at.key)?.parent;
-    }
-    return level;
   }
 
   overlay(rows: Rows, seen: Seen, work: Work): Overlay {

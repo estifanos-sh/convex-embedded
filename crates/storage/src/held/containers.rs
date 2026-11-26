@@ -32,7 +32,7 @@ use sequence::chunk::pages::Page;
 use sequence::chunk::router::{Entry, Router};
 use sequence::chunk::text::{Seg, Span, Text, count};
 use sequence::{Kind, Writer};
-use value::{Limits, Reader, Refusal, Value, Writer as Bytes};
+use value::{Reader, Refusal, Value, Writer as Bytes};
 
 use super::fine::{Fine, Reading, Standing};
 use super::flush::{Doc, Flush, Stored, Writing, mapped, shape, unmapped, unshape};
@@ -494,13 +494,6 @@ fn kind_at(kind: &Kind, address: &[String]) -> Result<Kind, StorageError> {
     Ok(at.clone())
 }
 
-/// The levels a tree at `address` may hold: Convex's document nesting less the document's object
-/// and the field's key, two a node (docs/spec/runtime/limits/fields.yaml, Depth), and one less a
-/// key it is nested under.
-fn levels(address: &[String]) -> usize {
-    ((Limits::DOCUMENT_NESTING - 2) / 2).saturating_sub(address.len())
-}
-
 /// The containers as a render and a diff read them.
 struct Shown<'a> {
     addresses: &'a [Vec<String>],
@@ -719,7 +712,7 @@ impl Containers {
     /// Folds `records` into `over`, the containers' overlay of `ground` (none, or the view a fold
     /// leaves as it is) over the head, in the order given, each
     /// document a record's fold read named in `traced` beside its counter and container; answers
-    /// the first refusal a record's fold put back whole (a tree past its levels). A container
+    /// the first refusal a record's fold answered, having folded nothing of it. A container
     /// `before` holds folds through the maps it held. `undos`, when the fold is the view's, takes
     /// what takes the view back over each record.
     fn fold_into(
@@ -811,8 +804,7 @@ impl Containers {
             let mut fold = Fold::new(content, router, maps, &mut reader)
                 .tracing(std::mem::take(&mut traced.names));
             fold = match content {
-                Content::List => fold.indexed(index),
-                Content::Tree => fold.indexed(index).levels(levels(address)),
+                Content::List | Content::Tree => fold.indexed(index),
                 Content::Keyed => fold.keyed(directory, kind),
                 Content::Text | Content::Marks => fold,
             };
@@ -1011,7 +1003,7 @@ impl Containers {
                         taken_from = Some(inc_of(&key.run)?);
                         if let Some(chunk) = view.chunks.get_mut(&inc_of(&key.run)?) {
                             chunk
-                                .take(&head.router, &key, None)
+                                .take(&head.router, &key)
                                 .map_err(crate::fields::engine)?;
                         }
                     }
@@ -1033,7 +1025,7 @@ impl Containers {
                                 text: String::new(),
                             };
                             chunk
-                                .put(&head.router, keys, vec![item.clone()], None)
+                                .put(&head.router, keys, vec![item.clone()])
                                 .map_err(crate::fields::engine)?;
                         }
                     }
@@ -2191,7 +2183,6 @@ impl Containers {
         version: u64,
         client: u32,
     ) -> Result<Vec<Edited>, StorageError> {
-        let levels = levels(&[]);
         let author = self.author();
         let mut offs = self.offs;
         let mut edits = if self.window(version, client) == 0 {
@@ -2202,18 +2193,10 @@ impl Containers {
                 written,
                 author,
                 &mut offs,
-                levels,
             )
         } else {
             let base = self.base(version, client)?;
-            fold::diff(
-                &self.kind,
-                &self.shown(&base),
-                written,
-                author,
-                &mut offs,
-                levels,
-            )
+            fold::diff(&self.kind, &self.shown(&base), written, author, &mut offs)
         }
         .map_err(crate::fields::engine)?;
         self.offs = offs;
@@ -2364,7 +2347,6 @@ impl Containers {
             argument,
             self.author(),
             &mut offs,
-            levels(&[]),
         )
         .map_err(crate::fields::engine)?;
         self.fresh()?;
@@ -3088,7 +3070,6 @@ impl Containers {
             value,
             Author::device(Who::Index(0)),
             &mut counter,
-            levels(&[]),
         )
         .map_err(crate::fields::engine)?;
         if !edits.is_empty() {

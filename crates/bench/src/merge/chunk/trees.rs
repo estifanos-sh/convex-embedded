@@ -1,12 +1,11 @@
 //! Trees over the chunk core (arch/writers/wtree.md): a deployment folding rows of tree ops into a
-//! router of key chunks under an id index whose entries hold each node's parent and its children's
-//! heights, and devices that author every change as a whole-tree write diffed against their view:
+//! router of key chunks under an id index whose entries hold each node's parent, and devices that author every change as a whole-tree write diffed against their view:
 //! the same fold, run over the head they last received and their own pending records, so a device
 //! mirrors every revert and flip. Every node's value carries a unique identity. The oracle applies
 //! each record in commit order by the rules alone, over plain maps: the last committed move
 //! stands, a move under the node's own subtree is no work, a drop retracts the subtree, an op on a
-//! retracted node is no work, and a record that leaves a node it placed past the tree's levels is
-//! undone whole. At every fold: each standing node once, none lost or extra, its parent, key and
+//! retracted node is no work, and no record is undone for its depth
+//! (docs/spec/runtime/limits/fields.yaml, Depth). At every fold: each standing node once, none lost or extra, its parent, key and
 //! value as the oracle's, and the fold's flips the oracle's.
 //!
 //! The `cycles` control folds without the cycle rule: it must fail.
@@ -65,7 +64,6 @@ pub(super) struct Tree {
     next: Inc,
     version: u32,
     bound: Bound,
-    levels: usize,
     cyclic: bool,
     rekeys: usize,
     splits: usize,
@@ -79,7 +77,6 @@ pub(super) struct Tree {
 impl Tree {
     /// `n` nodes in key chunks of `per`: node 0 a root, each later one a root with odds 0.1 and
     /// otherwise a child of a random earlier node above the last level, ids the deployment's.
-    #[expect(clippy::too_many_lines, reason = "one seeded tree")]
     fn new(n: usize, per: usize, bound: Bound, levels: usize, random: &mut Random) -> Out<Self> {
         let mut parents: Vec<Option<usize>> = Vec::with_capacity(n);
         let mut level: Vec<usize> = Vec::with_capacity(n);
@@ -110,7 +107,6 @@ impl Tree {
                     off: i64::try_from(off).unwrap_or(i64::MAX),
                     node: Some(Node {
                         parent: parents.get(*node).copied().flatten().map(id),
-                        heights: Vec::new(),
                     }),
                 });
             }
@@ -131,18 +127,6 @@ impl Tree {
         }
         if chunks.is_empty() {
             chunks.push(Chunk::list(1, Text::default(), Items::default()));
-        }
-        let mut heights = vec![1usize; n];
-        for at in (0..n).rev() {
-            let height = heights.get(at).copied().unwrap_or(1);
-            if let Some(parent) = parents.get(at).copied().flatten() {
-                if let Some(entry) = entries.get_mut(parent).and_then(|e| e.node.as_mut()) {
-                    entry.regrown(0, height);
-                }
-                if let Some(slot) = heights.get_mut(parent) {
-                    *slot = (*slot).max(height + 1);
-                }
-            }
         }
         let mut next = u32::try_from(chunks.len()).unwrap_or(u32::MAX);
         let empty = ItemId {
@@ -175,7 +159,6 @@ impl Tree {
             next,
             version: 1,
             bound,
-            levels,
             cyclic: false,
             rekeys: 0,
             splits: 0,
@@ -196,8 +179,7 @@ impl Tree {
             &self.maps,
             &mut self.store,
         )
-        .indexed(self.index.clone())
-        .levels(self.levels);
+        .indexed(self.index.clone());
         if self.cyclic {
             fold = fold.cyclic();
         }
@@ -369,7 +351,6 @@ pub(super) struct Oracle {
     /// Ops whose node or new parent did not stand, and moves under the node's own subtree.
     absent: usize,
     cycles: usize,
-    flips: usize,
 }
 
 impl Oracle {
@@ -428,46 +409,15 @@ impl Oracle {
         false
     }
 
-    fn height(&self, id: &ItemId) -> usize {
-        1 + self
-            .children
-            .get(&Some(*id))
-            .map_or_default(|kids| kids.iter().map(|kid| self.height(kid)).max().unwrap_or(0))
+    /// One record in commit order: whether it was undone, which no record is.
+    fn record(&mut self, ops: &[Op], own: u32) -> Out<bool> {
+        for op in ops {
+            self.apply(op, own)?;
+        }
+        Ok(false)
     }
 
-    /// One record in commit order: whether it was undone for a node past `levels`.
-    fn record(&mut self, ops: &[Op], own: u32, levels: usize) -> Out<bool> {
-        let mut before: Vec<(ItemId, Option<Held>)> = Vec::new();
-        for op in ops {
-            for id in touched(op, own)? {
-                before.push((id, self.nodes.get(&id).cloned()));
-            }
-        }
-        let (absent, cycles) = (self.absent, self.cycles);
-        let mut placed = Vec::new();
-        for op in ops {
-            self.apply(op, own, &mut placed)?;
-        }
-        let deepest = placed
-            .iter()
-            .filter_map(|id| self.level(id).map(|level| level + self.height(id) - 1))
-            .max()
-            .unwrap_or(0);
-        if deepest <= levels {
-            return Ok(false);
-        }
-        for (id, held) in before.into_iter().rev() {
-            match held {
-                Some(held) => self.place(id, held),
-                None => self.remove(&id),
-            }
-        }
-        (self.absent, self.cycles) = (absent, cycles);
-        self.flips += 1;
-        Ok(true)
-    }
-
-    fn apply(&mut self, op: &Op, own: u32, placed: &mut Vec<ItemId>) -> Out<()> {
+    fn apply(&mut self, op: &Op, own: u32) -> Out<()> {
         match op {
             Op::Nest {
                 parent,
@@ -500,7 +450,6 @@ impl Oracle {
                                 value: item.value.clone(),
                             },
                         );
-                        placed.push(id);
                     }
                 }
             }
@@ -537,7 +486,6 @@ impl Oracle {
                         value,
                     },
                 );
-                placed.push(id);
             }
             Op::Drop { id } => {
                 let id = id.resolved(&[own]).map_err(fault)?;
@@ -609,20 +557,6 @@ impl Oracle {
             }
         }
         Ok(faults)
-    }
-}
-
-/// The ids an op may change: its nodes, its node and nothing else.
-fn touched(op: &Op, own: u32) -> Out<Vec<ItemId>> {
-    match op {
-        Op::Nest { items, .. } => items
-            .iter()
-            .map(|item| item.id.resolved(&[own]).map_err(fault))
-            .collect(),
-        Op::Hang { id, .. } | Op::Drop { id } | Op::Set { id, .. } => {
-            Ok(vec![id.resolved(&[own]).map_err(fault)?])
-        }
-        _ => Ok(Vec::new()),
     }
 }
 
@@ -710,7 +644,7 @@ impl World {
                     *count += 1;
                 }
             }
-            expected.push(self.oracle.record(&rec.ops, *own, self.tree.levels)?);
+            expected.push(self.oracle.record(&rec.ops, *own)?);
         }
         let records: Vec<(u32, &[Op])> = owns
             .iter()
@@ -944,7 +878,6 @@ impl Dev {
             author,
             &mut self.counter,
             &view.router,
-            view.levels,
         ) {
             Ok(ops) => ops,
             Err(sequence::Error::Limit(_)) => {
@@ -1350,7 +1283,6 @@ pub(super) fn cost(nodes: usize, writers: usize) -> Out<serde_json::Value> {
                 author,
                 &mut d.counter,
                 &world.tree.router,
-                world.tree.levels,
             ) {
                 Ok(ops) => ops,
                 Err(sequence::Error::Limit(_)) => {

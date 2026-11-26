@@ -96,7 +96,6 @@ class Field {
       this.maps,
       this.store,
       this.index.clone(),
-      8,
     );
     for (const [names, ops] of records) {
       const refused = fold.record(ops, names);

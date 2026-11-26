@@ -839,7 +839,7 @@ impl Fold {
             }
         }
         self.reach.seal();
-        if let Some(error) = refused.or_else(|| self.nests(&ops, (at, &named)).err()) {
+        if let Some(error) = refused {
             for (undo, op) in ops.iter().enumerate().rev() {
                 self.unput(op, at, ordinal(undo));
             }
@@ -1974,80 +1974,6 @@ impl Fold {
             .unwrap_or(Value::Null))
     }
 
-    /// docs/spec/runtime/limits/fields.yaml, Depth: the authoring row `own`, not yet held, is read
-    /// from `ops`, so its own marks render with their values.
-    fn nests(&mut self, ops: &[Op], (own, frontier): (u32, &Frontier)) -> Result<(), Error> {
-        for op in ops {
-            let items: Vec<Id> = match &op.form {
-                Form::Place { first, values, .. } => {
-                    (0u32..).zip(values).map(|(at, _)| first.add(at)).collect()
-                }
-                Form::Move { item, .. } => vec![*item],
-                _ => continue,
-            };
-            if !matches!(Kind::at(&self.kind, &op.path), Some(Kind::Tree(_)))
-                || !matches!(self.containers.get(&op.path), Some(Container::List(_)))
-            {
-                continue;
-            }
-            let base = self.nesting(&op.path);
-            let Self {
-                kind,
-                rows,
-                containers,
-                work,
-                held,
-                ..
-            } = self;
-            let held = holding(rows, held);
-            let holds = |row: u32, index: u32| {
-                if row == own {
-                    Some((frontier, &ops.get(index as usize)?.form))
-                } else {
-                    held(row, index)
-                }
-            };
-            let Some(Kind::Tree(each)) = Kind::at(kind, &op.path) else {
-                continue;
-            };
-            let Some(Container::List(list)) = containers.get(&op.path) else {
-                continue;
-            };
-            let mut render = Render {
-                rows,
-                holds: &holds,
-                containers,
-                seen: &Seen::all(),
-                work,
-                bound: Limits::DOCUMENT_NESTING,
-            };
-            for item in items {
-                let level = base + 2 * list.level(&item, render.work);
-                let mut path = op.path.clone();
-                let value = render.item(list, each, &mut path, item, level.saturating_sub(1))?;
-                if level + value.nesting() > Limits::DOCUMENT_NESTING {
-                    return Err(Self::deep());
-                }
-            }
-        }
-        Ok(())
-    }
-
-    /// docs/spec/runtime/limits/fields.yaml, Depth
-    fn nesting(&mut self, path: &[Step]) -> usize {
-        let mut nesting = self.level;
-        for (at, step) in path.iter().enumerate() {
-            nesting += 1;
-            if let (Step::Item(id), Some(Container::List(list))) =
-                (step, self.containers.get(&path[..at]))
-                && list.tree
-            {
-                nesting += 2 * list.level(id, &mut self.work);
-            }
-        }
-        nesting
-    }
-
     /// docs/spec/runtime/limits/fields.yaml, Counter
     #[cold]
     #[optimize(size)]
@@ -2889,14 +2815,7 @@ impl Render<'_> {
                     let overlay = list.overlay(self.rows, self.seen, self.work);
                     let mut memo = FxHashMap::default();
                     let mut out = Vec::new();
-                    self.items(
-                        list,
-                        each,
-                        (&overlay, &mut memo),
-                        path,
-                        (None, depth + 1),
-                        &mut out,
-                    )?;
+                    self.items(list, each, (&overlay, &mut memo), path, depth + 1, &mut out)?;
                     Value::Array(out)
                 }
                 _ => Value::Array(Vec::new()),
@@ -2927,45 +2846,55 @@ impl Render<'_> {
                 .is_some_and(|empty| Values::same(value, &empty))
     }
 
-    /// A sibling list's items at a view into `out`, a tree's each followed by its subtree, each
-    /// node but a root naming its `parent`.
+    /// A list's items at a view into `out`, a tree's in pre-order, each node but a root naming its
+    /// `parent`. The walk keeps its own stack, so a tree's height is no depth of the call stack.
     fn items(
         &mut self,
         list: &List,
         each: &Kind,
         (overlay, memo): (&Overlay, &mut FxHashMap<Id, bool>),
         path: &mut Path,
-        (parent, depth): (Option<&Id>, usize),
+        depth: usize,
         out: &mut Vec<Value>,
     ) -> Result<(), Error> {
         if depth > self.bound {
             return Err(Fold::deep());
         }
-        let mut ids = Vec::new();
-        list.rendered(
-            self.rows,
-            self.seen,
-            overlay,
-            parent,
-            memo,
-            self.work,
-            &mut |item| {
-                ids.push(*item);
-                true
-            },
-        );
-        out.reserve(ids.len());
-        for id in ids {
+        let mut stack: Vec<(Option<Id>, Id)> = Vec::new();
+        let mut parent = None;
+        loop {
+            let at = stack.len();
+            list.rendered(
+                self.rows,
+                self.seen,
+                overlay,
+                parent.as_ref(),
+                memo,
+                self.work,
+                &mut |item| {
+                    stack.push((parent, *item));
+                    true
+                },
+            );
+            if let Some(placed) = stack.get_mut(at..) {
+                placed.reverse();
+            }
+            let Some((above, id)) = stack.pop() else {
+                return Ok(());
+            };
             let mut value = self.item(list, each, path, id, depth)?;
-            if let (Some(parent), Value::Object(fields)) = (parent, &mut value) {
-                fields.insert("parent", Value::String(parent.text()));
+            if let (Some(above), Value::Object(fields)) = (above, &mut value) {
+                fields.insert("parent", Value::String(above.text()));
             }
             out.push(value);
-            if list.tree {
-                self.items(list, each, (overlay, memo), path, (Some(&id), depth), out)?;
+            parent = list.tree.then_some(id);
+            if !list.tree {
+                while let Some((_, id)) = stack.pop() {
+                    out.push(self.item(list, each, path, id, depth)?);
+                }
+                return Ok(());
             }
         }
-        Ok(())
     }
 
     fn item(

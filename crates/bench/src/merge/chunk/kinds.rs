@@ -35,7 +35,7 @@ const BOUND: Bound = Bound {
     runs: Bound::RUNS,
 };
 
-/// A tree's levels at a document's top key (docs/spec/runtime/limits/fields.yaml, Depth).
+/// The tallest tree the gate writes at a document's top key.
 const LEVELS: usize = 7;
 
 const ALPHABET: [&str; 5] = ["a", "b", "c", "é", "😀"];
@@ -188,7 +188,6 @@ impl Chunks for Store {
 struct Container {
     kind: Kind,
     content: Content,
-    levels: usize,
     router: Router,
     index: Index,
     directory: Directory,
@@ -208,13 +207,12 @@ struct Held<'a> {
 }
 
 impl Container {
-    fn new(kind: Kind, levels: usize) -> Out<Self> {
+    fn new(kind: Kind) -> Out<Self> {
         let content = Content::of(&kind).map_err(fault)?;
         let keyed = content == Content::Keyed;
         let mut out = Self {
             kind,
             content,
-            levels,
             router: if keyed {
                 Router::default()
             } else {
@@ -302,7 +300,6 @@ impl Container {
         };
         let mut fold = Fold::new(self.content, router, &self.maps, &mut self.store)
             .indexed(self.index.clone())
-            .levels(self.levels)
             .keyed(self.directory.clone(), self.kind.clone());
         let mut refused = 0;
         let mut last = None;
@@ -379,8 +376,7 @@ impl Field {
         let mut containers = Vec::new();
         for address in fold::addresses(&kind) {
             let inner = kind_at(&kind, &address)?.clone();
-            let levels = LEVELS.saturating_sub(address.len());
-            containers.push((address, Container::new(inner, levels)?));
+            containers.push((address, Container::new(inner)?));
         }
         Ok(Self { kind, containers })
     }
@@ -402,7 +398,7 @@ impl Field {
             .map(|(address, container)| (address.clone(), container.held()))
             .collect();
         let views = views(&held);
-        fold::diff(&self.kind, &views, written, author, counter, LEVELS).map_err(fault)
+        fold::diff(&self.kind, &views, written, author, counter).map_err(fault)
     }
 }
 

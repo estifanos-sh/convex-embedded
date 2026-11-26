@@ -12,13 +12,11 @@
  * last committed move stands, an op on an item the list does not hold is no work, and a set assigns
  * or unsets one key of the item, as a Convex patch does a field.
  *
- * A tree is a list whose id index entries hold each node's parent and its live children's heights,
- * so an ancestor walk reads index chunks alone. The last committed move stands; a move under the
+ * A tree is a list whose id index entries hold each node's parent, so an ancestor walk reads index
+ * chunks alone. The last committed move stands; a move under the
  * node itself or its subtree is no work, the node left where it stood, which at a commit-order fold
  * is never under it ({@link Cycle}). A drop retracts the subtree without walking it, so an op on a
  * node one of whose ancestors holds no entry, or a put under one, is no work ({@link Retracted}).
- * A tree's record folds all or nothing: one that leaves a node it placed past the tree's levels is
- * put back whole and answered as its refusal ({@link Depth}).
  */
 import type { Value } from "convex/values";
 
@@ -114,11 +112,6 @@ const unkeyed = (): never => {
     "sequence: an item's key that is not one key of the standing incarnations",
   );
 };
-
-const tooDeep = (deepest: number, levels: number): EmbeddedInadmissibleError =>
-  new EmbeddedInadmissibleError("limitExceeded", {
-    message: `a tree's node ${deepest} levels deep, past its ${levels}`,
-  });
 
 const unnoded = (): never => {
   throw new EmbeddedInvariantError("sequence: a tree's index entry with no node");
@@ -326,19 +319,15 @@ export class Fold {
   readonly #seenSlots = new Map<Inc, Slots>();
   #kept = 0;
   #met = 0;
-  /** A tree's nodes a put placed under the parent an ahead move named, for its record's Depth. */
-  #arrived: ItemId[] = [];
 
-  /** `index`: a list's id index, through which its ops find their items. `levels`: a tree's
-   * levels ({@link Depth}). `directory` and `kind`: a keyed container's, through which its ops
-   * find their entries. */
+  /** `index`: a list's id index, through which its ops find their items. `directory` and `kind`: a
+   * keyed container's, through which its ops find their entries. */
   constructor(
     readonly content: Content,
     readonly router: Router,
     readonly maps: KeyMaps,
     readonly reader: Chunks,
     readonly index: Index = new Index(),
-    readonly levels = 0,
     readonly directory: Directory = new Directory(),
     readonly kind: Kind = { kind: "cell" },
   ) {
@@ -435,10 +424,8 @@ export class Fold {
     );
   }
 
-  /** One record by a call whose table `names` gives each place its index, in commit order. One that writes an entry past
-   * {@link Fold.ENTRY} folds nothing and is answered as its refusal. A tree's record folds all or
-   * nothing: one that leaves a node it placed past the tree's levels is put back whole and
-   * answered as its refusal ({@link Depth}). */
+  /** One record by a call whose table `names` gives each place its index, in commit order. One
+   * that writes an entry past {@link Fold.ENTRY} folds nothing and is answered as its refusal. */
   record(ops: readonly Op[], names: readonly number[]): EmbeddedInadmissibleError | undefined {
     const over = Fold.oversized(ops);
     if (over !== undefined) return over;
@@ -462,17 +449,9 @@ export class Fold {
     };
     this.#journal = journal;
     try {
-      if (this.content === "tree") {
-        const placed: ItemId[] = [];
-        for (const op of ops) this.#node(op, names, placed);
-        const deepest = this.#deepest(placed);
-        if (deepest > this.levels) {
-          this.#revert(journal, false);
-          return tooDeep(deepest, this.levels);
-        }
-      } else for (const op of ops) this.step(op, names);
+      for (const op of ops) this.step(op, names);
     } catch (error) {
-      this.#revert(journal, true);
+      this.#revert(journal);
       throw error;
     } finally {
       this.#journal = undefined;
@@ -490,18 +469,16 @@ export class Fold {
       throw new EmbeddedInvariantError(
         "sequence: a record put back that the fold holds no journal of",
       );
-    this.#revert(last, true);
+    this.#revert(last);
   }
 
   get #counts(): readonly number[] {
     return [this.#walked, this.#documents, ...this.#parts, this.#cycles, this.#climbed];
   }
 
-  /** Each document `journal` holds as it stood before its record, in place; and, `whole`, the
-   * documents its record read first held again as read and unwritten, and its counts undone. A
-   * record past {@link Depth} is put back in place alone, as Rust's port puts it back: the chunks
-   * it read stay written again. */
-  #revert(journal: Journal, whole: boolean): void {
+  /** Each document `journal` holds as it stood before its record, in place; the documents its
+   * record read first held again as read and unwritten; and its counts undone. */
+  #revert(journal: Journal): void {
     for (const [inc, was] of journal.chunks) {
       const held = this.#held.get(inc) ?? unread();
       held.text = was.text;
@@ -519,7 +496,6 @@ export class Fold {
     for (const number of journal.restocked) this.#restocked.delete(number);
     this.#kept = journal.kept;
     this.#met = journal.met;
-    if (!whole) return;
     for (const inc of this.#touched.splice(journal.touched)) {
       this.#seen.set(inc, this.#held.get(inc) ?? unread());
       this.#held.delete(inc);
@@ -549,8 +525,7 @@ export class Fold {
     this.#journal?.restocked.push(number);
   }
 
-  /** One op of a record by a call whose table `names` gives each place its index, in commit order;
-   * a tree's folds by its record. */
+  /** One op of a record by a call whose table `names` gives each place its index, in commit order. */
   step(op: Op, names: readonly number[]): void {
     if (this.content === "list") {
       this.#list(op, names);
@@ -560,8 +535,10 @@ export class Fold {
       this.#keyed(op);
       return;
     }
-    if (this.content === "tree")
-      throw new EmbeddedInvariantError("sequence: a tree's op folded outside its record");
+    if (this.content === "tree") {
+      this.#node(op, names);
+      return;
+    }
     if (this.content !== "text" && this.content !== "marks") unbuilt(this.content);
     switch (op.kind) {
       case "insert": {
@@ -938,14 +915,7 @@ export class Fold {
       then.parent.kind === "list" || node === undefined
         ? node
         : new Node(then.parent.kind === "under" ? then.parent.id : undefined);
-    const placed: ItemId[] = [];
-    if (!this.#seat(key.run, key.off, [item], hung, docs, placed)) return;
-    if (hung === undefined) {
-      out.push(...placed);
-      return;
-    }
-    this.#regrow(hung.parent, 0, 1, docs);
-    this.#arrived.push(item.id);
+    this.#seat(key.run, key.off, [item], hung, docs, out);
   }
 
   #list(op: Op, names: readonly number[]): void {
@@ -1014,21 +984,19 @@ export class Fold {
       this.#parts[doc[0] === "i" ? 0 : doc[0] === "c" || doc[0] === "s" ? 1 : 2] += 1;
   }
 
-  /** One op of a tree's record by a call whose table `names` gives each place its index;
-   * `placed` gathers the nodes it put or moved. */
-  #node(op: Op, names: readonly number[], placed: ItemId[]): void {
+  /** One op of a tree's record by a call whose table `names` gives each place its index. */
+  #node(op: Op, names: readonly number[]): void {
     const docs = new Set<Doc>();
     switch (op.kind) {
       case "nest": {
         const parent = op.parent?.resolved(names);
-        if (this.#standing(parent, docs))
-          this.#nest(parent, op.spans, op.items, names, placed, docs);
+        if (this.#standing(parent, docs)) this.#nest(parent, op.spans, op.items, names, docs);
         break;
       }
       case "hang": {
         const id = op.id.resolved(names);
         const span = op.spans[0] ?? unkeyed();
-        if (this.#hang(id, op.parent?.resolved(names), span, names, docs)) placed.push(id);
+        this.#hang(id, op.parent?.resolved(names), span, names, docs);
         break;
       }
       case "drop":
@@ -1052,7 +1020,7 @@ export class Fold {
               names,
               docs,
             );
-          else if (this.#hang(id, parent, span, names, docs)) placed.push(id);
+          else this.#hang(id, parent, span, names, docs);
         } else unkinded(this.content);
         break;
       }
@@ -1068,117 +1036,68 @@ export class Fold {
     this.#tally(docs);
   }
 
-  /** The deepest level a node of `placed` reaches with its subtree, of those that stand. */
-  #deepest(placed: readonly ItemId[]): number {
-    const docs = new Set<Doc>();
-    let deepest = 0;
-    for (const id of placed) {
-      const walk = this.#climb(id, undefined, docs);
-      if (walk !== undefined)
-        deepest = Math.max(deepest, walk[0] + this.#placed(id, docs).height - 1);
-    }
-    return deepest;
-  }
-
   /** Whether `parent` stands, a root always. */
   #standing(parent: ItemId | undefined, docs: Set<Doc>): boolean {
     return parent === undefined || this.#climb(parent, undefined, docs) !== undefined;
   }
 
-  /** The walk from `id` to its root: its level, a root's 1, and whether `under` stands on the way,
-   * `id` included; none when a node on the way holds no entry. */
-  #climb(
-    id: ItemId,
-    under: ItemId | undefined,
-    docs: Set<Doc>,
-  ): readonly [number, boolean] | undefined {
+  /** The walk from `id` to its root: whether `under` stands on the way, `id` included; none when a
+   * node on the way holds no entry. */
+  #climb(id: ItemId, under: ItemId | undefined, docs: Set<Doc>): boolean | undefined {
     let at: ItemId | undefined = id;
-    let level = 0;
     let met = false;
     while (at !== undefined) {
       met ||= under?.name === at.name;
       const entry = this.#shelf(at, docs).get(at);
       if (entry === undefined) return undefined;
       at = (entry.node ?? unnoded()).parent;
-      level += 1;
       this.#climbed += 1;
     }
-    return [level, met];
+    return met;
   }
 
-  #placed(id: ItemId, docs: Set<Doc>): Node {
-    return (this.#shelf(id, docs).get(id)?.node ?? unnoded()).clone();
-  }
-
-  /** Nodes under `parent` at the keys `spans` name, each counted a leaf at its parent. */
+  /** Nodes under `parent` at the keys `spans` name. */
   #nest(
     parent: ItemId | undefined,
     spans: readonly Span[],
     items: readonly Item[],
     names: readonly number[],
-    placed: ItemId[],
     docs: Set<Doc>,
   ): void {
-    for (const id of this.#put(spans, items, names, new Node(parent), docs)) {
-      this.#regrow(parent, 0, 1, docs);
-      placed.push(id);
-    }
-    placed.push(...this.#arrived);
-    this.#arrived = [];
+    this.#put(spans, items, names, new Node(parent), docs);
   }
 
   /** A move of `id` under `parent` to the key `span` names: no work when the node or its new
-   * parent does not stand, or the parent stands under the node. Answers whether it moved. */
+   * parent does not stand, or the parent stands under the node. */
   #hang(
     id: ItemId,
     parent: ItemId | undefined,
     span: Span,
     names: readonly number[],
     docs: Set<Doc>,
-  ): boolean {
-    if (this.#climb(id, undefined, docs) === undefined) return false;
+  ): void {
+    if (this.#climb(id, undefined, docs) === undefined) return;
     if (parent !== undefined) {
-      const walk = this.#climb(parent, id, docs);
-      if (walk === undefined) return false;
-      if (walk[1]) {
+      const under = this.#climb(parent, id, docs);
+      if (under === undefined) return;
+      if (under) {
         this.#cycles += 1;
-        return false;
+        return;
       }
     }
-    const node = this.#placed(id, docs);
-    if (!this.#moved(id, span, names, docs)) return false;
+    if (!this.#moved(id, span, names, docs)) return;
     const moved = this.#entry(id, docs).get(id)?.node;
     if (moved !== undefined) moved.parent = parent;
-    const height = node.height;
-    this.#regrow(node.parent, height, 0, docs);
-    this.#regrow(parent, 0, height, docs);
-    return true;
   }
 
   /** A drop of `id` when it stands: its item taken and its entry removed, its subtree retracted
    * with it. */
   #prune(id: ItemId, docs: Set<Doc>): void {
     if (this.#climb(id, undefined, docs) === undefined) return;
-    const node = this.#placed(id, docs);
     const key = this.#locate(id, docs);
     if (key === undefined) return;
     (this.#held.get(incOf(key.run)) ?? unread()).take(this.router, key);
     this.#entry(id, docs).remove(id);
-    this.#regrow(node.parent, node.height, 0, docs);
-  }
-
-  /** A child's height counted again at `parent`, from `was` to `now` (zero: none), and up its
-   * ancestors while a height changes. */
-  #regrow(parent: ItemId | undefined, was: number, now: number, docs: Set<Doc>): void {
-    let at = parent;
-    while (at !== undefined && was !== now) {
-      const node = this.#entry(at, docs).get(at)?.node;
-      if (node === undefined) return;
-      const before = node.height;
-      node.regrown(was, now);
-      [was, now] = [before, node.height];
-      at = node.parent;
-    }
   }
 
   /** `object` with `key` assigned `value`, or unset when there is none. */
@@ -1522,8 +1441,7 @@ export class Fold {
   }
 
   /** The ops that take a field of `kind`, its containers as `views` holds them, to `written`,
-   * minted under `author`'s `counter`, one entry a container they change; `levels` is a root
-   * tree's ({@link Depth}). */
+   * minted under `author`'s `counter`, one entry a container they change. */
   static diff(
     this: void,
     kind: Kind,
@@ -1531,7 +1449,6 @@ export class Fold {
     written: Value,
     author: Author,
     counter: Counter,
-    levels: number,
   ): Edited[] {
     const out: Edited[] = [];
     for (const address of Fold.addresses(kind)) {
@@ -1541,7 +1458,7 @@ export class Fold {
           ? written
           : (Fold.reached(written, address) ?? Schema.empty(inner) ?? null);
       const view = views.view(address);
-      const ops = Fold.ops(inner, view, now, author, counter, levels - address.length);
+      const ops = Fold.ops(inner, view, now, author, counter);
       const over = Fold.oversized(ops);
       if (over !== undefined) throw over;
       if (ops.length > 0) out.push({ address, ops });
@@ -1575,14 +1492,7 @@ export class Fold {
 
   /** One container's ops ({@link Diff}): a text's window deleted and inserted, a rich text's then
    * its marks, a list's and a tree's by `_id` or value, a keyed container's by key. */
-  static ops(
-    kind: Kind,
-    view: View,
-    written: Value,
-    author: Author,
-    counter: Counter,
-    levels: number,
-  ): Op[] {
+  static ops(kind: Kind, view: View, written: Value, author: Author, counter: Counter): Op[] {
     switch (kind.kind) {
       case "text": {
         if (typeof written !== "string")
@@ -1610,7 +1520,7 @@ export class Fold {
         const standing = Tree.render(view.chunks, view.ids);
         const ids = Fold.#named(standing.map((node) => node.item));
         const out = Fold.#nodes(Fold.#items(written, "a tree's value is an array"), ids);
-        return Tree.diff(standing, out, author, counter, view.router, levels);
+        return Tree.diff(standing, out, author, counter, view.router);
       }
       case "map":
       case "set":

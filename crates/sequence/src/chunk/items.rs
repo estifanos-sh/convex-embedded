@@ -13,7 +13,7 @@
 //! items     = (slot zig(counter) value)*        -- one a position, in key order
 //! ids       = bool(tree) uv(n) (slot zig(counter) uv(shared) uv(more) element* zig(offset) node?)*
 //!             uv(kept) (slot zig(counter) then)*
-//! node      = opt(slot zig(counter)) uv(k) u32(children)*  -- a tree's: its parent, its heights
+//! node      = opt(slot zig(counter))              -- a tree's: its parent
 //! then      = 0 | 1 run zig(offset) | 2 run zig(offset) opt(slot zig(counter))  -- a kept drop,
 //!             a list's kept move, a tree's with its parent
 //! directory = uv(n) (u32(chunk) slot zig(counter) u32(version) u32(entries))*
@@ -163,50 +163,17 @@ pub struct Placed {
     pub node: Option<Node>,
 }
 
-/// A tree node's place in its tree: its parent, none for a root, and how many of its live
-/// children stand at each height, a leaf's first.
+/// A tree node's place in its tree: its parent, none for a root.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Node {
     pub parent: Option<ItemId>,
-    pub heights: Vec<u32>,
 }
 
 impl Node {
-    /// One for a leaf, else one more than its tallest live child.
-    #[must_use]
-    pub fn height(&self) -> usize {
-        self.heights
-            .iter()
-            .rposition(|n| *n > 0)
-            .map_or(1, |at| at + 2)
-    }
-
-    /// A live child's height counted again, from `was` to `now`, zero meaning none.
-    pub fn regrown(&mut self, was: usize, now: usize) {
-        if let Some(n) = was.checked_sub(1).and_then(|at| self.heights.get_mut(at)) {
-            *n = n.saturating_sub(1);
-        }
-        if let Some(at) = now.checked_sub(1) {
-            if self.heights.len() <= at {
-                self.heights.resize(at + 1, 0);
-            }
-            if let Some(n) = self.heights.get_mut(at) {
-                *n += 1;
-            }
-        }
-        while self.heights.last() == Some(&0) {
-            self.heights.pop();
-        }
-    }
-
     fn write(&self, out: &mut Bytes) -> Result<(), Error> {
         out.bool(self.parent.is_some());
         if let Some(parent) = &self.parent {
             parent.write(out, Names::Indexed)?;
-        }
-        out.count(self.heights.len());
-        for n in &self.heights {
-            out.u32(*n);
         }
         Ok(())
     }
@@ -217,12 +184,7 @@ impl Node {
         } else {
             None
         };
-        let n = reader.count()?;
-        let mut heights = Vec::with_capacity(n);
-        for _ in 0..n {
-            heights.push(reader.u32()?);
-        }
-        Ok(Self { parent, heights })
+        Ok(Self { parent })
     }
 }
 

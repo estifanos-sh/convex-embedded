@@ -556,7 +556,9 @@ fn plain(value: &Value) -> Value {
         Value::Object(fields) => {
             let mut out = Object::with_capacity(fields.len());
             for (key, field) in fields.iter() {
-                if key != "_id" {
+                if key == "nodes" {
+                    out.insert(key, plain(&crate::nested::nested(field)));
+                } else if key != "_id" {
                     out.insert(key, plain(field));
                 }
             }
@@ -5056,12 +5058,13 @@ fn nested() -> bool {
     agreed
 }
 
-/// docs/spec/runtime/limits/fields.yaml, Depth
+/// docs/spec/runtime/limits/fields.yaml, Depth: a tree's nodes stand at one nesting however tall
+/// the tree, so a chain far past Convex's 16 levels is written, moved and read whole.
 fn deepest() -> Result<bool, Fail> {
     let tree = || Kind::Tree(Box::new(Kind::Map(Vec::new())));
-    let top = deep(tree(), None, 7, Fold::TOP)?;
-    let mapped = deep(schema(), Some("nodes"), 6, Fold::TOP)?;
-    let routed = deep(tree(), None, 6, Fold::TOP + 1)?;
+    let top = deep(tree(), None, 64, Fold::TOP)?;
+    let mapped = deep(schema(), Some("nodes"), 64, Fold::TOP)?;
+    let routed = deep(tree(), None, 64, Fold::TOP + 1)?;
     Ok(top && mapped && routed)
 }
 
@@ -5069,7 +5072,7 @@ fn deep(kind: Kind, under: Option<&str>, levels: usize, level: usize) -> Result<
     let fail = |error: sequence::Error| -> Fail { format!("{error:?}").into() };
     let writer = Writer::replica("fold deepest");
     let empty = || object(&[]);
-    let nodes = Value::Array((0..=levels).map(|_| empty()).collect());
+    let nodes = Value::Array((0..levels).map(|_| empty()).collect());
     let (written, path) = match under {
         Some(name) => (object(&[(name, nodes)]), vec![key(name)]),
         None => (nodes, Vec::new()),
@@ -5078,11 +5081,14 @@ fn deep(kind: Kind, under: Option<&str>, levels: usize, level: usize) -> Result<
     fold.write(None, (&writer, 1), (&writer, 7), &written)
         .map_err(fail)?;
     fold.settle(&writer, 1, 1).map_err(fail)?;
-    let value = fold.value(None).map_err(fail)?;
-    let tree = ids(under.map_or(Some(&value), |name| value.get(name)));
-    let hop = |fold: &mut Fold, counter: u64, id: Id, to: Id| {
+    let flat = fold.value(None).map_err(fail)?;
+    let tree = ids(under.map_or(Some(&flat), |name| flat.get(name)));
+    let mut counter = 1;
+    let mut moved = 0;
+    for pair in tree.windows(2) {
+        counter += 1;
         let frontier = fold.frontier();
-        fold.author(
+        let hopped = fold.author(
             Some(&frontier),
             (&writer, counter),
             (&writer, counter * 1000),
@@ -5091,30 +5097,30 @@ fn deep(kind: Kind, under: Option<&str>, levels: usize, level: usize) -> Result<
                 change: Change::Move {
                     from: None,
                     at: 1,
-                    to: Some(to),
+                    to: Some(pair[0]),
                     rank: 0,
-                    id,
+                    id: pair[1],
                 },
             }],
-        )
-    };
-    let mut counter = 1;
-    for pair in tree.windows(2).take(levels - 1) {
-        counter += 1;
-        hop(&mut fold, counter, pair[1], pair[0]).map_err(fail)?;
-        fold.settle(&writer, counter, counter).map_err(fail)?;
+        );
+        if hopped.is_ok() {
+            fold.settle(&writer, counter, counter).map_err(fail)?;
+            moved += 1;
+        }
     }
-    let before = fold.value(None).map_err(fail)?.encode();
-    let refused = matches!(
-        hop(&mut fold, counter + 1, tree[levels], tree[levels - 1]),
-        Err(sequence::Error::Limit(_))
-    );
-    let kept =
-        fold.value(None).map_err(fail)?.encode() == before && !fold.holds(&writer, counter + 1);
-    let agreed = refused && kept;
+    let chained = fold.value(None).map_err(fail)?;
+    let read = under.map_or(Some(&chained), |name| chained.get(name));
+    let parented = matches!(read, Some(Value::Array(nodes)) if nodes.len() == levels
+    && nodes.iter().zip(&tree).enumerate().all(|(at, (node, id))| {
+        node.get("_id") == Some(&Value::String(id.text()))
+            && node.get("parent")
+                == at.checked_sub(1).and_then(|above| tree.get(above)).map(|above| Value::String(above.text())).as_ref()
+    }));
+    let nesting = (flat.nesting(), chained.nesting());
+    let agreed = moved == levels - 1 && parented && nesting.0 == nesting.1;
     println!(
         "{}",
-        json!({ "deepest": levels, "under": under, "level": level, "refused": refused, "kept": kept, "agreed": agreed })
+        json!({ "deepest": levels, "under": under, "level": level, "moved": moved, "parented": parented, "nesting": [nesting.0, nesting.1], "agreed": agreed })
     );
     Ok(agreed)
 }

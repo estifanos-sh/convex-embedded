@@ -120,10 +120,7 @@ impl Field {
                     id: seeded(at),
                     run: Rc::clone(&run),
                     off: at,
-                    node: (content == Content::Tree).then_some(Node {
-                        parent: None,
-                        heights: Vec::new(),
-                    }),
+                    node: (content == Content::Tree).then_some(Node { parent: None }),
                 })
                 .collect();
             let (made, ids) =
@@ -162,8 +159,7 @@ impl Field {
             &self.maps,
             &mut self.store,
         )
-        .indexed(self.index.clone())
-        .levels(8);
+        .indexed(self.index.clone());
         for (names, ops) in records {
             if let Some(refused) = fold.record(ops, names).map_err(fault)? {
                 return Err(refused.to_string());

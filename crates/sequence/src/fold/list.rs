@@ -1284,19 +1284,6 @@ impl List {
         }
     }
 
-    /// docs/spec/fields/merge.yaml, Filter
-    /// docs/spec/runtime/limits/fields.yaml, Depth
-    pub(super) fn level(&self, item: &Id, work: &mut Work) -> usize {
-        let mut level = 0;
-        let mut at = self.current.get(item).and_then(|place| place.0);
-        while let Some(node) = at {
-            work.climbed += 1;
-            level += 1;
-            at = self.current.get(&node).and_then(|place| place.0);
-        }
-        level
-    }
-
     pub(super) fn overlay(&self, rows: &Rows, seen: &Seen, work: &mut Work) -> Overlay {
         let mut overlay = Overlay::default();
         if seen.whole() {

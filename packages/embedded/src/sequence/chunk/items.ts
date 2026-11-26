@@ -14,7 +14,7 @@
  * items     = (slot zig(counter) value)*        -- one a position, in key order
  * ids       = bool(tree) uv(n) (slot zig(counter) uv(shared) uv(more) element* zig(offset) node?)*
  *             uv(kept) (slot zig(counter) then)*
- * node      = opt(slot zig(counter)) uv(k) u32(children)*  -- a tree's: its parent, its heights
+ * node      = opt(slot zig(counter))              -- a tree's: its parent
  * then      = 0 | 1 run zig(offset) | 2 run zig(offset) opt(slot zig(counter))  -- a kept drop,
  *             a list's kept move, a tree's with its parent
  * directory = uv(n) (u32(chunk) slot zig(counter) u32(version) u32(entries))*
@@ -110,49 +110,21 @@ export class Items {
   }
 }
 
-/** A tree node's place in its tree: its parent, none for a root, and how many of its live
- * children stand at each height, a leaf's first. */
+/** A tree node's place in its tree: its parent, none for a root. */
 export class Node {
-  constructor(
-    public parent: ItemId | undefined,
-    public heights: number[] = [],
-  ) {}
-
-  /** One for a leaf, else one more than its tallest live child. */
-  get height(): number {
-    for (let at = this.heights.length - 1; at >= 0; at--)
-      if ((this.heights[at] ?? 0) > 0) return at + 2;
-    return 1;
-  }
-
-  /** A live child's height counted again, from `was` to `now`, zero meaning none. */
-  regrown(was: number, now: number): void {
-    const before = this.heights[was - 1];
-    if (was >= 1 && before !== undefined) this.heights[was - 1] = Math.max(before - 1, 0);
-    if (now >= 1) {
-      while (this.heights.length < now) this.heights.push(0);
-      this.heights[now - 1] = (this.heights[now - 1] ?? 0) + 1;
-    }
-    while (this.heights[this.heights.length - 1] === 0) this.heights.pop();
-  }
+  constructor(public parent: ItemId | undefined) {}
 
   clone(): Node {
-    return new Node(this.parent, [...this.heights]);
+    return new Node(this.parent);
   }
 
   write(out: Bytes): void {
     out.bool(this.parent !== undefined);
     this.parent?.write(out, INDEXED);
-    out.count(this.heights.length);
-    for (const n of this.heights) out.u32(n);
   }
 
   static read(this: void, reader: Reader): Node {
-    const parent = reader.bool() ? ItemId.read(reader, INDEXED) : undefined;
-    const n = reader.count();
-    const heights: number[] = [];
-    for (let at = 0; at < n; at++) heights.push(reader.u32());
-    return new Node(parent, heights);
+    return new Node(reader.bool() ? ItemId.read(reader, INDEXED) : undefined);
   }
 }
 

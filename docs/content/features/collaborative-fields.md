@@ -45,7 +45,8 @@ write an item without `_id` to add it, leave one out to remove it, and reorder t
 
 A tree is one array, read in pre-order: each node names its parent's `_id` as `parent`, a root
 names none. A write names a parent the same way, or by the parent's index in the written array when
-the parent is new in the same write, so a tree has no depth of its own to limit:
+the parent is new in the same write. A write may list its nodes in any order, siblings keeping the
+order written, and a tree has no depth of its own to limit:
 
 ```ts
 await ctx.db.patch(id, {

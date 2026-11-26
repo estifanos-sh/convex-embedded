@@ -1,13 +1,13 @@
 /**
  * The TypeScript half of the trees' parity (`crates/bench/src/merge/chunk/trees.rs` is the Rust
  * half, the same harness): a deployment folding rows of tree ops into a router of key chunks under
- * an id index whose entries hold each node's parent and its children's heights, and devices that
+ * an id index whose entries hold each node's parent, and devices that
  * author every change as a whole-tree write diffed against their view: the same fold, run over the
  * head they last received and their own pending records, so a device mirrors every revert and
  * flip. Every node's value carries a unique identity. The oracle applies each record in commit
  * order by the rules alone, over plain maps: the last committed move stands, a move under the
  * node's own subtree is no work, a drop retracts the subtree, an op on a retracted node is no
- * work, and a record that leaves a node it placed past the tree's levels is undone whole. At every
+ * work, and no record is undone for its depth (docs/spec/runtime/limits/fields.yaml, Depth). At every
  * fold: each standing node once, none lost or extra, its parent, key and value as the oracle's,
  * and the fold's flips the oracle's. Every line must match the Rust core's.
  */
@@ -93,14 +93,6 @@ const seeded = (n: number, per: number, bound: Bound, levels: number, random: Ra
     chunks.push(Chunk.list(inc, new Text([new Seg(run, 0, group.length, "")]), items));
   }
   if (chunks.length === 0) chunks.push(Chunk.list(1, new Text(), []));
-  const heights = Array.from({ length: n }, () => 1);
-  for (let at = n - 1; at >= 0; at--) {
-    const height = heights[at] ?? 1;
-    const parent = parents[at];
-    if (parent === undefined) continue;
-    entries[parent]?.node?.regrown(0, height);
-    heights[parent] = Math.max(heights[parent] ?? 1, height + 1);
-  }
   const next = { inc: chunks.length };
   const [index, ids] = List.index(entries, bound, next, 0, new ItemId(DEPLOYMENT, 0));
   const store = new Store();
@@ -130,14 +122,13 @@ class Field {
   constructor(
     parts: Parts,
     readonly bound: Bound,
-    readonly levels: number,
   ) {
     ({ router: this.router, store: this.store, maps: this.maps, index: this.index } = parts);
     this.next = parts.next;
   }
 
   static plant(this: void, n: number, bound: Bound, levels: number, random: Random): Field {
-    return new Field(seeded(n, NONE, bound, levels, random), bound, levels);
+    return new Field(seeded(n, NONE, bound, levels, random), bound);
   }
 
   clone(): Field {
@@ -153,7 +144,6 @@ class Field {
         next: { inc: this.next.inc },
       },
       this.bound,
-      this.levels,
     );
     out.version = this.version;
     return out;
@@ -165,14 +155,7 @@ class Field {
     records: readonly (readonly [number, readonly Op[]])[],
     bound: Bound | undefined,
   ): boolean[] {
-    const fold = new Fold(
-      "tree",
-      this.router.clone(),
-      this.maps,
-      this.store,
-      this.index.clone(),
-      this.levels,
-    );
+    const fold = new Fold("tree", this.router.clone(), this.maps, this.store, this.index.clone());
     const flipped: boolean[] = [];
     for (const [own, ops] of records) {
       this.ops += ops.length;
@@ -314,20 +297,6 @@ interface Held {
   readonly value: Value;
 }
 
-/** The ids an op may change: its nodes, its node and nothing else. */
-const touched = (op: Op, own: number): ItemId[] => {
-  switch (op.kind) {
-    case "nest":
-      return op.items.map((item) => item.id.resolved([own]));
-    case "hang":
-    case "drop":
-    case "set":
-      return [op.id.resolved([own])];
-    default:
-      return [];
-  }
-};
-
 class Oracle {
   readonly nodes = new Map<string, Held>();
   readonly #children = new Map<string, Set<string>>();
@@ -386,35 +355,13 @@ class Oracle {
     return false;
   }
 
-  height(name: string): number {
-    let tallest = 0;
-    for (const kid of this.#children.get(name) ?? []) tallest = Math.max(tallest, this.height(kid));
-    return 1 + tallest;
+  /** One record in commit order: whether it was undone, which no record is. */
+  record(ops: readonly Op[], own: number): boolean {
+    for (const op of ops) this.apply(op, own);
+    return false;
   }
 
-  /** One record in commit order: whether it was undone for a node past `levels`. */
-  record(ops: readonly Op[], own: number, levels: number): boolean {
-    const before = ops
-      .flatMap((op) => touched(op, own))
-      .map((id) => [id, this.nodes.get(id.name)] as const);
-    const absent = this.absent;
-    const placed: ItemId[] = [];
-    for (const op of ops) this.apply(op, own, placed);
-    let deepest = 0;
-    for (const id of placed) {
-      const level = this.level(id.name);
-      if (level !== undefined) deepest = Math.max(deepest, level + this.height(id.name) - 1);
-    }
-    if (deepest <= levels) return false;
-    for (const [id, held] of before.reverse()) {
-      if (held === undefined) this.remove(id);
-      else this.place(id, held);
-    }
-    this.absent = absent;
-    return true;
-  }
-
-  apply(op: Op, own: number, placed: ItemId[]): void {
+  apply(op: Op, own: number): void {
     switch (op.kind) {
       case "nest": {
         const parent = op.parent?.resolved([own]);
@@ -431,7 +378,6 @@ class Oracle {
             next += 1;
             const id = item.id.resolved([own]);
             this.place(id, { parent, run, off: span.off + at, value: item.value });
-            placed.push(id);
           }
         }
         return;
@@ -458,7 +404,6 @@ class Oracle {
           off: span.off,
           value: held.value,
         });
-        placed.push(id);
         return;
       }
       case "drop": {
@@ -555,7 +500,7 @@ class World {
         const kind = op.kind === "nest" ? 0 : op.kind === "hang" ? 1 : op.kind === "drop" ? 2 : 3;
         this.kinds[kind] = (this.kinds[kind] ?? 0) + 1;
       }
-      expected.push(this.oracle.record(rec.ops, own, this.tree.levels));
+      expected.push(this.oracle.record(rec.ops, own));
     });
     const flipped = this.tree.fold(
       rows.map((rec, at) => [owns[at] ?? 0, rec.ops] as const),
@@ -745,7 +690,6 @@ class Dev {
         Author.device(this.own),
         this.counter,
         view.router,
-        view.levels,
       );
     } catch (error) {
       if (!(error instanceof EmbeddedInadmissibleError)) throw error;

@@ -61,8 +61,6 @@ export class Part {
     readonly address: Address,
     readonly container: Container,
     private readonly maps: KeyMaps,
-    /** A tree's levels at this address, {@link Fold}'s. */
-    private readonly levels: number,
   ) {
     this.#before = container.router.clone();
     this.#fold = this.#open();
@@ -80,7 +78,6 @@ export class Part {
       this.maps,
       container.reader,
       container.index.clone(),
-      this.levels,
       container.directory.clone(),
       container.kind,
     );

@@ -16,13 +16,12 @@ import type { Standing, Written } from "../../sequence/chunk/tree";
 import { Values } from "../../sequence/values";
 import type { Diff } from "../../../../../docs/spec/fields/kinds.yaml";
 
-/** A node of the head's value: its id's text, its value without `_id` and `parent`, its place in
- * pre-order and its level. */
+/** A node of the head's value: its id's text, its value without `_id` and `parent`, and its place
+ * in pre-order. */
 interface Was {
   readonly id: string;
   readonly value: Value;
   readonly at: number;
-  readonly level: number;
 }
 
 /** A node of the handler's value: the id its `_id` names (none for a new node), its value
@@ -80,7 +79,6 @@ export class Subtrees {
         key: placed.key,
         item: { id, value: was.value },
         parent: placed.node?.parent,
-        level: was.level,
       });
     }
     return out;
@@ -143,8 +141,7 @@ export class Subtrees {
       if (fields === undefined || typeof id !== "string")
         throw new EmbeddedInvariantError("chunked: a tree's node with no _id");
       const parent = typeof fields.parent === "string" ? fields.parent : ROOT;
-      const level = parent === ROOT ? 1 : (this.#was.get(parent)?.level ?? 0) + 1;
-      this.#was.set(id, { id, value: Subtrees.#own(fields), at: this.#was.size, level });
+      this.#was.set(id, { id, value: Subtrees.#own(fields), at: this.#was.size });
       const siblings = this.#under.get(parent);
       if (siblings === undefined) this.#under.set(parent, [id]);
       else siblings.push(id);

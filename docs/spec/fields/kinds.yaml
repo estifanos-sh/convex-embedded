@@ -38,10 +38,11 @@ Diff:
     - `list` (an array of objects): identity by reserved `_id`: a new item placed after its
       predecessor (else first), a dropped one retracted, only items outside the base's longest
       ordered run moved (O(n log n)); other keys as a map.
-    - `tree` (an array of objects in pre-order, each naming its `parent` by `_id`, or by its index
-      in the write for a parent new in it, a root naming none; a `parent` naming no node of the
-      write, the node itself, or a cycle is refused as an invalid argument): the list law per
-      sibling array; a changed parent is a move, a dropped `_id` retracts its subtree.
+    - `tree` (an array of objects, read in pre-order and written in any order, each naming its
+      `parent` by `_id`, or by its index in the write for a parent new in it, a root naming none,
+      siblings in the write's order; a `parent` naming no node of the write, the node itself, or a
+      cycle is refused as an invalid argument): the list law per sibling array; a changed parent is
+      a move, a dropped `_id` retracts its subtree.
   from: [Plain]
   checked: [structured, plain, kinds]
 

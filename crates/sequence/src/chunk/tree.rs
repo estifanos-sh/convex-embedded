@@ -24,14 +24,12 @@ use super::op::Op;
 use super::router::Router;
 use super::text::{Span, count};
 
-/// One node of a tree as it renders: its key, its item, its parent (none: a root) and its level
-/// (a root's 1).
+/// One node of a tree as it renders: its key, its item and its parent (none: a root).
 #[derive(Clone, Debug)]
 pub struct Standing<'a> {
     pub key: Span,
     pub item: &'a Item,
     pub parent: Option<ItemId>,
-    pub level: usize,
 }
 
 /// One node of a whole-tree write, in pre-order: the id it was read with (none for a new node),
@@ -68,14 +66,14 @@ pub fn render<'a>(chunks: &[&'a Chunk], ids: &[&Ids]) -> Result<Vec<Standing<'a>
         children.entry(*parent).or_default().push(at);
     }
     let mut out = Vec::with_capacity(keyed.len());
-    let mut stack: Vec<(usize, usize)> = Vec::new();
-    let push = |stack: &mut Vec<(usize, usize)>, parent: Option<ItemId>, level: usize| {
+    let mut stack: Vec<usize> = Vec::new();
+    let push = |stack: &mut Vec<usize>, parent: Option<ItemId>| {
         if let Some(kids) = children.get(&parent) {
-            stack.extend(kids.iter().rev().map(|at| (*at, level)));
+            stack.extend(kids.iter().rev());
         }
     };
-    push(&mut stack, None, 1);
-    while let Some((at, level)) = stack.pop() {
+    push(&mut stack, None);
+    while let Some(at) = stack.pop() {
         let Some((key, item)) = keyed.get(at) else {
             continue;
         };
@@ -83,29 +81,8 @@ pub fn render<'a>(chunks: &[&'a Chunk], ids: &[&Ids]) -> Result<Vec<Standing<'a>
             key: key.clone(),
             item,
             parent: parents.get(&item.id).copied().flatten(),
-            level,
         });
-        push(&mut stack, Some(item.id), level + 1);
-    }
-    Ok(out)
-}
-
-/// Each written node's level, a root's 1: refused when a node comes before its parent, and past
-/// `levels` as `limitExceeded` (docs/spec/runtime/limits/fields.yaml, Depth).
-fn leveled(written: &[Written], levels: usize) -> Result<Vec<usize>, Error> {
-    let mut out: Vec<usize> = Vec::with_capacity(written.len());
-    for (at, each) in written.iter().enumerate() {
-        let level = match each.parent {
-            None => 1,
-            Some(parent) if parent < at => out.get(parent).map_or(1, |level| level + 1),
-            Some(_) => return Err(Error::invalid("a tree's node written before its parent")),
-        };
-        if level > levels {
-            return Err(Error::limit(format!(
-                "a tree written {level} levels deep, past its {levels}"
-            )));
-        }
-        out.push(level);
+        push(&mut stack, Some(item.id));
     }
     Ok(out)
 }
@@ -119,9 +96,7 @@ pub fn diff(
     author: Author,
     counter: &mut i64,
     router: &Router,
-    levels: usize,
 ) -> Result<Vec<Op>, Error> {
-    leveled(written, levels)?;
     let mut at: FxHashMap<ItemId, usize> = FxHashMap::default();
     for (index, node) in view.iter().enumerate() {
         at.insert(node.item.id, index);

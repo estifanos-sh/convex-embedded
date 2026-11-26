@@ -151,7 +151,6 @@ class Container {
       new KeyMaps(),
       this.store,
       undefined,
-      0,
       this.directory.clone(),
       this.kind,
     );

@@ -43,7 +43,7 @@ import { Nested } from "./nested";
 /** Small, so chunks re-key and split and keyed chunks split. */
 const BOUND: Bound = { bytes: 160, chars: 24, runs: Fold.RUNS };
 
-/** A tree's levels at a document's top key (docs/spec/runtime/limits/fields.yaml, Depth). */
+/** The tallest tree the gate writes at a document's top key. */
 const LEVELS = 7;
 
 const ALPHABET = ["a", "b", "c", "é", "😀"] as const;
@@ -170,10 +170,7 @@ class Container {
   version = 1;
   refused = 0;
 
-  constructor(
-    readonly kind: Kind,
-    readonly levels: number,
-  ) {
+  constructor(readonly kind: Kind) {
     const content = Fold.content(kind);
     this.router = new Router(content === "keyed" ? [] : [{ inc: 1, version: 0, chars: 0 }]);
     if (content === "text" || content === "marks")
@@ -208,7 +205,6 @@ class Container {
       this.maps,
       this.store,
       this.index.clone(),
-      this.levels,
       this.directory.clone(),
       this.kind,
     );
@@ -258,10 +254,7 @@ class Field implements Views {
 
   constructor(readonly kind: Kind) {
     for (const address of Fold.addresses(kind))
-      this.containers.set(
-        address.join("\u0000"),
-        new Container(kindAt(kind, address), LEVELS - address.length),
-      );
+      this.containers.set(address.join("\u0000"), new Container(kindAt(kind, address)));
   }
 
   view(address: Address): View {
@@ -558,7 +551,7 @@ const search = (config: Config, seeds: number): Record<string, unknown> => {
           const written = write(config.name, random, copy(head), fresh);
           const author = Author.device(writer + 1);
           const counter = counters[writer] ?? { next: 0 };
-          const edited = Fold.diff(kind, field, written, author, counter, LEVELS);
+          const edited = Fold.diff(kind, field, written, author, counter);
           edits += 1;
           records.push([writer + 1, edited, written]);
         }

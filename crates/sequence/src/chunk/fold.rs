@@ -19,7 +19,7 @@ use value::{Object, Value};
 
 use crate::error::Error;
 
-use super::codec::{Chunk, Patch};
+use super::codec::Chunk;
 use super::directory::Seats;
 use super::items::{Hung, Ids, Index, Item, ItemId, Items, Kept, Node, Placed, Shelf, Then};
 use super::key::{El, Inc, Key, Run, author, resolve};
@@ -74,15 +74,6 @@ fn unkinded(content: Content) -> Error {
 #[inline(never)]
 fn unindexed() -> Error {
     Error::mismatch("a container with no id index")
-}
-
-#[cold]
-#[optimize(size)]
-#[inline(never)]
-fn too_deep(deepest: usize, levels: usize) -> Error {
-    Error::limit(format!(
-        "a tree's node {deepest} levels deep, past its {levels}"
-    ))
 }
 
 #[cold]
@@ -424,21 +415,13 @@ pub struct Returned {
     pub steps: Vec<Vec<Stood>>,
 }
 
-/// What a record of a tree changed, as it stood before, so a record past Depth is put back whole:
-/// each change of a chunk in order, and each item's entry and what was kept for it before the
-/// record first changed them, by the index chunk that holds them.
+/// What a journaled record changed, as it stood before.
 #[derive(Default)]
 struct Journal {
-    patches: Vec<Patch>,
     /// A text's chunks as they stood before the record first changed each.
     chunks: FxHashMap<Inc, Chunk>,
     /// A keyed container's entries each op replaced or removed, as they stood, an op to a step.
     stood: Vec<Vec<Stood>>,
-    entries: Vec<(Inc, ItemId, Option<Placed>, Option<Kept>)>,
-    named: FxHashSet<ItemId>,
-    changed: Vec<Inc>,
-    kept: usize,
-    met: usize,
 }
 
 pub struct Fold<'a> {
@@ -458,8 +441,6 @@ pub struct Fold<'a> {
     changed: FxHashSet<Inc>,
     documents: usize,
     parts: [usize; 3],
-    /// A tree's levels (docs/spec/runtime/limits/fields.yaml, Depth), and the record it folds.
-    levels: usize,
     journal: Option<Journal>,
     cycles: usize,
     climbed: usize,
@@ -484,8 +465,6 @@ pub struct Fold<'a> {
     marked: usize,
     kept: usize,
     met: usize,
-    /// A tree's nodes a put placed under the parent an ahead move named, for its record's Depth.
-    arrived: Vec<ItemId>,
     #[cfg(feature = "bench")]
     acyclic: bool,
 }
@@ -513,7 +492,6 @@ impl<'a> Fold<'a> {
             changed: FxHashSet::default(),
             documents: 0,
             parts: [0; 3],
-            levels: 0,
             journal: None,
             cycles: 0,
             climbed: 0,
@@ -530,7 +508,6 @@ impl<'a> Fold<'a> {
             marked: 0,
             kept: 0,
             met: 0,
-            arrived: Vec::new(),
             #[cfg(feature = "bench")]
             acyclic: true,
         }
@@ -593,13 +570,6 @@ impl<'a> Fold<'a> {
         if self.trace.is_some() {
             self.named.push(name, touch);
         }
-    }
-
-    /// The fold of a tree of at most `levels` levels.
-    #[must_use]
-    pub const fn levels(mut self, levels: usize) -> Self {
-        self.levels = levels;
-        self
     }
 
     /// The fold of a tree without the cycle rule: the control that shows the tree search sees
@@ -728,57 +698,16 @@ impl<'a> Fold<'a> {
         self.maps.current(&span, u32::MAX, &mut self.translated)
     }
 
-    /// One record by a call whose table `names` gives each place its index, in commit order. One that writes an entry past
-    /// [`ENTRY`] folds nothing and is answered as its refusal. A tree's record folds all or
-    /// nothing: one that leaves a node it placed past the tree's levels is put back whole and
-    /// answered as its refusal (docs/spec/runtime/limits/fields.yaml, Depth).
+    /// One record by a call whose table `names` gives each place its index, in commit order. One
+    /// that writes an entry past [`ENTRY`] folds nothing and is answered as its refusal.
     pub fn record(&mut self, ops: &[Op], names: &[u32]) -> Result<Option<Error>, Error> {
         if let Some(over) = oversized(ops) {
             return Ok(Some(over));
         }
-        if self.content != Content::Tree {
-            for op in ops {
-                self.step(op, names)?;
-            }
-            return Ok(None);
-        }
-        self.journal = Some(Journal {
-            kept: self.kept,
-            met: self.met,
-            ..Journal::default()
-        });
-        let mut placed = Vec::new();
         for op in ops {
-            self.node(op, names, &mut placed)?;
+            self.step(op, names)?;
         }
-        let deepest = self.deepest(&placed)?;
-        let journal = self.journal.take().unwrap_or_default();
-        if deepest <= self.levels {
-            return Ok(None);
-        }
-        for patch in journal.patches.into_iter().rev() {
-            self.held
-                .get_mut(&patch.inc())
-                .ok_or_else(unread)?
-                .revert(patch)?;
-        }
-        for (number, id, placed, kept) in journal.entries {
-            let ids = self.ids.get_mut(&number).ok_or_else(unread)?;
-            match placed {
-                Some(placed) => ids.set(placed),
-                None => ids.remove(&id),
-            }
-            match kept {
-                Some(kept) => ids.keep(kept),
-                None => drop(ids.met(&id)),
-            }
-        }
-        self.kept = journal.kept;
-        self.met = journal.met;
-        for number in journal.changed {
-            self.changed.remove(&number);
-        }
-        Ok(Some(too_deep(deepest, self.levels)))
+        Ok(None)
     }
 
     /// One record of a text or keyed container folded as [`Fold::record`] folds it, answered
@@ -829,9 +758,7 @@ impl<'a> Fold<'a> {
             return Ok((None, kept));
         };
         let chunk = self.held.get_mut(&inc_of(&key.run)?).ok_or_else(unread)?;
-        let item = chunk
-            .item(&self.router, &key, None)?
-            .map(|item| item.clone());
+        let item = chunk.item(&self.router, &key)?.map(|item| item.clone());
         Ok((item.map(|item| Standing { key, item, parent }), kept))
     }
 
@@ -854,7 +781,7 @@ impl<'a> Fold<'a> {
             return self.entry_op(op);
         }
         if self.content == Content::Tree {
-            return Err(Error::mismatch("a tree's op folded outside its record"));
+            return self.node(op, names);
         }
         if !matches!(self.content, Content::Text | Content::Marks) {
             return Err(unbuilt(self.content));
@@ -1014,24 +941,13 @@ impl<'a> Fold<'a> {
     /// The index chunk that holds `id`'s entry, read once a fold, marked to be written again.
     fn entry(&mut self, id: &ItemId, docs: &mut FxHashSet<Doc>) -> Result<&mut Ids, Error> {
         let number = self.index.find(id)?;
-        if self.changed.insert(number)
-            && let Some(journal) = self.journal.as_mut()
-        {
-            journal.changed.push(number);
-        }
+        self.changed.insert(number);
         self.shelf(id, docs)?;
         self.trace(Doc::Item(*id));
         let ids = self
             .ids
             .get_mut(&number)
             .ok_or_else(|| Error::mismatch("an index chunk the fold read"))?;
-        if let Some(journal) = self.journal.as_mut()
-            && journal.named.insert(*id)
-        {
-            journal
-                .entries
-                .push((number, *id, ids.get(id).cloned(), ids.awaits(id).cloned()));
-        }
         Ok(ids)
     }
 
@@ -1105,8 +1021,7 @@ impl<'a> Fold<'a> {
             let held = self.held.get(&into).ok_or_else(unread)?;
             if held.text.held(&self.router, &to)?.pieces.is_empty() {
                 let from = self.held.get_mut(&inc_of(&key.run)?).ok_or_else(unread)?;
-                let journal = self.journal.as_mut().map(|journal| &mut journal.patches);
-                if let Some(item) = from.take(&self.router, &key, journal)? {
+                if let Some(item) = from.take(&self.router, &key)? {
                     let keys = Seg {
                         run: Run::clone(&to.run),
                         off: to.off,
@@ -1114,8 +1029,7 @@ impl<'a> Fold<'a> {
                         text: String::new(),
                     };
                     let chunk = self.held.get_mut(&into).ok_or_else(unread)?;
-                    let journal = self.journal.as_mut().map(|journal| &mut journal.patches);
-                    chunk.put(&self.router, keys, vec![item], journal)?;
+                    chunk.put(&self.router, keys, vec![item])?;
                     let ids = self.entry(id, docs)?;
                     let node = ids.get(id).and_then(|placed| placed.node.clone());
                     ids.set(Placed {
@@ -1243,8 +1157,7 @@ impl<'a> Fold<'a> {
             )]
             let ids: Vec<ItemId> = group.iter().map(|item| item.id).collect();
             let from = keys.off;
-            let journal = self.journal.as_mut().map(|journal| &mut journal.patches);
-            if !chunk.put(&self.router, keys, group, journal)? {
+            if !chunk.put(&self.router, keys, group)? {
                 continue;
             }
             any = true;
@@ -1308,33 +1221,12 @@ impl<'a> Fold<'a> {
         }
         let hung = match (parent, node) {
             (Hung::List, _) | (_, None) => node.cloned(),
-            (Hung::Root, Some(_)) => Some(Node {
-                parent: None,
-                heights: Vec::new(),
-            }),
+            (Hung::Root, Some(_)) => Some(Node { parent: None }),
             (Hung::Under(parent), Some(_)) => Some(Node {
                 parent: Some(parent),
-                heights: Vec::new(),
             }),
         };
-        let id = item.id;
-        let mut placed = Vec::new();
-        if self.seat(
-            &key.run,
-            key.off,
-            vec![item],
-            hung.as_ref(),
-            docs,
-            &mut placed,
-        )? {
-            match hung {
-                Some(hung) => {
-                    self.regrow(hung.parent, 0, 1, docs)?;
-                    self.arrived.push(id);
-                }
-                None => out.extend(placed),
-            }
-        }
+        self.seat(&key.run, key.off, vec![item], hung.as_ref(), docs, out)?;
         Ok(())
     }
 
@@ -1348,8 +1240,7 @@ impl<'a> Fold<'a> {
                 let id = id.resolved(names)?;
                 if let Some(key) = self.locate(&id, &mut docs)? {
                     let chunk = self.held.get_mut(&inc_of(&key.run)?).ok_or_else(unread)?;
-                    let journal = self.journal.as_mut().map(|journal| &mut journal.patches);
-                    chunk.take(&self.router, &key, journal)?;
+                    chunk.take(&self.router, &key)?;
                     self.entry(&id, &mut docs)?.remove(&id);
                 }
             }
@@ -1364,8 +1255,7 @@ impl<'a> Fold<'a> {
                     let id = id.resolved(names)?;
                     if let Some(key) = self.locate(&id, &mut docs)? {
                         let chunk = self.held.get_mut(&inc_of(&key.run)?).ok_or_else(unread)?;
-                        let journal = self.journal.as_mut().map(|journal| &mut journal.patches);
-                        chunk.take(&self.router, &key, journal)?;
+                        chunk.take(&self.router, &key)?;
                         self.entry(&id, &mut docs)?.remove(&id);
                     } else {
                         self.keep(&id, Then::Drop, &mut docs)?;
@@ -1405,8 +1295,7 @@ impl<'a> Fold<'a> {
     ) -> Result<(), Error> {
         if let Some(at) = self.locate(id, docs)? {
             let chunk = self.held.get_mut(&inc_of(&at.run)?).ok_or_else(unread)?;
-            let journal = self.journal.as_mut().map(|journal| &mut journal.patches);
-            if let Some(item) = chunk.item(&self.router, &at, journal)? {
+            if let Some(item) = chunk.item(&self.router, &at)? {
                 let Value::Object(object) = &mut item.value else {
                     return Err(Error::mismatch("a set on an item that is not an object"));
                 };
@@ -2035,15 +1924,13 @@ fn shown(item: &Item, parent: Option<ItemId>) -> Result<Value, Error> {
 }
 
 /// The ops that take a field of `kind`, its containers as `views` holds them, to `written`,
-/// minted under `author`'s `counter`, one entry a container they change; `levels` is a root
-/// tree's (docs/spec/runtime/limits/fields.yaml, Depth).
+/// minted under `author`'s `counter`, one entry a container they change.
 pub fn diff(
     kind: &Kind,
     views: &dyn Views,
     written: &Value,
     author: super::key::Author,
     counter: &mut i64,
-    levels: usize,
 ) -> Result<Vec<Edited>, Error> {
     let mut out = Vec::new();
     for address in addresses(kind) {
@@ -2058,14 +1945,7 @@ pub fn diff(
             &empty
         };
         let view = views.view(&address)?;
-        let ops = ops_of(
-            inner,
-            &view,
-            now,
-            author,
-            counter,
-            levels.saturating_sub(address.len()),
-        )?;
+        let ops = ops_of(inner, &view, now, author, counter)?;
         if let Some(over) = oversized(&ops) {
             return Err(over);
         }
@@ -2128,7 +2008,6 @@ fn ops_of(
     written: &Value,
     author: super::key::Author,
     counter: &mut i64,
-    levels: usize,
 ) -> Result<Vec<Op>, Error> {
     match kind {
         Kind::Text => {
@@ -2173,7 +2052,7 @@ fn ops_of(
             let standing = tree::render(view.chunks, view.ids)?;
             let ids = named(standing.iter().map(|node| node.item));
             let out = nodes(items(written, "a tree's value is an array")?, &ids)?;
-            tree::diff(&standing, &out, author, counter, view.router, levels)
+            tree::diff(&standing, &out, author, counter, view.router)
         }
         Kind::Map(_) | Kind::Set | Kind::Count | Kind::Cell => {
             super::keyed::diff(kind, view.slots, written)

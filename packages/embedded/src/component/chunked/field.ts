@@ -55,9 +55,6 @@ import type { Applied } from "../../../../../docs/spec/fields/log.yaml";
  * as `own` sorts (`sequence/chunk/key.ts`, Who), and the same for every reader. */
 export const PENDING = 2 ** 30;
 
-/** {@link Depth}: a tree at a document's top key holds 7 levels of nodes. */
-const LEVELS = 7;
-
 const incOf = (run: Run): Inc => {
   const first = run[0];
   if (first?.kind !== "inc") throw new EmbeddedInvariantError("chunked: a key with no incarnation");
@@ -179,10 +176,7 @@ export class Field {
               );
       if (container === undefined)
         throw new EmbeddedInvariantError("chunked: a nested container its control lacks");
-      this.#parts.set(
-        named(address),
-        new Part(address, container, this.#maps, LEVELS - address.length),
-      );
+      this.#parts.set(named(address), new Part(address, container, this.#maps));
     }
     this.#root = this.#part([]);
     this.bytes = control.bytes;
@@ -550,7 +544,7 @@ export class Field {
   /** The ops that take `S`, every document read, to `written`, minted under `author`'s
    * `counter`. */
   diff(written: Value, author: Author, counter: { next: number }): Edited[] {
-    return Fold.diff(this.kind, this.#views, written, author, counter, LEVELS);
+    return Fold.diff(this.kind, this.#views, written, author, counter);
   }
 
   /** {@link Field.adopted}'s writer, when the value is not the chunks'. */
@@ -760,7 +754,6 @@ export class Field {
   ): Promise<Op[] | undefined> {
     const container = part.container;
     const kind = container.kind;
-    const levels = LEVELS - part.address.length;
     const loaded = await this.#loading(
       () => (this.#adopted ? Fold.value(kind, part.view) : part.spliced(row)),
       further,
@@ -779,7 +772,7 @@ export class Field {
       const wanted = new Map<Inc, Holding>();
       for (const node of standing.value) wanted.set(incOf(node.key.run), "chunk");
       if (!(await this.#read(container, wanted, further))) return undefined;
-      return Tree.diff(standing.value, subtrees.written, author, counter, part.fold.router, levels);
+      return Tree.diff(standing.value, subtrees.written, author, counter, part.fold.router);
     }
     if (Values.equal(old, now)) return [];
     const units = Field.#units(container.content, old, now);
@@ -803,14 +796,7 @@ export class Field {
     const last = covering.entries[covering.entries.length - 1];
     if (last !== undefined) end = last.at + part.fold.chunk(last.inc).text.chars;
     const view = { router: part.fold.router, chunks, ids: [], slots: [] };
-    return Fold.ops(
-      kind,
-      view,
-      units.part(start, units.now - (units.old - end)),
-      author,
-      counter,
-      levels,
-    );
+    return Fold.ops(kind, view, units.part(start, units.now - (units.old - end)), author, counter);
   }
 
   /** A text's, rich text's or list's value and its written one as units: chars, chars with the

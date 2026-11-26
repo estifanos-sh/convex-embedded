@@ -150,8 +150,7 @@ impl Field {
             Content::List
         };
         let mut fold = Fold::new(content, self.router.clone(), &self.maps, &mut self.store)
-            .indexed(self.index.clone())
-            .levels(64);
+            .indexed(self.index.clone());
         for (own, ops) in records {
             if fold.record(ops, &[*own]).map_err(fault)?.is_some() {
                 self.refused += 1;
@@ -265,7 +264,7 @@ impl View {
                     len: items.len(),
                     text: String::new(),
                 };
-                view.put(router, keys, items.clone(), None).map_err(fault)?;
+                view.put(router, keys, items.clone()).map_err(fault)?;
                 for (at, item) in items.iter().enumerate() {
                     self.slots.insert(
                         item.id,
@@ -292,7 +291,7 @@ impl View {
                 gone.extend(self.children.remove(id).unwrap_or_default());
                 for id in gone {
                     if let Some(slot) = self.slots.remove(&id) {
-                        view.take(router, &slot.key, None).map_err(fault)?;
+                        view.take(router, &slot.key).map_err(fault)?;
                     }
                 }
             }
@@ -304,7 +303,7 @@ impl View {
                 let Some(slot) = self.slots.get_mut(id) else {
                     return Ok(());
                 };
-                let Some(item) = view.take(router, &slot.key, None).map_err(fault)? else {
+                let Some(item) = view.take(router, &slot.key).map_err(fault)? else {
                     return Ok(());
                 };
                 let keys = Seg {
@@ -313,7 +312,7 @@ impl View {
                     len: 1,
                     text: String::new(),
                 };
-                view.put(router, keys, vec![item], None).map_err(fault)?;
+                view.put(router, keys, vec![item]).map_err(fault)?;
                 slot.key = span.clone();
                 slot.parent = parent;
             }

@@ -13,11 +13,7 @@
  */
 import type { Value } from "convex/values";
 
-import {
-  EmbeddedInadmissibleError,
-  EmbeddedInvalidArgumentError,
-  EmbeddedInvariantError,
-} from "../../lib/error";
+import { EmbeddedInvariantError } from "../../lib/error";
 import type { Chunk } from "./codec";
 import { type Ids, type Item, ItemId } from "./items";
 import { type Author, Key, type Run } from "./key";
@@ -27,15 +23,12 @@ import type { Op } from "./op";
 import type { Router } from "./router";
 import type { Span } from "./text";
 import type { Diff } from "../../../../../docs/spec/fields/kinds.yaml";
-import type { Depth } from "../../../../../docs/spec/runtime/limits/fields.yaml";
 
-/** One node of a tree as it renders: its key, its item, its parent (none: a root) and its level
- * (a root's 1). */
+/** One node of a tree as it renders: its key, its item and its parent (none: a root). */
 export interface Standing {
   readonly key: Span;
   readonly item: Item;
   readonly parent: ItemId | undefined;
-  readonly level: number;
 }
 
 /** One node of a whole-tree write, in pre-order: the id it was read with (none for a new node),
@@ -170,40 +163,20 @@ export class Tree {
       else kids.push(at);
     });
     const out: Standing[] = [];
-    const stack: [number, number][] = [];
-    const push = (parent: string, level: number): void => {
+    const stack: number[] = [];
+    const push = (parent: string): void => {
       const kids = children.get(parent) ?? [];
-      for (let at = kids.length - 1; at >= 0; at--) stack.push([kids[at] ?? 0, level]);
+      for (let at = kids.length - 1; at >= 0; at--) stack.push(kids[at] ?? 0);
     };
-    push(ROOT, 1);
-    for (let top = stack.pop(); top !== undefined; top = stack.pop()) {
-      const [at, level] = top;
+    push(ROOT);
+    for (let at = stack.pop(); at !== undefined; at = stack.pop()) {
       const entry = keyed[at];
       if (entry === undefined) continue;
       const [key, item] = entry;
-      out.push({ key, item, parent: parents.get(item.id.name), level });
-      push(item.id.name, level + 1);
+      out.push({ key, item, parent: parents.get(item.id.name) });
+      push(item.id.name);
     }
     return out;
-  }
-
-  /** Each written node's level, a root's 1: refused when a node comes before its parent, and past
-   * `levels` as `limitExceeded` ({@link Depth}). */
-  static #leveled(written: readonly Written[], levels: number): void {
-    const out: number[] = [];
-    written.forEach((each, at) => {
-      let level = 1;
-      if (each.parent !== undefined) {
-        if (each.parent >= at)
-          throw new EmbeddedInvalidArgumentError("a tree's node written before its parent");
-        level = (out[each.parent] ?? 0) + 1;
-      }
-      if (level > levels)
-        throw new EmbeddedInadmissibleError("limitExceeded", {
-          message: `a tree written ${level} levels deep, past its ${levels}`,
-        });
-      out.push(level);
-    });
   }
 
   /** The ops that take the tree of `view` (in `router`'s keys) to `written`, minted under
@@ -216,9 +189,7 @@ export class Tree {
     author: Author,
     counter: Counter,
     router: Router,
-    levels: number,
   ): Op[] {
-    Tree.#leveled(written, levels);
     const at = new Map<string, number>();
     view.forEach((node, index) => at.set(node.item.id.name, index));
     const matched: (number | undefined)[] = [];

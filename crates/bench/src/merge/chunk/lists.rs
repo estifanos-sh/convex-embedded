@@ -412,7 +412,7 @@ fn by_key(fold: &mut Fold<'_>, op: &Op, seen: Option<&Span>, own: u32, fresh: &m
         let chunk = fold.chunk(*inc).map_err(fault)?;
         match op {
             Op::Set { key, value, .. } => {
-                if let Some(item) = chunk.item(&router, &piece, None).map_err(fault)?
+                if let Some(item) = chunk.item(&router, &piece).map_err(fault)?
                     && let Value::Object(object) = &mut item.value
                 {
                     match value {
@@ -422,7 +422,7 @@ fn by_key(fold: &mut Fold<'_>, op: &Op, seen: Option<&Span>, own: u32, fresh: &m
                 }
             }
             Op::Move { span, .. } => {
-                let Some(item) = chunk.take(&router, &piece, None).map_err(fault)? else {
+                let Some(item) = chunk.take(&router, &piece).map_err(fault)? else {
                     continue;
                 };
                 for to in fold.current(span, &[own]).map_err(fault)? {
@@ -449,13 +449,12 @@ fn by_key(fold: &mut Fold<'_>, op: &Op, seen: Option<&Span>, own: u32, fresh: &m
                                 id,
                                 value: item.value.clone(),
                             }],
-                            None,
                         )
                         .map_err(fault)?;
                 }
             }
             _ => {
-                chunk.take(&router, &piece, None).map_err(fault)?;
+                chunk.take(&router, &piece).map_err(fault)?;
             }
         }
     }
@@ -928,13 +927,13 @@ fn apply(
                         len: piece.len,
                         text: String::new(),
                     };
-                    view.put(router, keys, placed, None).map_err(fault)?;
+                    view.put(router, keys, placed).map_err(fault)?;
                 }
             }
         }
         Op::Drop { id } => {
             if let Some(key) = find(view, id_of(id)?) {
-                view.take(router, &key, None).map_err(fault)?;
+                view.take(router, &key).map_err(fault)?;
             }
         }
         Op::Move { id, span } => {
@@ -946,7 +945,7 @@ fn apply(
                     return Err("a move's key, translated, is not one key".to_owned());
                 };
                 if view.text.held(router, to).map_err(fault)?.pieces.is_empty()
-                    && let Some(item) = view.take(router, &key, None).map_err(fault)?
+                    && let Some(item) = view.take(router, &key).map_err(fault)?
                 {
                     let keys = Seg {
                         run: Run::clone(&to.run),
@@ -954,14 +953,14 @@ fn apply(
                         len: 1,
                         text: String::new(),
                     };
-                    view.put(router, keys, vec![item], None).map_err(fault)?;
+                    view.put(router, keys, vec![item]).map_err(fault)?;
                 }
             }
         }
         Op::Set { id, key, value } => {
             if let Some(at) = find(view, id_of(id)?)
                 && let Some(Value::Object(object)) = view
-                    .item(router, &at, None)
+                    .item(router, &at)
                     .map_err(fault)?
                     .map(|item| &mut item.value)
             {

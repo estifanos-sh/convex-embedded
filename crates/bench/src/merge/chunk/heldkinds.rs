@@ -15,7 +15,7 @@ use sequence::chunk::key::Inc;
 use serde_json::{Value, json};
 use storage::held::{Containers, Docs, Dot, Field, Head, Mutation};
 use storage::{EmbeddedStore, FieldAt};
-use value::{Limits, Object, Writer as Bytes};
+use value::{Object, Writer as Bytes};
 
 use super::world::{Out, Random, ratio, writer};
 
@@ -26,9 +26,6 @@ const BOUND: Bound = Bound {
 };
 
 const OWN: u32 = 1;
-
-/// A tree's levels at a document's top key (docs/spec/runtime/limits/fields.yaml, Depth).
-const LEVELS: usize = (Limits::DOCUMENT_NESTING - 2) / 2;
 
 #[expect(
     clippy::needless_pass_by_value,
@@ -128,9 +125,8 @@ impl Hosted {
             let mut reader = docs.clone();
             let mut fold = Fold::new(*content, router, &maps, &mut reader);
             fold = match content {
-                Content::List => fold.indexed(index),
+                Content::List | Content::Tree => fold.indexed(index),
                 Content::Keyed => fold.keyed(directory, kind.clone()),
-                Content::Tree => fold.indexed(index).levels(LEVELS),
                 Content::Text | Content::Marks => fold,
             };
             for (writer, edited) in ops {
