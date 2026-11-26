@@ -12,7 +12,8 @@ publish.workspace = true
 doctest = false
 
 [features]
-# Measurement, layout samples and the overlay parity check only `crates/bench` reads; never shipped.
+# Measurement, layout samples and the overlay parity check only the bench crates (`crates/bench*`)
+# and the contract derivations (`crates/derive`) read; never shipped.
 bench = ["lsm/bench"]
 
 [dependencies]

@@ -185,7 +185,7 @@ export default defineEmbeddedSchema({
     spent: v.optional(v.any()),
     owner: v.optional(v.id("parents")),
   }).index("by_run", ["run", "n"]),
-  // The `hosted schedule` gate's rows (`crates/bench/src/scale/device.rs`): each names the job its
+  // The `hosted schedule` gate's rows (`crates/bench-core/src/scale/device.rs`): each names the job its
   // replicated mutation scheduled of a hosted one.
   deferred: replicatedTable({
     run: v.string(),
@@ -218,7 +218,7 @@ export default defineEmbeddedSchema({
     .index("by_run", ["run"])
     .index("by_amount", ["amount"])
     .index("by_note", ["note"]),
-  // One row holding every kind, which `kinds` edits as `crates/bench/src/merge/apps.rs` mixes them.
+  // One row holding every kind, which `kinds` edits as `crates/bench-merge/src/merge/apps.rs` mixes them.
   kinds: replicatedTable({
     run: v.string(),
     derived: v.optional(v.string()),

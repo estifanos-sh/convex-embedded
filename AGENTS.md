@@ -61,9 +61,10 @@ it; never work around the check.
   Bun addon and the browser module), `host` (the native host loop: the core's serial thread, its
   inbox and its one timer; and the library iOS and Android link, its C ABI (`abi-c`) and JNI
   (`abi-jni`) each a feature-gated module, `abi::c` and `abi::jni`), `kernel` (the core, its handlers), `icu`, `pack` and `runtime` (the QuickJS-ng runtime and its pack compiler; ICU4C and QuickJS-ng are not in the tree: their patches and licenses are, the sources are fetched), `heap` (the counting
-  allocator, never shipped), `bench` (every Rust bench and gate, never shipped: scale gates, the
-  merge race and parity, memory rows, the compatibility gate's engine runner, the contract
-  derivations). Crates are cut by interface, never by platform: an ABI is a feature-gated module
+  allocator, never shipped), `bench-*` (every Rust bench and gate, never shipped, one binary a
+  domain over `bench-trace`: `bench-store`, `bench-driver`, `bench-core`, `bench-merge`,
+  `bench-peer`, `bench-gate`; `bench` the browser benches' module), `derive` (the contract
+  derivations `tools/generate.ts` digests). Crates are cut by interface, never by platform: an ABI is a feature-gated module
   of `host`, not a crate of its own.
 - `demos/notes`: one notes app. `convex/` (its backend, which the root `convex.json` names),
   `local/` (device-only functions), `lib/`, `web/` (React and Vite), `native/` (React Native, an Expo app),

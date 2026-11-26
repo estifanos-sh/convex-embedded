@@ -1,9 +1,9 @@
 ---
 title: heap and bench
-description: The two crates that are never shipped, the counting allocator and every Rust bench and gate.
+description: The crates that are never shipped, the counting allocator and every Rust bench and gate.
 ---
 
-Two crates exist only to measure the others. Nothing shipped depends on either; the `engines`
+The crates here exist only to measure the others. Nothing shipped depends on any of them; the `engines`
 check (a `cargo tree` of the shipped crates) keeps it that way.
 
 ## heap
@@ -12,24 +12,30 @@ check (a `cargo tree` of the shipped crates) keeps it that way.
 that keeps per-thread counters and process-wide totals of bytes allocated, blocks, live bytes and
 peak. `measure(run)` answers what one scope did, and nests.
 
-It is linked into the `bench` binary always, and into the Node addon and the browser module only
+It is linked into every bench binary always (through `crates/bench-trace`), and into the Node addon and the browser module only
 when they are built with `--heap` (`node tools/build.ts native --heap`, `wasm --heap`), which
 are never packed. The host library never links it; mobile memory is read from the platform.
 Memory is reported, never gated.
 
 ## bench
 
-`crates/bench` is one binary, `bench <measure>`, plus a library (in the browser bench build, the
-`lsm` entry points for WebAssembly). Its measures:
+The bench is split by domain, so a lane builds only the binary its change touches. Each binary
+is `bench-<domain> <measure>`, built with `--profile trace` (release, sixteen codegen units,
+incremental: counted rows do not depend on codegen units) by `packages/embedded/bench/run.ts`:
 
-| Measure    | What it does                                                                                  | Driven by                                           |
-| ---------- | --------------------------------------------------------------------------------------------- | --------------------------------------------------- |
-| `scale`    | the quadratics gates and cost laws at n and 10n: store, search, `lsm`, driver, engine, host   | `node packages/embedded/bench/run.ts --race scale`  |
-| `merge`    | the chunk core's and the fold's laws, their TypeScript ports' parity                          | `node packages/embedded/bench/run.ts --race merge`  |
-| `derive`   | frame bytes, `records.txt` samples, digest fixtures and bytecode for the contract derivations | `tools/contract/contract.ts`                        |
-| `gate`     | the compatibility gate's engine runner over a stub core                                       | `packages/embedded/bench/compat/gate.ts`            |
-| `endpoint` | the stock iroh peers and `iroh-relay` the `nearby` check runs the vendored endpoint against   | `node packages/embedded/bench/run.ts --race nearby` |
+| Crate                 | What it holds                                                                                                   | Driven by                                           |
+| --------------------- | --------------------------------------------------------------------------------------------------------------- | --------------------------------------------------- |
+| `crates/bench-trace`  | the library every binary shares: the gate lines, the counting allocator, the store key, the fixtures            |                                                     |
+| `crates/bench-store`  | `scale`: the device store, its cipher, outbox, `lsm`, search, index order, block, sealing's acts                | `node packages/embedded/bench/run.ts --race scale`  |
+| `crates/bench-driver` | `scale`: the replication driver, its pages, pushes and held fields, over the deployment stand-in                | `node packages/embedded/bench/run.ts --race scale`  |
+| `crates/bench-core`   | `scale`: the core over an application's pack, and the native host loop                                          | `node packages/embedded/bench/run.ts --race scale`  |
+| `crates/bench-merge`  | `merge`: the chunk core's and the fold's laws, their TypeScript ports' parity; `scale engine`                   | `node packages/embedded/bench/run.ts --race merge`  |
+| `crates/bench-peer`   | `endpoint`, `book`: the stock iroh peers and `iroh-relay` the `nearby` check runs the vendored endpoint against | `node packages/embedded/bench/run.ts --race nearby` |
+| `crates/bench-gate`   | `gate`: the compatibility gate's engine runner over a stub core                                                 | `packages/embedded/bench/compat/gate.ts`            |
+| `crates/bench`        | the browser benches' module: the `lsm` entry points for WebAssembly                                             | `node tools/build.ts bench`                         |
+| `crates/derive`       | frame bytes, `records.txt` samples, digest fixtures and bytecode for the contract derivations                   | `tools/contract/contract.ts`                        |
 
-Stock iroh, `iroh-relay` and tokio (the `endpoint` feature) appear only here and never reach
-shipped code (the `engines` task). The bench's
-own specification is `packages/embedded/bench/SPEC.md`.
+`crates/bench-store` and `crates/bench-driver` are also libraries: the driver's gates stand on the
+store's harness, and the core's on both. Stock iroh, `iroh-relay` and tokio appear only in
+`crates/bench-peer` and never reach shipped code, or any other bench crate (the `engines` task).
+The bench's own specification is `packages/embedded/bench/SPEC.md`.

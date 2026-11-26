@@ -187,7 +187,7 @@ const installEngine = (
   chunks: Record<string, Record<string, unknown>>,
 ): { begin(): void } => {
   const wall = 1_792_238_400_000;
-  // The bench gate opens the engine at a monotonic 0 and runs every step at 1234.5 (`crates/bench/src/gate.rs`).
+  // The bench gate opens the engine at a monotonic 0 and runs every step at 1234.5 (`crates/bench-gate/src/gate.rs`).
   let mono = 0;
   const seed = Buffer.from("sixteen seed bit");
   let state = [seed.readBigUInt64LE(0), seed.readBigUInt64LE(8)];

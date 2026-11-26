@@ -358,7 +358,7 @@ import type { Rendered } from "../../../docs/spec/fields/lineage.yaml";
  * - `reload` (browsers): a device whose last write stored a file ends its page by a reload offline
  *   or online, a navigation or a hide: the store must reopen with nothing thrown on the page, and
  *   the write land once back (`reload.ts`).
- * - `kinds`: three devices apply `crates/bench/src/merge/apps.rs`'s edit mix to one row holding
+ * - `kinds`: three devices apply `crates/bench-merge/src/merge/apps.rs`'s edit mix to one row holding
  *   every kind: rich text, text, count, set, map, an object with a list, a tree, a plain key and a
  *   list of row ids, a list of row ids of its own, and a page of blocks, each edit written by a
  *   nested mutation after a caught one that threw; the first device's first write is a record its

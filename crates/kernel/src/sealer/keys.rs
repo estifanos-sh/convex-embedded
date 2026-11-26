@@ -687,7 +687,7 @@ pub(crate) struct Keys {
     pub(crate) counted: Counted,
 }
 
-/// The work an open and each value cost, which `bench scale seal` reads.
+/// The work an open and each value cost, which `bench-store scale seal` reads.
 #[derive(Clone, Copy, Default, Debug)]
 pub(crate) struct Counted {
     pub(crate) verified: u64,
@@ -5626,7 +5626,7 @@ fn walk(log: &Log, id: &[u8; KEY_ID], walked: &mut u64) -> Option<u32> {
 #[cfg(feature = "bench")]
 type Stated = (bool, Option<String>, Option<String>, String);
 
-/// docs/spec/sync/keys.yaml, Held: the keys as `bench scale sealer` drives them, with no store and
+/// docs/spec/sync/keys.yaml, Held: the keys as `bench-core scale sealer` drives them, with no store and
 /// no deployment: loaded from what a store holds, a log extended by the entries an answer adds, a
 /// member added, and each value sealed and opened, every one counted.
 #[cfg(feature = "bench")]

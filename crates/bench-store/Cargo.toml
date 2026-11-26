@@ -1,0 +1,29 @@
+[package]
+name = "bench-store"
+description = "The store domain's gates, never shipped: the device store, its cipher, outbox, LSM, search, index order and block, and sealing's acts"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+doctest = false
+
+[features]
+# What the core's gates (`crates/bench-core`) read of the store harness.
+device = []
+
+[dependencies]
+bench-trace = { workspace = true }
+lsm = { workspace = true, features = ["bench"] }
+lz4_flex = { workspace = true }
+seal = { workspace = true }
+sequence = { workspace = true, features = ["bench"] }
+serde_json = { workspace = true }
+storage = { workspace = true, features = ["bench"] }
+value = { workspace = true, features = ["bench"] }
+
+[lints]
+workspace = true

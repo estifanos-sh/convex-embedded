@@ -1,0 +1,28 @@
+[package]
+name = "bench-peer"
+description = "The endpoint gate's other side, never shipped: stock iroh and `iroh-relay` run locally against the vendored endpoint, and the address book the `nearby` check opens"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+bench-trace = { workspace = true }
+binding = { workspace = true }
+bytes = { workspace = true }
+getrandom04 = { workspace = true }
+iroh = { workspace = true }
+iroh-relay = { workspace = true }
+kernel = { workspace = true }
+libc = { workspace = true }
+mio = { workspace = true }
+noq-proto = { workspace = true }
+rustls = { workspace = true }
+storage = { workspace = true }
+tokio = { workspace = true }
+value = { workspace = true }
+
+[lints]
+workspace = true

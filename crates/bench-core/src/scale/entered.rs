@@ -1,0 +1,1243 @@
+//! `entered <pack> [dir]`: what a session files into the partition it is bound to before the
+//! deployment answers whom its token names (docs/spec/sync/auth/switch.yaml, `InPlace`, Paused,
+//! Refreshed, Ends). The core is driven from `start` through its own supervisor, and the
+//! deployment played answers every page read as the user the socket's last `Authenticate` named,
+//! holding the identity read back until then. A store holds one page of user `a`'s rows; each
+//! trial then names `b`, no one, or `a` again, at a start or at a refused token. Then the
+//! mutations of the deployment's own a session sends (docs/spec/mutations/online.yaml, Barrier):
+//! one called after a release-apart identity answer (E4), and two called while every token
+//! fetch fails, in call order once one answers (E5). Last, a relaunch of a store holding one write
+//! of `a` it never pushed, under a token naming `b`: the push goes before the identity answers,
+//! is answered `unbound` and files nothing, and lands once `a` signs in again (E6); and against a
+//! deployment of another contract answering that push after the identity read, it lands once a
+//! deploy accepts, on the same socket (E7).
+
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::process::ExitCode;
+
+use binding::{CallKind, CoreAnswer, CoreEffect, CoreInput, Stand, TickEvent};
+use storage::EmbeddedStore;
+use value::{Object, Value};
+
+use super::device::{Driven, now, request, watch_args};
+use super::driver::Served;
+
+const ISSUER: &str = "https://issuer.test";
+const RUN: &str = "entered";
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+enum User {
+    A,
+    B,
+    Nobody,
+}
+
+impl User {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::A => "a",
+            Self::B => "b",
+            Self::Nobody => "",
+        }
+    }
+
+    fn key(self) -> String {
+        match self {
+            Self::Nobody => String::new(),
+            user => format!("{ISSUER}|{}", user.name()),
+        }
+    }
+
+    fn partition(self) -> String {
+        match self {
+            Self::Nobody => "unauthenticated".to_owned(),
+            user => user.key(),
+        }
+    }
+
+    fn token(self, n: u32) -> String {
+        let claims = format!(r#"{{"iss":"{ISSUER}","sub":"{}","n":{n}}}"#, self.name());
+        let payload = super::driver::base64(claims.as_bytes())
+            .replace('+', "-")
+            .replace('/', "_");
+        format!("e30.{}.{}{n}", payload.trim_end_matches('='), self.name())
+    }
+
+    fn named(token: &serde_json::Value) -> Self {
+        match token.as_str().and_then(|token| token.rsplit('.').next()) {
+            Some(signature) if signature.starts_with('a') => Self::A,
+            Some(signature) if signature.starts_with('b') => Self::B,
+            _ => Self::Nobody,
+        }
+    }
+
+    fn identity(self) -> String {
+        let identity = match self {
+            Self::Nobody => "null".to_owned(),
+            user => format!(
+                r#"{{"tokenIdentifier":"{}","issuer":"{ISSUER}","subject":"{}"}}"#,
+                user.key(),
+                user.name()
+            ),
+        };
+        format!(
+            r#"{{"contractId":"{}","identityKey":"{}","identity":{identity},"epoch":null,"deployment":{{"name":"d","region":null,"class":"s"}}}}"#,
+            storage::CURRENT_WIRE_CONTRACT_ID,
+            self.key()
+        )
+    }
+}
+
+const FLIGHT: u32 = 201;
+
+fn id(at: u32) -> String {
+    super::store::convex_id(usize::try_from(at).unwrap_or(usize::MAX))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Fault {
+    None,
+    /// docs/spec/sync/replication.yaml, Mismatch: the identity read refused as a release apart.
+    Apart,
+    /// Every token the core asks for fails, as a provider's fetch does.
+    Tokens,
+    /// docs/spec/sync/replication.yaml, Waiting: a deployment of another wire contract, whose
+    /// identity answer names it and which refuses each push typed.
+    Foreign,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pushing {
+    Not,
+    InOrder,
+    /// Each push answer reaches the device in a frame after the transition of its round.
+    Late,
+}
+
+struct Deployment {
+    socket: u32,
+    version: (u64, u64, u64),
+    next: (u64, u64),
+    clock: u64,
+    user: User,
+    a_rows: u32,
+    served: Served,
+    queries: BTreeMap<u64, serde_json::Value>,
+    updates: Vec<String>,
+    dirty: bool,
+    holding: bool,
+    unidentified: Option<u64>,
+    tokens: Vec<String>,
+    token: Option<String>,
+    asked: u64,
+    delivered: u64,
+    round: u64,
+    identity_round: Option<u64>,
+    page_round: Option<u64>,
+    fault: Fault,
+    /// A mutation resent under its request id is the one first sent.
+    requests: Vec<u64>,
+    mutations: Vec<String>,
+    /// docs/spec/mutations/admission.yaml, Partitioned
+    pushing: Pushing,
+    responses: Vec<String>,
+    early: u64,
+    unbound: u64,
+    admitted: u64,
+    refused: u64,
+    /// Records a push carries as failed.
+    failed: u64,
+    connects: u64,
+}
+
+impl Deployment {
+    fn new(user: User) -> Self {
+        Self {
+            socket: 0,
+            version: (0, 0, 0),
+            next: (0, 0),
+            clock: 0,
+            user: User::Nobody,
+            a_rows: 2,
+            served: Served::default(),
+            queries: BTreeMap::new(),
+            updates: Vec::new(),
+            dirty: false,
+            holding: false,
+            unidentified: None,
+            tokens: Vec::new(),
+            token: Some(user.token(0)),
+            asked: 0,
+            delivered: 0,
+            round: 0,
+            identity_round: None,
+            page_round: None,
+            fault: Fault::None,
+            requests: Vec::new(),
+            mutations: Vec::new(),
+            pushing: Pushing::Not,
+            responses: Vec::new(),
+            early: 0,
+            unbound: 0,
+            admitted: 0,
+            refused: 0,
+            failed: 0,
+            connects: 0,
+        }
+    }
+
+    fn push(&mut self, frame: &serde_json::Value) {
+        let request = &frame["args"][0]["request"];
+        if self.pushing == Pushing::Not || request["kind"] != "batch" {
+            return;
+        }
+        self.early += u64::from(self.holding);
+        let records = request["records"].as_array().into_iter().flatten();
+        self.failed += records.filter(|record| !record["failed"].is_null()).count() as u64;
+        let refusal = match self.fault {
+            Fault::Foreign => Some(
+                r#""result":"mismatch","errorData":{"code":"EMBEDDED_PROTOCOL_MISMATCH","message":"mismatch"}"#,
+            ),
+            Fault::Apart => {
+                Some(r#""result":"ArgumentValidationError: Object contains extra field `request`""#)
+            }
+            Fault::None | Fault::Tokens => None,
+        };
+        if let Some(refusal) = refusal {
+            self.refused += 1;
+            self.responses.push(format!(
+                r#"{{"type":"MutationResponse","requestId":{},"success":false,{refusal}}}"#,
+                frame["requestId"].as_u64().unwrap_or(0)
+            ));
+            self.dirty = true;
+            return;
+        }
+        let named = request["partition"]
+            .as_str()
+            .map_or_else(|| User::A.partition(), str::to_owned);
+        let mut answers = Vec::new();
+        for record in request["records"].as_array().into_iter().flatten() {
+            let counter = record["counter"].as_i64().unwrap_or(-1);
+            if named != self.user.partition() {
+                self.unbound += 1;
+                answers.push(format!(
+                    r#"{{"outcome":"unbound","readyThrough":{},"rows":[]}}"#,
+                    counter - 1
+                ));
+                continue;
+            }
+            self.admitted += 1;
+            let row = record["inserts"][0]["localId"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
+
+            answers.push(format!(
+                r#"{{"outcome":"none","readyThrough":{counter},"rows":[{{"op":"put","table":"watch","rowId":"{row}","fields":{{"_id":"{row}","_creationTime":1,"run":"{RUN}","n":{FLIGHT},"body":"{FLIGHT}:"}},"plainHash":"h"}}],"effects":{{"inserts":[{{"ordinal":0,"table":"watch","id":"{row}"}}],"schedules":[],"uploads":[],"revisions":[]}}}}"#
+            ));
+        }
+        self.responses.push(format!(
+            r#"{{"type":"MutationResponse","requestId":{},"success":true,"result":{{"answers":[{}],"room":8192}},"ts":"{}"}}"#,
+            frame["requestId"].as_u64().unwrap_or(0),
+            answers.join(","),
+            super::driver::timestamp(self.clock + 1),
+        ));
+        self.dirty = true;
+    }
+
+    fn rows(&self, user: User) -> std::ops::Range<u32> {
+        match user {
+            User::A => 1..self.a_rows + 1,
+            User::B => 101..104,
+            User::Nobody => 0..0,
+        }
+    }
+
+    fn page(&self, user: User) -> String {
+        let (mut members, mut changes, mut spliced) = (Vec::new(), Vec::new(), Vec::new());
+        for (index, at) in self.rows(user).enumerate() {
+            let id = id(at);
+            members.push(format!(r#"{{"table":"watch","rowId":"{id}"}}"#));
+            changes.push(format!(
+                r#"{{"table":"watch","rowId":"{id}","fields":{{"_creationTime":{at},"run":"{RUN}","n":{at},"body":"{}"}}}}"#,
+                user.name()
+            ));
+            spliced.push(format!(
+                r#"{{"path":"/{index}","table":"watch","rowId":"{id}"}}"#
+            ));
+        }
+        format!(
+            r#"{{"pages":[{{"members":[{}],"changes":[{}],"files":[],"result":[{}],"resultRows":[{}],"resultHash":"{}:{}"}}],"spans":[{{"at":0}}]}}"#,
+            members.join(","),
+            changes.join(","),
+            vec!["null"; spliced.len()].join(","),
+            spliced.join(","),
+            user.name(),
+            spliced.len()
+        )
+    }
+
+    fn update(query: u64, value: &str) -> String {
+        format!(r#"{{"type":"QueryUpdated","queryId":{query},"value":{value},"logLines":[]}}"#)
+    }
+
+    fn answer(&mut self, query: u64, request: &serde_json::Value) -> Result<(), String> {
+        let value = match request["kind"].as_str() {
+            Some("identity") => {
+                self.identity_round.get_or_insert(self.round);
+                if self.holding {
+                    self.unidentified = Some(query);
+                    return Ok(());
+                }
+                if self.fault == Fault::Apart {
+                    self.updates.push(format!(
+                        r#"{{"type":"QueryFailed","queryId":{query},"errorMessage":"ArgumentValidationError: Object contains extra field `request`","logLines":[],"errorData":null}}"#
+                    ));
+                    return Ok(());
+                }
+                if self.fault == Fault::Foreign {
+                    self.user
+                        .identity()
+                        .replace(storage::CURRENT_WIRE_CONTRACT_ID, &"0".repeat(64))
+                } else {
+                    self.user.identity()
+                }
+            }
+            Some("open") => {
+                self.page_round.get_or_insert(self.round);
+                self.asked += 1;
+                self.page(self.user)
+            }
+            Some("rows") => {
+                self.page_round.get_or_insert(self.round);
+                self.asked += 1;
+                let page: serde_json::Value = serde_json::from_str(&self.page(self.user))
+                    .map_err(|error| error.to_string())?;
+                self.served.repage(request, page["pages"][0].clone());
+                match self.served.answer(query, request) {
+                    Some(answer) => answer?,
+                    None => return Ok(()),
+                }
+            }
+            _ => return Ok(()),
+        };
+        if request["kind"] != "identity" {
+            self.delivered += 1;
+        }
+        self.updates.push(Self::update(query, &value));
+        Ok(())
+    }
+
+    fn reply(&mut self, message: &str) -> Result<(), String> {
+        let frame: serde_json::Value =
+            serde_json::from_str(message).map_err(|error| error.to_string())?;
+        match frame["type"].as_str() {
+            Some("Authenticate") => {
+                self.user = User::named(&frame["value"]);
+                self.next.1 = frame["baseVersion"].as_u64().unwrap_or(0) + 1;
+                self.dirty = true;
+                for (query, request) in self.queries.clone() {
+                    self.answer(query, &request)?;
+                }
+            }
+            Some("Mutation") => {
+                let request = frame["requestId"].as_u64().unwrap_or_default();
+                if !self.requests.contains(&request) {
+                    self.requests.push(request);
+                    self.mutations
+                        .push(frame["udfPath"].as_str().unwrap_or_default().to_owned());
+                }
+                self.push(&frame);
+            }
+            Some("ModifyQuerySet") => {
+                self.next.0 = frame["newVersion"].as_u64().unwrap_or(0);
+                self.dirty = true;
+                for modification in frame["modifications"].as_array().into_iter().flatten() {
+                    let query = modification["queryId"].as_u64().unwrap_or(0);
+                    if modification["type"] == "Remove" {
+                        self.queries.remove(&query);
+                        if self.unidentified == Some(query) {
+                            self.unidentified = None;
+                        }
+                    }
+                    if modification["type"] != "Add" {
+                        continue;
+                    }
+                    let request = modification["args"][0]["request"].clone();
+                    self.answer(query, &request)?;
+                    self.queries.insert(query, request);
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn transition(&mut self) -> Option<CoreInput<'static>> {
+        if !std::mem::take(&mut self.dirty) && self.updates.is_empty() {
+            return None;
+        }
+        let (set, identity, ts) = self.version;
+        self.clock += 1;
+        let end = (self.next.0, self.next.1, self.clock);
+        let text = format!(
+            r#"{{"type":"Transition","startVersion":{{"querySet":{set},"identity":{identity},"ts":"{}"}},"endVersion":{{"querySet":{},"identity":{},"ts":"{}"}},"modifications":[{}]}}"#,
+            super::driver::timestamp(ts),
+            end.0,
+            end.1,
+            super::driver::timestamp(end.2),
+            std::mem::take(&mut self.updates).join(",")
+        );
+        self.version = end;
+        self.round += 1;
+        Some(CoreInput::Frame {
+            socket: self.socket,
+            text: text.into(),
+        })
+    }
+
+    fn settle(&mut self, driven: &mut Driven) -> Result<(), String> {
+        loop {
+            let mut replies = Vec::new();
+            let heard = driven.heard.get_or_insert_with(Vec::new);
+            for effect in heard.iter() {
+                if let (CoreEffect::Auth { op, .. }, true) = (effect, self.fault == Fault::Tokens) {
+                    replies.push(CoreInput::Token {
+                        op: *op,
+                        token: None,
+                        failure: Some(binding::HostFailure {
+                            kind: binding::HostFailureKind::Provider,
+                            message: "the provider failed".to_owned(),
+                        }),
+                    });
+                } else if let CoreEffect::Auth { op, .. } = effect {
+                    let token = if self.tokens.is_empty() {
+                        self.token.clone()
+                    } else {
+                        Some(self.tokens.remove(0))
+                    };
+                    replies.push(CoreInput::Token {
+                        op: *op,
+                        token,
+                        failure: None,
+                    });
+                }
+            }
+            heard.retain(|effect| !matches!(effect, CoreEffect::Auth { .. }));
+            for effect in std::mem::take(&mut driven.wire) {
+                match effect {
+                    CoreEffect::Connect { socket, .. } => {
+                        self.connects += 1;
+                        self.socket = socket;
+                        self.version = (0, 0, 0);
+                        self.next = (0, 0);
+                        self.user = User::Nobody;
+                        self.queries.clear();
+                        self.updates.clear();
+                        self.unidentified = None;
+                        self.round = 0;
+                        self.identity_round = None;
+                        self.page_round = None;
+                        self.served.clear();
+                        replies.push(CoreInput::Connected {
+                            socket,
+                            failure: None,
+                        });
+                    }
+                    CoreEffect::Send { socket, message } if socket == self.socket => {
+                        self.reply(&message)?;
+                    }
+                    _ => {}
+                }
+            }
+            let socket = self.socket;
+            let responses = self
+                .responses
+                .drain(..)
+                .map(|text| CoreInput::Frame {
+                    socket,
+                    text: text.into(),
+                })
+                .collect::<Vec<_>>();
+            if self.pushing == Pushing::Late {
+                replies.extend(self.transition());
+                if !replies.is_empty() && !responses.is_empty() {
+                    driven.drive(std::mem::take(&mut replies))?;
+                }
+                self.dirty |= !responses.is_empty();
+                replies.extend(responses);
+            } else {
+                replies.extend(responses);
+                replies.extend(self.transition());
+            }
+            if replies.is_empty() {
+                return Ok(());
+            }
+            driven.drive(replies)?;
+        }
+    }
+
+    fn identify(&mut self, driven: &mut Driven) -> Result<(), String> {
+        self.holding = false;
+        let query = self
+            .unidentified
+            .take()
+            .ok_or("the session reads no identity")?;
+        self.updates
+            .push(Self::update(query, &self.user.identity()));
+        self.settle(driven)
+    }
+
+    /// A deploy bringing the deployment to the device's contract: the identity read answers anew
+    /// on the open socket.
+    fn deploy(&mut self, driven: &mut Driven) -> Result<(), String> {
+        self.fault = Fault::None;
+        for (query, request) in self.queries.clone() {
+            if request["kind"] == "identity" {
+                self.answer(query, &request)?;
+            }
+        }
+        self.dirty = true;
+        self.settle(driven)
+    }
+
+    fn refuse(&mut self, driven: &mut Driven) -> Result<(), String> {
+        let text = format!(
+            r#"{{"type":"AuthError","error":"expired","baseVersion":{},"authUpdateAttempted":true}}"#,
+            self.version.1
+        );
+        let refused = self.socket;
+        driven.drive(vec![CoreInput::Frame {
+            socket: refused,
+            text: text.into(),
+        }])?;
+        for _ in 0..64 {
+            self.settle(driven)?;
+            if self.socket != refused && self.round > 0 {
+                return Ok(());
+            }
+            driven.step += 60_000;
+            driven.drive(Vec::new())?;
+        }
+        Err("the refused session never connected again".to_owned())
+    }
+}
+
+fn client(driven: &mut Driven, root: &str) -> Result<u32, String> {
+    if let Some(failure) = driven.install(root.to_owned(), None, Vec::new())? {
+        return Err(format!("install: {}", failure.message));
+    }
+    driven.heard = Some(Vec::new());
+    let call = driven.next_call();
+    driven.drive(vec![CoreInput::Arrive { call, hosted: true }])?;
+    match driven.settled(call) {
+        Some(CoreAnswer::Provider { provider }) => Ok(provider),
+        _ => Err("arrive numbered no provider".to_owned()),
+    }
+}
+
+fn window(watch: u32, provider: u32) -> CoreInput<'static> {
+    let mut request = request(
+        CallKind::Query,
+        "watch:window",
+        &watch_args(RUN, &[("lo", 0.0), ("hi", 1000.0)]),
+    );
+    request.stand = Stand::Provider { provider };
+    CoreInput::Watch {
+        watch,
+        provider,
+        request,
+        hosted: true,
+    }
+}
+
+fn source(driven: &mut Driven, provider: u32) -> CoreInput<'static> {
+    CoreInput::Auth {
+        call: driven.next_call(),
+        provider,
+        source: true,
+        fresh: true,
+    }
+}
+
+fn start(driven: &mut Driven, root: &str) -> Result<Vec<CoreInput<'static>>, String> {
+    Ok(vec![
+        CoreInput::Jobs { local: true },
+        CoreInput::Start {
+            call: driven.next_call(),
+            options: super::device::remote_options(root)?,
+        },
+    ])
+}
+
+/// What the partition of `a` holds.
+struct Held {
+    key: String,
+    mine: u64,
+    foreign: u64,
+    pages: Vec<String>,
+}
+
+fn held(db: &str, schema: &storage::StoreSchema) -> Result<Held, String> {
+    let failed = |error: storage::StorageError| error.to_string();
+    let store = EmbeddedStore::open(
+        db,
+        "",
+        super::driver::SIGNED_OUT,
+        [9; 32],
+        crate::KEY,
+        now(1),
+    )
+    .map_err(failed)?;
+    store.migration().prepare(schema).map_err(failed)?;
+    let key = store.identity().key();
+    store
+        .identity()
+        .write(&User::A.partition(), None, None)
+        .map_err(failed)?;
+    let count = |rows: std::ops::RangeInclusive<u32>| {
+        let mut count = 0;
+        for at in rows {
+            count += u64::from(
+                store
+                    .doc()
+                    .image("watch", &id(at))
+                    .map_err(failed)?
+                    .is_some(),
+            );
+        }
+        Ok::<_, String>(count)
+    };
+    let pages = store
+        .remote()
+        .held()
+        .list()
+        .map_err(failed)?
+        .into_iter()
+        .map(|page| page.subscription)
+        .collect();
+    Ok(Held {
+        key,
+        mine: count(1..=3)?,
+        foreign: count(101..=103)?,
+        pages,
+    })
+}
+
+struct Established {
+    db: String,
+    root: String,
+    schema: storage::StoreSchema,
+    held: Held,
+    rounds: u64,
+}
+
+fn established(pack: &str, path: &Path) -> Result<Established, String> {
+    let (mut driven, root) = Driven::prepared(pack, None, path, true, &|_| Ok(()))?;
+    let schema = super::device::schema(&super::device::place(pack, &path.join("laid"))?)?;
+    let provider = client(&mut driven, &root)?;
+    let mut deployment = Deployment::new(User::A);
+    let mut inputs = vec![source(&mut driven, provider)];
+    inputs.extend(start(&mut driven, &root)?);
+    inputs.push(window(1, provider));
+    driven.drive(inputs)?;
+    deployment.settle(&mut driven)?;
+    let rounds = match (deployment.identity_round, deployment.page_round) {
+        (Some(identity), Some(page)) => page - identity + 1,
+        _ => return Err("the first session asked no page".to_owned()),
+    };
+    drop(driven);
+    let db = path.join("device.db").to_string_lossy().into_owned();
+    let held = held(&db, &schema)?;
+    if held.key != User::A.partition() || held.mine != 2 || held.pages.len() != 1 {
+        return Err(format!(
+            "the first session left {} rows and {} pages in {:?}",
+            held.mine,
+            held.pages.len(),
+            held.key
+        ));
+    }
+    Ok(Established {
+        db,
+        root,
+        schema,
+        held,
+        rounds,
+    })
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Trial {
+    Unserved,
+    Served,
+    Refreshed,
+    Refused,
+    Kept,
+}
+
+impl Trial {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Unserved => "start, the provider's token naming a user the store does not serve",
+            Self::Served => {
+                "start, the provider served and the session's token naming another user"
+            }
+            Self::Refreshed => "a refused token read again, naming another user",
+            Self::Refused => "a refused token read again, naming no one",
+            Self::Kept => "a refused token read again, naming the same user",
+        }
+    }
+}
+
+struct Filed {
+    foreign: u64,
+    lost: u64,
+    gained: u64,
+    pages: u64,
+    results: u64,
+    asked: u64,
+    delivered: u64,
+    sessions: u64,
+    key: String,
+}
+
+fn filed(pack: &str, dir: &Path, trial: Trial) -> Result<Filed, String> {
+    let Established {
+        db,
+        root,
+        schema,
+        held: before,
+        ..
+    } = established(pack, dir)?;
+    let mut driven = Driven::after(&db, true, 8, 1000)?;
+    let provider = client(&mut driven, &root)?;
+    let mut deployment = Deployment::new(User::A);
+    match trial {
+        Trial::Unserved => deployment.token = Some(User::B.token(1)),
+        Trial::Served => {
+            deployment.tokens = vec![User::A.token(1)];
+            deployment.token = Some(User::B.token(1));
+        }
+        Trial::Refreshed | Trial::Refused | Trial::Kept => {}
+    }
+    let mut inputs = vec![window(1, provider), source(&mut driven, provider)];
+    inputs.extend(start(&mut driven, &root)?);
+    let sessions = driven.core.sessions();
+    if matches!(trial, Trial::Unserved | Trial::Served) {
+        deployment.holding = true;
+    }
+    driven.drive(inputs)?;
+    deployment.settle(&mut driven)?;
+    if matches!(trial, Trial::Refreshed | Trial::Refused | Trial::Kept) {
+        deployment.a_rows = if trial == Trial::Kept { 3 } else { 2 };
+        deployment.token = match trial {
+            Trial::Kept => Some(User::A.token(2)),
+            Trial::Refused => None,
+            _ => Some(User::B.token(2)),
+        };
+        deployment.holding = true;
+        driven.heard = Some(Vec::new());
+        deployment.asked = 0;
+        deployment.delivered = 0;
+        deployment.refuse(&mut driven)?;
+    }
+    let (asked, delivered) = (deployment.asked, deployment.delivered);
+    deployment.identify(&mut driven)?;
+    let heard = driven.heard.take().unwrap_or_default();
+    let moved = heard
+        .iter()
+        .position(|effect| matches!(effect, CoreEffect::Moved { .. }))
+        .unwrap_or(heard.len());
+    let results = heard[..moved]
+        .iter()
+        .map(|effect| match effect {
+            CoreEffect::Tick { tick } => tick
+                .events
+                .iter()
+                .filter(|event| matches!(event, TickEvent::Result { .. }))
+                .count() as u64,
+            _ => 0,
+        })
+        .sum();
+    let sessions = driven.core.sessions() - sessions;
+    drop(driven);
+    let after = held(&db, &schema)?;
+    Ok(Filed {
+        foreign: after.foreign,
+        lost: 2 - after.mine.min(2),
+        gained: after.mine.saturating_sub(2),
+        pages: after
+            .pages
+            .iter()
+            .filter(|page| !before.pages.contains(page))
+            .count() as u64,
+        results,
+        asked,
+        delivered,
+        sessions,
+        key: after.key,
+    })
+}
+
+/// docs/spec/mutations/online.yaml, Barrier
+fn apart(pack: &str, path: &Path) -> Result<u64, String> {
+    let (mut driven, root) = Driven::prepared(pack, None, path, true, &|_| Ok(()))?;
+    client(&mut driven, &root)?;
+    let mut deployment = Deployment::new(User::Nobody);
+    deployment.token = None;
+    deployment.fault = Fault::Apart;
+    let inputs = start(&mut driven, &root)?;
+    driven.drive(inputs)?;
+    deployment.settle(&mut driven)?;
+    let call = driven.next_call();
+    driven.drive(vec![CoreInput::Call {
+        call,
+        request: request(
+            CallKind::Mutation,
+            "sequencer:mark",
+            &Value::Object(Object::new()),
+        ),
+    }])?;
+    deployment.settle(&mut driven)?;
+    Ok(deployment.mutations.len() as u64)
+}
+
+const ORDERED: [&str; 2] = ["sequencer:mark", "fieldlog:owner"];
+
+/// docs/spec/mutations/online.yaml, Barrier: the mutations of the deployment's own the session
+/// sends once a token answers, called in [`ORDERED`] while its start's token fetch failed.
+fn ordered(pack: &str, path: &Path) -> Result<Vec<String>, String> {
+    let (mut driven, root) = Driven::prepared(pack, None, path, true, &|_| Ok(()))?;
+    let provider = client(&mut driven, &root)?;
+    let mut deployment = Deployment::new(User::A);
+    deployment.fault = Fault::Tokens;
+    let mut inputs = vec![source(&mut driven, provider)];
+    inputs.extend(start(&mut driven, &root)?);
+    driven.drive(inputs)?;
+    deployment.settle(&mut driven)?;
+    for name in ORDERED {
+        let call = driven.next_call();
+        driven.drive(vec![CoreInput::Call {
+            call,
+            request: request(CallKind::Mutation, name, &Value::Object(Object::new())),
+        }])?;
+        deployment.settle(&mut driven)?;
+    }
+    deployment.fault = Fault::None;
+    for _ in 0..64 {
+        if deployment.mutations.len() >= ORDERED.len() {
+            break;
+        }
+        driven.step += 60_000;
+        driven.drive(Vec::new())?;
+        deployment.settle(&mut driven)?;
+    }
+    Ok(deployment.mutations)
+}
+
+struct Flight {
+    early: u64,
+    unbound: u64,
+    settled: u64,
+    moved: String,
+    sessions: u64,
+    returned: u64,
+    landed: u64,
+    queued: u64,
+    foreign: u64,
+    steps: u64,
+}
+
+fn settlements(driven: &mut Driven) -> u64 {
+    driven
+        .heard
+        .take()
+        .unwrap_or_default()
+        .iter()
+        .map(|effect| match effect {
+            CoreEffect::Tick { tick } => tick
+                .events
+                .iter()
+                .filter(|event| matches!(event, TickEvent::Settlement { .. }))
+                .count() as u64,
+            _ => 0,
+        })
+        .sum()
+}
+
+/// A store of `a`'s holding one write it never pushed.
+fn unpushed(pack: &str, dir: &Path) -> Result<Established, String> {
+    let established = established(pack, dir)?;
+    {
+        let mut driven = Driven::after(&established.db, true, 8, 1000)?;
+        let provider = client(&mut driven, &established.root)?;
+        let seed = Value::Object(
+            [
+                ("run", Value::String(RUN.to_owned())),
+                ("count", Value::Float64(1.0)),
+                ("bytes", Value::Float64(4.0)),
+                ("from", Value::Float64(f64::from(FLIGHT))),
+            ]
+            .into_iter()
+            .fold(Object::new(), |mut object, (name, value)| {
+                object.insert(name, value);
+                object
+            }),
+        );
+        let source = source(&mut driven, provider);
+        let call = driven.next_call();
+        driven.drive(vec![
+            source,
+            CoreInput::Call {
+                call,
+                request: request(CallKind::Mutation, "watch:seed", &seed),
+            },
+        ])?;
+    }
+    Ok(established)
+}
+
+/// docs/spec/sync/auth/switch.yaml, Paused, Ends; docs/spec/mutations/admission.yaml, Unbound:
+/// a store of `a`'s holding one write it never pushed is relaunched under a token naming `b`, the
+/// identity read held back, then relaunched under `a` again.
+fn flight(pack: &str, dir: &Path) -> Result<Flight, String> {
+    let Established {
+        db, root, schema, ..
+    } = unpushed(pack, dir)?;
+    let mut driven = Driven::after(&db, true, 9, 2000)?;
+    let provider = client(&mut driven, &root)?;
+    let mut deployment = Deployment::new(User::B);
+    deployment.pushing = Pushing::InOrder;
+    deployment.holding = true;
+    let mut inputs = vec![window(1, provider), source(&mut driven, provider)];
+    inputs.extend(start(&mut driven, &root)?);
+    let sessions = driven.core.sessions();
+    driven.drive(inputs)?;
+    deployment.settle(&mut driven)?;
+    let early = deployment.early;
+    deployment.identify(&mut driven)?;
+    let settled = settlements(&mut driven);
+    let unbound = deployment.unbound;
+    let sessions = driven.core.sessions() - sessions;
+    drop(driven);
+    let moved = EmbeddedStore::open(
+        &db,
+        "",
+        super::driver::SIGNED_OUT,
+        [9; 32],
+        crate::KEY,
+        now(1),
+    )
+    .map_err(|error| error.to_string())?
+    .identity()
+    .key();
+    let mut driven = Driven::after(&db, true, 10, 3000)?;
+    let provider = client(&mut driven, &root)?;
+    let mut deployment = Deployment::new(User::A);
+    deployment.pushing = Pushing::InOrder;
+    let mut inputs = vec![window(1, provider), source(&mut driven, provider)];
+    inputs.extend(start(&mut driven, &root)?);
+    driven.drive(inputs)?;
+    deployment.settle(&mut driven)?;
+    let steps = admitted(&mut deployment, &mut driven)?;
+    let landed = settlements(&mut driven);
+    drop(driven);
+    let after = held(&db, &schema)?;
+    let queued = queued(&db, &schema)?;
+
+    Ok(Flight {
+        early,
+        unbound,
+        settled,
+        moved,
+        sessions,
+        returned: deployment.admitted,
+        landed,
+        queued,
+        foreign: after.foreign,
+        steps,
+    })
+}
+
+/// The reconnect clock's minutes stepped until the deployment admits a record, each one a wait
+/// the session made on elapsed time.
+fn admitted(deployment: &mut Deployment, driven: &mut Driven) -> Result<u64, String> {
+    let mut steps = 0;
+    while deployment.admitted == 0 && steps < 8 {
+        steps += 1;
+        driven.step += 60_000;
+        driven.drive(Vec::new())?;
+        deployment.settle(driven)?;
+    }
+    Ok(steps)
+}
+
+fn queued(db: &str, schema: &storage::StoreSchema) -> Result<u64, String> {
+    let failed = |error: storage::StorageError| error.to_string();
+    let store = EmbeddedStore::open(
+        db,
+        "",
+        super::driver::SIGNED_OUT,
+        [9; 32],
+        crate::KEY,
+        now(1),
+    )
+    .map_err(failed)?;
+    store.migration().prepare(schema).map_err(failed)?;
+    Ok(store.remote().pending().read().map_err(failed)?.mutations as u64)
+}
+
+struct Crossed {
+    refused: u64,
+    failed: u64,
+    settled: u64,
+    connects: u64,
+    steps: u64,
+    admitted: u64,
+    landed: u64,
+    queued: u64,
+}
+
+/// docs/spec/sync/replication.yaml, Waiting: a store of `a`'s holding one write it never pushed
+/// relaunches against a deployment of another contract, whose refusal of the push reaches the
+/// device after the identity read's, then the deployment comes to the device's contract on that
+/// socket.
+fn crossed(pack: &str, dir: &Path, fault: Fault) -> Result<Crossed, String> {
+    let Established {
+        db, root, schema, ..
+    } = unpushed(pack, dir)?;
+    let mut driven = Driven::after(&db, true, 9, 2000)?;
+    let provider = client(&mut driven, &root)?;
+    let mut deployment = Deployment::new(User::A);
+    deployment.pushing = Pushing::Late;
+    deployment.fault = fault;
+    let mut inputs = vec![window(1, provider), source(&mut driven, provider)];
+    inputs.extend(start(&mut driven, &root)?);
+    driven.drive(inputs)?;
+    deployment.settle(&mut driven)?;
+    let settled = settlements(&mut driven);
+    deployment.deploy(&mut driven)?;
+    let steps = admitted(&mut deployment, &mut driven)?;
+    let landed = settlements(&mut driven);
+    drop(driven);
+    Ok(Crossed {
+        refused: deployment.refused,
+        failed: deployment.failed,
+        settled,
+        connects: deployment.connects,
+        steps,
+        admitted: deployment.admitted,
+        landed,
+        queued: queued(&db, &schema)?,
+    })
+}
+
+fn refuted(pack: &str, dir: &Path) -> Result<bool, String> {
+    let mut pass = true;
+    for (fault, name) in [
+        (Fault::Foreign, "another contract's typed refusal"),
+        (Fault::Apart, "a release apart's untyped refusal"),
+    ] {
+        pass &= refuted_by(pack, &dir.join(name.replace(' ', "-")), fault, name)?;
+    }
+    Ok(pass)
+}
+
+fn refuted_by(pack: &str, dir: &Path, fault: Fault, name: &str) -> Result<bool, String> {
+    let crossed = crossed(pack, dir, fault)?;
+    let held = crossed.refused == 1
+        && crossed.failed == 0
+        && crossed.settled == 0
+        && crossed.connects == 1
+        && crossed.steps == 0
+        && crossed.admitted == 1
+        && crossed.landed == 1
+        && crossed.queued == 0;
+    println!(
+        "{}",
+        super::gate(
+            "E7",
+            &format!(
+                "relaunch, the store's one unpushed write, its push answered by {name} after the identity read's, then a deploy"
+            ),
+            "sockets connected",
+            (1, 1),
+            (crossed.connects, crossed.connects),
+            &format!(
+                "= 1, {} pushes refused (= 1), {} records sent again as failed (= 0), {} settled before the deploy (= 0), {} reconnect clock steps (= 0), then {} records admitted (= 1), {} settled (= 1), {} still queued (= 0)",
+                crossed.refused,
+                crossed.failed,
+                crossed.settled,
+                crossed.steps,
+                crossed.admitted,
+                crossed.landed,
+                crossed.queued
+            ),
+            held
+        )
+    );
+    Ok(held)
+}
+
+fn flown(pack: &str, dir: &Path) -> Result<bool, String> {
+    let flown = flight(pack, dir)?;
+    let held = flown.early == 1
+        && flown.unbound == 1
+        && flown.settled == 0
+        && flown.moved == User::B.partition()
+        && flown.sessions == 2
+        && flown.returned == 1
+        && flown.landed == 1
+        && flown.queued == 0
+        && flown.foreign == 0
+        && flown.steps == 0;
+    println!(
+        "{}",
+        super::gate(
+            "E6",
+            "relaunch, the store's one unpushed write of `a` and a token naming `b`, then `a` again",
+            "pushes sent before the identity answered",
+            (1, 1),
+            (flown.early, flown.early),
+            &format!(
+                "= 1, {} records answered unbound (= 1), {} settled before the move (= 0), the store moved to {:?} in {} sessions (= 2), then under `a` {} records admitted (= 1), {} settled (= 1), {} still queued (= 0), {} of `b`'s rows in `a` (= 0), {} reconnect clock steps (= 0)",
+                flown.unbound,
+                flown.settled,
+                flown.moved,
+                flown.sessions,
+                flown.returned,
+                flown.landed,
+                flown.queued,
+                flown.foreign,
+                flown.steps
+            ),
+            held
+        )
+    );
+    Ok(held)
+}
+
+fn gates(pack: &str, dir: &Path) -> Result<bool, String> {
+    let mut pass = true;
+    for (at, (trial, moved)) in [
+        (Trial::Unserved, User::B),
+        (Trial::Served, User::B),
+        (Trial::Refreshed, User::B),
+        (Trial::Refused, User::Nobody),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let filed = filed(pack, &dir.join(format!("moved-{at}")), trial)?;
+        let held = filed.foreign == 0
+            && filed.lost == 0
+            && filed.gained == 0
+            && filed.pages == 0
+            && filed.results == 0
+            && filed.delivered > 0
+            && filed.sessions == 2
+            && filed.key == moved.partition();
+        println!(
+            "{}",
+            super::gate(
+                "E1",
+                trial.name(),
+                "rows of the other user filed into the partition the session was bound to, 3 or none answered",
+                (1, 1),
+                (filed.foreign, filed.foreign),
+                &format!(
+                    "= 0, {} page reads asked and {} answered as the other user before the identity (> 0), {} of its own 2 rows lost or gained, {} page records and {} results filed, {} sessions started (= 2)",
+                    filed.asked,
+                    filed.delivered,
+                    filed.lost + filed.gained,
+                    filed.pages,
+                    filed.results,
+                    filed.sessions
+                ),
+                held
+            )
+        );
+        pass &= held;
+    }
+    let kept = filed(pack, &dir.join("kept"), Trial::Kept)?;
+    let held = kept.gained == 1
+        && kept.foreign == 0
+        && kept.lost == 0
+        && kept.delivered > 0
+        && kept.sessions == 1
+        && kept.key == User::A.partition();
+    println!(
+        "{}",
+        super::gate(
+            "E2",
+            Trial::Kept.name(),
+            "rows the held answers filed once the identity answered",
+            (1, 1),
+            (kept.gained, kept.gained),
+            &format!(
+                "= 1 of 1, {} page reads asked and {} answered before the identity (> 0), {} results filed, {} sessions started (= 1)",
+                kept.asked, kept.delivered, kept.results, kept.sessions
+            ),
+            held
+        )
+    );
+    pass &= held;
+    let sent = apart(pack, &dir.join("apart"))?;
+    pass &= super::one(
+        "E4",
+        "a release apart: a mutation of the deployment's own, nothing pushed before it",
+        "mutations sent on the session",
+        1,
+        sent,
+        sent,
+    );
+    let sent = ordered(pack, &dir.join("ordered"))?;
+    let held = sent == ORDERED;
+    println!(
+        "{}",
+        super::gate(
+            "E5",
+            "a failed token: two mutations of the deployment's own, sent once one answers",
+            "mutations sent in call order",
+            (1, 1),
+            (u64::from(held), u64::from(held)),
+            &format!("= 1, sent {sent:?} for {ORDERED:?}"),
+            held
+        )
+    );
+    pass &= held;
+    pass &= flown(pack, &dir.join("flight"))?;
+    pass &= refuted(pack, &dir.join("crossed"))?;
+    let rounds = established(pack, &dir.join("rounds"))?.rounds;
+    pass &= super::one(
+        "E3",
+        "signed-in start: the round trips until its page is asked",
+        "transitions from the identity read asked to the page read asked, inclusive",
+        1,
+        rounds,
+        rounds,
+    );
+    Ok(pass)
+}
+
+pub(crate) fn run(args: &[String]) -> ExitCode {
+    let Some(pack) = args.first() else {
+        eprintln!("usage: bench-core scale entered <pack> [dir]");
+        return ExitCode::FAILURE;
+    };
+    let dir = args.get(1).map_or_else(
+        || std::env::temp_dir().join("entered-harness"),
+        std::path::PathBuf::from,
+    );
+    let gated = gates(pack, &dir);
+    std::fs::remove_dir_all(&dir).ok();
+    match gated {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::FAILURE,
+        Err(error) => {
+            eprintln!("entered: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}

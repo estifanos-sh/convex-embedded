@@ -1,5 +1,5 @@
 /**
- * The TypeScript half of the lists' parity (`crates/bench/src/merge/chunk/lists.rs` is the Rust
+ * The TypeScript half of the lists' parity (`crates/bench-merge/src/merge/chunk/lists.rs` is the Rust
  * half, the same harness): a deployment folding rows of list ops into a router of key chunks under
  * an id index, and devices that author every change as a whole-array write, diffed against their
  * view into puts, drops, moves and sets. The oracle reads each item's identity, carried in its

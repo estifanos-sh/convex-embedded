@@ -1,5 +1,5 @@
 /**
- * The TypeScript half of the keyed values' parity (`crates/bench/src/merge/chunk/keyed.rs` is the
+ * The TypeScript half of the keyed values' parity (`crates/bench-merge/src/merge/chunk/keyed.rs` is the
  * Rust half, the same harness): a deployment folding rows of keyed ops in commit order into a
  * directory of entry chunks, and writers that author every change as a whole-value write against
  * a head up to `stale` folds old. The oracle reads intents, never the core: a count is the sum of

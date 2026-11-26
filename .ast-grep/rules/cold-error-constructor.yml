@@ -12,6 +12,8 @@ files:
   - crates/**/*.rs
 ignores:
   - crates/bench/**
+  - crates/bench-*/**
+  - crates/derive/**
 rule:
   kind: function_item
   any:

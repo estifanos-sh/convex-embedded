@@ -142,7 +142,7 @@ export const surfaces = (root: string, target: string): Surfaces => {
   const derive = (what: string): string =>
     read(
       "cargo",
-      ["run", "-q", "--locked", "-p", "bench", "--features", "runtime", "--", "derive", what],
+      ["run", "-q", "--locked", "-p", "derive", "--features", "runtime", "--", what],
       cargo,
     );
   const records = derive("records");

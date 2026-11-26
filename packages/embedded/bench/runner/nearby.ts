@@ -17,7 +17,7 @@ import { record } from "./json.ts";
  */
 const GUARD = 120_000;
 
-/** The token the bench's gated relay admits (`crates/bench/src/endpoint/stock.rs`, `TOKEN`). */
+/** The token the bench's gated relay admits (`crates/bench-peer/src/endpoint/stock.rs`, `TOKEN`). */
 const TOKEN = "bench token/1";
 
 /** One report of a subject (`bench/nearby.ts`), as it sends it. */

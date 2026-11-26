@@ -3,7 +3,7 @@ import { basename } from "node:path";
 import { Table } from "./table.ts";
 
 /**
- * The order-independent fold ported twice (`crates/bench/src/merge/fold.rs replay`, `bench/walker.ts
+ * The order-independent fold ported twice (`crates/bench-merge/src/merge/fold.rs replay`, `bench/walker.ts
  * fold replay`), run over the same traces of rows, held rows, authored records, settlements,
  * removals and filtered reads. A trace agrees when both ports printed the same lines through its
  * `end` line: every outcome, value, shape and work counter.

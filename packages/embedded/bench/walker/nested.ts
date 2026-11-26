@@ -2,7 +2,7 @@
  * A tree's value as the gates edit it, each node with its `children`, and as the engines take and
  * render it, one array of nodes naming their parents ({@link Diff}: `tree`): the gates' random
  * edits are unchanged by the value's shape, so their figures stay comparable.
- * `crates/bench/src/nested.rs` is the same.
+ * `crates/bench-trace/src/nested.rs` is the same.
  */
 import { CommitTsPlaceholder, type Value } from "convex/values";
 

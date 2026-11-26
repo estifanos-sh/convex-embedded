@@ -2,7 +2,15 @@
 resolver = "3"
 members = [
   "crates/bench",
+  "crates/bench-core",
+  "crates/bench-driver",
+  "crates/bench-gate",
+  "crates/bench-merge",
+  "crates/bench-peer",
+  "crates/bench-store",
+  "crates/bench-trace",
   "crates/binding",
+  "crates/derive",
   "crates/endpoint",
   "crates/heap",
   "crates/host",
@@ -65,8 +73,8 @@ rc_buffer = "deny"
 mem_forget = "deny"
 large_include_file = "deny"
 # Errors are returned, never panicked (docs/engineering/shape.yaml, Types): a panic in a store job
-# ends its store. The bench crate (`crates/bench`) waives the ones it uses at its crate and module
-# roots.
+# ends its store. The bench crates (`crates/bench*`) waive the ones they use at their crate and
+# module roots.
 unwrap_used = "deny"
 expect_used = "deny"
 panic = "deny"
@@ -115,6 +123,9 @@ missing_panics_doc = "allow"
 # The one source of dependency versions (pnpm-workspace.yaml's catalog is the other half); a
 # crate names `workspace = true` and adds only its features.
 [workspace.dependencies]
+bench-driver = { path = "crates/bench-driver" }
+bench-store = { path = "crates/bench-store" }
+bench-trace = { path = "crates/bench-trace" }
 binding = { path = "crates/binding" }
 endpoint = { path = "crates/endpoint" }
 heap = { path = "crates/heap" }
@@ -239,7 +250,7 @@ aes-gcm-siv = { version = "0.12.1", default-features = false, features = ["aes",
 hpke = { version = "0.15.1", default-features = false, features = ["x25519", "chacha"] }
 zeroize = { version = "1.9", default-features = false }
 
-# Stock iroh and its relay, the endpoint gate's other side (`crates/bench`'s `endpoint` feature);
+# Stock iroh and its relay, the endpoint gate's other side (`crates/bench-peer` alone);
 # no shipped crate links them, or tokio (`deny.toml`, the `engines` task).
 iroh = { version = "=1.4.1", default-features = false, features = ["tls-ring"] }
 iroh-relay = { version = "=1.4.1", default-features = false, features = ["server", "test-utils"] }
@@ -296,6 +307,14 @@ inherits = "release-wasm"
 # The Node addon with the counting allocator, for the same reports on Node; never packed.
 [profile.release-native-heap]
 inherits = "release-native"
+
+# The bench binaries' counted rows (allocations, reads, pages, steps), which do not depend on
+# codegen units: built in parallel and incrementally, so a lane rebuilds only what it touched.
+# Never shipped; `tools/build.ts` builds no artifact through it.
+[profile.trace]
+inherits = "release"
+codegen-units = 16
+incremental = true
 
 [profile.dev]
 opt-level = 1

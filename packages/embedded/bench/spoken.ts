@@ -10,7 +10,7 @@ export interface Runtime {
 /** The runtime every device of the check speaks. */
 export const NEARBY: Runtime = { contract: "nearby", schema: "0" };
 
-/** The runtime the stock iroh peers speak (`crates/bench/src/endpoint/stock.rs`, `protocol`). */
+/** The runtime the stock iroh peers speak (`crates/bench-peer/src/endpoint/stock.rs`, `protocol`). */
 export const STOCK: Runtime = { contract: "gate", schema: "0" };
 
 /** The deployment each device's store is started against, which names its device key's slot. */

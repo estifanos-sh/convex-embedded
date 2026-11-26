@@ -1,5 +1,5 @@
-//! Every Rust bench and gate, never shipped. The library holds, built for the browser, the LSM
-//! bench's C ABI (`wasm.rs`). The measures themselves are the binary's (`main.rs`).
+//! The browser benches' module, never shipped: the LSM bench's C ABI (`wasm.rs`), built for
+//! `wasm32-unknown-unknown` by `node tools/build.ts bench`.
 //!
 //! Architecture: `docs/content/architecture/crates/heap-and-bench.md`.
 

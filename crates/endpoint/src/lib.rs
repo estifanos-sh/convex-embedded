@@ -1343,7 +1343,7 @@ impl Endpoint {
         match event {
             // A dialer on the short offer withheld its link at `Connected` and closes once the
             // handshake is confirmed, unless the acceptor's close came first: a close before then
-            // is resent until the close timer ends it (86 datagrams to 8, `bench endpoint gated`).
+            // is resent until the close timer ends it (86 datagrams to 8, `bench-peer endpoint gated`).
             Quic::HandshakeConfirmed if dialed && !*opened => {
                 return Some(refused(now, conn, Refusal::Schema));
             }

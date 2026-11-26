@@ -1,5 +1,5 @@
 /**
- * The TypeScript half of the named row's parity (`crates/bench/src/merge/named.rs` writes the
+ * The TypeScript half of the named row's parity (`crates/bench-merge/src/merge/named.rs` writes the
  * rows): each closed row spelled against its base by the port the deployment logs with
  * (docs/spec/fields/log.yaml, Spelled) must be the bytes the Rust engine spelled and reads.
  */

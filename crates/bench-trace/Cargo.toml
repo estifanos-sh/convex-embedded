@@ -1,0 +1,22 @@
+[package]
+name = "bench-trace"
+description = "What every bench binary shares, never shipped: the gate lines, the counting allocator, the store key and the in-process device's fixtures"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+doctest = false
+
+[dependencies]
+heap = { workspace = true }
+rustc-hash = { workspace = true }
+serde_json = { workspace = true }
+storage = { workspace = true, features = ["bench"] }
+value = { workspace = true, features = ["bench"] }
+
+[lints]
+workspace = true

@@ -1,6 +1,6 @@
 /**
- * The TypeScript half of the chunk core's parity (`crates/bench/src/merge/chunk.rs` is the Rust
- * half, `crates/bench/src/merge/chunk/world.rs` the same harness): `search <seeds> [control]` runs
+ * The TypeScript half of the chunk core's parity (`crates/bench-merge/src/merge/chunk.rs` is the Rust
+ * half, `crates/bench-merge/src/merge/chunk/world.rs` the same harness): `search <seeds> [control]` runs
  * k4fix.md's adversarial search over every config and prints one line each, with a digest of every
  * seed's final chunks and router; `marks <seeds> [untranslated|positional|reverse]` the same with
  * wmarkspike.md's mark ops and mark oracle; `ahead` a session's return by hand (`chunkahead.ts`); `hostile` one row naming 1,000,000 offsets over 10

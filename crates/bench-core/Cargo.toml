@@ -1,0 +1,28 @@
+[package]
+name = "bench-core"
+description = "The core's gates over an application's pack, never shipped: watches, hosted calls, carries, installs and the native host loop"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+bench-driver = { workspace = true, features = ["device"] }
+bench-store = { workspace = true, features = ["device"] }
+bench-trace = { workspace = true }
+binding = { workspace = true }
+heap = { workspace = true }
+host = { workspace = true, features = ["abi-c"] }
+kernel = { workspace = true, features = ["bench"] }
+pack = { workspace = true }
+remote = { workspace = true, features = ["bench"] }
+runtime = { workspace = true, features = ["bench"] }
+seal = { workspace = true }
+serde_json = { workspace = true }
+storage = { workspace = true, features = ["bench"] }
+value = { workspace = true, features = ["bench"] }
+
+[lints]
+workspace = true

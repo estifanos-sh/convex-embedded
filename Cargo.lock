@@ -275,29 +275,113 @@ checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
 name = "bench"
 version = "0.0.0"
 dependencies = [
+ "lsm",
+]
+
+[[package]]
+name = "bench-core"
+version = "0.0.0"
+dependencies = [
+ "bench-driver",
+ "bench-store",
+ "bench-trace",
  "binding",
- "bytes",
- "getrandom 0.4.3",
  "heap",
  "host",
- "iroh",
- "iroh-relay",
  "kernel",
- "libc",
- "lsm",
- "lz4_flex",
- "mio",
- "noq-proto",
  "pack",
  "remote",
  "runtime",
- "rustc-hash",
- "rustls",
+ "seal",
+ "serde_json",
+ "storage",
+ "value",
+]
+
+[[package]]
+name = "bench-driver"
+version = "0.0.0"
+dependencies = [
+ "bench-store",
+ "bench-trace",
+ "heap",
+ "remote",
  "seal",
  "sequence",
  "serde_json",
  "storage",
+ "value",
+]
+
+[[package]]
+name = "bench-gate"
+version = "0.0.0"
+dependencies = [
+ "pack",
+ "runtime",
+ "serde_json",
+ "storage",
+ "value",
+]
+
+[[package]]
+name = "bench-merge"
+version = "0.0.0"
+dependencies = [
+ "bench-trace",
+ "heap",
+ "kernel",
+ "remote",
+ "rustc-hash",
+ "seal",
+ "sequence",
+ "serde_json",
+ "storage",
+ "value",
+]
+
+[[package]]
+name = "bench-peer"
+version = "0.0.0"
+dependencies = [
+ "bench-trace",
+ "binding",
+ "bytes",
+ "getrandom 0.4.3",
+ "iroh",
+ "iroh-relay",
+ "kernel",
+ "libc",
+ "mio",
+ "noq-proto",
+ "rustls",
+ "storage",
  "tokio",
+ "value",
+]
+
+[[package]]
+name = "bench-store"
+version = "0.0.0"
+dependencies = [
+ "bench-trace",
+ "lsm",
+ "lz4_flex",
+ "seal",
+ "sequence",
+ "serde_json",
+ "storage",
+ "value",
+]
+
+[[package]]
+name = "bench-trace"
+version = "0.0.0"
+dependencies = [
+ "heap",
+ "rustc-hash",
+ "serde_json",
+ "storage",
  "value",
 ]
 
@@ -846,6 +930,18 @@ name = "deranged"
 version = "0.5.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9e9de72ce2ad1f90dc62fa25f0f430ef85eb4b0d8fa0be4f30373bc40a21d28e"
+
+[[package]]
+name = "derive"
+version = "0.0.0"
+dependencies = [
+ "pack",
+ "remote",
+ "runtime",
+ "sequence",
+ "storage",
+ "value",
+]
 
 [[package]]
 name = "derive_more"

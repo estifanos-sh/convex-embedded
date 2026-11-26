@@ -204,13 +204,13 @@ export default defineConfig({
         },
       },
       rustfmt: { command: "cargo fmt --check" },
-      // Stock iroh, iroh-relay and their tokio are `crates/bench`'s `endpoint` feature alone
-      // (`bench endpoint gate`); no shipped crate may depend on them.
+      // Stock iroh, iroh-relay and their tokio are `crates/bench-peer`'s alone (`bench-peer
+      // endpoint`); no shipped crate, and no other bench crate, may depend on them.
       engines: {
         dependsOn: ["sources"],
         cache: { env: ["CONVEX_EMBEDDED_SOURCES"] },
         command:
-          "! cargo tree --workspace --exclude bench --all-features -e normal,build --prefix none | grep -E '^(tokio|iroh|iroh-relay) '",
+          "! cargo tree --workspace --exclude bench-peer --all-features -e normal,build --prefix none | grep -E '^(tokio|iroh|iroh-relay) '",
       },
       clippy: {
         dependsOn: ["sources"],

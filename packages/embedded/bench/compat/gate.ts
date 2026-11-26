@@ -2,7 +2,7 @@
 // gate application (`crates/runtime/gate/convex`) runs twice, once in Convex's own runtime, a
 // private local backend (`tools/backend.ts`), and once in QuickJS-ng through the device pack
 // (the bundler's device output over `src/runtime`, compiled by `pack`) against the bench gate's stub
-// core (`crates/bench/src/gate.rs`, `bench gate`). A row is its function's answer, logged lines
+// core (`crates/bench-gate/src/gate.rs`, `bench-gate gate`). A row is its function's answer, logged lines
 // included; it passes when both runtimes give the same one. Convex is the specification: a row
 // that differs blocks lane Q.
 import { execFileSync, spawn } from "node:child_process";
@@ -47,7 +47,7 @@ export interface Paths {
   target: string;
   /** The pack compiler. */
   pack: string;
-  /** The bench binary, whose `gate` measure runs a function through the engine. */
+  /** The gate runner (`bench-gate`), whose `gate` measure runs a function through the engine. */
   bench: string;
   /** Run each row in the product's core through the Node host instead of the bench gate. */
   core?: boolean;

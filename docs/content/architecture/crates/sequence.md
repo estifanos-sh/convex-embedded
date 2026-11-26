@@ -79,7 +79,7 @@ What decides a conflict is not this machinery but the deployment's run of the sa
   touches one path.
 - **Copy on write:** a tree's slots clone by reference count (`shared`); a write copies a
   logarithmic path.
-- **Gates:** `bench merge chunk laws` and `bench merge fold laws` count each engine's paths at N
+- **Gates:** `bench-merge merge chunk laws` and `bench-merge merge fold laws` count each engine's paths at N
   and 10N (`packages/embedded/bench/SPEC.md`).
 
 ## Further reading

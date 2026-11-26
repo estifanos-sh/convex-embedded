@@ -12,7 +12,7 @@ publish.workspace = true
 doctest = false
 
 [features]
-# Measurement and fixtures only `crates/bench` reads; never shipped.
+# Measurement and fixtures only the bench crates (`crates/bench*`) read; never shipped.
 bench = ["storage/bench"]
 
 [dependencies]

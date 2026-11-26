@@ -25,18 +25,18 @@ They are TypeScript modules in `packages/embedded/src/contract/`, evaluated by
 
 ## What generate.ts writes
 
-| Output                                                                                                                                                                   | From                                                            |
-| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------- |
-| `crates/binding/src/call.rs`, `packages/embedded/src/storage/call.ts`, `Wire.kt`, `Wire.swift`                                                                           | `BINDING_DECLARATION`                                           |
-| `packages/embedded/cpp/ConvexEmbeddedPerformed.hpp`                                                                                                                      | its `performer` section                                         |
-| `crates/host/include/convex_embedded_host.h`                                                                                                                             | cbindgen, over `host`                                           |
-| `crates/storage/src/types/push.rs`                                                                                                                                       | `PUSH_DECLARATION`                                              |
-| `crates/value/src/limits.rs`, `packages/embedded/src/lib/limits.ts`, `Limits.kt`, `Limits.swift`                                                                         | the limits and clocks                                           |
-| `crates/value/src/domain.rs`, `packages/embedded/src/lib/domain.ts`, `crates/value/src/digests.txt`                                                                      | `DIGEST_DECLARATION`                                            |
-| `packages/embedded/src/contract/generated.ts`, `crates/storage/src/contract.rs`                                                                                          | the wire declaration and the derived identities                 |
-| `crates/runtime/src/contract.rs`, `bundler/contract.ts`, `storage/contract.ts`, `native/contract.ts`, `browser/coordinator/contract.ts`, `Contract.kt`, `Contract.swift` | the derived identities                                          |
-| `crates/storage/src/keyspace/records.txt`                                                                                                                                | sample bytes of every store record, from `bench derive records` |
-| `packages/embedded/src/lib/icu.ts`                                                                                                                                       | the pinned ICU data file                                        |
+| Output                                                                                                                                                                   | From                                                      |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------- |
+| `crates/binding/src/call.rs`, `packages/embedded/src/storage/call.ts`, `Wire.kt`, `Wire.swift`                                                                           | `BINDING_DECLARATION`                                     |
+| `packages/embedded/cpp/ConvexEmbeddedPerformed.hpp`                                                                                                                      | its `performer` section                                   |
+| `crates/host/include/convex_embedded_host.h`                                                                                                                             | cbindgen, over `host`                                     |
+| `crates/storage/src/types/push.rs`                                                                                                                                       | `PUSH_DECLARATION`                                        |
+| `crates/value/src/limits.rs`, `packages/embedded/src/lib/limits.ts`, `Limits.kt`, `Limits.swift`                                                                         | the limits and clocks                                     |
+| `crates/value/src/domain.rs`, `packages/embedded/src/lib/domain.ts`, `crates/value/src/digests.txt`                                                                      | `DIGEST_DECLARATION`                                      |
+| `packages/embedded/src/contract/generated.ts`, `crates/storage/src/contract.rs`                                                                                          | the wire declaration and the derived identities           |
+| `crates/runtime/src/contract.rs`, `bundler/contract.ts`, `storage/contract.ts`, `native/contract.ts`, `browser/coordinator/contract.ts`, `Contract.kt`, `Contract.swift` | the derived identities                                    |
+| `crates/storage/src/keyspace/records.txt`                                                                                                                                | sample bytes of every store record, from `derive records` |
+| `packages/embedded/src/lib/icu.ts`                                                                                                                                       | the pinned ICU data file                                  |
 
 The same run also runs Convex's code generation for the component and the demo application, builds
 the package, and writes each application's generated modules (below). A file under `_generated/`

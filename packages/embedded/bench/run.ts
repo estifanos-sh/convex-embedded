@@ -735,12 +735,12 @@ const deploy = async (
 
 /**
  * The relay the browser `shared` check's devices link through: a stock relay
- * (`bench endpoint relay`) behind a counting hop ({@link Tap}), whose URL the deployment's
+ * (`bench-peer endpoint relay`) behind a counting hop ({@link Tap}), whose URL the deployment's
  * `CONVEX_EMBEDDED_RELAYS` names, which its directory hands each device.
  */
 const relayVenue = async (): Promise<{ tap: Tap; close: () => void }> => {
-  await workspace.cargo("-p", "bench", "--release", "--features", "endpoint");
-  const relay = spawn(join(workspace.target, "release/bench"), ["endpoint", "relay"], {
+  await workspace.cargo("-p", "bench-peer", "--profile", "trace");
+  const relay = spawn(join(workspace.target, "trace/bench-peer"), ["endpoint", "relay"], {
     stdio: ["pipe", "pipe", "inherit"],
   });
   const ended = () => relay.stdin?.end("\n");
@@ -1057,7 +1057,7 @@ const backendRace = async (
  * component's pages joins to the engine's encode byte for byte (`bench/walker/parts.ts`).
  */
 const foldParity = async (runner: string, prefix: string): Promise<number> => {
-  const harness = join(workspace.target, "release/bench");
+  const harness = join(workspace.target, "trace/bench-merge");
   const gate = workspace.outcome(harness, ["merge", "fold", "gate", "2000", "2", "3", "10"]);
   writeFileSync(at(prefix, "fold-gate.jsonl"), gate.output);
   console.log(gate.output.trim());
@@ -1139,7 +1139,7 @@ const foldParity = async (runner: string, prefix: string): Promise<number> => {
 };
 
 /**
- * The chunk core's gates and its two ports' parity (`crates/bench/src/merge/chunk.rs`,
+ * The chunk core's gates and its two ports' parity (`crates/bench-merge/src/merge/chunk.rs`,
  * `bench/walker/chunk.ts`): the adversarial search and its control, the marks search and its
  * three controls, the hostile span, a mark's documents a check, typing's and build2's containers'
  * documents a check and a fold, the lists search and its key control and build2's lists'
@@ -1150,7 +1150,7 @@ const foldParity = async (runner: string, prefix: string): Promise<number> => {
  * each line the ports part on.
  */
 const chunkParity = async (runner: string, prefix: string): Promise<string[]> => {
-  const harness = join(workspace.target, "release/bench");
+  const harness = join(workspace.target, "trace/bench-merge");
   const red: string[] = [];
   for (const args of [
     ["search", "500"],
@@ -1243,7 +1243,7 @@ const chunkParity = async (runner: string, prefix: string): Promise<string[]> =>
   ];
 };
 
-/** The keyed register's ports: the Rust core (`crates/bench/src/merge/chunk/oracle.rs`) and the
+/** The keyed register's ports: the Rust core (`crates/bench-merge/src/merge/chunk/oracle.rs`) and the
  * TypeScript core (`bench/walker/chunkoracle.ts`). */
 const registerPorts = (runner: string, harness: string): Port[] => [
   { name: "rust", program: harness, args: ["merge", "chunk", "oracle"] },
@@ -1286,12 +1286,12 @@ const traceRace = async (
       pass: small === n && large === 10 * n,
     });
   } else {
-    await workspace.cargo("-p", "bench", "--release");
+    await workspace.cargo("-p", "bench-merge", "--profile", "trace");
     await workspace.must(workspace.vp, ["build", "--config", "bench/walker.config.ts"], {
       cwd: workspace.package,
     });
     const runner = join(workspace.package, "node_modules/.cache/walker-build/walker.mjs");
-    const ports = registerPorts(runner, join(workspace.target, "release/bench"));
+    const ports = registerPorts(runner, join(workspace.target, "trace/bench-merge"));
     const [small, large] = sizes.map((size) => {
       const source = at(prefix, `register-source-${seed}-${size}.json`);
       oracle.draw(seed, size, source);
@@ -1341,7 +1341,7 @@ const traceRace = async (
 /** The fold and chunk parity between the Rust and TypeScript ports. */
 const mergeRace = async (prefix: string): Promise<void> => {
   const before = Monitor.others(ours);
-  await workspace.cargo("-p", "bench", "--release");
+  await workspace.cargo("-p", "bench-merge", "--profile", "trace");
   await workspace.must(workspace.vp, ["build", "--config", "bench/walker.config.ts"], {
     cwd: workspace.package,
   });
@@ -1357,7 +1357,7 @@ const mergeRace = async (prefix: string): Promise<void> => {
 };
 
 /**
- * Every scale gate, each a measure of the one bench binary (`crates/bench`) run in turn: the
+ * Every scale gate, each a measure of its domain's bench binary (`crates/bench-*`) run in turn: the
  * device store's, the engine's in Rust (kinds, and the cost laws of the chunk core and the
  * fold) and TypeScript (walker), the LSM's, the replication driver's, the core's over the bench
  * application's pack, and the carried snapshots' block unpacked by `lz4_flex`. One table; any red
@@ -1367,7 +1367,18 @@ const mergeRace = async (prefix: string): Promise<void> => {
  */
 const scaleRace = async (prefix: string): Promise<void> => {
   const before = Monitor.others(ours);
-  await workspace.cargo("-p", "bench", "--release", "--features", "device");
+  await workspace.cargo(
+    "-p",
+    "bench-store",
+    "-p",
+    "bench-driver",
+    "-p",
+    "bench-merge",
+    "-p",
+    "bench-core",
+    "--profile",
+    "trace",
+  );
   // The bench application's pack, which the packer writes beside its functions.
   await deviceArtifacts();
   await workspace.must(workspace.vp, ["build", "--config", "bench/node.config.ts"], {
@@ -1382,46 +1393,48 @@ const scaleRace = async (prefix: string): Promise<void> => {
   const temporary = join(stores, "temporary");
   mkdirSync(temporary);
   await workspace.must("node", ["--no-warnings", walker, "block", stores]);
-  const bench = join(workspace.target, "release/bench");
+  const [store, driver, merge, core] = ["store", "driver", "merge", "core"].map((domain) =>
+    join(workspace.target, `trace/bench-${domain}`),
+  );
   const runs = [
-    ["device scale", bench, ["scale", "store", stores]],
-    ["store cipher", bench, ["scale", "cipher", stores]],
-    ["device fields", bench, ["scale", "fielded", join(stores, "fielded")]],
-    ["device field log", bench, ["scale", "fold", join(stores, "fold")]],
-    ["device peer fields", bench, ["scale", "peered", join(stores, "peered")]],
-    ["device rich feed", bench, ["scale", "rich", stores]],
-    ["search scale", bench, ["scale", "search", stores]],
-    ["index order", bench, ["scale", "order", stores]],
-    ["kinds scale", bench, ["scale", "engine"]],
-    ["chunk laws", bench, ["merge", "chunk", "laws"]],
-    ["fold laws", bench, ["merge", "fold", "laws"]],
-    ["seal scale", bench, ["scale", "seal"]],
-    ["lsm scale", bench, ["scale", "lsm"]],
-    ["outbox scale", bench, ["scale", "outbox"]],
-    ["driver scale", bench, ["scale", "driver"]],
-    ["counter limit", bench, ["scale", "counter", join(stores, "counter")]],
-    ["tick scale", bench, ["scale", "tick"]],
-    ["host scale", bench, ["scale", "host"]],
-    ["core scale", bench, ["scale", "device", pack, join(stores, "core")]],
-    ["core auth switch", bench, ["scale", "auth", pack, join(stores, "auth")]],
-    ["core failover", bench, ["scale", "failover", join(stores, "failover")]],
-    ["core carry", bench, ["scale", "carry", pack, join(stores, "carry")]],
-    ["core hosted schedule", bench, ["scale", "schedule", pack, join(stores, "schedule")]],
-    ["core pack signatures", bench, ["scale", "sign", pack, join(stores, "sign")]],
-    ["core fresh install", bench, ["scale", "fresh", pack, join(stores, "fresh")]],
-    ["core page keystroke", bench, ["scale", "typing", pack, join(stores, "typing")]],
-    ["core taken host", bench, ["scale", "taken", pack, join(stores, "taken")]],
-    ["core rewound undo", bench, ["scale", "rolled", pack, join(stores, "rolled")]],
-    ["core sliding watch", bench, ["scale", "slid", pack, join(stores, "slid")]],
-    ["core refused watch", bench, ["scale", "masked", pack, join(stores, "masked")]],
-    ["core list after delete", bench, ["scale", "deleted", pack, join(stores, "deleted")]],
-    ["core dormant page", bench, ["scale", "dormant", pack, join(stores, "dormant")]],
-    ["core withheld revision", bench, ["scale", "revised", pack, join(stores, "revised")]],
-    ["core sealed pages", bench, ["scale", "stand", pack, join(stores, "stand")]],
-    ["core identity pause", bench, ["scale", "entered", pack, join(stores, "entered")]],
-    ["core directory members", bench, ["scale", "members", pack, join(stores, "members")]],
-    ["core wrong answers", bench, ["scale", "found", pack, join(stores, "found")]],
-    ["core unrelated writes", bench, ["scale", "watched", pack, join(stores, "watched")]],
+    ["device scale", store, ["scale", "store", stores]],
+    ["store cipher", store, ["scale", "cipher", stores]],
+    ["device fields", driver, ["scale", "fielded", join(stores, "fielded")]],
+    ["device field log", driver, ["scale", "fold", join(stores, "fold")]],
+    ["device peer fields", driver, ["scale", "peered", join(stores, "peered")]],
+    ["device rich feed", driver, ["scale", "rich", stores]],
+    ["search scale", store, ["scale", "search", stores]],
+    ["index order", store, ["scale", "order", stores]],
+    ["kinds scale", merge, ["scale", "engine"]],
+    ["chunk laws", merge, ["merge", "chunk", "laws"]],
+    ["fold laws", merge, ["merge", "fold", "laws"]],
+    ["seal scale", store, ["scale", "seal"]],
+    ["lsm scale", store, ["scale", "lsm"]],
+    ["outbox scale", store, ["scale", "outbox"]],
+    ["driver scale", driver, ["scale", "driver"]],
+    ["counter limit", driver, ["scale", "counter", join(stores, "counter")]],
+    ["tick scale", core, ["scale", "tick"]],
+    ["host scale", core, ["scale", "host"]],
+    ["core scale", core, ["scale", "device", pack, join(stores, "core")]],
+    ["core auth switch", core, ["scale", "auth", pack, join(stores, "auth")]],
+    ["core failover", core, ["scale", "failover", join(stores, "failover")]],
+    ["core carry", core, ["scale", "carry", pack, join(stores, "carry")]],
+    ["core hosted schedule", core, ["scale", "schedule", pack, join(stores, "schedule")]],
+    ["core pack signatures", core, ["scale", "sign", pack, join(stores, "sign")]],
+    ["core fresh install", core, ["scale", "fresh", pack, join(stores, "fresh")]],
+    ["core page keystroke", core, ["scale", "typing", pack, join(stores, "typing")]],
+    ["core taken host", core, ["scale", "taken", pack, join(stores, "taken")]],
+    ["core rewound undo", core, ["scale", "rolled", pack, join(stores, "rolled")]],
+    ["core sliding watch", core, ["scale", "slid", pack, join(stores, "slid")]],
+    ["core refused watch", core, ["scale", "masked", pack, join(stores, "masked")]],
+    ["core list after delete", core, ["scale", "deleted", pack, join(stores, "deleted")]],
+    ["core dormant page", core, ["scale", "dormant", pack, join(stores, "dormant")]],
+    ["core withheld revision", core, ["scale", "revised", pack, join(stores, "revised")]],
+    ["core sealed pages", core, ["scale", "stand", pack, join(stores, "stand")]],
+    ["core identity pause", core, ["scale", "entered", pack, join(stores, "entered")]],
+    ["core directory members", core, ["scale", "members", pack, join(stores, "members")]],
+    ["core wrong answers", core, ["scale", "found", pack, join(stores, "found")]],
+    ["core unrelated writes", core, ["scale", "watched", pack, join(stores, "watched")]],
     ["walker scale", "node", ["--no-warnings", walker, "scale"]],
     ["walker publish", "node", ["--no-warnings", walker, "publish"]],
     ["walker shells", "node", ["--no-warnings", walker, "shells"]],
@@ -1451,7 +1464,7 @@ const scaleRace = async (prefix: string): Promise<void> => {
     ["walker ingress", "node", ["--no-warnings", walker, "ingress"]],
     ["walker cuts", "node", ["--no-warnings", walker, "cuts"]],
     ["walker sown", "node", ["--no-warnings", walker, "sown"]],
-    ["block round trip", bench, ["scale", "block", stores]],
+    ["block round trip", core, ["scale", "block", stores]],
   ] as const;
   const ran = runs.map(([harness, program, args]) => {
     console.log(`scale: ${harness}`);
@@ -1510,13 +1523,13 @@ const main = async (): Promise<void> => {
   }
   if (values.race === "nearby") {
     await workspace.build("native");
-    await workspace.cargo("-p", "bench", "--release", "--features", "endpoint");
+    await workspace.cargo("-p", "bench-peer", "--profile", "trace");
     await workspace.build("wasm");
     await workspace.build("wasm", "--heap");
     for (const config of ["bench/nearby.config.ts", "bench/relayed.config.ts"])
       await workspace.must(workspace.vp, ["build", "--config", config], { cwd: workspace.package });
     const passed = await new NearbyCheck(
-      join(workspace.target, "release/bench"),
+      join(workspace.target, "trace/bench-peer"),
       join(workspace.package, "node_modules/.cache/nearby-node-build/nearby.mjs"),
       join(workspace.package, "dist/native", addonTarget(), "convex-embedded.node"),
       join(workspace.package, "node_modules/.cache/relayed-build"),

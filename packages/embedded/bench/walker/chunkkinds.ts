@@ -1,6 +1,6 @@
 /**
  * The TypeScript half of the kinds' parity through a field's render and diff
- * (`crates/bench/src/merge/chunk/kinds.rs` is the Rust half, the same harness): a deployment
+ * (`crates/bench-merge/src/merge/chunk/kinds.rs` is the Rust half, the same harness): a deployment
  * holding one field of each kind as its containers (a root, and an object's nested text, rich text,
  * list and tree each a container of its own, docs/spec/fields/kinds.yaml, Nesting), and writers
  * that each round read the field's value, change it as an application would and write it whole:

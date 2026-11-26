@@ -1,5 +1,5 @@
 /**
- * The TypeScript half of the fold's parity (`crates/bench/src/merge/fold.rs replay` is the Rust
+ * The TypeScript half of the fold's parity (`crates/bench-merge/src/merge/fold.rs replay` is the Rust
  * half): `replay` runs each trace's events (apply, hold, replace, author, settle, remove, value) through
  * the TypeScript fold and prints the same line per event, then each fold's items, shape and work.
  */
@@ -18,7 +18,7 @@ import type { Id, Writer as WriterId } from "../../src/sequence/id";
 import type { Path } from "../../src/sequence/op";
 import { Seat } from "../../src/component/sequenced/seat";
 
-/** The schemas the harness drives, by name, as `crates/bench/src/merge/fold.rs` names them. */
+/** The schemas the harness drives, by name, as `crates/bench-merge/src/merge/fold.rs` names them. */
 function named(name: string): Kind | undefined {
   const rich: Kind = { kind: "rich" };
   switch (name) {

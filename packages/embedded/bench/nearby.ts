@@ -302,7 +302,7 @@ if (addonPath === undefined || relay === undefined || path === undefined) {
   if (addon === undefined) {
     process.exitCode = 2;
   } else {
-    // The store key `bench book lay` and `members` open this store under (crates/bench, `KEY`).
+    // The store key `bench-peer book lay` and `members` open this store under (`crates/bench-trace`, `KEY`).
     const key = new Uint8Array(32).fill(5);
     const core = addon.openStore(path, randomBytes(32), key, getTimerTime(), getWallTime());
     const subject = await Subject.open(core, addon, relay, new FileSlot(path));
