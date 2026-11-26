@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use storage::query::FieldPath;
 use storage::{Bound, Budget, ColValue, Order, PageLimits, Plan, SearchSpec, TableDef};
-use value::{Limits, Object, Tag, Value, Writer};
+use value::{Limits, Minted, Object, Tag, Value, Writer};
 
 use super::convert::{at, expression};
 use super::cursor::{self, Answer, Cursor, Journal, Options, Position};
@@ -456,7 +456,7 @@ impl Session<'_, '_> {
     /// Records the reads a stream makes, as its watch matches commits against them.
     fn track(&mut self, stream: &Stream, windowed: bool) {
         if stream.system {
-            self.state.tracker.table(&system_key(&stream.def.name));
+            self.state.tracker.table(system_key(&stream.def.name));
             return;
         }
         let matching = Match {
@@ -1335,8 +1335,11 @@ impl Session<'_, '_> {
                 (Some(_), None) => true,
                 (None, Some(_)) => false,
                 (Some(a), Some(b)) => {
-                    compare_keys(&key_of(a, fields), &key_of(b, fields), stream.order)
-                        != Ordering::Greater
+                    compare_keys(
+                        &key_of(&a.document, fields),
+                        &key_of(&b.document, fields),
+                        stream.order,
+                    ) != Ordering::Greater
                 }
             };
             let row = if ahead_first {
@@ -1345,7 +1348,7 @@ impl Session<'_, '_> {
                 staged.and_then(VecDeque::pop_front)
             };
             let Some(row) = row else { break };
-            stream.buffer.row(&Value::Object(row).encode());
+            stream.buffer.row(&row.bytes);
             stream.emitted += 1;
         }
         Ok(())
@@ -1420,27 +1423,34 @@ impl Session<'_, '_> {
     }
 
     /// The mutation's own jobs and stored files the stream admits, in its order.
-    fn system_staged(&self, stream: &Stream, fields: &[String]) -> VecDeque<Object> {
+    fn system_staged(&self, stream: &Stream, fields: &[String]) -> VecDeque<Written> {
         let effects = &self.state.effects;
-        let documents: Vec<Object> = match stream.def.name.as_str() {
+        let rows: Vec<Vec<u8>> = match stream.def.name.as_str() {
             "_scheduled_functions" => effects
                 .schedules
                 .iter()
-                .map(|job| self.job_document(job))
+                .map(|job| self.job_row(job))
                 .collect(),
             "_storage" => effects
                 .files
                 .iter()
                 .filter(|(file, _)| !effects.deletes.contains(&file.storage_id))
-                .map(|(file, _)| file_document(file))
+                .map(|(file, _)| file_row(file))
                 .collect(),
             _ => Vec::new(),
         };
-        let mut staged: Vec<Object> = documents
+        let mut staged: Vec<Written> = rows
             .into_iter()
-            .filter(|document| Self::system_admits(stream, document))
+            .filter_map(Written::decode)
+            .filter(|written| Self::system_admits(stream, &written.document))
             .collect();
-        staged.sort_by(|a, b| compare_keys(&key_of(a, fields), &key_of(b, fields), stream.order));
+        staged.sort_by(|a, b| {
+            compare_keys(
+                &key_of(&a.document, fields),
+                &key_of(&b.document, fields),
+                stream.order,
+            )
+        });
         staged.into()
     }
 
@@ -1473,13 +1483,15 @@ impl Session<'_, '_> {
                         if self.state.effects.deletes.contains(&file.storage_id) {
                             continue;
                         }
-                        let document = file_document(&file);
-                        if Self::system_beyond(stream, &document) {
+                        let Some(written) = Written::decode(file_row(&file)) else {
+                            continue;
+                        };
+                        if Self::system_beyond(stream, &written.document) {
                             beyond = true;
                             break;
                         }
-                        if Self::system_admits(stream, &document) {
-                            read.ahead.push_back(document);
+                        if Self::system_admits(stream, &written.document) {
+                            read.ahead.push_back(written);
                         }
                     }
                 }
@@ -1487,13 +1499,15 @@ impl Session<'_, '_> {
                     for job in self.env.store.schedule().page(&walk).map_err(typed)? {
                         count += 1;
                         at = Some((job.created_time, job.job_id.clone()));
-                        let document = self.job_document(&job);
-                        if Self::system_beyond(stream, &document) {
+                        let Some(written) = Written::decode(self.job_row(&job)) else {
+                            continue;
+                        };
+                        if Self::system_beyond(stream, &written.document) {
                             beyond = true;
                             break;
                         }
-                        if Self::system_admits(stream, &document) {
-                            read.ahead.push_back(document);
+                        if Self::system_admits(stream, &written.document) {
+                            read.ahead.push_back(written);
                         }
                     }
                 }
@@ -1509,7 +1523,7 @@ impl Session<'_, '_> {
         Ok(())
     }
 
-    pub(super) fn system_get(&mut self, table: Option<&str>, id: &str) -> Result<Value, Fault> {
+    pub(super) fn system_get(&mut self, table: Option<&str>, id: &str) -> Result<Vec<u8>, Fault> {
         let named_id = value::RowId::decode(id);
         let named = table.or_else(|| named_id.and_then(value::RowId::table));
         if let Some(table) = named
@@ -1520,10 +1534,18 @@ impl Session<'_, '_> {
                 "User tables cannot be accessed with db.system.",
             ));
         }
-        for candidate in named.map_or_else(
-            || vec!["_storage", "_scheduled_functions"],
-            |held| vec![held],
-        ) {
+        let (both, one);
+        let candidates: &[&str] = match named {
+            Some(held) => {
+                one = [held];
+                &one
+            }
+            None => {
+                both = ["_storage", "_scheduled_functions"];
+                &both
+            }
+        };
+        for &candidate in candidates {
             let local = match named_id {
                 Some(minted @ value::RowId::Minted { table: owner, .. }) => self
                     .env
@@ -1539,47 +1561,49 @@ impl Session<'_, '_> {
                 None => continue,
             };
             if !self.state.mutation {
-                self.state.tracker.doc(&system_key(candidate), &local);
+                self.state.tracker.doc(system_key(candidate), &local);
             }
-            if let Some(document) = self.system_document(candidate, &local)? {
-                return Ok(Value::Object(document));
+            if let Some(row) = self.system_row(candidate, &local)? {
+                return Ok(row);
             }
             if candidate == "_storage" && !self.state.effects.deletes.contains(&local) {
                 self.unheld(&local, id)?;
             }
         }
-        Ok(Value::Null)
+        Ok(vec![Tag::NULL])
     }
 
-    /// The document of a virtual system table `local` names, as Convex renders it.
-    fn system_document(&self, table: &str, local: &str) -> Result<Option<Object>, Fault> {
+    /// The document of a virtual system table `local` names, as Convex renders it, encoded.
+    fn system_row(&self, table: &str, local: &str) -> Result<Option<Vec<u8>>, Fault> {
         Ok(match table {
             "_storage" if self.state.effects.deletes.contains(local) => None,
             "_storage" => match self.state.effects.files.get(local) {
-                Some((file, _)) => Some(file_document(file)),
+                Some((file, _)) => Some(file_row(file)),
                 None => self
                     .env
                     .store
                     .file()
                     .read(local)
                     .map_err(typed)?
-                    .map(|file| file_document(&file)),
+                    .map(|file| file_row(&file)),
             },
             "_scheduled_functions" => match self.state.effects.schedules.get(local) {
-                Some(job) => Some(self.job_document(job)),
+                Some(job) => Some(self.job_row(job)),
                 None => self
                     .env
                     .store
                     .schedule()
                     .read(local)
                     .map_err(typed)?
-                    .map(|job| self.job_document(&job)),
+                    .map(|job| self.job_row(&job)),
             },
             _ => return Err(unknown_table(table)),
         })
     }
 
-    fn job_document(&self, job: &storage::ScheduledJob) -> Object {
+    /// A scheduled job's document, written as the value encoding holds it, its fields in
+    /// ascending order of their names.
+    fn job_row(&self, job: &storage::ScheduledJob) -> Vec<u8> {
         let canceled = self.state.effects.cancels.get(&job.job_id);
         let (state, updated) = match canceled {
             Some(cancel) if job.state == storage::ScheduledState::Pending => {
@@ -1588,25 +1612,84 @@ impl Session<'_, '_> {
             _ => (state_name(job.state), job.updated_time),
         };
         let settled = matches!(state, "success" | "failed" | "canceled");
-        let mut document = Object::new();
-        document.insert("_id", Value::String(job.job_id.clone()));
-        document.insert("_creationTime", Value::Float64(job.created_time as f64));
-        document.insert("name", Value::String(udf_path(&job.name)));
-        document.insert("args", Value::Array(vec![job.args.clone()]));
-        document.insert("scheduledTime", Value::Float64(job.due_time as f64));
-        if settled {
-            document.insert("completedTime", Value::Float64(updated as f64));
+        let failed = (state == "failed").then(|| job.error.as_deref().unwrap_or_default());
+        let (module, export) = job.name.split_once(':').unwrap_or((&job.name, "default"));
+        let file = module.rsplit('/').next().unwrap_or(module);
+        let suffix = if file.rfind('.').is_some_and(|at| at > 0) {
+            ""
+        } else {
+            ".js"
+        };
+        let write = |out: &mut Writer| {
+            out.byte(Tag::OBJECT);
+            out.count(6 + usize::from(settled));
+            out.str("_creationTime");
+            Value::Float64(job.created_time as f64).write(out);
+            out.str("_id");
+            string(out, &job.job_id);
+            out.str("args");
+            out.byte(Tag::ARRAY);
+            out.count(1);
+            job.args.write(out);
+            if settled {
+                out.str("completedTime");
+                Value::Float64(updated as f64).write(out);
+            }
+            out.str("name");
+            out.byte(Tag::STRING);
+            out.count(module.len() + suffix.len() + 1 + export.len());
+            for part in [module, suffix, ":", export] {
+                out.raw(part.as_bytes());
+            }
+            out.str("scheduledTime");
+            Value::Float64(job.due_time as f64).write(out);
+            out.str("state");
+            out.byte(Tag::OBJECT);
+            out.count(1 + usize::from(failed.is_some()));
+            if let Some(error) = failed {
+                out.str("error");
+                string(out, error);
+            }
+            out.str("kind");
+            string(out, state);
+        };
+        written(&write)
+    }
+}
+
+/// A system document as the stream that reads it holds it: decoded, which its range and filters
+/// read, beside the bytes the handler receives.
+pub(super) struct Written {
+    document: Object,
+    bytes: Vec<u8>,
+}
+
+impl Written {
+    fn decode(bytes: Vec<u8>) -> Option<Self> {
+        match Value::decode(&bytes).ok()? {
+            Value::Object(document) => Some(Self { document, bytes }),
+            _ => None,
         }
-        let mut kind = Object::new();
-        kind.insert("kind", Value::String(state.to_owned()));
-        if state == "failed" {
-            kind.insert(
-                "error",
-                Value::String(job.error.clone().unwrap_or_default()),
-            );
+    }
+}
+
+/// What `write` writes, in a buffer measured for it.
+fn written(write: &dyn Fn(&mut Writer)) -> Vec<u8> {
+    let mut measure = Writer::measure();
+    write(&mut measure);
+    let mut out = Writer::with_capacity(measure.size());
+    write(&mut out);
+    out.finish()
+}
+
+/// `text` as [`Value::String`] writes it: a minted id behind its own tag.
+fn string(out: &mut Writer, text: &str) {
+    match Minted::decode(text) {
+        Some(id) => id.write(out),
+        None => {
+            out.byte(Tag::STRING);
+            out.str(text);
         }
-        document.insert("state", Value::Object(kind));
-        document
     }
 }
 
@@ -1620,18 +1703,6 @@ fn state_name(state: storage::ScheduledState) -> &'static str {
     }
 }
 
-/// A function name as convex-backend's `CanonicalizedUdfPath` spells it.
-fn udf_path(name: &str) -> String {
-    let (module, export) = name.split_once(':').unwrap_or((name, "default"));
-    let file = module.rsplit('/').next().unwrap_or(module);
-    let spelled = if file.rfind('.').is_some_and(|at| at > 0) {
-        module.to_owned()
-    } else {
-        format!("{module}.js")
-    };
-    format!("{spelled}:{export}")
-}
-
 fn sha256_base64(hex: &str) -> String {
     use base64::Engine as _;
     value::Hex::decode(hex).map_or_else(String::new, |bytes| {
@@ -1640,11 +1711,11 @@ fn sha256_base64(hex: &str) -> String {
 }
 
 /// The table a commit names when a system table's rows change.
-fn system_key(table: &str) -> String {
+fn system_key(table: &str) -> &str {
     if table == "_scheduled_functions" {
-        "_scheduled_jobs".to_owned()
+        "_scheduled_jobs"
     } else {
-        table.to_owned()
+        table
     }
 }
 
@@ -1829,16 +1900,27 @@ fn between(
     }
 }
 
-fn file_document(file: &storage::FileMetadata) -> Object {
-    let mut document = Object::new();
-    document.insert("_id", Value::String(file.storage_id.clone()));
-    document.insert("_creationTime", Value::Float64(file.created_time as f64));
-    document.insert("sha256", Value::String(sha256_base64(&file.sha256)));
-    document.insert("size", Value::Float64(file.size as f64));
-    if let Some(content_type) = &file.content_type {
-        document.insert("contentType", Value::String(content_type.clone()));
-    }
-    document
+/// A stored file's document, written as the value encoding holds it, its fields in ascending
+/// order of their names.
+fn file_row(file: &storage::FileMetadata) -> Vec<u8> {
+    let sha256 = sha256_base64(&file.sha256);
+    let write = |out: &mut Writer| {
+        out.byte(Tag::OBJECT);
+        out.count(4 + usize::from(file.content_type.is_some()));
+        out.str("_creationTime");
+        Value::Float64(file.created_time as f64).write(out);
+        out.str("_id");
+        string(out, &file.storage_id);
+        if let Some(content_type) = &file.content_type {
+            out.str("contentType");
+            string(out, content_type);
+        }
+        out.str("sha256");
+        string(out, &sha256);
+        out.str("size");
+        Value::Float64(file.size as f64).write(out);
+    };
+    written(&write)
 }
 
 #[cold]

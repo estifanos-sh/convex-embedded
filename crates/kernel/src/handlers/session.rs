@@ -187,7 +187,8 @@ enum Located {
     /// lineage whose row has not landed misses, and a query's miss waits on that id
     /// (docs/spec/storage/ids.md, Unlanded).
     Row(Arc<TableDef>, String),
-    Answered(Value),
+    /// What it answers, encoded.
+    Answered(Vec<u8>),
 }
 
 /// A failure on a run's path, boxed so the hot `Result`s of the port stay small.
@@ -559,7 +560,7 @@ impl<'a, 'e> Session<'a, 'e> {
 
     pub(super) fn get(&mut self, argument: &Value) -> Result<Value, Fault> {
         match self.locate(argument)? {
-            Located::Answered(value) => Ok(value),
+            Located::Answered(row) => Value::decode(&row).map_err(|refusal| page_fault(&refusal)),
             Located::Row(def, local) => match self.row_of(&def, &local)? {
                 Some(row) => Value::decode(&row).map_err(|refusal| page_fault(&refusal)),
                 None => Ok(Value::Null),
@@ -582,7 +583,7 @@ impl<'a, 'e> Session<'a, 'e> {
                 }
                 None => (Cow::Borrowed(&[Tag::NULL][..]), Some(def)),
             },
-            Located::Answered(value) => (Cow::Owned(value.encode()), None),
+            Located::Answered(row) => (Cow::Owned(row), None),
         };
         let write = |out: &mut Writer| {
             out.byte(Tag::OBJECT);
@@ -636,7 +637,7 @@ impl<'a, 'e> Session<'a, 'e> {
                 self.state.tracker.unnamed(vec![id.to_owned()]);
             }
             self.state.tracker.read_point(false, None);
-            return Ok(Located::Answered(Value::Null));
+            return Ok(Located::Answered(vec![Tag::NULL]));
         }
         if system(table) {
             return Err(fault(
@@ -663,7 +664,7 @@ impl<'a, 'e> Session<'a, 'e> {
                 {
                     self.withhold(&def.name, id)?;
                 }
-                return Ok(Located::Answered(Value::Null));
+                return Ok(Located::Answered(vec![Tag::NULL]));
             };
             local
         } else if Self::belongs(table, row, &def) {

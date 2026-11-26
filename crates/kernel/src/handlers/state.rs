@@ -11,7 +11,7 @@ use storage::push::{Call, Checkpoint, File};
 use storage::{
     Bound, ColValue, FileMetadata, JobCompletion, Order, RunPushed, ScheduledJob, TableDef,
 };
-use value::{Object, Tag, Value, Writer};
+use value::{Tag, Value, Writer};
 
 use super::meter::{Mark, Meter};
 use super::registry::{Placement, Scope, scope_of};
@@ -211,8 +211,8 @@ pub(crate) struct SystemRead {
     pub(crate) id: Option<String>,
     pub(crate) inclusive: bool,
     pub(crate) walked: bool,
-    pub(crate) ahead: VecDeque<Object>,
-    pub(crate) staged: Option<VecDeque<Object>>,
+    pub(crate) ahead: VecDeque<super::query::Written>,
+    pub(crate) staged: Option<VecDeque<super::query::Written>>,
 }
 
 /// Rows read and not yet handed to the handler, each as the value encoding writes the document
