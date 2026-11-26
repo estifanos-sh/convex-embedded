@@ -12,7 +12,7 @@ import { CoreIdentity } from "./identity";
 import { CoreWatches } from "./watches";
 import { CoreSchedule } from "./schedule";
 import { CoreFunctions } from "./functions";
-import { type RowDecoder, ScriptDecoder } from "./decoder";
+import { type Decoder, ScriptDecoder } from "./decoder";
 import { Shapes } from "./shapes";
 import { StoreReads } from "./reads";
 import { Host } from "./host";
@@ -79,14 +79,14 @@ export class NativeStore implements StoreBinding {
   /**
    * @param transport The store's loop, and the client that performs the effects of each of its
    * turns.
-   * @param decoder How the host's engine turns a page's rows into documents.
+   * @param decoder How the host's engine turns a page's rows and a call's values into JavaScript.
    * @param blob How the host's `Blob` reads and writes the store's files, and where a file's
    * local URL comes from: the File API's and object URLs, unless the host has its own.
    */
   constructor(
     transport: CoreTransport,
     readonly host: Host,
-    decoder: RowDecoder,
+    readonly decoder: Decoder,
     blob?: BlobSurface,
   ) {
     const native = new CallBinding(transport);

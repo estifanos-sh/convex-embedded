@@ -19,6 +19,7 @@ import { Core } from "../../src/client/core";
 import { Functions } from "../../src/client/described";
 import { EmbeddedInvariantError } from "../../src/lib/error";
 import type { StoreBinding } from "../../src/storage/binding";
+import { ScriptDecoder } from "../../src/storage/decoder";
 import { FileSlot } from "../../src/node/slot";
 import { Host } from "../../src/storage/host";
 import { Answers } from "../../src/client/answers";
@@ -497,6 +498,7 @@ export class PublishCost {
         read: unused,
         url,
       },
+      decoder: new ScriptDecoder(),
     };
   }
 

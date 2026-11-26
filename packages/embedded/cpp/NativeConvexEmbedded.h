@@ -39,6 +39,8 @@ class NativeConvexEmbedded : public NativeConvexEmbeddedCxxSpec<NativeConvexEmbe
   jsi::Value call(jsi::Runtime &rt, double handle, jsi::Object request);
   void give(jsi::Runtime &rt, double handle, jsi::Object inputs);
   jsi::Object docs(jsi::Runtime &rt, std::string names, jsi::Object rows, jsi::Object commitTs);
+  jsi::Object value(jsi::Runtime &rt, jsi::Object encoded, jsi::Object commitTs,
+                    std::string marker);
   jsi::Value place(jsi::Runtime &rt, std::string dir, std::string manifest, std::string icu);
   jsi::String resolve(jsi::Runtime &rt, std::string path);
   void random(jsi::Runtime &rt, jsi::Object view);

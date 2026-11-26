@@ -58,13 +58,23 @@ export class Unlanding {
   thrown = 0;
 
   constructor() {
-    const edited = Answers.edited.bind(Answers);
-    Reflect.set(Answers, "edited", (...args: Parameters<typeof Answers.edited>) => {
-      if (this.left === 0) return edited(...args);
+    const edited: unknown = Reflect.get(Answers.prototype, "edited");
+    if (typeof edited !== "function")
+      throw new EmbeddedInvariantError("the bench found no publication landing to fail");
+    const fails = (): boolean => {
+      if (this.left === 0) return false;
       this.left -= 1;
       this.thrown += 1;
-      throw new EmbeddedInvariantError("the bench failed a publication's landing");
-    });
+      return true;
+    };
+    Reflect.set(
+      Answers.prototype,
+      "edited",
+      function (this: Answers, ...args: Parameters<Answers["edited"]>) {
+        if (!fails()) return Reflect.apply(edited, this, args);
+        throw new EmbeddedInvariantError("the bench failed a publication's landing");
+      },
+    );
   }
 
   arm(count: number): void {

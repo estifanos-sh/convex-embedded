@@ -8,6 +8,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -63,6 +64,13 @@ class Builder {
     name("_id", std::strlen("_id"));
   }
 
+  /// A builder of one value, which stands as the only item of a root array while it is built;
+  /// each string that begins `http` and holds `marker` is a spot (`Spot` in `lib/reader.ts`).
+  Builder(jsi::Runtime &runtime, const jsi::Value &commitTs, std::string marker)
+      : runtime_(runtime), commitTs_(commitTs), rows_(false), marker_(std::move(marker)) {
+    array(1);
+  }
+
   CemRowSink sink() {
     return CemRowSink{
         .context = this,
@@ -105,9 +113,7 @@ class Builder {
             },
         .string =
             [](void *self, const uint8_t *text, uintptr_t len) noexcept {
-              guard(self, [text, len](Builder &builder) {
-                builder.place(jsi::String::createFromUtf8(builder.runtime_, text, len));
-              });
+              guard(self, [text, len](Builder &builder) { builder.string(text, len); });
             },
         .bytes =
             [](void *self, const uint8_t *data, uintptr_t len) noexcept {
@@ -155,6 +161,20 @@ class Builder {
   /// Rethrows what a callback raised, which cannot unwind through the library that called it.
   void rethrow() const {
     if (failure_) std::rethrow_exception(failure_);
+  }
+
+  /// `[value, spots]`: the value walked, and each of its spots as three items, the array or
+  /// object that holds it (undefined for the value itself), its index or name, and its text.
+  jsi::Value value() {
+    jsi::Value root = frames_.front().array->getValueAtIndex(runtime_, 0);
+    jsi::Array spots(runtime_, spots_.size());
+    for (size_t index = 0; index < spots_.size(); index++) {
+      spots.setValueAtIndex(runtime_, index, std::move(spots_[index]));
+    }
+    jsi::Array out(runtime_, 2);
+    out.setValueAtIndex(runtime_, 0, std::move(root));
+    out.setValueAtIndex(runtime_, 1, std::move(spots));
+    return jsi::Value(runtime_, std::move(out));
   }
 
   /// `[docs, marks, nested, nestedMarks]`: the documents and each one's mark as four numbers,
@@ -226,6 +246,10 @@ class Builder {
     frames_.pop_back();
     jsi::Value value = frame.array ? jsi::Value(runtime_, std::move(*frame.array))
                                    : jsi::Value(runtime_, std::move(*frame.object));
+    if (!rows_) {
+      place(std::move(value));
+      return;
+    }
     nested_.push_back(jsi::Value(runtime_, value));
     nestedMarks_.push_back(depth);
     nestedMarks_.push_back(bytes);
@@ -233,6 +257,32 @@ class Builder {
     nestedMarks_.push_back(size);
     nestedMarks_.insert(nestedMarks_.end(), records, records + 4);
     place(std::move(value));
+  }
+
+  void string(const uint8_t *text, size_t len) {
+    jsi::String made = jsi::String::createFromUtf8(runtime_, text, len);
+    std::string_view view(reinterpret_cast<const char *>(text), len);
+    if (!rows_ && view.starts_with("http") && view.find(marker_) != std::string_view::npos) {
+      spot(made);
+    }
+    place(std::move(made));
+  }
+
+  /// Records where the string `text` is about to be placed, as `Reader` places a spot.
+  void spot(const jsi::String &text) {
+    Frame &top = frames_.back();
+    if (frames_.size() == 1) {
+      spots_.push_back(jsi::Value::undefined());
+      spots_.push_back(jsi::Value(0));
+    } else if (top.array) {
+      spots_.push_back(jsi::Value(runtime_, *top.array));
+      spots_.push_back(jsi::Value(static_cast<double>(top.index)));
+    } else {
+      spots_.push_back(jsi::Value(runtime_, *top.object));
+      spots_.push_back(jsi::String::createFromUtf8(
+          runtime_, top.key == OWNED ? top.owned->utf8(runtime_) : names_[top.key].utf8(runtime_)));
+    }
+    spots_.push_back(jsi::Value(runtime_, text));
   }
 
   void place(jsi::Value value) {
@@ -263,6 +313,9 @@ class Builder {
 
   jsi::Runtime &runtime_;
   const jsi::Value &commitTs_;
+  bool rows_ = true;
+  std::string marker_;
+  std::vector<jsi::Value> spots_;
   std::vector<jsi::PropNameID> names_;
   std::vector<bool> protos_;
   std::vector<Frame> frames_;
@@ -289,6 +342,19 @@ jsi::Object docs(jsi::Runtime &runtime, const std::string &names, const jsi::Obj
   builder.rethrow();
   if (!walked) throw jsi::JSError(runtime, error.text());
   return builder.finish().asObject(runtime);
+}
+
+jsi::Object value(jsi::Runtime &runtime, const jsi::Object &encoded, const jsi::Object &commitTs,
+                  const std::string &marker) {
+  auto [bytes, length] = viewed(runtime, encoded);
+  jsi::Value placeholder(runtime, commitTs);
+  Builder builder(runtime, placeholder, marker);
+  CemRowSink sink = builder.sink();
+  Buffer error;
+  bool walked = cem_value_walk(bytes, length, &sink, error.out());
+  builder.rethrow();
+  if (!walked) throw jsi::JSError(runtime, error.text());
+  return builder.value().asObject(runtime);
 }
 
 }  // namespace convex_embedded

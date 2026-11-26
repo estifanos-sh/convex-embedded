@@ -38,6 +38,11 @@ export interface Spec extends TurboModule {
   /** `[docs, marks, nested, nestedMarks]` of a page's rows (`Rows.built`); throws the walk's refusal. */
   docs(names: string, rows: UnsafeObject, commitTs: UnsafeObject): UnsafeObject;
   /**
+   * `[value, spots]` of one encoded value, a call's result or a watch's answer or puts, each string
+   * beginning `http` and holding `marker` a spot of three items; throws the walk's refusal.
+   */
+  value(encoded: UnsafeObject, commitTs: UnsafeObject, marker: string): UnsafeObject;
+  /**
    * Places the device pack the application's build put beside its JavaScript bundle in the
    * directory `dir`, a path as `open` takes one, on a thread of the library's, each section
    * verified once: `manifest` is the manifest's file there, and ICU's section, named `icu`, is the

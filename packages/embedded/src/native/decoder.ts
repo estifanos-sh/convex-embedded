@@ -1,18 +1,22 @@
 import { commitTsPlaceholder } from "../lib/commit";
 import { EmbeddedInvariantError, errorMessage } from "../lib/error";
-import type { RowDecoder } from "../storage/decoder";
+import { record } from "../lib/record";
+import type { Spot } from "../lib/reader";
+import { Decoded } from "../client/decoded";
+import type { Decoder } from "../storage/decoder";
 import type { RowShape } from "../storage/row-shape";
 import { Rows } from "../storage/rows";
 import type { Spec } from "../../specs/NativeConvexEmbedded";
 
 /**
- * The rows decoded by the library and built into Hermes over JSI. Hermes makes each string in
- * `TextDecoder` slowly, so `Rows.decode` runs 19 µs a 700-byte Linear issue row there; the
- * library's walk building every value straight into the runtime runs 1.2 µs, the same walk as
+ * The rows and values decoded by the library and built into Hermes over JSI. Hermes makes each
+ * string in `TextDecoder` slowly, so `Rows.decode` runs 19 µs a 700-byte Linear issue row there;
+ * the library's walk building every value straight into the runtime runs 1.2 µs, the same walk as
  * JSON text for `JSON.parse` 4.0 µs, and as dictionaries through Expo's converter 9.2 µs
- * (iOS 26.5 simulator, Release, pages of 64 and 1,000 rows, medians of 7 runs, 2026-10-10).
+ * (iOS 26.5 simulator, Release, pages of 64 and 1,000 rows, medians of 7 runs, 2026-10-10). A
+ * call's result and a watch's answer and puts are walked the same way.
  */
-export class JsiDecoder implements RowDecoder {
+export class JsiDecoder implements Decoder {
   constructor(private readonly native: Spec) {}
 
   /** `[docs, marks, nested, nestedMarks]` (`Rows.built`), or the walk's refusal thrown. */
@@ -33,5 +37,32 @@ export class JsiDecoder implements RowDecoder {
     )
       throw new EmbeddedInvariantError("the module built unreadable rows");
     return Rows.built(bytes, docs, new Float64Array(marks), nested, new Float64Array(nestedMarks));
+  }
+
+  /** `[value, spots]`, each spot three items: its holder, its index or name, and its text. */
+  value(bytes: Uint8Array, marker: string): Decoded {
+    let built: object;
+    try {
+      built = this.native.value(bytes, commitTsPlaceholder, marker);
+    } catch (error) {
+      throw new EmbeddedInvariantError(errorMessage(error));
+    }
+    if (!Array.isArray(built)) throw new EmbeddedInvariantError("the module built no value");
+    const [value, flat]: unknown[] = built;
+    if (!Array.isArray(flat) || flat.length % 3 !== 0)
+      throw new EmbeddedInvariantError("the module built unreadable spots");
+    const spots: Spot[] = [];
+    for (let at = 0; at < flat.length; at += 3) {
+      const [held, key, text]: unknown[] = flat.slice(at, at + 3);
+      const holder = Array.isArray(held) ? held : record(held);
+      if (
+        (held !== undefined && holder === undefined) ||
+        (typeof key !== "number" && typeof key !== "string") ||
+        typeof text !== "string"
+      )
+        throw new EmbeddedInvariantError("the module built an unreadable spot");
+      spots.push({ holder, key, text });
+    }
+    return new Decoded(value, spots);
   }
 }

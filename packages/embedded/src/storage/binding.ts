@@ -18,6 +18,7 @@ import type {
 import type { Judge } from "../../../../docs/spec/runtime/tabs.yaml";
 import type { Signal } from "../lib/signal";
 import type { Shared } from "./peer";
+import type { Decoder } from "./decoder";
 
 /**
  * The storage port: one receiver tree every artifact adapts to. Nouns are receivers, verbs are
@@ -43,6 +44,8 @@ export interface StoreBinding {
   readonly functions: FunctionsSurface;
   readonly scope: ScopeSurface;
   readonly session: SessionSurface;
+  /** How the host turns what the store answers into JavaScript, the way its engine runs fastest. */
+  readonly decoder: Decoder;
 }
 
 /**

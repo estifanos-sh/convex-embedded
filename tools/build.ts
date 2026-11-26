@@ -822,6 +822,7 @@ const C_SYMBOLS = [
   "cem_transfer_append",
   "cem_close",
   "cem_rows_walk",
+  "cem_value_walk",
   "cem_map",
   "cem_place",
   "cem_json_read",
@@ -849,10 +850,11 @@ const JNI_SYMBOLS = [
   "settle",
   "fetched",
 ].map((name) => `Java_dev_convex_embedded_host_Native_${name}`);
-// The C the Android module (`android/CMakeLists.txt`) links against: its row builder, its placing
-// of a device pack, and its platform (`crates/host/src/abi/jni/android.rs`).
+// The C the Android module (`android/CMakeLists.txt`) links against: its row and value builders,
+// its placing of a device pack, and its platform (`crates/host/src/abi/jni/android.rs`).
 const MODULE_SYMBOLS = [
   "cem_rows_walk",
+  "cem_value_walk",
   "cem_buffer_free",
   "cem_place",
   ...[

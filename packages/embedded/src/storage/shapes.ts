@@ -1,4 +1,4 @@
-import type { RowDecoder } from "./decoder";
+import type { Decoder } from "./decoder";
 import { RowShape } from "./row-shape";
 import type { Rows } from "./rows";
 
@@ -13,7 +13,7 @@ export class Shapes {
   readonly #held = new Map<number, Promise<RowShape>>();
 
   constructor(
-    private readonly decoder: RowDecoder,
+    private readonly decoder: Decoder,
     private readonly source: StoreReads,
   ) {}
 

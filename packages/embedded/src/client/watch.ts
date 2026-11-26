@@ -312,10 +312,10 @@ export class Watch {
     try {
       if (edits !== undefined) {
         if (held === undefined) return failed(undefined);
-        ({ decoded, patch } = Answers.edited(edits, puts));
+        ({ decoded, patch } = this.answers.edited(edits, puts));
       } else if (answer === undefined)
         return new Publication({ kind: "loading" }, undefined, transition, undefined, recipients);
-      else decoded = Answers.plain(answer);
+      else decoded = this.answers.plain(answer);
     } catch (error) {
       return failed(error);
     }

@@ -1,5 +1,5 @@
 import { EmbeddedInvariantError, embeddedFailure, type HostedSource } from "../lib/error";
-import { Reader, type Spot } from "../lib/reader";
+import type { Spot } from "../lib/reader";
 import type { CoreAnswer, WatchEdit } from "../storage/call";
 import { CoreCalls } from "../storage/calls";
 import { Decoded } from "./decoded";
@@ -16,7 +16,7 @@ export class Answers {
 
   /** The value a call returned, or the error it ended with. */
   async value(answer: CoreAnswer, lease?: Lease, source?: HostedSource): Promise<unknown> {
-    const decoded = Answers.plain(answer, source);
+    const decoded = this.plain(answer, source);
     return decoded.spots.length === 0 ? decoded.value : await this.swapped(decoded, lease);
   }
 
@@ -24,10 +24,10 @@ export class Answers {
    * The value a call returned before its file URLs are swapped, or the error it ended with; a
    * failure of the deployment's names `source` as Convex's client does.
    */
-  static plain(answer: CoreAnswer, source?: HostedSource): Decoded {
+  plain(answer: CoreAnswer, source?: HostedSource): Decoded {
     switch (answer.kind) {
       case "returned":
-        return Answers.decode(answer.value);
+        return this.core.store.decoder.value(answer.value, FILE);
       case "threw":
         throw embeddedFailure(answer.failure, undefined, source);
       case "left":
@@ -39,21 +39,12 @@ export class Answers {
     }
   }
 
-  private static decode(bytes: Uint8Array): Decoded {
-    const input = new Reader(bytes, Answers.named);
-    const value = input.value();
-    input.finish();
-    return new Decoded(value, input.spots);
-  }
-
-  static edited(
+  edited(
     edits: readonly WatchEdit[],
     bytes: Uint8Array | undefined,
   ): { decoded: Decoded; patch: WatchPatch } {
     if (bytes === undefined) throw Answers.unlanded();
-    const input = new Reader(bytes, Answers.named);
-    const puts = input.value();
-    input.finish();
+    const { value: puts, spots } = this.core.store.decoder.value(bytes, FILE);
     if (!Array.isArray(puts)) throw Answers.unlanded();
     const placed: Array<{ holder: unknown[] | Record<string, unknown>; key: number | string }> = [];
     let next = 0;
@@ -82,20 +73,16 @@ export class Answers {
         }
       }),
     };
-    for (const spot of input.spots)
+    for (const spot of spots)
       if (spot.holder === puts && typeof spot.key === "number")
         Object.assign(spot, placed[spot.key]);
-    return { decoded: new Decoded(patch, input.spots), patch };
+    return { decoded: new Decoded(patch, spots), patch };
   }
 
   private static unlanded(): EmbeddedInvariantError {
     return new EmbeddedInvariantError(
       "the core's watch edits put more than their publication carries",
     );
-  }
-
-  private static named(this: void, text: string): boolean {
-    return text.startsWith("http") && text.includes(FILE);
   }
 
   static file(this: void, spot: Spot): string {

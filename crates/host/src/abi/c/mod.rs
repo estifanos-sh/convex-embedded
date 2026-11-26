@@ -7,6 +7,7 @@ use std::{
 };
 
 use binding::rows::{Mark, Rows, Sink};
+use binding::values::Values;
 use pack::Renamed;
 
 pub use performer::CemPerformer;
@@ -979,6 +980,36 @@ pub unsafe extern "C" fn cem_rows_walk(
             return Err(BridgeError::Protocol("the row sink is null".to_owned()));
         };
         Rows::walk(names, rows, &mut { sink })
+            .map_err(|refusal| BridgeError::Protocol(refusal.to_string()))
+    })
+    .is_some()
+}
+
+/// Walks the one value `value` encodes, a call's result or a watch's answer or puts, into `sink`,
+/// answering whether it was walked whole; `row`, `field` and `end` are never called.
+///
+/// On failure this returns `false` and writes a UTF-8 error into `error` when it is non-null.
+///
+/// # Safety
+///
+/// `value` must point to `value_len` bytes for this synchronous call; `sink` must point to a
+/// `CemRowSink` whose callbacks accept its `context`. A non-null `error` must point to writable
+/// `CemBuffer` storage.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cem_value_walk(
+    value: *const u8,
+    value_len: usize,
+    sink: *const CemRowSink,
+    error: *mut CemBuffer,
+) -> bool {
+    ffi_result(error, || {
+        // SAFETY: the caller's contract above.
+        let value = unsafe { borrowed(value, value_len)? };
+        // SAFETY: the caller's contract above.
+        let Some(sink) = (unsafe { sink.as_ref() }) else {
+            return Err(BridgeError::Protocol("the value sink is null".to_owned()));
+        };
+        Values::walk(value, &mut { sink })
             .map_err(|refusal| BridgeError::Protocol(refusal.to_string()))
     })
     .is_some()

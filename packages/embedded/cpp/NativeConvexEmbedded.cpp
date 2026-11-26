@@ -812,6 +812,11 @@ jsi::Object NativeConvexEmbedded::docs(jsi::Runtime &rt, std::string names, jsi:
   return convex_embedded::docs(rt, names, rows, commitTs);
 }
 
+jsi::Object NativeConvexEmbedded::value(jsi::Runtime &rt, jsi::Object encoded,
+                                        jsi::Object commitTs, std::string marker) {
+  return convex_embedded::value(rt, encoded, commitTs, marker);
+}
+
 jsi::Value NativeConvexEmbedded::place(jsi::Runtime &rt, std::string dir, std::string manifest,
                                        std::string icu) {
   return Settle::promise(rt, jsInvoker_, pending_, [&](Settle settle) {
