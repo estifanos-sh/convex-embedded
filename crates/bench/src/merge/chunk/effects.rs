@@ -27,6 +27,7 @@
 )]
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use rustc_hash::FxHashMap;
 use serde_json::json;
@@ -345,7 +346,10 @@ impl Member {
                 result: None,
                 commit_ts: false,
                 effects: RunEffects {
-                    read,
+                    read: read
+                        .into_iter()
+                        .map(|(table, ids)| (table, ids.into_iter().map(Arc::from).collect()))
+                        .collect(),
                     ..RunEffects::default()
                 },
                 changes: false,

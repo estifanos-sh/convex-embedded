@@ -12,9 +12,9 @@ use crate::key::Key;
 use crate::op::Step;
 use value::{Limits, Value};
 
-use super::{Container, Fold, Lifted, Render, Slot, holding};
 #[cfg(feature = "bench")]
 use super::ordinal;
+use super::{Container, Fold, Lifted, Render, Slot, holding};
 
 impl Fold {
     pub(super) fn lift(&mut self, op: &Op, row: u32, stamp: u64, lifted: &mut Vec<Lifted>) {

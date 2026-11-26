@@ -4,14 +4,14 @@ use super::super::Work;
 use super::super::keyed::{Count, Map, Register, Set};
 use super::super::list::List;
 use super::super::row::{Form, Op, Row, Side};
-use super::super::rows::{Scope, Seen};
 #[cfg(feature = "bench")]
 use super::super::rows::Rows;
+use super::super::rows::{Scope, Seen};
+#[cfg(feature = "bench")]
+use super::super::text::Holds;
 #[cfg(feature = "bench")]
 use super::super::text::Sown;
 use super::super::text::Text;
-#[cfg(feature = "bench")]
-use super::super::text::Holds;
 use crate::error::Error;
 use crate::id::{Id, SAFE, Writer};
 use crate::op::{Change, Edit, Path, Step};

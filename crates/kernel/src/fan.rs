@@ -8,6 +8,9 @@ use value::{Digest, Domain};
 
 use crate::edits::Shape;
 
+/// A watch's subscribers, and the value they hold with its shape.
+type Reached<'a> = (Vec<u32>, Option<(&'a [u8], Option<Shape>)>);
+
 /// The watches the core opens for itself to answer a query call carry this bit, which no host's
 /// subscriber numbering reaches, and no watch a subscriber shares.
 pub(crate) const FIRST: u32 = 1 << 31;
@@ -275,10 +278,7 @@ impl Fan {
 
     /// The subscribers of `watch` and the value they hold with its shape, which the shape is
     /// taken from, as it publishes: `None` for a watch no subscriber holds.
-    pub(crate) fn reach(
-        &mut self,
-        watch: u32,
-    ) -> Option<(Vec<u32>, Option<(&[u8], Option<Shape>)>)> {
+    pub(crate) fn reach(&mut self, watch: u32) -> Option<Reached<'_>> {
         let shared = self.shared.get_mut(&watch)?;
         let ids = shared.ids();
         let value = match &mut shared.last {

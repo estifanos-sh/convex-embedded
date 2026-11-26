@@ -207,21 +207,21 @@ impl<'p, 'a> Pair<'p, 'a> {
         let mut input = Reader::new(&self.next[to..]);
         input.byte()?;
         let (before, after) = (ends.len(), input.count()?);
-        let (held, opened) = (*head as usize, input.at());
+        let (origin, opened) = (*head as usize, input.at());
         let start = |item: usize| {
             item.checked_sub(1)
                 .and_then(|last| ends.get(last))
-                .map_or(held, |end| *end as usize)
+                .map_or(origin, |end| *end as usize)
         };
         let length = start(before);
         let same = prefix(
-            &self.previous[from + held..from + length],
+            &self.previous[from + origin..from + length],
             &self.next[to + opened..],
         );
         let at = ends
-            .partition_point(|end| *end as usize - held <= same)
+            .partition_point(|end| *end as usize - origin <= same)
             .min(after);
-        let first = opened + start(at) - held;
+        let first = opened + start(at) - origin;
         input.take(first - opened)?;
         let mut walked: Vec<u32> = Vec::new();
         let mut kept = None;
@@ -268,7 +268,7 @@ impl<'p, 'a> Pair<'p, 'a> {
             u32::try_from(*end as usize + is - was).unwrap_or(u32::MAX)
         };
         let mut shaped = Vec::with_capacity(after);
-        shaped.extend(ends[..at].iter().map(|end| moved(end, (held, opened))));
+        shaped.extend(ends[..at].iter().map(|end| moved(end, (origin, opened))));
         shaped.extend_from_slice(&walked);
         let end = match kept {
             Some((_, left)) => {
@@ -316,20 +316,18 @@ impl<'p, 'a> Pair<'p, 'a> {
                 path.pop();
             }
             path.push(field.to_owned());
-            let (end, node) = match held.next_if(|slot| name(slot).is_ok_and(|left| left == field))
+            let (end, node) = if let Some(mut slot) =
+                held.next_if(|slot| name(slot).is_ok_and(|left| left == field))
             {
-                Some(mut slot) => {
-                    let span = (from + slot.at as usize, (slot.end - slot.at) as usize);
-                    let end = self.at(span, &mut slot.node, to + at, path, edits)?;
-                    (end - to, slot.node)
-                }
-                None => {
-                    let value = Value::span(&mut Reader::new(input.rest()))?;
-                    self.walk(value.len());
-                    edits.edits.push(WatchEdit::Set { path: path.clone() });
-                    edits.puts.push(value);
-                    (at + value.len(), index(value)?.0)
-                }
+                let span = (from + slot.at as usize, (slot.end - slot.at) as usize);
+                let end = self.at(span, &mut slot.node, to + at, path, edits)?;
+                (end - to, slot.node)
+            } else {
+                let value = Value::span(&mut Reader::new(input.rest()))?;
+                self.walk(value.len());
+                edits.edits.push(WatchEdit::Set { path: path.clone() });
+                edits.puts.push(value);
+                (at + value.len(), index(value)?.0)
             };
             path.pop();
             input.take(end - at)?;

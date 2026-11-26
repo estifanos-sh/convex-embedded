@@ -1536,15 +1536,12 @@ impl Session<'_, '_> {
             ));
         }
         let (both, one);
-        let candidates: &[&str] = match named {
-            Some(held) => {
-                one = [held];
-                &one
-            }
-            None => {
-                both = ["_storage", "_scheduled_functions"];
-                &both
-            }
+        let candidates: &[&str] = if let Some(held) = named {
+            one = [held];
+            &one
+        } else {
+            both = ["_storage", "_scheduled_functions"];
+            &both
         };
         for &candidate in candidates {
             let local = match named_id {
@@ -1685,12 +1682,11 @@ fn written(write: &dyn Fn(&mut Writer)) -> Vec<u8> {
 
 /// `text` as [`Value::String`] writes it: a minted id behind its own tag.
 fn string(out: &mut Writer, text: &str) {
-    match Minted::decode(text) {
-        Some(id) => id.write(out),
-        None => {
-            out.byte(Tag::STRING);
-            out.str(text);
-        }
+    if let Some(id) = Minted::decode(text) {
+        id.write(out);
+    } else {
+        out.byte(Tag::STRING);
+        out.str(text);
     }
 }
 

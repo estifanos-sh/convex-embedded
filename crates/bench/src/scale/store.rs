@@ -68,11 +68,11 @@ pub(super) use kept::{
     rotted, unkept,
 };
 use kept::{DRAFTS, keeper, keeping};
+#[cfg(feature = "device")]
+pub(super) use notes::numbered_id;
 use notes::{Group, NOTES, counts, mutate, note, plans, queues, settle, upload};
 pub(crate) use notes::{bytes, convex_id, sessions, settles};
 pub(super) use notes::{files, held, held_row, notes};
-#[cfg(feature = "device")]
-pub(super) use notes::numbered_id;
 
 const ITEMS: &str = "items";
 
