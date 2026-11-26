@@ -169,8 +169,6 @@ struct CemBuffer cem_dial(const char *deployment, const char *header);
 
 struct CemBuffer cem_json_read(const uint8_t *bytes, uintptr_t len, struct CemBuffer *error);
 
-struct CemBuffer cem_json_write(const uint8_t *bytes, uintptr_t len, struct CemBuffer *error);
-
 void cem_buffer_free(struct CemBuffer buffer);
 
 bool cem_rows_walk(const uint8_t *names,
@@ -179,6 +177,11 @@ bool cem_rows_walk(const uint8_t *names,
                    uintptr_t rows_len,
                    const struct CemRowSink *sink,
                    struct CemBuffer *error);
+
+bool cem_value_walk(const uint8_t *value,
+                    uintptr_t value_len,
+                    const struct CemRowSink *sink,
+                    struct CemBuffer *error);
 
 #if defined(__ANDROID__)
 bool cem_android_resolve(struct CemSlice path, struct CemBuffer *out, struct CemBuffer *error);
