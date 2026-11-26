@@ -332,7 +332,6 @@ dependencies = [
  "heap",
  "remote",
  "rustc-hash",
- "seal",
  "sequence",
  "serde_json",
  "storage",
@@ -1459,7 +1458,6 @@ dependencies = [
  "seal",
  "storage",
  "thiserror 2.0.21",
- "value",
  "zeroize",
 ]
 
@@ -3361,7 +3359,6 @@ name = "remote"
 version = "0.0.0"
 dependencies = [
  "base64 0.23.1",
- "lz4_flex",
  "rustc-hash",
  "seal",
  "sequence",

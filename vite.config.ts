@@ -237,6 +237,9 @@ export default defineConfig({
       },
       // The crate half of `no-core-async` (`deny.toml`): no executor or channel crate ships.
       bans: { command: "cargo deny check bans" },
+      // Every dependency a crate declares is named in its source. `cargo::unused_dependencies`
+      // (root `Cargo.toml`) reports nothing on this nightly, so this is what enforces it.
+      deps: { command: "cargo machete" },
       // Type-checks the Swift and Kotlin libraries against the core's header and wire types
       // (`tools/build.ts hosts`, which finds the JDK and the Android SDK).
       hosts: {
@@ -269,6 +272,7 @@ export default defineConfig({
           "engines",
           "clippy",
           "bans",
+          "deps",
           "hosts",
           "lean",
         ],

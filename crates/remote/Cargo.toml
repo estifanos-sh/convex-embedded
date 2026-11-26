@@ -17,7 +17,6 @@ bench = ["storage/bench"]
 
 [dependencies]
 base64 = { workspace = true }
-lz4_flex = { workspace = true }
 rustc-hash = { workspace = true }
 seal = { workspace = true }
 sequence = { workspace = true }
