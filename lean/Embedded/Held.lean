@@ -1,13 +1,15 @@
 import Embedded.Register
 
 /-!
-# A member's held view of a list or a tree
+# A member's held view of a field
 
-The executable model of `docs/spec/sync/peers.yaml, Placed`, `Released` and `Waited` over a
-list's or a tree's items, on Register's tree fold (`tstep`, section (f)). A list's item is a node
-put at the root, so one fold serves both. A member holds the head the deployment last answered
-and its pending records, its own and those placed from other members' frames, in rank order
-`(stamp, author, counter)`; its view is kept step by step:
+The executable model of `docs/spec/sync/peers.yaml, Placed`, `Released` and `Waited` over any
+kind whose records fold over a state, instantiated below for every kind a session holds: a list's,
+a set's and a tree's items on Register's tree fold (`tstep`, section (f); a list's item and a
+set's member are nodes put at the root), and a count's and a map's names on Register's keyed fold
+(`run`, its floors ranking one principal's framed puts). A member holds the head the deployment
+last answered and its pending records, its own and those placed from other members' frames, in
+rank order `(stamp, author, counter)`; its view is kept step by step:
 
 - an own write folds over the view (its stamp absorbs every one the member holds, `Stamp`);
 - a placed frame folds in at its rank, the records it ranks below folded again after it;
@@ -15,58 +17,60 @@ and its pending records, its own and those placed from other members' frames, in
   leave the pending list.
 
 `view_sound` proves the view after every step equals a fold of the pending records in rank order
-over the head, the comparison `chunk held session` counts as `diverged`. Which own records a
-landing takes is `Waited`: an own record goes only once no placed record it saw and still holds
-`rests` with it (`Embedded.rests`, which `waited_sound` proves enough over one op each).
+over the head, for every kind, the comparison `chunk held session` counts as `diverged`. Which
+own records a landing takes is `Waited`: an own record goes only once no placed record it saw and
+still holds `rests` with it (Register's `rests` over a tree's entries, a list item's change
+reading its entry, and `krests` over a keyed container's sums, which `waited_sound`,
+`waited_sound_moves` and `waited_keyed` prove enough over one op each).
 -/
 
 namespace Embedded.Held
 
+variable {S O : Type}
+
 /-- A held record of one field: its frame's stamp, its author's place, its counter among its
 author's records, and its ops. -/
-structure Rec where
+structure Rec (O : Type) where
   stamp : Nat
   author : Nat
   counter : Nat
-  ops : List TOp
+  ops : List O
 deriving DecidableEq, Repr
 
 /-- Rank order: by stamp, then author, then counter. -/
-def Rec.below (a b : Rec) : Bool :=
+def Rec.below (a b : Rec O) : Bool :=
   decide (a.stamp < b.stamp ∨ (a.stamp = b.stamp ∧
     (a.author < b.author ∨ (a.author = b.author ∧ a.counter < b.counter))))
 
-theorem Rec.below_asymm {a b : Rec} (h : a.below b = true) : b.below a = false := by
+theorem Rec.below_asymm {a b : Rec O} (h : a.below b = true) : b.below a = false := by
   simp only [Rec.below, decide_eq_true_eq, decide_eq_false_iff_not] at h ⊢; omega
 
-theorem Rec.below_trans {a b c : Rec} (h1 : a.below b = true) (h2 : b.below c = true) :
+theorem Rec.below_trans {a b c : Rec O} (h1 : a.below b = true) (h2 : b.below c = true) :
     a.below c = true := by
   simp only [Rec.below, decide_eq_true_eq] at h1 h2 ⊢; omega
 
-def apply (t : Tree) (r : Rec) : Tree := r.ops.foldl tstep t
+/-- The pending records folded in the order given over a head, `ap` folding one record. -/
+def refold (ap : S → Rec O → S) (t : S) (l : List (Rec O)) : S := l.foldl ap t
 
-/-- The pending records folded in the order given over a head. -/
-def refold (t : Tree) (l : List Rec) : Tree := l.foldl apply t
-
-theorem refold_append (t : Tree) (l m : List Rec) :
-    refold t (l ++ m) = refold (refold t l) m := by
+theorem refold_append (ap : S → Rec O → S) (t : S) (l m : List (Rec O)) :
+    refold ap t (l ++ m) = refold ap (refold ap t l) m := by
   simp [refold, List.foldl_append]
 
 /-- Insert into rank order, after every record it does not rank below. -/
-def ins (e : Rec) : List Rec → List Rec
+def ins (e : Rec O) : List (Rec O) → List (Rec O)
   | [] => [e]
   | x :: xs => if e.below x then e :: x :: xs else x :: ins e xs
 
 /-- The records an insertion of `e` passes, and those it lands before. -/
-def front (e : Rec) : List Rec → List Rec
+def front (e : Rec O) : List (Rec O) → List (Rec O)
   | [] => []
   | x :: xs => if e.below x then [] else x :: front e xs
 
-def back (e : Rec) : List Rec → List Rec
+def back (e : Rec O) : List (Rec O) → List (Rec O)
   | [] => []
   | x :: xs => if e.below x then x :: xs else back e xs
 
-theorem ins_split (e : Rec) : ∀ l, ins e l = front e l ++ e :: back e l
+theorem ins_split (e : Rec O) : ∀ l, ins e l = front e l ++ e :: back e l
   | [] => rfl
   | x :: xs => by
     unfold ins front back
@@ -74,9 +78,28 @@ theorem ins_split (e : Rec) : ∀ l, ins e l = front e l ++ e :: back e l
     · rfl
     · simp [ins_split e xs]
 
-def Sorted (l : List Rec) : Prop := l.Pairwise (fun a b => b.below a = false)
+def Sorted (l : List (Rec O)) : Prop := l.Pairwise (fun a b => b.below a = false)
 
-theorem sorted_ins (e : Rec) : ∀ {l : List Rec}, Sorted l → Sorted (ins e l)
+theorem front_mem {e y : Rec O} : ∀ {l : List (Rec O)}, y ∈ front e l → y ∈ l
+  | [], h => by simp [front] at h
+  | x :: xs, h => by
+    unfold front at h
+    split at h
+    · simp at h
+    · simp only [List.mem_cons] at h ⊢
+      rcases h with h | h
+      · exact Or.inl h
+      · exact Or.inr (front_mem h)
+
+theorem back_mem {e y : Rec O} : ∀ {l : List (Rec O)}, y ∈ back e l → y ∈ l
+  | [], h => by simp [back] at h
+  | x :: xs, h => by
+    unfold back at h
+    split at h
+    · exact h
+    · exact List.mem_cons_of_mem x (back_mem h)
+
+theorem sorted_ins (e : Rec O) : ∀ {l : List (Rec O)}, Sorted l → Sorted (ins e l)
   | [], _ => by simp [ins, Sorted]
   | x :: xs, hs => by
     unfold Sorted at hs
@@ -110,62 +133,48 @@ theorem sorted_ins (e : Rec) : ∀ {l : List Rec}, Sorted l → Sorted (ins e l)
       rcases hy' with rfl | hy
       · simpa using hnlt
       · exact hs.1 y hy
-where
-  front_mem {e y : Rec} : ∀ {l : List Rec}, y ∈ front e l → y ∈ l
-    | [], h => by simp [front] at h
-    | x :: xs, h => by
-      unfold front at h
-      split at h
-      · simp at h
-      · simp only [List.mem_cons] at h ⊢
-        rcases h with h | h
-        · exact Or.inl h
-        · exact Or.inr (front_mem h)
-  back_mem {e y : Rec} : ∀ {l : List Rec}, y ∈ back e l → y ∈ l
-    | [], h => by simp [back] at h
-    | x :: xs, h => by
-      unfold back at h
-      split at h
-      · exact h
-      · exact List.mem_cons_of_mem x (back_mem h)
 
 /-- One member's state of one field: the head it last landed, its pending records, and the view
 it shows. -/
-structure Field where
-  head : Tree := []
-  pending : List Rec := []
-  view : Tree := []
+structure Field (S O : Type) where
+  head : S
+  pending : List (Rec O) := []
+  view : S
+
+/-- A field no record has reached, over the kind's empty state. -/
+def Field.init (s : S) : Field S O := { head := s, view := s }
 
 /-- What reaches a member's field. -/
-inductive Step where
+inductive Step (S O : Type) where
   /-- The member's own write, folded over its view. -/
-  | write (r : Rec)
+  | write (r : Rec O)
   /-- Another member's frame, placed at its rank. -/
-  | place (r : Rec)
+  | place (r : Rec O)
   /-- A landing: the deployment's head, and the records `(author, counter)` it admitted or
   refused, which leave the pending list. -/
-  | land (head : Tree) (gone : List (Nat × Nat))
+  | land (head : S) (gone : List (Nat × Nat))
 
-def Field.step (f : Field) : Step → Field
-  | .write r => { f with pending := f.pending ++ [r], view := apply f.view r }
+def Field.step (ap : S → Rec O → S) (f : Field S O) : Step S O → Field S O
+  | .write r => { f with pending := f.pending ++ [r], view := ap f.view r }
   | .place r =>
     { f with pending := ins r f.pending,
-             view := refold (refold f.head (front r f.pending)) (r :: back r f.pending) }
+             view := refold ap (refold ap f.head (front r f.pending)) (r :: back r f.pending) }
   | .land h gone =>
     let p := f.pending.filter fun r => !gone.contains (r.author, r.counter)
-    { head := h, pending := p, view := refold h p }
+    { head := h, pending := p, view := refold ap h p }
 
 /-- An own write outranks every record the member holds: its stamp is one past every stamp it
 placed or wrote (`docs/spec/sync/peers.yaml, Stamp`). -/
-def Absorbed (f : Field) : Step → Prop
+def Absorbed (f : Field S O) : Step S O → Prop
   | .write r => ∀ p ∈ f.pending, p.below r = true
   | _ => True
 
 /-- The view is the pending records folded in rank order over the head. -/
-def Field.Sound (f : Field) : Prop := f.view = refold f.head f.pending ∧ Sorted f.pending
+def Field.Sound (ap : S → Rec O → S) (f : Field S O) : Prop :=
+  f.view = refold ap f.head f.pending ∧ Sorted f.pending
 
-theorem step_sound (f : Field) (s : Step) (h : f.Sound) (ha : Absorbed f s) :
-    (f.step s).Sound := by
+theorem step_sound (ap : S → Rec O → S) (f : Field S O) (s : Step S O) (h : f.Sound ap)
+    (ha : Absorbed f s) : (f.step ap s).Sound ap := by
   obtain ⟨hv, hs⟩ := h
   cases s with
   | write r =>
@@ -187,34 +196,99 @@ theorem step_sound (f : Field) (s : Step) (h : f.Sound) (ha : Absorbed f s) :
     refine ⟨rfl, ?_⟩
     exact List.Pairwise.sublist List.filter_sublist hs
 
-/-- Every step absorbed in turn, from the empty field. -/
-def Absorbs : Field → List Step → Prop
+/-- Every step absorbed in turn. -/
+def Absorbs (ap : S → Rec O → S) : Field S O → List (Step S O) → Prop
   | _, [] => True
-  | f, s :: ss => Absorbed f s ∧ Absorbs (f.step s) ss
+  | f, s :: ss => Absorbed f s ∧ Absorbs ap (f.step ap s) ss
 
-def Field.run (f : Field) (ss : List Step) : Field := ss.foldl Field.step f
+def Field.run (ap : S → Rec O → S) (f : Field S O) (ss : List (Step S O)) : Field S O :=
+  ss.foldl (Field.step ap) f
 
-/-- **The view is sound after every step.** A member's view, kept step by step through its
-writes, placements and landings, equals its pending records folded in rank order over its head. -/
-theorem view_sound : ∀ (ss : List Step) (f : Field), f.Sound → Absorbs f ss → (f.run ss).Sound
+/-- **The view is sound after every step, for every kind.** A member's view, kept step by step
+through its writes, placements and landings, equals its pending records folded in rank order
+over its head. -/
+theorem view_sound (ap : S → Rec O → S) :
+    ∀ (ss : List (Step S O)) (f : Field S O), f.Sound ap → Absorbs ap f ss → (f.run ap ss).Sound ap
   | [], _, h, _ => h
-  | s :: ss, f, h, ⟨ha, hs⟩ => view_sound ss (f.step s) (step_sound f s h ha) hs
+  | s :: ss, f, h, ⟨ha, hs⟩ => view_sound ap ss (f.step ap s) (step_sound ap f s h ha) hs
 
-theorem empty_sound : ({} : Field).Sound := ⟨rfl, List.Pairwise.nil⟩
+theorem init_sound (ap : S → Rec O → S) (s : S) : (Field.init s : Field S O).Sound ap :=
+  ⟨rfl, List.Pairwise.nil⟩
 
 /-- Waited: an own record waits while a placed record it saw, still pending, holds `rests` with
 it. -/
-def waits (f : Field) (saw : List (Nat × Nat)) (r : Rec) : Bool :=
+def waits (rests : List O → List O → Bool) (f : Field S O) (saw : List (Nat × Nat)) (r : Rec O) :
+    Bool :=
   f.pending.any fun p => saw.contains (p.author, p.counter) && rests r.ops p.ops
+
+/-! ## The kinds a session holds -/
+
+/-- A session's op: a tree's (a list's item, a set's member, a tree's node) or a keyed
+container's (a count's sum at `[]`, a map's put at `[key]`). -/
+abbrev HOp := TOp ⊕ Op Nat
+
+/-- A session field's state: its tree's index and its keyed container. -/
+abbrev HState := Tree × State Nat
+
+def HState.empty : HState := ([], State.empty)
+
+/-- A record as Register's keyed fold takes it: framed by the session's one principal at
+`(stamp, author, counter)`. -/
+def Rec.keyed (r : Rec HOp) : Record Nat :=
+  { id := r.author, principal := some 0, L := r.stamp, writer := r.author, frame := r.counter,
+    ops := r.ops.filterMap fun | .inr o => some o | .inl _ => none }
+
+/-- One record folded over a session field: its tree ops over the tree, its keyed ops over the
+container. -/
+def hap (s : HState) (r : Rec HOp) : HState :=
+  ((r.ops.filterMap fun | .inl o => some o | .inr _ => none).foldl tstep s.1, run [r.keyed] s.2)
+
+/-- Whether a keyed op resets the name `n`. -/
+def resets : Op Nat → Name → Bool
+  | .put m _, n => m == n
+  | .take m, n => m == n
+  | .strip k keep, n => k.isPrefixOf n && !keep.contains n
+  | .sum _ _, _ => false
+
+/-- Waited over a keyed container (Register's R2): an own sum waits on a placed record that
+resets its name. -/
+def krests (o p : List (Op Nat)) : Bool :=
+  o.any fun | .sum n _ => p.any (resets · n) | _ => false
+
+/-- Waited over a session field: its tree ops by `Embedded.rests`, its keyed ops by `krests`. -/
+def hrests (o p : List HOp) : Bool :=
+  let trees (l : List HOp) := l.filterMap fun | .inl x => some x | .inr _ => none
+  let keys (l : List HOp) := l.filterMap fun | .inr x => some x | .inl _ => none
+  rests (trees o) (trees p) || krests (keys o) (keys p)
+
+/-- Every keyed op at one name. -/
+def kops : List (Op Nat) := [.put [] (.val 1), .put [] (.count 3), .take [], .sum [] 2, .sum [] 5]
+
+/-- **The keyed wait is sound over one op each.** An own op ranked above a placed one folds alike
+in both commit orders under the floors unless `krests` waits: a sum committed before the reset
+under it is lost, the one case the rule holds in order. -/
+theorem waited_keyed : ∀ a ∈ kops, ∀ b ∈ kops,
+    krests [a] [b] = false →
+      (run [⟨1, some 0, 2, 1, 1, 0, [a]⟩, ⟨0, some 0, 1, 0, 1, 0, [b]⟩] State.empty []).content =
+        (run [⟨0, some 0, 1, 0, 1, 0, [b]⟩, ⟨1, some 0, 2, 1, 1, 0, [a]⟩] State.empty []).content := by
+  decide
+
+/-- The case it waits on: the own sum committed first is reset away. -/
+example : krests [.sum [] 2] [.put [] (.count 3)] = true ∧
+    (run [⟨1, some 0, 2, 1, 1, 0, [.sum [] 2]⟩, ⟨0, some 0, 1, 0, 1, 0, [.put [] (.count 3)]⟩]
+      State.empty []).content = (.count 3 : Content Nat) ∧
+    (run [⟨0, some 0, 1, 0, 1, 0, [.put [] (.count 3)]⟩, ⟨1, some 0, 2, 1, 1, 0, [.sum [] 2]⟩]
+      State.empty []).content = (.count 5 : Content Nat) := by
+  decide
 
 /-- A placed put under which an own write hangs a node makes the write wait; one that only shares
 a parent read does not (Register's two Waited examples, over a member's field). -/
 example :
-    let p : Rec := ⟨1, 0, 1, [.put 1 none]⟩
-    let f : Field := ({} : Field).step (.place p)
-    waits f [(0, 1)] ⟨2, 1, 1, [.put 2 (some 1)]⟩ = true ∧
-    waits (f.step (.place ⟨2, 0, 2, [.put 3 (some 1)]⟩)) [(0, 2)] ⟨3, 1, 1, [.put 4 (some 1)]⟩ =
-      false := by
+    let p : Rec HOp := ⟨1, 0, 1, [.inl (.put 1 none)]⟩
+    let f : Field HState HOp := (Field.init HState.empty).step hap (.place p)
+    waits hrests f [(0, 1)] ⟨2, 1, 1, [.inl (.put 2 (some 1))]⟩ = true ∧
+    waits hrests (f.step hap (.place ⟨2, 0, 2, [.inl (.put 3 (some 1))]⟩)) [(0, 2)]
+      ⟨3, 1, 1, [.inl (.put 4 (some 1))]⟩ = false := by
   decide
 
 end Embedded.Held

@@ -6,7 +6,8 @@
  * port's `plain` control (every record unframed, so no rank is compared) must part from the oracle
  * on some line, or the comparison would hold for a port that ranks nothing; the held domain's
  * (no own record waits) likewise, and its first parted line must be a landing, the only op a push
- * to the deployment is, or it would hold for a port that never waits.
+ * to the deployment is, or it would hold for a port that never waits. A port that stops on an
+ * error parts at every line it did not print.
  */
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -148,7 +149,9 @@ export class Oracle {
   ): Parity {
     const read = (plain: boolean): string[] =>
       Oracle.split(
-        this.workspace.read(port.program, [...port.args, path, ...(plain ? ["plain"] : [])]),
+        this.workspace.read(port.program, [...port.args, path, ...(plain ? ["plain"] : [])], {
+          check: false,
+        }),
       ).map((line) => Oracle.canonical(JSON.parse(line)));
     const theirs = read(false);
     const lines = Math.max(ours.length, theirs.length);

@@ -2,15 +2,23 @@
 //! drives a session's real held containers (`storage::held::Field`), one field a member per
 //! field of the trace, over the trace's writes, placements and landings, with
 //! [`super::heldsession`]'s members, frames and landing, and prints the oracle's line for each op:
-//! the views of the members the op changed, each the standing items as `[item, parent]` sorted
-//! by item (docs/spec/sync/peers.yaml, Placed, Released, Waited). `plain`, the control, pushes
-//! every own record without asking whether it waits, so its lines part from the oracle's; it
-//! differs from the port in nothing else, and every error is an error in both, but one: once a landing has pushed a record the port would wait
-//! on, the views are no longer the oracle's and the trace's later writes name items the control
-//! lost, so the first write or delivery it cannot take ends its lines there.
+//! the views of the members the op changed, a list's, set's or tree's the standing items as
+//! `[item, parent]` sorted by item, a count's its sum, a map's its keys' values
+//! (docs/spec/sync/peers.yaml, Placed, Released, Waited). A field named with a mix but `plain`
+//! holds a list's items as objects, so they move and change. Member `m` writes as the `m`-th
+//! writer in writer order, so a rank's writer orders as the model's author does. A put or a move
+//! lands its item right after the sibling the trace names, or first among its siblings; a list's
+//! move takes its item two places or more, to the front or the end, so the write's diff moves it
+//! and no other item. `plain`, the control, pushes every own
+//! record without asking whether it waits, so its lines part from the oracle's; it differs from
+//! the port in nothing else, and every error is an error in both, but one: once a landing has
+//! pushed a record the port would wait on, the views are no longer the oracle's and the trace's
+//! later writes name items the control lost, so the first write or delivery it cannot take ends
+//! its lines there.
 
 use std::collections::BTreeSet;
 
+use sequence::{Kind, Writer};
 use serde_json::{Map, Value as Json, json};
 use storage::held::{Field, Mutation, Phase, reindexed};
 use value::{Object, Value};
@@ -21,11 +29,14 @@ use super::heldsession::{
 };
 use super::world::{Out, writer};
 
-/// One field's session: its kind, each member, the deployment, every author's frames and the
-/// members the deployment has indexed.
+/// One field's session: its kind, whether its items move, each member and its writer, the
+/// deployment, every author's frames and the members the deployment has indexed.
 struct Session {
+    name: String,
     kind: String,
+    moves: bool,
     members: Vec<Member>,
+    writers: Vec<Writer>,
     hosted: Hosted,
     sent: Vec<Vec<Sent>>,
     indexed: BTreeSet<u32>,
@@ -43,11 +54,85 @@ fn item(json: &Json) -> Out<i64> {
         .ok_or_else(|| format!("an item: no integer in {json}"))
 }
 
+/// The item a value of a list, set or tree holds.
+fn number(value: &Value) -> Option<i64> {
+    match value {
+        Value::Int64(item) => Some(*item),
+        Value::Object(fields) => match fields.get("v") {
+            Some(Value::Int64(item)) => Some(*item),
+            _ => None,
+        },
+        Value::String(member) => member.get(1..).and_then(|n| n.parse().ok()),
+        _ => None,
+    }
+}
+
+/// The children of tree node `parent`, at any depth.
+fn children(values: &mut [Value], parent: i64) -> Option<&mut Vec<Value>> {
+    values.iter_mut().find_map(|node| match node {
+        Value::Object(fields) => {
+            let here = fields.get("v") == Some(&Value::Int64(parent));
+            match fields.get_mut("children") {
+                Some(Value::Array(children)) if here => Some(children),
+                Some(Value::Array(children)) => self::children(children, parent),
+                _ => None,
+            }
+        }
+        _ => None,
+    })
+}
+
+/// Takes item `taken` out of `values` at any depth, with what hangs under it.
+fn taken(values: &mut Vec<Value>, taken: i64) -> Option<Value> {
+    if let Some(at) = values.iter().position(|value| number(value) == Some(taken)) {
+        return Some(values.remove(at));
+    }
+    values.iter_mut().find_map(|value| match value {
+        Value::Object(fields) => match fields.get_mut("children") {
+            Some(Value::Array(children)) => self::taken(children, taken),
+            _ => None,
+        },
+        _ => None,
+    })
+}
+
+/// The siblings an op puts its item among: the roots, or `parent`'s children.
+fn under<'a>(values: &'a mut Vec<Value>, parent: &Json, me: usize) -> Out<&'a mut Vec<Value>> {
+    if parent.is_null() {
+        return Ok(values);
+    }
+    let parent = item(parent)?;
+    children(values, parent).ok_or_else(|| format!("no node {parent} in member {me}'s view"))
+}
+
+/// The place right after sibling `after` among `siblings`, or the first.
+fn after(siblings: &[Value], after: &Json, me: usize) -> Out<usize> {
+    if after.is_null() {
+        return Ok(0);
+    }
+    let after = item(after)?;
+    siblings
+        .iter()
+        .position(|value| number(value) == Some(after))
+        .map(|at| at + 1)
+        .ok_or_else(|| format!("no sibling {after} in member {me}'s view"))
+}
+
 impl Session {
-    fn open(kind: &str, members: usize) -> Out<Self> {
+    fn open(name: &str, members: usize) -> Out<Self> {
+        let mut words = name.split(' ');
+        let kind = words.next().unwrap_or_default().to_owned();
+        let moves = words.next().is_some_and(|mix| mix != "plain");
+        let field_kind = if kind == "list" && moves {
+            Kind::List(Box::new(Kind::Map(Vec::new())))
+        } else {
+            kind_of(&kind)
+        };
+        let mut writers: Vec<Writer> = (0..members).map(writer).collect();
+        writers.sort_unstable();
         let mut peers = Vec::with_capacity(members);
         for me in 0..members {
-            let mut field = Field::seed(&kind_of(kind), None).map_err(held)?;
+            let mut field = Field::seed(&field_kind, None).map_err(held)?;
             field.name(Some(u32::try_from(me).map_err(|_| "member")?));
             peers.push(Member {
                 field,
@@ -59,8 +144,11 @@ impl Session {
         }
         let hosted = Hosted::new(peers.first_mut().ok_or("a member")?.containers()?);
         Ok(Self {
-            kind: kind.to_owned(),
+            name: name.to_owned(),
+            kind,
+            moves,
             members: peers,
+            writers,
             hosted,
             sent: (0..members).map(|_| Vec::new()).collect(),
             indexed: BTreeSet::new(),
@@ -68,68 +156,128 @@ impl Session {
         })
     }
 
-    fn write(&mut self, me: usize, ops: &[Json]) -> Out<()> {
-        let tree = self.kind == "tree";
-        let member = self.members.get_mut(me).ok_or("a member")?;
-        let Value::Array(mut values) = shaped(&self.kind, &member.field.read().map_err(held)?)
-        else {
-            return Err("a view that is no list".to_owned());
-        };
-        for op in ops {
-            let item = item(&op[1])?;
-            match op[0].as_str() {
-                Some("put") => {
-                    let at = count(&op[3], "a put's position")?;
-                    let value = if tree {
-                        let mut node = Object::with_capacity(2);
-                        node.insert("children", Value::Array(Vec::new()));
-                        node.insert("v", Value::Int64(item));
-                        Value::Object(node)
-                    } else {
-                        Value::Int64(item)
-                    };
-                    let siblings = match &op[2] {
-                        Json::Null => &mut values,
-                        parent => {
-                            let parent = self::item(parent)?;
-                            values
-                                .iter_mut()
-                                .find_map(|root| match root {
-                                    Value::Object(fields)
-                                        if fields.get("v") == Some(&Value::Int64(parent)) =>
-                                    {
-                                        match fields.get_mut("children") {
-                                            Some(Value::Array(children)) => Some(children),
-                                            _ => None,
-                                        }
-                                    }
-                                    _ => None,
-                                })
-                                .ok_or_else(|| format!("no root {parent} in member {me}'s view"))?
-                        }
-                    };
-                    siblings.insert(at.min(siblings.len()), value);
-                }
-                Some("drop") => {
-                    let taken = u32::try_from(item).map_err(|_| "an item")?;
-                    if !without(&mut values, taken, &mut Vec::new()) {
-                        return Err(format!("no item {item} in member {me}'s view"));
-                    }
-                }
-                _ => return Err(format!("no tree op {op}")),
+    fn writer(&self, me: usize) -> Out<Writer> {
+        self.writers
+            .get(me)
+            .copied()
+            .ok_or_else(|| "a writer".to_owned())
+    }
+
+    /// The item a put adds: a tree's node, a set's member, a list's value or, where items move,
+    /// object.
+    fn added(&self, item: i64) -> Value {
+        match self.kind.as_str() {
+            "tree" => {
+                let mut node = Object::with_capacity(2);
+                node.insert("children", Value::Array(Vec::new()));
+                node.insert("v", Value::Int64(item));
+                Value::Object(node)
             }
+            "set" => Value::String(format!("m{item}")),
+            _ if self.moves => {
+                let mut object = Object::with_capacity(1);
+                object.insert("v", Value::Int64(item));
+                Value::Object(object)
+            }
+            _ => Value::Int64(item),
         }
+    }
+
+    /// Member `me`'s view with the write's ops applied as its author wrote them.
+    fn written(&self, view: Value, ops: &[Json], me: usize) -> Out<Value> {
+        match (self.kind.as_str(), view) {
+            ("count", view) => {
+                let mut sum = match view {
+                    Value::Float64(sum) => sum,
+                    _ => 0.0,
+                };
+                for op in ops {
+                    let delta = u32::try_from(count(&op[1], "a sum")?).map_err(|_| "a sum")?;
+                    sum += f64::from(delta);
+                }
+                Ok(Value::Float64(sum))
+            }
+            ("map", view) => {
+                let mut object = match view {
+                    Value::Object(object) => object,
+                    _ => Object::new(),
+                };
+                for op in ops {
+                    let key = format!("k{}", count(&op[1], "a key")?);
+                    object.insert(key.as_str(), Value::Int64(item(&op[2])?));
+                }
+                Ok(Value::Object(object))
+            }
+            (_, Value::Array(mut values)) => {
+                for op in ops {
+                    self.apply(&mut values, op, me)?;
+                }
+                Ok(Value::Array(values))
+            }
+            _ => Err("a view that is no list".to_owned()),
+        }
+    }
+
+    fn apply(&self, values: &mut Vec<Value>, op: &Json, me: usize) -> Out<()> {
+        let item = item(&op[1])?;
+        let missing = || format!("no item {item} in member {me}'s view");
+        match op[0].as_str() {
+            Some("put") => {
+                let added = self.added(item);
+                let siblings = under(values, &op[2], me)?;
+                let at = after(siblings, &op[3], me)?;
+                siblings.insert(at, added);
+            }
+            Some("drop") => {
+                let taken = u32::try_from(item).map_err(|_| "an item")?;
+                if !without(values, taken, &mut Vec::new()) {
+                    return Err(missing());
+                }
+            }
+            Some("move") if self.kind == "list" => {
+                let was = values
+                    .iter()
+                    .position(|value| number(value) == Some(item))
+                    .ok_or_else(missing)?;
+                let moved = values.remove(was);
+                let at = if was >= 2 { 0 } else { values.len() };
+                values.insert(at, moved);
+            }
+            Some("move") => {
+                let node = taken(values, item).ok_or_else(missing)?;
+                let siblings = under(values, &op[2], me)?;
+                let at = after(siblings, &op[3], me)?;
+                siblings.insert(at, node);
+            }
+            Some("mark") => {
+                let changed = values
+                    .iter_mut()
+                    .find(|value| number(value) == Some(item))
+                    .ok_or_else(missing)?;
+                let Value::Object(fields) = changed else {
+                    return Err(format!("item {item} is no object"));
+                };
+                fields.insert("w", Value::Int64(self::item(&op[2])?));
+            }
+            _ => return Err(format!("no op {op} over a {}", self.kind)),
+        }
+        Ok(())
+    }
+
+    fn write(&mut self, me: usize, ops: &[Json]) -> Out<()> {
+        let writer = self.writer(me)?;
+        let view = {
+            let member = self.members.get_mut(me).ok_or("a member")?;
+            shaped(&self.kind, &member.field.read().map_err(held)?)
+        };
+        let written = written_as(&self.kind, self.written(view, ops, me)?);
+        let member = self.members.get_mut(me).ok_or("a member")?;
         let stamp = member.stamp + 1;
-        member.field.frame_as(PRINCIPAL, Some(writer(me)), stamp);
+        member.field.frame_as(PRINCIPAL, Some(writer), stamp);
         let version = member.field.sequence();
         let counter = member
             .field
-            .write(
-                &written_as(&self.kind, Value::Array(values)),
-                version,
-                0,
-                Mutation::default(),
-            )
+            .write(&written, version, 0, Mutation::default())
             .map_err(held)?
             .ok_or("a write that wrote no record")?;
         member.stamp = stamp;
@@ -153,6 +301,7 @@ impl Session {
     }
 
     fn deliver(&mut self, me: usize, author: usize) -> Out<()> {
+        let writer = self.writer(author)?;
         let member = self.members.get_mut(me).ok_or("a member")?;
         let seq = *member.placed.get(author).ok_or("an author")?;
         let frame = self
@@ -165,7 +314,7 @@ impl Session {
             member
                 .field
                 .place(
-                    (place, writer(author)),
+                    (place, writer),
                     frame.counter,
                     frame.stamp,
                     u64::try_from(seq + 1).map_err(|_| "a frame number")?,
@@ -192,16 +341,18 @@ impl Session {
         order: &[usize],
         skip: &[usize],
         refuse: &BTreeSet<(u32, usize)>,
+        cap: usize,
         plain: bool,
     ) -> Out<bool> {
         let members = u32::try_from(self.members.len()).map_err(|_| "members")?;
         let mut batch = Vec::new();
         let mut parts = false;
         for &me in order.iter().filter(|me| !skip.contains(me)) {
+            let writer = self.writer(me)?;
             let member = self.members.get_mut(me).ok_or("a member")?;
             member
                 .field
-                .mint(usize::MAX, writer(me), storage::held::Pair::default())
+                .mint(usize::MAX, writer, storage::held::Pair::default())
                 .map_err(held)?;
             let unsent: Vec<i64> = member
                 .containers()?
@@ -219,7 +370,7 @@ impl Session {
             }
             parts |= plain && waiting < unsent.len();
             let take = if plain { unsent.len() } else { waiting };
-            let pushed = member.containers()?.send(take);
+            let pushed = member.containers()?.send(take.min(cap));
             let place = u32::try_from(me).map_err(|_| "member")?;
             let frames = self.sent.get(me).ok_or("a member")?;
             for (counter, mut edits) in pushed {
@@ -230,11 +381,12 @@ impl Session {
                 for other in 0..members {
                     reindexed(&mut edits, other, other);
                 }
+                let stamp = frames.get(seq).ok_or("a framed record")?.stamp;
                 batch.push(Pushed {
                     author: place,
                     counter,
                     seq,
-                    stamp: frames.get(seq).ok_or("a framed record")?.stamp,
+                    framed: Some((stamp, writer)),
                     edits,
                 });
             }
@@ -255,43 +407,54 @@ impl Session {
             &self.indexed,
             &refusing,
             false,
-            false,
         )?;
         Ok(parts)
     }
 
-    /// Member `me`'s standing items, each beside its parent, sorted by item.
+    /// Member `me`'s view as the oracle's line shows it.
     fn view(&mut self, me: usize) -> Out<Json> {
         let member = self.members.get_mut(me).ok_or("a member")?;
         let view = shaped(&self.kind, &member.field.read().map_err(held)?);
-        let mut items = Vec::new();
-        if let Value::Array(values) = &view {
-            standing(values, None, &mut items);
-        }
-        items.sort_unstable();
-        Ok(Json::Array(
-            items
-                .into_iter()
-                .map(|(item, parent)| json!([item, parent]))
-                .collect(),
-        ))
+        Ok(match (self.kind.as_str(), view) {
+            ("count", Value::Float64(sum)) => json!(sum),
+            ("count", _) => json!(0),
+            ("map", Value::Object(object)) => Json::Object(
+                object
+                    .iter()
+                    .filter_map(|(key, value)| match value {
+                        Value::Int64(v) => Some((key.to_owned(), json!(v))),
+                        _ => None,
+                    })
+                    .collect(),
+            ),
+            ("map", _) => json!({}),
+            (_, view) => {
+                let mut items = Vec::new();
+                if let Value::Array(values) = &view {
+                    standing(values, None, &mut items);
+                }
+                items.sort_unstable();
+                Json::Array(
+                    items
+                        .into_iter()
+                        .map(|(item, parent)| json!([item, parent]))
+                        .collect(),
+                )
+            }
+        })
     }
 }
 
 fn standing(values: &[Value], parent: Option<i64>, out: &mut Vec<(i64, Option<i64>)>) {
     for value in values {
-        match value {
-            Value::Int64(item) => out.push((*item, parent)),
-            Value::Object(fields) => {
-                let Some(Value::Int64(item)) = fields.get("v") else {
-                    continue;
-                };
-                out.push((*item, parent));
-                if let Some(Value::Array(children)) = fields.get("children") {
-                    standing(children, Some(*item), out);
-                }
-            }
-            _ => {}
+        let Some(item) = number(value) else {
+            continue;
+        };
+        out.push((item, parent));
+        if let Value::Object(fields) = value
+            && let Some(Value::Array(children)) = fields.get("children")
+        {
+            standing(children, Some(item), out);
         }
     }
 }
@@ -309,15 +472,15 @@ pub(super) fn run(path: &str, plain: bool) -> Out<()> {
     let trace: Json = serde_json::from_str(&text).map_err(|error| format!("{path}: {error}"))?;
     let members = count(&trace["members"], "members")?;
     let mut sessions = Vec::new();
-    for kind in trace["fields"].as_array().ok_or("fields")? {
-        sessions.push(Session::open(kind.as_str().ok_or("a field")?, members)?);
+    for name in trace["fields"].as_array().ok_or("fields")? {
+        sessions.push(Session::open(name.as_str().ok_or("a field")?, members)?);
     }
     let mut diverged = false;
     for (step, op) in trace["ops"].as_array().ok_or("ops")?.iter().enumerate() {
         let field = op[1].as_str().ok_or("a field")?;
         let session = sessions
             .iter_mut()
-            .find(|session| session.kind == field)
+            .find(|session| session.name == field)
             .ok_or("a field the trace does not declare")?;
         let at = |k: usize| count(&op[k], "a member");
         let changed: Vec<usize> = match op[0].as_str() {
@@ -350,11 +513,17 @@ pub(super) fn run(path: &str, plain: bool) -> Out<()> {
                         ))
                     })
                     .collect::<Out<BTreeSet<(u32, usize)>>>()?;
+                let cap = if op[5].is_null() {
+                    usize::MAX
+                } else {
+                    count(&op[5], "a land's cap")?
+                };
                 diverged |= session
                     .land(
                         &numbers(&op[2], "a land's order")?,
                         &numbers(&op[3], "a land's skips")?,
                         &refuse,
+                        cap,
                         plain,
                     )
                     .map_err(|error| format!("op {step}: {error}"))?;

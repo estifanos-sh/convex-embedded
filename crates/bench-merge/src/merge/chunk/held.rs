@@ -713,13 +713,13 @@ pub(super) fn run(arguments: &[String]) -> Out<()> {
                 Err(format!("chunk held runs: {}", red.join("; ")))
             };
         }
-        [command, rest @ ..] if command == "session" && rest.len() <= 5 => {
+        [command, rest @ ..] if command == "session" && rest.len() <= 4 => {
             let mut red = Vec::new();
             let number = |at: usize| -> Out<Option<usize>> {
                 rest.get(at)
                     .map(|n| {
                         n.parse()
-                            .map_err(|_| "chunk held session [<kind> [<members> [<records> [<mix> [<seed>]]]]]".to_owned())
+                            .map_err(|_| "chunk held session [<kind> [<members> [<records> [<seed>]]]]".to_owned())
                     })
                     .transpose()
             };
@@ -728,8 +728,7 @@ pub(super) fn run(arguments: &[String]) -> Out<()> {
                 rest.first().map(String::as_str).filter(|kind| *kind != "all"),
                 number(1)?,
                 number(2)?,
-                rest.get(3).map(String::as_str),
-                number(4)?,
+                number(3)?,
             );
             return if red.is_empty() {
                 Ok(())
@@ -786,7 +785,7 @@ pub(super) fn run(arguments: &[String]) -> Out<()> {
         }
         _ => {
             return Err(
-                "usage: bench-merge merge chunk held [contract <seeds> [ghost|visible|adopt|root|skip] | base [writer|unacked] | kinds [<kind>] | runs | session [<kind> [<members> [<records> [<mix>]]]] | release | late | collide | hot | trace <file> [plain]]"
+                "usage: bench-merge merge chunk held [contract <seeds> [ghost|visible|adopt|root|skip] | base [writer|unacked] | kinds [<kind>] | runs | session [<kind> [<members> [<records> [<seed>]]]] | release | late | collide | hot | trace <file> [plain]]"
                     .to_owned(),
             )
         }

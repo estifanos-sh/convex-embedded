@@ -1042,21 +1042,30 @@ saw: a child put under the placed node is lost, and a drop of it is undone when 
 after. The rule waits on a placed record whose entry the own record read or wrote, or whose read
 entry it wrote: the orders of two records the rule lets go in either order fold alike. -/
 
-/-- A tree's op: a node put under a parent (none, a root), or a node's drop. -/
+/-- A tree's op: a node put under a parent (none, a root), a node's drop, a node's move under
+a parent from the parent its author saw it under, or a change to a node's fields, which reads
+its entry and moves no node. -/
 inductive TOp where
   | put (x : Nat) (p : Option Nat)
   | drop (x : Nat)
+  | move (x : Nat) (p was : Option Nat)
+  | mark (x : Nat)
 deriving DecidableEq, Repr
 
-/-- The entries an op reads: the parent it climbs from, or the node it drops. -/
+/-- The entries an op reads: the parent it climbs from, the node it drops or changes, or the
+node it moves with the parents it leaves and joins. -/
 def TOp.reads : TOp → List Nat
   | .put _ p => p.toList
   | .drop x => [x]
+  | .move x p was => x :: p.toList ++ was.toList
+  | .mark x => [x]
 
 /-- The entries an op writes. -/
 def TOp.writes : TOp → List Nat
   | .put x _ => [x]
   | .drop x => [x]
+  | .move x _ _ => [x]
+  | .mark _ => []
 
 /-- The index: each node's parent. -/
 abbrev Tree := List (Nat × Option Nat)
@@ -1072,11 +1081,25 @@ def climbs (t : Tree) : Nat → Option Nat → Bool
 
 def standing (t : Tree) (x : Option Nat) : Bool := climbs t (t.length + 1) x
 
-/-- The deployment's fold of one op: a put under a parent that does not stand, or a drop of a
-node that does not, is no work. -/
+/-- Whether the walk from `y` to its root meets `x`, within `n` steps. -/
+def meets (t : Tree) (x : Nat) : Nat → Option Nat → Bool
+  | _, none => false
+  | 0, some _ => true
+  | n + 1, some y => y == x || match t.lookup y with
+    | some p => meets t x n p
+    | none => false
+
+/-- The deployment's fold of one op: a put under a parent that does not stand, a drop of a
+node that does not, or a move of one that does not, under a parent that does not or that it
+would close a cycle with (`docs/spec/fields/conflicts.yaml, Cycle`), is no work. -/
 def tstep (t : Tree) : TOp → Tree
   | .put x p => if standing t p && (t.lookup x).isNone then (x, p) :: t else t
   | .drop x => if standing t (some x) then t.filter (·.1 != x) else t
+  | .move x p _ =>
+    if standing t (some x) && standing t p && !meets t x (t.length + 1) p then
+      t.map fun (y, q) => if y == x then (y, p) else (y, q)
+    else t
+  | .mark _ => t
 
 def tfold (l : List TOp) : Tree := l.foldl tstep []
 
@@ -1116,6 +1139,41 @@ two commit orders fold alike unless the rule waits, so only the pairs it holds i
 differ. -/
 theorem waited_sound : ∀ a ∈ tops, ∀ b ∈ tops,
     rests [a] [b] = false → shown (tfold [a, b]) = shown (tfold [b, a]) := by
+  decide
+
+/-- Every op over nodes `1` and `2`, moves among them from where they stood. -/
+def mops : List TOp :=
+  tops ++ [.move 1 none (some 2), .move 1 (some 2) none, .move 2 none (some 1),
+    .move 2 (some 1) none, .mark 1]
+
+/-- Whether a move leaves the parent `t` holds its node under, as its author saw it. -/
+def TOp.from (t : Tree) : TOp → Bool
+  | .move x _ was => t.lookup x == some was
+  | _ => true
+
+/-- Both nodes roots, or one under the other. -/
+def mbases : List Tree := [[(2, none), (1, none)], [(2, some 1), (1, none)], [(1, some 2), (2, none)]]
+
+/-- The nodes `1` and `2` the fold leaves standing, each beside its parent. -/
+def placedAt (t : Tree) : List (Nat × Option Nat) :=
+  [1, 2].filterMap fun x => if standing t (some x) then (t.lookup x).map (x, ·) else none
+
+/-- **The narrow wait is sound over moves.** Over both nodes standing, as roots or one under the
+other, every placed op `b` and own op `a` its author wrote after it, a move among them included,
+fold alike in both commit orders, parents and all, unless the rule waits. A move reads the parent
+it leaves: an own drop of it, after a placed move lifted its child out, would otherwise go first
+and take the child with it. -/
+theorem waited_sound_moves : ∀ t ∈ mbases, ∀ a ∈ mops, ∀ b ∈ mops,
+    b.from t = true → a.from (tstep t b) = true → rests [a] [b] = false →
+      placedAt ([a, b].foldl tstep t) = placedAt ([b, a].foldl tstep t) := by
+  decide
+
+/-- Without the parent it leaves among a move's reads, the drop goes first and takes the lifted
+child. -/
+example : placedAt ([TOp.drop 1, .move 2 none (some 1)].foldl tstep [(2, some 1), (1, none)]) = [] ∧
+    placedAt ([TOp.move 2 none (some 1), .drop 1].foldl tstep [(2, some 1), (1, none)]) =
+      [(2, none)] ∧
+    rests [.drop 1] [.move 2 none (some 1)] = true := by
   decide
 
 /-- **And it waits for less than every shared read.** Two puts under one placed parent read the

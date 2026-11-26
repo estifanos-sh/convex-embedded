@@ -3,29 +3,21 @@
 //! own view, keyed as it is written, and every other member places the record's rows as its frame
 //! carries them. Frames reach each member causally (an author's in order, each after every frame
 //! its author had placed) but in a random order among authors, a tenth held back a while, so many
-//! are placed below a record already folded. Then the deployment lands twice: first member 0's
-//! records, which member 0 forgets as its own and every other member releases as placed, then the
-//! rest but member 1's, which it refuses and every other member releases unfolded. Every member
-//! must hold one view at each step: each item a kept write added shows once, none a kept write
-//! removed shows (nor a tree node under one), and a count is the sum of the kept increments.
+//! are placed below a record already folded. Then the deployment lands round by round, each member
+//! pushing its own records up to the first that waits, member 1's records no other member's saw
+//! refused. What each member's view shows at each step is the held trace's
+//! (`chunk held trace`, `lean/Oracle/Held.lean`, every kind and mix); these rows count the cost.
 //!
-//! Counted beside it: the bytes of a record's rows as a frame carries them, the bytes a
-//! placement allocates, and the records a release or a landing folds again, an own record's
-//! beside a placed one's, at N and 10N records. A release folds again only the pending records
-//! that read what it replaced, and a landing only those that read what it changed, so each count
-//! per record at 10N is within [`GROWTH`] of its count at N (docs/spec/principles.yaml, Cost).
-//! The `moves` mix also moves and changes items, and is held to correctness alone, not to the
-//! counts (docs/spec/sync/peers.yaml, Once): a landed put folded
-//! again over a head where a landed move has taken its item places nothing. The oracle replays the
-//! kept records in commit order: a tree node stands where its last move that closes no cycle left
-//! it, and a node under a retracted one, however it came there, is retracted with it.
-//!
-//! A list's and a tree's rows also hold each member's view, after every landing at N and every
-//! fourth at 10N (after the jump, the own release and the placed release), to a fold of every
-//! pending record again over the head, and its trees' index entries (parents, heights) to that
-//! fold's (docs/spec/fields/log.yaml, Itemized). Each is run as the plain mix and as [`Mix`]es
-//! that move items (a tree's with cycle attempts), leave a writer's records known to no member
-//! (`blind`), and send two records a round (`capped`).
+//! Counted: the bytes of a record's rows as a frame carries them, the bytes a placement
+//! allocates, and the records a release or a landing folds again, an own record's beside a placed
+//! one's, at N and 10N records. A release folds again only the pending records that read what it
+//! replaced, and a landing only those that read what it changed, so each count per record at 10N
+//! is within [`GROWTH`] of its count at N (docs/spec/principles.yaml, Cost). Beside the counts, a
+//! row holds that every frame was placed and every record landed, that a reopen reads the view and
+//! the placed records it stored, and that a list's and a tree's views, after every landing at N
+//! and every fourth at 10N (after the jump, the own release and the placed release), are a fold of
+//! every pending record again over the head, and their trees' index entries (parents, heights)
+//! that fold's (docs/spec/fields/log.yaml, Itemized).
 //!
 //! `chunk held release` drives the held state (`remote::held::Held`) of a member holding another
 //! member's placed record of a count, a set and a map through its author's status: logged and
@@ -41,9 +33,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use remote::held::{Admission, Chunks, Fields, Held, Named, Page, Status, Transition};
-use sequence::Kind;
 use sequence::chunk::fold::Edited;
 use sequence::chunk::rank::Rank;
+use sequence::{Kind, Writer};
 use serde_json::{Value as Json, json};
 use storage::held::{Containers, Dot, Field, Mutation, Phase, reindexed};
 use storage::{FieldAt, PlacedHeld};
@@ -69,46 +61,6 @@ const KINDS: [&str; 5] = ["set", "count", "map", "list", "tree"];
 )]
 pub(super) fn held(error: storage::StorageError) -> String {
     error.to_string()
-}
-
-/// What a row's writers and frames do beyond the plain mix. `moves`: a list's items are objects
-/// that move and change, a tree's nodes move under one another (concurrent moves attempt
-/// cycles). `blind`: no member places member 0's frames, so its records reach the others only as
-/// the chunks that fold them, a landing by a writer the device holds no record of. `undo`: a
-/// writer's next write after an add takes the added item back, half the time. `cap`: the
-/// most records a member sends a round.
-#[derive(Clone, Copy)]
-struct Mix {
-    moves: bool,
-    blind: bool,
-    undo: bool,
-    cap: usize,
-}
-
-impl Mix {
-    const PLAIN: Self = Self {
-        moves: false,
-        blind: false,
-        undo: false,
-        cap: usize::MAX,
-    };
-
-    const fn name(self) -> &'static str {
-        match (self.moves, self.blind, self.undo, self.cap) {
-            (_, _, true, _) => "undo",
-            (false, ..) => "plain",
-            (true, true, ..) => "blind",
-            (true, false, _, usize::MAX) => "moves",
-            (true, false, ..) => "capped",
-        }
-    }
-
-    fn kind(self, name: &str) -> Kind {
-        match name {
-            "list" if self.moves => Kind::List(Box::new(Kind::Map(Vec::new()))),
-            _ => kind_of(name),
-        }
-    }
 }
 
 pub(super) fn kind_of(name: &str) -> Kind {
@@ -146,18 +98,6 @@ impl Member {
             .containers_mut()
             .ok_or_else(|| "a kind".to_owned())
     }
-}
-
-/// What each record did to the oracle: the item it added, the node it went under, the items it
-/// removed (a tree node alone, never what hung under it as its author saw it), a count's increment.
-#[derive(Default)]
-struct Effect {
-    added: Option<u32>,
-    under: Option<u32>,
-    removed: Vec<u32>,
-    moved: Option<(u32, Option<u32>)>,
-    stamp: u64,
-    delta: i64,
 }
 
 /// Removes the item `taken` from `values` at any depth, naming it alone in `gone`: what hangs
@@ -255,33 +195,14 @@ fn items(name: &str, view: &Value) -> Vec<u32> {
 
 /// One write over the member's own view: an item added at a random place or one removed, a
 /// count moved, a map key's count moved.
-fn author(
-    name: &str,
-    field: &mut Field,
-    random: &mut Random,
-    unique: u32,
-    mix: Mix,
-    taking: Option<u32>,
-) -> Out<(Option<i64>, Effect)> {
-    let mut effect = Effect::default();
+fn author(name: &str, field: &mut Field, random: &mut Random, unique: u32) -> Out<Option<i64>> {
     let view = shaped(name, &field.read().map_err(held)?);
-    let undoing = mix.undo && taking.is_some() && random.below(2) == 0;
     let written = match (name, view) {
-        ("list" | "tree" | "set", Value::Array(mut values)) if undoing => {
-            if let Some(taken) = taking {
-                without(&mut values, taken, &mut effect.removed);
-            }
-            Value::Array(values)
-        }
         ("count", Value::Float64(sum)) => {
             let delta = i64::try_from(random.below(5) + 1).unwrap_or(1);
-            effect.delta = delta;
             Value::Float64(sum + delta as f64)
         }
-        ("count", _) => {
-            effect.delta = 1;
-            Value::Float64(1.0)
-        }
+        ("count", _) => Value::Float64(1.0),
         ("map", view) => {
             let mut object = match view {
                 Value::Object(object) => object,
@@ -295,89 +216,25 @@ fn author(
             object.insert(key.as_str(), Value::Int64(count + 1));
             Value::Object(object)
         }
-        ("tree", Value::Array(mut roots))
-            if mix.moves && roots.len() > 1 && random.below(3) == 0 =>
-        {
-            let at = random.below(roots.len());
-            let lifted = match roots.get_mut(at) {
-                Some(Value::Object(fields)) if random.below(3) == 0 => {
-                    match fields.get_mut("children") {
-                        Some(Value::Array(children)) if !children.is_empty() => {
-                            Some(children.remove(random.below(children.len())))
-                        }
-                        _ => None,
-                    }
-                }
-                _ => None,
-            };
-            let leaf = |node: Option<&Value>| {
-                matches!(node, Some(Value::Object(fields))
-                    if matches!(fields.get("children"), Some(Value::Array(children)) if children.is_empty()))
-            };
-            let number = |node: &Value| match node {
-                Value::Object(fields) => match fields.get("v") {
-                    Some(Value::Int64(v)) => u32::try_from(*v).ok(),
-                    _ => None,
-                },
-                _ => None,
-            };
-            if let Some(node) = lifted {
-                effect.moved = number(&node).map(|item| (item, None));
-                roots.insert(random.below(roots.len() + 1), node);
-            } else if leaf(roots.get(at)) {
-                let to = random.below(roots.len() - 1);
-                let to = if to >= at { to + 1 } else { to };
-                if leaf(roots.get(to)) {
-                    let node = roots.remove(at);
-                    let to = if to > at { to - 1 } else { to };
-                    effect.moved = number(&node).map(|item| (item, roots.get(to).and_then(number)));
-                    if let Some(Value::Object(fields)) = roots.get_mut(to)
-                        && let Some(Value::Array(children)) = fields.get_mut("children")
-                    {
-                        children.push(node);
-                    }
-                }
-            }
-            Value::Array(roots)
-        }
-        ("list", Value::Array(mut values))
-            if mix.moves && values.len() > 1 && random.below(3) == 0 =>
-        {
-            let at = random.below(values.len());
-            if random.below(2) == 0 {
-                let item = values.remove(at);
-                values.insert(random.below(values.len() + 1), item);
-            } else if let Some(Value::Object(fields)) = values.get_mut(at) {
-                fields.insert("w", Value::Int64(i64::from(unique)));
-            }
-            Value::Array(values)
-        }
         ("tree", Value::Array(mut roots)) => {
             if !roots.is_empty() && random.below(5) == 0 {
                 let at = random.below(roots.len());
-                let mut taken = Vec::new();
                 if let Some(Value::Object(fields)) = roots.get_mut(at)
                     && let Some(Value::Array(children)) = fields.get_mut("children")
                     && !children.is_empty()
                 {
-                    let child = random.below(children.len());
-                    taken.push(children.remove(child));
+                    children.remove(random.below(children.len()));
                 } else {
-                    taken.push(roots.remove(at));
+                    roots.remove(at);
                 }
-                effect.removed.extend(taken.iter().filter_map(item_of));
             } else {
                 let mut node = Object::with_capacity(2);
                 node.insert("children", Value::Array(Vec::new()));
                 node.insert("v", Value::Int64(i64::from(unique)));
-                effect.added = Some(unique);
                 let place = random.below(roots.len() + 1);
                 let nested = random.below(2) == 0;
                 match roots.get_mut(place) {
                     Some(Value::Object(fields)) if nested => {
-                        if let Some(Value::Int64(v)) = fields.get("v") {
-                            effect.under = u32::try_from(*v).ok();
-                        }
                         if let Some(Value::Array(children)) = fields.get_mut("children") {
                             let at = random.below(children.len() + 1);
                             children.insert(at, Value::Object(node));
@@ -390,17 +247,10 @@ fn author(
         }
         (_, Value::Array(mut values)) => {
             if !values.is_empty() && random.below(5) == 0 {
-                let at = random.below(values.len());
-                let gone = values.remove(at);
-                effect.removed = items(name, &Value::Array(vec![gone]));
+                values.remove(random.below(values.len()));
             } else {
-                effect.added = Some(unique);
                 let value = if name == "set" {
                     Value::String(format!("m{unique}"))
-                } else if mix.moves {
-                    let mut item = Object::with_capacity(1);
-                    item.insert("v", Value::Int64(i64::from(unique)));
-                    Value::Object(item)
                 } else {
                     Value::Int64(i64::from(unique))
                 };
@@ -410,140 +260,17 @@ fn author(
             Value::Array(values)
         }
         (_, _) => {
-            effect.added = Some(unique);
             if name == "set" {
                 Value::Array(vec![Value::String(format!("m{unique}"))])
-            } else if mix.moves {
-                let mut item = Object::with_capacity(1);
-                item.insert("v", Value::Int64(i64::from(unique)));
-                Value::Array(vec![Value::Object(item)])
             } else {
                 Value::Array(vec![Value::Int64(i64::from(unique))])
             }
         }
     };
     let version = field.sequence();
-    let counter = field
+    field
         .write(&written_as(name, written), version, 0, Mutation::default())
-        .map_err(held)?;
-    Ok((counter, effect))
-}
-
-/// Each view's items written twice, shown though no kept write left them, and missing though a
-/// kept write added them; and the views whose count is not the kept sum. A tree's node stands
-/// where the kept writes, in commit order, left it: `landing` is that order where the deployment
-/// has landed them, else their stamps' (docs/spec/fields/merge.yaml, Last); a move closing a
-/// cycle is reverted (docs/spec/fields/conflicts.yaml, Cycle), and a node under a retracted one
-/// is retracted with it, whether it was added there or moved there
-/// (docs/spec/fields/conflicts.yaml, Retracted).
-fn audit(
-    name: &str,
-    shown: &[Value],
-    effects: &BTreeMap<(usize, i64), Effect>,
-    refused: &dyn Fn(usize, i64) -> bool,
-    landing: Option<&BTreeMap<(usize, i64), usize>>,
-) -> [usize; 4] {
-    let mut kept: Vec<(&(usize, i64), &Effect)> = effects
-        .iter()
-        .filter(|((author, counter), _)| !refused(*author, *counter))
-        .collect();
-    kept.sort_by_key(|(key, effect)| {
-        (
-            landing.and_then(|landing| landing.get(*key)).copied(),
-            effect.stamp,
-            **key,
-        )
-    });
-    let mut parents: BTreeMap<u32, Option<u32>> = BTreeMap::new();
-    let mut children: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
-    let mut dead = BTreeSet::new();
-    let hang = |parents: &mut BTreeMap<u32, Option<u32>>,
-                children: &mut BTreeMap<u32, BTreeSet<u32>>,
-                item: u32,
-                parent: Option<u32>| {
-        if let Some(Some(was)) = parents.insert(item, parent)
-            && let Some(siblings) = children.get_mut(&was)
-        {
-            siblings.remove(&item);
-        }
-        if let Some(parent) = parent {
-            children.entry(parent).or_default().insert(item);
-        }
-    };
-    let mut sum = 0i64;
-    let under = |parents: &BTreeMap<u32, Option<u32>>, dead: &BTreeSet<u32>, from: Option<u32>| {
-        let mut at = from;
-        while let Some(node) = at {
-            if dead.contains(&node) {
-                return true;
-            }
-            at = parents.get(&node).copied().flatten();
-        }
-        false
-    };
-    for (_, effect) in kept {
-        if let Some(item) = effect.added {
-            hang(&mut parents, &mut children, item, effect.under);
-            if under(&parents, &dead, Some(item)) {
-                dead.insert(item);
-            }
-        }
-        if let Some((item, parent)) = effect.moved
-            && parents.contains_key(&item)
-            && !dead.contains(&item)
-        {
-            let stands = parent.is_none_or(|parent| {
-                parents.contains_key(&parent) && !under(&parents, &dead, Some(parent))
-            });
-            let mut above = parent;
-            let mut closes = false;
-            while let Some(node) = above {
-                if node == item {
-                    closes = true;
-                    break;
-                }
-                above = parents.get(&node).copied().flatten();
-            }
-            if stands && !closes {
-                hang(&mut parents, &mut children, item, parent);
-            }
-        }
-        // No live item ever stands under a dead one (an add under one is dead at once, a dead item
-        // never moves, a move under one does not stand), so a removal kills exactly the removed
-        // items' subtrees.
-        let mut dying: Vec<u32> = effect.removed.clone();
-        dead.extend(dying.iter().copied());
-        while let Some(node) = dying.pop() {
-            for child in children.get(&node).into_iter().flatten() {
-                if dead.insert(*child) {
-                    dying.push(*child);
-                }
-            }
-        }
-        sum += effect.delta;
-    }
-    let expected: BTreeSet<u32> = parents
-        .keys()
-        .filter(|item| !dead.contains(*item))
-        .copied()
-        .collect();
-    let mut counts = [0; 4];
-    for view in shown {
-        let mut seen = BTreeMap::new();
-        for item in items(name, view) {
-            *seen.entry(item).or_insert(0usize) += 1;
-        }
-        counts[0] += seen.values().filter(|n| **n > 1).count();
-        counts[1] += seen.keys().filter(|item| !expected.contains(*item)).count();
-        counts[2] += expected
-            .iter()
-            .filter(|item| !seen.contains_key(*item))
-            .count();
-        if name == "count" && *view != Value::Float64(sum as f64) {
-            counts[3] += 1;
-        }
-    }
-    counts
+        .map_err(held)
 }
 
 /// `containers` flushed to a store, closed, and opened again from what it stored
@@ -616,17 +343,6 @@ fn reopened_twice(
 }
 
 /// Every member's view, and how many distinct views they hold.
-fn views(peers: &mut [Member]) -> Out<(Vec<Value>, usize)> {
-    let mut shown = Vec::with_capacity(peers.len());
-    let mut distinct = BTreeSet::new();
-    for member in peers {
-        let view = member.field.read().map_err(held)?;
-        distinct.insert(format!("{view:?}"));
-        shown.push(view);
-    }
-    Ok((shown, distinct.len()))
-}
-
 /// Places every frame in each member's inbox that is ready: its author's next, after every
 /// frame its author had placed; `drain` holds none back.
 fn deliver(
@@ -635,7 +351,6 @@ fn deliver(
     held_back: &mut BTreeMap<(usize, usize, usize), usize>,
     random: &mut Random,
     drain: bool,
-    blind: bool,
     counts: &mut Counts,
 ) -> Out<()> {
     for (me, member) in peers.iter_mut().enumerate() {
@@ -672,15 +387,6 @@ fn deliver(
                         *hold -= 1;
                         continue;
                     }
-                }
-                if blind && author == 0 {
-                    member.stamp = member.stamp.max(frame.stamp);
-                    if let Some(at) = member.placed.get_mut(author) {
-                        *at += 1;
-                    }
-                    taken.insert(k);
-                    progressed = true;
-                    continue;
                 }
                 if member.stamp > frame.stamp {
                     counts.late += 1;
@@ -751,8 +457,8 @@ pub(super) struct Pushed {
     pub(super) author: u32,
     pub(super) counter: i64,
     pub(super) seq: usize,
-    /// The stamp of the frame that carried it, 0 for a record no frame did.
-    pub(super) stamp: u64,
+    /// The stamp and writer of the frame that carried it, none for a record no frame did.
+    pub(super) framed: Option<(u64, Writer)>,
     pub(super) edits: Vec<Edited>,
 }
 
@@ -761,7 +467,6 @@ pub(super) struct Pushed {
 /// placed release folded again, by the records each released.
 #[derive(Default)]
 pub(super) struct Released {
-    window: Vec<Value>,
     landed: u64,
     own: u64,
     placed: u64,
@@ -798,15 +503,13 @@ fn checked(containers: &mut Containers, step: &str, me: u32, released: &mut Rele
 /// The deployment folds `batch` and every member lands it as one transition does: the chunks name
 /// each landed author's index, the chunks land, its own records leave and its placed ones
 /// are retracted; then `refused`'s records the deployment refused, which their author refuses
-/// and every other member retracts unfolded. `late`: the view the landing leaves a member whose
-/// placed records of the landed authors were indexed by the chunks alone, kept in `window`.
+/// and every other member retracts unfolded.
 pub(super) fn land(
     peers: &mut [Member],
     hosted: &mut Hosted,
     batch: &[&Pushed],
     indexed: &BTreeSet<u32>,
     refused: &[&Pushed],
-    late: bool,
     check: bool,
 ) -> Out<Released> {
     let records: Vec<(u32, i64, Vec<Edited>)> = batch
@@ -817,14 +520,8 @@ pub(super) fn land(
         .iter()
         .map(|pushed| {
             let counter = u64::try_from(pushed.counter).ok()?;
-            (pushed.stamp > 0).then(|| {
-                Rank::new(
-                    PRINCIPAL,
-                    pushed.stamp,
-                    writer(pushed.author as usize),
-                    counter,
-                )
-            })
+            let (stamp, writer) = pushed.framed?;
+            Some(Rank::new(PRINCIPAL, stamp, writer, counter))
         })
         .collect();
     let heads = hosted.framed(&records, &ranks)?;
@@ -874,9 +571,6 @@ pub(super) fn land(
         let containers = member.containers()?;
         containers.freshen().map_err(held)?;
         released.placed_refolds += containers.folds.records - before;
-        if late {
-            released.window.push(containers.read().map_err(held)?);
-        }
         if check {
             checked(containers, "placed release", me, &mut released)?;
         }
@@ -885,14 +579,14 @@ pub(super) fn land(
     Ok(released)
 }
 
-fn row(name: &str, members: usize, records: usize, start: u32, mix: Mix) -> Out<Json> {
+fn row(name: &str, members: usize, records: usize, start: u32) -> Out<Json> {
     let mut random = Random::new(start);
     let checked_every = match (name, records) {
         ("list" | "tree", ..=1000) => 1,
         ("list" | "tree", _) => 4,
         _ => 0,
     };
-    let kind = mix.kind(name);
+    let kind = kind_of(name);
     let mut peers = Vec::with_capacity(members);
     for me in 0..members {
         let mut field = Field::seed(&kind, None).map_err(held)?;
@@ -907,28 +601,16 @@ fn row(name: &str, members: usize, records: usize, start: u32, mix: Mix) -> Out<
     }
     let mut hosted = Hosted::new(peers.first_mut().ok_or("a member")?.containers()?);
     let mut sent: Vec<Vec<Sent>> = (0..members).map(|_| Vec::new()).collect();
-    let mut effects: BTreeMap<(usize, i64), Effect> = BTreeMap::new();
     let mut held_back = BTreeMap::new();
     let (mut row_bytes, mut ops) = (0usize, 0usize);
     let mut counts = Counts::default();
-    let mut added: Vec<Option<u32>> = vec![None; members];
     for index in 0..records {
         let me = random.below(members);
         let unique = u32::try_from(index + 1).map_err(|_| "records")?;
         let member = peers.get_mut(me).ok_or("a member")?;
         let stamp = member.stamp + 1;
         member.field.frame_as(PRINCIPAL, Some(writer(me)), stamp);
-        let (counter, effect) = author(
-            name,
-            &mut member.field,
-            &mut random,
-            unique,
-            mix,
-            added.get(me).copied().flatten(),
-        )?;
-        if let Some(slot) = added.get_mut(me) {
-            *slot = effect.added;
-        }
+        let counter = author(name, &mut member.field, &mut random, unique)?;
         if let Some(counter) = counter {
             member.stamp = stamp;
             let place = u32::try_from(me).map_err(|_| "member")?;
@@ -961,7 +643,6 @@ fn row(name: &str, members: usize, records: usize, start: u32, mix: Mix) -> Out<
             if let Some(placed) = member.placed.get_mut(me) {
                 *placed += 1;
             }
-            effects.insert((me, counter), Effect { stamp, ..effect });
             for (other, peer) in peers.iter_mut().enumerate() {
                 if other != me {
                     peer.inbox.push((me, seq));
@@ -974,7 +655,6 @@ fn row(name: &str, members: usize, records: usize, start: u32, mix: Mix) -> Out<
             &mut held_back,
             &mut random,
             false,
-            mix.blind,
             &mut counts,
         )?;
     }
@@ -984,7 +664,6 @@ fn row(name: &str, members: usize, records: usize, start: u32, mix: Mix) -> Out<
         &mut held_back,
         &mut random,
         true,
-        mix.blind,
         &mut counts,
     )?;
     for (me, member) in peers.iter_mut().enumerate() {
@@ -1027,12 +706,10 @@ fn row(name: &str, members: usize, records: usize, start: u32, mix: Mix) -> Out<
             *sum += each;
         }
     }
-    let (shown, placed_views) = views(&mut peers)?;
-    let placed_audit = audit(name, &shown, &effects, &|_, _| false, None);
     let witness = peers.get_mut(1).ok_or("a member")?.containers()?;
     let (mut opened, stored_bytes) = reopened(
         witness,
-        mix.kind(name),
+        kind_of(name),
         &format!("{name}-{members}-{records}"),
     )?;
     let reopened_same = [
@@ -1053,8 +730,6 @@ fn row(name: &str, members: usize, records: usize, start: u32, mix: Mix) -> Out<
     let late = members - 1;
     let mut indexed: BTreeSet<u32> = BTreeSet::new();
     let mut landings = Vec::new();
-    let mut landing: BTreeMap<(usize, i64), usize> = BTreeMap::new();
-    let mut window = [0; 4];
     let mut tail = Vec::new();
     let mut waited = 0;
     let mut stuck = 0;
@@ -1090,7 +765,7 @@ fn row(name: &str, members: usize, records: usize, start: u32, mix: Mix) -> Out<
                 }
                 take += 1;
             }
-            let pushed = member.containers()?.send(take.min(mix.cap));
+            let pushed = member.containers()?.send(take);
             waited += usize::from(pushed.len() < left);
             unsent += left - pushed.len();
             let place = u32::try_from(me).map_err(|_| "member")?;
@@ -1107,7 +782,7 @@ fn row(name: &str, members: usize, records: usize, start: u32, mix: Mix) -> Out<
                     author: place,
                     counter,
                     seq,
-                    stamp: frames.get(seq).map_or_default(|frame| frame.stamp),
+                    framed: frames.get(seq).map(|frame| (frame.stamp, writer(me))),
                     edits,
                 });
             }
@@ -1120,10 +795,6 @@ fn row(name: &str, members: usize, records: usize, start: u32, mix: Mix) -> Out<
             .into_iter()
             .partition(|pushed| pushed.author == refused && pushed.seq >= seen);
         indexed.extend(folding.iter().map(|pushed| pushed.author));
-        for pushed in &folding {
-            let next = landing.len();
-            landing.insert((pushed.author as usize, pushed.counter), next);
-        }
         let folding: Vec<&Pushed> = folding.iter().collect();
         let refusing_refs: Vec<&Pushed> = refusing.iter().collect();
         let landed = land(
@@ -1132,18 +803,8 @@ fn row(name: &str, members: usize, records: usize, start: u32, mix: Mix) -> Out<
             &folding,
             &indexed,
             &refusing_refs,
-            round == 1,
             checked_every > 0 && round % checked_every == 0,
         )?;
-        if !landed.window.is_empty() {
-            for (sum, each) in
-                window
-                    .iter_mut()
-                    .zip(audit(name, &landed.window, &effects, &|_, _| false, None))
-            {
-                *sum += each;
-            }
-        }
         tail.extend(
             refusing
                 .iter()
@@ -1154,16 +815,7 @@ fn row(name: &str, members: usize, records: usize, start: u32, mix: Mix) -> Out<
             break;
         }
     }
-    let (shown, landed_views) = views(&mut peers)?;
     let (kept_drops, kept_bytes) = hosted.kept()?;
-    let refusals: BTreeSet<(usize, i64)> = tail.iter().copied().collect();
-    let landed_audit = audit(
-        name,
-        &shown,
-        &effects,
-        &|author, counter| refusals.contains(&(author, counter)),
-        Some(&landing),
-    );
     let sum = |each: &dyn Fn(&Released) -> u64| landings.iter().map(each).sum::<u64>();
     let mut pending = 0;
     for member in &mut peers {
@@ -1215,14 +867,6 @@ fn row(name: &str, members: usize, records: usize, start: u32, mix: Mix) -> Out<
     let landings_each = sum(&|each| each.landed) * members as u64;
     let placements = (records * (members - 1)) as u64;
     let per = |n: u64, d: u64| ((n as f64 / d.max(1) as f64) * 100.0).round() / 100.0;
-    let audited = |[duplicated, resurrected, lost, miscounted]: [usize; 4]| {
-        json!({
-            "duplicated": duplicated,
-            "resurrected": resurrected,
-            "lost": lost,
-            "miscounted": miscounted,
-        })
-    };
     let landed_work = json!({
         "checks": sum(&|each| each.checks),
         "diverged": sum(&|each| each.diverged),
@@ -1252,14 +896,9 @@ fn row(name: &str, members: usize, records: usize, start: u32, mix: Mix) -> Out<
         "members": members,
         "records": records,
         "seed": start,
-        "placed": audited(placed_audit),
-        "placedViews": placed_views,
         "rounds": landings.len(),
         "roundsWaited": waited,
         "stuck": stuck,
-        "lateStatusWindow": audited(window),
-        "landed": audited(landed_audit),
-        "landedViews": landed_views,
         "pendingAfter": pending,
         "undelivered": undelivered,
         "unplaced": counts.unplaced,
@@ -1282,7 +921,6 @@ fn row(name: &str, members: usize, records: usize, start: u32, mix: Mix) -> Out<
         "placedReleased": sum(&|each| each.placed),
         "refolds/placedRelease": per(sum(&|each| each.placed_refolds), sum(&|each| each.placed)),
         "refused": tail.len(),
-        "mix": mix.name(),
         "work": landed_work,
     }))
 }
@@ -1355,7 +993,7 @@ fn release(name: &str, case: Case) -> Out<Json> {
     author.name(Some(0));
     author.frame_as(PRINCIPAL, Some(writer(0)), 1);
     let mut random = Random::new(7);
-    let (counter, _) = self::author(name, &mut author, &mut random, 1, Mix::PLAIN, None)?;
+    let counter = self::author(name, &mut author, &mut random, 1)?;
     let counter = counter.ok_or("a record")?;
     let rows = author
         .framed(counter, 0)
@@ -1614,44 +1252,10 @@ fn release(name: &str, case: Case) -> Out<Json> {
     }))
 }
 
-/// What a session row got wrong: a view or a count that is not one, work left over, and a view
-/// or an index entry apart from a fold of every record again. A row with a blind member holds
-/// none before the landing, when it has not seen member 0.
-fn wrongs(line: &Json, mix: Mix) -> Vec<String> {
+/// What a session row got wrong: work left over, a reopen that reads another view, and a view
+/// or an index entry apart from a fold of every record again.
+fn wrongs(line: &Json) -> Vec<String> {
     let mut wrong = Vec::new();
-    let phases: &[&str] = if mix.blind {
-        &["landed"]
-    } else {
-        &["placed", "lateStatusWindow", "landed"]
-    };
-    let keys = ["duplicated", "resurrected", "lost", "miscounted"];
-    for phase in phases {
-        for key in keys {
-            if line[phase][key] != json!(0) {
-                wrong.push(format!("{phase} {key} {}", line[phase][key]));
-            }
-        }
-    }
-    if mix.blind {
-        for key in ["duplicated", "miscounted"] {
-            if line["lateStatusWindow"][key] != json!(0) {
-                wrong.push(format!(
-                    "lateStatusWindow {key} {}",
-                    line["lateStatusWindow"][key]
-                ));
-            }
-        }
-    }
-    let views: &[&str] = if mix.blind {
-        &["landedViews"]
-    } else {
-        &["placedViews", "landedViews"]
-    };
-    for key in views {
-        if line[key] != json!(1) {
-            wrong.push(format!("{key} {}", line[key]));
-        }
-    }
     for key in [
         "undelivered",
         "unplaced",
@@ -1677,13 +1281,10 @@ fn wrongs(line: &Json, mix: Mix) -> Vec<String> {
             ));
         }
     }
-    if mix.blind {
-        return wrong;
-    }
     if line["reopenedSame"] != json!([true, true, true]) {
         wrong.push("a reopen reads another view or other placed records".to_owned());
     }
-    if !mix.moves && line["refolds/placedRelease"].as_f64() > line["refolds/ownRelease"].as_f64() {
+    if line["refolds/placedRelease"].as_f64() > line["refolds/ownRelease"].as_f64() {
         wrong.push("a placed release folds more than an own one".to_owned());
     }
     wrong
@@ -1694,7 +1295,6 @@ pub(super) fn run(
     only: Option<&str>,
     size: Option<usize>,
     count: Option<usize>,
-    chosen: Option<&str>,
     seed: Option<usize>,
 ) {
     let seed = seed.and_then(|seed| u32::try_from(seed).ok()).unwrap_or(17);
@@ -1702,99 +1302,59 @@ pub(super) fn run(
         if only.is_some_and(|only| only != name) {
             continue;
         }
-        let mixes: &[Mix] = if matches!(name, "list" | "tree") {
-            &[
-                Mix::PLAIN,
-                Mix {
-                    moves: true,
-                    ..Mix::PLAIN
-                },
-                Mix {
-                    moves: true,
-                    blind: true,
-                    undo: false,
-                    cap: 2,
-                },
-                Mix {
-                    moves: true,
-                    undo: true,
-                    ..Mix::PLAIN
-                },
-                Mix {
-                    moves: true,
-                    cap: 2,
-                    ..Mix::PLAIN
-                },
-            ]
-        } else {
-            &[Mix::PLAIN]
-        };
-        for mix in mixes
-            .iter()
-            .copied()
-            .filter(|each| chosen.is_none_or(|chosen| chosen == each.name()))
-        {
-            for members in [2, 8] {
-                if size.is_some_and(|size| size != members) {
-                    continue;
-                }
-                let mut first: Option<[(&str, f64); 8]> = None;
-                for records in count.map_or_else(|| vec![1000, 10_000], |count| vec![count]) {
-                    if records > 1000 && members > 2 && mix.moves {
+        for members in [2, 8] {
+            if size.is_some_and(|size| size != members) {
+                continue;
+            }
+            let mut first: Option<[(&str, f64); 8]> = None;
+            for records in count.map_or_else(|| vec![1000, 10_000], |count| vec![count]) {
+                let line = match row(name, members, records, seed) {
+                    Ok(line) => line,
+                    Err(error) => {
+                        red.push(format!("session {name} {members}x{records}: {error}"));
                         continue;
                     }
-                    let line = match row(name, members, records, seed, mix) {
-                        Ok(line) => line,
-                        Err(error) => {
-                            red.push(format!(
-                                "session {name} {} {members}x{records}: {error}",
-                                mix.name()
-                            ));
-                            continue;
-                        }
-                    };
-                    println!("{line}");
-                    let mut wrong = wrongs(&line, mix);
-                    let figures = |line: &Json| {
-                        let at = |key: &str| line[key].as_f64().unwrap_or(f64::NAN);
-                        let work = |key: &str| line["work"][key].as_f64().unwrap_or(f64::NAN);
-                        [
-                            ("own release", at("refolds/ownRelease")),
-                            ("placed release", at("refolds/placedRelease")),
-                            (
-                                "landed record, with the records asked about",
-                                at("refolds/landed") + work("spread/landed"),
-                            ),
-                            ("item changed by a landing", work("changed/landed")),
-                            ("item put back by a landing", work("resets/landed")),
-                            ("chunk compared by a landing", work("chunks/landed")),
-                            ("item walked in a chunk compared", work("walked/chunk")),
-                            (
-                                "placed record looked at for a document read",
-                                work("sharing/read"),
-                            ),
-                        ]
-                    };
-                    let figures = figures(&line);
-                    match &first {
-                        None => first = Some(figures),
-                        Some(small) => {
-                            for ((what, small), (_, large)) in small.iter().zip(figures) {
-                                if large.is_nan() || large > small * GROWTH + 0.05 {
-                                    wrong.push(format!(
-                                        "a {what} counts {large} per landing against {small} at a tenth of the records"
-                                    ));
-                                }
+                };
+                println!("{line}");
+                let mut wrong = wrongs(&line);
+                let figures = |line: &Json| {
+                    let at = |key: &str| line[key].as_f64().unwrap_or(f64::NAN);
+                    let work = |key: &str| line["work"][key].as_f64().unwrap_or(f64::NAN);
+                    [
+                        ("own release", at("refolds/ownRelease")),
+                        ("placed release", at("refolds/placedRelease")),
+                        (
+                            "landed record, with the records asked about",
+                            at("refolds/landed") + work("spread/landed"),
+                        ),
+                        ("item changed by a landing", work("changed/landed")),
+                        ("item put back by a landing", work("resets/landed")),
+                        ("chunk compared by a landing", work("chunks/landed")),
+                        ("item walked in a chunk compared", work("walked/chunk")),
+                        (
+                            "placed record looked at for a document read",
+                            work("sharing/read"),
+                        ),
+                    ]
+                };
+                let figures = figures(&line);
+                match &first {
+                    None => first = Some(figures),
+                    Some(small) => {
+                        for ((what, small), (_, large)) in small.iter().zip(figures) {
+                            if large.is_nan() || large > small * GROWTH + 0.05 {
+                                wrong.push(format!(
+                                    "a {what} counts {large} per landing against {small} at a tenth of the records"
+                                ));
                             }
                         }
                     }
-                    if !wrong.is_empty() {
-                        red.push(format!(
-                            "session {name} {} {members}x{records}: {}",
-                            mix.name(),
-                            wrong.join(", ")
-                        ));
-                    }
+                }
+                if !wrong.is_empty() {
+                    red.push(format!(
+                        "session {name} {members}x{records}: {}",
+                        wrong.join(", ")
+                    ));
                 }
             }
         }
@@ -1813,7 +1373,7 @@ fn dangling(name: &str) -> Out<Json> {
     author.name(Some(0));
     author.frame_as(PRINCIPAL, Some(writer(0)), 1);
     let mut random = Random::new(11);
-    let (counter, _) = self::author(name, &mut author, &mut random, 1, Mix::PLAIN, None)?;
+    let counter = self::author(name, &mut author, &mut random, 1)?;
     let counter = counter.ok_or("a record")?;
     let rows = author
         .framed(counter, 0)
@@ -2119,26 +1679,16 @@ fn late_row(name: &str) -> Out<Json> {
     }
     let mut hosted = Hosted::new(peers.first_mut().ok_or("a member")?.containers()?);
     let mut random = Random::new(3);
-    let mut effects: BTreeMap<(usize, i64), Effect> = BTreeMap::new();
     let mut frames: BTreeMap<usize, (i64, u64, Vec<u8>)> = BTreeMap::new();
     for (who, stamp, unique) in [(0usize, 1u64, 1u32), (3, 2, 2), (2, 3, 3)] {
         let member = peers.get_mut(who).ok_or("a member")?;
         member.field.frame_as(PRINCIPAL, Some(writer(who)), stamp);
-        let (counter, effect) = author(
-            name,
-            &mut member.field,
-            &mut random,
-            unique,
-            Mix::PLAIN,
-            None,
-        )?;
-        let counter = counter.ok_or("a record")?;
+        let counter = author(name, &mut member.field, &mut random, unique)?.ok_or("a record")?;
         let rows = member
             .field
             .framed(counter, u32::try_from(who).map_err(|_| "member")?)
             .map_err(held)?
             .ok_or("rows")?;
-        effects.insert((who, counter), effect);
         frames.insert(who, (counter, stamp, rows));
     }
     let place = |peers: &mut Vec<Member>, who: usize| -> Out<()> {
@@ -2174,19 +1724,11 @@ fn late_row(name: &str) -> Out<Json> {
         author: 0,
         counter,
         seq: 0,
-        stamp: 0,
+        framed: None,
         edits,
     };
     let indexed: BTreeSet<u32> = BTreeSet::from([0]);
-    land(
-        &mut peers,
-        &mut hosted,
-        &[&pushed],
-        &indexed,
-        &[],
-        false,
-        false,
-    )?;
+    land(&mut peers, &mut hosted, &[&pushed], &indexed, &[], false)?;
     let landed = peers
         .get_mut(1)
         .ok_or("a member")?
@@ -2203,13 +1745,6 @@ fn late_row(name: &str) -> Out<Json> {
     let witness = peers.get_mut(1).ok_or("a member")?.containers()?;
     let (mut opened, _) = reopened(witness, kind_of(name), &format!("late-{name}"))?;
     let refolded = opened.read().map_err(held)?;
-    let counts = audit(
-        name,
-        std::slice::from_ref(&shown),
-        &effects,
-        &|_, _| false,
-        None,
-    );
     Ok(json!({
         "held": "late",
         "kind": name,
@@ -2218,7 +1753,6 @@ fn late_row(name: &str) -> Out<Json> {
         "shown": format!("{shown:?}"),
         "refolded": format!("{refolded:?}"),
         "sameAsRefold": shown == refolded,
-        "audit": counts,
     }))
 }
 
@@ -2375,26 +1909,16 @@ fn offline_row(name: &str) -> Out<Json> {
     }
     let mut hosted = Hosted::new(peers.first_mut().ok_or("a member")?.containers()?);
     let mut random = Random::new(5);
-    let mut effects: BTreeMap<(usize, i64), Effect> = BTreeMap::new();
     let mut frames: BTreeMap<usize, (i64, u64, Vec<u8>)> = BTreeMap::new();
     for (who, stamp, unique) in [(0usize, 1u64, 1u32), (2, 2, 2)] {
         let member = peers.get_mut(who).ok_or("a member")?;
         member.field.frame_as(PRINCIPAL, Some(writer(who)), stamp);
-        let (counter, effect) = author(
-            name,
-            &mut member.field,
-            &mut random,
-            unique,
-            Mix::PLAIN,
-            None,
-        )?;
-        let counter = counter.ok_or("a record")?;
+        let counter = author(name, &mut member.field, &mut random, unique)?.ok_or("a record")?;
         let rows = member
             .field
             .framed(counter, u32::try_from(who).map_err(|_| "member")?)
             .map_err(held)?
             .ok_or("rows")?;
-        effects.insert((who, counter), Effect { stamp, ..effect });
         frames.insert(who, (counter, stamp, rows));
     }
     let (counter, stamp, rows) = frames.get(&0).ok_or("a frame")?.clone();
@@ -2425,20 +1949,12 @@ fn offline_row(name: &str) -> Out<Json> {
     let witness = peers.get_mut(1).ok_or("a member")?.containers()?;
     let shown = witness.read().map_err(held)?;
     let (refolded, _) = witness.refolded().map_err(held)?;
-    let counts = audit(
-        name,
-        std::slice::from_ref(&shown),
-        &effects,
-        &|_, _| false,
-        None,
-    );
     Ok(json!({
         "held": "offline",
         "kind": name,
         "shown": format!("{shown:?}"),
         "refolded": format!("{refolded:?}"),
         "sameAsRefold": shown == refolded,
-        "audit": counts,
     }))
 }
 
@@ -2447,7 +1963,7 @@ pub(super) fn late(red: &mut Vec<String>) -> Out<()> {
     for name in KINDS {
         let line = late_row(name)?;
         println!("{line}");
-        if line["sameAsRefold"] != json!(true) || line["audit"] != json!([0, 0, 0, 0]) {
+        if line["sameAsRefold"] != json!(true) {
             red.push(format!(
                 "late {name}: {} against {}",
                 line["shown"], line["refolded"]
@@ -2457,7 +1973,7 @@ pub(super) fn late(red: &mut Vec<String>) -> Out<()> {
     for name in KINDS {
         let line = offline_row(name)?;
         println!("{line}");
-        if line["sameAsRefold"] != json!(true) || line["audit"] != json!([0, 0, 0, 0]) {
+        if line["sameAsRefold"] != json!(true) {
             red.push(format!(
                 "offline {name}: {} against {}",
                 line["shown"], line["refolded"]
@@ -2560,7 +2076,7 @@ fn collided(name: &str) -> Out<Json> {
             author: at,
             counter,
             seq: 0,
-            stamp: 0,
+            framed: None,
             edits,
         });
         frames.push((who, counter, stamp, rows));
@@ -2577,7 +2093,7 @@ fn collided(name: &str) -> Out<Json> {
     }
     let indexed: BTreeSet<u32> = BTreeSet::from([0, 2]);
     let batch: Vec<&Pushed> = pushed.iter().collect();
-    land(&mut peers, &mut hosted, &batch, &indexed, &[], false, false)?;
+    land(&mut peers, &mut hosted, &batch, &indexed, &[], false)?;
     let witness = peers.get_mut(1).ok_or("a member")?;
     let shown = witness.field.read().map_err(held)?;
     let (mut opened, _) = reopened(
@@ -2673,18 +2189,10 @@ fn hot(records: usize) -> Out<Json> {
             author: 0,
             counter,
             seq: 0,
-            stamp: 0,
+            framed: None,
             edits,
         };
-        land(
-            &mut peers,
-            &mut hosted,
-            &[&pushed],
-            &indexed,
-            &[],
-            false,
-            false,
-        )?;
+        land(&mut peers, &mut hosted, &[&pushed], &indexed, &[], false)?;
         landings += 1;
     }
     let member = peers.first_mut().ok_or("a member")?;

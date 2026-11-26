@@ -136,15 +136,18 @@ trace's op that produced it) and one gate line per port and size, the parity's (
 the control's (some line parts). The staging domain (`lean/Oracle/Staging.lean`, the keyrings'
 staging) has no port yet: its oracle's lines print alone, gated on one line a call. The held
 domain (`lean/Oracle/Held.lean` over `lean/Embedded/Held.lean`, whose `view_sound` proves a member's
-view after every step the fold of its pending records in rank order over its head) draws `n` writes
-by four members to a list and a tree, each member placing the others' frames in a causal order the
-seed draws, landing rounds every eighth write with a member now and then left out, and at the end
-member 1's records no other member saw refused; its line per op is the views the op changed, each
-the standing items as `[item, parent]`. Its port, `bench-merge merge chunk held trace`
+view after every step the fold of its pending records in rank order over its head, for every kind)
+draws `n` writes by four members to a list, a tree, a set, a count and a map, and to a list and a
+tree in each of `chunk held session`'s former mixes (`moves`, `blind`, `undo`, `capped`), each member
+placing the others' frames in a causal order the seed draws, landing rounds every eighth write of a
+field with a member now and then left out, and at the end member 1's records no other member saw
+refused; its line per op is the views the op changed: a list's, set's or tree's standing items as
+`[item, parent]`, a count's sum, a map's keys. Its port, `bench-merge merge chunk held trace`
 (`crates/bench-merge/src/merge/chunk/heldtrace.rs`), drives the real held containers through
 `chunk held session`'s members and landing; its `plain` control pushes every own record without
 asking whether it waits, and parts where an item hung under a placed one lands before it
-(docs/spec/sync/peers.yaml, Placed, Released and Waited).
+(docs/spec/sync/peers.yaml, Placed, Released and Waited). `chunk held session` keeps the plain
+rows' counts at N and 10N, the reopen and the refold checks; what a view shows is the trace's.
 `run.ts --race nearby` is the `nearby` product check: two Node devices on the addon, each with a
 store of its own (laid out by `bench-peer book lay`) and an endpoint that advertises itself by DNS-SD and
 browses the local network, each told the other's key as its core's wanted set, whose `browse`

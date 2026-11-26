@@ -6,56 +6,90 @@ import Oracle.Draw
 /-!
 # `lake exe oracle held`: a session's held views as an oracle
 
-`gen <seed> <n>` prints a trace of `n` writes by the session's members to a list and a tree, the
-frames each member places from the others' in a causal order drawn from the seed, and the
-landings: every eighth write, each field's frames are all placed and the deployment lands one or
-two rounds, a member left out of a round now and then; at the end the rest land, the deployment
-refusing member 1's records no other member's record saw. `check <trace>` replays one through
-`Embedded.Held.Field.step` and prints one line per op: the views of the members the op changed
-(the writer, the placing member, or every member after a landing), each the standing items as
-`[item, parent]` sorted by item. `crates/bench-merge/src/merge/chunk/heldtrace.rs` prints the same
-lines over the real held containers.
+`gen <seed> <n>` prints a trace of `n` writes by the session's members to its fields: a list, a
+tree, a set, a count and a map in the plain mix, and a list and a tree in each mix
+`chunk held session` runs (`moves`: items move, a list's change too; `blind`: no member places
+member 0's frames; `undo`: a write after an add takes the item back half the time; `capped`: a
+member pushes two records a landing; every mix but `plain` moves). Frames are placed from the
+others' in a causal order drawn from the seed; every eighth write of a field, its frames are all
+placed and the deployment lands one or two rounds, a member left out of a round now and then; at
+the end the rest land, the deployment refusing member 1's records no other member's record saw.
+`check <trace>` replays one through `Embedded.Held.Field.step` over `hap` and prints one line per
+op: the views of the members the op changed (the writer, the placing member, or every member
+after a landing, the view the late status window leaves), a list's, set's or tree's the standing
+items as `[item, parent]` sorted by item, a count's its sum, a map's its keys' values.
+`crates/bench-merge/src/merge/chunk/heldtrace.rs` prints the same lines over the real held
+containers.
 
-The trace: `domain`, `seed`, `n`, `members`, `fields` (each `list` or `tree`) and `ops`, each
-- `["write", field, member, ops]`, an op `["put", item, parent or null, at]` (`at` the place
-  among its siblings the port writes it at) or `["drop", item]`;
+The trace: `domain`, `seed`, `n`, `members`, `fields` (each a kind, then its mix unless `plain`)
+and `ops`, each
+- `["write", field, member, ops]`, an op `["put", item, parent or null, after or null]` (right
+  after its sibling `after`, else first among its siblings), `["drop", item]`, `["move", item,
+  parent or null, after or null, from]` (`from` the parent its author saw it under, or null), `["mark", item, w]` (a list item's field `w` set: the model's `mark`, reading its entry), `["sum", d]` or
+  `["key", k, v]` (key `k<k>` put to `v`); a list's move names no sibling: the port moves the
+  item two places or more, to the front or the end, so its diff moves that item and no other;
 - `["deliver", field, member, author]`: the member places the author's next frame;
-- `["land", field, order, skip, refuse]`: each member of `order` not in `skip` pushes its own
-  records up to the first that waits (`Embedded.Held.waits`), the deployment folds them in that
-  order but the `[author, frame]` of `refuse`, which it refuses, and every member lands the round.
+- `["land", field, order, skip, refuse, cap]`: each member of `order` not in `skip` pushes its own
+  records up to the first that waits (`Embedded.Held.waits`), at most `cap` of them unless it is
+  null, the deployment folds them in that order but the `[author, frame]` of `refuse`, which it
+  refuses, and every member lands the round.
 -/
 
 open Lean Embedded Embedded.Held
 
 namespace Oracle.Held
 
+abbrev HField := Embedded.Held.Field HState HOp
+
+def HField.empty : HField := Field.init HState.empty
+
+/-- A write's op as the trace spells it: a tree's, a put or a move right after the sibling
+`after` (none: first among its siblings), which the model keeps no order of; a list item's change
+to `w`, a count's sum, a map key's put. -/
+inductive WOp where
+  | tree (o : TOp) (after : Option Nat)
+  | mark (x w : Nat)
+  | sum (d : Nat)
+  | key (k v : Nat)
+
+/-- What the op is to the model: a list item's change reads its entry and moves no item. -/
+def WOp.model : WOp → HOp
+  | .tree o _ => .inl o
+  | .mark x _ => .inl (.mark x)
+  | .sum d => .inr (.sum [] d)
+  | .key k v => .inr (.put [k] (.val v))
+
 /-- A frame as its author sent it: the record, how many of each author's frames the author had
 placed, and the placed records its view held. -/
 structure Frame where
-  held : Rec
+  held : Rec HOp
   seen : Array Nat
   saw : List (Nat × Nat)
 
-/-- One field's session: each member's field, stamp and placements, every author's frames, the
-deployment's head and the records it admitted or refused. -/
+/-- One field's session: its kind and mix, each member's field, stamp and placements, every
+author's frames, the deployment's head and the records it admitted or refused. -/
 structure Session where
+  name : String
   kind : String
-  fields : Array Embedded.Held.Field
+  mix : String
+  fields : Array HField
   stamps : Array Nat
   placed : Array (Array Nat)
   frames : Array (Array Frame)
-  head : Tree := []
+  head : HState := HState.empty
   gone : List (Nat × Nat) := []
 
-def Session.empty (kind : String) (members : Nat) : Session :=
-  { kind, fields := Array.replicate members {}, stamps := Array.replicate members 0,
+def Session.empty (name : String) (members : Nat) : Session :=
+  let words := name.splitOn " "
+  { name, kind := words.headD "", mix := (words.drop 1).headD "plain",
+    fields := Array.replicate members HField.empty, stamps := Array.replicate members 0,
     placed := Array.replicate members (Array.replicate members 0),
     frames := Array.replicate members #[] }
 
 inductive Op where
-  | write (field m : Nat) (ops : List (TOp × Nat))
+  | write (field m : Nat) (ops : List WOp)
   | deliver (field m a : Nat)
-  | land (field : Nat) (order skip : List Nat) (refuse : List (Nat × Nat))
+  | land (field : Nat) (order skip : List Nat) (refuse : List (Nat × Nat)) (cap : Option Nat)
 
 /-- The standing items of a tree, each with its parent, sorted by item: Register's `standing`
 over an index of the entries, so a view costs its items and not their square. -/
@@ -69,34 +103,53 @@ def standingOf (t : Tree) : List (Nat × Option Nat) :=
       | none => false
   (t.filter fun (x, _) => climbs (t.length + 1) (some x)).mergeSort (fun a b => a.1 ≤ b.1)
 
-def shown (t : Tree) : Json :=
-  Json.arr ((standingOf t).map fun (x, p) =>
-    Json.arr #[toJson x, (p.map toJson).getD Json.null]).toArray
+def KEYS : Nat := 8
+
+/-- A map key's value in a view, none where no put stands. -/
+def keyed (s : HState) (k : Nat) : Option Nat :=
+  match (s.2 [k]).content with
+  | .val v => some v
+  | _ => none
+
+/-- A view as the line shows it: a count's sum, a map's keys, else the standing items. -/
+def shown (kind : String) (s : HState) : Json :=
+  match kind with
+  | "count" => match (s.2 []).content with
+    | .count c => toJson c
+    | .val v => toJson v
+    | .none => toJson (0 : Nat)
+  | "map" => Json.mkObj ((List.range KEYS).filterMap fun k =>
+      (keyed s k).map fun v => (s!"k{k}", toJson v))
+  | _ => Json.arr ((standingOf s.1).map fun (x, p) =>
+      Json.arr #[toJson x, (p.map toJson).getD Json.null]).toArray
 
 def viewsJson (s : Session) (ms : List Nat) : Json :=
-  Json.mkObj (ms.map fun m => (toString m, shown ((s.fields.getD m {}).view)))
+  Json.mkObj (ms.map fun m => (toString m, shown s.kind (s.fields.getD m HField.empty).view))
 
-def line (i : Nat) (field : String) (s : Session) (ms : List Nat) : Json :=
-  Json.mkObj [("step", toJson i), ("field", Json.str field), ("views", viewsJson s ms)]
+def line (i : Nat) (s : Session) (ms : List Nat) : Json :=
+  Json.mkObj [("step", toJson i), ("field", Json.str s.name), ("views", viewsJson s ms)]
 
-def Session.own (s : Session) (m : Nat) : List Rec :=
-  (s.fields.getD m {}).pending.filter (·.author == m)
+def Session.own (s : Session) (m : Nat) : List (Rec HOp) :=
+  (s.fields.getD m HField.empty).pending.filter (·.author == m)
 
-/-- The member's own records a push takes: up to the first that waits. -/
-def Session.pushes (s : Session) (m : Nat) : List Rec :=
-  let f := s.fields.getD m {}
-  (s.own m).takeWhile fun r =>
+/-- The member's own records a push takes: up to the first that waits, at most `cap`. -/
+def Session.pushes (s : Session) (cap : Option Nat) (m : Nat) : List (Rec HOp) :=
+  let f := s.fields.getD m HField.empty
+  let going := (s.own m).takeWhile fun r =>
     let saw := ((s.frames.getD m #[]).getD (r.counter - 1) ⟨r, #[], []⟩).saw
-    !waits f saw r
+    !waits hrests f saw r
+  match cap with
+  | some k => going.take k
+  | none => going
 
-def Session.write (s : Session) (m : Nat) (ops : List TOp) : Session :=
-  let f := s.fields.getD m {}
+def Session.write (s : Session) (m : Nat) (ops : List HOp) : Session :=
+  let f := s.fields.getD m HField.empty
   let seq := (s.frames.getD m #[]).size
   let stamp := s.stamps.getD m 0 + 1
-  let r : Rec := ⟨stamp, m, seq + 1, ops⟩
+  let r : Rec HOp := ⟨stamp, m, seq + 1, ops⟩
   let saw := (f.pending.filter (·.author != m)).map fun p => (p.author, p.counter)
   let frame : Frame := ⟨r, s.placed.getD m #[], saw⟩
-  { s with fields := s.fields.set! m (f.step (.write r)), stamps := s.stamps.set! m stamp,
+  { s with fields := s.fields.set! m (f.step hap (.write r)), stamps := s.stamps.set! m stamp,
            frames := s.frames.set! m ((s.frames.getD m #[]).push frame),
            placed := s.placed.set! m ((s.placed.getD m #[]).modify m (· + 1)) }
 
@@ -111,119 +164,184 @@ def Session.ready (s : Session) (m a : Nat) : Option Frame :=
 
 def Session.deliver (s : Session) (m a : Nat) : Except String Session := do
   let some fr := s.ready m a | throw s!"member {m} cannot place author {a}'s next frame"
-  let f := s.fields.getD m {}
-  let f := if s.gone.contains (fr.held.author, fr.held.counter) then f else f.step (.place fr.held)
+  let f := s.fields.getD m HField.empty
+  let f := if s.gone.contains (fr.held.author, fr.held.counter) then f
+    else f.step hap (.place fr.held)
   return { s with fields := s.fields.set! m f,
                   stamps := s.stamps.set! m (max (s.stamps.getD m 0) fr.held.stamp),
                   placed := s.placed.set! m ((s.placed.getD m #[]).modify a (· + 1)) }
 
-def Session.land (s : Session) (order skip : List Nat) (refuse : List (Nat × Nat)) : Session :=
-  let batch := (order.filter (!skip.contains ·)).flatMap s.pushes
+def Session.land (s : Session) (order skip : List Nat) (refuse : List (Nat × Nat))
+    (cap : Option Nat) : Session :=
+  let batch := (order.filter (!skip.contains ·)).flatMap (s.pushes cap)
   let ids := batch.map fun r => (r.author, r.counter)
-  let head := (batch.filter fun r => !refuse.contains (r.author, r.counter - 1)).foldl apply s.head
-  { s with head, gone := s.gone ++ ids, fields := s.fields.map (·.step (.land head ids)) }
+  let head := (batch.filter fun r => !refuse.contains (r.author, r.counter - 1)).foldl hap s.head
+  { s with head, gone := s.gone ++ ids, fields := s.fields.map (·.step hap (.land head ids)) }
 
 /-- Runs one op, and the line it prints. -/
 def exec (ss : Array Session) (i : Nat) : Op → Except String (Array Session × Json)
   | .write fi m ops => do
-    let s := (ss.getD fi (Session.empty "" 0)).write m (ops.map (·.1))
-    return (ss.set! fi s, line i s.kind s [m])
+    let s := (ss.getD fi (Session.empty "" 0)).write m (ops.map WOp.model)
+    return (ss.set! fi s, line i s [m])
   | .deliver fi m a => do
     let s ← (ss.getD fi (Session.empty "" 0)).deliver m a
-    return (ss.set! fi s, line i s.kind s [m])
-  | .land fi order skip refuse => do
-    let s := (ss.getD fi (Session.empty "" 0)).land order skip refuse
-    return (ss.set! fi s, line i s.kind s (List.range s.fields.size))
+    return (ss.set! fi s, line i s [m])
+  | .land fi order skip refuse cap => do
+    let s := (ss.getD fi (Session.empty "" 0)).land order skip refuse cap
+    return (ss.set! fi s, line i s (List.range s.fields.size))
 
 /-! ## JSON -/
 
-def topJson : TOp × Nat → Json
-  | (.put x p, at_) => Json.arr #["put", toJson x, (p.map toJson).getD Json.null, toJson at_]
-  | (.drop x, _) => Json.arr #["drop", toJson x]
+def parentJson (p : Option Nat) : Json := (p.map toJson).getD Json.null
+
+def wopJson : WOp → Json
+  | .tree (.put x p) after => Json.arr #["put", toJson x, parentJson p, parentJson after]
+  | .tree (.drop x) _ => Json.arr #["drop", toJson x]
+  | .tree (.move x p was) after =>
+    Json.arr #["move", toJson x, parentJson p, parentJson after, parentJson was]
+  | .tree (.mark x) _ => Json.arr #["mark", toJson x, toJson (0 : Nat)]
+  | .mark x w => Json.arr #["mark", toJson x, toJson w]
+  | .sum d => Json.arr #["sum", toJson d]
+  | .key k v => Json.arr #["key", toJson k, toJson v]
 
 def nats (l : List Nat) : Json := Json.arr (l.map toJson).toArray
 
 def opJson (fields : Array String) : Op → Json
   | .write fi m ops => Json.arr #["write", fields.getD fi "", toJson m,
-      Json.arr (ops.map topJson).toArray]
+      Json.arr (ops.map wopJson).toArray]
   | .deliver fi m a => Json.arr #["deliver", fields.getD fi "", toJson m, toJson a]
-  | .land fi order skip refuse => Json.arr #["land", fields.getD fi "", nats order, nats skip,
-      Json.arr (refuse.map fun (a, k) => nats [a, k]).toArray]
+  | .land fi order skip refuse cap => Json.arr #["land", fields.getD fi "", nats order, nats skip,
+      Json.arr (refuse.map fun (a, k) => nats [a, k]).toArray, (cap.map toJson).getD Json.null]
 
 def natsOf (j : Json) : Except String (List Nat) := do
   (← j.getArr?).toList.mapM (·.getNat?)
 
-def topOf (j : Json) : Except String (TOp × Nat) := do
+def wopOf (j : Json) : Except String WOp := do
   let a ← j.getArr?
+  let nat (i : Nat) : Except String Nat := (a.getD i Json.null).getNat?
+  let parent : Option Nat := (a.getD 2 Json.null).getNat?.toOption
+  let after : Option Nat := (a.getD 3 Json.null).getNat?.toOption
   match ← (a.getD 0 Json.null).getStr? with
-  | "put" =>
-    let p := (a.getD 2 Json.null).getNat?.toOption
-    return (.put (← (a.getD 1 Json.null).getNat?) p, (a.getD 3 Json.null).getNat?.toOption.getD 0)
-  | "drop" => return (.drop (← (a.getD 1 Json.null).getNat?), 0)
-  | k => throw s!"no tree op {k}"
+  | "put" => return .tree (.put (← nat 1) parent) after
+  | "drop" => return .tree (.drop (← nat 1)) none
+  | "move" => return .tree (.move (← nat 1) parent (a.getD 4 Json.null).getNat?.toOption) after
+  | "mark" => return .mark (← nat 1) (← nat 2)
+  | "sum" => return .sum (← nat 1)
+  | "key" => return .key (← nat 1) (← nat 2)
+  | k => throw s!"no write op {k}"
 
 def opOf (fields : Array String) (j : Json) : Except String Op := do
   let a ← j.getArr?
   let at_ (i : Nat) : Json := a.getD i Json.null
   let some fi := fields.findIdx? (· == ((at_ 1).getStr?.toOption.getD "")) | throw "no field"
   match ← (at_ 0).getStr? with
-  | "write" => return .write fi (← (at_ 2).getNat?) (← (← (at_ 3).getArr?).toList.mapM topOf)
+  | "write" => return .write fi (← (at_ 2).getNat?) (← (← (at_ 3).getArr?).toList.mapM wopOf)
   | "deliver" => return .deliver fi (← (at_ 2).getNat?) (← (at_ 3).getNat?)
   | "land" =>
     let refuse ← (← (at_ 4).getArr?).toList.mapM fun r => do
       match ← natsOf r with
       | [x, k] => pure (x, k)
       | _ => throw "a refusal is [author, frame]"
-    return .land fi (← natsOf (at_ 2)) (← natsOf (at_ 3)) refuse
+    return .land fi (← natsOf (at_ 2)) (← natsOf (at_ 3)) refuse (at_ 5).getNat?.toOption
   | k => throw s!"no op {k}"
 
 /-! ## The generator -/
 
 def MEMBERS : Nat := 4
-def FIELDS : Array String := #["list", "tree"]
+def FIELDS : Array String := #["list", "tree", "set", "count", "map", "list moves", "tree moves",
+  "list blind", "tree blind", "list undo", "tree undo", "list capped", "tree capped"]
 
-/-- One write over the member's view, as `chunk held session`'s plain mix writes: a fifth of the
-time an item goes (a tree's root with no child, or a root's child), else a new item goes in at a
-random place, in a tree half the time under a root. -/
-def drawWrite (d : Draw) (kind : String) (view : Tree) (unique : Nat) : Draw × List (TOp × Nat) :=
-  let standing := standingOf view
+/-- A sibling to land right after, drawn among `siblings` or none (first among them). -/
+def drawAfter (d : Draw) (siblings : List Nat) : Draw × Option Nat :=
+  let (d, k) := d.next (siblings.length + 1)
+  (d, if k == 0 then none else siblings[k - 1]?)
+
+/-- One write over the member's view, as `chunk held session`'s mixes write: a count's sum of one
+to five, a map key's count moved by one; in the `undo` mix, after an add, the added item taken
+back half the time; in a mix that moves, a third of the time a list's item moved (where four
+stand) or changed, a tree's child lifted to the roots or
+a leaf root put under another; else a fifth of the time an item goes (a tree's root with no
+child, or a root's child), or a new item goes in after a drawn sibling, in a tree half the time
+under a root. -/
+def drawWrite (d : Draw) (s : Session) (view : HState) (unique : Nat) (taking : Option Nat) :
+    Draw × List WOp := Id.run do
+  let standing := standingOf view.1
   let roots := (standing.filter (·.2.isNone)).map (·.1)
   let under (r : Nat) := (standing.filter (·.2 == some r)).map (·.1)
-  let (d, drop) := d.next 5
+  let mut d := d
+  if s.kind == "count" then
+    let (d', k) := d.next 5
+    return (d', [.sum (k + 1)])
+  if s.kind == "map" then
+    let (d', k) := d.next KEYS
+    return (d', [.key k ((keyed view k).getD 0 + 1)])
+  if s.mix == "undo" then
+    if let some x := taking then
+      let (d', u) := d.next 2
+      d := d'
+      if u == 0 && standing.any (·.1 == x) then return (d, [.tree (.drop x) none])
+  if s.mix != "plain" && roots.length > 1 then
+    let (d', mv) := d.next 3
+    d := d'
+    if mv == 0 then
+      if s.kind == "list" then
+        let (d', k) := d.next roots.length
+        let (d', change) := d'.next 2
+        let x := roots.getD k 0
+        if change == 0 && roots.length ≥ 4 then return (d', [.tree (.move x none none) none])
+        return (d', [.mark x unique])
+      let leaves := roots.filter fun r => (under r).isEmpty
+      let lifts := roots.flatMap fun r => (under r).map fun c => (TOp.move c none (some r), roots)
+      let nests := leaves.flatMap fun x =>
+        (leaves.filter (· != x)).map fun y => (TOp.move x (some y) none, [])
+      let moves := lifts ++ nests
+      if !moves.isEmpty then
+        let (d', k) := d.next moves.length
+        let (o, siblings) := moves.getD k (.move 0 none none, [])
+        let (d', after) := drawAfter d' siblings
+        return (d', [.tree o after])
+  let (d', drop) := d.next 5
+  d := d'
   if drop == 0 && !roots.isEmpty then
-    let (d, k) := d.next roots.length
+    let (d', k) := d.next roots.length
     let root := roots.getD k 0
     let kids := under root
-    if kind == "tree" && !kids.isEmpty then
-      let (d, c) := d.next kids.length
-      (d, [(.drop (kids.getD c 0), 0)])
-    else (d, [(.drop root, 0)])
-  else
-    let (d, at_) := d.next (roots.length + 1)
-    let (d, nest) := d.next 2
-    if kind == "tree" && nest == 0 && !roots.isEmpty then
-      let (d, k) := d.next roots.length
-      let root := roots.getD k 0
-      let (d, at_) := d.next ((under root).length + 1)
-      (d, [(.put unique (some root), at_)])
-    else (d, [(.put unique none, at_)])
+    if s.kind == "tree" && !kids.isEmpty then
+      let (d', c) := d'.next kids.length
+      return (d', [.tree (.drop (kids.getD c 0)) none])
+    return (d', [.tree (.drop root) none])
+  let (d', nest) := d.next 2
+  if s.kind == "tree" && nest == 0 && !roots.isEmpty then
+    let (d', k) := d'.next roots.length
+    let root := roots.getD k 0
+    let (d', after) := drawAfter d' (under root)
+    return (d', [.tree (.put unique (some root)) after])
+  let (d', after) := drawAfter d' (if s.kind == "set" then [] else roots)
+  return (d', [.tree (.put unique none) after])
 
 structure Gen where
   d : Draw
   ss : Array Session
   ops : Array Op := #[]
   step : Nat := 0
+  /-- Each field's writes, and each member's item its last write added. -/
+  writes : Array Nat := FIELDS.map fun _ => 0
+  added : Array (Array (Option Nat)) := FIELDS.map fun _ => Array.replicate MEMBERS none
 
 def Gen.run (g : Gen) (op : Op) : Gen :=
   match exec g.ss g.step op with
   | .ok (ss, _) => { g with ss, ops := g.ops.push op, step := g.step + 1 }
   | .error _ => g
 
+/-- Whether member `m` places author `a`'s frames of the session: in the `blind` mix no member
+places member 0's. -/
+def places (s : Session) (m a : Nat) : Bool := a != m && !(s.mix == "blind" && a == 0)
+
 /-- Places every ready frame of field `fi`, a pass at a time, until none is ready. -/
 partial def Gen.drain (g : Gen) (fi : Nat) : Gen :=
   let s := g.ss.getD fi (Session.empty "" 0)
   let ready := (List.range MEMBERS).flatMap fun m =>
-    ((List.range MEMBERS).filter fun a => a != m && (s.ready m a).isSome).map (m, ·)
+    ((List.range MEMBERS).filter fun a => places s m a && (s.ready m a).isSome).map (m, ·)
   if ready.isEmpty then g else
   (ready.foldl (fun g (m, a) => g.run (.deliver fi m a)) g).drain fi
 
@@ -238,7 +356,8 @@ def Gen.some (g : Gen) (fi : Nat) : Gen := Id.run do
     let (m, a) := pairs.getD k (0, 0)
     let (d, go) := g.d.next 2
     g := { g with d }
-    if go == 0 && ((g.ss.getD fi (Session.empty "" 0)).ready m a).isSome then
+    let s := g.ss.getD fi (Session.empty "" 0)
+    if go == 0 && places s m a && (s.ready m a).isSome then
       g := g.run (.deliver fi m a)
   return g
 
@@ -254,7 +373,8 @@ def Gen.land (g : Gen) (fi : Nat) (skipping refusing : Bool) : Gen :=
   let (d, who) := d.next MEMBERS
   let skip := if skipping && sk == 0 then [who] else []
   let s := g.ss.getD fi (Session.empty "" 0)
-  { g with d }.run (.land fi order skip (if refusing then refusable s else []))
+  let cap := if s.mix == "capped" || s.mix == "blind" then Option.some 2 else none
+  { g with d }.run (.land fi order skip (if refusing then refusable s else []) cap)
 
 def gen (seed n : Nat) : Json := Id.run do
   let mut g : Gen := { d := ⟨seed⟩, ss := FIELDS.map (Session.empty · MEMBERS) }
@@ -262,19 +382,22 @@ def gen (seed n : Nat) : Json := Id.run do
     let (d, fi) := g.d.next FIELDS.size
     let (d, m) := d.next MEMBERS
     let s := g.ss.getD fi (Session.empty "" 0)
-    let (d, ops) := drawWrite d s.kind (s.fields.getD m {}).view (i + 1)
-    g := { g with d }.run (.write fi m ops)
+    let taking := (g.added.getD fi #[]).getD m none
+    let (d, ops) := drawWrite d s (s.fields.getD m HField.empty).view (i + 1) taking
+    let adds := ops.findSome? fun | .tree (.put x _) _ => some x | _ => none
+    g := { g with d, added := g.added.modify fi (·.set! m adds) }
+    g := g.run (.write fi m ops)
     g := g.some fi
-    if (i + 1) % 8 == 0 then
-      for fj in [0:FIELDS.size] do
-        g := g.drain fj
-        let (d, rounds) := g.d.next 2
-        g := { g with d }
-        for _ in [0:rounds + 1] do
-          g := g.land fj true false
+    g := { g with writes := g.writes.modify fi (· + 1) }
+    if g.writes.getD fi 0 % 8 == 0 then
+      g := g.drain fi
+      let (d, rounds) := g.d.next 2
+      g := { g with d }
+      for _ in [0:rounds + 1] do
+        g := g.land fi true false
   for fj in [0:FIELDS.size] do
     g := g.drain fj
-    for _ in [0:2 * MEMBERS] do
+    for _ in [0:4 * MEMBERS] do
       let s := g.ss.getD fj (Session.empty "" 0)
       if s.fields.all (·.pending.isEmpty) then break
       g := g.land fj false true
