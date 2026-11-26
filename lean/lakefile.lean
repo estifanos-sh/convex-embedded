@@ -7,3 +7,6 @@ package «embedded» where
 
 lean_exe register where
   root := `Main
+
+lean_exe staging where
+  root := `Staged

@@ -323,4 +323,239 @@ example :
       (key · 7)).map Ring.log = some [Op.add 1, Op.add 2, Op.remove 2, Op.key 7] := by
   decide
 
+/-!
+## The component's calls
+
+The mutations `packages/embedded/src/component/keyrings.ts` `append` runs on an audience, as
+transitions over the log and the stagings: a staging page (`Staged.stage`: wraps, and a run of
+`Remove`s fresh on the head or chained from its tip) and an append (`Keyrings.append`: entries in
+order, the call taking its staging's run when it chains from the run's tip, a re-add's `Remove`
+deferred to the call's end, each `Key` through `Staged.key`). A call refused is `none`: Convex's
+transaction writes nothing. `Staged` keeps one read of the live stagings a call, `cache`, which
+its later steps trust; `Rule` names the two component fixes of rkeypaged2 (korvsyss), so the old
+component is the same transitions with both off.
+-/
+
+/-- The component's rule: `keep`, a `Key` marks its own cached staging keyed; `one`, a device's
+fresh staging reaps its earlier live one. -/
+structure Rule where
+  keep : Bool
+  one : Bool
+deriving DecidableEq, Repr
+
+def Rule.current : Rule := ⟨true, true⟩
+def Rule.old : Rule := ⟨false, false⟩
+
+/-- A staging head: its generation, its stager's device, its state, its wraps and its run. -/
+structure Head where
+  gen : Nat
+  device : Nat
+  state : State
+  wraps : List Nat
+  base : Nat
+  removes : List Nat
+deriving DecidableEq, Repr
+
+structure World where
+  log : List Op
+  heads : List Head
+deriving DecidableEq, Repr
+
+/-- One component call: a staging page, or an append whose wraps are its `Key`'s, taking the run
+of `takes`'s staging. -/
+inductive Call where
+  | page (gen device : Nat) (wraps removes : List Nat) (fresh : Bool)
+  | append (device : Nat) (ops : List Op) (wraps : List Nat) (takes : Option Nat)
+deriving DecidableEq, Repr
+
+/-- What one call holds as it runs: the log as written so far, the heads, `Staged`'s cached live
+generations (`none` until read), the re-adds deferred, and the newest generation. -/
+structure Pass where
+  log : List Op
+  heads : List Head
+  cache : Option (List Nat)
+  deferred : List Nat
+  newest : Option Nat
+deriving DecidableEq, Repr
+
+def Head.view (h : Head) (log : List Op) : List Op :=
+  if h.base = log.length then log ++ h.removes.map .remove else log
+
+def setHead (hs : List Head) (h : Head) : List Head :=
+  hs.map fun t => if t.gen = h.gen then h else t
+
+def setState (hs : List Head) (g : Nat) (st : State) : List Head :=
+  hs.map fun t => if t.gen = g then { t with state := st } else t
+
+def lives (hs : List Head) : List Nat := (hs.filter (·.state = .live)).map (·.gen)
+
+def Pass.read (p : Pass) : Pass × List Nat :=
+  match p.cache with
+  | some c => (p, c)
+  | none => ({ p with cache := some (lives p.heads) }, lives p.heads)
+
+/-- `Staged.#end`: the head patched to `st`, its cached copy no longer live. -/
+def Pass.finish (p : Pass) (g : Nat) (st : State) : Pass :=
+  { p with heads := setState p.heads g st, cache := p.cache.map (·.erase g) }
+
+def stateOf (hs : List Head) (g : Nat) : Option State := (hs.find? (·.gen = g)).map (·.state)
+
+/-- `Staged.#head`: the live staging of `g`, `d`'s own, or a fresh one on the head. -/
+def Pass.open (rule : Rule) (p : Pass) (g d : Nat) : Option (Pass × Head) :=
+  match p.heads.find? (·.gen = g) with
+  | some h => if h.state = .live ∧ h.device = d then some (p, h) else none
+  | none =>
+    let p := if rule.one then
+        let (p, c) := p.read
+        c.foldl (fun p o =>
+          if (p.heads.find? (·.gen = o)).any (·.device = d) then p.finish o .reaped else p) p
+      else p
+    let h : Head := ⟨g, d, .live, [], p.log.length, []⟩
+    let p := { p with heads := p.heads ++ [h] }
+    let (p, c) := p.read
+    some ({ p with cache := some (if c.contains g then c else c ++ [g]) }, h)
+
+/-- `Staged.#file`: each wrap to a member `log` names; one sent again is the one filed. -/
+def file (log : List Op) (h : Head) (ws : List Nat) : Option Head :=
+  ws.foldlM (fun h m =>
+    if !named log m then none
+    else if h.wraps.contains m then some h
+    else some { h with wraps := h.wraps ++ [m] }) h
+
+/-- `Staged.#run`: a page's `Remove`s, a fresh run on the head or chained from the run's tip. -/
+def stage (log : List Op) (h : Head) (rs : List Nat) (fresh : Bool) : Option Head :=
+  let h := if fresh then { h with base := log.length, removes := [] } else h
+  if h.base ≠ log.length then none
+  else rs.foldlM (fun h m =>
+    if named (log ++ h.removes.map .remove) m ∧ !h.wraps.contains m
+    then some { h with removes := h.removes ++ [m] } else none) h
+
+/-- A staging page. -/
+def page (rule : Rule) (w : World) (g d : Nat) (ws rs : List Nat) (fresh : Bool) : Option World := do
+  guard (w.log.contains (.key g) = false)
+  let (p, h) ← Pass.open rule ⟨w.log, w.heads, none, [], none⟩ g d
+  let h ← if rs = [] then pure h else stage w.log h rs fresh
+  let h ← file (h.view w.log) h ws
+  pure ⟨w.log, setHead p.heads h⟩
+
+def count (log : List Op) : Nat := ((mentioned log).eraseDups.filter (named log)).length
+
+/-- `Staged.removed`: each cached live staging wrapping `m` tainted. -/
+def Pass.removed (p : Pass) (m : Nat) : Pass :=
+  let (p, c) := p.read
+  c.foldl (fun p o =>
+    if (p.heads.find? (·.gen = o)).any (·.wraps.contains m) then p.finish o .tainted else p) p
+
+/-- `release`: a `Remove` of a named member; it taints what wraps it. -/
+def Pass.release (p : Pass) (m : Nat) : Pass :=
+  let named0 := named p.log m
+  let p := { p with log := p.log ++ [.remove m] }
+  if named0 then p.removed m else p
+
+/-- `Staged.key`: admitted while its staging is live, `d`'s, and wraps as many as are named. -/
+def Pass.key (rule : Rule) (p : Pass) (g d : Nat) (ws : List Nat) : Option Pass := do
+  let (p, h) ← p.open rule g d
+  let h ← file p.log h ws
+  guard (h.wraps.length = count p.log)
+  let p := { p with heads := setState (setHead p.heads h) g .keyed }
+  let (p, c) := p.read
+  let p := c.foldl (fun p o =>
+    if o = g then (if rule.keep then { p with cache := p.cache.map (·.erase g) } else p)
+    else p.finish o .reaped) p
+  let p : Pass := match p.newest with
+    | some k => if stateOf p.heads k = some State.keyed then
+        { p with heads := setState p.heads k .superseded } else p
+    | none => p
+  pure { p with log := p.log ++ [Op.key g], newest := some g }
+
+def readded (ops : List Op) : List Nat :=
+  (ops.foldl (fun (acc : List Nat × List Nat) op => match op with
+    | .remove m => (acc.1 ++ [m], acc.2)
+    | .add m => (acc.1, if acc.1.contains m then acc.2 ++ [m] else acc.2)
+    | .key _ => acc) ([], [])).2
+
+/-- One entry of an append. -/
+def Pass.entry (rule : Rule) (again : List Nat) (d : Nat) (ws : List Nat) (p : Pass) :
+    Op → Option Pass
+  | .add m =>
+    if p.deferred.contains m then some { p with deferred := p.deferred.erase m, log := p.log ++ [.add m] }
+    else some { p with log := p.log ++ [.add m] }
+  | .remove m =>
+    if again.contains m ∧ named p.log m then
+      some { p with deferred := p.deferred ++ [m], log := p.log ++ [.remove m] }
+    else some (p.release m)
+  | .key g =>
+    let p := p.deferred.foldl (fun p m => if named p.log m then p.removed m else p)
+      { p with deferred := [] }
+    p.key rule g d ws
+
+/-- An append: an `Add` of a named member first is the call already landed, nothing written;
+a call taking a run takes it only while the run chains from the head, and must key it. -/
+def appended (rule : Rule) (w : World) (d : Nat) (ops : List Op) (ws : List Nat)
+    (takes : Option Nat) : Option World :=
+  match ops.head? with
+  | some (.add m) => if named w.log m then some w else land rule w d ops ws takes
+  | _ => land rule w d ops ws takes
+where
+  land (rule : Rule) (w : World) (d : Nat) (ops : List Op) (ws : List Nat)
+      (takes : Option Nat) : Option World := do
+  let newest := (w.log.filterMap fun | .key g => some g | _ => none).getLast?
+  let taken : Option (List Op × Option Nat) := match takes.bind fun g => w.heads.find? (·.gen = g) with
+    | some h => if h.removes = [] then some (w.log, none)
+        else if h.state = .live ∧ h.base = w.log.length then
+          some (w.log ++ h.removes.map .remove, some h.gen)
+        else none
+    | none => some (w.log, none)
+  let (log, run) ← taken
+  let p ← ops.foldlM (Pass.entry rule (readded ops) d ws) ⟨log, w.heads, none, [], newest⟩
+  guard (run.all fun g => ops.contains (.key g))
+  let p := p.deferred.foldl (fun p m => if named p.log m then p.removed m else p) p
+  pure ⟨p.log, p.heads⟩
+
+def call (rule : Rule) (w : World) : Call → Option World
+  | .page g d ws rs fresh => page rule w g d ws rs fresh
+  | .append d ops ws takes => appended rule w d ops ws takes
+
+/-- A sequence of calls, each refused one leaving the world as it was. -/
+def calls (rule : Rule) (w : World) : List Call → World
+  | [] => w
+  | c :: cs => calls rule ((call rule w c).getD w) cs
+
+def World.empty (ms : List Nat) : World := ⟨ms.map .add, []⟩
+
+def stateOfW (w : World) (g : Nat) : Option State := stateOf w.heads g
+
+/-! ### The three defects rkeypaged2 found, each against the old rule -/
+
+/-- 1. A `Remove` after a `Key` in its call: the old rule taints the staging the `Key` just keyed. -/
+example : stateOfW (calls .old (.empty [1, 2])
+    [.append 9 [.key 5, .remove 2] [1, 2] none]) 5 = some .tainted := by decide +kernel
+example : stateOfW (calls .current (.empty [1, 2])
+    [.append 9 [.key 5, .remove 2] [1, 2] none]) 5 = some .keyed := by decide +kernel
+
+/-- 2. A device restarting stagings: the old rule leaves every one live. -/
+example : lives (calls .old (.empty [1, 2])
+    [.page 5 9 [1] [] false, .page 6 9 [1] [] false, .page 7 9 [1] [] false]).heads
+    = [5, 6, 7] := by decide +kernel
+example : lives (calls .current (.empty [1, 2])
+    [.page 5 9 [1] [] false, .page 6 9 [1] [] false, .page 7 9 [1] [] false]).heads
+    = [7] := by decide +kernel
+
+/-- 3. A re-key whose run removes a member it re-adds: the old device plan stages the re-add's
+wrap in a page after the run, which is refused as not named. -/
+example : (page .current (calls .current (.empty [1, 2]) [.page 5 9 [1] [2] true]) 5 9 [2] []
+    false).isNone = true := by decide +kernel
+
+/-- The current plan rides that wrap on the `Key`'s call, after its `Add`: but an append whose
+first entry is an `Add` of a member the log names before its run is answered as already landed,
+before the run is taken, so that `Key` writes nothing and its staging stays live. -/
+example : stateOfW (calls .current (.empty [1, 2])
+    [.page 5 9 [1] [2] true, .append 9 [.add 2, .key 5] [2] (some 5)]) 5 = some .live := by decide +kernel
+
+/-- A re-add within one call, `Remove` then `Add`, defers the `Remove`: the staging wrapping the
+member is not tainted, and the `Key` lands. -/
+example : stateOfW (calls .current (.empty [1, 2])
+    [.page 5 9 [1, 2] [] false, .append 9 [.remove 2, .add 2, .key 5] [] none]) 5
+    = some .keyed := by decide +kernel
+
 end Embedded.Staging
