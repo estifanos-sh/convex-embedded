@@ -9,7 +9,7 @@
  * - `landed`: random splice, set and text edits on random answers, interleaved in any order,
  *   landed by `Patch.apply` and by a from-scratch apply of each edit in turn: the same values, every
  *   container no edit reaches kept by reference, every one an edit reaches new, the answer handed
- *   in left as it was, and the same values handed to `removed` in the same order.
+ *   in left as it was.
  * - `chained`: random chains of such patches landed in place, each over the last, through one
  *   set of the containers the landing owns, as the worker lands them for its leader: the same
  *   values as a from-scratch apply, and neither the answer first handed in nor any patch changed.
@@ -37,7 +37,7 @@ export class PatchCost {
       put += insert.length;
       return { path: [], at, cut: 1, insert };
     });
-    const moved = PatchCost.moved(() => Patch.apply(value, { edits }, () => undefined));
+    const moved = PatchCost.moved(() => Patch.apply(value, { edits }));
     return { moved, bound: 2 * (rows + put) };
   }
 
@@ -75,11 +75,11 @@ export class PatchCost {
         const edit = this.edit(current);
         if (edit === undefined) continue;
         edits.push(edit);
-        current = PatchCost.scratch(current, edit, 0, []);
+        current = PatchCost.scratch(current, edit, 0);
       }
       carried.push(edits);
       handed.push(JSON.stringify(edits));
-      landed = Patch.apply(landed, { edits }, () => undefined, owned);
+      landed = Patch.apply(landed, { edits }, owned);
       same = JSON.stringify(landed) === JSON.stringify(current);
     }
     return (
@@ -96,23 +96,16 @@ export class PatchCost {
     const held = PatchCost.containers(base, new Set());
     const edits: WatchEdit[] = [];
     let current = base;
-    const expected: unknown[] = [];
     for (let count = 1 + this.draw(12); count > 0; count--) {
       const edit = this.edit(current);
       if (edit === undefined) continue;
       edits.push(edit);
       if ("insert" in edit && Array.isArray(edit.insert)) PatchCost.containers(edit.insert, held);
       if ("value" in edit) PatchCost.containers(edit.value, held);
-      current = PatchCost.scratch(current, edit, 0, expected);
+      current = PatchCost.scratch(current, edit, 0);
     }
-    const removed: unknown[] = [];
-    const landed = Patch.apply(base, { edits }, (old) => removed.push(old));
-    return (
-      JSON.stringify(base) === before &&
-      PatchCost.same(landed, current, held) &&
-      removed.length === expected.length &&
-      removed.every((old, at) => PatchCost.same(old, expected[at], held))
-    );
+    const landed = Patch.apply(base, { edits });
+    return JSON.stringify(base) === before && PatchCost.same(landed, current, held);
   }
 
   private edit(current: Node): WatchEdit | undefined {
@@ -154,24 +147,23 @@ export class PatchCost {
   }
 
   /** One edit landed alone, copying every container on its path, as a host lands it from scratch. */
-  private static scratch(node: Node, edit: WatchEdit, depth: number, removed: unknown[]): Node {
+  private static scratch(node: Node, edit: WatchEdit, depth: number): Node {
     if (depth === edit.path.length) {
       if (!("insert" in edit)) return node;
       if (typeof node === "string" && typeof edit.insert === "string")
         return node.slice(0, edit.at) + edit.insert + node.slice(edit.at + edit.cut);
       if (!Array.isArray(node) || !Array.isArray(edit.insert)) return node;
       const copy = [...node];
-      removed.push(copy.splice(edit.at, edit.cut, ...edit.insert));
+      copy.splice(edit.at, edit.cut, ...edit.insert);
       return copy;
     }
     const key = String(edit.path[depth]);
     const copy: object = Array.isArray(node) ? [...node] : { ...Object(node) };
     if (depth === edit.path.length - 1 && !("insert" in edit)) {
-      removed.push(Reflect.get(copy, key));
       if ("value" in edit) Reflect.set(copy, key, edit.value);
       return copy;
     }
-    Reflect.set(copy, key, PatchCost.scratch(Reflect.get(copy, key), edit, depth + 1, removed));
+    Reflect.set(copy, key, PatchCost.scratch(Reflect.get(copy, key), edit, depth + 1));
     return copy;
   }
 

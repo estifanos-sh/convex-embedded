@@ -56,7 +56,7 @@ pub fn array(text: &str) -> Result<Vec<&Raw>, StorageError> {
 /// The settled value the Convex JSON `text` spells, read straight into a [`Value`].
 pub fn value(text: &str) -> Result<Value, StorageError> {
     let mut reader = serde_json::Deserializer::from_str(text);
-    let value = Seed { depth: 0 }
+    let value = Seed::new()
         .deserialize(&mut reader)
         .map_err(|error| invalid(&error.to_string()))?;
     reader.end().map_err(|_| invalid("JSON past the value"))?;
@@ -65,12 +65,18 @@ pub fn value(text: &str) -> Result<Value, StorageError> {
 
 /// Reads one value as the `depth`th container down: past [`value::Limits::VALUE_NESTING`] the store could
 /// write it but never read it back, so it is refused here.
-#[derive(Clone, Copy)]
-struct Seed {
+#[derive(Clone, Copy, Default)]
+pub struct Seed {
     depth: usize,
 }
 
 impl Seed {
+    /// A seed for a value nested in nothing, as a frame's field is.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self { depth: 0 }
+    }
+
     fn nested<E: de::Error>(self) -> Result<Self, E> {
         if self.depth >= value::Limits::VALUE_NESTING {
             return Err(E::custom("a value nests past the depth limit"));

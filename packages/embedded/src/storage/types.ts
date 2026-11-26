@@ -322,8 +322,12 @@ export interface Released {
   readonly answer: CoreAnswer | undefined;
   readonly edits: readonly WatchEdit[] | undefined;
   readonly puts: Uint8Array | undefined;
+  /** The files the answer its edits land over named and this one names no more, once each time. */
+  readonly dropped: readonly string[] | undefined;
   /** The subscribers the host hands it to, each handed it once, delivered or closed. */
   readonly recipients: number;
+  /** Every one of them reads its edits alone, keeping no answer ({@link WatchHandler}). */
+  readonly patched: boolean;
   /** The turn it was published in, whose end its subscribers hear it at. */
   readonly transition: Transition;
 }
@@ -336,6 +340,8 @@ export interface WatchHandler {
    * waits for.
    */
   publish(released: Released): Promise<void> | undefined;
+  /** It reads an answer handed with its edits as the edits alone. */
+  readonly patched: boolean;
   /** The core ended under its host: the subscriber is answered `error`, after every answer before it. */
   end(error: Error): void;
 }
@@ -372,14 +378,15 @@ export interface WatchSurface {
  */
 export interface CallSurface {
   /**
-   * `told` hears the landing of the turn that tells the call's answer, as it is told
-   * ({@link Device}); `taken` hears that a turn took the call, after its publications ({@link Taken}).
+   * `told` hears the call's answer and the transition of the turn that tells it, as it is told
+   * ({@link Device}); `taken` hears the transition of a turn that took the call, after its
+   * publications ({@link Taken}).
    */
   call(
     request: CallRequest,
     signal?: AbortSignal,
-    told?: (landed: number) => void,
-    taken?: () => void,
+    told?: (answer: CoreAnswer, transition: Transition) => void,
+    taken?: (transition: Transition) => void,
   ): Promise<CoreAnswer>;
   /**
    * The landing of the last answers this host's own client was handed, which its mutations name

@@ -44,18 +44,21 @@ impl Shape {
     }
 }
 
-/// The edits from `previous`, whose shape is `shape`, to `next`, and the encoded array of what
-/// they put, in order; `shape` becomes `next`'s. `None` when `next` is not one value's encoding,
-/// holds `Tag::RECORDS` in an array, or replaces its root, and `shape` is then no answer's.
+/// The edits from `previous`, whose shape is `shape`, to `next`, the encoded array of what they
+/// put, in order, and the file each file URL they took out of `previous` names, once an
+/// occurrence, so a host forwarding the edits counts the files its answer names without holding
+/// it (docs/spec/queries/watches.yaml, Urls); `shape` becomes `next`'s. `None` when `next` is not
+/// one value's encoding, holds `Tag::RECORDS` in an array, or replaces its root, and `shape` is
+/// then no answer's.
 pub(crate) fn between(
     previous: &[u8],
     shape: &mut Shape,
     next: &[u8],
-) -> Option<(Vec<WatchEdit>, Vec<u8>)> {
+) -> Option<(Vec<WatchEdit>, Vec<u8>, Vec<String>)> {
     let (out, _) = edit(previous, shape, next)?;
-    match out.edits.first() {
+    match out.made.first() {
         Some(WatchEdit::Set { path }) if path.is_empty() => None,
-        _ => Some((out.edits, array(&out.puts))),
+        _ => Some((out.made, array(&out.puts), out.dropped)),
     }
 }
 
@@ -64,7 +67,7 @@ pub(crate) fn between(
 #[cfg(feature = "bench")]
 pub(crate) fn walked(previous: &[u8], next: &[u8]) -> Option<(usize, usize)> {
     let (out, walked) = edit(previous, &mut Shape::of(previous)?, next)?;
-    Some((out.edits.len(), walked))
+    Some((out.made.len(), walked))
 }
 
 fn edit<'a>(previous: &[u8], shape: &mut Shape, next: &'a [u8]) -> Option<(Edits<'a>, usize)> {
@@ -311,8 +314,9 @@ impl<'p, 'a> Pair<'p, 'a> {
             let field = input.text()?;
             let at = input.at();
             while let Some(gone) = held.next_if(|slot| name(slot).is_ok_and(|left| left < field)) {
+                edits.took(&previous[from + gone.at as usize..from + gone.end as usize])?;
                 path.push(name(&gone)?.to_owned());
-                edits.edits.push(WatchEdit::Remove { path: path.clone() });
+                edits.made.push(WatchEdit::Remove { path: path.clone() });
                 path.pop();
             }
             path.push(field.to_owned());
@@ -325,7 +329,7 @@ impl<'p, 'a> Pair<'p, 'a> {
             } else {
                 let value = Value::span(&mut Reader::new(input.rest()))?;
                 self.walk(value.len());
-                edits.edits.push(WatchEdit::Set { path: path.clone() });
+                edits.made.push(WatchEdit::Set { path: path.clone() });
                 edits.puts.push(value);
                 (at + value.len(), index(value)?.0)
             };
@@ -339,8 +343,9 @@ impl<'p, 'a> Pair<'p, 'a> {
             });
         }
         for gone in held {
+            edits.took(&previous[from + gone.at as usize..from + gone.end as usize])?;
             path.push(name(&gone)?.to_owned());
-            edits.edits.push(WatchEdit::Remove { path: path.clone() });
+            edits.made.push(WatchEdit::Remove { path: path.clone() });
             path.pop();
         }
         *fields = shaped;
@@ -389,10 +394,11 @@ fn leaf<'a>(
 ) -> Result<(), Refusal> {
     match (text(previous)?, text(next)?) {
         (Some(before), Some(after)) if !before.contains(FILE) && !after.contains(FILE) => {
-            splice(&before, &after, path, &mut edits.edits);
+            splice(&before, &after, path, &mut edits.made);
         }
         _ => {
-            edits.edits.push(WatchEdit::Set {
+            edits.took(previous)?;
+            edits.made.push(WatchEdit::Set {
                 path: path.to_vec(),
             });
             edits.puts.push(next);
@@ -403,8 +409,45 @@ fn leaf<'a>(
 
 #[derive(Default)]
 struct Edits<'a> {
-    edits: Vec<WatchEdit>,
+    made: Vec<WatchEdit>,
     puts: Vec<&'a [u8]>,
+    /// The file each file URL the edits took out names, once an occurrence.
+    dropped: Vec<String>,
+}
+
+impl Edits<'_> {
+    /// The value `gone` encodes was taken out: every file URL in it is dropped.
+    fn took(&mut self, gone: &[u8]) -> Result<(), Refusal> {
+        files(&mut Reader::new(gone), &mut self.dropped)
+    }
+}
+
+/// The file each file URL of the value `input` starts with names, read past it, into `out`.
+fn files(input: &mut Reader<'_>, out: &mut Vec<String>) -> Result<(), Refusal> {
+    match input.clone().byte()? {
+        Tag::STRING => {
+            input.byte()?;
+            let text = input.text()?;
+            if let Some(at) = text.find(FILE) {
+                out.push(text[at + FILE.len()..].to_owned());
+            }
+        }
+        Tag::ARRAY => {
+            input.byte()?;
+            for _ in 0..input.count()? {
+                files(input, out)?;
+            }
+        }
+        Tag::OBJECT => {
+            input.byte()?;
+            for _ in 0..input.count()? {
+                input.text()?;
+                files(input, out)?;
+            }
+        }
+        _ => Value::skip(input)?,
+    }
+    Ok(())
 }
 
 fn diff<'a>(
@@ -503,23 +546,25 @@ fn fields<'a>(
 ) -> Result<(), Refusal> {
     let mut gone = before.iter().peekable();
     for &(name, value) in after {
-        while let Some((left, _)) = gone.next_if(|(left, _)| *left < name) {
+        while let Some((left, old)) = gone.next_if(|(left, _)| *left < name) {
+            edits.took(old)?;
             path.push((*left).to_owned());
-            edits.edits.push(WatchEdit::Remove { path: path.clone() });
+            edits.made.push(WatchEdit::Remove { path: path.clone() });
             path.pop();
         }
         path.push(name.to_owned());
         if let Some((_, held)) = gone.next_if(|(left, _)| *left == name) {
             diff(held, value, path, edits)?;
         } else {
-            edits.edits.push(WatchEdit::Set { path: path.clone() });
+            edits.made.push(WatchEdit::Set { path: path.clone() });
             edits.puts.push(value);
         }
         path.pop();
     }
-    for (left, _) in gone {
+    for (left, old) in gone {
+        edits.took(old)?;
         path.push((*left).to_owned());
-        edits.edits.push(WatchEdit::Remove { path: path.clone() });
+        edits.made.push(WatchEdit::Remove { path: path.clone() });
         path.pop();
     }
     Ok(())
@@ -576,7 +621,10 @@ fn rows<'a>(
             right += 1;
         }
         if left == gone && right == from {
-            edits.edits.push(WatchEdit::Splice {
+            for old in &before[left..] {
+                edits.took(old)?;
+            }
+            edits.made.push(WatchEdit::Splice {
                 path: path.clone(),
                 at: count(at + from),
                 cut: count(cut - left),
@@ -585,7 +633,10 @@ fn rows<'a>(
             edits.puts.extend_from_slice(&after[from..]);
             return Ok(());
         }
-        edits.edits.push(WatchEdit::Splice {
+        for old in &before[gone..left] {
+            edits.took(old)?;
+        }
+        edits.made.push(WatchEdit::Splice {
             path: path.clone(),
             at: count(at + from),
             cut: count(left - gone),

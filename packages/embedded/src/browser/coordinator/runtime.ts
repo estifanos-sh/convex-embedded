@@ -180,6 +180,7 @@ export class Coordinator {
       post: (response) => this.answer(response),
       remoteConfigured: init.remote !== undefined,
       landing: new Map(),
+      framing: new Map(),
       watches: new Map(),
       sessions: 0,
     };
@@ -327,10 +328,16 @@ export class Coordinator {
   }
 
   private answer(response: WorkerResponse): void {
+    this.note(response);
+    this.post(response);
+  }
+
+  /** What the page is answered in `response`: the requests it settles, and who holds the session. */
+  private note(response: WorkerResponse): void {
+    if (response.op === "frames") for (const frame of response.frames) this.note(frame);
     if (response.op === "result") this.pending.delete(response.id);
     if (response.op === "owner" && response.runner !== undefined)
       this.held = response.runner === this.workerId;
-    this.post(response);
   }
 
   private acknowledge(mutationIds: string[]): void {

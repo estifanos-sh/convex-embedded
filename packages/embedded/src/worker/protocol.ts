@@ -152,6 +152,11 @@ export type WorkerResponse =
    * answers posted before it may lack the write (docs/spec/queries/watches.yaml, Taken).
    */
   | { id: number; op: "taken" }
+  /**
+   * What one transition posted the page, in order, in one message: its answers, the landings and
+   * results of the calls it told and the mutations it took ({@link Transition}).
+   */
+  | { frames: WorkerResponse[]; op: "frames" }
   | { op: "span"; span: Span }
   | { frame: WorkerFrame; op: "connection" }
   /** `runner`'s page's provider holds the replication session of `leader`'s term, if any does. */

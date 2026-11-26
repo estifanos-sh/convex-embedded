@@ -3342,6 +3342,7 @@ pub enum CoreEffect {
         answer: Option<CoreAnswer>,
         edits: Option<Vec<WatchEdit>>,
         puts: Option<Vec<u8>>,
+        dropped: Option<Vec<String>>,
     },
     Fetch {
         op: u32,
@@ -3515,6 +3516,7 @@ impl CoreEffect {
                 answer,
                 edits,
                 puts,
+                dropped,
             } => {
                 out.u64(16);
                 out.u32(*watch);
@@ -3532,6 +3534,11 @@ impl CoreEffect {
                 });
                 out.option(puts.as_ref(), &mut |out, v0| {
                     out.bytes(v0);
+                });
+                out.option(dropped.as_ref(), &mut |out, v0| {
+                    out.list(v0, &mut |out, v1| {
+                        out.str(v1);
+                    });
                 });
             }
             Self::Fetch { op, request } => {
@@ -3714,6 +3721,7 @@ impl CoreEffect {
                 edits: input
                     .option(&mut |input| input.list(&mut |input| WatchEdit::decode(input)))?,
                 puts: input.option(&mut |input| input.bytes())?,
+                dropped: input.option(&mut |input| input.list(&mut |input| input.str()))?,
             },
             17 => Self::Fetch {
                 op: input.u32()?,
@@ -3887,6 +3895,11 @@ impl CoreEffect {
                 }
                 if input.bool()? {
                     input.slice()?;
+                }
+                if input.bool()? {
+                    for _ in 0..input.count()? {
+                        input.slice()?;
+                    }
                 }
                 Err(Unread::Passed)
             }

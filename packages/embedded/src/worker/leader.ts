@@ -16,7 +16,7 @@ import {
   type WorkerRequest,
   type WorkerResponse,
 } from "./protocol";
-import { REPLAY_SAFE, type RunnerPath } from "../client/runner";
+import { REPLAY_SAFE, type Outcome, type RunnerPath } from "../client/runner";
 import type { StopOnUpdate } from "../client/watch";
 import type { Worker } from "./runtime";
 import type { Peer } from "../browser/coordinator/peer";
@@ -49,6 +49,11 @@ export interface RunnerState {
   watches: Map<number, RunnerWatch>;
   /** The answers of each transition still landing, posted together at its end. */
   landing: Map<Transition, WatchAnswer[]>;
+  /**
+   * What each transition still ending posts to the page, in order: its answers, the landings and
+   * results of the calls it told and the mutations it took, all in one message at its close.
+   */
+  framing: Map<Transition, WorkerResponse[]>;
   /** The session handles the page holds open, each closed for it when the page is gone. */
   sessions: number;
 }
@@ -212,6 +217,7 @@ export class Leader {
       post: (response) => peer.send({ op: "response", response, term: this.term }),
       remoteConfigured: remote !== undefined,
       landing: new Map(),
+      framing: new Map(),
       watches: new Map(),
       sessions: 0,
     };
@@ -246,30 +252,38 @@ export class Leader {
 
   /**
    * Hands `request` the core at once: a call's input is given before this returns, so nothing
-   * the runner asked after it, its departure least of all, reaches the core before it. A query's
-   * landing is posted as its answer is told, in order with the transitions' answers, ahead of its
-   * result.
+   * the runner asked after it, its departure least of all, reaches the core before it. A call's
+   * result, and a query's landing ahead of it, is posted in the transition of the turn that told
+   * it, with that turn's answers ({@link Transition}), once: a call that settles in no turn's
+   * transition is posted as it settles.
    */
   private run(runner: RunnerState, request: WorkerRequest): void {
-    const answered = this.answer(runner, request, (landed) =>
-      runner.post({ landed, op: "landed" }),
-    );
-    void answered.then(
-      (result) => runner.post({ id: request.id, op: "result", result }),
-      (error: unknown) =>
-        runner.post({ error: serializeError(error), id: request.id, op: "result" }),
+    let posted = false;
+    const settle = (outcome: Outcome, transition?: Transition) => {
+      if (posted) return;
+      posted = true;
+      const result: WorkerResponse =
+        "error" in outcome
+          ? { error: serializeError(outcome.error), id: request.id, op: "result" }
+          : { id: request.id, op: "result", result: outcome.value };
+      if (transition === undefined) runner.post(result);
+      else this.send(runner, transition, result);
+    };
+    void this.answer(runner, request, settle).then(
+      (value) => settle({ value }),
+      (error: unknown) => settle({ error }),
     );
   }
 
   private answer(
     runner: RunnerState,
     request: WorkerRequest,
-    landing: (landed: number) => void,
+    settled: (outcome: Outcome, transition?: Transition) => void,
   ): Promise<unknown> {
     try {
       switch (request.op) {
         case "call":
-          return this.call(runner, request, landing);
+          return this.call(runner, request, settled);
         case "install":
           return this.runtime.store.identity.set(
             this.provider(runner),
@@ -345,7 +359,7 @@ export class Leader {
   private call(
     runner: RunnerState,
     request: Extract<WorkerRequest, { op: "call" }>,
-    landing: (landed: number) => void,
+    settled: (outcome: Outcome, transition?: Transition) => void,
   ) {
     if (this.runtime.abandoned) {
       return Promise.reject(
@@ -365,11 +379,17 @@ export class Leader {
         ...record(args.at(-1)),
         provider: this.provider(runner),
       };
+      if (SETTLED.has(path)) options.settled = settled;
       if (path === "mutation") {
         options.receipt = runner.client;
-        options.taken = () => runner.post({ id: request.id, op: "taken" });
+        options.taken = (transition: Transition) =>
+          this.send(runner, transition, { id: request.id, op: "taken" });
       }
-      if (path === "query") options.landing = landing;
+      if (path === "query")
+        options.landing = (transition: Transition) => {
+          const { landed } = transition;
+          if (landed !== undefined) this.send(runner, transition, { landed, op: "landed" });
+        };
       if (ABANDONABLE.has(path)) options.signal = runner.gone.signal;
       args = [...args.slice(0, -1), options];
     }
@@ -519,7 +539,30 @@ export class Leader {
     runner.landing.set(transition, answers);
     transition.defer(() => {
       runner.landing.delete(transition);
-      runner.post({ answers, op: "watches", ...(landed === undefined ? {} : { landed }) });
+      this.send(runner, transition, {
+        answers,
+        op: "watches",
+        ...(landed === undefined ? {} : { landed }),
+      });
+    });
+  }
+
+  /**
+   * Posts `response` to `runner`'s page at `transition`'s close, in one message with everything
+   * else the transition posts it ({@link Transition}); at once when it closed.
+   */
+  private send(runner: RunnerState, transition: Transition, response: WorkerResponse): void {
+    const framing = runner.framing.get(transition);
+    if (framing !== undefined) {
+      framing.push(response);
+      return;
+    }
+    const frames = [response];
+    runner.framing.set(transition, frames);
+    transition.after(() => {
+      runner.framing.delete(transition);
+      const [only] = frames;
+      runner.post(frames.length === 1 && only !== undefined ? only : { frames, op: "frames" });
     });
   }
 
@@ -577,6 +620,9 @@ function carry(request: WorkerRequest, sent: boolean): Omit<Carried, "owner"> {
       return { kind: "safe", sent };
   }
 }
+
+/** The paths whose outcome the runner tells in the transition that told it. */
+const SETTLED: ReadonlySet<RunnerPath> = new Set<RunnerPath>(["query", "mutation", "action"]);
 
 /** The paths whose options name the provider a call is made as. */
 const MADE_AS: ReadonlySet<RunnerPath> = new Set<RunnerPath>([

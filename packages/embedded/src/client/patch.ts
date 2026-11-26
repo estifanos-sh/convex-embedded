@@ -30,10 +30,7 @@ interface Cursor {
 export class Patch {
   private readonly cursors = new Map<unknown[], Cursor>();
 
-  private constructor(
-    private readonly fresh: WeakSet<object>,
-    private readonly removed: ((old: unknown) => void) | undefined,
-  ) {}
+  private constructor(private readonly fresh: WeakSet<object>) {}
 
   /**
    * `value` with `patch` applied, sharing every container no edit reaches. The core addresses the
@@ -41,13 +38,8 @@ export class Patch {
    * array is built once across all of them. `owned` holds the containers of `value` it may write
    * in place, and gains every one it makes; by default it writes none.
    */
-  static apply(
-    value: unknown,
-    patch: WatchPatch,
-    removed?: (old: unknown) => void,
-    owned = new WeakSet<object>(),
-  ): unknown {
-    const landing = new Patch(owned, removed);
+  static apply(value: unknown, patch: WatchPatch, owned = new WeakSet<object>()): unknown {
+    const landing = new Patch(owned);
     let root = value;
     for (const edit of patch.edits) root = landing.edit(root, edit, 0);
     for (const [built, cursor] of landing.cursors) landing.reach(built, cursor, Infinity);
@@ -66,7 +58,6 @@ export class Patch {
     const copy = this.writable(node, key);
     if (key === undefined || copy === undefined) throw Patch.broken();
     if (depth === edit.path.length - 1 && !("insert" in edit)) {
-      this.gone(Reflect.get(copy, key));
       if ("remove" in edit) Reflect.deleteProperty(copy, key);
       else if (Array.isArray(copy) || typeof key === "number" || Object.hasOwn(copy, key))
         Reflect.set(copy, key, edit.value);
@@ -88,15 +79,12 @@ export class Patch {
       this.fresh.add(built);
     }
     let tail: unknown[] = [];
-    let gone: unknown[] = [];
+    let taken = 0;
     if (at < built.length) {
       tail = built.splice(at);
-      gone = tail.splice(0, cut);
+      taken = tail.splice(0, cut).length;
     } else this.reach(built, cursor, at - 1);
-    const end = Math.min(cursor.next + cut - gone.length, cursor.source.length);
-    for (let from = cursor.next; from < end; from++) gone.push(cursor.source[from]);
-    cursor.next = end;
-    this.gone(gone);
+    cursor.next = Math.min(cursor.next + cut - taken, cursor.source.length);
     for (const item of insert) built.push(item);
     for (const item of tail) built.push(item);
     return built;
@@ -115,24 +103,6 @@ export class Patch {
     const index = typeof key === "number" ? key : Patch.index(key ?? "");
     this.reach(node, cursor, index ?? Infinity);
     return node;
-  }
-
-  /** Hands `removed` what an edit took out, with every array of it this patch splices built. */
-  private gone(old: unknown): void {
-    if (this.removed === undefined) return;
-    if (this.cursors.size > 0) this.built(old);
-    this.removed(old);
-  }
-
-  private built(value: unknown): void {
-    if (Array.isArray(value)) {
-      const cursor = this.cursors.get(value);
-      if (cursor !== undefined) this.reach(value, cursor, Infinity);
-      for (const item of value) this.built(item);
-      return;
-    }
-    const fields = Value.plain(value);
-    if (fields !== undefined) for (const field of Object.values(fields)) this.built(field);
   }
 
   /** `fields` with the new field `key` placed among them ({@link Ordered}). */

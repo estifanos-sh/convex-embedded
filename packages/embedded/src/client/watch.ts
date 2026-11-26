@@ -67,7 +67,7 @@ class Publication {
   heir: Lease | undefined;
 
   constructor(
-    readonly shown: Shown,
+    public shown: Shown,
     readonly patch: WatchPatch | undefined,
     readonly transition: Transition | undefined,
     private readonly lease: Lease | undefined,
@@ -76,6 +76,8 @@ class Publication {
     public held?: { value: unknown },
     /** The files the answer it was landed over named and it names no more. */
     readonly dropped: readonly string[] = [],
+    /** Every recipient reads the patch alone, so none keeps its value once handed it. */
+    private readonly forwarded = false,
   ) {
     this.holders = recipients;
     this.undelivered = recipients;
@@ -90,6 +92,8 @@ class Publication {
   delivered(kept: boolean): void {
     this.undelivered -= 1;
     if (kept) this.owned = undefined;
+    if (this.forwarded && this.handed && this.shown.kind === "value")
+      this.shown = { kind: "value", value: undefined };
   }
 
   release(): void {
@@ -277,7 +281,10 @@ export class Watch {
     base: Publication | Promise<Publication> | undefined,
   ): Publication | Promise<Publication> {
     const blind =
-      released.edits !== undefined && !(base instanceof Promise) && base?.held === undefined;
+      !released.patched &&
+      released.edits !== undefined &&
+      !(base instanceof Promise) &&
+      base?.held === undefined;
     const current = this.current?.released === released ? this.current : undefined;
     if (current !== undefined && (blind || !current.blind)) {
       current.handed += 1;
@@ -293,8 +300,12 @@ export class Watch {
     return publication;
   }
 
+  /**
+   * `released` as its recipients are handed it: one whose recipients all read the patch alone is
+   * landed over no value, its files counted by what the core names it dropped ({@link Shared}).
+   */
   private decode(
-    { answer, edits, puts, transition }: Released,
+    { answer, dropped: removed, edits, patched, puts, transition }: Released,
     base: Publication | undefined,
     recipients: number,
   ): Publication | Promise<Publication> {
@@ -311,7 +322,7 @@ export class Watch {
     let patch: WatchPatch | undefined;
     try {
       if (edits !== undefined) {
-        if (held === undefined) return failed(undefined);
+        if (held === undefined && !patched) return failed(undefined);
         ({ decoded, patch } = this.answers.edited(edits, puts));
       } else if (answer === undefined)
         return new Publication({ kind: "loading" }, undefined, transition, undefined, recipients);
@@ -337,10 +348,13 @@ export class Watch {
       const owned = (over?.handed === true ? over.owned : undefined) ?? new WeakSet<object>();
       if (over !== undefined) over.owned = undefined;
       try {
+        for (const local of removed ?? []) if (counted.has(local)) counted.add(local, -1);
         const next =
-          patch === undefined || held === undefined
+          patch === undefined
             ? value
-            : Patch.apply(held.value, patch, (old) => this.forget(old, counted), owned);
+            : patched || held === undefined
+              ? undefined
+              : Patch.apply(held.value, patch, owned);
         for (const spot of decoded.spots) {
           const url = spot.holder === undefined ? value : Reflect.get(spot.holder, spot.key);
           if (typeof url === "string") counted.add(Answers.file(spot), 1);
@@ -355,8 +369,9 @@ export class Watch {
           lease,
           recipients,
           files,
-          { value: next },
+          patched ? undefined : { value: next },
           dropped,
+          patched,
         );
         if (patch !== undefined) publication.owned = owned;
         if (over !== undefined) {
@@ -370,18 +385,6 @@ export class Watch {
     };
     if (decoded.spots.length === 0) return shown(decoded.value);
     return this.answers.swapped(decoded, lease).then(shown, unlanded);
-  }
-
-  private forget(old: unknown, files: Files): void {
-    if (typeof old === "string") {
-      const local = this.core.objects.named(old);
-      if (local !== undefined && files.has(local)) files.add(local, -1);
-    } else if (Array.isArray(old)) for (const item of old) this.forget(item, files);
-    else {
-      const fields = Value.plain(old);
-      if (fields !== undefined)
-        for (const field of Object.values(fields)) this.forget(field, files);
-    }
   }
 
   private deliver(subscriber: Subscriber, publication: Publication): void {

@@ -3276,6 +3276,8 @@ dependencies = [
  "rustc-hash",
  "seal",
  "sequence",
+ "serde",
+ "serde_json",
  "storage",
  "thiserror 2.0.21",
  "uuid",

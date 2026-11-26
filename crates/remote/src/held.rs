@@ -1834,20 +1834,10 @@ fn land_containers(
                 };
                 return Some(chunk.map(|chunk| head.chunks.push(chunk)));
             }
-            if head
-                .index
-                .shelves()
-                .iter()
-                .any(|shelf| shelf.number == number)
-            {
+            if head.index.get(number).is_some() {
                 return Some(Ids::decode(&bytes, number).map(|ids| head.ids.push(ids)));
             }
-            if head
-                .directory
-                .shelves()
-                .iter()
-                .any(|shelf| shelf.number == number)
-            {
+            if head.directory.get(number).is_some() {
                 return Some(Slots::decode(&bytes, number).map(|slots| head.slots.push(slots)));
             }
             None

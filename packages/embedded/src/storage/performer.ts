@@ -33,7 +33,7 @@ interface Inputs {
 interface Answer {
   resolve(answer: CoreAnswer): void;
   reject(error: unknown): void;
-  told: ((landed: number) => void) | undefined;
+  told: ((answer: CoreAnswer, transition: Transition) => void) | undefined;
 }
 
 type Asked = Exclude<Extract<CoreInput, { call: number }>, { kind: "abandon" }>;
@@ -65,7 +65,7 @@ export class Performer {
   private readonly ordered = new Set<number>();
   private readonly writes = new Set<number>();
   /** {@link Taken}: each call's `taken`, in call order, until a turn that took it released. */
-  private readonly taking = new Map<number, () => void>();
+  private readonly taking = new Map<number, (transition: Transition) => void>();
   /** The last call given before the turn whose reply comes next began. */
   private took = 0;
   /**
@@ -94,15 +94,15 @@ export class Performer {
   }
 
   /**
-   * Gives the core `request` and answers its number with its answer. `told` hears the landing of
-   * the turn that tells the answer, as it is told, so before any later turn's publication
-   * ({@link Device}); `taken` hears that a turn took it, after that turn's publications
-   * ({@link Taken}).
+   * Gives the core `request` and answers its number with its answer. `told` hears the answer and
+   * the transition of the turn that tells it, as it is told, so before any later turn's
+   * publication ({@link Device}); `taken` hears the transition of a turn that took it, after that
+   * turn's publications ({@link Taken}).
    */
   open(
     request: Request,
-    told?: (landed: number) => void,
-    taken?: () => void,
+    told?: (answer: CoreAnswer, transition: Transition) => void,
+    taken?: (transition: Transition) => void,
   ): { call: number; answered: Promise<CoreAnswer> } {
     if (this.state.kind === "closed")
       return { call: 0, answered: Promise.reject(this.state.error) };
@@ -208,7 +208,7 @@ export class Performer {
     } catch (error) {
       thrown = { error };
     }
-    transition.defer(() => this.taken(took));
+    transition.defer(() => this.taken(took, transition));
     transition.end(this.delivering);
     if (thrown === undefined) return step;
     this.fail(thrown.error);
@@ -267,11 +267,11 @@ export class Performer {
   }
 
   /** {@link Taken}: tells each call through `took` that a turn took it. */
-  private taken(took: number): void {
+  private taken(took: number, transition: Transition): void {
     for (const [call, taken] of this.taking) {
       if (call > took) return;
       this.taking.delete(call);
-      taken();
+      taken(transition);
     }
   }
 
@@ -322,12 +322,10 @@ export class Performer {
         this.answers.delete(effect.call);
         this.writes.delete(effect.call);
         const settle = () => {
+          answer?.told?.(effect.answer, transition);
           if (effect.answer.kind === "failed")
             answer?.reject(embeddedFailure(effect.answer.failure));
-          else {
-            if (transition.landed !== undefined) answer?.told?.(transition.landed);
-            answer?.resolve(effect.answer);
-          }
+          else answer?.resolve(effect.answer);
         };
         if (this.ordered.delete(effect.call)) {
           transition.defer(hand);
@@ -396,6 +394,7 @@ export class Performer {
         transition.defer(hand);
         const delivery = this.host.publish(effect.subscribers, {
           answer: effect.answer,
+          dropped: effect.dropped,
           edits: effect.edits,
           puts: effect.puts,
           transition,

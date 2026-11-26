@@ -128,6 +128,7 @@ export class AuthSwitchCost {
       generation: 1,
       gone: new AbortController(),
       landing: new Map(),
+      framing: new Map(),
       id: "page",
       observed: false,
       post: (response: WorkerResponse) => page?.answer(response),

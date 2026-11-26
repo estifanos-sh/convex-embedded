@@ -1,6 +1,7 @@
 import { EmbeddedError } from "../lib/error";
 import type { CallRequest, CoreAnswer, Logged, Stand } from "./call";
 import type { Host } from "./host";
+import type { Transition } from "../lib/transition";
 import { decodeIdentity } from "./shape";
 import type { Performer } from "./performer";
 import type { StoreReads } from "./reads";
@@ -29,8 +30,8 @@ export class CoreCalls implements CallSurface {
   async call(
     request: CallRequest,
     signal?: AbortSignal,
-    told?: (landed: number) => void,
-    taken?: () => void,
+    told?: (answer: CoreAnswer, transition: Transition) => void,
+    taken?: (transition: Transition) => void,
   ): Promise<CoreAnswer> {
     if (signal?.aborted === true) throw signal.reason;
     const { call, answered } = this.loop.open({ kind: "call", request }, told, taken);

@@ -480,6 +480,7 @@ export type CoreEffect =
       answer?: CoreAnswer;
       edits?: WatchEdit[];
       puts?: Uint8Array;
+      dropped?: string[];
     }
   | { kind: "fetch"; op: number; request: FetchRequest }
   | { kind: "log"; provider?: number; logged: Logged }
@@ -2148,6 +2149,7 @@ function readCoreEffect(input: Reader): CoreEffect {
       const $answer = input.bool() ? readCoreAnswer(input) : undefined;
       const $edits = input.bool() ? input.list(() => readWatchEdit(input)) : undefined;
       const $puts = input.bool() ? input.bytes() : undefined;
+      const $dropped = input.bool() ? input.list(() => input.str()) : undefined;
       const result: Extract<CoreEffect, { kind: "publish" }> = {
         kind: "publish",
         watch: $watch,
@@ -2157,6 +2159,7 @@ function readCoreEffect(input: Reader): CoreEffect {
       if ($answer !== undefined) result.answer = $answer;
       if ($edits !== undefined) result.edits = $edits;
       if ($puts !== undefined) result.puts = $puts;
+      if ($dropped !== undefined) result.dropped = $dropped;
       return result;
     }
     case 17: {

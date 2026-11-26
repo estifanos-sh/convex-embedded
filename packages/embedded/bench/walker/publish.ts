@@ -76,9 +76,11 @@ export class PublishCost {
     const publish = async (value: unknown, edits?: WatchEdit[]): Promise<void> => {
       await handler?.publish({
         answer: edits === undefined ? PublishCost.encoded(value) : undefined,
+        dropped: edits === undefined ? undefined : [],
         edits,
         puts: edits === undefined ? undefined : puts,
         recipients: 1,
+        patched: false,
         transition: new Transition(),
       });
     };
@@ -151,6 +153,7 @@ export class PublishCost {
     const query = makeFunctionReference<"query">("watch:window");
     const released = {
       answer: PublishCost.encoded(PublishCost.answer(rows, [])),
+      dropped: undefined,
       edits: undefined,
       puts: undefined,
       transition: new Transition(),
@@ -178,9 +181,10 @@ export class PublishCost {
   /**
    * Elements the worker's `Watch` moves landing a one-field change for a subscriber that reads
    * only the edits, as the worker's leader does: the answer of `rows` rows is published whole,
-   * then two rows changed, then two others, counting the last.
+   * then two rows changed, then two others, counting the last; and the elements of the answer it
+   * still keeps once that subscriber was handed it, its replica.
    */
-  static copied(rows: number): number {
+  static copied(rows: number): { moved: number; kept: number } {
     let handler: WatchHandler | undefined;
     const store = PublishCost.store(
       { decodes: 0, names: 0, reads: 0, bytes: 0, holds: 0, releases: 0 },
@@ -207,18 +211,30 @@ export class PublishCost {
     const publish = (changed?: readonly number[]): void => {
       void handler?.publish({
         answer: changed === undefined ? PublishCost.encoded(value) : undefined,
+        dropped: changed === undefined ? undefined : [],
         edits: changed?.map((row): WatchEdit => ({ kind: "set", path: [String(row), "title"] })),
         puts:
           changed === undefined
             ? undefined
             : Writer.encode((out) => out.value(changed.map(() => "changed")), 32),
         recipients: 1,
+        patched: true,
         transition: new Transition(),
       });
     };
     publish();
     publish([2, Math.floor(rows * 0.9)]);
-    return PatchCost.moved(() => publish([3, Math.floor(rows * 0.8)]));
+    const moved = PatchCost.moved(() => publish([3, Math.floor(rows * 0.8)]));
+    const held: unknown = Reflect.get(Object(handler), "held");
+    const seen = new Set<object>();
+    const count = (value: unknown): number => {
+      if (typeof value !== "object" || value === null || seen.has(value)) return 0;
+      seen.add(value);
+      return Object.values(value).reduce((sum: number, item) => sum + 1 + count(item), 0);
+    };
+    const kept = (field: string): unknown =>
+      Reflect.get(Object(Reflect.get(Object(held), field)), "value");
+    return { moved, kept: count(kept("shown")) + count(kept("held")) };
   }
 
   /**
@@ -238,6 +254,7 @@ export class PublishCost {
   private static async lifetime(draw: (below: number) => number): Promise<boolean> {
     const live = new Set<string>();
     const handlers = new Map<number, WatchHandler>();
+    const unheld = new Set<number>();
     let ids = 0;
     const store = PublishCost.store(
       { decodes: 0, names: 0, reads: 0, bytes: 0, holds: 0, releases: 0 },
@@ -249,8 +266,11 @@ export class PublishCost {
         },
         close: (id: number) => {
           handlers.delete(id);
+          unheld.delete(id);
         },
-        unheld: () => undefined,
+        unheld: (id: number) => {
+          unheld.add(id);
+        },
         commit: () => Promise.resolve(0),
       },
       {
@@ -266,6 +286,7 @@ export class PublishCost {
     const watch = PublishCost.watch(store);
     const query = makeFunctionReference<"query">("watch:window");
     const shown = new Map<number, unknown>();
+    const patched = new Set<number>();
     const wholes: Array<{ value: unknown; text: string }> = [];
     const stops = new Map<number, () => void>();
     const file = (): string | null => (draw(3) === 0 ? null : `${FILE}f${draw(6)}`);
@@ -277,16 +298,16 @@ export class PublishCost {
     let answer: Array<Record<string, unknown>> = Array.from({ length: draw(6) }, row);
     const open = (): number => {
       let id = 0;
-      const patched = draw(2) === 0;
-      const options: RunOptions = { patched };
+      const reads = draw(2) === 0;
+      const options: RunOptions = { patched: reads };
       const stop = watch.open(
         query,
         {},
         (value, info) => {
-          if (patched && info?.patch !== undefined)
+          if (reads && info?.patch !== undefined)
             shown.set(id, Patch.apply(shown.get(id), info.patch));
           else {
-            shown.set(id, patched ? structuredClone(value) : value);
+            shown.set(id, reads ? structuredClone(value) : value);
             wholes.push({ value, text: JSON.stringify(value) });
           }
         },
@@ -294,15 +315,31 @@ export class PublishCost {
         options,
       );
       id = ids;
+      if (reads) patched.add(id);
       stops.set(id, stop);
       return id;
     };
-    const publish = async (to: readonly number[], edits?: WatchEdit[], puts?: unknown[]) => {
+    const filed = (value: unknown): string[] =>
+      typeof value === "string" && value.startsWith(FILE)
+        ? [value.slice(FILE.length)]
+        : Array.isArray(value)
+          ? value.flatMap(filed)
+          : typeof value === "object" && value !== null
+            ? Object.values(value).flatMap(filed)
+            : [];
+    const publish = async (
+      to: readonly number[],
+      edits?: WatchEdit[],
+      puts?: unknown[],
+      dropped?: string[],
+    ) => {
       const released = {
         answer: edits === undefined ? PublishCost.encoded(answer) : undefined,
+        dropped,
         edits,
         puts: puts === undefined ? undefined : Writer.encode((out) => out.value(puts), 32),
         recipients: to.length,
+        patched: to.every((id) => patched.has(id)),
         transition: new Transition(),
       };
       await Promise.all(to.map(async (id) => handlers.get(id)?.publish(released)));
@@ -326,12 +363,14 @@ export class PublishCost {
     const patch = (to: readonly number[]): Promise<void> => {
       const edits: WatchEdit[] = [];
       const puts: unknown[] = [];
+      const dropped: string[] = [];
       if (answer.length > 0 && draw(2) === 0)
         for (let at = draw(answer.length); at < answer.length; at += 1 + draw(3)) {
           const key = draw(2) === 0 ? "file" : "title";
           const put = key === "file" ? file() : `t${draw(1_000)}`;
           edits.push({ kind: "set", path: [String(at), key] });
           puts.push(put);
+          dropped.push(...filed(answer[at]?.[key]));
           answer = answer.map((item, index) => (index === at ? { ...item, [key]: put } : item));
         }
       else {
@@ -340,9 +379,10 @@ export class PublishCost {
         const insert = Array.from({ length: draw(3) }, row);
         edits.push({ kind: "splice", path: [], at, cut, put: insert.length });
         puts.push(...insert);
+        dropped.push(...filed(answer.slice(at, at + cut)));
         answer = [...answer.slice(0, at), ...insert, ...answer.slice(at + cut)];
       }
-      return publish(to, edits, puts);
+      return publish(to, edits, puts, dropped);
     };
     const first = Array.from({ length: 1 + draw(3) }, open);
     await publish(first);
@@ -359,6 +399,9 @@ export class PublishCost {
       else if (subscribers.length > 0) {
         await Promise.all(Array.from({ length: 1 + draw(3) }, () => patch(subscribers)));
       }
+      const whole = [...unheld];
+      unheld.clear();
+      if (whole.length > 0) await publish(whole);
       kept = held();
     }
     for (const stop of stops.values()) stop();
@@ -400,7 +443,8 @@ export class PublishCost {
     const copied = PublishCost.copied(n);
     const copiedM = PublishCost.copied(10 * n);
     lines.push(
-      `gate ${JSON.stringify({ item: "S4", gate: "publish worker copy (TS)", unit: "elements the worker moves landing a one-field change", n, m: 10 * n, at: copied, atM: copiedM, ratio: copiedM / Math.max(copied, 1), bound: "<= 2x", pass: copiedM <= 2 * Math.max(copied, 1) })}`,
+      `gate ${JSON.stringify({ item: "S4", gate: "publish worker copy (TS)", unit: "elements the worker moves landing a one-field change", n, m: 10 * n, at: copied.moved, atM: copiedM.moved, ratio: copiedM.moved / Math.max(copied.moved, 1), bound: "<= 2x", pass: copiedM.moved <= 2 * Math.max(copied.moved, 1) })}`,
+      `gate ${JSON.stringify({ item: "B6", gate: "publish worker replica (TS)", unit: "elements of the answer the worker keeps once handed", n, m: 10 * n, at: copied.kept, atM: copiedM.kept, bound: "= 0", pass: copied.kept === 0 && copiedM.kept === 0 })}`,
     );
     const chained = PatchCost.chained(n);
     const chainedM = PatchCost.chained(10 * n);

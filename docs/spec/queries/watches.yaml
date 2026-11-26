@@ -449,7 +449,9 @@ Shared:
     identity, and a typed decode on iOS and Android reuses what it made of such a part, so what a
     reader of the answer redoes follows what changed, not the answer's size. An answer is read-only
     to the app: one it mutates in place is the base the next edits land over (owner, 2026-10-30).
-    The worker lands a patch over its own copy in place, and only the containers its own patch made.
+    A host whose subscribers of a publication all read its edits alone, as the worker's, keeps no
+    copy of the answer and lands nothing: it forwards the edits, and counts the files the answer
+    names by what the edits put and the files the core names them dropping.
   from: [Publish, principles.Cost]
 
 Ordered:
@@ -484,7 +486,8 @@ Transition:
     when its transition lands, every query the transition reached holding its new result before
     any listener hears, the optimistic updates run once for the transition, and a worker posts each
     transition's answers to its page in one message, a turn still landing behind another's file
-    URLs included; on iOS and Android the turn's values are sent in one block on the main thread,
+    URLs included, with the landing and result of each call the turn told whose value names no
+    file and each mutation the turn took; on iOS and Android the turn's values are sent in one block on the main thread,
     which then tells its calls' and commits' settlements, so the caller a settlement resumes names
     the landing of the values it was handed (fields/base.yaml, Device), and any other settlement is
     released once that block is queued, never waiting for the main thread to run it, so a main

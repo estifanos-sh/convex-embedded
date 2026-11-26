@@ -1201,7 +1201,7 @@ impl Handlers {
             cx.store.run().finish(RunFinish::Threw).ok();
         };
         let bytes = match finished {
-            Some(Finished::Returned(_)) if state.forwarded => {
+            Some(Finished::Returned(_) | Finished::Threw(_)) if state.forwarded => {
                 failure(cx);
                 return Ran::threw(typed(StorageError::Pending(name.to_owned())), state.members);
             }

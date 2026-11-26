@@ -181,6 +181,7 @@ export class Thread {
       post,
       remoteConfigured: init.remote !== undefined,
       landing: new Map(),
+      framing: new Map(),
       watches: new Map(),
       sessions: 0,
     };

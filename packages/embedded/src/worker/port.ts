@@ -627,10 +627,27 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
   /** The worker holds its own lock from now until it dies, where a lock tells its death. */
   protected leased(_link: L): void {}
 
+  /**
+   * Lands what the worker posted, a transition's frames in their order, and acknowledges in one
+   * message every mutation they decided ({@link Receipt}).
+   */
   protected receive(link: L, message: WorkerResponse): void {
+    const acknowledged: string[] = [];
+    this.read(link, message, acknowledged);
+    if (acknowledged.length > 0)
+      link.port.postMessage({ id: this.nextId++, mutationIds: acknowledged, op: "ack" });
+  }
+
+  private read(link: L, message: WorkerResponse, acknowledged: string[]): void {
     switch (message.op) {
-      case "result":
-        return this.settle(link, message.id, message.error, message.result);
+      case "frames":
+        for (const frame of message.frames) this.read(link, frame, acknowledged);
+        return;
+      case "result": {
+        const decided = this.settle(link, message.id, message.error, message.result);
+        if (decided !== undefined && this.acknowledges) acknowledged.push(decided);
+        return;
+      }
       case "landed":
       case "watches":
         if (this.awaits(link)) this.behind.push({ link, message });
@@ -665,12 +682,17 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
 
   /**
    * An answer that decides its call (its result, or its run's own error) removes its frame, and only
-   * then is acknowledged; one that decides nothing (closed, indeterminate, a runtime's or a store's
-   * failure) keeps both ({@link Stranded}).
+   * then is acknowledged, its mutation's id answered; one that decides nothing (closed,
+   * indeterminate, a runtime's or a store's failure) keeps both ({@link Stranded}).
    */
-  private settle(link: L, id: number, error: SerializedError | undefined, result: unknown): void {
+  private settle(
+    link: L,
+    id: number,
+    error: SerializedError | undefined,
+    result: unknown,
+  ): string | undefined {
     const pending = this.pending.get(id);
-    if (!pending) return;
+    if (!pending) return undefined;
     this.pending.delete(id);
     this.untaken.delete(pending);
     this.catchUp(link);
@@ -679,8 +701,7 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
     if (decided && pending.mutationId !== undefined) this.unstage(pending.mutationId);
     if (failure !== undefined) pending.reject(failure);
     else pending.resolve(result);
-    if (decided && pending.mutationId !== undefined && this.acknowledges)
-      link.port.postMessage({ id: this.nextId++, mutationIds: [pending.mutationId], op: "ack" });
+    return decided ? pending.mutationId : undefined;
   }
 
   private static decides(failure: Error | undefined): boolean {

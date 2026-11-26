@@ -372,7 +372,7 @@ sealed interface CoreEffect {
   data class Moved(val key: String) : CoreEffect
   data class Trace(val span: String, val error: String) : CoreEffect
   data class Landed(val at: Long) : CoreEffect
-  data class Publish(val watch: Long, val subscribers: List<Long>, val at: Long, val answer: dev.convex.embedded.wire.CoreAnswer? = null, val edits: List<dev.convex.embedded.wire.WatchEdit>? = null, val puts: ByteArray? = null) : CoreEffect
+  data class Publish(val watch: Long, val subscribers: List<Long>, val at: Long, val answer: dev.convex.embedded.wire.CoreAnswer? = null, val edits: List<dev.convex.embedded.wire.WatchEdit>? = null, val puts: ByteArray? = null, val dropped: List<String>? = null) : CoreEffect
   data class Fetch(val op: Long, val request: dev.convex.embedded.wire.FetchRequest) : CoreEffect
   data class Log(val logged: dev.convex.embedded.wire.Logged, val provider: Long? = null) : CoreEffect
   data class Tick(val tick: dev.convex.embedded.wire.Tick) : CoreEffect
@@ -2426,6 +2426,7 @@ internal fun writeCoreEffect(out: Writer, value: CoreEffect) {
       out.option(value.answer) { o0 -> writeCoreAnswer(out, o0) }
       out.option(value.edits) { o0 -> out.list(o0) { v1 -> writeWatchEdit(out, v1) } }
       out.option(value.puts) { o0 -> out.bytes(o0) }
+      out.option(value.dropped) { o0 -> out.list(o0) { v1 -> out.str(v1) } }
     }
     is CoreEffect.Fetch -> {
       out.u32(17L)
@@ -2606,7 +2607,8 @@ internal fun readCoreEffect(input: Reader): CoreEffect {
       val f_answer = input.option { readCoreAnswer(input) }
       val f_edits = input.option { input.list { readWatchEdit(input) } }
       val f_puts = input.option { input.bytes() }
-      CoreEffect.Publish(watch = f_watch, subscribers = f_subscribers, at = f_at, answer = f_answer, edits = f_edits, puts = f_puts)
+      val f_dropped = input.option { input.list { input.str() } }
+      CoreEffect.Publish(watch = f_watch, subscribers = f_subscribers, at = f_at, answer = f_answer, edits = f_edits, puts = f_puts, dropped = f_dropped)
     }
     17 -> {
       val f_op = input.u32()

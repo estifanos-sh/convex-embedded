@@ -16,7 +16,10 @@ import { Core, type CoreOptions } from "./core";
 import { Functions } from "./described";
 import { STORAGE_TABLES, Uploads } from "./file";
 import type { FunctionReference } from "./functions";
-import type { Runner, RunMutationOptions, RunOptions } from "./runner";
+import type { Outcome, Runner, RunMutationOptions, RunOptions } from "./runner";
+import type { Decoded } from "./decoded";
+import type { HostedSource } from "../lib/error";
+import type { Transition } from "../lib/transition";
 import { Rows } from "./rows";
 import { describe } from "./tick";
 import type { Trace } from "./trace";
@@ -208,13 +211,8 @@ export class CoreRunner implements Runner {
   }
 
   /** {@link Device}: the answer's landing is the one the caller's next mutation names. */
-  async query(ref: FunctionReference, args = {}, options: RunOptions = {}): Promise<unknown> {
-    const answer = await this.store.calls.call(
-      this.request("query", ref, args, options),
-      options.signal,
-      options.landing,
-    );
-    return await this.answers.value(answer);
+  query(ref: FunctionReference, args = {}, options: RunOptions = {}): Promise<unknown> {
+    return this.answered(() => this.request("query", ref, args, options), options, options.signal);
   }
 
   async mutation(
@@ -222,25 +220,72 @@ export class CoreRunner implements Runner {
     args = {},
     options: RunMutationOptions = {},
   ): Promise<unknown> {
-    const answer = await this.store.calls.call(
-      this.request("mutation", ref, args, options),
-      undefined,
-      undefined,
-      options.taken,
-    );
     try {
-      return await this.answers.value(answer, undefined, "M");
+      return await this.answered(
+        () => this.request("mutation", ref, args, options),
+        options,
+        undefined,
+        "M",
+      );
     } finally {
       this.watches.changes.write({ change: new Change(), source: "local" });
     }
   }
 
-  async action(ref: FunctionReference, args = {}, options: RunOptions = {}): Promise<unknown> {
-    const answer = await this.store.calls.call(
-      this.request("action", ref, args, options),
+  action(ref: FunctionReference, args = {}, options: RunOptions = {}): Promise<unknown> {
+    return this.answered(
+      () => this.request("action", ref, args, options),
+      options,
       options.signal,
+      "A",
     );
-    return await this.answers.value(answer, undefined, "A");
+  }
+
+  /**
+   * The value the call `request` builds returned, its file URLs swapped. `options.settled` hears
+   * its outcome once: in the transition of the turn that told its answer when its value names no
+   * file, so it reaches a page with that turn's answers, else once its URLs are swapped.
+   */
+  private async answered(
+    request: () => CallRequest,
+    options: RunMutationOptions,
+    signal: AbortSignal | undefined,
+    source?: HostedSource,
+  ): Promise<unknown> {
+    const { settled } = options;
+    let decoded: Decoded | undefined;
+    let heard = false;
+    const hear = (outcome: Outcome, transition?: Transition) => {
+      if (heard) return;
+      heard = true;
+      settled?.(outcome, transition);
+    };
+    try {
+      const answer = await this.store.calls.call(
+        request(),
+        signal,
+        (told, transition) => {
+          if (told.kind !== "failed") options.landing?.(transition);
+          if (settled === undefined) return;
+          try {
+            decoded = this.answers.plain(told, source);
+          } catch (error) {
+            hear({ error }, transition);
+            return;
+          }
+          if (decoded.spots.length === 0) hear({ value: decoded.value }, transition);
+        },
+        options.taken,
+      );
+      decoded ??= this.answers.plain(answer, source);
+      const value =
+        decoded.spots.length === 0 ? decoded.value : await this.answers.swapped(decoded, undefined);
+      hear({ value });
+      return value;
+    } catch (error) {
+      hear({ error });
+      throw error;
+    }
   }
 
   async upload(url: string, blob: Blob, _options: RunOptions = {}): Promise<{ storageId: string }> {

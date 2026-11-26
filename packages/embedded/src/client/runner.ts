@@ -10,6 +10,10 @@ import type { OnUpdateCallback, OnUpdateErrorCallback, StopOnUpdate } from "./wa
 import type { Stranded } from "../../../../docs/spec/runtime/tabs.yaml";
 import type { Taken } from "../../../../docs/spec/queries/watches.yaml";
 import type { Recorded } from "../../../../docs/spec/fields/sealed.yaml";
+import type { Transition } from "../lib/transition";
+
+/** What a call ended with: the value it returned, its file URLs swapped, or its error. */
+export type Outcome = { value: unknown } | { error: unknown };
 
 export interface RunOptions {
   /** The call may name an internal function: it is the runtime's own. */
@@ -21,10 +25,16 @@ export interface RunOptions {
   /** Ends the call before it begins: its caller is gone. */
   signal?: AbortSignal;
   /**
-   * Told the landing a query's answer was released at, for the page that asked it, as the answer
-   * is told: before any later turn's publication.
+   * Told the transition a query's answer was released in, for the page that asked it, as the
+   * answer is told: before any later turn's publication.
    */
-  landing?: (landed: number) => void;
+  landing?: (transition: Transition) => void;
+  /**
+   * Told the call's outcome once: in the transition of the turn that told its answer when its
+   * value names no file, so a worker posts it with that turn's answers, else once its file URLs
+   * are swapped, or as the call fails before any turn tells it.
+   */
+  settled?: (outcome: Outcome, transition?: Transition) => void;
   /**
    * The watch's subscriber reads an answer handed with its patch as the patch alone and keeps no
    * part of the value, as the worker's leader does, which posts the patch on: the host lands the
@@ -50,8 +60,11 @@ export interface RunMutationOptions extends RunOptions {
    * argument is diffed from; a call made as no page's provider names this host's own.
    */
   landed?: number;
-  /** Told that a turn of the core took the call, after that turn's publications ({@link Taken}). */
-  taken?: () => void;
+  /**
+   * Told the transition of a turn of the core that took the call, after that turn's publications
+   * ({@link Taken}).
+   */
+  taken?: (transition: Transition) => void;
 }
 
 /** The port a client drives: the local runtime below, or a page's proxy to a worker's. */

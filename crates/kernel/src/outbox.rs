@@ -383,9 +383,9 @@ impl Outbox {
             }
             _ => None,
         };
-        let (answer, edited, edits, puts) = match edits {
-            Some((edits, puts)) => (None, answer, Some(edits), Some(puts)),
-            None => (answer, None, None, None),
+        let (answer, edited, edits, puts, dropped) = match edits {
+            Some((edits, puts, dropped)) => (None, answer, Some(edits), Some(puts), Some(dropped)),
+            None => (answer, None, None, None, None),
         };
         let mut by: BTreeMap<Client, Vec<u32>> = BTreeMap::new();
         for subscriber in subscribers {
@@ -400,6 +400,7 @@ impl Outbox {
             answer,
             edits,
             puts,
+            dropped,
         };
         for (client, reached) in by {
             if let CoreEffect::Publish { subscribers, .. } = &mut effect {
@@ -435,6 +436,7 @@ impl Outbox {
                 answer: Some(answer),
                 edits: None,
                 puts: None,
+                dropped: None,
             };
             self.hand(&effect, Some(self.fan.client(subscriber)), true);
         }
@@ -451,6 +453,7 @@ impl Outbox {
                 answer: None,
                 edits: None,
                 puts: None,
+                dropped: None,
             };
             self.hand(&effect, Some(self.fan.client(subscriber)), true);
         }

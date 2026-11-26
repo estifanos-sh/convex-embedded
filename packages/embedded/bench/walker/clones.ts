@@ -67,6 +67,7 @@ export class CloneCost {
       generation: 1,
       gone: new AbortController(),
       landing: new Map(),
+      framing: new Map(),
       id: "t",
       observed: false,
       post: (response) => {

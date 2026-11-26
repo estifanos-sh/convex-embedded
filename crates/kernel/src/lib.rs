@@ -129,7 +129,7 @@ pub fn dial(deployment: &str, header: Option<String>) -> Option<(String, String)
 #[must_use]
 pub fn edits(previous: &[u8], next: &[u8]) -> Option<usize> {
     let mut shape = edits::Shape::of(previous)?;
-    edits::between(previous, &mut shape, next).map(|(edits, _)| edits.len())
+    edits::between(previous, &mut shape, next).map(|(edits, _, _)| edits.len())
 }
 
 /// The edits from `previous` to `next` and the bytes of `next` computing them walked, past the

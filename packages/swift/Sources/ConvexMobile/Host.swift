@@ -543,7 +543,7 @@ final class Host: CorePerformer, @unchecked Sendable {
     case .status(let status):
       self.status = status
       onStatus?(status)
-    case .publish(_, let subscribers, _, let answer, let edits, let puts):
+    case .publish(_, let subscribers, _, let answer, let edits, let puts, _):
       let publication = Publication(answer, edits, puts)
       for subscriber in subscribers {
         let hand = watches[subscriber]?.publish(publication) { give(.unheld(watch: subscriber)) }

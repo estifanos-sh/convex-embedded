@@ -58,6 +58,8 @@
  *   record, as `walker/written.ts` does (S3);
  * - `split` opens a page whose rows exceed one transaction's reads or one return and reads its
  *   pending pieces, counting each run's and read's return, as `walker/split.ts` does;
+ * - `posts` counts the messages one mutation crosses between a page and its worker with `n` and
+ *   `10n` watches open, as `walker/posts.ts` does (B7);
  * - `failover` counts what a leader change with `n` and `10n` followers and `k` mutations in flight
  *   spends, as `walker/failover.ts` does;
  * - `ingress` counts the input buffers and text moves `n` and `10n` turns of one frame each
@@ -96,6 +98,7 @@ import { HostedCost } from "./walker/hosted";
 import { DotReuse } from "./walker/dots";
 import { LocatedCheck } from "./walker/located";
 import { CloneCost } from "./walker/clones";
+import { PostCost } from "./walker/posts";
 import { AuthSwitchCost } from "./walker/authswitch";
 import { CarryCost } from "./walker/carry";
 import { FailoverCost } from "./walker/failover";
@@ -231,6 +234,10 @@ if (command === "scale") {
   if (!flat) process.exitCode = 1;
 } else if (command === "clones") {
   const { lines, flat } = await CloneCost.lines();
+  for (const line of lines) process.stdout.write(`${line}\n`);
+  if (!flat) process.exitCode = 1;
+} else if (command === "posts") {
+  const { lines, flat } = await PostCost.lines();
   for (const line of lines) process.stdout.write(`${line}\n`);
   if (!flat) process.exitCode = 1;
 } else if (command === "authswitch") {
