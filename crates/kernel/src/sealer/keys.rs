@@ -8,7 +8,7 @@ mod acts;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use seal::layout::{Anchor, Entry, Kind, Member, Name, Op, Sender, Wrap};
+use seal::layout::{Anchor, Entry, Kind, Link, Member, Name, Op, Sender, Wrap};
 use seal::{
     Bound, Code, Device, Entropy, HANDLE, Held, Holder, KEY_ID, Key, Log, Place, Recipient,
 };
@@ -23,9 +23,15 @@ pub(crate) use acts::{Listed, Moved, Read, Status, Wanted};
 const ENTRIES: &str = "_embedded/keyrings:entries";
 const WRAP: &str = "_embedded/keyrings:wrap";
 const SENDERS: &str = "_embedded/keyrings:senders";
+const RECIPIENTS: &str = "_embedded/keyrings:recipients";
 const FIND: &str = "_embedded/keyrings:find";
-/// The entries or sender records one read answers; the next read starts where it ended.
+/// The entries, recipients or sender records one read answers; the next read starts where it
+/// ended.
 const PAGE: i64 = 256;
+/// docs/spec/sync/keys.yaml, Paged: the wraps, and the recipients, one staging page carries. Each
+/// wrap spends two of a call's index ranges (its member's seat and the wrap already filed) and each
+/// recipient one, so a full page spends three quarters of them, the rest left to the call's own.
+const STAGED: usize = Limits::INDEX_RANGES / 4;
 
 /// Why a value did not open.
 pub(crate) enum Unopened {
@@ -37,12 +43,14 @@ pub(crate) enum Unopened {
 }
 
 /// The verifier's holdings: every account log verified, the root of each of its entries' digests,
-/// each key's recipients, the length the deployment last answered a read of each account log, and
-/// the account logs that refused an entry, which no read extends past it.
+/// the roots of the logs each device was ever held by, each key's recipients read whole, the length
+/// the deployment last answered a read of each account log, and the account logs that refused an
+/// entry, which no read extends past it.
 #[derive(Default)]
 struct Holdings {
     accounts: BTreeMap<Digest, Log>,
     tips: BTreeMap<Digest, Digest>,
+    devices: BTreeMap<[u8; 32], BTreeSet<Digest>>,
     recipients: BTreeMap<[u8; KEY_ID], Vec<Recipient>>,
     answered: BTreeMap<Digest, u64>,
     stopped: BTreeSet<Digest>,
@@ -55,6 +63,12 @@ impl Held for Holdings {
 
     fn recipients(&self, key: &[u8; KEY_ID]) -> Option<&[Recipient]> {
         self.recipients.get(key).map(Vec::as_slice)
+    }
+
+    fn holders(&self, device: &[u8; 32]) -> Vec<Digest> {
+        self.devices
+            .get(device)
+            .map_or_default(|roots| roots.iter().copied().collect())
     }
 
     fn anchored(&self, tip: &Digest) -> Option<&Log> {
@@ -82,6 +96,9 @@ struct Ring {
     named: BTreeSet<Digest>,
     /// Each `Key`'s recipients pushed since the holdings last took them.
     filed: Vec<([u8; KEY_ID], Vec<Recipient>)>,
+    /// docs/spec/sync/keys.yaml, Staged: each audience `Key` an answer held whose recipients are
+    /// not yet read whole, by its id: its place among `stored` and the rows read so far.
+    reading: BTreeMap<[u8; KEY_ID], (usize, Vec<KeyringRecipient>)>,
     /// This device's entries past the tip, out of the log until the deployment orders them
     /// (docs/spec/sync/keys.yaml, Ordered).
     proposed: Option<Proposed>,
@@ -115,6 +132,61 @@ struct Proposed {
     rekeyed: Option<(Key, Holder, KeyringWrap)>,
     /// Whether it carries a fresh generation, which nothing seals before it settles.
     rekeys: bool,
+    /// The generation it stages, kept past a refusal for the next re-key's
+    /// (docs/spec/sync/keys.yaml, Staged).
+    staging: Option<Box<Staging>>,
+}
+
+/// The members whose wraps, and whose recipients, one staging page carries.
+type Filed = (Vec<Digest>, Vec<Digest>);
+
+/// docs/spec/sync/keys.yaml, Staged: a fresh generation this device stages on an audience: its key,
+/// its link to the generation `older` it replaces, its own account's wrap, each member's wrap at
+/// the recipient it was wrapped to, the members whose wraps and recipients a page the deployment
+/// answered filed, and each page unanswered. A `Key` refused for an entry ordered ahead of it keeps
+/// it, so the next signs on the new tip and stages only what it lacks; another generation, or a
+/// member it wrapped no longer named at that recipient, ends it.
+struct Staging {
+    key: Key,
+    holder: Holder,
+    link: Link,
+    older: [u8; KEY_ID],
+    own: Option<KeyringWrap>,
+    wraps: BTreeMap<Digest, ([u8; 32], Value)>,
+    filed: BTreeSet<Digest>,
+    recorded: BTreeSet<Digest>,
+    pages: BTreeMap<u64, Filed>,
+}
+
+impl Staging {
+    const fn new(key: Key, holder: Holder, link: Link, older: [u8; KEY_ID]) -> Self {
+        Self {
+            key,
+            holder,
+            link,
+            older,
+            own: None,
+            wraps: BTreeMap::new(),
+            filed: BTreeSet::new(),
+            recorded: BTreeSet::new(),
+            pages: BTreeMap::new(),
+        }
+    }
+
+    /// Whether a re-key of the generation `older` to `current` signs this staging's `Key`.
+    fn holds(&self, older: &[u8; KEY_ID], current: &BTreeMap<Digest, [u8; 32]>) -> bool {
+        self.older == *older
+            && self
+                .wraps
+                .iter()
+                .all(|(member, (recipient, _))| current.get(member) == Some(recipient))
+    }
+
+    /// The generation it opens and this account's wrap of it, once its `Key` is ordered.
+    fn opened(self) -> Option<(Key, Holder, KeyringWrap)> {
+        let own = self.own?;
+        Some((self.key, self.holder, own))
+    }
 }
 
 /// This device's entries the deployment answered the head, through the log's `length`: the
@@ -141,26 +213,24 @@ struct Rooting {
 }
 
 impl Ring {
+    /// An entry whose recipients, a `Key`'s, are held whole: the store's, or this device's own.
     fn push(&mut self, stored: KeyringEntry) -> Result<(), seal::SealError> {
+        self.pushed(stored, true)
+    }
+
+    /// An entry an answer held: an audience `Key`'s recipients are read apart, page by page
+    /// (docs/spec/sync/keys.yaml, Staged).
+    fn pushed(&mut self, stored: KeyringEntry, whole: bool) -> Result<(), seal::SealError> {
         let mut input = Reader::new(&stored.bytes);
         let entry = Entry::decode(&mut input).map_err(seal::SealError::layout)?;
         input.finish().map_err(seal::SealError::layout)?;
+        let audience = matches!(self.name(), Some(Name::Audience { .. }));
         match &entry.body.op {
+            Op::Key { id, .. } if !whole && audience => {
+                self.reading.insert(*id, (self.stored.len(), Vec::new()));
+            }
             Op::Key { id, .. } => {
-                let recipients = stored
-                    .recipients
-                    .iter()
-                    .filter_map(|each| {
-                        Some(Recipient {
-                            member: Member {
-                                kind: kind_of(each.kind)?,
-                                key: each.member,
-                            },
-                            recipient: each.recipient,
-                        })
-                    })
-                    .collect();
-                self.filed.push((*id, recipients));
+                self.filed.push((*id, recipients_of(&stored.recipients)));
             }
             Op::Root { member, .. } | Op::Add { member, .. } if member.kind == Kind::Account => {
                 self.named.insert(member.key);
@@ -263,6 +333,9 @@ impl Ring {
         }
         let mut stored = std::mem::take(&mut self.stored);
         stored.truncate(length);
+        let mut reading = std::mem::take(&mut self.reading);
+        reading.retain(|_, (at, _)| *at < length);
+        let unread: BTreeSet<usize> = reading.values().map(|(at, _)| *at).collect();
         let mut rebuilt = Self {
             log: self.log.take(),
             proposed: self.proposed.take(),
@@ -272,12 +345,13 @@ impl Ring {
             split: self.split,
             ..Self::default()
         };
-        for entry in stored {
-            if rebuilt.push(entry).is_err() {
+        for (at, entry) in stored.into_iter().enumerate() {
+            if rebuilt.pushed(entry, !unread.contains(&at)).is_err() {
                 break;
             }
         }
         rebuilt.filed.clear();
+        rebuilt.reading = reading;
         *self = rebuilt;
     }
 
@@ -287,6 +361,36 @@ impl Ring {
         self.stored.clear();
         self.named.clear();
         self.filed.clear();
+        self.reading.clear();
+    }
+
+    /// A page of the recipients of the `Key` `id`, the last when `done`: once whole they are filed
+    /// beside its entry, as the store keeps them (docs/spec/sync/keys.yaml, Staged).
+    fn recipients(&mut self, id: &[u8; KEY_ID], page: Vec<KeyringRecipient>, done: bool) -> bool {
+        let Some((_, rows)) = self.reading.get_mut(id) else {
+            return false;
+        };
+        for row in page {
+            if rows.last().is_none_or(|last| last.member < row.member) {
+                rows.push(row);
+            }
+        }
+        if !done {
+            return true;
+        }
+        let Some((at, rows)) = self.reading.remove(id) else {
+            return false;
+        };
+        for row in &rows {
+            if row.kind == kind_byte(Kind::Account) {
+                self.named.insert(row.member);
+            }
+        }
+        self.filed.push((*id, recipients_of(&rows)));
+        if let Some(stored) = self.stored.get_mut(at) {
+            stored.recipients = rows;
+        }
+        true
     }
 
     fn length(&self) -> u64 {
@@ -332,6 +436,9 @@ struct Audience {
     /// The deployment refused this device's root of the row: it roots it no more until a `find`
     /// answer moves.
     refused: bool,
+    /// docs/spec/sync/keys.yaml, Staged: the generation this device staged whose `Key` the
+    /// deployment refused, which its next re-key signs again.
+    staging: Option<Box<Staging>>,
     /// The handles a value named that a read of the records they prefix, asked after the value
     /// was met, ended without a new one, and the handles such a read is held for.
     exhausted: BTreeSet<(u32, [u8; HANDLE])>,
@@ -358,6 +465,7 @@ impl Audience {
             senders: BTreeMap::new(),
             own: None,
             refused: false,
+            staging: None,
             exhausted: BTreeSet::new(),
             missing: BTreeMap::new(),
             failed: false,
@@ -512,8 +620,6 @@ pub(crate) struct Keys {
     /// Account logs verified past what the store keeps, kept once an audience admits them.
     unanchored: BTreeSet<Digest>,
     owed: BTreeMap<Owing, Owed>,
-    /// The `Add`s each audience, by table and row, has in `owed`.
-    adding: BTreeMap<(String, String), usize>,
     /// Each membership row whose entry the deployment ordered while the queued push that owed it
     /// is queued: owed no more at an open (docs/spec/sync/keys.yaml, Ordered).
     settled: BTreeMap<Settled, Owed>,
@@ -536,6 +642,8 @@ pub(crate) struct Keys {
     appended: u64,
     /// The log each unanswered append of entries extends, by the append.
     proposals: BTreeMap<u64, Digest>,
+    /// The audience each unanswered staging page stages a generation of, by the append.
+    pages: BTreeMap<u64, Digest>,
     /// Each unanswered root, by the append carrying it.
     rootings: BTreeMap<u64, Rooting>,
     /// docs/spec/sync/keys.yaml, Recovery: the account root this device owes, whose recovery
@@ -742,7 +850,6 @@ impl Keys {
             admitted: BTreeSet::new(),
             unanchored: BTreeSet::new(),
             owed: BTreeMap::new(),
-            adding: BTreeMap::new(),
             settled: BTreeMap::new(),
             roots: BTreeMap::new(),
             waiting: BTreeMap::new(),
@@ -754,6 +861,7 @@ impl Keys {
             appends: Vec::new(),
             appended: 0,
             proposals: BTreeMap::new(),
+            pages: BTreeMap::new(),
             rootings: BTreeMap::new(),
             recovering: None,
             recovery: None,
@@ -1044,6 +1152,13 @@ impl Keys {
                 let from = usize::try_from(indexed).unwrap_or(usize::MAX);
                 for tip in log.digests().get(from..).into_iter().flatten() {
                     self.holdings.tips.insert(*tip, *root);
+                }
+                for device in log.devices() {
+                    self.holdings
+                        .devices
+                        .entry(*device)
+                        .or_default()
+                        .insert(*root);
                 }
             }
             let length = self.holdings.accounts.get(root).map_or_default(Log::length);
@@ -1363,7 +1478,9 @@ impl Keys {
             .map_or_default(Log::length)
             .saturating_sub(before);
         match verified {
-            Ok(()) => {}
+            // docs/spec/sync/keys.yaml, Staged: a `Key` whose recipients are not yet read whole
+            // waits for the read's last page, which touches the log again.
+            Ok(()) | Err(seal::SealError::Unread(_)) => {}
             Err(seal::SealError::Split) => audience.ring.split = true,
             // docs/spec/sync/keys.yaml, Anchored: an anchor past the account log held waits for
             // that log, the entries before it verified.
@@ -1821,7 +1938,16 @@ impl Keys {
                 && resolve(&owed.table, &owed.row).is_some_and(|row| row == name.1)
                 && self.names(name, &owed.user) != Some(false)
         });
-        if removing || held.ring.rekeying() || self.unremoved(name, log) {
+        // docs/spec/fields/sealed.yaml, Pending: a `Key` held whose recipients are not yet read
+        // whole seals nothing under the generation before it.
+        if !held.ring.reading.is_empty() {
+            return Err(wait(
+                "keyring whose newest generation's recipients are read",
+            ));
+        }
+        // docs/spec/sync/keys.yaml, Generation: a `Remove` the log holds past its newest `Key`
+        // waits for the generation a member's device then keys past it.
+        if removing || log.removing() || held.ring.rekeying() || self.unremoved(name, log) {
             return Err(wait("generation past its pending removal"));
         }
         let own = self.rings.get(&account);
@@ -2431,37 +2557,12 @@ impl Keys {
         }
     }
 
-    /// Owes `owed`, counting an `Add` against its audience's pending members.
     fn lodge(&mut self, owed: Owed) {
-        if !owed.removed {
-            *self
-                .adding
-                .entry((owed.table.clone(), owed.row.clone()))
-                .or_default() += 1;
-        }
-        if let Some(before) = self.owed.insert(owing(&owed), owed) {
-            self.discount(&before);
-        }
+        self.owed.insert(owing(&owed), owed);
     }
 
-    /// Takes back an owe, and with it its `Add`'s place among its audience's pending members.
     fn lift(&mut self, key: &Owing) -> Option<Owed> {
-        let owed = self.owed.remove(key)?;
-        self.discount(&owed);
-        Some(owed)
-    }
-
-    fn discount(&mut self, owed: &Owed) {
-        if owed.removed {
-            return;
-        }
-        let name = (owed.table.clone(), owed.row.clone());
-        if let Some(count) = self.adding.get_mut(&name) {
-            *count -= 1;
-            if *count == 0 {
-                self.adding.remove(&name);
-            }
-        }
+        self.owed.remove(key)
     }
 
     /// A membership whose entry the deployment ordered, or which owes nothing more, settled: kept
@@ -2520,6 +2621,47 @@ impl Keys {
         self.sent(call)
     }
 
+    /// docs/spec/sync/keys.yaml, Paged: an append of `entries` keying the audience generation `id`,
+    /// with its `wraps` and the recipients it files, `filed`, in pages of `STAGED`. On a log the
+    /// deployment holds, every page but the last is staged ahead in a call of its own, all sent at
+    /// once, which the deployment runs in order; the last `tail` wraps, of members the entries
+    /// add, ride the entries' own call, and a root carries them whole. Answers the number of the
+    /// call carrying the entries and those of the pages before it, each with what it files.
+    fn paged(
+        &mut self,
+        root: Option<&Digest>,
+        id: &[u8; KEY_ID],
+        entries: Vec<Vec<u8>>,
+        (wraps, tail): (Vec<(Digest, Value)>, usize),
+        filed: &[KeyringRecipient],
+    ) -> (u64, Vec<(u64, Filed)>) {
+        let mut rows = filed.iter().filter_map(|each| {
+            let mut row = Object::with_capacity(3);
+            row.insert("kind", text(kind_name(kind_of(each.kind)?)));
+            row.insert("member", text(&Hex::encode(&each.member)));
+            row.insert("recipient", Value::Bytes(each.recipient.to_vec()));
+            Some((each.member, Value::Object(row)))
+        });
+        let staged = if root.is_some() {
+            wraps.len().saturating_sub(tail).saturating_sub(1) / STAGED
+        } else {
+            0
+        };
+        let stage = (Hex::encode(id), Hex::encode(&self.device.key()));
+        let mut wraps = wraps.into_iter();
+        let mut pages = Vec::with_capacity(staged);
+        for _ in 0..staged {
+            let (wrapped, wraps): (Vec<Digest>, Vec<Value>) = wraps.by_ref().take(STAGED).unzip();
+            let (recorded, rows): (Vec<Digest>, Vec<Value>) = rows.by_ref().take(STAGED).unzip();
+            let page = staging(root, &stage, wraps, rows, Vec::new());
+            pages.push((self.sent(page), (wrapped, recorded)));
+        }
+        let wraps = wraps.map(|(_, row)| row).collect();
+        let rows = rows.map(|(_, row)| row).collect();
+        let call = staging(root, &stage, wraps, rows, entries);
+        (self.sent(call), pages)
+    }
+
     fn sent(&mut self, args: Object) -> u64 {
         self.appended += 1;
         self.appends.push(remote::KeyringAppend {
@@ -2542,12 +2684,24 @@ impl Keys {
         let Some(append) = self.appends.iter().find(|append| append.id == proposed.id) else {
             return;
         };
+        let staged = self
+            .appends
+            .iter()
+            .filter(|each| {
+                proposed
+                    .staging
+                    .as_ref()
+                    .is_some_and(|staging| staging.pages.contains_key(&each.id))
+            })
+            .map(|each| Value::Object(each.args.clone()).encode())
+            .collect();
         self.unkept.answered.retain(|each| *each != root);
         self.unkept.proposed.push(KeyringProposed {
             root,
             append: Value::Object(append.args.clone()).encode(),
             entries: proposed.entries.clone(),
             owed: proposed.owed.clone(),
+            staged,
         });
     }
 
@@ -2580,14 +2734,29 @@ impl Keys {
     /// was, while its audience's log is still at the tip it was signed on, the owes it settles
     /// taken back from those the store keeps and the generation it opens from this account's wrap
     /// of it; one whose tip has moved ends.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one kept proposal, its staged pages and its final call, sent again in their order"
+    )]
     fn restore(&mut self, kept: KeyringProposed) {
         let KeyringProposed {
             root,
             append,
             entries,
             owed,
+            staged,
         } = kept;
         let Ok(Value::Object(args)) = Value::decode(&append) else {
+            return self.answered_proposal(root);
+        };
+        let Some(staged) = staged
+            .iter()
+            .map(|page| match Value::decode(page) {
+                Ok(Value::Object(page)) => Some(page),
+                _ => None,
+            })
+            .collect::<Option<Vec<Object>>>()
+        else {
             return self.answered_proposal(root);
         };
         let decoded: Vec<Entry> = entries
@@ -2613,16 +2782,22 @@ impl Keys {
             .account
             .as_ref()
             .and_then(|account| Some((account.root, &account.opened.as_ref()?.1)));
+        // docs/spec/sync/keys.yaml, Paged: this account's own wrap is in whichever page holds it.
         let rekeyed = rekeys.zip(own).and_then(|(id, (account, holder))| {
-            let Some(Value::Array(wraps)) = args.get("wraps") else {
-                return None;
-            };
-            let row = wraps.iter().find(|row| {
-                row.get("member")
-                    .and_then(Value::as_str)
-                    .and_then(fixed::<32>)
-                    == Some(account)
-            })?;
+            let row = staged
+                .iter()
+                .chain([&args])
+                .filter_map(|call| match call.get("wraps") {
+                    Some(Value::Array(wraps)) => Some(wraps),
+                    _ => None,
+                })
+                .flatten()
+                .find(|row| {
+                    row.get("member")
+                        .and_then(Value::as_str)
+                        .and_then(fixed::<32>)
+                        == Some(account)
+                })?;
             let recipient: [u8; 32] = row.get("recipient").and_then(bytes_of)?.try_into().ok()?;
             let bytes = row.get("bytes").and_then(bytes_of)?;
             let key = seal::unwrap(holder, &root, &id, &wrap_of(bytes)?).ok()?;
@@ -2654,6 +2829,11 @@ impl Keys {
             .iter()
             .filter_map(|each| self.lift(&owing(each)))
             .collect();
+        // docs/spec/sync/keys.yaml, Paged: each page is sent again ahead of the call it stages, a
+        // page the deployment filed answered as filed.
+        for page in staged {
+            self.sent(page);
+        }
         let id = self.sent(args);
         self.proposals.insert(id, root);
         if let Some(audience) = self.audience(&root) {
@@ -2666,6 +2846,7 @@ impl Keys {
                 owed,
                 rekeyed,
                 rekeys: rekeys.is_some(),
+                staging: None,
             });
         }
     }
@@ -3080,9 +3261,7 @@ impl Keys {
                         }
                         continue;
                     }
-                    let Some((id, _)) =
-                        log.key().filter(|_| log.count() < Limits::AUDIENCE_MEMBERS)
-                    else {
+                    let Some((id, _)) = log.key() else {
                         continue;
                     };
                     let id = *id;
@@ -3234,6 +3413,7 @@ impl Keys {
                 owed: owed.into_iter().collect(),
                 rekeyed: None,
                 rekeys: false,
+                staging: None,
             });
         }
         self.hold(name);
@@ -3294,7 +3474,8 @@ impl Keys {
                         .get(root)
                         .is_some_and(|account| account.names(&user))
             });
-            if cleared || log.rooted(named, &own).is_err() {
+            // docs/spec/sync/keys.yaml, Added: only a `Key` past the `Remove` pays the owe.
+            if (cleared && !log.removing()) || log.rooted(named, &own).is_err() {
                 self.pay(owed);
             } else if gone {
                 // docs/spec/sync/keys.yaml, Added: once the deployment holds no such row, the
@@ -3316,8 +3497,9 @@ impl Keys {
 
     /// docs/spec/sync/keys.yaml, Generation: a fresh generation of the audience `name`, after the
     /// `Remove` of each of `removed`, linked to the one it replaces and wrapped to every remaining
-    /// account member at its newest generation, all in one append; a member whose account log is
-    /// split is wrapped nothing, and nothing is signed until it agrees.
+    /// account member at its newest generation, its wraps staged ahead of the one append carrying
+    /// the `Remove`s and the `Key` (Paged); a member whose account log is split is wrapped nothing,
+    /// and nothing is signed until it agrees.
     #[expect(
         clippy::too_many_lines,
         reason = "one fresh generation and every remaining member's wrap, as one append carries them"
@@ -3426,9 +3608,39 @@ impl Keys {
                 recipient: *public,
             });
         }
-        let key = Key::fresh(entropy)?;
-        let holder = key.holder()?;
-        let link = seal::link(entropy, &root, &key, older)?;
+        // docs/spec/sync/keys.yaml, Staged: the recipients filed are those the newest generation
+        // wraps at another key, or not at all.
+        let filed: Vec<KeyringRecipient> = recipients
+            .iter()
+            .filter(|each| log.wrapped(&each.member.key) != Some(&each.recipient))
+            .map(|each| KeyringRecipient {
+                kind: kind_byte(Kind::Account),
+                member: each.member.key,
+                recipient: each.recipient,
+            })
+            .collect();
+        let current: BTreeMap<Digest, [u8; 32]> = recipients
+            .iter()
+            .map(|each| (each.member.key, each.recipient))
+            .collect();
+        let older_id = *older.id();
+        let kept = audience
+            .staging
+            .as_ref()
+            .filter(|staging| staging.holds(&older_id, &current));
+        let fresh = if kept.is_some() {
+            None
+        } else {
+            let key = Key::fresh(entropy)?;
+            let holder = key.holder()?;
+            let link = seal::link(entropy, &root, &key, older)?;
+            Some((key, holder, link))
+        };
+        let (id, public, link) = match (&fresh, kept) {
+            (Some((key, holder, link)), _) => (*key.id(), *holder.public(), link.clone()),
+            (None, Some(kept)) => (*kept.key.id(), *kept.holder.public(), kept.link.clone()),
+            (None, None) => return Err(seal::SealError::Malformed("a staging")),
+        };
         let mut ops: Vec<Op> = removed
             .iter()
             .map(|key| Member {
@@ -3452,8 +3664,8 @@ impl Keys {
             });
         }
         ops.push(Op::Key {
-            id: *key.id(),
-            recipient: *holder.public(),
+            id,
+            recipient: public,
             members: seal::committed(&recipients)?,
             prev: Some(link),
         });
@@ -3463,52 +3675,61 @@ impl Keys {
             .last()
             .ok_or(seal::SealError::Malformed("a fresh generation"))?
             .digest()?;
+        let kept = self
+            .audiences
+            .get_mut(name)
+            .and_then(|audience| audience.staging.take());
+        let mut staging = match (fresh, kept) {
+            (Some((key, holder, link)), _) => Box::new(Staging::new(key, holder, link, older_id)),
+            (None, Some(kept)) => kept,
+            (None, None) => return Err(seal::SealError::Malformed("a staging")),
+        };
         let mut wraps = Vec::with_capacity(recipients.len());
-        let mut own_wrap = None;
         for recipient in &recipients {
-            let wrap = seal::wrap(entropy, &root, &recipient.recipient, &key)?;
+            let member = recipient.member.key;
+            if staging.filed.contains(&member) {
+                continue;
+            }
+            if let Some((_, row)) = staging.wraps.get(&member) {
+                wraps.push((member, row.clone()));
+                continue;
+            }
+            let wrap = seal::wrap(entropy, &root, &recipient.recipient, &staging.key)?;
             self.counted.wrapped += 1;
-            if recipient.member.key == own {
-                own_wrap = Some(KeyringWrap {
+            if member == own {
+                staging.own = Some(KeyringWrap {
                     root,
-                    key: *key.id(),
+                    key: id,
                     member: own,
                     recipient: recipient.recipient,
                     bytes: encoded(&wrap, Wrap::encode),
                 });
             }
-            wraps.push(Self::wrap_row(
-                key.id(),
-                Kind::Account,
-                &recipient.member.key,
-                &recipient.recipient,
-                &wrap,
-            ));
+            let row = Self::wrap_row(&id, Kind::Account, &member, &recipient.recipient, &wrap);
+            staging
+                .wraps
+                .insert(member, (recipient.recipient, row.clone()));
+            wraps.push((member, row));
         }
-        let filed: Vec<KeyringRecipient> = recipients
+        let unrecorded: Vec<KeyringRecipient> = filed
             .iter()
-            .map(|each| KeyringRecipient {
-                kind: kind_byte(Kind::Account),
-                member: each.member.key,
-                recipient: each.recipient,
-            })
+            .filter(|each| !staging.recorded.contains(&each.member))
+            .cloned()
             .collect();
-        let last = bytes.len().saturating_sub(1);
-        let stored = bytes
-            .iter()
-            .enumerate()
-            .map(|(at, bytes)| KeyringEntry {
-                bytes: bytes.clone(),
-                recipients: if at == last {
-                    filed.clone()
-                } else {
-                    Vec::new()
-                },
-            })
-            .collect();
+        let stored = keyed(&bytes, bytes.len().saturating_sub(1), &filed);
         let length = held + u64::try_from(bytes.len()).unwrap_or(u64::MAX);
-        let appended = self.append(Some(&root), bytes, wraps, Vec::new());
+        // Members the entries add again have no seat before them, so their wraps ride the `Key`.
+        wraps.sort_by_key(|(member, _)| rejoined.contains(member));
+        let tail = wraps
+            .iter()
+            .filter(|(member, _)| rejoined.contains(member))
+            .count();
+        let (appended, pages) = self.paged(Some(&root), &id, bytes, (wraps, tail), &unrecorded);
         self.proposals.insert(appended, root);
+        for (page, members) in pages {
+            self.pages.insert(page, root);
+            staging.pages.insert(page, members);
+        }
         for each in &owed {
             self.lift(&owing(each));
         }
@@ -3520,36 +3741,13 @@ impl Keys {
                 length,
                 entries: stored,
                 owed,
-                rekeyed: own_wrap.map(|wrap| (key, holder, wrap)),
+                rekeyed: None,
                 rekeys: true,
+                staging: Some(staging),
             });
         }
         self.hold(name);
         Ok(true)
-    }
-
-    /// docs/spec/sync/keys.yaml, Bounded: whether the audience `table` row `row` (held under
-    /// `rows`, the id it was written under and the one the store files it under) names, with the
-    /// `Add`s this device owes it, the most members its keyring holds; one this device has not
-    /// rooted names its creator.
-    pub(crate) fn crowded(&self, table: &str, rows: [&str; 2]) -> bool {
-        let named = self
-            .audiences
-            .get(&(table.to_owned(), rows[1].to_owned()))
-            .and_then(|audience| audience.ring.log.as_ref())
-            .map_or(1, Log::count);
-        let owed = |row: &str| {
-            self.adding
-                .get(&(table.to_owned(), row.to_owned()))
-                .copied()
-                .unwrap_or(0)
-        };
-        let pending = if rows[0] == rows[1] {
-            owed(rows[0])
-        } else {
-            owed(rows[0]) + owed(rows[1])
-        };
-        named + pending >= Limits::AUDIENCE_MEMBERS
     }
 
     /// The user each of `members` names, by the account logs held.
@@ -3567,9 +3765,10 @@ impl Keys {
     }
 
     /// docs/spec/sync/keys.yaml, Generation: each audience this account is a member of whose
-    /// newest generation is wrapped to an older generation of the account, re-keyed past it, so a
-    /// device the account removed opens no value sealed after; derived from the logs and wraps
-    /// held, so a restart between the account's `Key` and an audience's re-keys it still.
+    /// newest generation is wrapped to an older generation of the account, or which holds a
+    /// `Remove` past it, re-keyed past it, so a device the account removed, or a member the log
+    /// removed, opens no value sealed after; derived from the logs and wraps held, so a restart
+    /// between the account's `Key` and an audience's re-keys it still.
     fn rekey_stale(&mut self, entropy: &mut Entropy) -> bool {
         if self.stale() {
             return false;
@@ -3593,7 +3792,7 @@ impl Keys {
                 audience.ring.settled(log.length())
                     && log.rooted(named, &own).is_ok()
                     && log.key().is_some_and(|(id, _)| *id == wrap.key)
-                    && log.recipient(&wrap.key, &own) != Some(&public)
+                    && (log.removing() || log.recipient(&wrap.key, &own) != Some(&public))
                     && audience
                         .opened
                         .last_key_value()
@@ -3779,6 +3978,7 @@ impl Keys {
                 owed: Vec::new(),
                 rekeyed: own_wrap.map(|wrap| (key, holder, wrap)),
                 rekeys: true,
+                staging: None,
             });
         }
         Ok(true)
@@ -3896,6 +4096,7 @@ impl Keys {
                 owed: Vec::new(),
                 rekeyed: None,
                 rekeys: false,
+                staging: None,
             });
         }
         Ok(true)
@@ -3974,7 +4175,7 @@ impl Keys {
     /// Roots the audience `name` with this account and `members`, its first key wrapped to each.
     #[expect(
         clippy::too_many_lines,
-        reason = "one root, its first members and their wraps, as one append carries them"
+        reason = "one root, its first members and their wraps, in the calls that carry them"
     )]
     fn root_audience(
         &mut self,
@@ -4061,12 +4262,15 @@ impl Keys {
                     bytes: encoded(&wrap, Wrap::encode),
                 });
             }
-            wraps.push(Self::wrap_row(
-                key.id(),
-                Kind::Account,
-                &recipient.member.key,
-                &recipient.recipient,
-                &wrap,
+            wraps.push((
+                recipient.member.key,
+                Self::wrap_row(
+                    key.id(),
+                    Kind::Account,
+                    &recipient.member.key,
+                    &recipient.recipient,
+                    &wrap,
+                ),
             ));
         }
         let filed: Vec<KeyringRecipient> = recipients
@@ -4077,25 +4281,36 @@ impl Keys {
                 recipient: each.recipient,
             })
             .collect();
-        let last = bytes.len() - 1;
-        let stored: Vec<KeyringEntry> = bytes
-            .iter()
-            .enumerate()
-            .map(|(at, bytes)| KeyringEntry {
-                bytes: bytes.clone(),
-                recipients: if at == last {
-                    filed.clone()
-                } else {
-                    Vec::new()
-                },
-            })
-            .collect();
+        let stored = keyed(&bytes, bytes.len().saturating_sub(1), &filed);
         let wrap = own_wrap.ok_or(seal::SealError::Malformed("a root's own wrap"))?;
         let tip = entries
             .last()
             .ok_or(seal::SealError::Malformed("an audience with no key"))?
             .digest()?;
-        let appended = self.append(None, bytes, wraps, Vec::new());
+        // docs/spec/sync/keys.yaml, Paged: a root naming more members than one call holds files its
+        // entries `STAGED` a call, the root's first, then stages its first generation on the
+        // keyring they make; nothing seals under it before its `Key`, the last call's.
+        let whole = bytes.len() <= STAGED && wraps.len() <= STAGED;
+        let last = if whole {
+            std::mem::take(&mut bytes)
+        } else {
+            bytes.pop().into_iter().collect()
+        };
+        let paged = (!whole).then_some(&root);
+        for (at, page) in bytes.chunks(STAGED).enumerate() {
+            let mut call = Object::with_capacity(4);
+            if at > 0 {
+                call.insert("root", text(&Hex::encode(&root)));
+            }
+            call.insert(
+                "entries",
+                Value::Array(page.iter().cloned().map(Value::Bytes).collect()),
+            );
+            call.insert("wraps", Value::Array(Vec::new()));
+            call.insert("senders", Value::Array(Vec::new()));
+            self.sent(call);
+        }
+        let (appended, _) = self.paged(paged, key.id(), last, (wraps, 0), &filed);
         self.rootings.insert(
             appended,
             Rooting {
@@ -4238,6 +4453,24 @@ impl Keys {
                     args(&[
                         ("root", text(hex)),
                         ("member", text(&Hex::encode(&account.root))),
+                    ]),
+                ),
+            );
+        }
+        // docs/spec/sync/keys.yaml, Staged: each `Key` held without its recipients reads them from
+        // the last member read, so a page filed is read once.
+        for (id, (_, rows)) in &audience.ring.reading {
+            let key = Hex::encode(id);
+            let after = rows.last().map(|row| Hex::encode(&row.member));
+            reads.insert(
+                format!("recipients:{hex}:{key}"),
+                read(
+                    RECIPIENTS,
+                    args(&[
+                        ("root", text(hex)),
+                        ("key", text(&key)),
+                        ("after", Value::String(after.unwrap_or_default())),
+                        ("count", float(PAGE.unsigned_abs())),
                     ]),
                 ),
             );
@@ -4518,7 +4751,7 @@ impl Keys {
                 audience.failed = true;
                 true
             }
-            "entries" | "wrap" | "senders" => {
+            "entries" | "wrap" | "senders" | "recipients" => {
                 let Some(root) = fixed::<32>(rest.split(':').next().unwrap_or("")) else {
                     return false;
                 };
@@ -4579,7 +4812,7 @@ impl Keys {
             "find" => rest.split_once(':').and_then(|(table, row)| {
                 self.audiences.get_mut(&(table.to_owned(), row.to_owned()))
             }),
-            "entries" | "wrap" | "senders" => {
+            "entries" | "wrap" | "senders" | "recipients" => {
                 let Some(root) = fixed::<32>(rest.split(':').next().unwrap_or("")) else {
                     return false;
                 };
@@ -4631,6 +4864,16 @@ impl Keys {
                 moved
             }
             "entries" => fixed::<32>(rest).is_some_and(|root| self.entries_answered(root, value)),
+            "recipients" => {
+                let mut parts = rest.split(':');
+                match (
+                    parts.next().and_then(fixed::<32>),
+                    parts.next().and_then(fixed::<KEY_ID>),
+                ) {
+                    (Some(root), Some(id)) => self.recipients_answered(root, &id, value),
+                    _ => false,
+                }
+            }
             "wrap" => fixed::<32>(rest).is_some_and(|root| self.wrap_answered(root, value)),
             "link" | "rescue" => {
                 fixed::<32>(rest).is_some_and(|root| self.act_wrapped(&root, value))
@@ -4655,6 +4898,10 @@ impl Keys {
     /// docs/spec/sync/keys.yaml, Ordered: an append's answer, which joins this device's entries to
     /// the log only when it names them the head past the tip they were signed on; otherwise they
     /// are dropped, the log read to the length answered, and what they settled owed again.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one answer, a staged page's or a proposal's, ordered or not, as the deployment returns it"
+    )]
     fn append_answered(&mut self, id: u64, result: Result<&Value, &String>) -> bool {
         let answered = result.ok().and_then(|value| {
             Some((
@@ -4685,6 +4932,10 @@ impl Keys {
             }
             return true;
         }
+        if let Some(root) = self.pages.remove(&id) {
+            self.staged(&root, id, result.is_ok());
+            return false;
+        }
         let Some(root) = self.proposals.remove(&id) else {
             return false;
         };
@@ -4708,37 +4959,75 @@ impl Keys {
         let Some(proposed) = ring.proposed.take_if(|proposed| proposed.id == id) else {
             return false;
         };
+        let Proposed {
+            prev,
+            tip: signed,
+            length,
+            entries,
+            owed,
+            rekeyed,
+            rekeys,
+            staging,
+            ..
+        } = proposed;
         let tip = ring.tip();
-        if tip == Some(proposed.tip) {
-            ring.ordered = Some(Ordered {
-                length: proposed.length,
-                owed: proposed.owed,
-                rekeyed: proposed.rekeyed,
-                rekeys: proposed.rekeys,
-            });
-            self.touched.insert(root);
-            return true;
+        let ordered = tip == Some(signed)
+            || (tip == Some(prev) && answered.is_some_and(|(head, _)| head == signed));
+        if !ordered {
+            let length = answered.map_or_else(|| ring.length() + 1, |(_, length)| length);
+            ring.behind = ring.behind.max(length);
+            self.reowe(owed);
+            // docs/spec/sync/keys.yaml, Staged: the refused `Key`'s staging is signed again on the
+            // tip its answer names; a staging any page of which went unfiled starts afresh.
+            if let Some(staging) = staging.filter(|staging| staging.pages.is_empty())
+                && let Some(audience) = self.audience(&root)
+            {
+                audience.staging = Some(staging);
+            }
+            return false;
         }
-        if tip == Some(proposed.prev) && answered.is_some_and(|(head, _)| head == proposed.tip) {
-            for entry in &proposed.entries {
+        let rekeyed = rekeyed.or_else(|| staging.and_then(|staging| staging.opened()));
+        if tip == Some(prev) {
+            for entry in &entries {
                 if ring.push(entry.clone()).is_err() {
-                    self.reowe(proposed.owed);
+                    self.reowe(owed);
                     return false;
                 }
             }
-            ring.ordered = Some(Ordered {
-                length: ring.length(),
-                owed: proposed.owed,
-                rekeyed: proposed.rekeyed,
-                rekeys: proposed.rekeys,
-            });
-            self.touched.insert(root);
-            return true;
         }
-        let length = answered.map_or_else(|| ring.length() + 1, |(_, length)| length);
-        ring.behind = ring.behind.max(length);
-        self.reowe(proposed.owed);
-        false
+        ring.ordered = Some(Ordered {
+            length: if tip == Some(signed) {
+                length
+            } else {
+                ring.length()
+            },
+            owed,
+            rekeyed,
+            rekeys,
+        });
+        self.touched.insert(root);
+        true
+    }
+
+    /// docs/spec/sync/keys.yaml, Staged: the deployment answered the staging page `id` of the
+    /// audience `root`: filed, what it carried is staged; refused, the staging ends at its `Key`.
+    fn staged(&mut self, root: &Digest, id: u64, filed: bool) {
+        let Some(staging) = self
+            .audience(root)
+            .and_then(|audience| audience.ring.proposed.as_mut())
+            .and_then(|proposed| proposed.staging.as_mut())
+        else {
+            return;
+        };
+        let Some((wrapped, recorded)) = staging.pages.remove(&id) else {
+            return;
+        };
+        if filed {
+            staging.filed.extend(wrapped);
+            staging.recorded.extend(recorded);
+        } else {
+            staging.pages.insert(id, (Vec::new(), Vec::new()));
+        }
     }
 
     fn entries_answered(&mut self, root: Digest, value: &Value) -> bool {
@@ -4790,24 +5079,19 @@ impl Keys {
             if at != ring.length() {
                 continue;
             }
-            let recipients = match entry.get("recipients") {
-                Some(Value::Array(recipients)) => recipients
-                    .iter()
-                    .filter_map(|each| {
-                        Some(KeyringRecipient {
-                            kind: kind_byte(kind_named(each.get("kind")?.as_str()?)?),
-                            member: fixed::<32>(each.get("member")?.as_str()?)?,
-                            recipient: each.get("recipient").and_then(bytes_of)?.try_into().ok()?,
-                        })
-                    })
-                    .collect(),
-                _ => Vec::new(),
-            };
-            let held = KeyringEntry {
+            // This device's own entry carries the recipients it filed; another's are read apart.
+            let own = ring
+                .proposed
+                .iter()
+                .flat_map(|proposed| &proposed.entries)
+                .find(|own| own.bytes == bytes)
+                .cloned();
+            let whole = own.is_some();
+            let held = own.unwrap_or_else(|| KeyringEntry {
                 bytes: bytes.to_vec(),
-                recipients,
-            };
-            if ring.push(held).is_err() {
+                recipients: Vec::new(),
+            });
+            if ring.pushed(held, whole).is_err() {
                 break;
             }
             kept += 1;
@@ -4838,6 +5122,42 @@ impl Keys {
             self.holdings.answered.insert(root, read);
         }
         moved || (read.is_some() && self.waiting.contains_key(&root))
+    }
+
+    /// docs/spec/sync/keys.yaml, Staged: a page of the recipients of the audience `root`'s `Key`
+    /// `id`; its last touches the log, whose verification waited on them.
+    fn recipients_answered(&mut self, root: Digest, id: &[u8; KEY_ID], value: &Value) -> bool {
+        let (Some(Value::Array(rows)), Some(done)) = (
+            value.get("recipients"),
+            value.get("done").and_then(Value::as_bool),
+        ) else {
+            return false;
+        };
+        let page = rows
+            .iter()
+            .filter_map(|each| {
+                Some(KeyringRecipient {
+                    kind: kind_byte(kind_named(each.get("kind")?.as_str()?)?),
+                    member: fixed::<32>(each.get("member")?.as_str()?)?,
+                    recipient: each.get("recipient").and_then(bytes_of)?.try_into().ok()?,
+                })
+            })
+            .collect();
+        let Some(name) = self.roots.get(&root) else {
+            return false;
+        };
+        let Some(audience) = self
+            .audiences
+            .get_mut(name)
+            .and_then(|audience| audience.chained(&root))
+        else {
+            return false;
+        };
+        let moved = audience.ring.recipients(id, page, done);
+        if moved && done {
+            self.touched.insert(root);
+        }
+        moved
     }
 
     /// docs/spec/sync/keys.yaml, Succeeded: the successor the deployment names of the audience
@@ -5118,6 +5438,47 @@ fn rescuer(code: &Code, root: &Digest) -> Result<Recipient, seal::SealError> {
         },
         recipient: *rescuer.holder().public(),
     })
+}
+
+/// An append's arguments: `entries` on `root` beside the wraps and recipients of a staging page of
+/// the generation `stage` names, as the device it also names stages it.
+fn staging(
+    root: Option<&Digest>,
+    stage: &(String, String),
+    wraps: Vec<Value>,
+    recipients: Vec<Value>,
+    entries: Vec<Vec<u8>>,
+) -> Object {
+    let mut staged = Object::with_capacity(3);
+    staged.insert("key", text(&stage.0));
+    staged.insert("device", text(&stage.1));
+    staged.insert("recipients", Value::Array(recipients));
+    let mut call = Object::with_capacity(5);
+    if let Some(root) = root {
+        call.insert("root", text(&Hex::encode(root)));
+    }
+    call.insert(
+        "entries",
+        Value::Array(entries.into_iter().map(Value::Bytes).collect()),
+    );
+    call.insert("wraps", Value::Array(wraps));
+    call.insert("senders", Value::Array(Vec::new()));
+    call.insert("stage", Value::Object(staged));
+    call
+}
+
+fn recipients_of(rows: &[KeyringRecipient]) -> Vec<Recipient> {
+    rows.iter()
+        .filter_map(|each| {
+            Some(Recipient {
+                member: Member {
+                    kind: kind_of(each.kind)?,
+                    key: each.member,
+                },
+                recipient: each.recipient,
+            })
+        })
+        .collect()
 }
 
 /// A record's entries as the store keeps them, the `Key` at `at` naming `recipients`.
@@ -5584,12 +5945,6 @@ impl Bench {
         self.keys.pin();
     }
 
-    /// Whether a membership write naming the audience row `audience` is refused for its size.
-    #[must_use]
-    pub fn crowded(&self, audience: (&str, &str)) -> bool {
-        self.keys.crowded(audience.0, [audience.1, audience.1])
-    }
-
     /// The membership row `member` of `user` in the audience row `audience`, delivered live.
     pub fn deliver(&mut self, audience: (&str, &str), user: &str, member: &str) {
         self.keys.delivered(audience.0, audience.1, user, member);
@@ -5752,9 +6107,56 @@ impl Bench {
         self.keys.reads()
     }
 
-    /// Takes the deployment's answers as a keyring turn does, with no store to keep them in.
+    /// Takes the deployment's answers as a keyring turn does, with no store to keep them in; the
+    /// recipients an entries answer names inline on a `Key` answered after it as that `Key`'s
+    /// recipients read, whole.
     pub fn answer(&mut self, answers: Vec<remote::KeyringAnswer>) -> bool {
-        self.keys.took(answers)
+        let mut answered = Vec::with_capacity(answers.len());
+        for answer in answers {
+            let read = match &answer {
+                remote::KeyringAnswer::Read {
+                    key,
+                    result: Ok(value),
+                } => key
+                    .strip_prefix("entries:")
+                    .map(|root| (root.to_owned(), value.clone())),
+                _ => None,
+            };
+            answered.push(answer);
+            let Some((root, Some(Value::Array(entries)))) =
+                read.map(|(root, value)| (root, value.get("entries").cloned()))
+            else {
+                continue;
+            };
+            for entry in &entries {
+                let (Some(Value::Array(recipients)), Some(bytes)) = (
+                    entry.get("recipients"),
+                    entry.get("bytes").and_then(bytes_of),
+                ) else {
+                    continue;
+                };
+                let mut input = Reader::new(bytes);
+                let Ok(Entry {
+                    body:
+                        seal::layout::Body {
+                            op: Op::Key { id, .. },
+                            ..
+                        },
+                    ..
+                }) = Entry::decode(&mut input)
+                else {
+                    continue;
+                };
+                let mut page = Object::with_capacity(2);
+                page.insert("recipients", Value::Array(recipients.clone()));
+                page.insert("done", Value::Boolean(true));
+                answered.push(remote::KeyringAnswer::Read {
+                    key: format!("recipients:{root}:{}", Hex::encode(&id)),
+                    result: Ok(Value::Object(page)),
+                });
+            }
+        }
+        self.keys.took(answered)
     }
 
     /// `keys.unlock` of `text`: whether its act ended, or the code it was refused.

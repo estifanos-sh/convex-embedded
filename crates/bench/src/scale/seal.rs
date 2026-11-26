@@ -72,6 +72,14 @@ impl Held for Holdings {
             .find(|log| log.digests().contains(tip))
     }
 
+    fn holders(&self, device: &[u8; 32]) -> Vec<Digest> {
+        self.accounts
+            .values()
+            .filter(|log| log.devices().any(|held| held == device))
+            .map(|log| *log.root())
+            .collect()
+    }
+
     fn read(&self, _: &Digest) -> bool {
         true
     }

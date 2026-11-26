@@ -3,7 +3,7 @@ import type { Id, MutationCtx } from "./server";
 import type { Keyring } from "../../../../docs/spec/sync/keys.yaml";
 
 /**
- * Which members a keyring's log holds joined: the seats table keeps one row for each member the
+ * Which members an account's log holds joined: the seats table keeps one row for each member the
  * log names, `joined` while the deployment attributed its `Add`, so the members are one indexed
  * range, never a walk of the log ({@link Keyring}). The range is read once a call and kept as the
  * call moves it, and a member leaving is one delete.
@@ -16,21 +16,6 @@ export class Joined {
   /** The members the keyring holds joined, one range. */
   async members(keyring: Id<"keyrings">): Promise<Set<string>> {
     return new Set((await this.#held(keyring)).keys());
-  }
-
-  /** The seat of `member` while it is joined. */
-  async rowOf(keyring: Id<"keyrings">, member: string): Promise<Id<"seats"> | undefined> {
-    return (await this.#held(keyring)).get(member);
-  }
-
-  /** `member` took the seat `row` joined, once the range is read. */
-  enter(member: string, row: Id<"seats">): void {
-    this.#rows?.set(member, row);
-  }
-
-  /** `member` left. */
-  forget(member: string): void {
-    this.#rows?.delete(member);
   }
 
   /** An `Add` of `member` to an account's log: its seat, taken once. */

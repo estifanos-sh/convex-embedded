@@ -1,76 +1,60 @@
-import type { Keyring } from "../../../../docs/spec/sync/keys.yaml";
-import type { Joined } from "./joined";
+import type { Keyring, Paged } from "../../../../docs/spec/sync/keys.yaml";
 import type { Id, MutationCtx } from "./server";
-
-type Seat = { row: Id<"seats"> | undefined; joined: boolean };
 
 /**
  * Which members an audience's log names: a seat is a member an `Add` or `Root` the log has not
  * removed put there, so every `Add` counts toward {@link Keyring} and a `Remove` takes back
- * exactly what it counted. A seat is read once a call, then kept as the call moves it.
+ * exactly what it counted. Each member's seat is one point read, once a call, then kept as the
+ * call moves it, so a call costs one range for each member it touches, whatever the audience's
+ * size ({@link Paged}).
  */
 export class Named {
-  readonly #seats = new Map<string, Seat>();
+  readonly #seats = new Map<string, Id<"seats"> | undefined>();
 
   constructor(
     private readonly ctx: MutationCtx,
     private readonly keyring: Id<"keyrings">,
-    private readonly joined: Joined,
     private readonly fresh: boolean,
   ) {}
 
   /** An `Add` or `Root` of `member`: whether it names one more. */
   async add(member: string): Promise<boolean> {
-    const seat = await this.#seat(member, false);
-    if (seat.row === undefined) {
-      const row = await this.ctx.db.insert("seats", {
-        keyring: this.keyring,
-        member,
-        joined: true,
-      });
-      this.#seats.set(member, { row, joined: true });
-      this.joined.enter(member, row);
-      return true;
-    }
-    if (!seat.joined) {
-      await this.ctx.db.patch("seats", seat.row, { joined: true });
-      seat.joined = true;
-      this.joined.enter(member, seat.row);
-    }
-    return false;
+    if ((await this.#seat(member)) !== undefined) return false;
+    const row = await this.ctx.db.insert("seats", {
+      keyring: this.keyring,
+      member,
+      joined: true,
+    });
+    this.#seats.set(member, row);
+    return true;
   }
 
   /** Whether the log names `member`. */
   async holds(member: string): Promise<boolean> {
-    return (await this.#seat(member, true)).row !== undefined;
+    return (await this.#seat(member)) !== undefined;
   }
 
   /** A `Remove` of `member`: whether the log named it. */
   async remove(member: string): Promise<boolean> {
-    const seat = await this.#seat(member, true);
-    if (seat.row === undefined) return false;
-    await this.ctx.db.delete("seats", seat.row);
-    if (seat.joined) this.joined.forget(member);
-    this.#seats.set(member, { row: undefined, joined: false });
+    const row = await this.#seat(member);
+    if (row === undefined) return false;
+    await this.ctx.db.delete("seats", row);
+    this.#seats.set(member, undefined);
     return true;
   }
 
-  async #seat(member: string, joinedFirst: boolean): Promise<Seat> {
-    const held = this.#seats.get(member);
-    if (held !== undefined) return held;
-    let seat: Seat = { row: undefined, joined: false };
-    const row = joinedFirst ? await this.joined.rowOf(this.keyring, member) : undefined;
-    if (row !== undefined) seat = { row, joined: true };
-    else if (!this.fresh) {
-      const found = await this.ctx.db
-        .query("seats")
-        .withIndex("by_keyring_and_member", (q) =>
-          q.eq("keyring", this.keyring).eq("member", member),
-        )
-        .first();
-      if (found !== null) seat = { row: found._id, joined: found.joined };
-    }
-    this.#seats.set(member, seat);
-    return seat;
+  async #seat(member: string): Promise<Id<"seats"> | undefined> {
+    if (this.#seats.has(member)) return this.#seats.get(member);
+    const found = this.fresh
+      ? null
+      : await this.ctx.db
+          .query("seats")
+          .withIndex("by_keyring_and_member", (q) =>
+            q.eq("keyring", this.keyring).eq("member", member),
+          )
+          .unique();
+    const row = found?._id;
+    this.#seats.set(member, row);
+    return row;
   }
 }

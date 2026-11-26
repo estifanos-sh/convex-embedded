@@ -1563,6 +1563,15 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           principal: string;
           root?: string;
           senders: Array<{ bytes: ArrayBuffer; key: string; sender: string }>;
+          stage?: {
+            device: string;
+            key: string;
+            recipients: Array<{
+              kind: "device" | "link" | "recovery" | "account";
+              member: string;
+              recipient: ArrayBuffer;
+            }>;
+          };
           wraps: Array<{
             bytes: ArrayBuffer;
             key: string;
@@ -1585,15 +1594,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           via?: string;
         },
         {
-          entries: Array<{
-            at: number;
-            bytes: ArrayBuffer;
-            recipients?: Array<{
-              kind: "device" | "link" | "recovery" | "account";
-              member: string;
-              recipient: ArrayBuffer;
-            }>;
-          }>;
+          entries: Array<{ at: number; bytes: ArrayBuffer }>;
           length: number;
           successor?: string;
         },
@@ -1608,6 +1609,26 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           user?: string;
         },
         Array<string>,
+        Name
+      >;
+      recipients: FunctionReference<
+        "query",
+        "internal",
+        {
+          after: string;
+          count: number;
+          key: string;
+          principal: string;
+          root: string;
+        },
+        {
+          done: boolean;
+          recipients: Array<{
+            kind: "device" | "link" | "recovery" | "account";
+            member: string;
+            recipient: ArrayBuffer;
+          }>;
+        },
         Name
       >;
       senders: FunctionReference<

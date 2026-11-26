@@ -32,11 +32,12 @@ import type {
   Whole,
 } from "../../../../docs/spec/fields/log.yaml";
 import type { Unwritten } from "../../../../docs/spec/fields/kinds.yaml";
-import type { Appended, Retained, Succeeded } from "../../../../docs/spec/sync/keys.yaml";
+import type { Appended, Retained, Staged, Succeeded } from "../../../../docs/spec/sync/keys.yaml";
 import type { Members, Signed } from "../../../../docs/spec/sync/peers.yaml";
 import { recipientValidator } from "./keyring";
+import { stagingStateValidator } from "./staged";
 
-/** {@link Protocol}, {@link Cursor}, {@link Root}, {@link Paged}, {@link Keyed}, {@link Whole}, {@link Rendered}, {@link Shown}, {@link Unwritten}, {@link Control}, {@link Fence}, {@link Counter}, {@link Clock}, {@link Bound}, {@link Resend}, {@link Carried}, {@link Appended}, {@link Retained}, {@link Succeeded}, {@link Members}, {@link Signed}, {@link Retired} */
+/** {@link Protocol}, {@link Cursor}, {@link Root}, {@link Paged}, {@link Keyed}, {@link Whole}, {@link Rendered}, {@link Shown}, {@link Unwritten}, {@link Control}, {@link Fence}, {@link Counter}, {@link Clock}, {@link Bound}, {@link Resend}, {@link Carried}, {@link Appended}, {@link Retained}, {@link Staged}, {@link Succeeded}, {@link Members}, {@link Signed}, {@link Retired} */
 export default defineSchema({
   fieldLog: defineTable({
     field: v.string(),
@@ -430,10 +431,12 @@ export default defineSchema({
   /**
    * A keyring's head ({@link Appended}): its root entry's digest, the name the root gives it (an
    * account's user, an audience's table and row), its tip's digest and length, and its newest
-   * generation's id, the one its wraps are held for ({@link Retained}), and the audience root
-   * that succeeds it ({@link Succeeded}). An audience's `members` counts the `Root` and the `Add`s
-   * it admitted less the `Remove`s of members it held ({@link Bounded}). Digests and ids are
-   * lowercase hex.
+   * generation's id, the one its wraps are held for ({@link Retained}); an audience's root names
+   * the root it `succeeds`, and the root that succeeds it once that root's first `Key` lands
+   * ({@link Succeeded}), and a root another's first `Key` outran is `reaped`. An audience's
+   * `members` counts the `Root` and the `Add`s it admitted less the `Remove`s of members it held,
+   * which a `Key` checks its staged wraps against ({@link Staged}). Digests and ids are lowercase
+   * hex.
    */
   keyrings: defineTable({
     root: v.string(),
@@ -444,6 +447,8 @@ export default defineSchema({
     length: v.number(),
     key: v.optional(v.string()),
     successor: v.optional(v.string()),
+    succeeds: v.optional(v.string()),
+    reaped: v.optional(v.literal(true)),
     members: v.optional(v.number()),
   })
     .index("by_root", ["root"])
@@ -451,8 +456,8 @@ export default defineSchema({
     .index("by_table_and_row_and_successor", ["table", "row", "successor"]),
   /**
    * A keyring's entries in log order, each its frozen bytes beside what the deployment read of
-   * them: the member a `Root`, `Add` or `Remove` names, and a `Key`'s generation id with the
-   * recipients its members commitment covers ({@link Retained}).
+   * them: the member a `Root`, `Add` or `Remove` names, and a `Key`'s generation id
+   * ({@link Retained}).
    */
   entries: defineTable({
     keyring: v.id("keyrings"),
@@ -460,11 +465,36 @@ export default defineSchema({
     bytes: v.bytes(),
     member: v.optional(v.string()),
     key: v.optional(v.string()),
-    recipients: v.optional(v.array(recipientValidator)),
   })
     .index("by_keyring_and_at", ["keyring", "at"])
     .index("by_keyring_and_member_and_at", ["keyring", "member", "at"])
     .index("by_keyring_and_key", ["keyring", "key"]),
+  /**
+   * The recipients an audience `Key`'s members commitment covers that the generation before it
+   * did not: each member whose account generation differs from the one that generation wraps it
+   * at, or who is new since it, by the member's key ({@link Retained}).
+   */
+  recipients: defineTable({
+    keyring: v.id("keyrings"),
+    key: v.string(),
+    ...recipientValidator.fields,
+  }).index("by_keyring_and_key_and_member", ["keyring", "key", "member"]),
+  /**
+   * A generation one device stages on an audience before its `Key` ({@link Staged}): the device
+   * and the account it signs for, how many members' wraps it filed, and whether it is still
+   * `live`, `keyed` by its `Key`, `superseded` by the next, `reaped` by another's `Key`, or
+   * `tainted` by the `Remove` of a member it wrapped.
+   */
+  stagings: defineTable({
+    keyring: v.id("keyrings"),
+    key: v.string(),
+    device: v.string(),
+    account: v.string(),
+    staged: v.number(),
+    state: stagingStateValidator,
+  })
+    .index("by_keyring_and_key", ["keyring", "key"])
+    .index("by_keyring_and_state", ["keyring", "state"]),
   /**
    * The members a keyring's log names, one row each, `joined` while the deployment attributed the
    * `Add` that put it there ({@link Appended}); a `Remove` deletes the row.

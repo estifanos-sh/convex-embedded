@@ -725,6 +725,7 @@ impl Keys {
                 owed: Vec::new(),
                 rekeyed: None,
                 rekeys: false,
+                staging: None,
             });
         }
         Ok(appended)

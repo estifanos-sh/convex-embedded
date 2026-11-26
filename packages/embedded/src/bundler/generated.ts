@@ -259,7 +259,9 @@ import { Keyrings } from "@estifanos-sh/convex-embedded/internal/keyrings";
 
 import { components } from "${mount.specifier(keyrings)}";
 
-export const { append, entries, wrap, senders, find } = new Keyrings(${mount.reference});
+const keyrings = new Keyrings(${mount.reference});
+
+export const { append, entries, recipients, wrap, senders, find } = keyrings;
 `,
     );
     sources.set(

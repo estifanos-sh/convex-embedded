@@ -2,11 +2,12 @@ import { v, type Infer } from "convex/values";
 
 import { Hasher, Hex } from "../lib/digest";
 import { Domain } from "../lib/domain";
-import { EmbeddedError, hostedError, inadmissible } from "../lib/error";
-import { LIMITS } from "../lib/limits";
+import { EmbeddedError, hostedError } from "../lib/error";
 import { Reader } from "../lib/reader";
 import { Joined } from "./joined";
 import { Named } from "./named";
+import { Reaper } from "./reaper";
+import { Staged } from "./staged";
 import {
   type Anchor,
   type Entry,
@@ -20,9 +21,10 @@ import type {
   Anchored,
   Appended,
   Attributed,
-  Bounded,
   Keyring as Log,
+  Paged,
   Retained,
+  Staged as Staging,
   Strict,
   Succeeded,
 } from "../../../../docs/spec/sync/keys.yaml";
@@ -45,32 +47,43 @@ export const wrapValidator = v.object({
   bytes: v.bytes(),
 });
 export const senderValidator = v.object({ key: v.string(), sender: v.string(), bytes: v.bytes() });
+/**
+ * A page of an audience generation's staging ({@link Staging}): its id, the device staging it,
+ * and the recipients its `Key`'s members commitment covers that the generation before it did not.
+ */
+export const stageValidator = v.object({
+  key: v.string(),
+  device: v.string(),
+  recipients: v.array(recipientValidator),
+});
 /** What a device appends in one call. */
 export const appendedValidator = v.object({
   root: v.optional(v.string()),
   entries: v.array(v.bytes()),
   wraps: v.array(wrapValidator),
   senders: v.array(senderValidator),
+  stage: v.optional(stageValidator),
 });
 export const appendValidator = v.object({ principal: v.string(), ...appendedValidator.fields });
 export const headValidator = v.object({ root: v.string(), head: v.string(), length: v.number() });
-export const entryValidator = v.object({
-  at: v.number(),
-  bytes: v.bytes(),
-  recipients: v.optional(v.array(recipientValidator)),
-});
+export const entryValidator = v.object({ at: v.number(), bytes: v.bytes() });
 /** A read of a keyring's entries: its length, the entries read, and the root succeeding it. */
 export const entriesValidator = v.object({
   length: v.number(),
   entries: v.array(entryValidator),
   successor: v.optional(v.string()),
 });
+/** A page of a generation's recipients from the member `after`, and whether it ends them. */
+export const recipientsValidator = v.object({
+  recipients: v.array(recipientValidator),
+  done: v.boolean(),
+});
 
 type Append = Infer<typeof appendValidator>;
 type Head = Doc<"keyrings">;
 /**
  * What one append wrote or read that its later checks would read again: each member its entries
- * moved, whether joined; the members the keyring held joined, read as one range the first time a
+ * moved, whether joined; an account log's joined members, read as one range the first time a
  * member the call did not move is asked of; whether each signer of an audience's entries signs for
  * the caller, read from account logs the call does not write; the generations it keys; the members
  * it filed a wrap of the newest to.
@@ -113,8 +126,9 @@ export class Keyrings {
   constructor(private readonly ctx: QueryCtx) {}
 
   /**
-   * {@link Appended}: one call's entries, wraps and sender records, all of them or none, an
-   * audience's members counted against {@link Bounded}.
+   * {@link Appended}: one call's entries, wraps, sender records and staging page, all of them or
+   * none. An audience's generation lands only through its staging ({@link Staging}), and each
+   * member a call touches costs one point read, whatever the audience's size ({@link Paged}).
    */
   async append(ctx: MutationCtx, call: Append): Promise<Infer<typeof headValidator>> {
     const entries = call.entries.map((bytes) => Keyrings.#entry(bytes));
@@ -128,6 +142,8 @@ export class Keyrings {
       : await this.#member(call.principal, call.root);
     if (rooting && head.root !== first.digest)
       return { root: head.root, head: head.head, length: head.length };
+    if (head.reaped === true)
+      throw refused(`keyring ${head.root} was outrun by another root of its row`);
     if (!rooting && head.successor !== undefined && entries.length > 0)
       throw refused(`keyring ${head.root} is succeeded by ${head.successor}`);
     if (
@@ -138,17 +154,16 @@ export class Keyrings {
     let { length, key } = head;
     let members = head.members ?? 0;
     let tip = head.head;
+    const audience = head.user === undefined;
     const superseded = new Set<string>();
     const unwrapped: Array<{ key: string; member: string }> = [];
     const joined = new Joined(ctx);
-    const named = new Named(ctx, head._id, joined, rooting);
+    const named = new Named(ctx, head._id, rooting);
+    const staged = new Staged(ctx, head, named);
+    const outrun: Array<Id<"keyrings">> = [];
     const deferred = new Map<string, string | undefined>();
     const readded = Keyrings.#readded(entries);
-    const release = async (member: string, held: string | undefined) => {
-      if (await named.remove(member)) members -= 1;
-      if (held !== undefined) unwrapped.push({ key: held, member });
-      known.members.set(member, false);
-    };
+    let keyed: string | undefined;
     const known: Known = {
       members: new Map(),
       joined: undefined,
@@ -157,15 +172,20 @@ export class Keyrings {
       fresh: new Set(),
       wrapped: new Set(),
     };
+    const release = async (member: string, held: string | undefined) => {
+      if (await named.remove(member)) {
+        members -= 1;
+        await staged.removed(member);
+      }
+      if (held !== undefined) unwrapped.push({ key: held, member });
+      known.members.set(member, false);
+    };
     for (const { entry, bytes, digest } of entries) {
       if (Hex.encode(entry.body.prev) !== tip)
         throw refused(`an entry whose prev is not the head of keyring ${head.root}`);
       const { op } = entry.body;
       if (op.op === "named") throw refused("a `Named` entry, which no device writes");
-      if (
-        (op.op === "linked" || op.op === "labeled" || op.op === "reset") &&
-        head.user === undefined
-      )
+      if ((op.op === "linked" || op.op === "labeled" || op.op === "reset") && audience)
         throw refused(`a \`${op.op}\` entry in an audience, which only an account's log holds`);
       if (op.op === "succeeds" && length !== 1)
         throw refused("a `Succeeds` entry that is not its keyring's second");
@@ -177,7 +197,6 @@ export class Keyrings {
             : op.op === "reset"
               ? op.keep
               : undefined;
-      const audience = head.user === undefined;
       if (audience !== (entry.body.anchor !== undefined))
         throw refused(
           audience ? "an audience entry with no anchor" : "an account entry with an anchor",
@@ -196,28 +215,13 @@ export class Keyrings {
       if (hex !== undefined && audience && (op.op === "root" || op.op === "add")) {
         if (deferred.delete(hex)) known.members.set(hex, true);
         else {
-          if (deferred.has(hex)) {
-            await release(hex, deferred.get(hex));
-            deferred.delete(hex);
-          }
           fields = { member: hex };
-          if (await named.add(hex)) {
-            members += 1;
-            if (members > LIMITS.audienceMembers)
-              throw inadmissible(
-                "limitExceeded",
-                `an audience of more than ${LIMITS.audienceMembers} members`,
-              );
-          }
+          if (await named.add(hex)) members += 1;
           known.members.set(hex, true);
         }
       } else if (hex !== undefined && audience && op.op === "remove") {
         if (readded.has(hex) && (await named.holds(hex))) deferred.set(hex, key);
-        else {
-          if (await named.remove(hex)) members -= 1;
-          if (key !== undefined) unwrapped.push({ key, member: hex });
-          known.members.set(hex, false);
-        }
+        else await release(hex, key);
       } else if (hex !== undefined) {
         if (op.op === "reset") {
           await joined.dismiss(head._id, entry.body.signer);
@@ -231,6 +235,21 @@ export class Keyrings {
         fields = { member: hex };
       }
       const generation = op.op === "key" ? Hex.encode(op.id) : undefined;
+      if (generation !== undefined && audience) {
+        for (const [removed, held] of deferred) await release(removed, held);
+        deferred.clear();
+        if (key === undefined) outrun.push(...(await this.#first(ctx, head)));
+        await staged.key(
+          generation,
+          Hex.encode(entry.body.signer),
+          signs.root,
+          call.wraps.filter((wrap) => wrap.key === generation),
+          call.stage?.key === generation ? call.stage.recipients : [],
+          members,
+          key,
+        );
+        keyed = generation;
+      }
       if (generation !== undefined) known.fresh.add(generation);
       if (generation !== undefined && key !== undefined) superseded.add(key);
       await ctx.db.insert("entries", {
@@ -238,46 +257,113 @@ export class Keyrings {
         at: length,
         bytes,
         ...fields,
-        ...(generation === undefined
-          ? {}
-          : {
-              key: generation,
-              recipients: (await this.#present(head, generation, call.wraps, known, joined)).map(
-                ({ kind, member, recipient }) => ({ kind, member, recipient }),
-              ),
-            }),
+        ...(generation === undefined ? {} : { key: generation }),
       });
       key = generation ?? key;
       tip = digest;
       length += 1;
     }
     for (const [member, held] of deferred) await release(member, held);
-    const filed = new Map<string, Map<string, Id<"wraps">>>();
     for (const { key: held, member } of unwrapped) {
       if (superseded.has(held) || known.fresh.has(held)) continue;
-      const rows = filed.get(held) ?? (await this.#filed(ctx, head._id, held));
-      filed.set(held, rows);
-      const wrap = rows.get(member);
-      if (wrap !== undefined) await ctx.db.delete("wraps", wrap);
+      const wrap = await ctx.db
+        .query("wraps")
+        .withIndex("by_keyring_and_key_and_member", (q) =>
+          q.eq("keyring", head._id).eq("key", held).eq("member", member),
+        )
+        .unique();
+      if (wrap !== null) await ctx.db.delete("wraps", wrap._id);
     }
-    for (const old of superseded) await this.#drop(ctx, head._id, old);
-    for (const wrap of await this.#present(head, key, call.wraps, known, joined))
-      await this.#wrap(ctx, head, key, wrap, known);
+    if (audience) {
+      const staging = keyed === undefined ? call.stage : undefined;
+      for (const wrap of call.wraps) {
+        if (wrap.key === keyed || wrap.key === staging?.key) continue;
+        if (await named.holds(wrap.member)) await this.#wrap(ctx, head, key, wrap, known);
+      }
+      if (staging !== undefined)
+        await this.#stage(head, call, staging, { known, joined, named, staged });
+    } else {
+      if (call.stage !== undefined) throw refused("a staging of an account's log");
+      for (const old of superseded) await this.#drop(ctx, head._id, old);
+      for (const wrap of await this.#present(head, key, call.wraps, known, joined))
+        await this.#wrap(ctx, head, key, wrap, known);
+    }
     for (const sender of call.senders) await this.#sender(ctx, head._id, sender);
     if (entries.length > 0)
       await ctx.db.patch("keyrings", head._id, {
         head: tip,
         length,
         ...(key === undefined ? {} : { key }),
-        ...(head.user === undefined ? { members } : {}),
+        ...(audience ? { members } : {}),
       });
+    const reaper = new Reaper(ctx);
+    if (staged.reaping) await reaper.start(head._id);
+    for (const each of outrun) await reaper.start(each);
     return { root: head.root, head: tip, length };
   }
 
+  /** {@link Staging}: a staging page of the generation `stage` names, by a device of the caller's. */
+  async #stage(
+    head: Head,
+    call: Append,
+    stage: Infer<typeof stageValidator>,
+    held: { known: Known; joined: Joined; named: Named; staged: Staged },
+  ): Promise<void> {
+    const device = Hex.decode(stage.device);
+    const signs =
+      device?.length === 32
+        ? await this.#signs(head, call.principal, device, held.known, held.joined)
+        : undefined;
+    if (signs === undefined)
+      throw refused(`a staging of keyring ${head.root} by no device the caller signs as`);
+    await held.staged.stage(
+      stage.key,
+      stage.device,
+      signs.root,
+      call.wraps.filter((wrap) => wrap.key === stage.key),
+      stage.recipients,
+    );
+  }
+
   /**
-   * {@link Retained}: the wraps of `key` to members the log holds at this place, the entries
-   * before it in the call already written, those `known` read from the call itself; a wrap to
-   * anyone else is filed nowhere.
+   * {@link Succeeded}: an audience root's first `Key`. A successor's names it the successor of the
+   * root it succeeds, while none has been named; a row's first root lands while no other root of
+   * the row is keyed; and every other unkeyed root of its place is outrun, its rows reaped.
+   */
+  async #first(ctx: MutationCtx, head: Head): Promise<Array<Id<"keyrings">>> {
+    const { table, row } = head;
+    if (table === undefined || row === undefined) return [];
+    if (head.succeeds === undefined) {
+      if ((await this.#newest(ctx, table, row)) !== null)
+        throw refused(`row ${row} of ${table} has a keyring`);
+    } else {
+      const succeeded = await this.#head(head.succeeds);
+      if (succeeded === null) throw refused(`no keyring ${head.succeeds} to succeed`);
+      if (succeeded.successor !== undefined)
+        throw refused(`keyring ${succeeded.root} is succeeded by ${succeeded.successor}`);
+      await ctx.db.patch("keyrings", succeeded._id, { successor: head.root });
+    }
+    const others = await ctx.db
+      .query("keyrings")
+      .withIndex("by_table_and_row_and_successor", (q) =>
+        q.eq("table", table).eq("row", row).eq("successor", undefined),
+      )
+      .collect();
+    const outrun = others.filter(
+      (other) =>
+        other._id !== head._id &&
+        other.key === undefined &&
+        other.reaped !== true &&
+        other.succeeds === head.succeeds,
+    );
+    for (const other of outrun) await ctx.db.patch("keyrings", other._id, { reaped: true });
+    return outrun.map((other) => other._id);
+  }
+
+  /**
+   * {@link Retained}: the wraps of `key` to members an account's log holds at this place, the
+   * entries before it in the call already written, those `known` read from the call itself; a
+   * wrap to anyone else is filed nowhere.
    */
   async #present(
     head: Head,
@@ -300,23 +386,6 @@ export class Keyrings {
   }
 
   /**
-   * {@link Retained}: the wraps of a generation, one range whatever the members removed from it,
-   * so each wrap that goes costs its delete alone ({@link Bounded}).
-   */
-  async #filed(
-    ctx: MutationCtx,
-    keyring: Id<"keyrings">,
-    key: string,
-  ): Promise<Map<string, Id<"wraps">>> {
-    const rows = new Map<string, Id<"wraps">>();
-    for await (const wrap of ctx.db
-      .query("wraps")
-      .withIndex("by_keyring_and_key_and_member", (q) => q.eq("keyring", keyring).eq("key", key)))
-      rows.set(wrap.member, wrap._id);
-    return rows;
-  }
-
-  /**
    * {@link Appended}: a keyring's entries from `from`, at most `count` of them; another user's
    * account log only `via` an audience the caller is a member of and that names the account.
    */
@@ -335,11 +404,38 @@ export class Keyrings {
     return {
       length: head.length,
       ...(head.successor === undefined ? {} : { successor: head.successor }),
-      entries: rows.map(({ at, bytes, recipients }) => ({
-        at,
-        bytes,
-        ...(recipients === undefined ? {} : { recipients }),
-      })),
+      entries: rows.map(({ at, bytes }) => ({ at, bytes })),
+    };
+  }
+
+  /**
+   * {@link Retained}: the recipients the `Key` of `key` filed beside its members commitment, from
+   * the member `after`, at most `count`, to a member, and only for a generation the log holds.
+   */
+  async recipients(
+    principal: string,
+    root: string,
+    key: string,
+    after: string,
+    count: number,
+  ): Promise<Infer<typeof recipientsValidator>> {
+    const head = await this.#member(principal, root);
+    const logged = await this.ctx.db
+      .query("entries")
+      .withIndex("by_keyring_and_key", (q) => q.eq("keyring", head._id).eq("key", key))
+      .first();
+    if (logged === null) throw refused(`no generation ${key} in keyring ${root}`);
+    const rows = await this.ctx.db
+      .query("recipients")
+      .withIndex("by_keyring_and_key_and_member", (q) =>
+        q.eq("keyring", head._id).eq("key", key).gt("member", after),
+      )
+      .take(count + 1);
+    return {
+      recipients: rows
+        .slice(0, count)
+        .map(({ kind, member, recipient }) => ({ kind, member, recipient })),
+      done: rows.length <= count,
     };
   }
 
@@ -403,22 +499,25 @@ export class Keyrings {
   }
 
   /**
-   * {@link Succeeded}: the audience root naming a row that no other succeeds, read by its index,
-   * whatever the length of the row's succession.
+   * {@link Succeeded}: the keyed audience root naming a row that no other succeeds, read by its
+   * index whatever the length of the row's succession, beside the few roots whose first `Key` is
+   * still being staged.
    */
   async #newest(ctx: QueryCtx, table: string, row: string): Promise<Head | null> {
-    return await ctx.db
+    for await (const head of ctx.db
       .query("keyrings")
       .withIndex("by_table_and_row_and_successor", (q) =>
         q.eq("table", table).eq("row", row).eq("successor", undefined),
-      )
-      .first();
+      ))
+      if (head.key !== undefined && head.reaped !== true) return head;
+    return null;
   }
 
   /**
    * A root entry's keyring, new: an account's by the user it names, an audience's by a member, a
-   * row's second only as the successor of its newest; a successor of one already succeeded
-   * answers the newest, written nothing ({@link Succeeded}).
+   * row's root past a keyed one only as the successor of its newest, named so only by its first
+   * `Key`; a successor of one already succeeded answers the newest, written nothing
+   * ({@link Succeeded}).
    */
   async #root(ctx: MutationCtx, call: Append, entry: Entry, digest: string): Promise<Head> {
     const { op, prev } = entry.body;
@@ -428,6 +527,7 @@ export class Keyrings {
       throw refused(`a root that is not ${call.root}`);
     if ((await this.#head(root)) !== null) throw refused(`keyring ${root} exists`);
     const { name, member } = op;
+    let succeeds: string | undefined;
     if (name.kind === "account") {
       if (name.user !== call.principal) throw refused("an account root naming another user");
     } else {
@@ -435,26 +535,34 @@ export class Keyrings {
         throw refused("an audience root naming no account of the caller");
       const newest = await this.#newest(ctx, name.table, name.row);
       if (newest !== null) {
-        const succeeds = call.entries[1];
-        const op = succeeds === undefined ? undefined : Keyrings.#entry(succeeds).entry.body.op;
+        const second = call.entries[1];
+        const op = second === undefined ? undefined : Keyrings.#entry(second).entry.body.op;
         if (op?.op !== "succeeds") throw refused(`row ${name.row} of ${name.table} has a keyring`);
         const named = Hex.encode(op.root);
         if (named !== newest.root) {
-          const succeeded = await this.#head(named);
-          if (succeeded?.table !== name.table || succeeded.row !== name.row)
+          const other = await this.#head(named);
+          if (other?.table !== name.table || other.row !== name.row)
             throw refused(`a successor of ${named}, which names another row`);
           return newest;
         }
         if (!(await this.#joined(call.principal, newest)))
           throw refused(`keyring ${newest.root} does not name the caller a member`);
-        await ctx.db.patch("keyrings", newest._id, { successor: root });
+        succeeds = newest.root;
+      } else if (call.entries[1] !== undefined) {
+        const op = Keyrings.#entry(call.entries[1]).entry.body.op;
+        if (op.op === "succeeds") throw refused(`a successor of no keyed root of row ${name.row}`);
       }
     }
     const id = await ctx.db.insert("keyrings", {
       root,
       ...(name.kind === "account"
         ? { user: name.user }
-        : { table: name.table, row: name.row, members: 0 }),
+        : {
+            table: name.table,
+            row: name.row,
+            members: 0,
+            ...(succeeds === undefined ? {} : { succeeds }),
+          }),
       head: ZERO,
       length: 0,
     });

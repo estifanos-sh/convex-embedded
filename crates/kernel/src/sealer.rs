@@ -723,20 +723,6 @@ impl Sealer {
             .map(|readers| [readers.field.clone(), readers.audience.clone()])
     }
 
-    /// docs/spec/sync/keys.yaml, Bounded: whether the audience row `audience` of the membership
-    /// table `table`'s audience table already holds the most members.
-    pub(crate) fn crowded(&self, table: &str, audience: &str) -> bool {
-        let (Some(readers), Some(keys), Some(store)) = (
-            self.readers.get(table),
-            self.keys.as_ref(),
-            self.store.as_ref(),
-        ) else {
-            return false;
-        };
-        let row = hosted(store, &readers.table, audience).unwrap_or_else(|| audience.to_owned());
-        keys.crowded(&readers.table, [audience, &row])
-    }
-
     /// Whether this device holds no keys to owe a membership's `Add` or `Remove` to, so a write to
     /// a membership table waits (docs/spec/sync/keys.yaml, Added).
     pub(crate) fn keyless(&self) -> bool {

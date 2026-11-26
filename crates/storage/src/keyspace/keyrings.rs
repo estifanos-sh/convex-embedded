@@ -23,10 +23,10 @@
 //!   row `member` of the membership table `members` named as this device last held it, so a delete
 //!   delivered after a restart still names its user;
 //! - proposed: `[Keyrings][8][principal][root]` → this device's append to the audience log `root`
-//!   the deployment has not answered, as it sent it, each of its entries' recipients, and the owes
-//!   it settles: sent
-//!   again at the next open, so a restart signs nothing else on that tip (docs/spec/sync/keys.yaml,
-//!   Succeeded).
+//!   the deployment has not answered, as it sent it, each of its entries' recipients, the owes it
+//!   settles, and each page staging its generation ahead of it: sent again, pages first, at the
+//!   next open, so a restart signs nothing else on that tip (docs/spec/sync/keys.yaml, Succeeded
+//!   and Paged).
 //!
 //! No key a wrap or a sender record holds is kept opened: the device unwraps them under its own
 //! key at each open, so a store copied without its slot opens nothing.
@@ -137,14 +137,16 @@ pub struct KeyringMember {
 }
 
 /// This device's unanswered append to the audience log `root`: its arguments as it sent them,
-/// value-encoded, its entries with the recipients a `Key` among them names, and the owes it
-/// settles once ordered.
+/// value-encoded, its entries with the recipients a `Key` among them names, the owes it settles
+/// once ordered, and the arguments of each page staging its `Key`'s generation ahead of it, in the
+/// order they are sent (docs/spec/sync/keys.yaml, Paged).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KeyringProposed {
     pub root: [u8; 32],
     pub append: Vec<u8>,
     pub entries: Vec<KeyringEntry>,
     pub owed: Vec<KeyringOwed>,
+    pub staged: Vec<Vec<u8>>,
 }
 
 /// Everything a principal's partition holds of its keyrings: each log in entry order, by root.
@@ -374,6 +376,10 @@ impl Keys<'_> {
                 .int(i64::try_from(owed.at).unwrap_or(i64::MAX))
                 .int(i64::from(owed.settled));
         }
+        record = record.count(proposed.staged.len());
+        for page in &proposed.staged {
+            record = record.bytes(page);
+        }
         self.write(key, record.into_bytes());
     }
 
@@ -525,11 +531,17 @@ impl Keys<'_> {
                     settled: values.int()? != 0,
                 });
             }
+            let count = values.count()?;
+            let mut staged = Vec::with_capacity(count);
+            for _ in 0..count {
+                staged.push(values.bytes()?.to_vec());
+            }
             held.proposed.push(KeyringProposed {
                 root,
                 append,
                 entries,
                 owed,
+                staged,
             });
             Ok(())
         })

@@ -20,12 +20,18 @@ pub struct Recipient {
     pub recipient: [u8; 32],
 }
 
-/// What a verifier holds beside the log it verifies: the account logs it has verified, by root
-/// and by each entry's digest, the recipients each key was wrapped to, by the key's id, in member
-/// order, and whether each account log is read to the length the deployment last answered.
+/// What a verifier holds beside the log it verifies: the account logs it has verified, by root,
+/// by each entry's digest and by each device they ever held, the recipients each audience key
+/// filed past the generation before it, by the key's id, in member order, once read whole, and
+/// whether each account log is read to the length the deployment last answered.
 pub trait Held {
     fn account(&self, root: &Digest) -> Option<&Log>;
+    /// A `Key`'s recipients that differ from the generation before it, once read whole: none
+    /// while unread or only partly read, which the `Key` waits on (docs/spec/sync/keys.yaml,
+    /// Staged).
     fn recipients(&self, key: &[u8; KEY_ID]) -> Option<&[Recipient]>;
+    /// The account logs that ever held `device`, found without a walk of every member.
+    fn holders(&self, device: &[u8; 32]) -> Vec<Digest>;
     /// The account log holding the entry whose digest is `tip`.
     fn anchored(&self, tip: &Digest) -> Option<&Log>;
     /// Whether `root`'s log is held as far as the deployment last answered it, so an entry it
@@ -71,13 +77,12 @@ impl Generation {
         if let Some(account) = self.signers.get(signer) {
             return Some(*account);
         }
-        self.accounts
-            .iter()
-            .find(|(account, recipient)| {
+        held.holders(signer).into_iter().find(|account| {
+            self.accounts.get(account).is_some_and(|recipient| {
                 wrapped_at(held, account, recipient)
                     .is_some_and(|generation| generation.signers.contains_key(signer))
             })
-            .map(|(account, _)| *account)
+        })
     }
 
     fn admits(&self, held: &dyn Held, signer: &[u8; 32]) -> bool {
@@ -204,6 +209,9 @@ pub struct Log {
     removers: BTreeMap<[u8; 32], ([u8; 32], Digest)>,
     /// Each member an audience removed, last: the `Remove`'s place.
     removals: BTreeMap<Digest, u64>,
+    /// The members an audience removed past its newest `Key` and not added since, whom no
+    /// generation is re-keyed past yet (docs/spec/sync/keys.yaml, Generation).
+    removing: BTreeSet<Digest>,
     /// The log an audience succeeds, at the length and tip its creator verified it to
     /// (docs/spec/sync/keys.yaml, Succeeded).
     succeeds: Option<(Digest, u32, Digest)>,
@@ -299,6 +307,7 @@ impl Log {
             adders: BTreeMap::new(),
             removers: BTreeMap::new(),
             removals: BTreeMap::new(),
+            removing: BTreeSet::new(),
             succeeds: None,
             coded: None,
             labels: BTreeMap::new(),
@@ -603,6 +612,7 @@ impl Log {
                 };
                 self.add(member)?;
                 self.removers.remove(&member.key);
+                self.removing.remove(&member.key);
                 match account {
                     Some(by) => {
                         self.admissions.insert(member.key, (by, self.length));
@@ -621,6 +631,9 @@ impl Log {
                     self.removers.insert(member.key, (signer, by));
                 }
                 self.removals.insert(member.key, self.length);
+                if !self.generations.is_empty() {
+                    self.removing.insert(member.key);
+                }
             }
             Op::Key {
                 id,
@@ -659,9 +672,11 @@ impl Log {
         Ok(())
     }
 
-    /// An audience's `Key`: a fresh generation wrapped to every member account, its recipients
-    /// committed to, its signer's own account at a generation no newer than the anchor; the first
-    /// admits every entry before it.
+    /// An audience's `Key`: a fresh generation wrapped to every member account, its signer's own
+    /// account at a generation no newer than the anchor; the first admits every entry before it.
+    /// Its recipients are the generation before it's, each member's as it then stood, but those its
+    /// filed recipients name afresh, every member new since among them, so a device reads what
+    /// changed alone and the commitment covers the whole list (docs/spec/sync/keys.yaml, Staged).
     fn rekey(
         &mut self,
         held: &dyn Held,
@@ -672,34 +687,58 @@ impl Log {
         let (id, recipient, members) = key;
         self.linked(prev)?;
         self.fresh(id, recipient)?;
-        let recipients = held
-            .recipients(id)
-            .ok_or_else(|| SealError::unadmitted("a key whose recipients are not held"))?;
+        let filed = held.recipients(id).ok_or_else(|| SealError::unread(*id))?;
+        let before = self
+            .generations
+            .last()
+            .map(|generation| &generation.accounts);
         let mut commitment = Hasher::new(Domain::SEAL_MEMBERS);
         let mut generation = Generation::new(*id, *recipient, 0, prev.cloned());
-        let mut counted = 0;
+        let mut rows = filed.iter().peekable();
         let mut last: Option<&Recipient> = None;
-        for each in recipients {
-            if last.is_some_and(|last| order(last) >= order(each)) {
-                return Err(SealError::malformed("recipients out of order"));
-            }
-            last = Some(each);
-            if self.members.get(&each.member.key) != Some(&Kind::Account)
-                || each.member.kind != Kind::Account
-            {
+        for (account, kind) in &self.members {
+            if *kind != Kind::Account {
                 continue;
             }
-            let at = wrapped(held, &each.member.key, &each.recipient)?;
-            counted += 1;
-            commit(&mut commitment, each);
-            generation.wrap(&each.member.key, &each.recipient, at);
+            while let Some(row) = rows.next_if(|row| row.member.key < *account) {
+                if last.is_some_and(|last| order(last) >= order(row)) {
+                    return Err(SealError::malformed("recipients out of order"));
+                }
+                last = Some(row);
+            }
+            let named = rows.next_if(|row| row.member.key == *account);
+            if let Some(row) = named {
+                if last.is_some_and(|last| order(last) >= order(row)) {
+                    return Err(SealError::malformed("recipients out of order"));
+                }
+                last = Some(row);
+            }
+            let public = match named.filter(|row| row.member.kind == Kind::Account) {
+                Some(row) => row.recipient,
+                None => *before
+                    .and_then(|before| before.get(account))
+                    .ok_or_else(|| SealError::forged("a key's members"))?,
+            };
+            let at = wrapped(held, account, &public)?;
+            commit(
+                &mut commitment,
+                &Recipient {
+                    member: Member {
+                        kind: Kind::Account,
+                        key: *account,
+                    },
+                    recipient: public,
+                },
+            );
+            generation.wrap(account, &public, at);
         }
-        let accounts = self
-            .members
-            .values()
-            .filter(|kind| **kind == Kind::Account)
-            .count();
-        if counted != accounts || commitment.finish() != *members {
+        for row in rows {
+            if last.is_some_and(|last| order(last) >= order(row)) {
+                return Err(SealError::malformed("recipients out of order"));
+            }
+            last = Some(row);
+        }
+        if commitment.finish() != *members {
             return Err(SealError::forged("a key's members"));
         }
         let (by, anchor, account) = signed;
@@ -717,6 +756,7 @@ impl Log {
         if self.generations.is_empty() {
             self.first(&mut generation, held, (by, anchor))?;
         }
+        self.removing.clear();
         self.push(generation);
         Ok(())
     }
@@ -909,6 +949,25 @@ impl Log {
     #[must_use]
     pub fn signs_for(&self, held: &dyn Held, signer: &[u8; 32]) -> Option<Digest> {
         self.generations.last()?.account(held, signer)
+    }
+
+    /// Whether this audience removed a member past its newest `Key` whom no generation is re-keyed
+    /// past yet, so nothing seals to it until one is (docs/spec/sync/keys.yaml, Generation).
+    #[must_use]
+    pub fn removing(&self) -> bool {
+        !self.removing.is_empty()
+    }
+
+    /// The recipient the newest generation wraps each member account at, which a fresh one files
+    /// only where it differs (docs/spec/sync/keys.yaml, Staged).
+    #[must_use]
+    pub fn wrapped(&self, account: &Digest) -> Option<&[u8; 32]> {
+        self.generations.last()?.accounts.get(account)
+    }
+
+    /// Every device this account's log ever held.
+    pub fn devices(&self) -> impl Iterator<Item = &[u8; 32]> + '_ {
+        self.tenure.keys()
     }
 
     /// The place of this audience's last `Remove` of `member`.

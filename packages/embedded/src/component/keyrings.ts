@@ -6,8 +6,10 @@ import {
   entriesValidator,
   headValidator,
   recipientValidator,
+  recipientsValidator,
 } from "./keyring";
-import { mutation, query } from "./server";
+import { Reaper } from "./reaper";
+import { internalMutation, mutation, query } from "./server";
 import type { Appended, Retained } from "../../../../docs/spec/sync/keys.yaml";
 
 /** {@link Appended} */
@@ -40,6 +42,30 @@ export const wrap = query({
   ),
   handler: async (ctx, { principal, root, member }) =>
     new Keyrings(ctx).wrap(principal, root, member),
+});
+
+/** {@link Retained} */
+export const recipients = query({
+  args: {
+    principal: v.string(),
+    root: v.string(),
+    key: v.string(),
+    after: v.string(),
+    count: v.number(),
+  },
+  returns: recipientsValidator,
+  handler: async (ctx, { principal, root, key, after, count }) =>
+    new Keyrings(ctx).recipients(principal, root, key, after, count),
+});
+
+/** {@link Retained}: one step of a keyring's reap pass. */
+export const reap = internalMutation({
+  args: { keyring: v.id("keyrings") },
+  returns: v.null(),
+  handler: async (ctx, { keyring }) => {
+    await new Reaper(ctx).step(keyring);
+    return null;
+  },
 });
 
 /** {@link Appended} */

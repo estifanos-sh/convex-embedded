@@ -22,7 +22,6 @@ export const LIMITS = {
   fileReadBytes: 16777216,
   functionArgumentBytes: 16777216,
   functionResultBytes: 16777216,
-  audienceMembers: 2030,
   searchResults: 1024,
   searchFilters: 8,
   settleDocumentsRead: 256,

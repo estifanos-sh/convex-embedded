@@ -27,6 +27,10 @@ impl Held for Nothing {
         None
     }
 
+    fn holders(&self, _: &[u8; 32]) -> Vec<Digest> {
+        Vec::new()
+    }
+
     fn read(&self, _: &Digest) -> bool {
         true
     }

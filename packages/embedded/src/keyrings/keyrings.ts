@@ -12,6 +12,7 @@ import {
   entriesValidator,
   headValidator,
   recipientValidator,
+  recipientsValidator,
 } from "../component/keyring";
 import { hostedError } from "../lib/error";
 import { Principal } from "../server/principal";
@@ -60,6 +61,17 @@ export class Keyrings {
     ),
     handler: async (ctx, read) =>
       ctx.runQuery(this.component.keyrings.wrap, {
+        ...read,
+        principal: await Keyrings.#principal(ctx),
+      }),
+  });
+
+  /** {@link Retained} */
+  readonly recipients = queryGeneric({
+    args: { root: v.string(), key: v.string(), after: v.string(), count: v.number() },
+    returns: recipientsValidator,
+    handler: async (ctx, read) =>
+      ctx.runQuery(this.component.keyrings.recipients, {
         ...read,
         principal: await Keyrings.#principal(ctx),
       }),

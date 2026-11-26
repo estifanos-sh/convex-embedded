@@ -106,9 +106,9 @@ Generation:
     tip, never one D's key was copied into; so a device removed from its account acts in an
     audience at most until the audience is re-keyed to the account's next generation, and an entry
     it signed after its `Remove` is refused by every verifier alike. When a member account's newest verified generation moves past the
-    one an audience's newest `Key` wraps it at, a device seals nothing to that audience until it is
-    re-keyed to every member's newest verified generation, and a device whose seal waits on it signs
-    that re-key; a device looks again only at the audiences that account is named in. D's place in I
+    one an audience's newest `Key` wraps it at, or the audience's log holds a `Remove` past its
+    newest `Key`, a device seals nothing to that audience until it is re-keyed to every member's
+    newest verified generation, and a device whose seal waits on it signs that re-key; a device looks again only at the audiences that account is named in. D's place in I
     is read from I's own log at the entry's anchor, so a device I adds or keeps at that account
     generation after the audience's `Key` is admitted by a log kept since as by one verified afresh.
     A member added after the first `Key` signs under the account generation its `Add` names,
@@ -188,7 +188,8 @@ Split:
     log, and an entry the log refuses leaves it as it was, every check made before the entry changes
     a member, a generation or the tip. An audience entry on the verified tip that the log refuses,
     for any reason but an anchor or recipient waiting on an account log not yet read to the
-    deployment's answered length (Anchored), is a split too, never a wait no event ends: every
+    deployment's answered length (Anchored) or a `Key` whose recipients are not yet read whole
+    (Staged), is a split too, never a wait no event ends: every
     verifier refuses it alike, and it is held against its signer when its signature is that
     device's by Ed25519's plain equation and its key of large order (Succeeded).
   from: [Keyring, sync/peers.Chain]
@@ -199,7 +200,10 @@ Succeeded:
     log split (Split), appends a new root naming the same row, then `Succeeds` naming the old root
     at its kept, verified length and tip, an `Add` of each account member at that length but those
     whose devices signed the entries the answer held in their place, and a `Key` wrapped to them, in
-    one append. An entry held in the old log's place is held against its signer only when its
+    one call or, past what one holds, in pages (Paged). The old root names its successor only once
+    the successor's first `Key` lands, and another successor root of the same old root is admitted
+    while none is keyed: the first `Key` wins, and every unkeyed root of the row is reaped, so a
+    rerooting device that stops before its `Key` leaves the row's newest keyed root admitting. An entry held in the old log's place is held against its signer only when its
     signature verifies on the chain the answer holds and it shows that device took the other side:
     it extends an entry another device signed there, or its device also signed the kept entry at
     its place on the same `prev`; an entry the log refuses on its verified tip is held against the
@@ -436,9 +440,9 @@ Appended:
     of a device it dropped is admitted again.
     A root is appended only by its principal: an account's by the user it names, and an audience's
     by a user one of whose account roots it names as its member, and a row's audience roots form
-    a chain: a second is admitted only when its second entry `Succeeds` the row's newest root and
-    its caller is a member of it, the first answered winning and a later one answered the newest
-    head, writing nothing (Succeeded); a root succeeded admits no further entry. Every other entry, wrap and sender record is appended only by a user one of whose
+    a chain: a second is admitted only when its second entry `Succeeds` the row's newest keyed root
+    and its caller is a member of it, the first whose `Key` lands winning (Succeeded); a root
+    succeeded admits no further entry, and `find` answers only a row's newest keyed root. Every other entry, wrap and sender record is appended only by a user one of whose
     account roots the log names a current member, read from the log's own `Add` and `Remove`
     entries as the deployment decodes them with the generated layout, or, for an account's log, by
     the user it names. A member reads its keyring's entries, its own wrap and the sender records of
@@ -454,33 +458,64 @@ Appended:
     pins, the directory's answer for a user it adds, or one a verified audience log admits, at the
     newest generation of that account's log, which it keeps reading as long as it holds it, so a
     root the directory answers later is never taken; a signed-out caller reads nothing, and no membership, wrap or sender
-    record of another account's keyrings is disclosed. Each append and each read is one call into
-    the component.
+    record of another account's keyrings is disclosed. An append may carry a staging page of an
+    audience generation (`stage`: the generation's id, the stager's device and recipients), and a
+    member reads a generation's recipients by `recipients(root, key, after, count)`, in member
+    order from `after`, answered with whether they end, refused for a generation its log does not
+    hold (Staged). Each append and each read is one call into the component.
   from: [Keyring, Split, principles.Authorization, principles.Convex]
 
-Bounded:
+Paged:
   rule: >-
-    An audience holds at most `audienceMembers` (2,030) members, whoever signed the `Add`s that
-    name them, what the worst re-key one Convex mutation carries: one that removes every member
-    but the device re-keying deletes every old wrap and every seat it removes, and Convex
-    reads each document it writes that already exists, so each is one of a transaction's 4,096
-    index ranges: 2N of them beside 31 more the call reads (4,090 of 4,096 at the bound, measured
-    on a preview); a member removed and added again in one append by the same attributed
-    device is written and changes nothing the component holds, so it costs its wrap's delete
-    alone, so the count is every member the log names; a `Remove` in an append with no `Key` costs the same two ranges, the wraps of
-    the generation it takes back read as one range, then one delete each; the documents the re-key
-    writes (4N of 16,000), an entry's N recipients (a document of 1 MiB) and the call's N wraps
-    (8,192 array items) bind later. An `Add` that would take the log past it is refused
-    `EMBEDDED_INADMISSIBLE` `limitExceeded` before anything is signed or written, so no append
-    this device makes crosses it: a membership row's insert or update on the device, which counts
-    the members its verified log names, its creator while it roots none, and the `Add`s it still
-    owes the audience, and an entry at the component, which counts every member an `Add` or the
-    `Root` names and a `Remove` takes back (Attributed), writing nothing
-    when it refuses, so a device the account removed cannot name more than the bound and the
-    re-key that removes them fits. An `Add` owed that the log reaches the bound before, as when
-    two devices fill an audience at once, stays owed, never signed past it nor settled unsent,
-    and is signed once a `Remove` makes room: it waits on that event.
-  from: [Appended, principles.Convex, principles.OnePath, principles.NoLoss]
+    An audience has no bound on its members but Convex's own on each call: every write an audience
+    of any size needs lands in calls those bounds hold, each costing what it touches, never what the
+    audience holds. The component reads a member's seat by one indexed point read, once a call,
+    and never a range of every seat, so an `Add`, a `Remove`, a staged wrap or a `Key` costs one of
+    a transaction's 4,096 index ranges for each member it touches whatever the audience's size. A
+    device sizes what it sends by the ranges each row spends: a staged wrap two (its member's seat
+    and the wrap already filed) and a staged recipient one, so a page carries at most 1,024 of each
+    (`indexRanges / 4`), the rest of the budget the call's own; a generation's wraps and recipients
+    past one page are staged ahead of the `Key` in pages of their own (Staged), and an audience's
+    root naming more members than one call holds files its root and `Add`s 1,024 entries a call,
+    the root's first, and stages its first generation on the keyring they make, its `Key` alone in
+    the last call (Succeeded). A device sends a proposal's calls at once and the deployment runs one
+    client's calls in order, so a page lands before the call it stages; a page refused leaves its
+    `Key` refused (Staged), never a generation some member lacks. The `Remove`s and the `Key` of a
+    re-key ride one call, so no verifier holds a `Remove` its `Key` did not follow unless another
+    device signed one apart, which Generation's wait and re-key end. Building an audience is one
+    `Add` a call, and a churning audience re-keys all its members at each removal: its cost is
+    economic, never a refusal.
+  from: [Appended, principles.Convex, principles.OnePath, principles.Cost]
+  checked: [keyrings]
+
+Staged:
+  rule: >-
+    A fresh audience generation is staged before its `Key`: its stager's device files the
+    generation's wraps, and the recipients its `Key` files, under its id, page by page, each page a
+    call naming the generation's id and the stager's device, and the `Key` is admitted only while
+    that staging holds one wrap of every member the log names after the `Key`'s call's entries
+    before it; it then reaps every other staging of the keyring and supersedes the generation before
+    it. The component keeps a staging head (keyring, generation, stager's device and account, wraps
+    staged, state `live`, `keyed`, `superseded`, `reaped` or `tainted`): a page is refused
+    `EMBEDDED_INVALID_ARGUMENT` when the log holds its generation, its head is not live, its caller
+    is not its stager, or a wrap names a member the log does not name, and a row sent again as it
+    was filed is the one filed, one that differs refused, so a page whose answer was lost is sent
+    again whole. An `Add` ordered while a staging is live leaves it live: the stager signs its `Key`
+    on the new tip, staging only the joiners' wraps, and a staging whose `Key` was refused for an
+    entry ordered ahead of it is kept by its device and signed again so, while the generation it
+    replaces is still the newest and every member it wrapped is named at the recipient it wrapped.
+    A `Remove` of a member a live staging holds a wrap to taints it, as the deployment holds that
+    wrap; another generation's `Key` reaps it, and the device then stages a fresh key. Every check
+    runs in the transaction of the write it guards. A `Key` files as recipients only the members
+    whose recipient differs from the generation before it, or who are new since it, every member of
+    a keyring's first: a verifier rebuilds the whole list from the generation before it, the
+    members the log names and those rows, then checks the same members commitment, so an omitted,
+    altered or reordered row fails it, and each device reads, per re-key, its own wrap and the
+    recipients that changed. A `Key` whose recipients a device has not read whole waits for the
+    read's last page, never refused for what is unread (Split), and seals nothing under the
+    generation before it (fields/sealed.yaml, Pending); a deployment that serves recipients other
+    than those filed makes an honest `Key` split evidence, as it can withhold one.
+  from: [Paged, Keyring, Generation, principles.Events, principles.Cost]
   checked: [keyrings]
 
 Attributed:
@@ -545,7 +580,8 @@ Added:
     back a member removed after it, and a removal owed for a row whose `Add` the same push or an
     earlier one still owes settles that `Add` unappended, and itself while the log names the user
     no member. A removal owed of a user the log names no member stays owed, never paid by its
-    absence: it settles once the log removes the user at or past its length, and appends its
+    absence: it settles once the log removes the user at or past its length and a `Key` follows
+    that `Remove` (Generation), and appends its
     `Remove` once the log orders an `Add` of the user; once the deployment answers its membership
     row's table holding no such row, it is kept as a pending delete of that user from the length
     it was owed at instead (below), looked at only as its log or its user's accounts move, and one
@@ -610,7 +646,8 @@ Ordered:
     deployment answers its append successfully, and is owed or sent again at each open, so a
     restart loses neither (principles.NoLoss), and each of its appends to an audience's log until
     the deployment answers it, sent again as it was while the log's tip is the one it was signed
-    on (Succeeded): a membership from each queued push's images as the
+    on (Succeeded), the pages staging its generation sent again ahead of it (Paged): a membership
+    from each queued push's images as the
     queue holds them whole, one its device already settled owed no more by the membership row,
     whether a removal, the user it names and the push that owed it, so every later move of one row, back to an earlier user included, is owed, and a sender record from the bytes the store holds of it, whether or
     not its audience's log verifies at that open; a sender record an append's error answered is sent
@@ -621,8 +658,8 @@ Ordered:
 Held:
   rule: >-
     A device keeps, in its store under the signed-in user's partition, every keyring log, wrap and
-    sender record the deployment answered it, as the bytes arrived once it verified them, and never
-    an opened key: at each open it verifies its logs again and opens each generation's wrap under
+    sender record the deployment answered it, as the bytes arrived once it verified them, each
+    `Key` beside the recipients it filed (Staged), and never an opened key: at each open it verifies its logs again and opens each generation's wrap under
     the device key its slot holds, so a store copied without its slot opens nothing. Offline, every
     audience a wrap reached it for opens and seals as online; only an audience it was never wrapped
     is Pending (fields/sealed.yaml, Pending).
@@ -630,14 +667,17 @@ Held:
 
 Retained:
   rule: >-
-    The deployment holds wraps of a keyring's newest generation only: a `Key` entry's call deletes
-    the superseded generation's wraps, and a wrap of any generation but the newest is refused, so
-    a keyring holds one wrap a member however often it is re-keyed. A newest key opens every
-    earlier one through `prev` (Keyring), so no member needs a superseded wrap. What a `Key`'s
-    members commitment covers, each (member, recipient) its call wrapped, stays on its entry, for
-    a device verifying the log from its root, 65 bytes a member a generation, and only wraps to
-    members the log holds at the `Key`'s place are filed there, never one a later `Add` or `Linked`
-    of the call joins, and only wraps to members the log holds after the call are kept; a `Remove`
-    deletes the removed member's wrap. Sender records are kept for every generation, each opening the values
-    sealed under its sender key.
-  from: [Keyring, Appended, principles.Cost]
+    The deployment holds wraps of a keyring's newest generation only, and of the generations staged
+    past it (Staged): a `Key` supersedes the generation before it and reaps every other staging, a
+    `Remove` taints a staging it reaches, and a reap pass, a scheduled internal mutation each step
+    of which deletes at most 2,048 rows and starts the next while any is left, deletes a superseded
+    generation's wraps, a reaped or tainted staging's wraps and recipients, and every row of a root
+    another root's first `Key` outran; a wrap of any generation but the newest or one staged is
+    refused, so a keyring holds one wrap a member however often it is re-keyed, and a `Remove`
+    deletes the removed member's wrap. A newest key opens every earlier one through `prev`
+    (Keyring), so no member needs a superseded wrap. The recipients a `Key` filed (Staged) stay
+    with its generation for a device verifying the log from its root, 65 bytes a changed member a
+    generation, never deleted while the generation is in the log; wraps are filed only to members
+    the log names. Sender records are kept for every generation, each opening the values sealed
+    under its sender key.
+  from: [Keyring, Appended, Staged, principles.Cost]

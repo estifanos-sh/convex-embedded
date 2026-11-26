@@ -28,7 +28,6 @@ use storage::{
 use value::{Digest, Hex, Value, Writer};
 
 mod attacks;
-mod crowded;
 mod delayed;
 mod linked;
 mod moved;
@@ -593,7 +592,7 @@ impl Deployment {
             if entry.body.prev != self.head()? {
                 return Err("an entry whose prev is not the head".to_owned());
             }
-            // The component files a `Key`'s recipients from the wraps its call carries.
+            // A `Key`'s whole recipients, which its delta admits, from the wraps its call carries.
             let recipients = match &entry.body.op {
                 Op::Key { id, .. } => wraps
                     .iter()
@@ -2798,7 +2797,7 @@ pub(crate) fn run() -> Result<Vec<String>, String> {
     pass &= moved::run(&mut lines)? & rotated::run(&mut lines)?;
     pass &= resent::run(&mut lines)? & walks::run(&mut lines)?;
     pass &= readded::run(&mut lines)? & unlocked::run(&mut lines)?;
-    pass &= crowded::run(&mut lines)? & texts::run(&mut lines);
+    pass &= texts::run(&mut lines);
     for (name, unit, n, m, flat) in rows {
         let held = if flat { n == m } else { m <= 11 * n.max(1) };
         pass &= held;

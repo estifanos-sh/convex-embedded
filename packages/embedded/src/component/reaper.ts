@@ -1,0 +1,151 @@
+import type { TableNamesInDataModel } from "convex/server";
+
+import type { internal } from "./_generated/api";
+import { Reference } from "../lib/reference";
+import type { DataModel, Doc, Id, MutationCtx } from "./server";
+import type { Retained, Staged } from "../../../../docs/spec/sync/keys.yaml";
+
+// By name rather than through `internal`, as `pass.ts` starts its steps.
+const REAP = Reference.encode<typeof internal.keyrings.reap>("keyrings:reap");
+/** The rows one step deletes: each delete one of a transaction's index ranges. */
+const STEP = 2048;
+
+type Table = TableNamesInDataModel<DataModel>;
+
+/**
+ * The reap pass of one keyring ({@link Retained}): a `Key` supersedes the generation before it
+ * and reaps every other live staging, and a `Remove` taints a staging it reaches ({@link Staged});
+ * each step deletes at most `STEP` rows of what they left, a superseded generation's wraps, a
+ * reaped or tainted staging's wraps and recipients, or every row of a root another's first `Key`
+ * outran, and starts the next step until none is left. A keyed generation's recipients are kept,
+ * for a device verifying the log from its root. Steps of one keyring started twice delete what
+ * the first left, nothing twice.
+ */
+export class Reaper {
+  constructor(private readonly ctx: MutationCtx) {}
+
+  /** Starts a step of `keyring`'s pass. */
+  async start(keyring: Id<"keyrings">): Promise<void> {
+    await this.ctx.scheduler.runAfter(0, REAP, { keyring });
+  }
+
+  /** One step: deletes at most `STEP` rows, then starts the next while any is left. */
+  async step(keyring: Id<"keyrings">): Promise<void> {
+    const head = await this.ctx.db.get("keyrings", keyring);
+    if (head === null) return;
+    let left = STEP;
+    if (head.reaped === true) left = await this.#drop(head, left);
+    for (const state of ["superseded", "reaped", "tainted"] as const) {
+      if (left === 0) break;
+      const stagings = await this.ctx.db
+        .query("stagings")
+        .withIndex("by_keyring_and_state", (q) => q.eq("keyring", keyring).eq("state", state))
+        .take(left);
+      for (const staging of stagings) {
+        if (left === 0) break;
+        left = await this.#staging(staging, left);
+      }
+    }
+    if (left === 0) await this.start(keyring);
+  }
+
+  /** A staging's wraps, and unless it was keyed its recipients, then the staging itself. */
+  async #staging(staging: Doc<"stagings">, budget: number): Promise<number> {
+    const { keyring, key } = staging;
+    let left = await this.#delete(
+      "wraps",
+      await this.ctx.db
+        .query("wraps")
+        .withIndex("by_keyring_and_key_and_member", (q) => q.eq("keyring", keyring).eq("key", key))
+        .take(budget),
+      budget,
+    );
+    if (left > 0 && staging.state !== "superseded")
+      left = await this.#delete(
+        "recipients",
+        await this.ctx.db
+          .query("recipients")
+          .withIndex("by_keyring_and_key_and_member", (q) =>
+            q.eq("keyring", keyring).eq("key", key),
+          )
+          .take(left),
+        left,
+      );
+    if (left === 0) return 0;
+    await this.ctx.db.delete("stagings", staging._id);
+    return left - 1;
+  }
+
+  /** Every row of a root another root's first `Key` outran, then the root itself. */
+  async #drop(head: Doc<"keyrings">, budget: number): Promise<number> {
+    const keyring = head._id;
+    const db = this.ctx.db;
+    let left = budget;
+    left = await this.#delete(
+      "entries",
+      await db
+        .query("entries")
+        .withIndex("by_keyring_and_at", (q) => q.eq("keyring", keyring))
+        .take(left),
+      left,
+    );
+    if (left > 0)
+      left = await this.#delete(
+        "seats",
+        await db
+          .query("seats")
+          .withIndex("by_keyring_and_member", (q) => q.eq("keyring", keyring))
+          .take(left),
+        left,
+      );
+    if (left > 0)
+      left = await this.#delete(
+        "wraps",
+        await db
+          .query("wraps")
+          .withIndex("by_keyring_and_key_and_member", (q) => q.eq("keyring", keyring))
+          .take(left),
+        left,
+      );
+    if (left > 0)
+      left = await this.#delete(
+        "recipients",
+        await db
+          .query("recipients")
+          .withIndex("by_keyring_and_key_and_member", (q) => q.eq("keyring", keyring))
+          .take(left),
+        left,
+      );
+    if (left > 0)
+      left = await this.#delete(
+        "senders",
+        await db
+          .query("senders")
+          .withIndex("by_keyring_and_key_and_sender", (q) => q.eq("keyring", keyring))
+          .take(left),
+        left,
+      );
+    if (left > 0)
+      left = await this.#delete(
+        "stagings",
+        await db
+          .query("stagings")
+          .withIndex("by_keyring_and_key", (q) => q.eq("keyring", keyring))
+          .take(left),
+        left,
+      );
+    if (left === 0) return 0;
+    await db.delete("keyrings", keyring);
+    return left - 1;
+  }
+
+  /** Deletes `rows`, a page of at most `budget`, answering what of the budget is left. */
+  async #delete<T extends Table>(
+    table: T,
+    rows: Array<{ _id: Id<T> }>,
+    budget: number,
+  ): Promise<number> {
+    for (const row of rows) await this.ctx.db.delete(table, row._id);
+    return rows.length === budget ? 0 : budget - rows.length;
+  }
+}
