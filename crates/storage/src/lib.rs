@@ -36,8 +36,6 @@ pub use contract::{
 #[cfg(feature = "bench")]
 pub use driver::{Cuts, Filled, cuts, fenced, filled, withdrawn};
 pub use error::{StorageError, panic_message};
-#[cfg(feature = "bench")]
-pub use fields::Kinds;
 pub use fields::{Asked, Cursor, Fed, Follow, Followed, Tail, TailRow, Unshown};
 pub use keyspace::book::{Addresses, Member};
 #[cfg(feature = "bench")]
@@ -52,15 +50,14 @@ pub use keyspace::session::{Chain, Prior, Rank, Signature};
 /// what one maintenance step of the engine does.
 pub use lsm::STEP;
 pub use objects::{Document, Objects};
+pub use outbox::{Carried, Restored};
 #[cfg(feature = "bench")]
 pub use outbox::{
-    Appends, COPY, Extents, FRAMES, Grown, RESERVE, Rebound, Rotted, Sealed, Typed, Unjoined,
-    Unlaid, Unopened, extents, grown, guessed, misbound, misjoined, misread, missed, mixed, moved,
-    rebased, rebound, refused, rejoined, rekept, resynced, rewritten, rotted, sealed, torn, typed,
-    unemptied, unguarded, unjoined, unkept_moved, unlaid, unopened, unread_page, unretired,
-    withdrawn_pinned,
+    FRAMES, Grown, RESERVE, Sealed, Typed, Unjoined, extents, grown, guessed, misbound, misjoined,
+    misread, missed, mixed, moved, rebased, rebound, refused, rejoined, rekept, resynced,
+    rewritten, rotted, sealed, torn, typed, unemptied, unguarded, unjoined, unkept_moved, unlaid,
+    unopened, unread_page, unretired, withdrawn_pinned,
 };
-pub use outbox::{Carried, Restored};
 /// docs/spec/storage/outbox.md, Restored
 #[cfg(feature = "bench")]
 pub static AHEAD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -87,8 +84,6 @@ pub fn touched(
     }
     Ok(out)
 }
-#[cfg(feature = "bench")]
-pub use store::Ranked;
 #[cfg(feature = "bench")]
 pub use store::Samples;
 pub use store::views::deployment::Epoch;

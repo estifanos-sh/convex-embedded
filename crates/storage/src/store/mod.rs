@@ -64,8 +64,6 @@ pub mod walk;
 pub use migration::target::Target;
 #[cfg(feature = "bench")]
 pub use records::Samples;
-#[cfg(feature = "bench")]
-pub use session::Ranked;
 pub use session::{Given, Placed, PlacedHeld};
 pub(crate) use txn::Txn;
 pub use views::{FieldAt, doc::Builds, doc::Built, doc::Documents, maintenance::MaintenanceStep};
@@ -171,9 +169,6 @@ pub struct EmbeddedStore {
     replayed: AtomicU64,
     retried: AtomicU64,
     walked: AtomicU64,
-    /// The steps the bases of declared writes took (docs/spec/fields/base.yaml, Device).
-    #[cfg(feature = "bench")]
-    based: AtomicU64,
     /// The frame rows a wait woke (docs/spec/sync/peers.yaml, Placed).
     #[cfg(feature = "bench")]
     woken: AtomicU64,

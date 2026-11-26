@@ -28,10 +28,9 @@ pub trait Weighed {
 
 #[cfg(feature = "bench")]
 thread_local! {
-    /// The pages and nodes descents, scans and recounts have looked at on this thread, and the
-    /// elements weighed. Bench counters only: shipped builds hold no state.
+    /// The pages and nodes descents, scans and recounts have looked at on this thread. Bench
+    /// counters only: shipped builds hold no state.
     static STEPS: Cell<u64> = const { Cell::new(0) };
-    static WEIGHED: Cell<u64> = const { Cell::new(0) };
 }
 
 /// The pages and nodes looked at on this thread so far.
@@ -39,14 +38,6 @@ thread_local! {
 #[must_use]
 pub fn steps() -> u64 {
     STEPS.with(Cell::get)
-}
-
-/// The elements weighed on this thread so far: an edit weighs at most four, the two weights it
-/// changes before and after (amp-engine.md, fix 2).
-#[cfg(feature = "bench")]
-#[must_use]
-pub fn weighed() -> u64 {
-    WEIGHED.with(Cell::get)
 }
 
 #[cfg_attr(
@@ -73,10 +64,8 @@ fn own<T: Clone>(items: &mut Rc<Vec<T>>, more: usize) -> &mut Vec<T> {
     Rc::make_mut(items)
 }
 
-/// `item`'s bytes after `prev`, counted.
+/// `item`'s bytes after `prev`.
 fn weight<T: Weighed>(item: &T, prev: Option<&T>) -> usize {
-    #[cfg(feature = "bench")]
-    WEIGHED.with(|weighed| weighed.set(weighed.get() + 1));
     item.bytes(prev)
 }
 

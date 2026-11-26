@@ -55,10 +55,6 @@ pub struct PlacedHeld {
     pub record: u64,
 }
 
-/// A cell, `(table, row, field)`, and the ranks it names, the one it shows first.
-#[cfg(feature = "bench")]
-pub type Ranked = ((String, String, String), Vec<Rank>);
-
 /// What a frame's sender said its author's chain stood at before it, where the member may not
 /// hold the frame before it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1040,69 +1036,6 @@ impl Txn<'_> {
             }
         }
         Ok(())
-    }
-
-    /// The cells the writes of `author` still hold.
-    #[cfg(feature = "bench")]
-    pub(super) fn session_held(&self, author: u32) -> Result<usize, StorageError> {
-        let identity = self.identity_key.read();
-        let cells = self
-            .driver
-            .keys(&mut |keys| keys.session_cells(&identity))?;
-        Ok(cells
-            .iter()
-            .filter(|(_, _, _, cell)| cell.order.author == author)
-            .count())
-    }
-
-    /// Every cell, `(table, row, field)`, with the ranks it names, the one it shows first.
-    #[cfg(feature = "bench")]
-    pub(super) fn session_ranks(&self) -> Result<Vec<Ranked>, StorageError> {
-        let identity = self.identity_key.read();
-        let cells = self
-            .driver
-            .keys(&mut |keys| keys.session_cells(&identity))?;
-        Ok(cells
-            .into_iter()
-            .map(|(table, id, field, cell)| {
-                let mut ranks = vec![cell.order];
-                ranks.extend(cell.deletes);
-                ((table, id, field), ranks)
-            })
-            .collect())
-    }
-
-    /// The field cells waiting on a row the member holds no insert or delete of and does not
-    /// hold: writes no placement has placed.
-    #[cfg(feature = "bench")]
-    pub(super) fn session_unplaced(&self) -> Result<usize, StorageError> {
-        let identity = self.identity_key.read();
-        let cells = self
-            .driver
-            .keys(&mut |keys| keys.session_cells(&identity))?;
-        let mut rows: BTreeMap<(&str, &str), (bool, usize)> = BTreeMap::new();
-        for (table, id, field, _) in &cells {
-            let entry = rows.entry((table, id)).or_default();
-            if field == ROW {
-                entry.0 = true;
-            } else {
-                entry.1 += 1;
-            }
-        }
-        let mut unplaced = 0;
-        for ((table, id), (named, count)) in rows {
-            if named {
-                continue;
-            }
-            let runtime = self.store().runtime(table)?;
-            if self
-                .documents(&runtime, |documents| documents.read(id))?
-                .is_none()
-            {
-                unplaced += count;
-            }
-        }
-        Ok(unplaced)
     }
 
     /// Puts back what `cell` of `field` on the staged row took: a field its base, which on a row

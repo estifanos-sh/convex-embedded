@@ -216,8 +216,6 @@ impl EmbeddedStore {
                 retried: super::AtomicU64::new(0),
                 walked: super::AtomicU64::new(0),
                 #[cfg(feature = "bench")]
-                based: super::AtomicU64::new(0),
-                #[cfg(feature = "bench")]
                 woken: super::AtomicU64::new(0),
                 stages: Guarded::new(super::content::Stages::default()),
                 shapes: Guarded::new(FxHashMap::default()),

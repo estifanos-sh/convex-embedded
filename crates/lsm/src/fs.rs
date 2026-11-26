@@ -113,8 +113,6 @@ impl Names {
 }
 
 fn sync_dir(dir: &Path) -> Result<(), Error> {
-    #[cfg(feature = "bench")]
-    crate::counted::DIRECTORY.synced();
     cfg_select! {
         unix => {
             fs::File::open(dir)
@@ -150,8 +148,6 @@ impl FsFile {
             .truncate(false)
             .open(self.names.dir.join(&self.name))
             .map_err(|error| failed(&self.name, &error))?;
-        #[cfg(feature = "bench")]
-        crate::counted::DIRECTORY.opened();
         Ok(self.file.get_or_init(|| file))
     }
 }

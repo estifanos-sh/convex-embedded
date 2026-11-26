@@ -67,11 +67,7 @@ const HEADER: usize = 36;
 /// A header of this format: [`HEADER`], then the outbox's id, the copy's nonce and its tag.
 const SEALED_HEADER: usize = HEADER + 16 + NONCE + TAG;
 /// docs/spec/storage/outbox.md, Version
-#[cfg_attr(
-    not(feature = "bench"),
-    expect(unreachable_pub, reason = "the bench alone reads it")
-)]
-pub const COPY: usize = 16 * 1024;
+pub(crate) const COPY: usize = 16 * 1024;
 /// Where a file of this format's frames begin.
 #[cfg_attr(
     not(feature = "bench"),
@@ -5246,7 +5242,7 @@ pub fn rebased(n: usize) -> Result<u64, StorageError> {
 
 /// The typing probe's keystrokes, which its caller measures.
 #[cfg(feature = "bench")]
-pub type Appends<'a> = &'a mut dyn FnMut() -> Result<(), StorageError>;
+pub(crate) type Appends<'a> = &'a mut dyn FnMut() -> Result<(), StorageError>;
 
 /// What the typing probe's keystrokes cost the outbox, over all of them.
 #[cfg(feature = "bench")]

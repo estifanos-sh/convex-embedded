@@ -13,7 +13,7 @@ use crate::{Error, File, Io, Journal};
 /// The bytes a frame takes beside its payload.
 const ROOM: usize = 4 + 16 + 8 + 8 + 4;
 
-pub struct Spool {
+pub(crate) struct Spool {
     file: Arc<dyn File>,
     held: Mutex<Held>,
 }
@@ -26,7 +26,7 @@ struct Held {
 
 impl Spool {
     /// The journal `name` holds in `io`, cut past its last whole frame.
-    pub fn open(io: &dyn Io, name: &str) -> Result<Self, Error> {
+    pub(crate) fn open(io: &dyn Io, name: &str) -> Result<Self, Error> {
         let file = io.open(name)?;
         let bytes = whole(file.as_ref())?;
         let (end, last) = frames(&bytes)

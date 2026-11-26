@@ -5959,12 +5959,6 @@ impl Bench {
         });
     }
 
-    /// Names `root` as `user`'s account, as the directory's answer does.
-    pub fn know(&mut self, user: &str, root: [u8; 32]) {
-        self.keys.users.insert(user.to_owned(), Some(vec![root]));
-        self.keys.pin();
-    }
-
     /// The membership row `member` of `user` in the audience row `audience`, delivered live.
     pub fn deliver(&mut self, audience: (&str, &str), user: &str, member: &str) {
         self.keys.delivered(audience.0, audience.1, user, member);

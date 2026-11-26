@@ -37,15 +37,6 @@ impl Fields<'_> {
             .unwrap_or(0)
     }
 
-    /// The steps the bases of declared writes took: rows walked and entries looked up.
-    #[cfg(feature = "bench")]
-    #[must_use]
-    pub fn based(&self) -> u64 {
-        self.store
-            .read(|txn| Ok::<_, StorageError>(txn.fields_based_count()))
-            .unwrap_or(0)
-    }
-
     /// How many log rows a fold's rebuild replayed.
     #[must_use]
     pub fn replayed(&self) -> u64 {
@@ -257,12 +248,6 @@ impl Fields<'_> {
                 Ok((fed, committed, flipped))
             })
         })
-    }
-
-    /// The work the field's fold did since it was built.
-    #[cfg(feature = "bench")]
-    pub fn work(&self, place: &FieldPlace) -> Result<sequence::fold::Work, StorageError> {
-        self.store.read(|txn| txn.fields_work(place))
     }
 
     /// The counter this partition's last record took and the clock its next one mints from.

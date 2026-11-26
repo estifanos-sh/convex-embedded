@@ -43,14 +43,6 @@ const SAME: u64 = 0;
 const RISE: u64 = 1;
 const FALL: u64 = 2;
 
-#[cfg(feature = "bench")]
-#[derive(Clone, Copy, Default)]
-pub struct Sown {
-    pub runs: usize,
-    pub stretches: usize,
-    pub marks: usize,
-}
-
 /// docs/spec/fields/merge.yaml, Seed
 struct Sowing {
     writer: u32,
@@ -265,16 +257,6 @@ impl Text {
             marked.encode(rows, out, ids)?;
         }
         Ok(())
-    }
-
-    #[cfg(feature = "bench")]
-    pub(super) fn tally(&self, rows: &Rows, holds: &Holds<'_>) -> Sown {
-        let (_, sown, marks) = self.spelled(rows, holds);
-        Sown {
-            runs: sown.len(),
-            stretches: marks.values().map(|marked| marked.stretches.len()).sum(),
-            marks: marks.values().map(|marked| marked.entries.len()).sum(),
-        }
     }
 
     #[cfg(feature = "bench")]

@@ -920,8 +920,6 @@ impl Txn<'_> {
             let mut frontier = if since.is_empty() {
                 head
             } else {
-                #[cfg(feature = "bench")]
-                self.fields_basing(head.entries().len());
                 Frontier::new(
                     head.entries()
                         .iter()
@@ -971,15 +969,6 @@ impl Txn<'_> {
         self.fields_replica_write(&replica)
     }
 
-    #[cfg(feature = "bench")]
-    pub(crate) fn fields_work(
-        &self,
-        place: &FieldPlace,
-    ) -> Result<sequence::fold::Work, StorageError> {
-        let kind = self.fields_kind(&place.0, &place.2)?;
-        self.fields_fold(place, &kind, &mut |fold| Ok(fold.work))
-    }
-
     /// docs/spec/fields/base.yaml, Landed: each other writer that filed a row of the field after
     /// the landing `handed`, with its counter at `handed`: walked back from the newest row, a
     /// settled or held row naming its writer's row before it (docs/spec/fields/merge.yaml,
@@ -996,8 +985,6 @@ impl Txn<'_> {
         let mut open: FxHashSet<Writer> = FxHashSet::default();
         self.driver.keys(&mut |keys| {
             keys.field_rows_back(at, &mut |landed, logged| {
-                #[cfg(feature = "bench")]
-                self.fields_basing(1);
                 if landed <= handed && open.is_empty() {
                     return Ok(false);
                 }
@@ -3035,21 +3022,6 @@ impl Txn<'_> {
         self.store()
             .rendered
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    }
-
-    #[cfg(feature = "bench")]
-    fn fields_basing(&self, steps: usize) {
-        self.store().based.fetch_add(
-            u64::try_from(steps).unwrap_or(u64::MAX),
-            std::sync::atomic::Ordering::Relaxed,
-        );
-    }
-
-    #[cfg(feature = "bench")]
-    pub(crate) fn fields_based_count(&self) -> u64 {
-        self.store()
-            .based
-            .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// How many times a fold rendered a field's value.

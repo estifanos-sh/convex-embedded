@@ -9,8 +9,6 @@ use super::super::rows::Rows;
 use super::super::rows::{Scope, Seen};
 #[cfg(feature = "bench")]
 use super::super::text::Holds;
-#[cfg(feature = "bench")]
-use super::super::text::Sown;
 use super::super::text::Text;
 use crate::error::Error;
 use crate::id::{Id, SAFE, Writer};
@@ -633,21 +631,6 @@ impl Fold {
             Container::List(list) => list.audit(),
             _ => true,
         })
-    }
-
-    #[cfg(feature = "bench")]
-    #[must_use]
-    pub fn sown(&self) -> Sown {
-        let mut out = Sown::default();
-        for container in self.containers.values() {
-            if let Container::Text(text) = container {
-                let tally = text.tally(&self.rows, &holding(&self.rows, &self.held));
-                out.runs += tally.runs;
-                out.stretches += tally.stretches;
-                out.marks += tally.marks;
-            }
-        }
-        out
     }
 
     #[cfg(feature = "bench")]

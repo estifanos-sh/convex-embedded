@@ -5,8 +5,6 @@ use crate::handlers::Handlers;
 #[cfg(feature = "bench")]
 use crate::watches::Queued;
 
-#[cfg(feature = "bench")]
-use super::Phase;
 use super::{ClientState, Core};
 
 impl Core {
@@ -69,14 +67,6 @@ impl Core {
     #[must_use]
     pub const fn watch_closed(&self) -> u64 {
         self.watches.closed_ends()
-    }
-
-    /// Whether the core's store instance is open, neither stopping nor closed, which the release
-    /// gates step a reopen by.
-    #[cfg(feature = "bench")]
-    #[must_use]
-    pub fn serving(&self) -> bool {
-        self.phase == Phase::Open
     }
 
     /// The watch runs the core took so far, which the scale gates count.

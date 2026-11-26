@@ -131,14 +131,6 @@ pub fn edits(previous: &[u8], next: &[u8]) -> Option<usize> {
     edits::between(previous, &mut shape, next).map(|(edits, _, _)| edits.len())
 }
 
-/// The edits from `previous` to `next` and the bytes of `next` computing them walked, past the
-/// compares of the bytes around what changed: what the publish diff scans.
-#[cfg(feature = "bench")]
-#[must_use]
-pub fn diff_scanned(previous: &[u8], next: &[u8]) -> Option<(usize, usize)> {
-    edits::walked(previous, next)
-}
-
 pub struct Core {
     owner: PhantomData<Cell<()>>,
     entropy: Entropy,

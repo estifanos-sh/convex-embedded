@@ -47,19 +47,6 @@ impl<'a> Writer<'a> {
         }
     }
 
-    /// Empties the writer, keeping the room its buffer grew to, for an encoder that writes one
-    /// value after another.
-    #[cfg(feature = "bench")]
-    pub fn clear(&mut self) {
-        self.bytes.clear();
-        self.pieces.clear();
-        self.place = 0;
-        self.parted = (0, 0);
-        if let Some(measured) = self.measured.as_mut() {
-            *measured = 0;
-        }
-    }
-
     /// A writer that holds nothing and counts what it is given.
     #[must_use]
     pub fn measure() -> Self {

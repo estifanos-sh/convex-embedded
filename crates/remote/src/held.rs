@@ -267,32 +267,6 @@ impl Default for Lines {
     }
 }
 
-/// The variants a control runs in place of the contract; a bench build alone carries them.
-#[cfg(feature = "bench")]
-#[derive(Clone, Copy, Debug, Default)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "each control an independent switch a gate turns on alone"
-)]
-pub struct Controls {
-    /// C6 as wmint2 wrote it: a not-run tail is released and minted again.
-    pub release_tail: bool,
-    /// A kept tail goes after the halves queued before it.
-    pub tail_last: bool,
-    /// A closed call's halves go second half first.
-    pub unordered: bool,
-    /// Rotation sends the logged unfolded rows again under the fresh writer.
-    pub resend_rotated: bool,
-    /// Current when the page's digest is the answer's, whatever the versions (build3's token).
-    pub digest: bool,
-    /// A pending record is judged on any transition, its commit `ts` unread.
-    pub unbound: bool,
-    /// A pending record leaves pending when the page's row version moves.
-    pub by_version: bool,
-    /// Runs sized at 1 s and calls at 15 s, past the Lines.
-    pub unlined: bool,
-}
-
 #[derive(Clone, Copy, Debug)]
 struct Pending {
     writer: Writer,
@@ -318,9 +292,9 @@ impl Pending {
 
     /// Whether a read at `ts` judges it: an own record's at or after its push's commit, a placed
     /// one's whenever its status says the push was decided.
-    fn judged(&self, unbound: bool, ts: u64) -> bool {
+    fn judged(&self, ts: u64) -> bool {
         match self.ts {
-            Some(at) => unbound || at <= ts,
+            Some(at) => at <= ts,
             None => false,
         }
     }
@@ -510,8 +484,6 @@ pub struct Held {
     dirty: Option<BTreeSet<String>>,
     pub lines: Lines,
     pub counts: Counts,
-    #[cfg(feature = "bench")]
-    pub controls: Controls,
 }
 
 impl Held {
@@ -534,8 +506,6 @@ impl Held {
             dirty: None,
             lines: Lines::default(),
             counts: Counts::default(),
-            #[cfg(feature = "bench")]
-            controls: Controls::default(),
         }
     }
 
@@ -614,34 +584,12 @@ impl Held {
     /// Whether the field's chunks are the page's.
     #[must_use]
     pub fn current(&self, name: &str) -> bool {
-        self.fields
-            .get(name)
-            .is_some_and(|holding| Self::agrees(self.digest_only(), holding))
+        self.fields.get(name).is_some_and(Self::agrees)
     }
 
-    cfg_select! {
-        feature = "bench" => {
-            const fn digest_only(&self) -> bool {
-                self.controls.digest
-            }
-        }
-        _ => {
-            #[expect(clippy::unused_self, reason = "the bench build reads its control here")]
-            const fn digest_only(&self) -> bool {
-                false
-            }
-        }
-    }
-
-    fn agrees(digest: bool, holding: &Holding) -> bool {
+    fn agrees(holding: &Holding) -> bool {
         match (holding.answered, holding.page) {
-            (Some((_, answered)), Some(page)) => {
-                if digest {
-                    answered.digest == page.digest
-                } else {
-                    answered == page
-                }
-            }
+            (Some((_, answered)), Some(page)) => answered == page,
             (Some(_), None) => true,
             (None, _) => false,
         }
@@ -735,20 +683,6 @@ impl Held {
                 .sum::<usize>()
     }
 
-    cfg_select! {
-        feature = "bench" => {
-            const fn unlined(&self) -> bool {
-                self.controls.unlined
-            }
-        }
-        _ => {
-            #[expect(clippy::unused_self, reason = "the bench build reads its control here")]
-            const fn unlined(&self) -> bool {
-                false
-            }
-        }
-    }
-
     /// The call to send now, if any: none while one is on the wire (Serial).
     pub fn send(&mut self, fields: &mut Fields) -> Out<Option<Call>> {
         if self.flight.is_some() {
@@ -766,11 +700,7 @@ impl Held {
             }
             self.parts.clear();
         }
-        let (run, call) = if self.unlined() {
-            (1_000_000, 15_000_000)
-        } else {
-            (self.lines.run, self.lines.call)
-        };
+        let (run, call) = (self.lines.run, self.lines.call);
         let most_runs = (self.lines.contexts.saturating_sub(self.lines.held_back)
             / self.lines.per_run.max(1)) as usize;
         let mut chosen: Vec<(u64, String, i64)> = Vec::new();
@@ -899,11 +829,7 @@ impl Held {
 
     /// Runs of a call's records at the user Line.
     fn runs(&self, call: &Call) -> Vec<usize> {
-        let line = if self.unlined() {
-            1_000_000
-        } else {
-            self.lines.run
-        };
+        let line = self.lines.run;
         let mut runs = Vec::new();
         let (mut count, mut micros) = (0usize, 0u64);
         for (name, counter, _) in &call.records {
@@ -1017,10 +943,6 @@ impl Held {
                 let first = flight.len() / 2;
                 let second = flight.len() - first;
                 self.counts.halved += 1;
-                #[cfg(feature = "bench")]
-                if self.controls.unordered {
-                    self.reverse_halves(&flight, first);
-                }
                 self.parts.push_front(second);
                 self.parts.push_front(first);
             }
@@ -1086,10 +1008,6 @@ impl Held {
                 }
                 if tail > 0 {
                     self.counts.kept += tail as u64;
-                    #[cfg(feature = "bench")]
-                    if self.controlled_tail(fields, &flight, tail)? {
-                        return Ok(settled);
-                    }
                     self.parts.push_front(tail);
                 }
             }
@@ -1111,7 +1029,6 @@ impl Held {
         }
         self.seen += 1;
         let at = self.seen;
-        let unbound = self.bound_off();
         for (name, chunks) in chunks {
             mark(&mut self.dirty, &name);
             if let Some(holding) = self.fields.get_mut(&name) {
@@ -1121,62 +1038,11 @@ impl Held {
                     chunks,
                     self.writer,
                     (ts, at),
-                    unbound,
                 )?;
                 done.insert(name);
             }
         }
         Ok(())
-    }
-
-    /// The unordered control: the closed call's second half takes the first's place in `order`.
-    #[cfg(feature = "bench")]
-    fn reverse_halves(&mut self, flight: &[(u64, String, i64)], first: usize) {
-        let seqs: Vec<u64> = flight.iter().map(|(seq, _, _)| *seq).collect();
-        let entries: Vec<(String, i64)> = flight
-            .iter()
-            .map(|(_, name, counter)| (name.clone(), *counter))
-            .collect();
-        let (front, back) = entries.split_at(first);
-        for (seq, entry) in seqs.iter().zip(back.iter().chain(front)) {
-            self.order.insert(*seq, entry.clone());
-        }
-    }
-
-    /// The tail controls: a not-run tail released to its anchors, or queued behind the halves,
-    /// in place of leading the next call as minted (§1). Answers whether one placed it.
-    #[cfg(feature = "bench")]
-    fn controlled_tail(
-        &mut self,
-        fields: &mut Fields,
-        flight: &[(u64, String, i64)],
-        tail: usize,
-    ) -> Out<bool> {
-        if self.controls.release_tail {
-            for (_, name, counter) in flight.iter().skip(flight.len() - tail) {
-                field(fields, name)?.release(*counter)?;
-            }
-            self.defer(tail);
-            return Ok(true);
-        }
-        if self.controls.tail_last && !self.parts.is_empty() {
-            self.defer(tail);
-            self.parts.push_back(tail);
-            return Ok(true);
-        }
-        Ok(false)
-    }
-
-    /// A control's order: the `tail` leading records go behind the queued halves.
-    #[cfg(feature = "bench")]
-    fn defer(&mut self, tail: usize) {
-        let rest: usize = self.parts.iter().sum();
-        let seqs: Vec<u64> = self.order.keys().take(tail + rest).copied().collect();
-        let entries: Vec<(String, i64)> = self.order.values().take(tail + rest).cloned().collect();
-        let (front, back) = entries.split_at(tail.min(entries.len()));
-        for (seq, entry) in seqs.iter().zip(back.iter().chain(front)) {
-            self.order.insert(*seq, entry.clone());
-        }
     }
 
     fn holding(&mut self, name: &str) -> Out<&mut Holding> {
@@ -1196,7 +1062,6 @@ impl Held {
         let mine: Vec<Writer> = std::iter::once(self.writer)
             .chain(self.retired.iter().copied())
             .collect();
-        let unbound = self.bound_off();
         let mut settled = Vec::new();
         for marker in &transition.markers {
             if !mine.contains(&marker.writer) {
@@ -1208,9 +1073,10 @@ impl Held {
             };
             for (counter, code) in &marker.flipped {
                 let dot = Dot::own(*counter);
-                let judged = holding.pending.get(&dot).is_some_and(|pending| {
-                    pending.writer == marker.writer && pending.judged(unbound, ts)
-                });
+                let judged = holding
+                    .pending
+                    .get(&dot)
+                    .is_some_and(|pending| pending.writer == marker.writer && pending.judged(ts));
                 if !judged {
                     continue;
                 }
@@ -1228,22 +1094,15 @@ impl Held {
                 holding,
                 field(fields, name)?,
                 (*writer, status.as_ref(), *admission),
-                (at, ts, unbound),
+                (at, ts),
             )?;
         }
-        let by_version = self.by_version_on();
         for (name, page) in &transition.pages {
             mark(&mut self.dirty, name);
             let Some(holding) = self.fields.get_mut(name) else {
                 continue;
             };
-            let moved = holding.page.is_some_and(|before| before.row != page.row);
             holding.page = Some(*page);
-            if by_version && moved {
-                for pending in holding.pending.values_mut() {
-                    pending.folded.get_or_insert(at);
-                }
-            }
         }
         for (name, chunks) in transition.chunks {
             mark(&mut self.dirty, &name);
@@ -1254,7 +1113,6 @@ impl Held {
                     chunks,
                     self.writer,
                     (ts, at),
-                    unbound,
                 )?;
             }
         }
@@ -1277,34 +1135,6 @@ impl Held {
             }
         }
         Ok(settled)
-    }
-
-    cfg_select! {
-        feature = "bench" => {
-            const fn bound_off(&self) -> bool {
-                self.controls.unbound
-            }
-        }
-        _ => {
-            #[expect(clippy::unused_self, reason = "the bench build reads its control here")]
-            const fn bound_off(&self) -> bool {
-                false
-            }
-        }
-    }
-
-    cfg_select! {
-        feature = "bench" => {
-            const fn by_version_on(&self) -> bool {
-                self.controls.by_version
-            }
-        }
-        _ => {
-            #[expect(clippy::unused_self, reason = "the bench build reads its control here")]
-            const fn by_version_on(&self) -> bool {
-                false
-            }
-        }
     }
 
     /// The subscriptions this state holds open: a field's chunks until its first answer, then
@@ -1342,7 +1172,7 @@ impl Held {
         let Some(holding) = self.fields.get(name) else {
             return Wants::default();
         };
-        let behind = holding.answered.is_some() && !Self::agrees(self.digest_only(), holding);
+        let behind = holding.answered.is_some() && !Self::agrees(holding);
         let first = holding.answered.is_none();
         let waits = holding
             .pending
@@ -1390,42 +1220,17 @@ impl Held {
         }) {
             return Ok(false);
         }
-        let resend = cfg_select! {
-            feature = "bench" => self.controls.resend_rotated,
-            _ => false,
-        };
-        for (name, holding) in &mut self.fields {
+        for name in self.fields.keys() {
             let held = field(fields, name)?;
-            if resend {
-                let own: Vec<i64> = holding
-                    .pending
-                    .keys()
-                    .filter_map(|dot| dot.owned())
-                    .collect();
-                holding.pending.retain(|dot, _| dot.place != Place::Own);
-                for counter in own {
-                    held.keep(counter);
-                    self.next += 1;
-                    self.order.insert(self.next, (name.clone(), counter));
-                }
-            }
             let minted: Vec<i64> = held
                 .recorded()
                 .filter(|record| record.phase == Phase::Minted)
                 .map(|record| record.counter)
                 .collect();
-            if !resend {
-                for counter in minted {
-                    held.release(counter)?;
-                }
+            for counter in minted {
+                held.release(counter)?;
             }
             held.disown();
-        }
-        if resend {
-            let mut entries: Vec<(String, i64)> = self.order.values().cloned().collect();
-            entries.sort_by_key(|(name, counter)| (name.clone(), *counter));
-            self.order = (1..).zip(entries).collect();
-            self.next = self.order.len() as u64;
         }
         self.parts.clear();
         self.retired.push(self.writer);
@@ -1582,7 +1387,6 @@ fn landing(
     chunks: Chunks,
     current: Writer,
     (ts, at): (u64, u64),
-    unbound: bool,
 ) -> Out<()> {
     if holding.landed.is_some_and(|(_, landed, _)| ts < landed) {
         return Ok(());
@@ -1604,7 +1408,7 @@ fn landing(
                     holding,
                     field,
                     (writer, named.status.as_ref(), named.admission),
-                    (at, ts, unbound),
+                    (at, ts),
                 )?;
             }
         }
@@ -1617,7 +1421,7 @@ fn landing(
         for (dot, pending) in &mut holding.pending {
             if pending.writer == writer
                 && pending.folded.is_none()
-                && pending.judged(unbound, ts)
+                && pending.judged(ts)
                 && folds(status.as_ref(), dot.counter)
             {
                 pending.folded = Some(at);
@@ -1633,7 +1437,7 @@ fn placed_status(
     holding: &mut Holding,
     held: &mut Field,
     (writer, status, admission): (Writer, Option<&Status>, Admission),
-    (at, ts, unbound): (u64, u64, bool),
+    (at, ts): (u64, u64),
 ) -> Out<()> {
     holding.placed(held, writer, admission)?;
     for (dot, pending) in &mut holding.pending {
@@ -1644,7 +1448,7 @@ fn placed_status(
             let decided = admission.ready.is_some_and(|ready| ready >= pending.record);
             placed_folds(status, decided, dot.counter)
         } else {
-            pending.judged(unbound, ts) && folds(status, dot.counter)
+            pending.judged(ts) && folds(status, dot.counter)
         };
         if folded {
             pending.folded = Some(at);

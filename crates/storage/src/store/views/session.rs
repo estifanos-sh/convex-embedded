@@ -156,32 +156,6 @@ impl Session<'_> {
         self.store.read(|txn| txn.session_adopt(inserts))
     }
 
-    /// The writes the member holds as cells of a row no placement has created.
-    #[cfg(feature = "bench")]
-    #[expect(
-        clippy::redundant_closure_for_method_calls,
-        reason = "the method's receiver lifetimes are not general enough for a path"
-    )]
-    pub fn unplaced(&self) -> Result<usize, StorageError> {
-        self.store.read(|txn| txn.session_unplaced())
-    }
-
-    /// Every cell, `(table, row, field)`, with the ranks it names, the one it shows first.
-    #[cfg(feature = "bench")]
-    #[expect(
-        clippy::redundant_closure_for_method_calls,
-        reason = "the method's receiver lifetimes are not general enough for a path"
-    )]
-    pub fn ranks(&self) -> Result<Vec<crate::store::Ranked>, StorageError> {
-        self.store.read(|txn| txn.session_ranks())
-    }
-
-    /// The cells the writes of `author` still hold.
-    #[cfg(feature = "bench")]
-    pub fn held(&self, author: u32) -> Result<usize, StorageError> {
-        self.store.read(|txn| txn.session_held(author))
-    }
-
     /// The field-log rows of frames this member holds that wait on a row it lacks, and the
     /// rows a wait woke since the store opened.
     #[cfg(feature = "bench")]

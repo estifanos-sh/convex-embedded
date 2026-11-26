@@ -29,7 +29,7 @@
 //! - Scans and merges past range deletions that end at every offset of a block read the rows
 //!   written (docs/spec/storage/segments.md, Clear).
 //! - A close (docs/spec/storage/close.md, Steps): its syncs, time and every cut of it, and every
-//!   cut of a clear's fold and merge, each `Scripted` one, its commits in a [`lsm::Spool`] the cuts
+//!   cut of a clear's fold and merge, each `Scripted` one, its commits in a spool the cuts
 //!   tear as they tear the outbox (docs/spec/storage/outbox.md, Tail).
 use std::collections::BTreeMap;
 use std::ops::{Bound, ControlFlow};

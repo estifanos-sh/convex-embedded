@@ -302,10 +302,10 @@ impl Engine {
     }
 
     /// Opens the store named `name` to run by `options` under the bench's one key, its commits in
-    /// a [`crate::Spool`], a file of `io`'s beside those `options.reserved` keeps.
+    /// a [`crate::spool::Spool`], a file of `io`'s beside those `options.reserved` keeps.
     #[cfg(feature = "bench")]
     pub fn spooled(io: Arc<dyn Io>, name: &str, options: Options) -> Result<Self, Error> {
-        let journal: Arc<dyn Journal> = Arc::new(crate::Spool::open(
+        let journal: Arc<dyn Journal> = Arc::new(crate::spool::Spool::open(
             io.as_ref(),
             &format!("{name}.log.spool"),
         )?);

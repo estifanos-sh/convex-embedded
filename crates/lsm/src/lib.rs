@@ -60,5 +60,3 @@ pub use log::Journal;
 pub use maintenance::{Load, Maintenance, Next, Phase, Pressure, Wake};
 pub use memory::MemoryIo;
 pub use pool::PoolIo;
-#[cfg(feature = "bench")]
-pub use spool::Spool;
