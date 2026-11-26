@@ -1,21 +1,10 @@
 /**
- * The bench's one command (`node packages/embedded/bench/run.ts --help`): the Linear store race in
- * browsers or on the Node addon, the replication workloads and product checks against a private
- * local backend, and the merge trace race with the fold and chunk parity. SPEC.md specifies
- * the Linear race; each report lands under `target/bench`.
+ * The bench's one command (`node packages/embedded/bench/run.ts --help`): the merge trace race with
+ * the fold and chunk parity, the scale gates, and the product checks against a private local
+ * backend. SPEC.md specifies them; each report lands under `target/bench`.
  */
 import { spawn, spawnSync } from "node:child_process";
-import { randomBytes, randomInt } from "node:crypto";
-import {
-  copyFileSync,
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
-import { createServer } from "node:net";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { createInterface } from "node:readline";
@@ -25,21 +14,20 @@ import { Backend } from "../../../tools/backend.ts";
 import { Cloud } from "./runner/cloud.ts";
 import { LogTail } from "./logtail.ts";
 import { Functions, Verdicts, type Window } from "./runner/functions.ts";
-import { type Json, load, record, records } from "./runner/json.ts";
-import { Linear } from "./runner/linear.ts";
+import { type Json, load, record } from "./runner/json.ts";
 import { Folds } from "./runner/merge.ts";
-import { Monitor, type Verdict } from "./runner/monitor.ts";
+import { Monitor } from "./runner/monitor.ts";
 import { NearbyCheck } from "./runner/nearby.ts";
 import { type Domain, decodeDomain, Oracle, type Port } from "./runner/oracle.ts";
-import { gaps, profile, provenance, revisions, schedule, type Span } from "./runner/machine.ts";
+import { gaps, revisions, type Span } from "./runner/machine.ts";
 import { Scale } from "./runner/scale.ts";
 import { Tap } from "./runner/tap.ts";
 import { Workspace } from "./runner/workspace.ts";
 
 const HELP = `node packages/embedded/bench/run.ts [options]   (lists are comma-separated)
 
-  --race linear|merge|scale|fields|nearby|slot|lease|trace
-                            stores on Linear data (default), the fold and chunk parity of the merge engine,
+  --race merge|scale|fields|nearby|slot|lease|trace|product
+                            the fold and chunk parity of the merge engine (default),
                             every scale gate (the quadratics audit's and the G-series cost
                             laws), one table, failing on any red,
                             or the field log's gates against a private backend, or with
@@ -54,52 +42,33 @@ const HELP = `node packages/embedded/bench/run.ts [options]   (lists are comma-s
                             and two deployments), or the store's owner lease on --host node:
                             a second process's open waits for the first's close (bench/lease),
                             or one domain's trace: the Lean oracle draws it, its ports print
-                            their lines for it at --n and 10x, line for line against the oracle's
+                            their lines for it at --n and 10x, line for line against the oracle's,
+                            or the product checks: the replication workloads against a private
+                            local backend or a Convex cloud preview, in Node or Bun processes or
+                            on browser devices
   --domain register|staging|held
                             with --race trace: the domain (staging has no port yet)
   --n N                     with --race trace: the trace's size (default 100)
-  --host browser|node|bun   browsers (default), or Node or Bun processes on the addon
-  --venue device|backend|cloud
-                            with --host node, bun or browser: the store alone (default), or
-                            replicating with a private local backend (scales are notes, default
-                            200); in the browsers the product checks run on browser devices;
-                            cloud: the backend venue's workloads on Convex cloud previews, but
-                            those that dial a local hop or restart the backend
+  --host browser|node|bun   with --race product or slot: browsers (default), or Node or Bun
+                            processes on the addon
+  --venue backend|cloud     with --race product: replicating with a private local backend
+                            (scales are notes, default 200); in the browsers the product checks
+                            run on browser devices; cloud: the backend venue's workloads on
+                            Convex cloud previews, but those that dial a local hop or restart
+                            the backend
   --cloud URL[,URL]         with --venue cloud and --host node: the preview our application runs
                             on, then the one plain Convex's controls run on (for a workload that
                             runs them), each deployed first; with --host browser our preview alone
-  --scales N,...            issue counts (default 10000,100000)
+  --scales N,...            the product checks' notes
   --operations N            reads and writes per workload (default 200)
-  --batch N                 rows per load transaction (default 500)
-  --subjects S,...          embedded, lsm-engine, hand-oracle (default), and
-                            the diagnostics embedded-dev and embedded-heap
-  --trials N                browser trials, each subject once in an order of its own (default 3)
-  --seed N                  the seed the trials' orders are drawn from (default random); with
-                            --race trace the trace's (default 1)
-  --browsers B,...          chromium, webkit, firefox (default chromium,webkit)
-  --workloads W,...         after load: hydrate, list, filter, point, detail, write, text, items,
-                            page, files; with --venue backend the replication workloads and
-                            product checks (converge, kinds, drain-text, ..., typists-N[-fields-F]),
-                            in the browsers converge, offline, failover, carried, reload, unlanded, logs,
+  --seed N                  with --race trace the trace's seed (default 1)
+  --browsers B,...          chromium, webkit (default chromium,webkit)
+  --workloads W,...         with --race product: the replication workloads and product checks
+                            (converge, kinds, drain-text, ..., typists-N[-fields-F]), in the
+                            browsers converge, offline, failover, carried, reload, unlanded, logs,
                             restart, settled, handshake, shared
-  --trace DIR               one Chromium trace per workload, with its hottest functions shown
-  --out PREFIX              report prefix (default target/bench/linear or target/bench/merge)`;
+  --out PREFIX              report prefix (default target/bench/<race>)`;
 
-// The workloads after load, in the order `Race.WORKLOADS` (bench/linear/measure.ts) runs them.
-const WORKLOADS = [
-  "hydrate",
-  "list",
-  "filter",
-  "point",
-  "detail",
-  "write",
-  "text",
-  "items",
-  "page",
-  "files",
-];
-// The embedded-only field and file workloads, which a browser race runs once.
-const FEATURES = new Set(["text", "items", "page", "files"]);
 // The product checks (bench/checks.ts), and beside them any `typists-N` or `typists-N-fields-F`.
 const CHECKS = [
   "converge",
@@ -244,37 +213,28 @@ const BROWSER_CHECKS = [
   "shared",
 ];
 const REPLICATION = [...CHECKS];
-const NAMED = ["shapes"];
 // The workloads a cloud preview cannot run: each restarts the backend, which a deployment does not.
 const RESTARTS = "it restarts the backend";
 const LOCAL_HOP: Record<string, string> = {
   resumed: RESTARTS,
   restart: RESTARTS,
 };
-const SUBJECTS = ["embedded", "lsm-engine", "hand-oracle"];
-const ALL_SUBJECTS = new Set([...SUBJECTS, "embedded-dev", "embedded-heap"]);
-const TRACE_TOP = 25;
-
 const workspace = new Workspace();
 const ours = new Map<number, string>();
 
 const { values } = parseArgs({
   options: {
-    race: { type: "string", default: "linear" },
+    race: { type: "string", default: "merge" },
     host: { type: "string", default: "browser" },
-    venue: { type: "string", default: "device" },
+    venue: { type: "string", default: "backend" },
     cloud: { type: "string" },
     scales: { type: "string" },
     operations: { type: "string" },
-    batch: { type: "string" },
-    subjects: { type: "string" },
-    trials: { type: "string", default: "3" },
     seed: { type: "string" },
     domain: { type: "string" },
     n: { type: "string" },
     browsers: { type: "string" },
     workloads: { type: "string" },
-    trace: { type: "string" },
     out: { type: "string" },
     help: { type: "boolean", short: "h" },
   },
@@ -295,18 +255,6 @@ const flags = (given: Record<string, string | undefined>): Record<string, string
   );
 const at = (prefix: string, suffix: string): string =>
   join(dirname(prefix), `${basename(prefix)}.${suffix}`);
-const port = (): Promise<number> =>
-  new Promise((done, fail) => {
-    const server = createServer();
-    server.once("error", fail);
-    server.listen(0, "127.0.0.1", () => {
-      const address = server.address();
-      server.close(() =>
-        typeof address === "object" && address !== null ? done(address.port) : fail(address),
-      );
-    });
-  });
-
 /** The addon directory name, as Node spells `process.platform-process.arch`. */
 const addonTarget = (): string => {
   if (process.platform !== "linux") return `${process.platform}-${process.arch}`;
@@ -327,13 +275,6 @@ const quiet = (before: readonly string[]): void => {
   }
 };
 
-/** Show the report the race in `name` wrote; return each failed check and run. */
-const show = (prefix: string, name: string): string[] => {
-  const report = Linear.open(at(prefix, `${name}.json`));
-  if (report === undefined) throw new Error(`the ${name} race wrote no report`);
-  return report.show();
-};
-
 const fail = (what: string, failures: readonly string[]): void => {
   if (failures.length > 0) throw new Error(`${what}:\n${failures.join("\n")}`);
 };
@@ -345,16 +286,14 @@ const deviceArtifacts = async (): Promise<void> => {
 };
 
 /** Build what a Node race loads: the package, the addon, and the race's own Node build. */
-const nodeBuild = async (heap: boolean): Promise<string> => {
+const nodeBuild = async (): Promise<string> => {
   await workspace.must(workspace.vp, ["pack"], { cwd: workspace.package });
-  await workspace.build("native", ...(heap ? ["--heap"] : []));
+  await workspace.build("native");
   await deviceArtifacts();
   await workspace.must(workspace.vp, ["build", "--config", "bench/node.config.ts"], {
     cwd: workspace.package,
   });
-  return heap
-    ? join(workspace.target, "heap/native/convex-embedded.node")
-    : join(workspace.package, "dist/native", addonTarget(), "convex-embedded.node");
+  return join(workspace.package, "dist/native", addonTarget(), "convex-embedded.node");
 };
 const nodeRunners = (): string => join(workspace.package, "node_modules/.cache/linear-node-build");
 
@@ -374,71 +313,6 @@ const pageBuild = async (): Promise<string> => {
     cwd: workspace.package,
   });
   return join(workspace.package, "node_modules/.cache/tabs-build");
-};
-
-/**
- * The embedded store in Node or Bun (`runtime`) processes on the addon: each scale loads in a
- * process of its own, then each workload runs in its own over the store the load left, so every
- * row's `maxRss` is its phase's alone.
- */
-const nodeRace = async (
-  runtime: string,
-  prefix: string,
-  scales: number[],
-  heap: boolean,
-): Promise<void> => {
-  const addon = await nodeBuild(heap);
-  // The store is this race's alone: another race of the checkout beside it never removes it.
-  const stores = mkdtempSync(join(tmpdir(), "bench-linear-node-"));
-  const env = workspace.environment({
-    ...flags({
-      EMBEDDED_LINEAR_OPERATIONS: values.operations,
-      EMBEDDED_LINEAR_BATCH: values.batch,
-      EMBEDDED_LINEAR_OUT: prefix,
-      EMBEDDED_LINEAR_HEAP: heap ? "1" : undefined,
-    }),
-    CONVEX_EMBEDDED_NATIVE: addon,
-    EMBEDDED_LINEAR_STORES: stores,
-    EMBEDDED_LINEAR_RUN: randomBytes(4).toString("hex"),
-  });
-  const wanted = list(values.workloads);
-  const before = Monitor.others(ours);
-  const written: string[] = [];
-  try {
-    for (const scale of scales) {
-      // Reads before writes, as `Race.WORKLOADS` orders them, so each process's oracle knows
-      // every write the store holds.
-      for (const phase of ["load", ...WORKLOADS.filter((name) => wanted?.includes(name) ?? true)]) {
-        await workspace.must(runtime, [join(nodeRunners(), "node.mjs")], {
-          cwd: workspace.package,
-          env: { ...env, EMBEDDED_LINEAR_SCALES: String(scale), EMBEDDED_LINEAR_PHASE: phase },
-        });
-        written.push(at(prefix, `${runtime}.${scale}.${phase}.json`));
-      }
-    }
-  } finally {
-    rmSync(stores, { recursive: true, force: true });
-  }
-  const reports = written.map((path) => load(path)).filter((each) => each !== undefined);
-  writeFileSync(
-    at(prefix, `${runtime}.json`),
-    JSON.stringify(
-      {
-        browser: runtime,
-        certificates: Object.assign(
-          {},
-          ...reports.map((each) => (record(each.certificates) ? each.certificates : {})),
-        ),
-        rows: reports.flatMap((each) => records(each.rows)),
-        checks: reports.flatMap((each) => records(each.checks)),
-      },
-      null,
-      2,
-    ),
-  );
-  const failed = show(prefix, runtime);
-  quiet(before);
-  fail(`the ${runtime} race`, failed);
 };
 
 /**
@@ -462,7 +336,7 @@ const slotRace = async (prefix: string): Promise<void> => {
   const runtime = values.host;
   if (runtime !== "node" && runtime !== "bun")
     throw new Error(`--race slot runs with --host browser, node or bun, not ${runtime}`);
-  const addon = await nodeBuild(false);
+  const addon = await nodeBuild();
   await workspace.must(runtime, [join(nodeRunners(), "slot.mjs")], {
     cwd: workspace.package,
     env: workspace.environment({
@@ -471,57 +345,6 @@ const slotRace = async (prefix: string): Promise<void> => {
     }),
   });
 };
-
-/** One browser's runs, gathered into its report; a noisy run's rows are kept and marked invalid. */
-class Runs {
-  readonly browser: string;
-  readonly entries: Json[] = [];
-
-  constructor(browser: string) {
-    this.browser = browser;
-  }
-
-  add(
-    path: string,
-    run: { trial: number; subject: string; mode: string },
-    verdict: Verdict,
-    code: number,
-  ): void {
-    const written = load(path) ?? {};
-    const valid = verdict.quiet && code === 0;
-    this.entries.push({
-      ...run,
-      code,
-      machine: verdict.encode(),
-      page: written.page ?? null,
-      certificates: record(written.certificates) ? written.certificates : {},
-      rows: records(written.rows).map((row) => ({ ...row, trial: run.trial, valid })),
-      checks: records(written.checks).map((check) => ({ ...check, trial: run.trial })),
-    });
-  }
-
-  write(path: string, header: Json): void {
-    mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(
-      path,
-      JSON.stringify(
-        {
-          ...header,
-          browser: this.browser,
-          certificates: Object.assign(
-            {},
-            ...this.entries.map((entry) => (record(entry.certificates) ? entry.certificates : {})),
-          ),
-          runs: this.entries.map(({ rows: _rows, checks: _checks, ...rest }) => rest),
-          rows: this.entries.flatMap((entry) => records(entry.rows)),
-          checks: this.entries.flatMap((entry) => records(entry.checks)),
-        },
-        null,
-        2,
-      ),
-    );
-  }
-}
 
 const vitest = (project: string, env: NodeJS.ProcessEnv): Promise<number> =>
   workspace.run(
@@ -537,120 +360,6 @@ const vitest = (project: string, env: NodeJS.ProcessEnv): Promise<number> =>
     ],
     { cwd: workspace.package, env },
   );
-
-/** One subject at one scale: a cold run in a fresh profile, then its restart on the same port. */
-const pair = async (
-  runs: Runs,
-  given: Record<string, string>,
-  run: { trial: number; subject: string; scale: number },
-): Promise<void> => {
-  const identity = randomBytes(4).toString("hex");
-  const served = String(await port());
-  const reports = join(workspace.scratch, "runs");
-  mkdirSync(reports, { recursive: true });
-  const profileDir = mkdtempSync(join(tmpdir(), `bench-${runs.browser}-`));
-  try {
-    for (const mode of ["run", "restart"]) {
-      const out = join(reports, `${runs.browser}.${run.trial}.${run.subject}.${run.scale}.${mode}`);
-      rmSync(`${out}.json`, { force: true });
-      const monitor = new Monitor(ours).start();
-      const code = await vitest(
-        `linear-${runs.browser}`,
-        workspace.environment({
-          ...given,
-          EMBEDDED_LINEAR_SUBJECTS: run.subject,
-          EMBEDDED_LINEAR_SCALES: String(run.scale),
-          EMBEDDED_LINEAR_MODE: mode,
-          EMBEDDED_LINEAR_ID: identity,
-          EMBEDDED_LINEAR_PROFILE: profileDir,
-          EMBEDDED_LINEAR_PORT: served,
-          EMBEDDED_LINEAR_OUT: out,
-        }),
-      );
-      runs.add(
-        `${out}.json`,
-        { trial: run.trial, subject: run.subject, mode },
-        monitor.stop(),
-        code,
-      );
-      if (code !== 0) return;
-    }
-  } finally {
-    rmSync(profileDir, { recursive: true, force: true });
-  }
-};
-
-/**
- * The subjects in each browser, every run in a browser process and fresh profile of its own: one
- * process opens it cold, loads it and runs the workloads, a second reopens the store it left. A
- * monitor samples the machine through each run, and a run that was not quiet is marked invalid.
- */
-const browserRace = async (prefix: string): Promise<void> => {
-  const subjects = list(values.subjects) ?? SUBJECTS;
-  const unknown = subjects.filter((subject) => !ALL_SUBJECTS.has(subject));
-  if (unknown.length > 0) throw new Error(`unknown subjects ${unknown.join(", ")}`);
-  const browsers = list(values.browsers) ?? ["chromium", "webkit"];
-  const scales = numbers(values.scales) ?? [10_000, 100_000];
-  const trials = numbers(values.trials)?.[0] ?? 3;
-  const seed = values.seed === undefined ? randomInt(2 ** 31) : Number(values.seed);
-  const orders = schedule(subjects, trials, seed);
-  const trace = values.trace === undefined ? undefined : resolve(values.trace);
-  const given = flags({
-    EMBEDDED_LINEAR_OPERATIONS: values.operations,
-    EMBEDDED_LINEAR_BATCH: values.batch,
-    EMBEDDED_LINEAR_TRACE: trace,
-    EMBEDDED_LINEAR_WORKLOADS: values.workloads,
-  });
-  await workspace.must(workspace.vp, ["pack"], { cwd: workspace.package });
-  if (trace === undefined) {
-    await workspace.build("wasm");
-  } else {
-    // A traced run profiles the module with function names, which lands outside `dist`.
-    await workspace.build("wasm", "--names");
-    const served = join(workspace.package, "dist/wasm");
-    mkdirSync(served, { recursive: true });
-    for (const name of ["index.wasm", "icu.wasm"]) {
-      copyFileSync(join(workspace.target, "names/wasm", name), join(served, name));
-    }
-  }
-  await workspace.build("bench");
-  await deviceArtifacts();
-  if (subjects.includes("embedded-heap")) {
-    await workspace.build("wasm", "--heap");
-    given.EMBEDDED_LINEAR_HEAP = join(workspace.target, "heap/wasm");
-  }
-  const header = { seed, orders, provenance: provenance(workspace, given) };
-  const named = given.EMBEDDED_LINEAR_WORKLOADS?.split(",") ?? WORKLOADS;
-  const ranked = named.filter((name) => !FEATURES.has(name)).join(",") || "none";
-  for (const browser of browsers) {
-    const runs = new Runs(browser);
-    for (const [trial, order] of orders.entries()) {
-      for (const subject of order) {
-        for (const scale of scales) {
-          // The field and file workloads read none of the Linear data: they run once, in the
-          // first trial at the first scale.
-          const once = trial === 0 && scale === scales[0];
-          await pair(
-            runs,
-            { ...given, ...(once ? {} : { EMBEDDED_LINEAR_WORKLOADS: ranked }) },
-            { trial, subject, scale },
-          );
-          given.EMBEDDED_LINEAR_PREBUILT = "1";
-        }
-      }
-    }
-    runs.write(at(prefix, `${browser}.json`), header);
-  }
-  const failed = browsers.flatMap((browser) => show(prefix, browser));
-  if (trace !== undefined && existsSync(trace)) {
-    for (const file of readdirSync(trace)
-      .filter((name) => name.endsWith(".json"))
-      .sort()) {
-      console.log(profile(join(trace, file), TRACE_TOP));
-    }
-  }
-  fail("the Linear bench", failed);
-};
 
 /**
  * Deploy an application's functions (the bench's by default) to `backend` from a throwaway
@@ -831,7 +540,6 @@ const backendRace = async (
   runtime: string,
   prefix: string,
   scales: number[],
-  heap: boolean,
   browsers: readonly string[] | undefined,
   cloud?: readonly [Cloud, Cloud | undefined],
 ): Promise<void> => {
@@ -840,10 +548,7 @@ const backendRace = async (
     list(values.workloads) ??
     known.filter((name) => cloud === undefined || LOCAL_HOP[name] === undefined);
   const unknown = names.filter(
-    (name) =>
-      !known.includes(name) &&
-      !NAMED.includes(name) &&
-      (browsers !== undefined || !TYPISTS.test(name)),
+    (name) => !known.includes(name) && (browsers !== undefined || !TYPISTS.test(name)),
   );
   if (unknown.length > 0) {
     throw new Error(`unknown workloads ${unknown.join(", ")}; one of ${known.join(", ")}`);
@@ -859,7 +564,7 @@ const backendRace = async (
   const relay = browsers !== undefined && names.includes("shared") ? await relayVenue() : undefined;
   const built: Record<string, string> =
     browsers === undefined
-      ? { CONVEX_EMBEDDED_NATIVE: await nodeBuild(heap) }
+      ? { CONVEX_EMBEDDED_NATIVE: await nodeBuild() }
       : {
           EMBEDDED_CHECKS_PAGE: await pageBuild(),
         };
@@ -919,7 +624,6 @@ const backendRace = async (
       const env = workspace.environment({
         ...flags({
           EMBEDDED_LINEAR_OPERATIONS: values.operations,
-          EMBEDDED_LINEAR_HEAP: heap ? "1" : undefined,
         }),
         ...built,
         EMBEDDED_LINEAR_STORES: stores,
@@ -1026,18 +730,6 @@ const backendRace = async (
   if (marks.gapped > 0) red.push("search marks");
   const stats = new Functions(functions, windows, counted, unchanged);
   writeFileSync(at(prefix, "backend.functions.json"), JSON.stringify(stats.report(), null, 2));
-  // A browser check's row is its parent process's, which drives the devices and measures none.
-  if (browsers === undefined) {
-    writeFileSync(
-      at(prefix, "backend.json"),
-      JSON.stringify(
-        { browser: runtime, rows: written.flatMap((path) => records(load(path)?.rows)) },
-        null,
-        2,
-      ),
-    );
-    show(prefix, "backend");
-  }
   console.log(stats.table().text);
   for (const table of stats.health()) if (table.rows.length > 0) console.log(table.text);
   const verdicts = new Verdicts(written, stats, red);
@@ -1513,7 +1205,7 @@ const main = async (): Promise<void> => {
     return;
   }
   if (values.race === "lease") {
-    const addon = await nodeBuild(false);
+    const addon = await nodeBuild();
     await workspace.must("node", [join(nodeRunners(), "lease.mjs")], {
       cwd: workspace.package,
       env: workspace.environment({
@@ -1552,20 +1244,13 @@ const main = async (): Promise<void> => {
     await fieldsRace(out("fields"), preview);
     return;
   }
-  if (values.race !== "linear")
-    throw new Error(`--race is linear, merge, scale, trace, fields or nearby, not ${values.race}`);
-  const heap = list(values.subjects)?.includes("embedded-heap") ?? false;
+  if (values.race !== "product")
+    throw new Error(
+      `--race is merge, scale, trace, fields, nearby, slot, lease or product, not ${values.race}`,
+    );
   if (values.host === "node" || values.host === "bun") {
-    if (values.trace !== undefined)
-      throw new Error(`--trace is Chromium's; drop it with --host ${values.host}`);
     if (values.venue === "backend") {
-      await backendRace(
-        values.host,
-        out("linear"),
-        numbers(values.scales) ?? [200],
-        heap,
-        undefined,
-      );
+      await backendRace(values.host, out("product"), numbers(values.scales) ?? [200], undefined);
     } else if (values.venue === "cloud") {
       const named = list(values.cloud) ?? [];
       const [ours, plain, ...rest] = named.map(Cloud.decode);
@@ -1578,18 +1263,12 @@ const main = async (): Promise<void> => {
         throw new Error(
           "--cloud names our preview, then the plain one when a workload runs controls, https://<name>.convex.cloud[,https://<name>.convex.cloud]",
         );
-      await backendRace(
-        values.host,
-        out("linear"),
-        numbers(values.scales) ?? [200],
-        heap,
-        undefined,
-        [ours, plain],
-      );
-    } else if (values.venue === "device") {
-      await nodeRace(values.host, out("linear"), numbers(values.scales) ?? [10_000, 100_000], heap);
+      await backendRace(values.host, out("product"), numbers(values.scales) ?? [200], undefined, [
+        ours,
+        plain,
+      ]);
     } else {
-      throw new Error(`--venue is device, backend or cloud; not ${values.venue}`);
+      throw new Error(`--venue is backend or cloud; not ${values.venue}`);
     }
     return;
   }
@@ -1598,9 +1277,8 @@ const main = async (): Promise<void> => {
   if (values.venue === "backend") {
     await backendRace(
       "node",
-      out("linear"),
+      out("product"),
       numbers(values.scales) ?? [200],
-      false,
       list(values.browsers) ?? ["chromium", "webkit"],
     );
     return;
@@ -1611,17 +1289,14 @@ const main = async (): Promise<void> => {
       throw new Error("--host browser --cloud names our preview, https://<name>.convex.cloud");
     await backendRace(
       "node",
-      out("linear"),
+      out("product"),
       numbers(values.scales) ?? [200],
-      false,
       list(values.browsers) ?? ["chromium", "webkit"],
       [ours, undefined],
     );
     return;
   }
-  if (values.venue !== "device")
-    throw new Error(`--venue is device, backend or cloud, not ${values.venue}`);
-  await browserRace(out("linear"));
+  throw new Error(`--venue is backend or cloud, not ${values.venue}`);
 };
 
 try {

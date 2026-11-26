@@ -1,32 +1,10 @@
 //! A core's stalls, suspension, crashes and close.
 
 use crate::handlers::Handlers;
-#[cfg(feature = "bench")]
-use crate::hosted::Hosted;
-#[cfg(feature = "bench")]
-use crate::journal::Journal;
-#[cfg(feature = "bench")]
-use crate::outbox::Outbox;
-#[cfg(feature = "bench")]
-use crate::replication::Replication;
-#[cfg(feature = "bench")]
-use crate::scope::Scope;
-#[cfg(feature = "bench")]
-use crate::watches::Watches;
 use remote::{Cause, Wake};
-#[cfg(feature = "bench")]
-use std::collections::BTreeMap;
-#[cfg(feature = "bench")]
-use std::collections::VecDeque;
-#[cfg(feature = "bench")]
-use std::sync::Arc;
 use storage::StorageError;
 use value::Time;
 
-#[cfg(feature = "bench")]
-use super::Part;
-#[cfg(feature = "bench")]
-use super::fan;
 use super::{ClientState, Core, Phase, scheduled};
 
 impl Core {
@@ -36,42 +14,6 @@ impl Core {
         match &self.client {
             ClientState::Active(client) => Some(client.stall()),
             ClientState::Idle(_) => None,
-        }
-    }
-
-    #[cfg(feature = "bench")]
-    pub fn shed(&mut self, part: Part) {
-        match part {
-            Part::Answers => self.outbox.fan.shed_answers(),
-            Part::Fan => self.outbox.fan = fan::Fan::default(),
-            Part::Retained
-            | Part::Edits
-            | Part::Reads
-            | Part::Readers
-            | Part::Described
-            | Part::Scope
-            | Part::Hosts
-            | Part::Watched => {
-                self.watches.shed(part);
-            }
-            Part::Handlers => self.handlers = None,
-            Part::Remote(part) => {
-                if let ClientState::Active(client) = &mut self.client {
-                    client.shed(part);
-                }
-            }
-            Part::Client => self.client = ClientState::default(),
-            Part::Rest => {
-                self.outbox = Outbox::default();
-                self.hosted = Hosted::default();
-                self.replication = Replication::default();
-                self.watches = Watches::new(Arc::clone(&self.store));
-                self.scope = Scope::default();
-                self.journal = Journal::default();
-                self.posted = VecDeque::new();
-                self.awaiting = BTreeMap::new();
-                self.answers = Vec::new();
-            }
         }
     }
 

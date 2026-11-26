@@ -631,29 +631,6 @@ impl Engine {
         }
     }
 
-    /// Bytes the engine holds in memory beside its files: its memtables' chunks and the blocks it
-    /// caches, each within its budget (`Options`), and its open segments' tables, which grow with
-    /// the keys stored, in that order.
-    pub fn resident(&self) -> Result<[u64; 3], Error> {
-        let state = self.state()?;
-        let frozen = state
-            .frozen
-            .as_ref()
-            .map_or_default(|frozen| frozen.mem.memtable.bytes());
-        let tables: usize = state
-            .segments
-            .iter()
-            .chain(&state.retired)
-            .map(|segment| segment.table())
-            .sum();
-        let bytes = |bytes: usize| u64::try_from(bytes).unwrap_or(u64::MAX);
-        Ok([
-            bytes(state.live.memtable.bytes() + frozen),
-            bytes(self.cache.bytes()),
-            bytes(tables),
-        ])
-    }
-
     #[cfg(feature = "bench")]
     pub fn logs(&self) -> Result<[u64; 2], Error> {
         let state = self.state()?;

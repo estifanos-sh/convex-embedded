@@ -122,11 +122,6 @@ impl Default for Memtable {
 pub(crate) struct Spot(u32);
 
 impl Memtable {
-    /// Bytes of the chunks it holds its versions in.
-    pub(crate) fn bytes(&self) -> usize {
-        self.writer().words * size_of::<AtomicU32>()
-    }
-
     fn writer(&self) -> MutexGuard<'_, Cursor> {
         self.cursor.lock().unwrap_or_else(PoisonError::into_inner)
     }

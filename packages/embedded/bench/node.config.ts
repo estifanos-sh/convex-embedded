@@ -7,7 +7,7 @@ import { signingKey } from "./signing.js";
 import schema from "./linear/convex/schema.js";
 
 /**
- * The Node race as an application's server build makes it: the bench's application through the
+ * The Node checks as an application's server build makes them: the bench's application through the
  * embedded plugin, so its module graph is generated and its device-only modules stamped, bundled
  * for Node into the modules `run.ts --host node` runs.
  */
@@ -31,11 +31,10 @@ export default defineConfig({
     minify: false,
     target: "node24",
     rollupOptions: {
-      // The Linear race, the checks `run.ts --venue backend` runs, the S1 slot gate, the lease
-      // gate, and the store thread each of them runs its device on.
+      // The checks `run.ts --race product` runs, the S1 slot gate, the lease gate, and the store
+      // thread each of them runs its device on.
       input: {
         "device-worker": fileURLToPath(new URL("./linear/device-worker.ts", import.meta.url)),
-        node: fileURLToPath(new URL("./node.ts", import.meta.url)),
         checks: fileURLToPath(new URL("./checks.ts", import.meta.url)),
         revisions: fileURLToPath(new URL("./revisions.ts", import.meta.url)),
         slot: fileURLToPath(new URL("./slot/node.ts", import.meta.url)),

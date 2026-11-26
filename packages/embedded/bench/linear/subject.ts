@@ -85,15 +85,3 @@ export interface Subject {
   memory(): Promise<Memory | undefined>;
   destroy(): Promise<void>;
 }
-
-/** The summed sizes of the named OPFS files; a file not there counts nothing. */
-export async function opfsBytes(names: readonly string[]): Promise<number> {
-  const root = await navigator.storage.getDirectory();
-  let total = 0;
-  for (const name of names) {
-    try {
-      total += (await (await root.getFileHandle(name)).getFile()).size;
-    } catch {}
-  }
-  return total;
-}

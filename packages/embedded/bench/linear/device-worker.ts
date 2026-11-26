@@ -423,15 +423,6 @@ class DeviceHost implements ThreadHost {
           heap: this.heap(),
           crossings: { ...this.crossings.totals },
         });
-      case "parts": {
-        const parts: unknown = Reflect.get(Object(this.addon), "heapParts");
-        return this.reply(
-          asked.id,
-          typeof parts === "function"
-            ? JSON.parse(String(Reflect.apply(parts, this.addon, [])))
-            : {},
-        );
-      }
       case "stall": {
         const stall: unknown = Reflect.get(Object(this.addon), "stall");
         return this.reply(

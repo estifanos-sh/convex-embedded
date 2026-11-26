@@ -1,46 +1,12 @@
-# Linear store benchmark specification
+# Bench specification
 
 Version: `linear-bench/3` (2026-10-15). A change to anything below that changes what a number means
 bumps the version, and a report states the version it was measured under.
 
-The benchmark measures the browser store on Linear-shaped data at each of its layers (the product,
-the engine beneath it, and a hand-coded oracle of the workload), each doing the same work under the
-same guarantees: where a subject cannot meet a requirement, the runner says so in the report instead
-of measuring it under a weaker one. `node packages/embedded/bench/run.ts`
-runs it (`AGENTS.md`, "Commands"); the code is `race.ts`, `linear/*`, `run.ts` and `runner/*`.
-
-## Subjects
-
-Each subject declares a certificate (`linear/subject.ts`, `Certificate`): its role, the thread its
-engine runs on, whether it can acknowledge each write only after a persistence fence (and if not,
-why), the fence it uses, what one stored row is, and how its code is built.
-
-| Subject                         | Role       | Engine runs on     | Rows                                                         |
-| ------------------------------- | ---------- | ------------------ | ------------------------------------------------------------ |
-| `embedded`                      | product    | a dedicated worker | Convex documents in the engine's codec, the schema's indexes |
-| `lsm-engine`                    | engine     | a dedicated worker | hand-keyed JSON rows in the engine; no schema, no codec      |
-| `hand-oracle`                   | oracle     | a dedicated worker | length-prefixed JSON and an in-memory index                  |
-| `embedded-dev`, `embedded-heap` | diagnostic | a dedicated worker | as `embedded`                                                |
-
-The `product` and the `engine` stand side by side, the engine's column labelled engine-level, so a
-table reads what the product adds over the engine it stands on. The hand-coded workload oracle and
-the diagnostic builds appear only in the diagnostics tables. The main thread's cost is reported
-(below): the embedded store never runs on the main thread.
-
-`lsm-engine` is provisioned exactly as the browser store provisions the engine
-(`crates/storage/src/driver.rs`): a 4 MiB backlog, an 8 MiB block cache and a pool of 48 OPFS files,
-built through the shipped module's pipeline (`release-wasm`, size-optimized std, `wasm-opt -Oz`), and
-it runs the maintenance step each commit asks for and idle steps while no request waits, as the
-store's hosts do.
-
-## Build mode
-
-Every ranked subject and the oracle is one entry of one production Vite build (`vite build`,
-minified, `linear/entries/*`), served as built files under the test page's origin with the headers
-a host gives a build's hashed files (`Cache-Control: public, max-age=31536000, immutable`). The
-harness imports a subject's entry only when its startup is timed. `embedded-dev` is the dev
-server's graph and is a diagnostic. The embedded entry's worker carries the IO probe (`linear/worker/store.ts`),
-which counts calls and so costs the embedded subject, never the others.
+The bench holds the product to its rules on Linear-shaped data and on the replication workloads.
+`node packages/embedded/bench/run.ts` runs it (`AGENTS.md`, "Commands"); the code is `linear/*`,
+`run.ts` and `runner/*`. The device-store timing race (a browser or Node process per subject,
+per-operation tables) is deleted: only what can fail stays.
 
 ## Result content and order
 
@@ -85,97 +51,12 @@ The load is a grouped run whose final fence is the subject's durable close. A du
 returns once every acknowledged write survives a power cut, and the load's timer includes it, so
 the load is timed through everything the subject needs to be durable and quiescent.
 
-| Subject      | Strict fence                      | Grouped commit / final fence      |
-| ------------ | --------------------------------- | --------------------------------- |
-| `embedded`   | `client.flush()` after each write | a commit / one `client.flush()`   |
-| `lsm-engine` | a log sync in each commit         | an unsynced commit / one log sync |
-
-A subject that cannot certify a tier is not measured under a weaker guarantee: its row is
-`rejected` with the certificate's reason and shows `n/c`. The browser's own durability contract is
-taken at its word (an OPFS `flush()`).
-
-## Cache states
-
-- `cold`: the first open in a fresh browser process with a fresh profile: no HTTP or code cache, an
-  empty store. Timed from before the subject's module is imported, so every subject's fetch, WASM
-  compile and worker spawn are in it.
-- `storage-cold`: a store the subject holds nothing of in memory. For a startup, a new browser
-  process on the profile a run left (the browser's caches as it left them, as a returning visitor
-  has them; the operating system's page cache is not dropped): its files come from the HTTP cache,
-  and with them whatever code the browser cached for them. Before `linear-bench/3` the files were
-  served with no caching headers, so a restart fetched and compiled every one of them again. For a read workload, its first pass
-  after the subject opened the store in a running page, its code already compiled.
-- `warm`: the same pass again in the same open.
-
-Startup is reported as the time from before the import through the open and the first list, with
-its parts.
-
-## Measurement
-
-- Isolation: every subject at every scale runs in a browser process and profile of its own (a
-  fresh origin storage); its restart is a second process on that profile.
-- Order: each trial runs the subjects in an order drawn from a seed the report records.
-- Clock: `performance.now()` in a cross-origin isolated page (the product does not need isolation, so these pages do not exercise the non-isolated configuration real apps run), 5 µs in Chromium and 20 µs in WebKit;
-  an operation faster than that reads as 0 or one tick, and a lead between such values is a tie in
-  substance even when the table marks it.
-- Trials: 3 by default. A table cell is the median across the quiet trials with the trials' range.
-  A per-operation row times each operation and reports its median in µs.
-- Interference: a monitor samples the machine every second through each run. A run with a heavy
-  process outside the race (a cargo, rustc, wasm-opt, vitest or Playwright) or other work above one
-  core at the median sample is marked invalid; its cells fall back to every trial and show `!`.
-- Leaders: a cell is marked `*` only when its range lies below every other contender's and it
-  leads the runner-up by more than 5%. Otherwise no subject is marked.
-- Main-thread cost: each read workload and the grouped writes run once more under a probe (a chain
-  of `MessageChannel` tasks, `linear/thread.ts`), never timed: the thread's busy time and its share
-  of the pass, the longest gap (the worst wait an input would have had), and the long tasks where
-  the browser reports them (Chromium).
-- Memory: after each workload, a worker's WASM memory (from the probe or the subject), the page's
-  WASM memory (a main-thread engine's), and in Chromium the page's JavaScript memory above the
-  harness's own baseline. Stored bytes (the subject's files, or the origin's usage) are reported
-  beside the logical payload (the dataset as canonical JSON). Memory and size are reported, never
-  gated.
-
-## Allowed background work
-
-A subject may do maintenance its own design calls for (compaction, checkpointing, idle steps) at
-any time; work it defers past a timer is paid for in the load's durable close. The race never
-waits between operations or pauses for maintenance.
-
-## Provenance
-
-Every browser report records the source revision and whether it held changes, the browser's
-version and user agent, the versions of Playwright, vite-plus, vitest, Convex and Node, the
-race's options, the machine (platform, CPU, cores, memory, power), the seed and subject orders, and
-each run's quiet verdict.
-
-## Acceptance
-
-A report is publishable when every subject passed every check, every run finished, and the cells
-it quotes carry no `!`. The runner rejects a subject that cannot certify a tier or a durable store
-(the embedded browser store aborts unless it opens `ready` with `durable: true`, recorded as its
-`storage` check).
-
-## Beyond the Linear race
+## The races
 
 Every race below is `node packages/embedded/bench/run.ts` with the options named (lists
 comma-separated).
 
-`--host node` races `embedded` (or `embedded-heap`, the addon `node tools/build.ts native --heap`
-builds with the counting allocator) on the addon in Node processes, the load and then each workload
-a process of its own over the store the load left, so each row's `maxRss` is that workload's alone
-(`bench/node.ts`, built as an application's server build through the embedded plugin by
-`bench/node.config.ts`; each store runs on a worker thread of its own as the Node client runs it,
-`bench/linear/device-worker.ts`, whose probe port answers what a check reads of the store; the workload loop and its checks are shared with the browsers in
-`bench/linear/measure.ts`), gathered into `linear.node.json`, whose memory is the process's
-(`process`: rss, external, arrayBuffers, maxRss) and the addon's counted heap. Beside the Linear
-reads and writes, the embedded subjects run the field and file workloads: `text` (keystrokes typed
-into a rich text), `items` (items appended to a document's list), `page` (a page of 50 cards, every
-other holding an optional collaborative text, read whole and checked, so the store says which rows
-hold the field in one read) and `files` (`file-store` of one large file, then `file-get` and
-`file-url` reads of it), sized by `EMBEDDED_LINEAR_KEYSTROKES`, `_ITEMS`, `_PAGES`, `_FILE_BYTES`
-and `_FILE_READS` (10,000, 8,192 (the bound on an inline field's array), 200, 50 MiB, 20);
-`--workloads` names the ones to run. `--scales 1000 --operations 20
---trials 1` is a quick race. `run.ts --race fields` drives the deployment's field log through
+`run.ts --race fields` drives the deployment's field log through
 `embedded:push` and `embedded:pull` on a private backend with no device, `bench/walker/fieldlog.ts`
 authoring records on the engine: a push past a slice (docs/spec/fields/log.yaml, Slice), one writer
 mixing deferred and row-writing records with the settle held by a far owner, all orders (Rendered,
@@ -664,32 +545,6 @@ writer's text, its bytes and blocks an op within 3x from n to 10n.
 Known red, each a bug its own lane fixes, never a bound to loosen: in `chunk laws` a tree move of a
 1,000-node subtree, 310 allocations and 5,205 bytes written in 3 documents against 63 and 108 for a
 1-node one, each document under the page bound (G20). Measured, not red: a text churned from a peak of 100k holds about 21 B a surviving char in its chunks against 7.6 B typed afresh, log-bounded (survivors are sparse, so each key spells more of its levels; G21 reports the column). A device-side re-key is a later memory lane. In `held kinds`: a text's and a rich text's refold bytes a write, 6,107 at n against 37,090 at 10n (the re-key refolds the whole text; cause counted, fix not landed).
-
-### Shapes
-
-`--workloads shapes` (`--host node --venue backend --subjects embedded-heap`, named only, never in a
-default run; `bench/shapes.ts`) asks how the whole product scales: each shape is driven through the
-public API, beside Convex's own client on `controls:*` where that client can do it, at n, 10n and
-100n, and reported per operation by counted work: the client thread's JS allocation, the store
-thread's and the addon's (bytes, blocks), store calls and engine reads, messages crossed, frames and
-bytes on the wire, function runs, documents and their bytes from the deployment's log, disk and
-resident memory, then milliseconds. Rows land in `<out>.backend.1.shapes.json` as they finish and a
-table prints at the end; a shape that throws is a failure of that shape, and the rest go on. The
-shapes are `table` (rows in a table: first and later page, a change held and not held, an own write,
-reopen), `answer` (one answer's rows), `depth` (pages held: load page k, a change, an own write, the
-delivered list, reconnect, reopen), `queries` (queries held: one change, reconnect, leave), `pending`
-(writes offline, by decile, reopen, drain and what a watcher sees), `resident` (what holds a
-device's resident Rust bytes, by part, opened with nothing held, holding n pages of rows and after
-every page left: each part of the core freed in turn, the store engine's memtables, cache and
-segment tables beside the logs the memtables hold, then the rest its close frees; a `heap` build's
-`heapParts`, which closes the core), `session` (one store's operations
-by decile with what stays resident), `store` (device-only: open, read, write and folds at live rows,
-overwrites of one row and tombstones), `fields` (row bytes and fields per row up to Convex's limits),
-`watchers`, `clients` (many on one deployment, each with one change) and, with `--host browser`,
-`tabs`. `EMBEDDED_SHAPES` names which run, `EMBEDDED_SHAPES_SIZES` the factors (`1,10,100`) and
-`EMBEDDED_SHAPES_SESSION` the session's operations (100,000). Nothing here is a verdict: the
-workload is read by its ratios per 10x, and a shape that fails to finish is the only thing it fails
-on. Wall time means a lock, `lockf /tmp/heavy.lock`; the counters need none.
 
 ### The mobile landing gates
 

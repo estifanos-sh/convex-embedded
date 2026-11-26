@@ -61,13 +61,6 @@ impl Maintenance<'_> {
         })
     }
 
-    #[cfg(feature = "bench")]
-    pub fn held_parts(&self) -> Result<[u64; 5], StorageError> {
-        let [memtables, cache, tables] = self.store.driver.held()?;
-        let [live, frozen] = self.store.driver.logs()?;
-        Ok([memtables, cache, tables, live, frozen])
-    }
-
     /// The key buffers the store keeps between operations, and the bytes they hold.
     #[cfg(feature = "bench")]
     pub fn spared(&self) -> (u64, u64) {

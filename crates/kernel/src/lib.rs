@@ -139,46 +139,6 @@ pub fn diff_scanned(previous: &[u8], next: &[u8]) -> Option<(usize, usize)> {
     edits::walked(previous, next)
 }
 
-#[cfg(feature = "bench")]
-#[derive(Debug, Clone, Copy)]
-pub enum Part {
-    Answers,
-    Fan,
-    Retained,
-    Edits,
-    Reads,
-    Readers,
-    Described,
-    Scope,
-    Hosts,
-    Watched,
-    Handlers,
-    Remote(remote::driver::Part),
-    Client,
-    Rest,
-}
-
-#[cfg(feature = "bench")]
-pub const PARTS: [(&str, Part); 17] = [
-    ("answers", Part::Answers),
-    ("fan", Part::Fan),
-    ("retained", Part::Retained),
-    ("edits", Part::Edits),
-    ("reads", Part::Reads),
-    ("readers", Part::Readers),
-    ("described", Part::Described),
-    ("scope", Part::Scope),
-    ("hosts", Part::Hosts),
-    ("watched", Part::Watched),
-    ("handlers", Part::Handlers),
-    ("remote rows", Part::Remote(remote::driver::Part::Rows)),
-    ("remote feeds", Part::Remote(remote::driver::Part::Feeds)),
-    ("remote sync", Part::Remote(remote::driver::Part::Client)),
-    ("remote scope", Part::Remote(remote::driver::Part::Scope)),
-    ("client", Part::Client),
-    ("kernel rest", Part::Rest),
-];
-
 pub struct Core {
     owner: PhantomData<Cell<()>>,
     entropy: Entropy,

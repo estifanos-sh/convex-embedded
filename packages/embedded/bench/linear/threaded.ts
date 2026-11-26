@@ -51,7 +51,6 @@ export type Asked =
   | { readonly op: "allocations"; readonly id: number }
   | { readonly op: "calls"; readonly id: number }
   | { readonly op: "meter"; readonly id: number }
-  | { readonly op: "parts"; readonly id: number }
   | { readonly op: "stall"; readonly id: number }
   /** The type and bytes of an object URL the device minted, which only its own thread resolves. */
   | { readonly op: "resolve"; readonly id: number; readonly url: string }
@@ -192,10 +191,6 @@ export class Threaded {
 
   peered(): Promise<unknown> {
     return this.ask((id) => ({ id, op: "peered" }));
-  }
-
-  parts(): Promise<unknown> {
-    return this.ask((id) => ({ id, op: "parts" }));
   }
 
   /** The type and bytes of the object URL `url` the device minted, or `undefined` for none. */

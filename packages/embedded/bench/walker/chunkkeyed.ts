@@ -5,8 +5,7 @@
  * a head up to `stale` folds old. The oracle reads intents, never the core: a count is the sum of
  * every increment meant; a set member stands exactly when the last committed write that added or
  * removed it added it; a cell and a plain key hold the last committed value; the nested object
- * stands while a write reached it after the last committed write that dropped it. The `unordered`
- * control folds each round's rows in the reverse of their commit order and must fail. Every line
+ * stands while a write reached it after the last committed write that dropped it. Every line
  * must match the Rust core's.
  */
 import type { Value } from "convex/values";
@@ -434,7 +433,7 @@ interface Run {
   readonly fault: string | undefined;
 }
 
-const run = (config: Config, seed: number, unordered: boolean): Run => {
+const run = (config: Config, seed: number): Run => {
   const random = new Random((Math.imul(seed, 2654435761) ^ 0x6b657973) >>> 0);
   const fresh = { value: 0 };
   const container = new Container(kindOf(config.root), SEARCHED);
@@ -466,7 +465,6 @@ const run = (config: Config, seed: number, unordered: boolean): Run => {
       const each = written[at];
       if (each !== undefined) expected.commit(each[1]);
     }
-    if (unordered) order.reverse();
     const rows = order.flatMap((at) => written[at]?.[0] ?? []);
     records += rows.length;
     container.fold(rows);
@@ -484,7 +482,7 @@ const run = (config: Config, seed: number, unordered: boolean): Run => {
   return { records, increments: expected.increments, container, fault: undefined };
 };
 
-const search = (config: Config, seeds: number, unordered: boolean): Record<string, unknown> => {
+const search = (config: Config, seeds: number): Record<string, unknown> => {
   let failures = 0;
   let first: string | undefined;
   const hash = { value: 0x811c9dc5 };
@@ -494,7 +492,7 @@ const search = (config: Config, seeds: number, unordered: boolean): Record<strin
   for (let seed = 0; seed < seeds; seed++) {
     let done: Run;
     try {
-      done = run(config, seed, unordered);
+      done = run(config, seed);
     } catch {
       failures += 1;
       first ??= `seed ${seed}: the core refused`;
@@ -518,7 +516,7 @@ const search = (config: Config, seeds: number, unordered: boolean): Record<strin
     writers: config.writers,
     rounds: config.rounds,
     stale: config.stale,
-    control: unordered ? "unordered" : "none",
+    control: "none",
     seeds,
     failures,
     records,
@@ -670,16 +668,14 @@ export class Keyed {
     );
   }
 
-  /** Prints a line a config; false when the search failed or the control found nothing. */
-  static run(this: void, seeds: number, flag: string | undefined): boolean {
-    if (flag !== undefined && flag !== "unordered") return false;
-    const unordered = flag === "unordered";
+  /** Prints a line a config; false when the search failed. */
+  static run(this: void, seeds: number): boolean {
     let failed = 0;
     for (const config of CONFIGS) {
-      const line = search(config, seeds, unordered);
+      const line = search(config, seeds);
       failed += Number(line.failures);
       process.stdout.write(`${JSON.stringify(line)}\n`);
     }
-    return unordered ? failed > 0 : failed === 0;
+    return failed === 0;
   }
 }

@@ -166,10 +166,4 @@ impl Core {
     pub const fn sessions(&self) -> u64 {
         self.replication.sessions()
     }
-
-    #[cfg(feature = "bench")]
-    #[must_use]
-    pub fn store_parts(&self) -> [u64; 5] {
-        self.store.maintenance().held_parts().unwrap_or_default()
-    }
 }

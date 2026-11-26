@@ -261,13 +261,6 @@ impl Fan {
         self.by_subscriber.get(&subscriber).copied()
     }
 
-    #[cfg(feature = "bench")]
-    pub(crate) fn shed_answers(&mut self) {
-        for shared in self.shared.values_mut() {
-            shared.last = None;
-        }
-    }
-
     /// Forgets the answer `subscriber`'s watch last published: the watch and the sequence it
     /// stood at, when it had one.
     pub(crate) fn forget(&mut self, subscriber: u32) -> Option<(u32, i64)> {

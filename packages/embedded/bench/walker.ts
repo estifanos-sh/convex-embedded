@@ -4,8 +4,8 @@
  *
  * - `scale` runs the quadratics audit's TypeScript gates, each at `n` and `10n`
  *   (`walker/scale.ts`);
- * - `chunk search <seeds> [control]`, `chunk marks <seeds> [untranslated|positional|reverse]`,
- *   `chunk hostile`, `chunk codec` and `chunk lists <seeds> [key]` run the chunk core's
+ * - `chunk search <seeds>`, `chunk marks <seeds>`,
+ *   `chunk hostile`, `chunk codec` and `chunk lists <seeds>` run the chunk core's
  *   adversarial search, with and without marks, its hostile span, its codec fixtures and the
  *   lists search, as `crates/bench-merge/src/merge/chunk.rs` does (`walker/chunk.ts`,
  *   `walker/chunklists.ts`): every line must match;

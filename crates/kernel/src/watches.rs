@@ -224,25 +224,6 @@ impl Watches {
     }
 
     #[cfg(feature = "bench")]
-    pub(crate) fn shed(&mut self, part: crate::Part) {
-        match part {
-            crate::Part::Reads => {
-                for watched in self.watched.values_mut() {
-                    watched.reads = ReadSet::empty();
-                }
-            }
-            crate::Part::Readers => self.readers = Readers::default(),
-            crate::Part::Watched => self.watched.clear(),
-            _ => {
-                for watched in self.watched.values_mut() {
-                    watched.view.shed(part);
-                }
-                self.hosts.shed(part);
-            }
-        }
-    }
-
-    #[cfg(feature = "bench")]
     pub(crate) const fn runs(&self) -> u64 {
         self.runs
     }

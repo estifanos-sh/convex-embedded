@@ -65,7 +65,6 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use remote::driver::Part;
 use remote::page::Span;
 use remote::sync::{
     FunctionResult, LogLinesMessage, ServerMessage, StateModification, StateVersion, SyncClient,
@@ -2954,7 +2953,7 @@ fn authenticated(dir: &Path, n: usize) -> Result<bool, String> {
     Ok(held)
 }
 
-fn resident(dir: &Path, n: usize) -> Result<(i64, [i64; 4]), String> {
+fn resident(dir: &Path, n: usize) -> Result<i64, String> {
     let (store, entropy) = store(dir, &format!("resident-{n}"))?;
     prepare(&store, &schema()).map_err(|error| error.to_string())?;
     let before = HEAP.thread().live;
@@ -2962,23 +2961,12 @@ fn resident(dir: &Path, n: usize) -> Result<(i64, [i64; 4]), String> {
     deployment.drain()?;
     deployment.moved()?;
     let live = HEAP.thread().live - before;
-    let per = as_i64(n);
-    let parts = [Part::Rows, Part::Feeds, Part::Client, Part::Scope].map(|part| {
-        let kept = HEAP.thread().live;
-        deployment.driver.shed(part);
-        (kept - HEAP.thread().live) / per
-    });
-    Ok((live / per, parts))
+    Ok(live / as_i64(n))
 }
 
 fn residents(dir: &Path) -> Result<bool, String> {
     let n = 50;
-    let ((small, few), (large, many)) = (resident(dir, n)?, resident(dir, 10 * n)?);
-    for (held, [rows, feeds, client, scope]) in [(n, few), (10 * n, many)] {
-        println!(
-            "H4 at {held}: rows lane {rows} B, feeds {feeds} B, sync client {client} B, scope {scope} B an entry"
-        );
-    }
+    let (small, large) = (resident(dir, n)?, resident(dir, 10 * n)?);
     Ok(report(
         "held subscriptions: resident",
         "live bytes an entry",

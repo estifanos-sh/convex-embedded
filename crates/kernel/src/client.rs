@@ -139,11 +139,6 @@ impl Client {
         self.driver.stall()
     }
 
-    #[cfg(feature = "bench")]
-    pub(crate) fn shed(&mut self, part: remote::driver::Part) {
-        self.driver.shed(part);
-    }
-
     pub(crate) fn open(
         options: RemoteOptions,
         provider: Option<(u32, u32)>,

@@ -249,16 +249,6 @@ impl View {
         &self.ranging
     }
 
-    #[cfg(feature = "bench")]
-    pub(super) fn shed(&mut self, part: crate::Part) {
-        match part {
-            crate::Part::Retained => self.retained = None,
-            crate::Part::Edits => self.edits = Edits::default(),
-            crate::Part::Described => self.described = None,
-            _ => {}
-        }
-    }
-
     /// The page its arguments' cursor starts at the pinned end of.
     pub(super) fn chained(&self) -> Option<&str> {
         self.cursor.as_ref().ok()?.as_ref()?.1.pin.as_deref()
@@ -312,15 +302,6 @@ pub(super) struct Hosts {
 }
 
 impl Hosts {
-    #[cfg(feature = "bench")]
-    pub(super) fn shed(&mut self, part: crate::Part) {
-        match part {
-            crate::Part::Scope => self.scope = Scope::default(),
-            crate::Part::Hosts => *self = Self::default(),
-            _ => {}
-        }
-    }
-
     fn pinned(&self, seam: Option<&String>) -> Option<&String> {
         self.seams.get(seam?)?.pinned.as_ref()
     }

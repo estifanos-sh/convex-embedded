@@ -5,8 +5,7 @@
  * view into puts, drops, moves and sets. The oracle reads each item's identity, carried in its
  * value: each live item once, at the key of its last committed placement, with its last committed
  * value. A reset mints every id again; a device's unsent write naming an id read before it is
- * refused when replayed. The `key` control routes a drop, a move and a set by the key their author
- * saw, and must fail. Every line must match the Rust core's.
+ * refused when replayed. Every line must match the Rust core's.
  */
 import type { Value } from "convex/values";
 
@@ -27,8 +26,6 @@ import { type Fields, Values } from "../../src/sequence/values";
 import { Writers } from "../../src/sequence/chunk/writers";
 import { Seg, type Span, Text } from "../../src/sequence/chunk/text";
 import { Random, writer } from "./chunk";
-
-type Routing = "none" | "key";
 
 export class Store implements Chunks {
   readonly chunks = new Map<Inc, Chunk>();
@@ -103,43 +100,12 @@ interface Rec {
   readonly id: number;
   readonly writer: Writer;
   readonly ops: readonly Op[];
-  /** Each op's item's key as its author saw it, for the control. */
-  readonly seen: readonly (Span | undefined)[];
   /** The whole array it was diffed from, replayed after a reset. */
   readonly written: readonly Written[];
   /** The keys it set on items it read. */
   readonly intent: readonly Intent[];
   sent: boolean;
 }
-
-/** The control's fold of a drop, a move or a set: at the key its author saw. */
-const byKey = (fold: Fold, op: Op, seen: Span | undefined, own: number, fresh: Counter): void => {
-  if (seen === undefined) return;
-  const router = fold.router;
-  for (const piece of fold.current(seen, [own])) {
-    const first = piece.run[0];
-    if (first?.kind !== "inc" || !router.holds(first.inc)) continue;
-    const chunk = fold.chunk(first.inc);
-    if (op.kind === "set") {
-      const item = chunk.item(router, piece);
-      if (item !== undefined && objectOf(item.value) !== undefined)
-        item.value = Fold.assign(item.value, op.key, op.value);
-    } else if (op.kind === "move") {
-      const item = chunk.take(router, piece);
-      if (item === undefined) continue;
-      const [span] = op.spans;
-      if (span === undefined) continue;
-      for (const to of fold.current(span, [own])) {
-        const into = to.run[0];
-        if (into?.kind !== "inc") continue;
-        const id = new ItemId(Author.deployment(own), fresh.next++);
-        fold
-          .chunk(into.inc)
-          .put(router, new Seg(to.run, to.off, 1, ""), [{ id, value: item.value }]);
-      }
-    } else chunk.take(router, piece);
-  }
-};
 
 /** A list on the deployment: its router, key chunks, maps and id index. */
 class Field {
@@ -160,7 +126,6 @@ class Field {
     values: readonly Value[],
     per: number,
     readonly bound: Bound,
-    readonly routing: Routing,
   ) {
     const chunks: Chunk[] = [];
     for (let at = 0; at * per < values.length; at++) {
@@ -183,15 +148,13 @@ class Field {
   }
 
   /** One fold over records in commit order, each by its writer of index `own`. */
-  fold(records: readonly (readonly [number, Rec])[], fresh: Counter): void {
+  fold(records: readonly (readonly [number, Rec])[]): void {
     const fold = new Fold("list", this.router.clone(), this.maps, this.store, this.index.clone());
     for (const [own, rec] of records)
-      rec.ops.forEach((op, at) => {
+      for (const op of rec.ops) {
         this.ops += 1;
-        const routed = op.kind === "drop" || op.kind === "move" || op.kind === "set";
-        if (this.routing === "none" || !routed) fold.step(op, [own]);
-        else byKey(fold, op, rec.seen[at], own, fresh);
-      });
+        fold.step(op, [own]);
+      }
     const folded = fold.finish(this.bound, this.next, this.version);
     this.rekeys += folded.maps.length;
     this.splits += folded.splits;
@@ -424,15 +387,6 @@ const intended = (view: Chunk, written: readonly Written[]): Intent[] => {
   return out;
 };
 
-/** Each op's item's key in `view`: a drop's, a move's or a set's. */
-const seenIn = (view: Chunk, ops: readonly Op[]): (Span | undefined)[] => {
-  const keyed = List.keyed([view]);
-  return ops.map((op) => {
-    if (op.kind !== "drop" && op.kind !== "move" && op.kind !== "set") return undefined;
-    return keyed.find(([, item]) => item.id.name === op.id.name)?.[0];
-  });
-};
-
 /** A record's op applied to a device's view in `router`'s keys, its keys translated through the
  * maps made before `upto`, its writer `own` once it has an index. */
 const apply = (
@@ -502,8 +456,6 @@ class World {
   readonly atFolds = faultless();
   nextRec = 0;
   nextIdentity: number;
-  /** The control's ids. */
-  readonly fresh: Counter = { next: 0 };
   applied = 0;
   resets = 0;
   refusedAtReset = 0;
@@ -523,14 +475,13 @@ class World {
     bound: Bound,
     readonly random: Random,
     readonly refuse: number,
-    routing: Routing,
     /** How written items match the view's: a list of plain values when by value. */
     readonly identity: Identity,
   ) {
     const values = Array.from({ length: seed }, (_, at) =>
       identity === "id" ? valued(at, pad) : (PLAIN[at % PLAIN.length] ?? 0),
     );
-    this.field = new Field(values, per, bound, routing);
+    this.field = new Field(values, per, bound);
     this.writers.admit(seeder());
     this.oracle.seed(this.field);
     this.nextIdentity = seed;
@@ -553,10 +504,7 @@ class World {
       }
       this.oracle.intend(rec.intent, own);
     });
-    this.field.fold(
-      rows.map((rec, at) => [owns[at] ?? 0, rec] as const),
-      this.fresh,
-    );
+    this.field.fold(rows.map((rec, at) => [owns[at] ?? 0, rec] as const));
     for (const rec of rows) {
       this.folded.add(rec.id);
       this.applied += 1;
@@ -592,7 +540,7 @@ class World {
           this.refusedAtReset += 1;
           continue;
         }
-        if (ops.length > 0) d.pending.push({ ...rec, ops, seen: seenIn(view, ops) });
+        if (ops.length > 0) d.pending.push({ ...rec, ops });
       }
     }
     if (old !== undefined) {
@@ -600,7 +548,6 @@ class World {
         id: this.nextRec++,
         writer: seeder(),
         ops: [{ kind: "drop", id: old, spans: [] }],
-        seen: [undefined],
         written: [],
         intent: [],
         sent: true,
@@ -691,7 +638,6 @@ class Dev {
       id: world.nextRec++,
       writer: this.writer,
       ops,
-      seen: seenIn(view, ops),
       written,
       intent,
       sent: false,
@@ -830,11 +776,7 @@ const CONFIGS: readonly Config[] = [
   ),
 ];
 
-const fuzz = (
-  seed: number,
-  o: Config,
-  routing: Routing,
-): { world: World; converged: boolean; faults: Faults } => {
+const fuzz = (seed: number, o: Config): { world: World; converged: boolean; faults: Faults } => {
   const world = new World(
     o.seed,
     NONE,
@@ -842,7 +784,6 @@ const fuzz = (
     { bytes: o.bytes, chars: NONE, runs: o.runs },
     new Random(seed),
     o.refuse,
-    routing,
     o.identity,
   );
   const devices = Array.from({ length: o.devices }, (_, index) => new Dev(index + 1, world));
@@ -896,7 +837,7 @@ const fuzz = (
 
 export const hex = (hash: number): string => hash.toString(16).padStart(8, "0");
 
-const search = (o: Config, seeds: number, routing: Routing): Record<string, unknown> => {
+const search = (o: Config, seeds: number): Record<string, unknown> => {
   let [failures, threw] = [0, 0];
   let first: string | null = null;
   const kinds = { converged: 0, dup: 0, lost: 0, extra: 0, misplaced: 0, wrong: 0 };
@@ -908,7 +849,7 @@ const search = (o: Config, seeds: number, routing: Routing): Record<string, unkn
   for (let seed = 1; seed <= seeds; seed++) {
     let ran: ReturnType<typeof fuzz>;
     try {
-      ran = fuzz(seed, o, routing);
+      ran = fuzz(seed, o);
     } catch (error) {
       threw += 1;
       failures += 1;
@@ -955,7 +896,7 @@ const search = (o: Config, seeds: number, routing: Routing): Record<string, unkn
   }
   return {
     lists: o.name,
-    control: routing,
+    control: "none",
     seeds,
     failures,
     kinds,
@@ -979,17 +920,14 @@ const search = (o: Config, seeds: number, routing: Routing): Record<string, unkn
 };
 
 export class Lists {
-  /** Prints a line a config; false when the search failed or its control found nothing. */
-  static run(this: void, seeds: number, flag: string | undefined): boolean {
-    const routing: Routing | undefined =
-      flag === undefined ? "none" : flag === "key" ? "key" : undefined;
-    if (routing === undefined) return false;
+  /** Prints a line a config; false when the search failed. */
+  static run(this: void, seeds: number): boolean {
     let failed = 0;
     for (const o of CONFIGS) {
-      const line = search(o, seeds, routing);
+      const line = search(o, seeds);
       failed += Number(line.failures);
       process.stdout.write(`${JSON.stringify(line)}\n`);
     }
-    return routing === "none" ? failed === 0 : failed > 0;
+    return failed === 0;
   }
 }

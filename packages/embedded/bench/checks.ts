@@ -87,7 +87,6 @@ import { OwnersCheck } from "./owners";
 import { EditedCheck } from "./edited";
 import { LazyCheck } from "./lazy";
 import { ListedCheck } from "./listed";
-import { ShapesCheck } from "./shapes";
 import { TouchedCheck } from "./touched";
 import { GapCheck } from "./gap";
 import { ColdCheck } from "./cold";
@@ -550,7 +549,6 @@ const SPECS: Record<string, Spec> = {
   lazy: { devices: 1, notes: 0, into: one },
   edited: { devices: 1, notes: 0, into: one },
   touched: { devices: 1, notes: 0, into: one },
-  shapes: { devices: 1, notes: 0, into: one },
   gap: { devices: 1, notes: 0, into: one },
   cold: { devices: 1, notes: 0, into: one },
   relaunch: { devices: 1, notes: 0, into: one },
@@ -992,11 +990,6 @@ if (workload === "search") {
   await new EditedCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "touched") {
   await new TouchedCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
-} else if (workload === "shapes") {
-  await new ShapesCheck(
-    { url, scale, operations, out, stores, settleMs, guardMs },
-    browser === undefined || built === undefined ? undefined : { name: browser, built },
-  ).run();
 } else if (workload === "cold") {
   await new ColdCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "gap") {

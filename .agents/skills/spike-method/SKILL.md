@@ -42,7 +42,7 @@ first").
    - allocations, live and peak bytes: the counting allocator (`crates/heap`, a `--heap` build;
      `node tools/build.ts wasm --heap` or `native --heap`);
    - documents read and written, calls, conflicts, limits approached: the bench's backend venue
-     (`node packages/embedded/bench/run.ts --host node --venue backend`), which reads the
+     (`node packages/embedded/bench/run.ts --race product --host node --venue backend`), which reads the
      backend's own function logs;
    - store work: maintenance work units and bytes written per level (`crates/lsm`), engine ops and
      pages touched;

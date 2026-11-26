@@ -1,12 +1,12 @@
 /**
  * The TypeScript half of the chunk core's parity (`crates/bench-merge/src/merge/chunk.rs` is the Rust
- * half, `crates/bench-merge/src/merge/chunk/world.rs` the same harness): `search <seeds> [control]` runs
+ * half, `crates/bench-merge/src/merge/chunk/world.rs` the same harness): `search <seeds>` runs
  * k4fix.md's adversarial search over every config and prints one line each, with a digest of every
- * seed's final chunks and router; `marks <seeds> [untranslated|positional|reverse]` the same with
+ * seed's final chunks and router; `marks <seeds>` the same with
  * wmarkspike.md's mark ops and mark oracle; `ahead` a session's return by hand (`chunkahead.ts`); `hostile` one row naming 1,000,000 offsets over 10
- * chars; `codec` prints seeded chunks, rows and answers in hex; `lists <seeds> [key]` the lists
- * search (`chunklists.ts`); `trees <seeds>` the trees search (`chunktrees.ts`); `keyed <seeds>
- * [unordered]` the keyed values' search and `keyedhostile` their bounds (`chunkkeyed.ts`);
+ * chars; `codec` prints seeded chunks, rows and answers in hex; `lists <seeds>` the lists
+ * search (`chunklists.ts`); `trees <seeds>` the trees search (`chunktrees.ts`); `keyed <seeds>`
+ * the keyed values' search and `keyedhostile` their bounds (`chunkkeyed.ts`);
  * `kinds <seeds>` every kind through a field's render and diff, nested containers among them
  * (`chunkkinds.ts`); `oracle <fixture> [plain]` the keyed register's Lean fixtures
  * (`chunkoracle.ts`). Every line must match the Rust core's.
@@ -74,13 +74,11 @@ const runKey = (run: Run): string =>
     )
     .join(",");
 
-/** A mark as its author saw it: the identities of the chars it named, and their visible
- * positions, which only the positional control reads. */
+/** A mark as its author saw it: the identities of the chars it named. */
 interface Marked {
   readonly key: string;
   readonly value: Value | undefined;
   readonly ids: readonly number[];
-  readonly at: readonly [number, number];
 }
 
 interface Rec {
@@ -93,10 +91,6 @@ interface Rec {
   sent: boolean;
 }
 
-/** What a search breaks on purpose: re-keyed incarnations seated at the router's end, or one of
- * wmarkspike.md's three mark controls. */
-type Control = "none" | "append" | "untranslated" | "positional" | "reverse";
-
 class Store implements Chunks {
   readonly chunks = new Map<Inc, Chunk>();
   reads = 0;
@@ -108,24 +102,6 @@ class Store implements Chunks {
     return chunk.clone();
   }
 }
-
-/** The positional control: a mark over the chars at visible positions `from` to `from + len` of
- * the fold's chunks as they stand. */
-const positional = (
-  fold: Fold,
-  [from, len]: readonly [number, number],
-  key: string,
-  value: Value | undefined,
-): void => {
-  let base = 0;
-  for (const { inc } of fold.router.entries) {
-    const chunk = fold.chunk(inc);
-    const chars = chunk.text.chars;
-    const [lo, hi] = [Math.max(from, base), Math.min(from + len, base + chars)];
-    if (lo < hi) chunk.marks = chunk.marks.paint([[lo - base, hi - lo]], key, value);
-    base += chars;
-  }
-};
 
 class Container {
   router: Router;
@@ -142,7 +118,6 @@ class Container {
   constructor(
     seed: string,
     readonly bound: Bound,
-    readonly control: Control,
   ) {
     const segs = seed.length === 0 ? [] : [Seg.of([Element.inc(1)], 0, seed)];
     const chunk = new Chunk(1, new Text(segs));
@@ -163,52 +138,26 @@ class Container {
 
   /** One fold, giving each record's writer an index in the field's dictionary `writers` at its
    * first record. */
-  fold(
-    records: readonly (readonly [Writer, readonly Op[]])[],
-    at: readonly (readonly [number, number] | undefined)[],
-    writers: Writers,
-  ): void {
+  fold(records: readonly (readonly [Writer, readonly Op[]])[], writers: Writers): void {
     const owns = records.map(([writer]) => writers.admit(writer));
     const fold = new Fold(this.content, this.router.clone(), this.maps, this.store);
-    const late: [Op, number][] = [];
     records.forEach(([, ops], index) => {
       const own = owns[index] ?? 0;
       for (const op of ops) {
-        if (op.kind !== "mark" || this.control === "none" || this.control === "append")
-          fold.step(op, [own]);
-        else if (this.control === "untranslated") {
-          const router = fold.router.clone();
-          for (const span of op.spans) {
-            const held = { run: Runs.resolve(span.run, [own]), off: span.off, len: span.len };
-            const first = held.run[0];
-            if (first?.kind === "inc" && router.holds(first.inc))
-              fold.chunk(first.inc).paint(router, held, op.key, op.value);
-          }
-        } else if (this.control === "positional") {
-          const seen = at[index];
-          if (seen !== undefined) positional(fold, seen, op.key, op.value);
-        } else late.push([op, own]);
+        fold.step(op, [own]);
       }
     });
-    for (const [op, own] of late.reverse()) fold.step(op, [own]);
     const folded = fold.finish(this.bound, this.next, this.version);
     this.walked += folded.walked;
     this.translated += folded.translated;
     this.rekeys += folded.maps.length;
-    const before = new Set(this.router.entries.map((entry) => entry.inc));
     this.byLevels += folded.byLevels;
     for (const chunk of folded.chunks) this.store.chunks.set(chunk.inc, chunk);
     for (const map of folded.maps) {
       this.store.chunks.delete(map.inc);
       this.maps.insert(map);
     }
-    if (this.control === "append") {
-      const entries = folded.router.entries;
-      this.router = new Router([
-        ...entries.filter((entry) => before.has(entry.inc)),
-        ...entries.filter((entry) => !before.has(entry.inc)),
-      ]);
-    } else this.router = folded.router;
+    this.router = folded.router;
     this.version += 1;
   }
 
@@ -346,7 +295,6 @@ class World {
     bound: Bound,
     readonly random: Random,
     readonly refuse: number,
-    control: Control,
   ) {
     let seed = "";
     for (let at = 0; at < seedLen; at++) {
@@ -354,7 +302,7 @@ class World {
       seed += idChar(this.nextId);
       this.nextId += 1;
     }
-    this.field = new Container(seed, bound, control);
+    this.field = new Container(seed, bound);
   }
 
   fold(): void {
@@ -362,7 +310,6 @@ class World {
     this.rows = [];
     this.field.fold(
       rows.map((rec) => [rec.writer, rec.ops] as const),
-      rows.map((rec) => rec.mark?.at),
       this.writers,
     );
     for (const rec of rows) {
@@ -548,7 +495,7 @@ class Dev {
       ops: [{ kind: "mark", key, value, spans }],
       ins: [],
       del: [],
-      mark: { key, value, ids, at: [pos, ids.length] },
+      mark: { key, value, ids },
       sent: false,
     });
     this.#snap(world);
@@ -809,18 +756,12 @@ const markStep = (d: Dev, world: World): void => {
   d.mark(world, pos, 1 + world.random.below(6), key, value);
 };
 
-const fuzz = (
-  seed: number,
-  o: Config,
-  control: Control,
-  marks: boolean,
-): { world: World; checked: Checked } => {
+const fuzz = (seed: number, o: Config, marks: boolean): { world: World; checked: Checked } => {
   const world = new World(
     o.seedLen,
     { bytes: o.bytes, chars: NONE, runs: o.runs },
     new Random(seed),
     o.refuse,
-    control,
   );
   const devices = Array.from({ length: o.devices }, (_, index) => new Dev(index + 1, world));
   const carets = devices.map(() => 0);
@@ -876,12 +817,7 @@ const fuzz = (
   return { world, checked: check(world, devices) };
 };
 
-const search = (
-  o: Config,
-  seeds: number,
-  control: Control,
-  marks: boolean,
-): Record<string, unknown> => {
+const search = (o: Config, seeds: number, marks: boolean): Record<string, unknown> => {
   let failures = 0;
   let threw = 0;
   let first: string | null = null;
@@ -893,7 +829,7 @@ const search = (
   for (let seed = 1; seed <= seeds; seed++) {
     let ran: { world: World; checked: Checked };
     try {
-      ran = fuzz(seed, o, control, marks);
+      ran = fuzz(seed, o, marks);
     } catch (error) {
       threw += 1;
       failures += 1;
@@ -935,7 +871,7 @@ const search = (
   }
   return {
     search: o.name,
-    control,
+    control: "none",
     seeds,
     failures,
     kinds,
@@ -1107,7 +1043,7 @@ const LENGTH = 1_000_000;
 
 /** A container of 5 seed chars with a char typed after each, folded: 10 chars in 10 segments. */
 const ten = (): World => {
-  const world = new World(5, { bytes: NONE, chars: NONE, runs: NONE }, new Random(1), 0, "none");
+  const world = new World(5, { bytes: NONE, chars: NONE, runs: NONE }, new Random(1), 0);
   const d = new Dev(1, world);
   for (const at of [1, 3, 5, 7, 9]) d.kind(world, at, 1);
   d.send(world, NONE);
@@ -1120,7 +1056,7 @@ const hostileRow = (world: World, op: Op): Record<string, unknown> => {
   const [chars, segments] = [before.text.chars, before.text.segs.length];
   const walked = world.field.walked;
   try {
-    world.field.fold([[writer(99), [op]]], [], world.writers);
+    world.field.fold([[writer(99), [op]]], world.writers);
   } catch (error) {
     return { chars, segments, error: errorMessage(error) };
   }
@@ -1143,13 +1079,6 @@ const hostile = (): Record<string, unknown> => {
   };
 };
 
-const CONTROLS: Readonly<Record<string, Control>> = {
-  control: "append",
-  untranslated: "untranslated",
-  positional: "positional",
-  reverse: "reverse",
-};
-
 /** A chunk of two chars whose second holds six marks: its last stretch names entry 5 with 3 bytes
  * left, so an entry read as a count of what follows is refused. */
 const shortLine = (): Record<string, unknown> => {
@@ -1170,7 +1099,7 @@ const shortLine = (): Record<string, unknown> => {
 };
 
 export class ChunkParity {
-  /** Prints the lines; false when a non-control search failed or a control found nothing. */
+  /** Prints the lines; false when a search failed. */
   static run(this: void, args: readonly string[]): boolean {
     const [command, seeds = "0", flag] = args;
     if (command === "codec") {
@@ -1180,9 +1109,9 @@ export class ChunkParity {
       return true;
     }
     if (command === "ahead") return Aheads.run();
-    if (command === "lists") return Lists.run(Number(seeds), flag);
+    if (command === "lists") return Lists.run(Number(seeds));
     if (command === "trees") return flag === undefined && Trees.run(Number(seeds));
-    if (command === "keyed") return Keyed.run(Number(seeds), flag);
+    if (command === "keyed") return Keyed.run(Number(seeds));
     if (command === "keyedhostile") return Keyed.hostile();
     if (command === "kinds") return Kinds.run(Number(seeds));
     if (command === "oracle") return Oracle.run(seeds, flag);
@@ -1190,16 +1119,14 @@ export class ChunkParity {
       process.stdout.write(`${JSON.stringify(hostile())}\n`);
       return true;
     }
+    if (flag !== undefined) return false;
     const marks = command === "marks";
-    const control = flag === undefined ? "none" : CONTROLS[flag];
-    const allowed = marks ? control !== "append" : control === "none" || control === "append";
-    if (control === undefined || !allowed) return false;
     let failed = 0;
     for (const o of CONFIGS) {
-      const line = search(o, Number(seeds), control, marks);
+      const line = search(o, Number(seeds), marks);
       failed += Number(line.failures);
       process.stdout.write(`${JSON.stringify(line)}\n`);
     }
-    return control === "none" ? failed === 0 : failed > 0;
+    return failed === 0;
   }
 }
