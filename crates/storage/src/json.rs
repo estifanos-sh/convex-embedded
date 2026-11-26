@@ -13,7 +13,7 @@ use base64::engine::general_purpose::STANDARD;
 use serde::de::{self, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 pub use serde_json::Value as Json;
 pub use serde_json::value::RawValue as Raw;
-use value::{Fault, Hex, Limits, Minted, Object, Reader, Refusal, Tag, Value};
+use value::{Object, Value};
 
 use crate::StorageError;
 
@@ -259,139 +259,6 @@ pub(crate) fn write_object(fields: &Object, out: &mut String) {
         write(field, out);
     }
     out.push('}');
-}
-
-/// The Convex JSON of the value `bytes` encode, as [`write()`] writes what [`Value::decode`] reads
-/// of them; a run of records (`Tag::RECORDS`) is refused.
-pub fn encoded(bytes: &[u8]) -> Result<String, Refusal> {
-    let mut input = Reader::new(bytes);
-    let size = sized(&mut input, 0)?;
-    input.finish()?;
-    let mut out = String::with_capacity(size);
-    spelled(&mut Reader::new(bytes), &mut out)?;
-    Ok(out)
-}
-
-const COMMIT_TS: &str = r#"{"$commitTs":null}"#;
-
-/// The most bytes [`number`] writes or its `$float` tag takes: a sign, `0.`, five zeros and the
-/// seventeen digits that round-trip any double.
-const FLOAT_ROOM: usize = 25;
-
-fn sized(input: &mut Reader<'_>, depth: usize) -> Result<usize, Refusal> {
-    let at = input.at();
-    Ok(match input.byte()? {
-        Tag::NULL | Tag::TRUE => 4,
-        Tag::FALSE => 5,
-        Tag::INT64 => {
-            input.i64()?;
-            tagged_size("$integer", 8)
-        }
-        Tag::FLOAT64 => {
-            let value = input.f64()?;
-            if value.is_nan() && value.to_bits() != Tag::NAN {
-                return Err(input.refusal_at(at, "a canonical NaN"));
-            }
-            FLOAT_ROOM
-        }
-        Tag::STRING => {
-            let text = input.text()?;
-            if Minted::decode(text).is_some() {
-                return Err(Refusal {
-                    at,
-                    expected: "a minted id behind its own tag",
-                    fault: Fault::NonCanonical,
-                });
-            }
-            quoted(text)
-        }
-        Tag::ID => {
-            let id = Minted::read(input)?;
-            quoted(id.table) + 1 + 2 * (id.bits.len() + id.check().len())
-        }
-        Tag::BYTES => tagged_size("$bytes", input.slice()?.len()),
-        Tag::COMMIT_TS => COMMIT_TS.len(),
-        Tag::ARRAY | Tag::OBJECT if depth >= Limits::VALUE_NESTING => {
-            return Err(input.refusal_at(at, "a value nested within the depth limit"));
-        }
-        Tag::ARRAY => {
-            let count = input.count()?;
-            let mut size = 2 + count.saturating_sub(1);
-            for _ in 0..count {
-                size += sized(input, depth + 1)?;
-            }
-            size
-        }
-        Tag::OBJECT => {
-            let count = input.count()?;
-            let mut size = 2 + count.saturating_sub(1);
-            let mut last: Option<&str> = None;
-            for _ in 0..count {
-                let at = input.at();
-                let name = input.text()?;
-                if last.is_some_and(|last| last >= name) {
-                    return Err(input.refusal_at(at, "map keys in ascending order"));
-                }
-                last = Some(name);
-                size += quoted(name) + 1 + sized(input, depth + 1)?;
-            }
-            size
-        }
-        _ => return Err(input.refusal_at(at, "a value tag")),
-    })
-}
-
-fn spelled(input: &mut Reader<'_>, out: &mut String) -> Result<(), Refusal> {
-    let at = input.at();
-    match input.byte()? {
-        Tag::NULL => out.push_str("null"),
-        Tag::TRUE => out.push_str("true"),
-        Tag::FALSE => out.push_str("false"),
-        Tag::INT64 => tagged(out, "$integer", &input.i64()?.to_le_bytes()),
-        Tag::FLOAT64 => {
-            let value = input.f64()?;
-            if number(value, out).is_none() {
-                tagged(out, "$float", &value.to_le_bytes());
-            }
-        }
-        Tag::STRING => string(out, input.text()?),
-        Tag::ID => {
-            let id = Minted::read(input)?;
-            out.push('"');
-            escaped(out, id.table);
-            out.push('|');
-            for byte in id.bits.iter().chain(&id.check()) {
-                Hex::push(out, *byte);
-            }
-            out.push('"');
-        }
-        Tag::BYTES => tagged(out, "$bytes", input.slice()?),
-        Tag::COMMIT_TS => out.push_str(COMMIT_TS),
-        Tag::ARRAY => {
-            out.push('[');
-            for index in 0..input.count()? {
-                if index > 0 {
-                    out.push(',');
-                }
-                spelled(input, out)?;
-            }
-            out.push(']');
-        }
-        Tag::OBJECT => {
-            out.push('{');
-            for index in 0..input.count()? {
-                if index > 0 {
-                    out.push(',');
-                }
-                string(out, input.text()?);
-                out.push(':');
-                spelled(input, out)?;
-            }
-            out.push('}');
-        }
-        _ => return Err(input.refusal_at(at, "a value tag")),
-    }
-    Ok(())
 }
 
 /// Appends `text` as a JSON string, as [`write()`] writes a string value.
