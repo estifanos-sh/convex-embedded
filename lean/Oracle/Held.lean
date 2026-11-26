@@ -120,7 +120,7 @@ def shown (kind : String) (s : HState) : Json :=
     | .none => toJson (0 : Nat)
   | "map" => Json.mkObj ((List.range KEYS).filterMap fun k =>
       (keyed s k).map fun v => (s!"k{k}", toJson v))
-  | _ => Json.arr ((standingOf s.1).map fun (x, p) =>
+  | _ => Json.arr ((standingOf s.1.1).map fun (x, p) =>
       Json.arr #[toJson x, (p.map toJson).getD Json.null]).toArray
 
 def viewsJson (s : Session) (ms : List Nat) : Json :=
@@ -265,7 +265,7 @@ child, or a root's child), or a new item goes in after a drawn sibling, in a tre
 under a root. -/
 def drawWrite (d : Draw) (s : Session) (view : HState) (unique : Nat) (taking : Option Nat) :
     Draw × List WOp := Id.run do
-  let standing := standingOf view.1
+  let standing := standingOf view.1.1
   let roots := (standing.filter (·.2.isNone)).map (·.1)
   let under (r : Nat) := (standing.filter (·.2 == some r)).map (·.1)
   let mut d := d

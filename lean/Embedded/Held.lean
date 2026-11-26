@@ -5,9 +5,11 @@ import Embedded.Register
 
 The executable model of `docs/spec/sync/peers.yaml, Placed`, `Released` and `Waited` over any
 kind whose records fold over a state, instantiated below for every kind a session holds: a list's,
-a set's and a tree's items on Register's tree fold (`tstep`, section (f); a list's item and a
-set's member are nodes put at the root), and a count's and a map's names on Register's keyed fold
-(`run`, its floors ranking one principal's framed puts). A member holds the head the deployment
+a set's and a tree's items on Register's tree fold (`fstep`, section (f); a list's item and a
+set's member are nodes put at the root), its item floors ranking one principal's framed moves
+(`docs/spec/fields/merge.yaml, Last`), and a count's and a map's names on Register's keyed fold
+(`run`, its floors ranking one principal's framed puts). Every member frames under the session's
+one principal, so both folds rank every record. A member holds the head the deployment
 last answered and its pending records, its own and those placed from other members' frames, in
 rank order `(stamp, author, counter)`; its view is kept step by step:
 
@@ -227,10 +229,10 @@ def waits (rests : List O → List O → Bool) (f : Field S O) (saw : List (Nat 
 container's (a count's sum at `[]`, a map's put at `[key]`). -/
 abbrev HOp := TOp ⊕ Op Nat
 
-/-- A session field's state: its tree's index and its keyed container. -/
-abbrev HState := Tree × State Nat
+/-- A session field's state: its tree's index with its items' floors, and its keyed container. -/
+abbrev HState := FTree × State Nat
 
-def HState.empty : HState := ([], State.empty)
+def HState.empty : HState := (([], []), State.empty)
 
 /-- A record as Register's keyed fold takes it: framed by the session's one principal at
 `(stamp, author, counter)`. -/
@@ -238,10 +240,12 @@ def Rec.keyed (r : Rec HOp) : Record Nat :=
   { id := r.author, principal := some 0, L := r.stamp, writer := r.author, frame := r.counter,
     ops := r.ops.filterMap fun | .inr o => some o | .inl _ => none }
 
-/-- One record folded over a session field: its tree ops over the tree, its keyed ops over the
-container. -/
+/-- One record folded over a session field: its tree ops over the tree, each framed at its rank
+as the keyed fold frames the record's keyed ops (`docs/spec/fields/merge.yaml, Last`), its keyed
+ops over the container. -/
 def hap (s : HState) (r : Rec HOp) : HState :=
-  ((r.ops.filterMap fun | .inl o => some o | .inr _ => none).foldl tstep s.1, run [r.keyed] s.2)
+  let trees := r.ops.filterMap fun | .inl o => some o | .inr _ => none
+  (trees.zipIdx.foldl (fun t (o, i) => fstep (r.keyed.who i) t o) s.1, run [r.keyed] s.2)
 
 /-- Whether a keyed op resets the name `n`. -/
 def resets : Op Nat → Name → Bool

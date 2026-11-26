@@ -1089,19 +1089,62 @@ def meets (t : Tree) (x : Nat) : Nat → Option Nat → Bool
     | some p => meets t x n p
     | none => false
 
+/-- Whether a move of `x` under `p` moves its node: the node and its new parent stand, and the
+parent stands nowhere under the node. -/
+def tmoves (t : Tree) (x : Nat) (p : Option Nat) : Bool :=
+  standing t (some x) && standing t p && !meets t x (t.length + 1) p
+
 /-- The deployment's fold of one op: a put under a parent that does not stand, a drop of a
 node that does not, or a move of one that does not, under a parent that does not or that it
 would close a cycle with (`docs/spec/fields/conflicts.yaml, Cycle`), is no work. -/
 def tstep (t : Tree) : TOp → Tree
   | .put x p => if standing t p && (t.lookup x).isNone then (x, p) :: t else t
   | .drop x => if standing t (some x) then t.filter (·.1 != x) else t
-  | .move x p _ =>
-    if standing t (some x) && standing t p && !meets t x (t.length + 1) p then
-      t.map fun (y, q) => if y == x then (y, p) else (y, q)
-    else t
+  | .move x p _ => if tmoves t x p then t.map fun (y, q) => if y == x then (y, p) else (y, q) else t
   | .mark _ => t
 
 def tfold (l : List TOp) : Tree := l.foldl tstep []
+
+/-- Each item's floor: the principal and rank of the framed move that stands at it. -/
+abbrev Floors := List (Nat × (Nat × Rank))
+
+/-- A tree's index beside its items' floors, which `Placed` keeps in one entry
+(`crates/sequence/src/chunk/items.rs`). -/
+abbrev FTree := Tree × Floors
+
+/-- The floor at `x` set to `f`, none taking it. -/
+def Floors.set (fs : Floors) (x : Nat) (f : Option (Nat × Rank)) : Floors :=
+  let rest := fs.filter (·.1 != x)
+  match f with
+  | some f => (x, f) :: rest
+  | none => rest
+
+/-- One op of the writer `w` over a tree and its floors (`docs/spec/fields/merge.yaml, Last`):
+one principal's framed moves of an item stand in rank order under its floor, as its keyed resets
+do under a slot's (`blocks`, `Who.moves`); a move that does not move its item leaves the floor as
+it stood, a drop takes it with the entry, and a plain move is commit order and leaves it. -/
+def fstep (w : Who) (s : FTree) : TOp → FTree
+  | .move x p was =>
+    if !blocks (s.2.lookup x) w && tmoves s.1 x p then
+      (tstep s.1 (.move x p was), s.2.set x (w.moves (s.2.lookup x)))
+    else s
+  | .drop x => (tstep s.1 (.drop x), if standing s.1 (some x) then s.2.set x none else s.2)
+  | .put x p => (tstep s.1 (.put x p), s.2)
+  | .mark x => (tstep s.1 (.mark x), s.2)
+
+/-- A plain op folds the index as `tstep` does: commit order, as before the floor. -/
+theorem fstep_plain (s : FTree) (o : TOp) : (fstep .plain s o).1 = tstep s.1 o := by
+  cases o with
+  | move x p was =>
+    have hb : blocks (s.2.lookup x) .plain = false := by cases s.2.lookup x <;> rfl
+    simp only [fstep, hb, Bool.not_false, Bool.true_and, tstep]
+    split <;> simp_all
+  | drop x => rfl
+  | put x p => rfl
+  | mark x => rfl
+
+/-- Ops folded in order, each by its writer. -/
+def ffold (l : List (Who × TOp)) (s : FTree) : FTree := l.foldl (fun s (w, o) => fstep w s o) s
 
 /-- The nodes `1`, `2` and `3` the fold leaves standing. -/
 def shown (t : Tree) : List Nat := [1, 2, 3].filter fun x => standing t (some x)
@@ -1174,6 +1217,46 @@ example : placedAt ([TOp.drop 1, .move 2 none (some 1)].foldl tstep [(2, some 1)
     placedAt ([TOp.move 2 none (some 1), .drop 1].foldl tstep [(2, some 1), (1, none)]) =
       [(2, none)] ∧
     rests [.drop 1] [.move 2 none (some 1)] = true := by
+  decide
+
+/-- The session's principal's framed op at stamp `L`. -/
+def framedAt (L : Nat) : Who := .framed 0 ⟨L, 0, 0, 0, 0⟩
+
+/-- Every base of `mbases`, with no floor or a framed move's below every op's at either node. -/
+def fbases : List FTree :=
+  mbases.flatMap fun t => [(t, []), (t, [(1, (0, ⟨0, 0, 0, 0, 0⟩))]), (t, [(2, (0, ⟨0, 0, 0, 0, 0⟩))])]
+
+/-- The nodes `1` and `2` placed, and the floors of those that stand: a retracted node's floor
+stays with its entry, which no op reaches again. -/
+def flooredAt (s : FTree) : List (Nat × Option Nat) × List (Option (Nat × Rank)) :=
+  (placedAt s.1, [1, 2].map fun x => if standing s.1 (some x) then s.2.lookup x else none)
+
+/-- **The narrow wait is sound under the floor.** Over every base and floor, a placed op `b` and
+an own op `a` its author wrote after it, both the principal's framed ops and `a` ranked above,
+fold alike in both commit orders, parents and floors, unless the rule waits. -/
+theorem waited_sound_floors : ∀ s ∈ fbases, ∀ a ∈ mops, ∀ b ∈ mops,
+    b.from s.1 = true → a.from (tstep s.1 b) = true → rests [a] [b] = false →
+      flooredAt (ffold [(framedAt 2, a), (framedAt 1, b)] s) =
+        flooredAt (ffold [(framedAt 1, b), (framedAt 2, a)] s) := by
+  decide
+
+/-- Every move among nodes `1` and `2`. -/
+def moveOps : List TOp := mops.filter fun | .move .. => true | _ => false
+
+/-- **One principal's framed moves of one item stand in rank order.** Two of its moves of one node
+fold alike in both commit orders under the node's floor, parents and floors: the one ranked
+above stands, whichever commits last. -/
+theorem moves_rank_order : ∀ s ∈ fbases, ∀ a ∈ moveOps, ∀ b ∈ moveOps, a.writes = b.writes →
+    flooredAt (ffold [(framedAt 2, a), (framedAt 1, b)] s) =
+      flooredAt (ffold [(framedAt 1, b), (framedAt 2, a)] s) := by
+  decide
+
+/-- Plain, the move committed last stands: node `1` ends under `2` committed last, a root
+committed first. -/
+example : placedAt (ffold [(.plain, .move 1 none none), (.plain, .move 1 (some 2) none)]
+      ([(2, none), (1, none)], [])).1 = [(1, some 2), (2, none)] ∧
+    placedAt (ffold [(framedAt 2, .move 1 none none), (framedAt 1, .move 1 (some 2) none)]
+      ([(2, none), (1, none)], [])).1 = [(1, none), (2, none)] := by
   decide
 
 /-- **And it waits for less than every shared read.** Two puts under one placed parent read the
