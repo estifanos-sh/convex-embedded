@@ -409,6 +409,14 @@ impl Slots {
         out.finish()
     }
 
+    /// The length [`Self::encode`] answers, counted with nothing written.
+    #[must_use]
+    pub fn measured(&self) -> usize {
+        let mut out = Bytes::measure();
+        self.write(&mut out);
+        out.size()
+    }
+
     pub fn read(reader: &mut Reader<'_>, number: Inc) -> Result<Self, Refusal> {
         let n = reader.count()?;
         let mut entries: Vec<Slot> = Vec::with_capacity(n.min(reader.rest().len()));

@@ -429,6 +429,13 @@ impl Ids {
         Ok(out.finish())
     }
 
+    /// The length [`Self::encode`] answers, counted with nothing written.
+    pub fn measured(&self) -> Result<usize, Error> {
+        let mut out = Bytes::measure();
+        self.write(&mut out)?;
+        Ok(out.size())
+    }
+
     pub fn read(reader: &mut Reader<'_>, number: Inc) -> Result<Self, Refusal> {
         let tree = reader.bool()?;
         let n = reader.count()?;

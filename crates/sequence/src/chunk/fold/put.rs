@@ -331,7 +331,7 @@ impl Fold<'_> {
             };
             let chars = chunk.text.chars();
             let (runs, deep) = chunk.runs();
-            let over = chars > bound.chars || bound.passed(|| Ok(chunk.encode()?.len()))?;
+            let over = chars > bound.chars || bound.passed(|| chunk.measured())?;
             let flat = chunk.text.segs.len() <= 1
                 && chunk
                     .text

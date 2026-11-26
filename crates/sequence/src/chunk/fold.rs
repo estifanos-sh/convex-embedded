@@ -673,7 +673,7 @@ pub(super) fn shelve(
         let Some(mut ids) = held.remove(&number) else {
             continue;
         };
-        if ids.entries.len() + ids.kept.len() >= 2 && bound.passed(|| Ok(ids.encode()?.len()))? {
+        if ids.entries.len() + ids.kept.len() >= 2 && bound.passed(|| ids.measured())? {
             // The middle of its entries and its kept ops together: a writer's kept ops lie past
             // its last put, so the entries' middle alone would leave every one in the upper half.
             let mut all: Vec<ItemId> = ids

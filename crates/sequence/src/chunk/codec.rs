@@ -501,7 +501,10 @@ impl Chunk {
         }
         segments_as(out, self.ahead.segs.len(), self.ahead.segs.iter(), names)?;
         self.marks.write(out, self.text.chars())?;
-        out.str(&self.text.render());
+        out.count(self.text.segs.iter().map(|seg| seg.text.len()).sum());
+        for seg in &self.text.segs {
+            out.raw(seg.text.as_bytes());
+        }
         Ok(())
     }
 
@@ -509,6 +512,13 @@ impl Chunk {
         let mut out = Bytes::new();
         self.write(&mut out)?;
         Ok(out.finish())
+    }
+
+    /// The length [`Self::encode`] answers, counted with nothing written.
+    pub fn measured(&self) -> Result<usize, crate::Error> {
+        let mut out = Bytes::measure();
+        self.write(&mut out)?;
+        Ok(out.size())
     }
 
     /// Its bytes as a device's store keeps them: a key of the device's own writer named by name
