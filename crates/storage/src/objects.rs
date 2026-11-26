@@ -2,6 +2,7 @@
 //! handler's answer carries them in, so a row goes from the bytes its table stores to that answer
 //! without a document being built between them.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use value::{Minted, Object, Reader, Refusal, Tag, Value, Writer};
@@ -34,13 +35,20 @@ pub struct Document<'a> {
     pub stored: bool,
 }
 
-impl Document<'_> {
-    /// The document's id.
-    pub fn id(&self) -> Result<String, Refusal> {
+impl<'a> Document<'a> {
+    /// The document's id: a hosted id read in place, a minted one spelled out.
+    pub fn id(&self) -> Result<Cow<'a, str>, Refusal> {
         let at = self.id;
         let mut input = Reader::new(self.bytes.get(at..).unwrap_or_default());
-        match Value::read(&mut input)? {
-            Value::String(id) => Ok(id),
+        match input.byte()? {
+            Tag::ID => Ok(Cow::Owned(Minted::read(&mut input)?.text())),
+            Tag::STRING => {
+                let id = input.text()?;
+                if Minted::decode(id).is_some() {
+                    return Err(input.refusal_at(at, "a minted id behind its own tag"));
+                }
+                Ok(Cow::Borrowed(id))
+            }
             _ => Err(input.refusal_at(at, "a document's id")),
         }
     }

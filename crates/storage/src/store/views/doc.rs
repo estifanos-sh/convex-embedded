@@ -84,6 +84,13 @@ impl Doc<'_> {
         })
     }
 
+    /// The document `id` of `table` as a handler receives it, encoded, and the size of its fields
+    /// as Convex counts them, `_id` and `_creationTime` aside; `None` when the table holds no such
+    /// row. A point read builds no document: the row goes from its stored bytes to the answer.
+    pub fn row(&self, table: &str, id: &str) -> Result<Option<(Vec<u8>, usize)>, StorageError> {
+        self.store.snapshot(|txn| txn.doc_row(table, id))
+    }
+
     /// The plain fields of the document `id` of `table`, its id and creation time among them;
     /// `None` when the table holds no such row.
     pub fn image(&self, table: &str, id: &str) -> Result<Option<value::Value>, StorageError> {

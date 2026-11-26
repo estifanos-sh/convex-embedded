@@ -321,7 +321,7 @@ impl Read<'_> {
                 .map_err(|refusal| StorageError::Invariant(refusal.to_string()))?;
             let at = self
                 .places
-                .get(&id)
+                .get(&*id)
                 .ok_or_else(|| StorageError::Invariant(format!("an unknown row {id}")))?;
             out.push(*at);
         }

@@ -560,7 +560,10 @@ impl<'a, 'e> Session<'a, 'e> {
     pub(super) fn get(&mut self, argument: &Value) -> Result<Value, Fault> {
         match self.locate(argument)? {
             Located::Answered(value) => Ok(value),
-            Located::Row(def, local) => self.row_of(&def, &local),
+            Located::Row(def, local) => match self.row_of(&def, &local)? {
+                Some(row) => Value::decode(&row).map_err(|refusal| page_fault(&refusal)),
+                None => Ok(Value::Null),
+            },
         }
     }
 
@@ -570,7 +573,7 @@ impl<'a, 'e> Session<'a, 'e> {
     fn got(&mut self, argument: &Value) -> Result<Vec<u8>, Fault> {
         let mut handed = Buffer::default();
         let (row, table) = match self.locate(argument)? {
-            Located::Row(def, local) if self.state.mutation => match self.written(&def, &local)? {
+            Located::Row(def, local) => match self.row_of(&def, &local)? {
                 Some(row) => {
                     let end = row.len();
                     handed.replace(row, vec![end]);
@@ -579,13 +582,6 @@ impl<'a, 'e> Session<'a, 'e> {
                 }
                 None => (Cow::Borrowed(&[Tag::NULL][..]), Some(def)),
             },
-            Located::Row(def, local) => {
-                let row = self.row_of(&def, &local)?.encode();
-                let end = row.len();
-                handed.replace(row, vec![end]);
-                Self::hand(&def, &mut handed)?;
-                (Cow::Borrowed(handed.last().unwrap_or_default()), Some(def))
-            }
             Located::Answered(value) => (Cow::Owned(value.encode()), None),
         };
         let write = |out: &mut Writer| {
@@ -733,26 +729,30 @@ impl<'a, 'e> Session<'a, 'e> {
         }
     }
 
-    /// The row `id` of `def` as this run reads it, charged: a mutation reads through what it
-    /// staged, with every collaborative field built.
-    fn row_of(&mut self, def: &Arc<TableDef>, id: &str) -> Result<Value, Fault> {
+    /// The row `id` of `def` as this run reads it, encoded and charged; `None` when no row holds
+    /// it. A mutation reads through what it staged, with every collaborative field built; a query
+    /// reads the stored row's bytes, building no document.
+    fn row_of(&mut self, def: &Arc<TableDef>, id: &str) -> Result<Option<Vec<u8>>, Fault> {
         if self.state.mutation {
-            return self.written(def, id)?.map_or(Ok(Value::Null), |row| {
-                Value::decode(&row).map_err(|refusal| page_fault(&refusal))
-            });
+            return self.written(def, id);
         }
         self.state.tracker.doc(&def.name, id);
-        let stored = self.stored(def, id)?;
+        let stored = self
+            .env
+            .store
+            .doc()
+            .row(&def.name, id)
+            .map_err(|error| self.unread(def, error))?;
         self.state.tracker.read_point(stored.is_some(), Some(id));
-        let Some(document) = stored else {
+        let Some((row, fields)) = stored else {
             if self.unstored(&def.name, id)? {
                 self.withhold(&def.name, id)?;
             }
-            return Ok(Value::Null);
+            return Ok(None);
         };
-        let size = self.measure(def, &document)?;
+        let size = storage::DocumentSize::sized(fields, self.hosted(def)?);
         self.state.meter.read(&def.name, size).map_err(typed)?;
-        Ok(Value::Object(document))
+        Ok(Some(row))
     }
 
     /// docs/spec/sync/keys.yaml, Bounded: a membership write naming an audience whose log, with

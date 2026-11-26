@@ -1005,7 +1005,7 @@ impl Documents<'_, '_> {
     /// buffer.
     pub(crate) fn visit(
         &mut self,
-        ids: &[String],
+        ids: &mut dyn Iterator<Item = &str>,
         found: &mut Visitor<'_>,
     ) -> Result<(), StorageError> {
         let Some(prefix) = self.partition(false)? else {

@@ -345,10 +345,9 @@ impl Txn<'_> {
     ) -> Result<Option<value::Value>, StorageError> {
         let table = self.store().runtime(table)?;
         let data = &table.layout.data;
-        let ids = [id.to_owned()];
         let mut read = None;
         self.documents(&table, |documents| {
-            documents.visit(&ids, &mut |_, time, stored| {
+            documents.visit(&mut std::iter::once(id), &mut |_, time, stored| {
                 read = Some((time, data.decode(stored)?));
                 Ok(())
             })
@@ -403,15 +402,37 @@ impl Txn<'_> {
         let data = &runtime.layout.data;
         let mut rows = Records::default();
         self.documents(&runtime, |documents| {
-            documents.visit(ids, &mut |id, creation_time, bytes| {
-                data.row(&mut rows, id, creation_time, bytes).map(drop)
-            })
+            documents.visit(
+                &mut ids.iter().map(String::as_str),
+                &mut |id, creation_time, bytes| {
+                    data.row(&mut rows, id, creation_time, bytes).map(drop)
+                },
+            )
         })?;
         Ok(Page {
             shape: self.store().shape_id(data),
             rows: rows.finish(),
             next: None,
         })
+    }
+
+    /// The document `id` of `table` as a handler receives it, encoded, and the size of its fields
+    /// as Convex counts them; `None` when the table holds no such row.
+    pub(super) fn doc_row(
+        &self,
+        table: &str,
+        id: &str,
+    ) -> Result<Option<(Vec<u8>, usize)>, StorageError> {
+        let runtime = self.store().runtime(table)?;
+        let data = &runtime.layout.data;
+        let mut row = None;
+        self.documents(&runtime, |documents| {
+            documents.visit(&mut std::iter::once(id), &mut |id, creation_time, bytes| {
+                row = Some(data.object(id, creation_time, bytes, &[])?);
+                Ok(())
+            })
+        })?;
+        Ok(row)
     }
 
     /// docs/spec/fields/disclosure.yaml, Manifest
@@ -437,10 +458,13 @@ impl Txn<'_> {
         let mut lacking = Vec::new();
         let mut rows = Records::default();
         self.documents(&runtime, |documents| {
-            documents.visit(ids, &mut |id, creation_time, bytes| {
-                Self::fields_unheld(&runtime, id, bytes, &fields, &mut lacking)?;
-                data.row(&mut rows, id, creation_time, bytes).map(drop)
-            })
+            documents.visit(
+                &mut ids.iter().map(String::as_str),
+                &mut |id, creation_time, bytes| {
+                    Self::fields_unheld(&runtime, id, bytes, &fields, &mut lacking)?;
+                    data.row(&mut rows, id, creation_time, bytes).map(drop)
+                },
+            )
         })?;
         for (id, field) in lacking {
             let optional = runtime
