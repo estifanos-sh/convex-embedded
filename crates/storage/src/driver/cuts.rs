@@ -324,15 +324,15 @@ impl Play {
     fn call(&mut self, identity: &str, size: usize) -> Option<String> {
         self.at += 1;
         let id = format!("call{}", self.at);
-        let call = Frame::Call {
-            id: id.clone(),
-            identity: identity.to_owned(),
-            path: "probe:write".to_owned(),
-            args: format!("{{\"body\":\"{}\"}}", "y".repeat(size)),
-            inserts: Vec::new(),
-            images: Vec::new(),
-            receipt: None,
-        };
+        let call = Frame::call(
+            id.clone(),
+            identity.to_owned(),
+            "probe:write",
+            &crate::outbox::probe_args(&[("body", &"y".repeat(size))]),
+            &[],
+            &[],
+            None,
+        );
         if self.commit(vec![call]).is_ok() {
             return Some(id);
         }

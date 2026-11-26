@@ -45,9 +45,9 @@ range that does not read refuses no open.
 ## Call
 
 Each entry is the plain Convex call: the mutation's id, its identity partition, the function's path,
-its arguments as Convex JSON, the device ids of rows its run inserted, the plain values it left in
+its arguments, the device ids of rows its run inserted, the plain values it left in
 each row it wrote, and for a call a client awaits the receipt its commit keeps (runtime/tabs.yaml,
-Receipt): the client, its mutation id and the value its run returned as Convex JSON, so a receipt
+Receipt): the client, its mutation id and the value its run returned, so a receipt
 lasts as long as the call that keeps it, whatever empties the store.
 
 ## Files
@@ -131,12 +131,27 @@ whose first byte is `{` is one record of the table above, as every frame of form
 | `0x04` | `{"bound":...}`                                                                                                                                      |
 | `0x05` | `{"kept":...}`, the kept index                                                                                                                       |
 | `0x06` | a call's framing (Framed): the id's length (`u32`) and UTF-8 bytes, `u32` writer, `u64` frame, `u64` stamp, 16-byte line, 16-byte root, 8-byte chain |
+| `0x07` | a committed write in the value codec (Coded)                                                                                                         |
 | `0x80` | the store the batches after it are of: its 16-byte id (Batch)                                                                                        |
 | `0x81` | a batch: `u64` sequence, `u64` synced, then the engine's operations as its log frame lays them (Batch)                                               |
 
 A kind from `0x80` is the store's, its body of the store's layout and never frozen: a version that
 does not know it passes it over, as it passes the store it cannot read (Recovery). A kind below
 `0x80` no version holds refuses the open as a frame of another kind does (Incompatible).
+
+## Coded
+
+This version writes each call as a record of kind `0x07`, laid once from the bytes its commit coded
+and never as JSON text: in the value codec's primitives (`crates/value`: a count or length an
+unsigned LEB128 varint, a float its eight little-endian bytes, a row's id the codec's id, a value its
+canonical encoding), the mutation's id, its partition and the function's path, each a length and
+UTF-8 bytes; the arguments, a value; the inserts, a count, then each table's name and the row's id;
+the images (Images), a count, then each one `0` with its table and row for a delete, or `1` with its
+table, its row, its creation time as a float and its plain fields as a value; then `0`, or `1` with
+the receipt's client, its mutation id and its result as a value (Call). An image is whole, so a coded
+call stands on no base, and a compaction or a rejoin lays every live call coded, one of an earlier
+kind read whole first, its images rebuilt from the bases it stood on (Base); a coded call no rename
+reaches is copied as it lies.
 
 ## Batch
 
@@ -214,8 +229,9 @@ nothing, so no code a call answers names it.
 
 ## Args
 
-`ARGS` is `convexToJson` of the arguments, an argument already mapped written as its hosted id;
-`inserts` lists inserted rows in order; every id is named as `ARGS` names one.
+`ARGS` is `convexToJson` of the arguments in a record of kind `0x01` (the value itself in one of
+`0x07`, Coded), an argument already mapped written as its hosted id; `inserts` lists inserted rows
+in order; every id is named as `ARGS` names one.
 
 ## Images
 
@@ -228,7 +244,8 @@ its `KEY`, `TABLE` and `ID` less each `UNSET` name and with each `SET` field.
 ## Base
 
 Only a format before 9 wrote a base: the whole row an image of it sets and removes against. It
-lives while a live call stands on it, and a compaction lays it before the first such call.
+lives while a live call stands on it; a compaction lays none, since it lays each call coded with
+its images whole (Coded).
 
 ## Index
 
@@ -271,13 +288,13 @@ A file of calls a read of which fails is never emptied, cut or written over, so 
 read that fails. An open that finds one, in both its header copies or its region, or in the current
 file's frames after its region, leaves it whole, and a header of the other file names it left
 (Version). Once the store opened, an open whose current file's frames end at a read that failed lays what it
-read, the live calls, their bases, the renames and the kept index, as the other file under the next
+read, the live calls, the renames and the kept index, as the other file under the next
 epoch (Compact), which names the current one left, unless the store's manifest replays batches,
 which refuses the open instead (Batch); any other writes the current file's header again,
 both copies, naming the other left, synced before any later frame. While a file is left nothing
 compacts, no kept run moves and no kept file is emptied: the current file grows by each append. Each
 open reads the left file again, and once it reads whole, each live call it holds that no frame of the
-current file names, as a call or `settled`, is appended to the current file after its bases, read
+current file names, as a call or `settled`, is appended to the current file coded (Coded), read
 through every rename, its receipt with it, its framing, and the renames it bound that the current
 file lacks; a left file of an earlier epoch holds no batch the current one lacks, since a
 compaction lays every live batch. The current file is then synced,
@@ -329,7 +346,7 @@ Once dead bytes of the current file of calls (settled calls, unused bases, older
 `settled` and `bound` records, dead batches and store records) match live ones, the kept rows it
 must write again (Renames) and a reserve's worth, the next append, or a restore once its index
 lands, first writes the store record and its live batches in sequence, then the live calls, each
-after its bases and before its framing, renames applied, and the kept index, as the other file's region under the next
+coded (Coded) and before its framing, renames applied, and the kept index, as the other file's region under the next
 epoch, past every epoch a header read names, a piece at a time, header last, then its own frames after them: at most about twice the live
 calls and the reserve, each byte copied a constant number of times. Without the rows (Index) a
 settled call counts as its share of the live bytes, each call a mean's worth, and the first step of

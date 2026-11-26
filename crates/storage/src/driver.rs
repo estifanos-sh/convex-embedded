@@ -159,12 +159,8 @@ impl lsm::Journal for Journal {
         store: &[u8; 16],
         from: u64,
         apply: &mut dyn FnMut(u64, u64, &[u8]),
-    ) -> Result<u64, lsm::Error> {
-        self.0
-            .lock()
-            .replay(store, from, apply)
-            .map(|()| 0)
-            .map_err(journal)
+    ) -> Result<(), lsm::Error> {
+        self.0.lock().replay(store, from, apply).map_err(journal)
     }
 
     fn retire(&self, store: &[u8; 16], sequence: u64) {
@@ -585,11 +581,11 @@ impl Driver {
     /// docs/spec/storage/outbox.md, Key and Left: writes an outbox of an earlier format again in
     /// this one, then rejoins a left file of calls a reopen read whole.
     pub(crate) fn outbox_trust(&self) -> Result<(), StorageError> {
-        self.outbox.lock().upgrade(&[])?;
+        self.outbox.lock().upgrade()?;
         if !self.outbox.lock().rejoining() {
             return Ok(());
         }
-        self.outbox.lock().rejoin(&[])?;
+        self.outbox.lock().rejoin()?;
         self.fence(false)
     }
 
@@ -1073,15 +1069,15 @@ pub fn fenced(ordered: bool) -> Result<(u64, u64), StorageError> {
     if let Some(txn) = driver.open.lock().txn.as_mut() {
         txn.write(b"fenced".to_vec(), vec![1]);
     }
-    driver.outbox_stage(Frame::Call {
-        id: "fenced".to_owned(),
-        identity: "probe".to_owned(),
-        path: "probe:write".to_owned(),
-        args: "{}".to_owned(),
-        inserts: Vec::new(),
-        images: Vec::new(),
-        receipt: None,
-    })?;
+    driver.outbox_stage(Frame::call(
+        "fenced".to_owned(),
+        "probe".to_owned(),
+        "probe:write",
+        &value::Value::Object(value::Object::new()),
+        &[],
+        &[],
+        None,
+    ))?;
     driver.commit()?;
     let before = crate::FILES.read();
     driver.fence(ordered)?;
@@ -1212,15 +1208,15 @@ pub fn withdrawn(calls: usize) -> Result<(usize, bool), StorageError> {
     for id in &ids {
         driver.begin()?;
         write(id);
-        driver.outbox_stage(Frame::Call {
-            id: id.clone(),
-            identity: "probe".to_owned(),
-            path: "probe:write".to_owned(),
-            args: "{}".to_owned(),
-            inserts: Vec::new(),
-            images: Vec::new(),
-            receipt: None,
-        })?;
+        driver.outbox_stage(Frame::call(
+            id.clone(),
+            "probe".to_owned(),
+            "probe:write",
+            &value::Value::Object(value::Object::new()),
+            &[],
+            &[],
+            None,
+        ))?;
         driver.commit()?;
     }
     failing.store(true, Ordering::Release);
@@ -1240,14 +1236,6 @@ pub fn withdrawn(calls: usize) -> Result<(usize, bool), StorageError> {
         .filter(|id| outbox.holds(id).unwrap_or(false))
         .count();
     Ok((live, ended))
-}
-
-/// docs/spec/storage/outbox.md, Stale: writes the outbox beside the store at `path`, sealed under
-/// `key`, again as format 7 with every `settled` frame torn; answers the frames dropped.
-#[cfg(feature = "bench")]
-pub fn unsettled(path: &str, key: [u8; 32]) -> Result<u64, StorageError> {
-    let cipher = Arc::new(lsm::Cipher::beside(&lsm::Key::new(key, [0; 32])));
-    crate::outbox::unsettle(Driver::outbox_files(path, false)?, cipher)
 }
 
 #[cfg(feature = "bench")]
@@ -1291,15 +1279,15 @@ pub fn filled(calls: usize) -> Result<Filled, StorageError> {
         if let Some(txn) = driver.open.lock().txn.as_mut() {
             txn.write(id.as_bytes().to_vec(), vec![1; bytes]);
         }
-        driver.outbox_stage(Frame::Call {
-            id: id.to_owned(),
-            identity: "probe".to_owned(),
-            path: "probe:write".to_owned(),
-            args: "{}".to_owned(),
-            inserts: Vec::new(),
-            images: Vec::new(),
-            receipt: None,
-        })?;
+        driver.outbox_stage(Frame::call(
+            id.to_owned(),
+            "probe".to_owned(),
+            "probe:write",
+            &value::Value::Object(value::Object::new()),
+            &[],
+            &[],
+            None,
+        ))?;
         driver.commit()
     };
     let driver = open()?;

@@ -10,12 +10,6 @@ use value::Object;
 
 use super::{DRAFTS, NOTES, keeper, keeping, note, notes, settle, stage};
 
-#[derive(Clone, Copy)]
-pub(in super::super) enum Damage {
-    Header,
-    Frame,
-}
-
 pub(in super::super) fn put(
     store: &EmbeddedStore,
     mutation: &str,
@@ -92,155 +86,6 @@ pub(super) fn newer(path: &str) -> Result<(String, Vec<u8>), StorageError> {
         .into_iter()
         .max_by_key(|(_, bytes)| epoch(bytes))
         .ok_or_else(|| StorageError::Invariant("the outbox is two files".to_owned()))
-}
-
-pub(super) fn epoch(path: &str) -> Result<u64, StorageError> {
-    let (_, bytes) = newer(path)?;
-    Ok(bytes
-        .get(12..20)
-        .and_then(|epoch| <[u8; 8]>::try_from(epoch).ok())
-        .map_or_default(u64::from_be_bytes))
-}
-
-/// docs/spec/storage/outbox.md, Stale and Key: `held` calls answered, then the outbox written again
-/// as format 7 with every `settled` frame torn, as a build before this one leaves it when a power
-/// cut keeps the store's log and loses the outbox's settlements. Answers the calls that file holds
-/// live and those an open queues again.
-pub(in super::super) fn settled_torn(dir: &Path, held: usize) -> Result<(u64, u64), StorageError> {
-    let path = fresh(dir, &format!("scale-settled-torn-{held}"));
-    let inputs = crate::fixture::inputs::Inputs::open(&path)?;
-    let open = || {
-        EmbeddedStore::open(
-            &path,
-            "selector",
-            "identity",
-            inputs.entropy,
-            crate::KEY,
-            inputs.now,
-        )
-    };
-    let store = open()?;
-    store.migration().prepare(&notes())?;
-    store.outbox().carried()?;
-    for at in 0..held {
-        let mutation = format!("held{at}");
-        let seq = put(&store, &mutation, at)?;
-        applied(&store, &mutation, seq)?;
-    }
-    store.wal().fence_write()?;
-    store.close()?;
-    drop(store);
-    let torn = storage::unsettled(&path, crate::KEY)?;
-    let store = open()?;
-    let carried = store.outbox().carry()?;
-    store.close()?;
-    let again = carried
-        .iter()
-        .filter(|call| call.id.starts_with("held"))
-        .count() as u64;
-    Ok((torn, again))
-}
-
-/// docs/spec/storage/outbox.md, Stale: the held calls an open, and an open emptied first, queue
-/// again after `damage` to the newer file, each settled after a compaction left it in the older.
-pub(in super::super) fn stale(
-    dir: &Path,
-    held: usize,
-    damage: Damage,
-) -> Result<(u64, u64), StorageError> {
-    let label = match damage {
-        Damage::Header => "header",
-        Damage::Frame => "frame",
-    };
-    let path = fresh(dir, &format!("scale-stale-{label}-{held}"));
-    let inputs = crate::fixture::inputs::Inputs::open(&path)?;
-    let store = EmbeddedStore::open(
-        &path,
-        "selector",
-        "identity",
-        inputs.entropy,
-        crate::KEY,
-        inputs.now,
-    )?;
-    store.migration().prepare(&notes())?;
-    store.outbox().carried()?;
-    let mut seqs = Vec::with_capacity(held);
-    for at in 0..held {
-        seqs.push(put(&store, &format!("held{at}"), at)?);
-    }
-    let first = epoch(&path)?;
-    let mut at = held;
-    while epoch(&path)? == first {
-        let mutation = format!("trip{at}");
-        let seq = put(&store, &mutation, at)?;
-        applied(&store, &mutation, seq)?;
-        at += 1;
-    }
-    for _ in 0..8 {
-        let mutation = format!("trip{at}");
-        let seq = put(&store, &mutation, at)?;
-        applied(&store, &mutation, seq)?;
-        at += 1;
-    }
-    for (at, seq) in seqs.into_iter().enumerate() {
-        applied(&store, &format!("held{at}"), seq)?;
-    }
-    store.wal().fence_write()?;
-    store.close()?;
-    drop(store);
-    let (name, mut bytes) = newer(&path)?;
-    let at = match damage {
-        Damage::Header => vec![0, storage::COPY],
-        Damage::Frame => {
-            let region = bytes
-                .get(20..28)
-                .and_then(|region| <[u8; 8]>::try_from(region).ok())
-                .map_or_default(u64::from_be_bytes);
-            vec![usize::try_from(storage::FRAMES as u64 + region + 8).unwrap_or(usize::MAX)]
-        }
-    };
-    for at in at {
-        let byte = bytes.get_mut(at).ok_or_else(|| {
-            StorageError::Invariant("the probe's damage lies past the file".to_owned())
-        })?;
-        *byte ^= 0xff;
-    }
-    std::fs::write(&name, &bytes).map_err(|error| io(&error))?;
-    let copy = fresh(dir, &format!("scale-stale-{label}-{held}-emptied"));
-    for entry in
-        std::fs::read_dir(Path::new(&path).parent().unwrap_or(dir)).map_err(|error| io(&error))?
-    {
-        let entry = entry.map_err(|error| io(&error))?;
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if let Some(rest) = name.strip_prefix("store") {
-            std::fs::copy(entry.path(), format!("{copy}{rest}")).map_err(|error| io(&error))?;
-        }
-    }
-    let replayed = |store: EmbeddedStore| -> Result<u64, StorageError> {
-        let carried = store.outbox().carry()?;
-        store.close()?;
-        Ok(carried
-            .iter()
-            .filter(|call| call.id.starts_with("held"))
-            .count() as u64)
-    };
-    let intact = replayed(EmbeddedStore::open(
-        &path,
-        "selector",
-        "identity",
-        inputs.entropy,
-        crate::KEY,
-        inputs.now,
-    )?)?;
-    let emptied = replayed(EmbeddedStore::open_emptied(
-        &copy,
-        "selector",
-        "identity",
-        inputs.entropy,
-        crate::KEY,
-        inputs.now,
-    )?)?;
-    Ok((intact, emptied))
 }
 
 pub(in super::super) fn image(path: &str, copy: &str) -> Result<(), StorageError> {
@@ -325,26 +170,6 @@ pub(super) fn local() -> StoreSchema {
         search_indexes: Vec::new(),
     })];
     schema
-}
-
-/// docs/spec/storage/outbox.md, Stale: the applied calls a reopen queues again after a power cut
-/// kept their NORMAL settlements and the outbox only as the fence before them left it.
-pub(in super::super) fn unsettled(dir: &Path, held: usize) -> Result<u64, StorageError> {
-    let (path, store, seqs) = unanswered(dir, &format!("scale-unsettled-{held}"), held)?;
-    store.wal().fence_write()?;
-    let fenced = (0..2)
-        .map(|at| std::fs::read(format!("{path}-outbox-{at}")).map_err(|error| io(&error)))
-        .collect::<Result<Vec<_>, _>>()?;
-    for (at, seq) in seqs.into_iter().enumerate() {
-        applied(&store, &format!("held{at}"), seq)?;
-    }
-    let copy = fresh(dir, &format!("scale-unsettled-{held}-cut"));
-    image(&path, &copy)?;
-    for (at, bytes) in fenced.iter().enumerate() {
-        std::fs::write(format!("{copy}-outbox-{at}"), bytes).map_err(|error| io(&error))?;
-    }
-    store.close()?;
-    requeued(&reopen(&copy, false)?)
 }
 
 pub(in super::super) fn stranded(dir: &Path, held: usize) -> Result<u64, StorageError> {
@@ -594,32 +419,6 @@ pub(in super::super) fn wiped(dir: &Path, held: usize) -> Result<(u64, u64, u64)
     store.close()?;
     drop(store);
     Ok((again, queued, owed(&copy)?))
-}
-
-/// docs/spec/storage/outbox.md, Validator: the replays refused once notes are no longer replicated.
-pub(in super::super) fn unplaced(dir: &Path, held: usize) -> Result<u64, StorageError> {
-    let (path, store, _) = unanswered(dir, &format!("scale-unplaced-{held}"), held)?;
-    store.close()?;
-    let store = reopen(&path, true)?;
-    store.migration().prepare(&local())?;
-    let mut refused = 0;
-    for (at, call) in store.outbox().carry()?.into_iter().enumerate() {
-        let inserts = call
-            .inserts
-            .iter()
-            .map(|(table, _)| crate::fixture::minted(table, held + at))
-            .collect();
-        let replayed = store.outbox().replay(storage::Replayed {
-            id: call.id,
-            id_paths: Vec::new(),
-            inserts,
-            schema_hash: "1".repeat(64),
-            module_graph_hash: "0".repeat(64),
-        });
-        refused += u64::from(replayed.is_err());
-    }
-    store.close()?;
-    Ok(refused)
 }
 
 /// docs/spec/storage/migration.md, Policy: the cut calls queued again by an emptied store after

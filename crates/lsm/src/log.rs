@@ -24,15 +24,14 @@ pub trait Journal: Send + Sync {
     /// Orders every batch appended so far before every later write, on any file.
     fn order(&self) -> Result<(), Error>;
     /// Hands each batch of `store` from sequence `from` on to `apply`, in the order appended:
-    /// its sequence, synced mark and payload. Answers the greatest synced mark a batch of
-    /// `store` past the first frame that did not read records, or 0: a mark past the last batch
-    /// handed says a sync covered a batch that no longer reads (docs/spec/storage/end.md, Torn).
+    /// its sequence, synced mark and payload. The journal reads no frame past the first that
+    /// fails (docs/spec/storage/outbox.md, Tail), so no later batch vouches for one it lost.
     fn replay(
         &self,
         store: &[u8; 16],
         from: u64,
         apply: &mut dyn FnMut(u64, u64, &[u8]),
-    ) -> Result<u64, Error>;
+    ) -> Result<(), Error>;
     /// No batch of `store` below `sequence` is replayed again: a fold made it durable in a
     /// segment a published manifest names (docs/spec/storage/outbox.md, Recycled).
     fn retire(&self, store: &[u8; 16], sequence: u64);

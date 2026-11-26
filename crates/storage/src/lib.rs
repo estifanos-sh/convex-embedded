@@ -34,7 +34,7 @@ pub use contract::{
     WIRE_ENDPOINT_PULL, WIRE_ENDPOINT_PUSH, WIRE_REASON_CHARS, WIRE_RECORD_TAG,
 };
 #[cfg(feature = "bench")]
-pub use driver::{Cuts, Filled, cuts, fenced, filled, unsettled, withdrawn};
+pub use driver::{Cuts, Filled, cuts, fenced, filled, withdrawn};
 pub use error::{StorageError, panic_message};
 #[cfg(feature = "bench")]
 pub use fields::Kinds;

@@ -99,7 +99,7 @@ impl Txn<'_> {
         push: &Push,
         mutation: &crate::types::CommitMutation,
     ) -> Result<crate::outbox::Frame, StorageError> {
-        let text = self.hosted_text(&push.args, push.args.size() + 256)?;
+        let args = self.hosted_value(&push.args)?;
         let receipt = match mutation {
             crate::types::CommitMutation::Terminal {
                 owner,
@@ -108,7 +108,7 @@ impl Txn<'_> {
             } => Some(crate::outbox::Receipt {
                 owner: owner.clone(),
                 mutation: mutation_id.clone(),
-                result: self.hosted_text(result, result.size())?,
+                result: self.hosted_value(result)?.into_owned(),
             }),
             crate::types::CommitMutation::None => None,
         };
@@ -137,37 +137,34 @@ impl Txn<'_> {
             }
             images.push(image);
         }
-        Ok(crate::outbox::Frame::Call {
-            id: push.mutation_id.clone(),
-            identity: self.identity_key.read().as_ref().to_owned(),
-            path: push.function_name.clone(),
-            args: text,
-            inserts: push
-                .inserts
-                .iter()
-                .map(|insert| (insert.table.clone(), insert.local_id.clone()))
-                .collect(),
-            images,
-            receipt,
-        })
+        let inserts: Vec<(String, String)> = push
+            .inserts
+            .iter()
+            .map(|insert| (insert.table.clone(), insert.local_id.clone()))
+            .collect();
+        Ok(crate::outbox::Frame::call(
+            push.mutation_id.clone(),
+            self.identity_key.read().as_ref().to_owned(),
+            &push.function_name,
+            &args,
+            &inserts,
+            &images,
+            receipt.as_ref(),
+        ))
     }
 
-    /// `value` as Convex JSON, each id it names that a hosted id maps written as that id.
-    pub(super) fn hosted_text(
+    /// `value`, each id it names that a hosted id maps written as that id.
+    fn hosted_value<'v>(
         &self,
-        value: &value::Value,
-        capacity: usize,
-    ) -> Result<String, StorageError> {
+        value: &'v value::Value,
+    ) -> Result<std::borrow::Cow<'v, value::Value>, StorageError> {
         let hosted = self.hosted_names(value)?;
-        let mut text = String::with_capacity(capacity);
         if hosted.is_empty() {
-            crate::json::write(value, &mut text);
-        } else {
-            let mut value = value.clone();
-            value.rename(&|text| hosted.get(text).cloned());
-            crate::json::write(&value, &mut text);
+            return Ok(std::borrow::Cow::Borrowed(value));
         }
-        Ok(text)
+        let mut value = value.clone();
+        value.rename(&|text| hosted.get(text).cloned());
+        Ok(std::borrow::Cow::Owned(value))
     }
 
     /// Writes the queued `push` back under `mutation_id` as the store holds it.

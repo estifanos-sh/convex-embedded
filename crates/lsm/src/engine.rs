@@ -432,8 +432,8 @@ impl Engine {
 
     /// The frozen and live logs of `manifest` as spans of `journal`'s batches, replayed: the
     /// batches from the frozen log's first on, each one sequence past the one before; a batch
-    /// out of that order, or a sync the journal saw cover a batch it no longer reads, is the
-    /// store's own bytes lost (docs/spec/storage/end.md, Torn).
+    /// out of that order, or a store needing a batch the journal no longer holds, is the store's
+    /// own bytes lost (docs/spec/storage/outbox.md, Batch).
     fn journaled(
         journal: &Arc<dyn Journal>,
         manifest: &Manifest,
@@ -449,7 +449,7 @@ impl Engine {
         let mut next = from;
         let mut broken = None;
         let mut durable = from;
-        let vouched = journal.replay(&manifest.store, from, &mut |sequence, synced, payload| {
+        journal.replay(&manifest.store, from, &mut |sequence, synced, payload| {
             if broken.is_some() {
                 return;
             }
@@ -478,7 +478,7 @@ impl Engine {
             next += 1;
             durable = durable.max(synced);
         })?;
-        if broken.is_some() || vouched > next || next < manifest.first {
+        if broken.is_some() || next < manifest.first {
             return Err(Error::corrupt(
                 "journal",
                 format!("batch {next} of the store does not read, and later ones do"),

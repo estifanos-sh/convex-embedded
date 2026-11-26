@@ -42,6 +42,8 @@ const SETTLED: u8 = 3;
 const BOUND: u8 = 4;
 const KEPT: u8 = 5;
 const FRAMED: u8 = 6;
+/// docs/spec/storage/outbox.md, Coded: a committed write, its body the value codec's.
+const CODED: u8 = 7;
 /// The first kind a version that does not know it passes over.
 const PRIVATE: u8 = 0x80;
 /// The store a file's batches after it are of (docs/spec/storage/outbox.md, Batch).
@@ -273,18 +275,12 @@ fn aborted(error: StorageError) -> StorageError {
 /// One record the store stages for the outbox.
 #[derive(Clone)]
 pub(crate) enum Frame {
-    /// A replicated write the store committed: its mutation id, the identity partition it was
-    /// written in, the function's path, its arguments as Convex JSON, the ids of the rows its
-    /// run inserted, by table, in order, and the plain values its run left in each row it wrote,
-    /// whole, as the outbox holds them (docs/spec/storage/outbox.md, Images).
+    /// A replicated write the store committed, its mutation id, its identity partition and its
+    /// record's body as [`Frame::call`] lays it (docs/spec/storage/outbox.md, Coded).
     Call {
         id: String,
         identity: String,
-        path: String,
-        args: String,
-        inserts: Vec<(String, String)>,
-        images: Vec<Image>,
-        receipt: Option<Receipt>,
+        body: Vec<u8>,
     },
     /// Writes the deployment answered, or that left the store unsent: none is replayed again.
     Settled(Vec<String>),
@@ -295,6 +291,199 @@ pub(crate) enum Frame {
     },
     /// The identity call `id`'s frame took on a peer link (docs/spec/storage/outbox.md, Framed).
     Framed { id: String, framing: Framing },
+}
+
+impl Frame {
+    /// A replicated write the store committed: its mutation id, the identity partition it was
+    /// written in, the function's path, its arguments, the ids of the rows its run inserted, by
+    /// table, in order, the plain values its run left in each row it wrote, whole, and the
+    /// receipt its client awaits, its body laid in the codec once (docs/spec/storage/outbox.md,
+    /// Coded).
+    pub(crate) fn call(
+        id: String,
+        identity: String,
+        path: &str,
+        args: &Value,
+        inserts: &[(String, String)],
+        images: &[Image],
+        receipt: Option<&Receipt>,
+    ) -> Self {
+        let body = coded(&id, &identity, path, args, inserts, images, receipt);
+        Self::Call { id, identity, body }
+    }
+}
+
+/// docs/spec/storage/outbox.md, Coded: the body of a call's record. The value codec spells the
+/// arguments, each image's value and the receipt's result; a row's id is the codec's id.
+fn coded(
+    id: &str,
+    identity: &str,
+    path: &str,
+    args: &Value,
+    inserts: &[(String, String)],
+    images: &[Image],
+    receipt: Option<&Receipt>,
+) -> Vec<u8> {
+    let write = |out: &mut value::Writer| {
+        out.str(id);
+        out.str(identity);
+        out.str(path);
+        args.write(out);
+        out.count(inserts.len());
+        for (table, row) in inserts {
+            out.str(table);
+            out.id(row);
+        }
+        out.count(images.len());
+        for image in images {
+            match image {
+                Image::Deleted { table, row_id } => {
+                    out.u64(0);
+                    out.str(table);
+                    out.id(row_id);
+                }
+                Image::Value {
+                    table,
+                    row_id,
+                    value,
+                    creation_time,
+                    ..
+                } => {
+                    out.u64(1);
+                    out.str(table);
+                    out.id(row_id);
+                    out.f64(*creation_time);
+                    value.write(out);
+                }
+            }
+        }
+        match receipt {
+            None => out.u64(0),
+            Some(receipt) => {
+                out.u64(1);
+                out.str(&receipt.owner);
+                out.str(&receipt.mutation);
+                receipt.result.write(out);
+            }
+        }
+    };
+    let mut measured = value::Writer::measure();
+    write(&mut measured);
+    let mut out = value::Writer::with_capacity(measured.size());
+    write(&mut out);
+    out.finish()
+}
+
+/// A call's coded record read whole (docs/spec/storage/outbox.md, Coded).
+struct Called {
+    id: String,
+    identity: String,
+    path: String,
+    args: Value,
+    inserts: Vec<(String, String)>,
+    images: Vec<Image>,
+    receipt: Option<Receipt>,
+}
+
+impl Called {
+    /// The mutation id and partition a coded call's body begins with.
+    fn head(body: &[u8]) -> Result<(&str, &str), StorageError> {
+        let mut input = value::Reader::new(body);
+        let id = input.text().map_err(|_| uncoded())?;
+        let identity = input.text().map_err(|_| uncoded())?;
+        Ok((id, identity))
+    }
+
+    fn decode(body: &[u8]) -> Result<Self, StorageError> {
+        Self::read(&mut value::Reader::new(body)).map_err(|_| uncoded())
+    }
+
+    fn read(input: &mut value::Reader<'_>) -> Result<Self, value::Refusal> {
+        let (id, identity, path) = (input.str()?, input.str()?, input.str()?);
+        let args = Value::read(input)?;
+        let inserts = (0..input.count()?)
+            .map(|_| Ok((input.str()?, input.id()?)))
+            .collect::<Result<_, value::Refusal>>()?;
+        let images = (0..input.count()?)
+            .map(|_| {
+                let kind = input.tag(2)?;
+                let (table, row_id) = (input.str()?, input.id()?);
+                Ok(if kind == 0 {
+                    Image::Deleted { table, row_id }
+                } else {
+                    let creation_time = input.f64()?;
+                    Image::Value {
+                        table,
+                        row_id,
+                        value: Value::read(input)?,
+                        collaborative: Vec::new(),
+                        creation_time,
+                    }
+                })
+            })
+            .collect::<Result<_, value::Refusal>>()?;
+        let receipt = match input.tag(2)? {
+            0 => None,
+            _ => Some(Receipt {
+                owner: input.str()?,
+                mutation: input.str()?,
+                result: Value::read(input)?,
+            }),
+        };
+        input.finish()?;
+        Ok(Self {
+            id,
+            identity,
+            path,
+            args,
+            inserts,
+            images,
+            receipt,
+        })
+    }
+
+    fn body(&self) -> Vec<u8> {
+        coded(
+            &self.id,
+            &self.identity,
+            &self.path,
+            &self.args,
+            &self.inserts,
+            &self.images,
+            self.receipt.as_ref(),
+        )
+    }
+
+    /// The call read through `names` (docs/spec/storage/outbox.md, Renames): every row it names
+    /// and every id its values spell.
+    fn rename(&mut self, names: &FxHashMap<String, String>) {
+        if names.is_empty() {
+            return;
+        }
+        rename(&mut self.args, names);
+        for (_, row) in &mut self.inserts {
+            *row = resolve(names, row).to_owned();
+        }
+        for image in &mut self.images {
+            let (Image::Value { row_id, .. } | Image::Deleted { row_id, .. }) = image;
+            *row_id = resolve(names, row_id).to_owned();
+            if let Image::Value { value, .. } = image {
+                rename(value, names);
+            }
+        }
+        if let Some(receipt) = &mut self.receipt {
+            rename(&mut receipt.result, names);
+        }
+    }
+}
+
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn uncoded() -> StorageError {
+    unreadable(
+        "a coded call is not its id, partition, path, arguments, inserts, images and receipt",
+    )
 }
 
 /// docs/spec/storage/outbox.md, Framed: the member that signed a call's frame, the frame's
@@ -357,6 +546,11 @@ impl Framing {
 /// One record of a frame's payload (docs/spec/storage/outbox.md, Records).
 enum Record<'a> {
     Written(Written<'a>),
+    /// A coded call, by its mutation id and partition (Coded).
+    Coded {
+        id: &'a str,
+        identity: &'a str,
+    },
     Framed(String, Framing),
     Store([u8; 16]),
     Batch {
@@ -396,6 +590,10 @@ fn records(payload: &[u8]) -> Result<Vec<(Record<'_>, usize, usize)>, StorageErr
                     return Err(unreadable("a record's body is of another kind"));
                 }
                 Record::Written(written)
+            }
+            CODED => {
+                let (id, identity) = Called::head(body)?;
+                Record::Coded { id, identity }
             }
             FRAMED => {
                 let (id, framing) = Framing::decode(body)?;
@@ -438,24 +636,12 @@ struct Spot {
 }
 
 /// The receipt a call's client awaits (docs/spec/runtime/tabs.yaml, Receipt): the client, its
-/// mutation id, and the value the run returned, as Convex JSON.
+/// mutation id, and the value the run returned.
 #[derive(Clone)]
 pub(crate) struct Receipt {
     pub(crate) owner: String,
     pub(crate) mutation: String,
-    pub(crate) result: String,
-}
-
-impl Receipt {
-    fn payload(&self, out: &mut String) {
-        out.push_str(",\"receipt\":[");
-        json::write_text(&self.owner, out);
-        out.push(',');
-        json::write_text(&self.mutation, out);
-        out.push(',');
-        out.push_str(&self.result);
-        out.push(']');
-    }
+    pub(crate) result: Value,
 }
 
 /// The row a base or an image is of: its partition, table and id as the frame names them.
@@ -547,6 +733,11 @@ enum Written<'a> {
         row: Cow<'a, str>,
         value: Object,
     },
+    Plain(Plain<'a>),
+}
+
+/// A record this version lays as JSON text (docs/spec/storage/outbox.md, Records).
+enum Plain<'a> {
     Settled(Cow<'a, [String]>),
     Bound {
         identity: Cow<'a, str>,
@@ -560,42 +751,23 @@ impl Written<'_> {
         match self {
             Self::Call { .. } => CALL,
             Self::Base { .. } => BASE,
+            Self::Plain(plain) => plain.kind(),
+        }
+    }
+}
+
+impl Plain<'_> {
+    const fn kind(&self) -> u8 {
+        match self {
             Self::Settled(_) => SETTLED,
             Self::Bound { .. } => BOUND,
             Self::Kept(_) => KEPT,
         }
     }
 
-    /// The record's JSON text in `out`, a call's arguments and images left at the places it
-    /// answers.
-    fn payload(&self, out: &mut String) -> [(usize, &[u8]); 2] {
+    /// The record's JSON text in `out`.
+    fn payload(&self, out: &mut String) {
         match self {
-            Self::Call {
-                id,
-                identity,
-                path,
-                args,
-                inserts,
-                images,
-                receipt,
-            } => {
-                call_head(id, identity, path, out);
-                let at_args = out.len();
-                call_inserts(inserts, out);
-                let at_images = out.len();
-                if let Some(receipt) = receipt {
-                    out.push_str(",\"receipt\":");
-                    out.push_str(receipt);
-                }
-                out.push('}');
-                return [(at_args, args.as_bytes()), (at_images, images.as_bytes())];
-            }
-            Self::Base {
-                identity,
-                table,
-                row,
-                value,
-            } => base_payload(identity, table, row, value, out),
             Self::Settled(ids) => {
                 out.push_str("{\"settled\":[");
                 for (index, id) in ids.iter().enumerate() {
@@ -628,9 +800,10 @@ impl Written<'_> {
                 out.push('}');
             }
         }
-        [(0, &[]), (0, &[])]
     }
+}
 
+impl Written<'_> {
     fn decode(payload: &[u8]) -> Result<Written<'_>, StorageError> {
         let text = std::str::from_utf8(payload).map_err(|_| unreadable("a frame is not UTF-8"))?;
         let fields = json::object(text).map_err(|_| unreadable("a frame is not a JSON object"))?;
@@ -673,13 +846,13 @@ impl Written<'_> {
                     _ => Err(unreadable("a settled id is not a string")),
                 })
                 .collect::<Result<Vec<_>, _>>()
-                .map(|ids| Written::Settled(Cow::Owned(ids)));
+                .map(|ids| Written::Plain(Plain::Settled(Cow::Owned(ids))));
         }
         if let Some(bound) = field("bound") {
-            return Ok(Written::Bound {
+            return Ok(Written::Plain(Plain::Bound {
                 identity: Cow::Owned(string(required("identity")?)?),
                 pairs: Cow::Owned(pairs_decode(bound)?),
-            });
+            }));
         }
         if let Some(runs) = field("kept") {
             let file = match required("in")? {
@@ -687,14 +860,14 @@ impl Written<'_> {
                 "1" => 1,
                 _ => return Err(unreadable("a kept index names no kept file")),
             };
-            return Ok(Written::Kept(Cow::Owned(Kept {
+            return Ok(Written::Plain(Plain::Kept(Cow::Owned(Kept {
                 file,
                 runs: runs_decode(runs)?,
                 left: field("left")
                     .map(runs_decode)
                     .transpose()?
                     .unwrap_or_default(),
-            })));
+            }))));
         }
         Err(unreadable("a frame of a kind this version does not hold"))
     }
@@ -780,6 +953,7 @@ fn zero(file: &dyn lsm::File, at: u64, length: u64) -> Result<(), lsm::Error> {
     Ok(())
 }
 
+#[cfg(feature = "bench")]
 fn call_head(id: &str, identity: &str, path: &str, out: &mut String) {
     out.push_str("{\"call\":");
     json::write_text(id, out);
@@ -790,12 +964,14 @@ fn call_head(id: &str, identity: &str, path: &str, out: &mut String) {
     out.push_str(",\"args\":");
 }
 
+#[cfg(feature = "bench")]
 fn call_inserts(inserts: &[(String, String)], out: &mut String) {
     out.push_str(",\"inserts\":");
     pairs(inserts, out);
     out.push_str(",\"images\":");
 }
 
+#[cfg(feature = "bench")]
 fn base_payload(identity: &str, table: &str, row: &str, value: &Object, out: &mut String) {
     out.push_str("{\"base\":[");
     json::write_text(table, out);
@@ -1368,15 +1544,15 @@ impl<'f> Writer<'f> {
     }
 
     /// Lays `frame` as a frame of its one record.
-    fn written(&mut self, frame: &Written<'_>) -> Result<Spot, StorageError> {
+    fn written(&mut self, frame: &Plain<'_>) -> Result<Spot, StorageError> {
         let mut text = std::mem::take(&mut self.text);
         text.clear();
-        let [args, images] = frame.payload(&mut text);
-        let size = text.len() + args.1.len() + images.1.len();
+        frame.payload(&mut text);
+        let size = text.len();
         let length = u32::try_from(size).map_err(|_| oversized())?;
         let mut head = [frame.kind(), 0, 0, 0, 0];
         head[1..].copy_from_slice(&length.to_be_bytes());
-        let laid = self.laid(text.as_bytes(), &[(0, &head), args, images]);
+        let laid = self.laid(text.as_bytes(), &[(0, &head)]);
         self.text = text;
         let (at, length) = laid?;
         Ok(Spot {
@@ -1638,14 +1814,14 @@ struct Call {
     identity: String,
     spot: Spot,
     bases: Vec<usize>,
+    coded: bool,
 }
 
-/// Where a base record lies in the current file, how many live calls stand on it (one no live
-/// call stands on is dead), and its row.
+/// Where a base record of a format before this one lies in the current file, and how many live
+/// calls stand on it (one no live call stands on is dead).
 struct Base {
     spot: Spot,
     uses: usize,
-    row: Row,
 }
 
 /// Each live call and base of the current file: docs/spec/storage/outbox.md, Index.
@@ -1734,6 +1910,9 @@ impl Index {
     fn record(&mut self, record: Record<'_>, spot: Spot) -> Result<(), StorageError> {
         match record {
             Record::Written(written) => self.take(written, spot),
+            Record::Coded { id, identity } => {
+                self.take_call(id, identity, &mut std::iter::empty(), spot, true)
+            }
             Record::Framed(id, framing) => {
                 self.take_framed(&id, framing, spot);
                 Ok(())
@@ -1766,6 +1945,7 @@ impl Index {
                         .iter()
                         .map(|(table, row, based)| (table.as_str(), row.as_str(), *based)),
                     spot,
+                    false,
                 )
             }
             Written::Base {
@@ -1780,15 +1960,15 @@ impl Index {
                 );
                 Ok(())
             }
-            Written::Settled(ids) => {
+            Written::Plain(Plain::Settled(ids)) => {
                 self.take_settled(&ids, spot.weight);
                 Ok(())
             }
-            Written::Bound { identity, pairs } => {
+            Written::Plain(Plain::Bound { identity, pairs }) => {
                 self.take_bound(&identity, &pairs, spot.weight);
                 Ok(())
             }
-            Written::Kept(kept) => {
+            Written::Plain(Plain::Kept(kept)) => {
                 self.take_kept(kept.into_owned(), spot.weight);
                 Ok(())
             }
@@ -1799,7 +1979,7 @@ impl Index {
     fn taken(&mut self, taken: Taken<'_>, spot: Spot) -> Result<(), StorageError> {
         match taken {
             Taken::Call { id, identity } => {
-                self.take_call(id, identity, &mut std::iter::empty(), spot)
+                self.take_call(id, identity, &mut std::iter::empty(), spot, true)
             }
             Taken::Settled(ids) => {
                 self.take_settled(ids, spot.weight);
@@ -1825,13 +2005,15 @@ impl Index {
     }
 
     /// Takes call `id` of `identity`'s partition into the index, standing on the newest base of
-    /// each row `rows` names it wrote as what it changed against that base, by table and id.
+    /// each row `rows` names it wrote as what it changed against that base, by table and id;
+    /// `coded` when its record is the codec's (docs/spec/storage/outbox.md, Coded).
     fn take_call(
         &mut self,
         id: &str,
         identity: &str,
         rows: &mut dyn Iterator<Item = (&str, &str, bool)>,
         spot: Spot,
+        coded: bool,
     ) -> Result<(), StorageError> {
         let Some(held) = &mut self.rows else {
             self.live += spot.weight;
@@ -1868,6 +2050,7 @@ impl Index {
             identity: identity.to_owned(),
             spot,
             bases,
+            coded,
         }));
         Ok(())
     }
@@ -1878,8 +2061,8 @@ impl Index {
             return;
         };
         self.dead += spot.weight;
-        held.newest.insert(row.clone(), held.bases.len());
-        held.bases.push(Base { spot, uses: 0, row });
+        held.newest.insert(row, held.bases.len());
+        held.bases.push(Base { spot, uses: 0 });
     }
 
     fn take_settled(&mut self, ids: &[String], weight: u64) {
@@ -2109,7 +2292,10 @@ fn scan(
                         Record::Written(Written::Call { id, .. }) => {
                             known.insert(id.clone().into_owned());
                         }
-                        Record::Written(Written::Settled(ids)) => {
+                        Record::Coded { id, .. } => {
+                            known.insert((*id).to_owned());
+                        }
+                        Record::Written(Written::Plain(Plain::Settled(ids))) => {
                             known.extend(ids.iter().cloned());
                         }
                         _ => {}
@@ -2150,42 +2336,6 @@ pub(crate) type Latest = FxHashMap<(String, String), u64>;
 
 pub(crate) type Restoring<'a> =
     &'a mut dyn FnMut(&mut Items, &Latest, &mut Vec<(u64, u64)>) -> Result<usize, StorageError>;
-
-/// docs/spec/storage/outbox.md, Renames
-struct Laying {
-    rows: FxHashMap<Row, usize>,
-    of: Vec<Option<usize>>,
-    newest: Vec<Option<usize>>,
-}
-
-impl Laying {
-    fn new(bases: usize) -> Self {
-        Self {
-            rows: FxHashMap::default(),
-            of: vec![None; bases],
-            newest: Vec::new(),
-        }
-    }
-
-    fn row(&mut self, base: usize, rows: &Rows, bound: &FxHashMap<String, String>) -> usize {
-        if let Some(row) = self.of[base] {
-            return row;
-        }
-        let (identity, table, row) = &rows.bases[base].row;
-        let resolved = (
-            identity.clone(),
-            table.clone(),
-            resolve(bound, row).to_owned(),
-        );
-        let next = self.rows.len();
-        let row = *self.rows.entry(resolved).or_insert(next);
-        if row == next {
-            self.newest.push(None);
-        }
-        self.of[base] = Some(row);
-        row
-    }
-}
 
 /// The two files of calls, the two kept files, and what the current ones hold.
 #[expect(
@@ -2266,13 +2416,11 @@ enum Renew {
     Record,
 }
 
-/// A left file of calls a reopen read whole: its epoch and form, where its frames end, what it
-/// holds, and the calls the current file names.
+/// A left file of calls a reopen read whole: its form, what it holds, and the calls the current
+/// file names.
 struct Rejoin {
     file: usize,
-    epoch: u64,
     form: Form,
-    end: u64,
     index: Index,
     known: FxHashSet<String>,
 }
@@ -2440,9 +2588,7 @@ impl Outbox {
     ) -> Result<Option<Rejoin>, StorageError> {
         let mut rejoin = Rejoin {
             file,
-            epoch: 0,
             form: Form::Summed,
-            end: 0,
             index: Index::scanning(),
             known,
         };
@@ -2450,7 +2596,6 @@ impl Outbox {
             return Ok(Some(rejoin));
         };
         let size = self.files[file].size().map_err(io)?;
-        rejoin.epoch = header.epoch;
         rejoin.form = Self::formed(
             header.version,
             Sealing {
@@ -2462,7 +2607,6 @@ impl Outbox {
         match scan(&self.files[file], rejoin.form.clone(), &header, size, false)? {
             Scan::Holds(scanned) if !scanned.unread => {
                 rejoin.index = scanned.index;
-                rejoin.end = scanned.end;
             }
             Scan::Holds(_) | Scan::Unread => return Ok(None),
             Scan::Damaged => {}
@@ -2472,11 +2616,10 @@ impl Outbox {
 
     /// docs/spec/storage/outbox.md, Key and Left: once the store opened, writes a current file of
     /// an earlier format again in this one, or lays one
-    /// whose frames end at a read that failed as the other file, leaving out the calls `settled`
-    /// names, or names the other file left in the current one's header; answers whether it laid a
-    /// file. One that fails refuses the open, every file of calls and the kept file its index
+    /// whose frames end at a read that failed as the other file, or names the other file left in
+    /// the current one's header; answers whether it laid a file. One that fails refuses the open, every file of calls and the kept file its index
     /// names left for the next open to write again.
-    pub(crate) fn upgrade(&mut self, settled: &[String]) -> Result<bool, StorageError> {
+    pub(crate) fn upgrade(&mut self) -> Result<bool, StorageError> {
         if self.renew == Renew::Mark {
             self.mark(true).map_err(aborted)?;
         }
@@ -2486,7 +2629,7 @@ impl Outbox {
         if self.renew == Renew::Nothing && self.version == VERSION {
             return Ok(false);
         }
-        self.rewrite(settled).map_err(aborted)?;
+        self.rewrite().map_err(aborted)?;
         Ok(true)
     }
 
@@ -2494,7 +2637,7 @@ impl Outbox {
     /// names, sealed, to the other kept file under a fresh id, then compacts: the sync that makes
     /// it durable empties the earlier files. One whose frames end at a read that failed is left
     /// whole instead, named by the file laid (docs/spec/storage/outbox.md, Left).
-    fn rewrite(&mut self, settled: &[String]) -> Result<(), StorageError> {
+    fn rewrite(&mut self) -> Result<(), StorageError> {
         let relaying = self.renew == Renew::Relay;
         // docs/spec/storage/outbox.md, Version: the sealed format before this one keeps its id and
         // its kept runs, which this one reads as they lie.
@@ -2504,7 +2647,6 @@ impl Outbox {
         }
         self.left = relaying;
         self.sync()?;
-        self.index.take_settled(settled, 0);
         let from = self.current;
         let kept = self.index.kept.clone();
         if upgrading && !kept.runs.is_empty() {
@@ -2535,40 +2677,17 @@ impl Outbox {
         self.rejoining.is_some()
     }
 
-    /// docs/spec/storage/outbox.md, Left and Stale: once the left file read whole ends behind
-    /// `recorded`, the position the store recorded for it, the live calls it holds that the
-    /// current file names none of, in written order, for the store to settle those it lacks;
-    /// none otherwise.
-    #[cfg(feature = "bench")]
-    pub(crate) fn behind(&self, recorded: Option<(u64, u64)>) -> Vec<(String, String)> {
-        let Some(rejoin) = &self.rejoining else {
-            return Vec::new();
-        };
-        if !recorded.is_some_and(|(epoch, end)| epoch == rejoin.epoch && rejoin.end < end) {
-            return Vec::new();
-        }
-        rejoin
-            .index
-            .rows
-            .iter()
-            .flat_map(|rows| rows.calls.iter().flatten())
-            .filter(|call| !rejoin.known.contains(&call.id))
-            .map(|call| (call.id.clone(), call.identity.clone()))
-            .collect()
-    }
-
     /// docs/spec/storage/outbox.md, Left: appends each live call of the left file the current one
-    /// names none of, but those `settled` names, after its bases, and the renames it bound that the
-    /// current file lacks; then syncs it, empties the left file and writes the current one's
+    /// names none of, after its bases, and the renames it bound that the current file lacks; then syncs it, empties the left file and writes the current one's
     /// header again naming none. One that fails refuses the open, the left file left whole.
-    pub(crate) fn rejoin(&mut self, settled: &[String]) -> Result<(), StorageError> {
+    pub(crate) fn rejoin(&mut self) -> Result<(), StorageError> {
         let Some(rejoin) = self.rejoining.take() else {
             return Ok(());
         };
-        self.rejoined(&rejoin, settled).map_err(aborted)
+        self.rejoined(&rejoin).map_err(aborted)
     }
 
-    fn rejoined(&mut self, rejoin: &Rejoin, settled: &[String]) -> Result<(), StorageError> {
+    fn rejoined(&mut self, rejoin: &Rejoin) -> Result<(), StorageError> {
         let source = (Arc::clone(&self.files[rejoin.file]), rejoin.form.clone());
         let file = Arc::clone(&self.files[self.current]);
         let mut writer = Writer::new(
@@ -2577,7 +2696,7 @@ impl Outbox {
             self.sealing(Place::Calls(self.epoch)),
         );
         let mut index = std::mem::take(&mut self.index);
-        let laid = Self::rejoining_lay(&mut index, rejoin, settled, &source, &mut writer)
+        let laid = Self::rejoining_lay(&mut index, rejoin, &source, &mut writer)
             .and_then(|()| writer.flush());
         self.index = index;
         if let Err(error) = laid {
@@ -2595,7 +2714,6 @@ impl Outbox {
     fn rejoining_lay(
         index: &mut Index,
         rejoin: &Rejoin,
-        settled: &[String],
         source: &(Arc<dyn lsm::File>, Form),
         writer: &mut Writer<'_>,
     ) -> Result<(), StorageError> {
@@ -2614,37 +2732,33 @@ impl Outbox {
             if pairs.is_empty() {
                 continue;
             }
-            let frame = Written::Bound {
+            let frame = Plain::Bound {
                 identity: Cow::Borrowed(identity),
                 pairs: Cow::Owned(pairs),
             };
             let spot = writer.written(&frame)?;
-            index.take(frame, spot)?;
+            index.take(Written::Plain(frame), spot)?;
         }
         let Some(left) = &rejoin.index.rows else {
             return Ok(());
         };
-        let bound = index.bound.clone();
-        let mut based = vec![false; left.bases.len()];
         for call in left.calls.iter().flatten() {
             let named = index
                 .rows
                 .as_ref()
                 .is_some_and(|rows| rows.at.contains_key(&call.id));
-            if named || rejoin.known.contains(&call.id) || settled.contains(&call.id) {
+            if named || rejoin.known.contains(&call.id) {
                 continue;
             }
-            for &base in &call.bases {
-                if !std::mem::replace(&mut based[base], true) {
-                    let frame = Self::base_frame(source, &bound, &left.bases[base])?;
-                    let spot = writer.written(&frame)?;
-                    index.take(frame, spot)?;
-                }
-            }
-            Self::call_frame(source, &bound, call, &mut |frame| {
-                let spot = writer.written(&frame)?;
-                index.take(frame, spot)
-            })?;
+            let body = Self::call_body(source, left, &index.bound, call)?;
+            let spot = writer.record(CODED, &body)?;
+            index.take_call(
+                &call.id,
+                &call.identity,
+                &mut std::iter::empty(),
+                spot,
+                true,
+            )?;
             if let Some((framing, _)) = left.framed.get(&call.id) {
                 let spot = writer.record(FRAMED, &framing.body(&call.id)?)?;
                 index.take_framed(&call.id, framing.clone(), spot);
@@ -2872,7 +2986,7 @@ impl Outbox {
             self.sealing(Place::Calls(self.epoch)),
         );
         let named = match &naming {
-            Some(kept) => match writer.written(&Written::Kept(Cow::Borrowed(kept))) {
+            Some(kept) => match writer.written(&Plain::Kept(Cow::Borrowed(kept))) {
                 Ok(spot) => Some(spot),
                 Err(error) => return Err(self.withdraw(writer.end(), error)),
             },
@@ -2989,48 +3103,25 @@ impl Outbox {
             .map_err(|_| indeterminate())
     }
 
-    /// `frames` staged as one frame's records, each call's images whole
-    /// (docs/spec/storage/outbox.md, Images).
+    /// `frames` staged as one frame's records, each call's body as it was coded
+    /// (docs/spec/storage/outbox.md, Coded).
     fn staging(frames: &[Frame]) -> Result<Staged<'_>, StorageError> {
         let mut staged = Staged::new(frames.len() + 2);
         for frame in frames {
             match frame {
-                Frame::Call {
-                    id,
-                    identity,
-                    path,
-                    args,
-                    inserts,
-                    images,
-                    receipt,
-                } => {
-                    staged.begin(CALL)?;
-                    call_head(id, identity, path, &mut staged.text);
-                    staged.piece(Piece::Bytes(args.as_bytes()));
-                    let out = &mut staged.text;
-                    call_inserts(inserts, out);
-                    out.push('[');
-                    for (index, image) in images.iter().enumerate() {
-                        if index > 0 {
-                            out.push(',');
-                        }
-                        whole(image, out)?;
-                    }
-                    out.push(']');
-                    if let Some(receipt) = receipt {
-                        receipt.payload(out);
-                    }
-                    out.push('}');
+                Frame::Call { id, identity, body } => {
+                    staged.begin(CODED)?;
+                    staged.piece(Piece::Bytes(body));
                     staged.taken.push(Taken::Call { id, identity });
                 }
                 Frame::Settled(ids) => {
                     staged.begin(SETTLED)?;
-                    Written::Settled(Cow::Borrowed(ids)).payload(&mut staged.text);
+                    Plain::Settled(Cow::Borrowed(ids)).payload(&mut staged.text);
                     staged.taken.push(Taken::Settled(ids));
                 }
                 Frame::Bound { identity, pairs } => {
                     staged.begin(BOUND)?;
-                    Written::Bound {
+                    Plain::Bound {
                         identity: Cow::Borrowed(identity),
                         pairs: Cow::Borrowed(pairs),
                     }
@@ -3221,7 +3312,6 @@ impl Outbox {
         writer.sum = Some(lsm::Running::new());
         let mut index = Index::scanning();
         index.floor = self.index.floor;
-        let mut rows = Laying::new(held.bases.len());
         let here = self.here();
         if let (Some(store), false) = (self.index.store, self.index.batches.is_empty()) {
             let spot = writer.record(STORE, &store)?;
@@ -3234,19 +3324,15 @@ impl Outbox {
             }
         }
         for call in held.calls.iter().flatten() {
-            for &base in &call.bases {
-                let row = rows.row(base, held, &self.index.bound);
-                if rows.newest[row] != Some(base) {
-                    rows.newest[row] = Some(base);
-                    let frame = Self::base_frame(&here, &self.index.bound, &held.bases[base])?;
-                    let spot = writer.written(&frame)?;
-                    index.take(frame, spot)?;
-                }
-            }
-            Self::call_frame(&here, &self.index.bound, call, &mut |frame| {
-                let spot = writer.written(&frame)?;
-                index.take(frame, spot)
-            })?;
+            let body = Self::call_body(&here, held, &self.index.bound, call)?;
+            let spot = writer.record(CODED, &body)?;
+            index.take_call(
+                &call.id,
+                &call.identity,
+                &mut std::iter::empty(),
+                spot,
+                true,
+            )?;
             if let Some((framing, _)) = held.framed.get(&call.id) {
                 let spot = writer.record(FRAMED, &framing.body(&call.id)?)?;
                 index.take_framed(&call.id, framing.clone(), spot);
@@ -3269,17 +3355,17 @@ impl Outbox {
             if pairs.is_empty() {
                 continue;
             }
-            let frame = Written::Bound {
+            let frame = Plain::Bound {
                 identity: Cow::Borrowed(identity),
                 pairs: Cow::Owned(pairs),
             };
             let spot = writer.written(&frame)?;
-            index.take(frame, spot)?;
+            index.take(Written::Plain(frame), spot)?;
         }
         if kept.any() {
-            let frame = Written::Kept(Cow::Borrowed(kept));
+            let frame = Plain::Kept(Cow::Borrowed(kept));
             let spot = writer.written(&frame)?;
-            index.take(frame, spot)?;
+            index.take(Written::Plain(frame), spot)?;
         } else {
             index.kept.file = kept.file;
         }
@@ -3337,34 +3423,33 @@ impl Outbox {
         }
     }
 
-    /// The base frame `base` is, its row and value read through every rename.
-    fn base_frame(
+    /// The body of `call`, as `source` holds it among `rows`, read through `bound`: a coded
+    /// call's as it lies while nothing is bound, any other read whole and coded, each image
+    /// rebuilt from the base it stands on (docs/spec/storage/outbox.md, Coded).
+    fn call_body(
         source: &(Arc<dyn lsm::File>, Form),
-        bound: &FxHashMap<String, String>,
-        base: &Base,
-    ) -> Result<Written<'static>, StorageError> {
-        let mut value = Self::base_value(source, base)?;
-        let (identity, table, row) = &base.row;
-        if !bound.is_empty() {
-            for field in value.values_mut() {
-                rename(field, bound);
-            }
-        }
-        Ok(Written::Base {
-            identity: Cow::Owned(identity.clone()),
-            table: Cow::Owned(table.clone()),
-            row: Cow::Owned(resolve(bound, row).to_owned()),
-            value,
-        })
-    }
-
-    fn call_frame(
-        source: &(Arc<dyn lsm::File>, Form),
+        rows: &Rows,
         bound: &FxHashMap<String, String>,
         call: &Call,
-        work: &mut dyn FnMut(Written<'_>) -> Result<(), StorageError>,
-    ) -> Result<(), StorageError> {
+    ) -> Result<Vec<u8>, StorageError> {
+        if call.coded && bound.is_empty() {
+            return Self::read_at(source, call.spot);
+        }
+        let mut called = Self::called(source, rows, call)?;
+        called.rename(bound);
+        Ok(called.body())
+    }
+
+    /// `call` read whole, each image of a call of an earlier kind rebuilt from its base.
+    fn called(
+        source: &(Arc<dyn lsm::File>, Form),
+        rows: &Rows,
+        call: &Call,
+    ) -> Result<Called, StorageError> {
         let bytes = Self::read_at(source, call.spot)?;
+        if call.coded {
+            return Called::decode(&bytes);
+        }
         let Written::Call {
             id,
             identity,
@@ -3377,38 +3462,21 @@ impl Outbox {
         else {
             return Err(unreadable("a call's frame holds another kind"));
         };
-        if bound.is_empty() {
-            return work(Written::Call {
-                id,
-                identity,
-                path,
-                args,
-                inserts,
-                images,
-                receipt,
-            });
-        }
-        let mut value = json::value(&args)?;
-        rename(&mut value, bound);
-        let mut written = String::with_capacity(args.len());
-        json::write(&value, &mut written);
-        drop(value);
-        let frame = Written::Call {
-            id: Cow::Owned(id.into_owned()),
-            identity: Cow::Owned(identity.into_owned()),
-            path: Cow::Owned(path.into_owned()),
-            args: Cow::Owned(written),
-            inserts: inserts
-                .iter()
-                .map(|(table, row)| (table.clone(), resolve(bound, row).to_owned()))
-                .collect(),
-            images: Cow::Owned(renamed(&images, bound)?),
-            receipt: receipt
-                .map(|receipt| renamed_receipt(&receipt, bound).map(Cow::Owned))
-                .transpose()?,
-        };
-        drop(bytes);
-        work(frame)
+        Ok(Called {
+            id: id.into_owned(),
+            identity: identity.into_owned(),
+            path: path.into_owned(),
+            args: json::value(&args)?,
+            inserts: inserts.into_owned(),
+            images: Self::images(source, rows, call, &images)?,
+            receipt: receipt.map(|receipt| received(&receipt)).transpose()?.map(
+                |(owner, mutation, result)| Receipt {
+                    owner,
+                    mutation,
+                    result,
+                },
+            ),
+        })
     }
 
     /// The kept index `kept` with the rows of each partition renames were bound in since the
@@ -3994,22 +4062,6 @@ impl Outbox {
         self.pinned = [self.index.kept.names(0), self.index.kept.names(1)];
     }
 
-    #[cfg(feature = "bench")]
-    pub(crate) const fn position(&self) -> (u64, u64) {
-        (self.epoch, self.end)
-    }
-
-    #[cfg(feature = "bench")]
-    pub(crate) fn calls(&mut self) -> Result<Vec<(String, String)>, StorageError> {
-        Ok(self
-            .rows()?
-            .calls
-            .iter()
-            .flatten()
-            .map(|call| (call.id.clone(), call.identity.clone()))
-            .collect())
-    }
-
     /// Whether the outbox holds `id` live.
     pub(crate) fn holds(&mut self, id: &str) -> Result<bool, StorageError> {
         Ok(self.rows()?.at.contains_key(id))
@@ -4049,41 +4101,31 @@ impl Outbox {
         else {
             return Ok(None);
         };
-        let mut carried = None;
-        let here = self.here();
-        Self::call_frame(&here, &self.index.bound, call, &mut |frame| {
-            let Written::Call {
-                id,
-                path,
-                args,
-                inserts,
-                images,
-                receipt,
-                ..
-            } = frame
-            else {
-                return Err(unreadable("a call's frame holds another kind"));
-            };
-            carried = Some(Carried {
-                id: id.into_owned(),
-                path: path.into_owned(),
-                args: json::value(&args)?,
-                inserts: inserts.into_owned(),
-                images: self.images(rows, call, &images)?,
-                receipt: receipt.map(|receipt| received(&receipt)).transpose()?,
-                framing: rows
-                    .framed
-                    .get(&call.id)
-                    .map(|(framing, _)| framing.clone()),
-            });
-            Ok(())
-        })?;
-        Ok(carried)
+        let mut called = Self::called(&self.here(), rows, call)?;
+        called.rename(&self.index.bound);
+        Ok(Some(Carried {
+            id: called.id,
+            path: called.path,
+            args: called.args,
+            inserts: called.inserts,
+            images: called.images,
+            receipt: called
+                .receipt
+                .map(|receipt| (receipt.owner, receipt.mutation, receipt.result)),
+            framing: rows
+                .framed
+                .get(&call.id)
+                .map(|(framing, _)| framing.clone()),
+        }))
     }
 
     /// The images `images` spells, each written row's rebuilt from the base `call` stands on.
-    fn images(&self, rows: &Rows, call: &Call, images: &str) -> Result<Vec<Image>, StorageError> {
-        let here = self.here();
+    fn images(
+        source: &(Arc<dyn lsm::File>, Form),
+        rows: &Rows,
+        call: &Call,
+        images: &str,
+    ) -> Result<Vec<Image>, StorageError> {
         let mut bases = call.bases.iter();
         json::array(images)?
             .into_iter()
@@ -4103,7 +4145,7 @@ impl Outbox {
                     }
                     [_, _, time, set, unset] => {
                         let base = bases.next().ok_or_else(shapeless)?;
-                        let mut whole = Self::base_value(&here, &rows.bases[*base])?;
+                        let mut whole = Self::base_value(source, &rows.bases[*base])?;
                         for field in json::array(unset.get())? {
                             whole.remove(&string(field.get())?);
                         }
@@ -4120,12 +4162,10 @@ impl Outbox {
                 let json::Json::Number(time) = json::read(time.get())? else {
                     return Err(shapeless());
                 };
-                let mut value = Value::Object(whole);
-                rename(&mut value, &self.index.bound);
                 Ok(Image::Value {
                     table,
                     row_id,
-                    value,
+                    value: Value::Object(whole),
                     collaborative: Vec::new(),
                     creation_time: time.as_f64().ok_or_else(shapeless)?,
                 })
@@ -4409,43 +4449,6 @@ enum Taken<'a> {
     Batch(u64),
 }
 
-/// Writes `image` whole: `[table, row, creationTime, value]`, or `[table, row]` for a row its
-/// write deleted (docs/spec/storage/outbox.md, Images).
-fn whole(image: &Image, out: &mut String) -> Result<(), StorageError> {
-    match image {
-        Image::Deleted { table, row_id } => {
-            out.push('[');
-            json::write_text(table, out);
-            out.push(',');
-            json::write_text(row_id, out);
-            out.push(']');
-        }
-        Image::Value {
-            table,
-            row_id,
-            value: value @ Value::Object(_),
-            creation_time,
-            ..
-        } => {
-            out.push('[');
-            json::write_text(table, out);
-            out.push(',');
-            json::write_text(row_id, out);
-            out.push(',');
-            json::write(&Value::Float64(*creation_time), out);
-            out.push(',');
-            json::write(value, out);
-            out.push(']');
-        }
-        Image::Value { .. } => {
-            return Err(StorageError::Invariant(
-                "an image's value is not an object".to_owned(),
-            ));
-        }
-    }
-    Ok(())
-}
-
 /// Each row a call's `images` text names, by table and id, and whether its image is what the
 /// write changed against the row's base rather than whole or a deletion.
 fn rows(images: &str) -> Result<Vec<(String, String, bool)>, StorageError> {
@@ -4473,25 +4476,6 @@ fn shapeless() -> StorageError {
     )
 }
 
-/// A call's `images` text with each row and every id its values name read through `names`.
-/// A receipt's `[owner, mutation, result]` text, its result read through `names`.
-fn renamed_receipt(
-    receipt: &str,
-    names: &FxHashMap<String, String>,
-) -> Result<String, StorageError> {
-    let (owner, mutation, mut result) = received(receipt)?;
-    rename(&mut result, names);
-    let mut out = String::with_capacity(receipt.len());
-    out.push('[');
-    json::write_text(&owner, &mut out);
-    out.push(',');
-    json::write_text(&mutation, &mut out);
-    out.push(',');
-    json::write(&result, &mut out);
-    out.push(']');
-    Ok(out)
-}
-
 fn received(receipt: &str) -> Result<(String, String, Value), StorageError> {
     let parts = json::array(receipt)?;
     let [owner, mutation, result] = parts.as_slice() else {
@@ -4502,34 +4486,6 @@ fn received(receipt: &str) -> Result<(String, String, Value), StorageError> {
         string(mutation.get())?,
         json::value(result.get())?,
     ))
-}
-
-fn renamed(images: &str, names: &FxHashMap<String, String>) -> Result<String, StorageError> {
-    let mut out = String::from("[");
-    for (index, item) in json::array(images)?.into_iter().enumerate() {
-        if index > 0 {
-            out.push(',');
-        }
-        let parts = json::array(item.get())?;
-        out.push('[');
-        for (at, part) in parts.iter().enumerate() {
-            if at > 0 {
-                out.push(',');
-            }
-            match at {
-                1 => json::write_text(resolve(names, &string(part.get())?), &mut out),
-                3 => {
-                    let mut value = json::value(part.get())?;
-                    rename(&mut value, names);
-                    json::write(&value, &mut out);
-                }
-                _ => out.push_str(part.get()),
-            }
-        }
-        out.push(']');
-    }
-    out.push(']');
-    Ok(out)
 }
 
 /// What `id` is named now: the last of the renames `names` chains from it. A rename always
@@ -4569,6 +4525,16 @@ pub(crate) fn rename(value: &mut Value, names: &FxHashMap<String, String>) {
     }
 }
 
+/// A probe's arguments: an object of `fields`, each a string.
+#[cfg(feature = "bench")]
+pub(crate) fn probe_args(fields: &[(&str, &str)]) -> Value {
+    let mut args = Object::new();
+    for (name, text) in fields {
+        args.insert(*name, Value::String((*text).to_owned()));
+    }
+    Value::Object(args)
+}
+
 /// The four files of a probe's outbox named after `name`, held in `memory`, each wrapped by `wrap`.
 #[cfg(feature = "bench")]
 fn probed(
@@ -4600,14 +4566,16 @@ pub(crate) fn keyed() -> Arc<Cipher> {
 pub fn torn(stale: usize) -> Result<usize, StorageError> {
     let memory = lsm::MemoryIo::new();
     let files = || probed(&memory, "torn", &|file| file);
-    let call = |id: String| Frame::Call {
-        id,
-        identity: "probe".to_owned(),
-        path: "probe:write".to_owned(),
-        args: "{}".to_owned(),
-        inserts: Vec::new(),
-        images: Vec::new(),
-        receipt: None,
+    let call = |id: String| {
+        Frame::call(
+            id,
+            "probe".to_owned(),
+            "probe:write",
+            &Value::Object(Object::new()),
+            &[],
+            &[],
+            None,
+        )
     };
     let mut outbox = Outbox::open(files()?, keyed())?;
     outbox.probe(&[call("a".to_owned())])?;
@@ -4631,9 +4599,9 @@ pub fn torn(stale: usize) -> Result<usize, StorageError> {
     drop(outbox);
     let mut outbox = Outbox::open(files()?, keyed())?;
     Ok(outbox
-        .calls()?
+        .ids("probe")?
         .iter()
-        .filter(|(id, _)| id.starts_with("stale"))
+        .filter(|id| id.starts_with("stale"))
         .count())
 }
 
@@ -4700,14 +4668,16 @@ pub fn refused(tries: usize, grow: bool) -> Result<(usize, usize), StorageError>
             })
         })
     };
-    let call = |id: String| Frame::Call {
-        id,
-        identity: "probe".to_owned(),
-        path: "notes:editTitle".to_owned(),
-        args: "{\"title\":\"a title being typed\"}".to_owned(),
-        inserts: Vec::new(),
-        images: Vec::new(),
-        receipt: None,
+    let call = |id: String| {
+        Frame::call(
+            id,
+            "probe".to_owned(),
+            "notes:editTitle",
+            &probe_args(&[("title", "a title being typed")]),
+            &[],
+            &[],
+            None,
+        )
     };
     let mut outbox = Outbox::open(files()?, keyed())?;
     let mut previous: Option<String> = None;
@@ -4806,15 +4776,15 @@ pub fn grown(n: usize) -> Result<Grown, StorageError> {
         let id = format!("call{at:08}");
         append(
             &mut outbox,
-            &[Frame::Call {
-                id: id.clone(),
-                identity: "probe".to_owned(),
-                path: "notes:editTitle".to_owned(),
-                args: format!("{{\"id\":\"{id}\",\"title\":\"a title being typed\"}}"),
-                inserts: Vec::new(),
-                images: Vec::new(),
-                receipt: None,
-            }],
+            &[Frame::call(
+                id.clone(),
+                "probe".to_owned(),
+                "notes:editTitle",
+                &probe_args(&[("id", &id), ("title", "a title being typed")]),
+                &[],
+                &[],
+                None,
+            )],
         )?;
         append(&mut outbox, &[Frame::Settled(vec![id])])?;
     }
@@ -4840,17 +4810,17 @@ pub fn reopened(
     let memory = lsm::MemoryIo::new();
     let files = || probed(&memory, "reopened", &|file| file);
     let mut outbox = Outbox::open(files()?, keyed())?;
-    let args = format!("{{\"body\":\"{}\"}}", "x".repeat(size));
+    let args = probe_args(&[("body", &"x".repeat(size))]);
     for at in 0..calls {
-        outbox.probe(&[Frame::Call {
-            id: format!("call{at:08}"),
-            identity: "probe".to_owned(),
-            path: "notes:put".to_owned(),
-            args: args.clone(),
-            inserts: Vec::new(),
-            images: Vec::new(),
-            receipt: None,
-        }])?;
+        outbox.probe(&[Frame::call(
+            format!("call{at:08}"),
+            "probe".to_owned(),
+            "notes:put",
+            &args,
+            &[],
+            &[],
+            None,
+        )])?;
     }
     drop(outbox);
     measure(&mut || Outbox::open(files()?, keyed()).map(drop))
@@ -4874,15 +4844,15 @@ pub fn rebound(n: usize) -> Result<(u64, u64), StorageError> {
     let before = counts.read()[lsm::counted::Class::Outbox as usize];
     for at in 0..n {
         let id = format!("call{at:08}");
-        outbox.probe(&[Frame::Call {
-            id: id.clone(),
-            identity: "probe".to_owned(),
-            path: "notes:editTitle".to_owned(),
-            args: format!("{{\"id\":\"{id}\",\"title\":\"a title being typed\"}}"),
-            inserts: Vec::new(),
-            images: Vec::new(),
-            receipt: None,
-        }])?;
+        outbox.probe(&[Frame::call(
+            id.clone(),
+            "probe".to_owned(),
+            "notes:editTitle",
+            &probe_args(&[("id", &id), ("title", "a title being typed")]),
+            &[],
+            &[],
+            None,
+        )])?;
         outbox.reserve()?;
         outbox.probe(&[
             Frame::Bound {
@@ -4962,15 +4932,15 @@ fn readable(outbox: &Outbox) -> (u64, u64, u64) {
 fn churned(outbox: &mut Outbox, at: &mut usize, refused: &mut u64) {
     let id = format!("churn{at:08}");
     *at += 1;
-    let call = Frame::Call {
-        id: id.clone(),
-        identity: "probe".to_owned(),
-        path: "probe:write".to_owned(),
-        args: format!("{{\"body\":\"{}\"}}", "y".repeat(16 * 1024)),
-        inserts: Vec::new(),
-        images: Vec::new(),
-        receipt: None,
-    };
+    let call = Frame::call(
+        id.clone(),
+        "probe".to_owned(),
+        "probe:write",
+        &probe_args(&[("body", &"y".repeat(16 * 1024))]),
+        &[],
+        &[],
+        None,
+    );
     *refused += u64::from(outbox.probe(&[call]).is_err());
     *refused += u64::from(outbox.probe(&[Frame::Settled(vec![id])]).is_err());
 }
@@ -5104,21 +5074,21 @@ pub fn rebased(n: usize) -> Result<u64, StorageError> {
         let mut fields = Object::new();
         fields.insert("side", Value::String(side.to_owned()));
         fields.insert("version", Value::Float64(version));
-        Frame::Call {
+        Frame::call(
             id,
-            identity: "probe".to_owned(),
-            path: "probe:write".to_owned(),
-            args: "{}".to_owned(),
-            inserts: Vec::new(),
-            images: vec![Image::Value {
+            "probe".to_owned(),
+            "probe:write",
+            &Value::Object(Object::new()),
+            &[],
+            &[Image::Value {
                 table: "notes".to_owned(),
                 row_id: row,
                 value: Value::Object(fields),
                 collaborative: Vec::new(),
                 creation_time: 1.0,
             }],
-            receipt: None,
-        }
+            None,
+        )
     };
     let mut pairs = Vec::with_capacity(n);
     for at in 0..n {
@@ -5170,16 +5140,18 @@ pub fn appended(
     let counts: &'static lsm::counted::Counts = Box::leak(Box::default());
     let mut outbox = Outbox::open(counted(&memory, "appended", counts)?, keyed())?;
     outbox.probe(&[Frame::Settled(Vec::new())])?;
-    let args = format!("{{\"body\":\"{}\"}}", "x".repeat(size));
+    let args = probe_args(&[("body", &"x".repeat(size))]);
     let frames: Vec<Frame> = (0..calls)
-        .map(|at| Frame::Call {
-            id: format!("call{at:08}"),
-            identity: "probe".to_owned(),
-            path: "notes:put".to_owned(),
-            args: args.clone(),
-            inserts: Vec::new(),
-            images: Vec::new(),
-            receipt: None,
+        .map(|at| {
+            Frame::call(
+                format!("call{at:08}"),
+                "probe".to_owned(),
+                "notes:put",
+                &args,
+                &[],
+                &[],
+                None,
+            )
         })
         .collect();
     let reach = (calls as u64 + 2) * (size as u64 + 1024) + RESERVE as u64;
@@ -5206,15 +5178,15 @@ pub fn compacted(
 ) -> Result<(), StorageError> {
     let memory = lsm::MemoryIo::new();
     let mut outbox = Outbox::open(probed(&memory, "compacted", &|file| file)?, keyed())?;
-    outbox.probe(&[Frame::Call {
-        id: "long".to_owned(),
-        identity: "probe".to_owned(),
-        path: "notes:put".to_owned(),
-        args: format!("{{\"body\":\"{}\"}}", "x".repeat(size)),
-        inserts: Vec::new(),
-        images: Vec::new(),
-        receipt: None,
-    }])?;
+    outbox.probe(&[Frame::call(
+        "long".to_owned(),
+        "probe".to_owned(),
+        "notes:put",
+        &probe_args(&[("body", &"x".repeat(size))]),
+        &[],
+        &[],
+        None,
+    )])?;
     if bound {
         outbox.probe(&[Frame::Bound {
             identity: "probe".to_owned(),
@@ -5259,21 +5231,21 @@ pub fn typed(
         let mut row = Object::new();
         row.insert("title", Value::String(heading.to_owned()));
         row.insert("body", Value::String(body.to_owned()));
-        Frame::Call {
-            id: format!("call{at:08}"),
-            identity: "probe".to_owned(),
-            path: "notes:save".to_owned(),
-            args: "{}".to_owned(),
-            inserts: Vec::new(),
-            images: vec![Image::Value {
+        Frame::call(
+            format!("call{at:08}"),
+            "probe".to_owned(),
+            "notes:save",
+            &Value::Object(Object::new()),
+            &[],
+            &[Image::Value {
                 table: "notes".to_owned(),
                 row_id: "k0".to_owned(),
                 value: Value::Object(row),
                 collaborative: Vec::new(),
                 creation_time: 1.0,
             }],
-            receipt: None,
-        }
+            None,
+        )
     };
     outbox.probe(&[call(0, &heading, &body)])?;
     let frames: Vec<Frame> = (1..=keystrokes)
@@ -5824,21 +5796,21 @@ const MARK: &str = "plainmarkxyzzy";
 fn marked(at: usize) -> Frame {
     let mut value = Object::new();
     value.insert("secret", Value::String(format!("{MARK}{at}")));
-    Frame::Call {
-        id: format!("call{at:06}"),
-        identity: "probe".to_owned(),
-        path: "probe:write".to_owned(),
-        args: format!("{{\"secret\":\"{MARK}{at}\"}}"),
-        inserts: Vec::new(),
-        images: vec![Image::Value {
+    Frame::call(
+        format!("call{at:06}"),
+        "probe".to_owned(),
+        "probe:write",
+        &probe_args(&[("secret", &format!("{MARK}{at}"))]),
+        &[],
+        &[Image::Value {
             table: "drafts".to_owned(),
             row_id: format!("row{at:06}"),
             value: Value::Object(value),
             collaborative: Vec::new(),
             creation_time: 1.0,
         }],
-        receipt: None,
-    }
+        None,
+    )
 }
 
 /// How many times [`MARK`] lies in `files`, as their bytes stand.
@@ -6038,7 +6010,7 @@ fn earlier(
 #[cfg(feature = "bench")]
 fn open_earlier(files: [Arc<dyn lsm::File>; 4]) -> Result<Outbox, StorageError> {
     let mut outbox = Outbox::open(files, keyed())?;
-    outbox.upgrade(&[])?;
+    outbox.upgrade()?;
     Ok(outbox)
 }
 
@@ -6307,10 +6279,7 @@ pub fn misread(n: usize) -> Result<(&'static str, u64), StorageError> {
     let at = (COPY + HEADER + bytes.len()) as u64 / 2;
     let mut outbox = Outbox::open(files()?, keyed())?;
     flip(all[0].as_ref(), at, 0x40)?;
-    let code = outbox
-        .upgrade(&[])
-        .err()
-        .map_or_default(|error| error.code());
+    let code = outbox.upgrade().err().map_or_default(|error| error.code());
     drop(outbox);
     flip(all[0].as_ref(), at, 0x40)?;
     let mut outbox = open_earlier(files()?)?;
@@ -6423,7 +6392,7 @@ pub fn early(n: usize) -> Result<(u64, u64), StorageError> {
     earlier(&files()?, n, 0)?;
     let mut outbox = Outbox::open(files()?, keyed())?;
     let taken = u64::from(outbox.probe(&[marked(n)]).is_ok());
-    if outbox.upgrade(&[]).is_ok() {
+    if outbox.upgrade().is_ok() {
         outbox.sync()?;
     }
     drop(outbox);
@@ -6559,7 +6528,7 @@ pub fn unopened(n: usize, place: u8) -> Result<Unopened, StorageError> {
         report.refused = 1;
         return Ok(report);
     };
-    trusted(&mut outbox, None, &[])?;
+    trust(&mut outbox)?;
     for at in 0..held {
         report.lost += u64::from(!outbox.holds(&format!("call{at:06}"))?);
     }
@@ -6569,41 +6538,17 @@ pub fn unopened(n: usize, place: u8) -> Result<Unopened, StorageError> {
     drop(outbox);
     unread.fail(false);
     let mut outbox = Outbox::open(unread.at(&all, current), keyed())?;
-    trusted(&mut outbox, None, &[])?;
+    trust(&mut outbox)?;
     report.revived = u64::from(outbox.holds("call000000")?);
     Ok(report)
 }
 
-/// What the store's open does with an outbox the probe opened: settles each call `answered`
-/// names once the outbox reads behind `recorded` (Stale), writes it again or names a file left,
-/// and rejoins what a left file read whole holds, settling those `answered` names behind it.
+/// What the store's open does with an outbox the probe opened: writes it again or names a file
+/// left, and rejoins what a left file read whole holds.
 #[cfg(feature = "bench")]
-fn trusted(
-    outbox: &mut Outbox,
-    recorded: Option<(u64, u64)>,
-    answered: &[String],
-) -> Result<(), StorageError> {
-    let stale = recorded.is_some_and(|recorded| outbox.position() < recorded);
-    let settled: Vec<String> = if stale {
-        outbox
-            .calls()?
-            .into_iter()
-            .map(|(id, _)| id)
-            .filter(|id| answered.contains(id))
-            .collect()
-    } else {
-        Vec::new()
-    };
-    if !outbox.upgrade(&settled)? && !settled.is_empty() {
-        outbox.probe(&[Frame::Settled(settled)])?;
-    }
-    let behind: Vec<String> = outbox
-        .behind(recorded)
-        .into_iter()
-        .map(|(id, _)| id)
-        .filter(|id| answered.contains(id))
-        .collect();
-    outbox.rejoin(&behind)?;
+fn trust(outbox: &mut Outbox) -> Result<(), StorageError> {
+    outbox.upgrade()?;
+    outbox.rejoin()?;
     outbox.order()?;
     Ok(())
 }
@@ -6622,8 +6567,7 @@ pub struct Unjoined {
     /// A call answered while the read fails, live again once it reads.
     pub revived: u64,
     /// Calls the deployment would run twice: one the store's carry appended again and answered
-    /// while the read fails, and one answered before it whose `settled` a power cut tore while
-    /// the store kept the position past it (Stale), live once it reads.
+    /// while the read fails, live once it reads.
     pub twice: u64,
     /// Calls an open after every call was answered holds live: sent again.
     pub again: u64,
@@ -6632,8 +6576,7 @@ pub struct Unjoined {
 /// docs/spec/storage/outbox.md, Left: `n` calls in a file of calls, a read of it failing at two
 /// opens, then reading: past the region of the current file at call `n / 2` (`place` 0), or once
 /// a compaction laid `n` more into a newer file, in that file's region (1) or both its header
-/// copies (2). The last call is answered before, its `settled` torn while the store kept the
-/// position past it.
+/// copies (2).
 #[cfg(feature = "bench")]
 pub fn unjoined(n: usize, place: u8) -> Result<Unjoined, StorageError> {
     let memory = lsm::MemoryIo::new();
@@ -6657,13 +6600,8 @@ pub fn unjoined(n: usize, place: u8) -> Result<Unjoined, StorageError> {
         (2 * n, n)
     };
     let id = |at: usize| format!("call{at:06}");
-    let answered = [id(total - 1)];
-    let torn = outbox.probe(&[Frame::Settled(answered.to_vec())])?;
-    outbox.sync()?;
-    let recorded = outbox.position();
     let current = outbox.current;
     drop(outbox);
-    zero(all[current].as_ref(), torn, recorded.1 - torn).map_err(io)?;
     let (from, to) = match place {
         0 => {
             let at = starts.get(n / 2).copied().unwrap_or_default() + 10;
@@ -6680,7 +6618,7 @@ pub fn unjoined(n: usize, place: u8) -> Result<Unjoined, StorageError> {
         report.refused = 1;
         return Ok(report);
     };
-    trusted(&mut outbox, Some(recorded), &answered)?;
+    trust(&mut outbox)?;
     for at in 0..held {
         report.missing += u64::from(!outbox.holds(&id(at))?);
     }
@@ -6694,7 +6632,7 @@ pub fn unjoined(n: usize, place: u8) -> Result<Unjoined, StorageError> {
         report.refused += 1;
         return Ok(report);
     };
-    trusted(&mut outbox, Some(recorded), &answered)?;
+    trust(&mut outbox)?;
     outbox.sync()?;
     drop(outbox);
     unread.fail(false);
@@ -6702,12 +6640,12 @@ pub fn unjoined(n: usize, place: u8) -> Result<Unjoined, StorageError> {
         report.refused += 1;
         return Ok(report);
     };
-    trusted(&mut outbox, Some(recorded), &answered)?;
-    for at in 1..total - 2 {
+    trust(&mut outbox)?;
+    for at in (1..total).filter(|at| *at != total - 2) {
         report.lost += u64::from(!outbox.holds(&id(at))?);
     }
     report.revived = u64::from(outbox.holds(&id(0))?);
-    report.twice = u64::from(outbox.holds(&again)?) + u64::from(outbox.holds(&answered[0])?);
+    report.twice = u64::from(outbox.holds(&again)?);
     let live = outbox.ids("probe")?;
     outbox.probe(&[Frame::Settled(live)])?;
     outbox.sync()?;
@@ -6716,7 +6654,7 @@ pub fn unjoined(n: usize, place: u8) -> Result<Unjoined, StorageError> {
         report.refused += 1;
         return Ok(report);
     };
-    trusted(&mut outbox, Some(recorded), &answered)?;
+    trust(&mut outbox)?;
     report.again = outbox.ids("probe")?.len() as u64;
     Ok(report)
 }
@@ -6833,7 +6771,7 @@ pub fn unguarded(n: usize) -> Result<(u64, u64), StorageError> {
     taken += u64::from(outbox.keep_begin().is_ok());
     outbox.rows()?;
     taken += u64::from(outbox.compact(true).is_ok());
-    if outbox.upgrade(&[]).is_ok() {
+    if outbox.upgrade().is_ok() {
         outbox.sync()?;
     }
     drop(outbox);
@@ -7034,14 +6972,16 @@ pub fn reupgraded(n: usize) -> Result<Reupgraded, StorageError> {
 pub fn mixed() -> Result<(u64, u64), StorageError> {
     let memory = lsm::MemoryIo::new();
     let files = || probed(&memory, "mixed", &|file| file);
-    let call = |id: &str| Frame::Call {
-        id: id.to_owned(),
-        identity: "probe".to_owned(),
-        path: "probe:write".to_owned(),
-        args: "{}".to_owned(),
-        inserts: Vec::new(),
-        images: Vec::new(),
-        receipt: None,
+    let call = |id: &str| {
+        Frame::call(
+            id.to_owned(),
+            "probe".to_owned(),
+            "probe:write",
+            &Value::Object(Object::new()),
+            &[],
+            &[],
+            None,
+        )
     };
     let mut outbox = Outbox::open(files()?, keyed())?;
     outbox.probe(&[call("calla"), call("callb"), call("callc")])?;
@@ -7075,35 +7015,4 @@ pub fn mixed() -> Result<(u64, u64), StorageError> {
         lost += u64::from(!outbox.holds(id)?);
     }
     Ok((revived, lost))
-}
-
-/// docs/spec/storage/outbox.md, Stale: writes the current file of calls `files` hold again as
-/// format 7, its epoch kept and each frame as it reads, but every `settled` frame dropped: the
-/// file a build before this one left once a power cut tore its settlements. Answers the frames
-/// dropped.
-#[cfg(feature = "bench")]
-pub(crate) fn unsettle(
-    files: [Arc<dyn lsm::File>; 4],
-    cipher: Arc<Cipher>,
-) -> Result<u64, StorageError> {
-    let outbox = Outbox::open(files, cipher)?;
-    let file = Arc::clone(&outbox.files[outbox.current]);
-    let form = outbox.form(Place::Calls(outbox.epoch));
-    let mut reader = Reader::new(Arc::clone(&file), form, outbox.begin(), outbox.end);
-    let mut bytes = summed_header(outbox.epoch);
-    let mut dropped = 0;
-    while let Some(frame) = reader.frame()? {
-        let payload = frame.payload();
-        if matches!(Written::decode(payload)?, Written::Settled(_)) {
-            dropped += 1;
-            continue;
-        }
-        summed(payload, &mut bytes)?;
-    }
-    let other = Arc::clone(&outbox.files[1 - outbox.current]);
-    drop(outbox);
-    file.truncate(0).map_err(io)?;
-    file.write(0, &bytes).map_err(io)?;
-    other.truncate(0).map_err(io)?;
-    Ok(dropped)
 }

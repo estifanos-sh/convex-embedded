@@ -12,15 +12,12 @@
 //! - `fence`: one fence after a commit that wrote a row and a call, and one after an arena's
 //!   order: one sync (on Apple, one flush of the device's cache) whatever files it orders
 //!   (docs/spec/storage/durability.md, Fence).
-//! - `stale`: `n` and `10n` applied calls an older outbox file still holds live: an open queues
-//!   none again (`Stale`); a copy emptied first queues each, showing the damage left them live.
 //! - `full disk`: writes on a full disk until `n` and `10n` appends answered failure, each at the
 //!   compaction it made due or at its own write: a reopen reads none of their calls live
 //!   (`Withdrawn`).
-//! - F6 to F13, `n` and `10n` calls each: `Order`, `Stale`, storage/migration.md Policy,
+//! - F6 to F13, `n` and `10n` calls each: `Order`, storage/migration.md Policy,
 //!   sync/auth/partitions.yaml Clear (pushes the clear keeps queued land once; with none queued
-//!   the carry queues the unsent calls, Unpushed), `Validator`, `Incompatible`, `Stale` across a
-//!   clear, and a store whose disk fills ending and reopening (`Withdrawn`).
+//!   the carry queues the unsent calls, Unpushed), `Incompatible`, `Stale` across a clear, and a store whose disk fills ending and reopening (`Withdrawn`).
 //! - F14: `n` and `10n` local rows, `rejected` revisions and files awaiting upload, each held
 //!   again after an emptying (`Kept`, `Restored`); the carry's cost held linear, its peak flat;
 //!   a name before its write is durable, a failed keep's or a refused row's restore, none.
@@ -38,8 +35,7 @@
 //!   and kept rows, its plaintext found before the open and none after its sync, every call and
 //!   row read back, then by a reopen (`Key`); two such outboxes' ids apart, neither zeros; once a
 //!   power cut kept its format 7 files beside the new ones, no plaintext after the next open's
-//!   sync. F33: `n` and `10n` answered calls whose settlements a power cut tore under format 7:
-//!   an open queues none again (`Stale`). F34: a move of `n` and `10n` kept rows failing at a
+//!   sync. F34: a move of `n` and `10n` kept rows failing at a
 //!   read loses none (`Compact`). F35: a format 7 run whose second row rotted, its checksum or
 //!   its length: every other row reads after the upgrade, no plaintext (`Damaged`). F36: an
 //!   upgrade failing at each of its writes in turn refuses the open `EMBEDDED_STORAGE`, and the
@@ -56,14 +52,12 @@
 use std::process::ExitCode;
 
 use super::store::{
-    Carry, Damage, argued as probe_argued, carry_failing, cleared as probe_cleared,
-    cut as probe_cut, cut_held as probe_cut_held, cut_sent as probe_cut_sent,
-    doubled as probe_doubled, doubled_full as probe_doubled_full, elsewhere as probe_elsewhere,
-    emptied as probe_emptied, filed as probe_filed, foreign as probe_foreign,
-    retyping as probe_retyping, revived as probe_revived, rotted as probe_rotted,
-    settled_torn as probe_settled_torn, stale as probe, stranded as probe_stranded,
-    uncarried as probe_uncarried, unkept as probe_unkept, unplaced as probe_unplaced,
-    unsettled as probe_unsettled, wiped as probe_wiped,
+    Carry, argued as probe_argued, carry_failing, cleared as probe_cleared, cut as probe_cut,
+    cut_held as probe_cut_held, cut_sent as probe_cut_sent, doubled as probe_doubled,
+    doubled_full as probe_doubled_full, elsewhere as probe_elsewhere, emptied as probe_emptied,
+    filed as probe_filed, foreign as probe_foreign, retyping as probe_retyping,
+    revived as probe_revived, rotted as probe_rotted, stranded as probe_stranded,
+    uncarried as probe_uncarried, unkept as probe_unkept, wiped as probe_wiped,
 };
 
 fn grown(n: usize) -> Result<bool, String> {
@@ -137,41 +131,6 @@ fn fenced() -> Result<bool, String> {
             )
         );
         pass &= held;
-    }
-    Ok(pass)
-}
-
-fn stale(n: usize) -> Result<bool, String> {
-    let dir = std::env::temp_dir().join("device-harness");
-    let mut pass = true;
-    for (damage, name) in [(Damage::Header, "header"), (Damage::Frame, "frame")] {
-        let (small, large) = (
-            probe(&dir, n, damage).map_err(|error| error.to_string())?,
-            probe(&dir, 10 * n, damage).map_err(|error| error.to_string())?,
-        );
-        pass &= super::none(
-            "F4",
-            &format!("outbox stale {name}: applied calls queued again"),
-            "calls",
-            n as u64,
-            small.0,
-            large.0,
-        );
-        let held = (n as u64, 10 * n as u64);
-        let emptied = (small.1, large.1) == held;
-        println!(
-            "{}",
-            super::gate(
-                "F4",
-                &format!("outbox stale {name}, store emptied: applied calls queued again"),
-                "calls",
-                held,
-                (small.1, large.1),
-                "= n",
-                emptied
-            )
-        );
-        pass &= emptied;
     }
     Ok(pass)
 }
@@ -425,23 +384,11 @@ fn cleared(dir: &std::path::Path, n: usize) -> Result<bool, String> {
 fn store(n: usize) -> Result<bool, String> {
     let dir = std::env::temp_dir().join("device-harness");
     let fail = |error: storage::StorageError| error.to_string();
-    let twice = (
-        probe_unsettled(&dir, n).map_err(fail)?,
-        probe_unsettled(&dir, 10 * n).map_err(fail)?,
-    );
-    let mut pass = super::none(
-        "F7",
-        "outbox settled frame lost, settlement kept: applied calls queued again",
-        "calls",
-        n as u64,
-        twice.0,
-        twice.1,
-    );
     let (small, large) = (
         probe_cut(&dir, n).map_err(fail)?,
         probe_cut(&dir, 10 * n).map_err(fail)?,
     );
-    pass &= whole(
+    let mut pass = whole(
         "F8",
         "outbox migration failed past its policy, store emptied: cut calls queued again",
         "calls",
@@ -475,14 +422,6 @@ fn store(n: usize) -> Result<bool, String> {
             probe_stranded(&dir, n).map_err(fail)?,
             probe_stranded(&dir, 10 * n).map_err(fail)?,
         ),
-    );
-    pass &= super::none(
-        "F10",
-        "outbox replay into a table no longer replicated: replays refused",
-        "calls",
-        n as u64,
-        probe_unplaced(&dir, n).map_err(fail)?,
-        probe_unplaced(&dir, 10 * n).map_err(fail)?,
     );
     let (small, large) = (
         probe_foreign(&dir, n).map_err(fail)?,
@@ -1676,7 +1615,6 @@ fn sealed(n: usize) -> Result<bool, String> {
     );
     for gate in [
         upgraded(n)?,
-        settled_torn(n)?,
         unmoved(n)?,
         rotted7(n)?,
         reupgraded()?,
@@ -1798,33 +1736,6 @@ fn upgraded(n: usize) -> Result<bool, String> {
         both(&|at| at.sealed),
     );
     Ok(pass)
-}
-
-fn settled_torn(n: usize) -> Result<bool, String> {
-    let dir = std::env::temp_dir().join("device-harness");
-    let fail = |error: storage::StorageError| error.to_string();
-    let (small, large) = (
-        probe_settled_torn(&dir, n).map_err(fail)?,
-        probe_settled_torn(&dir, 10 * n).map_err(fail)?,
-    );
-    let size = n as u64;
-    printed(
-        "F33",
-        "settled torn: settlements a power cut tore under format 7",
-        "frames",
-        size,
-        (small.0, large.0),
-    );
-    Ok(small.0 > 0
-        && large.0 > 0
-        && super::none(
-            "F33",
-            "settled torn: answered calls an open of the format 7 file queues again",
-            "calls",
-            size,
-            small.1,
-            large.1,
-        ))
 }
 
 fn unmoved(n: usize) -> Result<bool, String> {
@@ -2172,7 +2083,7 @@ fn unopened(n: usize) -> Result<bool, String> {
 /// A gate row: its item, its words, its unit and the counter it reads.
 type Row<T> = (&'static str, &'static str, &'static str, fn(&T) -> u64);
 
-/// docs/spec/storage/outbox.md, Left and Stale: a read of a file of calls failing at two opens,
+/// docs/spec/storage/outbox.md, Left: a read of a file of calls failing at two opens,
 /// then reading; F47 in the current file's tail, F51 in a newer file's region or both its header
 /// copies, F52 each call it holds sent once.
 fn unjoined(n: usize) -> Result<bool, String> {
@@ -2207,7 +2118,7 @@ fn unjoined(n: usize) -> Result<bool, String> {
             ),
             (
                 gate,
-                "answered calls live again: appended again, or settled behind the store's position",
+                "answered calls live again: appended again",
                 "calls",
                 |at| at.twice,
             ),
@@ -2485,7 +2396,6 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         argued(),
         grown(1_000),
         fenced(),
-        stale(n),
         resumes(1_000),
         sealed(100),
         corrupt,

@@ -58,11 +58,8 @@ mod kept;
 mod notes;
 pub(super) use corrupt::{Flaw, Recovery, corrupt};
 pub(super) use cut::{cut_held, cut_sent, foreign, resumed};
-pub(super) use damage::{
-    Damage, carry_failing, cleared, cut, image, put, settled_torn, stale, stranded, uncarried,
-    unplaced, unsettled, wiped,
-};
 use damage::{applied, io, local, newer, reopen, requeued, unanswered};
+pub(super) use damage::{carry_failing, cleared, cut, image, put, stranded, uncarried, wiped};
 pub(super) use kept::{
     Carry, KEPT_FILE, argued, doubled, doubled_full, elsewhere, emptied, filed, retyping, revived,
     rotted, unkept,
