@@ -5,7 +5,8 @@
  * oracle's; a red names the first line that parts and the op of the trace that produced it. A
  * port's `plain` control (every record unframed, so no rank is compared) must part from the oracle
  * on some line, or the comparison would hold for a port that ranks nothing; the held domain's
- * (no own record waits) likewise, or it would hold for a port that never waits.
+ * (no own record waits) likewise, and its first parted line must be a landing, the only op a push
+ * to the deployment is, or it would hold for a port that never waits.
  */
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -33,6 +34,7 @@ interface Parity {
   readonly lines: number;
   readonly parted: number;
   readonly plainParted: number;
+  readonly uncovered: number;
   readonly red: readonly string[];
 }
 
@@ -109,14 +111,27 @@ export class Oracle {
 
   /**
    * Each port against the oracle on the trace at `source` (a register trace cut to what the ports
-   * cover, at `path`), each comparison printed as one line.
+   * cover, at `path`), each comparison printed as one line. A `drawn` trace is generated to be
+   * covered, so a sequence of it the ports do not cover is red; a fixture's are only printed.
    */
-  compare(trace: string, source: string, path: string, ports: readonly Port[]): Parity[] {
+  compare(
+    trace: string,
+    source: string,
+    path: string,
+    ports: readonly Port[],
+    drawn: boolean,
+  ): Parity[] {
     const coverage = this.domain === "register" ? this.cover(source, path) : undefined;
     if (coverage === undefined) writeFileSync(path, readFileSync(source));
     const ours = this.lines(path);
     return ports.map((port) => {
-      const parity = this.against(trace, path, ours, port);
+      const parity = this.against(
+        trace,
+        path,
+        ours,
+        port,
+        drawn && coverage !== undefined ? coverage.sequences - coverage.covered : 0,
+      );
       const { red, ...counts } = parity;
       console.log(JSON.stringify({ domain: this.domain, ...coverage, ...counts }));
       return parity;
@@ -124,7 +139,13 @@ export class Oracle {
   }
 
   /** `port`'s lines and its control's for the trace at `path`, against the oracle's `ours`. */
-  private against(trace: string, path: string, ours: readonly string[], port: Port): Parity {
+  private against(
+    trace: string,
+    path: string,
+    ours: readonly string[],
+    port: Port,
+    uncovered: number,
+  ): Parity {
     const read = (plain: boolean): string[] =>
       Oracle.split(
         this.workspace.read(port.program, [...port.args, path, ...(plain ? ["plain"] : [])]),
@@ -138,8 +159,12 @@ export class Oracle {
       parted += 1;
       first ??= index;
     }
-    const plainParted = read(true).filter((line, index) => line !== ours[index]).length;
+    const plain = read(true);
+    const plainParts = plain.flatMap((line, index) => (line === ours[index] ? [] : [index]));
+    const plainParted = plainParts.length;
     const red: string[] = [];
+    if (uncovered > 0)
+      red.push(`${this.domain} ${trace}: ${uncovered} drawn sequences are not covered`);
     if (first !== undefined)
       red.push(
         `${this.domain} ${trace} ${port.name}: ${parted} of ${lines} lines part; the first, ` +
@@ -147,11 +172,32 @@ export class Oracle {
       );
     if (plainParted === 0)
       red.push(`${this.domain} ${trace} ${port.name}: the plain control parted from no line`);
-    return { trace, port: port.name, lines, parted, plainParted, red };
+    else if (this.domain === "held") {
+      const index = plainParts[0] ?? 0;
+      const op = this.op(path, index);
+      if (!Array.isArray(op) || op[0] !== "land")
+        red.push(
+          `${this.domain} ${trace} ${port.name}: the plain control first parts at line ${index + 1}, ` +
+            `op ${JSON.stringify(op)}, not a landing`,
+        );
+    }
+    return { trace, port: port.name, lines, parted, plainParted, uncovered, red };
   }
 
   private oracle(...args: string[]): string {
     return this.workspace.read("lake", ["exe", "oracle", this.domain, ...args], { cwd: this.lean });
+  }
+
+  /** The op of the trace at `path` that produces line `index + 1`. */
+  private op(path: string, index: number): unknown {
+    const trace: unknown = JSON.parse(readFileSync(path, "utf8"));
+    return this.domain === "register"
+      ? records(trace)[index]?.name
+      : record(trace) && Array.isArray(trace.calls)
+        ? trace.calls[index]
+        : record(trace) && Array.isArray(trace.ops)
+          ? trace.ops[index]
+          : undefined;
   }
 
   /** Line `index + 1`, the trace's op that produced it, and the first value at which it parts. */
@@ -162,15 +208,7 @@ export class Oracle {
     theirs: string | undefined,
     port: string,
   ): string {
-    const trace: unknown = JSON.parse(readFileSync(path, "utf8"));
-    const op =
-      this.domain === "register"
-        ? records(trace)[index]?.name
-        : record(trace) && Array.isArray(trace.calls)
-          ? trace.calls[index]
-          : record(trace) && Array.isArray(trace.ops)
-            ? trace.ops[index]
-            : undefined;
+    const op = this.op(path, index);
     const [a, b] = [ours, theirs].map((line): unknown =>
       line === undefined ? undefined : JSON.parse(line),
     );

@@ -10,15 +10,9 @@ publish.workspace = true
 
 [dependencies]
 bench-trace = { workspace = true }
-binding = { workspace = true }
-bytes = { workspace = true }
-getrandom04 = { workspace = true }
 iroh = { workspace = true }
 iroh-relay = { workspace = true }
 kernel = { workspace = true }
-libc = { workspace = true }
-mio = { workspace = true }
-noq-proto = { workspace = true }
 rustls = { workspace = true }
 storage = { workspace = true }
 tokio = { workspace = true }

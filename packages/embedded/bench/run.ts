@@ -1238,7 +1238,7 @@ const chunkParity = async (runner: string, prefix: string): Promise<string[]> =>
       ["drawn", drawn],
     ].flatMap(([trace = "", source = ""]) =>
       oracle
-        .compare(trace, source, at(prefix, `register-${trace}.json`), ports)
+        .compare(trace, source, at(prefix, `register-${trace}.json`), ports, trace === "drawn")
         .flatMap((parity) => parity.red),
     ),
   ];
@@ -1309,6 +1309,7 @@ const traceRace = async (
         source,
         at(prefix, `${domain}-${seed}-${size}.json`),
         ports,
+        true,
       );
     });
     for (const [index, port] of ports.entries()) {
@@ -1336,6 +1337,16 @@ const traceRace = async (
           pass: a.plainParted > 0 && b.plainParted > 0,
         },
       );
+      if (domain === "register")
+        gates.push({
+          ...gate,
+          gate: `${port.name} drawn sequences not covered`,
+          unit: "sequences",
+          at: a.uncovered,
+          atM: b.uncovered,
+          bound: "0",
+          pass: a.uncovered === 0 && b.uncovered === 0,
+        });
     }
   }
   const output = gates.map((gate) => `gate ${JSON.stringify(gate)}`).join("\n");

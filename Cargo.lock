@@ -344,15 +344,9 @@ name = "bench-peer"
 version = "0.0.0"
 dependencies = [
  "bench-trace",
- "binding",
- "bytes",
- "getrandom 0.4.3",
  "iroh",
  "iroh-relay",
  "kernel",
- "libc",
- "mio",
- "noq-proto",
  "rustls",
  "storage",
  "tokio",

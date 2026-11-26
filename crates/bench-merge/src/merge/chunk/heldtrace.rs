@@ -4,9 +4,10 @@
 //! [`super::heldsession`]'s members, frames and landing, and prints the oracle's line for each op:
 //! the views of the members the op changed, each the standing items as `[item, parent]` sorted
 //! by item (docs/spec/sync/peers.yaml, Placed, Released, Waited). `plain`, the control, pushes
-//! every own record without asking whether it waits, so its lines part from the oracle's; a write
-//! its view can no longer take (an item it lost) writes nothing there, a frame never sent is not
-//! placed, and the line still prints.
+//! every own record without asking whether it waits, so its lines part from the oracle's; it
+//! differs from the port in nothing else, and every error is an error in both, but one: once a landing has pushed a record the port would wait
+//! on, the views are no longer the oracle's and the trace's later writes name items the control
+//! lost, so the first write or delivery it cannot take ends its lines there.
 
 use std::collections::BTreeSet;
 
@@ -28,6 +29,18 @@ struct Session {
     hosted: Hosted,
     sent: Vec<Vec<Sent>>,
     indexed: BTreeSet<u32>,
+    landed: BTreeSet<(u32, usize)>,
+}
+
+fn count(json: &Json, what: &str) -> Out<usize> {
+    json.as_u64()
+        .and_then(|number| usize::try_from(number).ok())
+        .ok_or_else(|| format!("{what}: no count in {json}"))
+}
+
+fn item(json: &Json) -> Out<i64> {
+    json.as_i64()
+        .ok_or_else(|| format!("an item: no integer in {json}"))
 }
 
 impl Session {
@@ -51,6 +64,7 @@ impl Session {
             hosted,
             sent: (0..members).map(|_| Vec::new()).collect(),
             indexed: BTreeSet::new(),
+            landed: BTreeSet::new(),
         })
     }
 
@@ -62,10 +76,10 @@ impl Session {
             return Err("a view that is no list".to_owned());
         };
         for op in ops {
-            let item = op[1].as_i64().ok_or("an item")?;
+            let item = item(&op[1])?;
             match op[0].as_str() {
                 Some("put") => {
-                    let at = usize::try_from(op[3].as_u64().unwrap_or(0)).unwrap_or(0);
+                    let at = count(&op[3], "a put's position")?;
                     let value = if tree {
                         let mut node = Object::with_capacity(2);
                         node.insert("children", Value::Array(Vec::new()));
@@ -74,22 +88,25 @@ impl Session {
                     } else {
                         Value::Int64(item)
                     };
-                    let siblings = match op[2].as_i64() {
-                        None => &mut values,
-                        Some(parent) => values
-                            .iter_mut()
-                            .find_map(|root| match root {
-                                Value::Object(fields)
-                                    if fields.get("v") == Some(&Value::Int64(parent)) =>
-                                {
-                                    match fields.get_mut("children") {
-                                        Some(Value::Array(children)) => Some(children),
-                                        _ => None,
+                    let siblings = match &op[2] {
+                        Json::Null => &mut values,
+                        parent => {
+                            let parent = self::item(parent)?;
+                            values
+                                .iter_mut()
+                                .find_map(|root| match root {
+                                    Value::Object(fields)
+                                        if fields.get("v") == Some(&Value::Int64(parent)) =>
+                                    {
+                                        match fields.get_mut("children") {
+                                            Some(Value::Array(children)) => Some(children),
+                                            _ => None,
+                                        }
                                     }
-                                }
-                                _ => None,
-                            })
-                            .ok_or_else(|| format!("no root {parent} in member {me}'s view"))?,
+                                    _ => None,
+                                })
+                                .ok_or_else(|| format!("no root {parent} in member {me}'s view"))?
+                        }
                     };
                     siblings.insert(at.min(siblings.len()), value);
                 }
@@ -144,17 +161,19 @@ impl Session {
             .and_then(|frames| frames.get(seq))
             .ok_or("no frame to place")?;
         let place = u32::try_from(author).map_err(|_| "member")?;
-        member
-            .field
-            .place(
-                (place, writer(author)),
-                frame.counter,
-                frame.stamp,
-                u64::try_from(seq + 1).unwrap_or(0),
-                &frame.rows,
-                PRINCIPAL,
-            )
-            .map_err(held)?;
+        if !self.landed.contains(&(place, seq)) {
+            member
+                .field
+                .place(
+                    (place, writer(author)),
+                    frame.counter,
+                    frame.stamp,
+                    u64::try_from(seq + 1).map_err(|_| "a frame number")?,
+                    &frame.rows,
+                    PRINCIPAL,
+                )
+                .map_err(held)?;
+        }
         if let Some(answered) = member.answered.get_mut(author)
             && !*answered
         {
@@ -174,9 +193,10 @@ impl Session {
         skip: &[usize],
         refuse: &BTreeSet<(u32, usize)>,
         plain: bool,
-    ) -> Out<()> {
+    ) -> Out<bool> {
         let members = u32::try_from(self.members.len()).map_err(|_| "members")?;
         let mut batch = Vec::new();
+        let mut parts = false;
         for &me in order.iter().filter(|me| !skip.contains(me)) {
             let member = self.members.get_mut(me).ok_or("a member")?;
             member
@@ -190,13 +210,15 @@ impl Session {
                 .filter(|(_, record)| record.phase != Phase::Sent)
                 .map(|(counter, _)| *counter)
                 .collect();
-            let mut take = 0;
-            for counter in unsent {
-                if !plain && member.field.rests(counter).map_err(held)? {
+            let mut waiting = 0;
+            for &counter in &unsent {
+                if member.field.rests(counter).map_err(held)? {
                     break;
                 }
-                take += 1;
+                waiting += 1;
             }
+            parts |= plain && waiting < unsent.len();
+            let take = if plain { unsent.len() } else { waiting };
             let pushed = member.containers()?.send(take);
             let place = u32::try_from(me).map_err(|_| "member")?;
             let frames = self.sent.get(me).ok_or("a member")?;
@@ -212,11 +234,13 @@ impl Session {
                     author: place,
                     counter,
                     seq,
-                    stamp: frames.get(seq).map_or_default(|frame| frame.stamp),
+                    stamp: frames.get(seq).ok_or("a framed record")?.stamp,
                     edits,
                 });
             }
         }
+        self.landed
+            .extend(batch.iter().map(|pushed| (pushed.author, pushed.seq)));
         let (refusing, folding): (Vec<Pushed>, Vec<Pushed>) = batch
             .into_iter()
             .partition(|pushed| refuse.contains(&(pushed.author, pushed.seq)));
@@ -233,7 +257,7 @@ impl Session {
             false,
             false,
         )?;
-        Ok(())
+        Ok(parts)
     }
 
     /// Member `me`'s standing items, each beside its parent, sorted by item.
@@ -272,56 +296,67 @@ fn standing(values: &[Value], parent: Option<i64>, out: &mut Vec<(i64, Option<i6
     }
 }
 
-fn numbers(json: &Json) -> Vec<usize> {
+fn numbers(json: &Json, what: &str) -> Out<Vec<usize>> {
     json.as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|n| usize::try_from(n.as_u64()?).ok())
+        .ok_or_else(|| format!("{what}: no list in {json}"))?
+        .iter()
+        .map(|entry| count(entry, what))
         .collect()
 }
 
 pub(super) fn run(path: &str, plain: bool) -> Out<()> {
     let text = std::fs::read_to_string(path).map_err(|error| format!("{path}: {error}"))?;
     let trace: Json = serde_json::from_str(&text).map_err(|error| format!("{path}: {error}"))?;
-    let members =
-        usize::try_from(trace["members"].as_u64().ok_or("members")?).map_err(|_| "members")?;
+    let members = count(&trace["members"], "members")?;
     let mut sessions = Vec::new();
     for kind in trace["fields"].as_array().ok_or("fields")? {
         sessions.push(Session::open(kind.as_str().ok_or("a field")?, members)?);
     }
+    let mut diverged = false;
     for (step, op) in trace["ops"].as_array().ok_or("ops")?.iter().enumerate() {
         let field = op[1].as_str().ok_or("a field")?;
         let session = sessions
             .iter_mut()
             .find(|session| session.kind == field)
             .ok_or("a field the trace does not declare")?;
-        let at = |k: usize| usize::try_from(op[k].as_u64().unwrap_or(0)).unwrap_or(0);
+        let at = |k: usize| count(&op[k], "a member");
         let changed: Vec<usize> = match op[0].as_str() {
             Some("write") => {
-                let written = session.write(at(2), op[3].as_array().ok_or("a write's ops")?);
-                match written {
-                    Err(error) if !plain => return Err(format!("op {step}: {error}")),
-                    _ => vec![at(2)],
+                let me = at(2)?;
+                match session.write(me, op[3].as_array().ok_or("a write's ops")?) {
+                    Err(_) if plain && diverged => return Ok(()),
+                    taken => taken.map_err(|error| format!("op {step}: {error}"))?,
                 }
+                vec![me]
             }
-            Some("deliver") => match session.deliver(at(2), at(3)) {
-                Err(error) if !plain => return Err(format!("op {step}: {error}")),
-                _ => vec![at(2)],
-            },
+            Some("deliver") => {
+                let me = at(2)?;
+                match session.deliver(me, at(3)?) {
+                    Err(_) if plain && diverged => return Ok(()),
+                    taken => taken.map_err(|error| format!("op {step}: {error}"))?,
+                }
+                vec![me]
+            }
             Some("land") => {
-                let refuse: BTreeSet<(u32, usize)> = op[4]
+                let refuse = op[4]
                     .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|pair| {
-                        Some((
-                            u32::try_from(pair[0].as_u64()?).ok()?,
-                            usize::try_from(pair[1].as_u64()?).ok()?,
+                    .ok_or("a land's refusals")?
+                    .iter()
+                    .map(|pair| {
+                        Ok((
+                            u32::try_from(count(&pair[0], "a refused author")?)
+                                .map_err(|_| "a refused author")?,
+                            count(&pair[1], "a refused frame")?,
                         ))
                     })
-                    .collect();
-                session
-                    .land(&numbers(&op[2]), &numbers(&op[3]), &refuse, plain)
+                    .collect::<Out<BTreeSet<(u32, usize)>>>()?;
+                diverged |= session
+                    .land(
+                        &numbers(&op[2], "a land's order")?,
+                        &numbers(&op[3], "a land's skips")?,
+                        &refuse,
+                        plain,
+                    )
                     .map_err(|error| format!("op {step}: {error}"))?;
                 (0..members).collect()
             }
