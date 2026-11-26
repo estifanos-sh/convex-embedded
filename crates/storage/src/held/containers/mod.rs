@@ -15,6 +15,7 @@
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -44,7 +45,7 @@ use crate::held::record::{Dot, Mutation, Pair, Phase, Place, Version};
 use super::BOUND;
 use super::session;
 use crate::error::StorageError;
-use crate::held::undo::{Undo, undone};
+use crate::held::undo::undone;
 use crate::held::view::{inc_of, lost};
 
 mod cut;
@@ -306,7 +307,7 @@ const ALONE: u32 = u32::MAX;
 struct Landed {
     replaced: Vec<(usize, Docs)>,
     undo: Vec<(usize, Vec<Op>)>,
-    folded: Vec<Draft>,
+    folded: Vec<Rc<Draft>>,
 }
 
 impl Landed {
@@ -336,10 +337,6 @@ pub struct Folds {
     pub spread: u64,
     /// Records a mint or a send stepped over to reach the unsent ones.
     pub stepped: u64,
-    /// Records placed below one folded already, and the records those took back over and
-    /// folded again above them.
-    pub late: u64,
-    pub reverted: u64,
     /// The most readers one lookup of a document's first reader looked at.
     pub widest: u64,
     /// Items a landing left apart from the head the view was folded over, the items put back
@@ -353,6 +350,9 @@ pub struct Folds {
     /// Records a question whether one stands folded again, for reading every part of a re-cut
     /// chunk.
     pub tightened: u64,
+    /// Entries a closure's records read that no pending record writes, left as the view holds
+    /// them (flat-tree.md §4.3).
+    pub unwritten: u64,
     /// Records folded by a fold of every record again that a writer's naming caused (Indexed),
     /// the records a status or a first landing named a writer's index under, and the placed
     /// readers below the asking record that `stands` looked at, over the documents it read.
@@ -422,6 +422,10 @@ struct Itemwise {
 struct Frames {
     principal: Option<[u8; PRINCIPAL]>,
     absorbed: FxHashMap<[u8; PRINCIPAL], u64>,
+    /// This device's writer, which its own framed records rank under, and the stamp the commit
+    /// writing records now gives each: 0 while no session frames them.
+    own: Option<Writer>,
+    stamp: u64,
 }
 
 impl Frames {
@@ -469,9 +473,7 @@ pub struct Containers {
     traces: Option<Box<Traces>>,
     /// What each pending record's fold read of a keyed container by name, ordered by rank.
     fine: Box<Fine>,
-    /// What takes the view back over each pending record's fold, by container, and the pending
-    /// records by rank.
-    undos: FxHashMap<Dot, Vec<(usize, Undo)>>,
+    /// The pending records by rank.
     ranks: BTreeMap<Rank, Dot>,
     /// The documents the view folds again from the head; those a jump replaced since its last
     /// fold, which fold again unless the landed records leave them as the head holds them; and
@@ -489,7 +491,7 @@ pub struct Containers {
     was: Vec<Option<Docs>>,
     /// The records that left pending since the view's last fold, own and placed, folded or
     /// refused.
-    landed: Vec<Draft>,
+    landed: Vec<Rc<Draft>>,
     pub own: Option<u32>,
     pub counter: i64,
     /// The writer's key counter: the next key or id a diff mints.
@@ -507,6 +509,10 @@ pub struct Containers {
     /// Released).
     decided: BTreeMap<u32, Option<u64>>,
     frames: Box<Frames>,
+    /// Whether a fold wrote the view, or put a document of it back to the head's, since
+    /// [`Containers::moved`] last answered: a store decides from it, not from a render, whether
+    /// the field's row shows a new view.
+    shifted: std::cell::Cell<bool>,
     /// Records a window stepped over.
     pub windowed: std::cell::Cell<u64>,
     /// Every record below it is on the wire: where a mint, a size or a send starts.
@@ -609,7 +615,6 @@ impl Containers {
             readers: Readers::default(),
             traces: None,
             fine: Box::default(),
-            undos: FxHashMap::default(),
             ranks: BTreeMap::new(),
             dirty: FxHashSet::default(),
             replaced: FxHashSet::default(),
@@ -627,6 +632,7 @@ impl Containers {
             indexes: BTreeMap::new(),
             decided: BTreeMap::new(),
             frames: Box::default(),
+            shifted: std::cell::Cell::new(false),
             unsent: 0,
             windowed: std::cell::Cell::new(0),
             sequence: 0,
@@ -683,14 +689,14 @@ impl Containers {
         }
     }
 
-    /// docs/spec/fields/conflicts.yaml, Framed: the rank a placed record's keyed resets fold at,
-    /// its principal's framed record: none for an own record, which stands above every placed
-    /// one until it lands, nor for one placed before this member knew its principal.
+    /// docs/spec/fields/conflicts.yaml, Framed: the rank a record's framed ops fold at, own or
+    /// placed, as its push will state it: its stamp, the writer it goes under and its counter.
+    /// None for a record no session stamped, nor while this member does not know its principal.
     pub(super) fn framing(&self, record: &Draft) -> Option<Framed> {
-        let (Some(_), Some(principal), Some(writer)) =
-            (record.author, self.frames.principal, record.writer)
-        else {
-            return None;
+        let principal = self.frames.principal?;
+        let writer = match record.author {
+            Some(_) => record.writer?,
+            None => record.writer.or(self.frames.own)?,
         };
         let counter = u64::try_from(record.counter).ok()?;
         (record.stamp > 0 && record.stamp < SAFE)
@@ -1089,7 +1095,7 @@ impl Draft {
         let frame = reader.u64()?;
         let mut edits = session::read_from(&mut reader)?;
         for edited in &mut edits {
-            edited.ops = session::unspelled(&edited.ops, author)
+            session::unspell(&mut edited.ops, author)
                 .map_err(|_| reader.refusal_at(0, "a held record's writers"))?;
         }
         let mut record = Self::new(counter, mutation, 0, 0, edits);

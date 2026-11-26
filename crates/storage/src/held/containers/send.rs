@@ -172,7 +172,7 @@ impl Containers {
             .filter_map(|(_, dot)| self.pending(*dot))
             .filter(|record| record.author.is_some() || record.counter <= counter)
             .collect();
-        self.fold_into(&[], &[], &mut over, &records, &mut Traces::default(), None)?;
+        self.fold_into(&[], &[], &mut over, &records, &mut Traces::default())?;
         fold::render(&self.kind, &self.shown(&over)).map_err(crate::fields::engine)
     }
 }

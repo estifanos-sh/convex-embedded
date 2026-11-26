@@ -12,7 +12,8 @@
 //! ```text
 //! items     = (slot zig(counter) value)*        -- one a position, in key order
 //! ids       = bool(tree) uv(n) (slot zig(counter) uv(shared) uv(more) element* zig(offset) node?
-//!             floor)* uv(kept) (slot zig(counter) then floor)*
+//!             floor)* uv(kept) (slot zig(counter) then floor)* uv(sets) (slot zig(counter)
+//!             str(key) rank)*
 //! node      = opt(slot zig(counter))              -- a tree's: its parent
 //! floor     = opt(rank)                           -- a framed move's (rank.rs)
 //! then      = 0 | 1 run zig(offset) | 2 run zig(offset) opt(slot zig(counter))  -- a kept drop,
@@ -242,12 +243,22 @@ pub struct Kept {
     pub rank: Option<Rank>,
 }
 
-/// An index chunk: its entries in id order, and what it keeps for items not put yet, in id order.
+/// The floor a framed set left at one key of an object item (docs/spec/fields/merge.yaml, Last).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Assigned {
+    pub id: ItemId,
+    pub key: String,
+    pub rank: Rank,
+}
+
+/// An index chunk: its entries in id order, what it keeps for items not put yet, in id order, and
+/// the floors framed sets left on its items, by id and key.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Ids {
     pub number: Inc,
     pub entries: Pages<Placed>,
     pub kept: Vec<Kept>,
+    pub sets: Vec<Assigned>,
 }
 
 impl Ids {
@@ -257,6 +268,40 @@ impl Ids {
             number,
             entries: Pages::from(entries),
             kept: Vec::new(),
+            sets: Vec::new(),
+        }
+    }
+
+    fn assigned_at(&self, id: &ItemId, key: &str) -> Result<usize, usize> {
+        self.sets
+            .binary_search_by(|set| set.id.order(id).then_with(|| set.key.as_str().cmp(key)))
+    }
+
+    /// The floor a framed set left at `key` of `id`'s item.
+    #[must_use]
+    pub fn assigned(&self, id: &ItemId, key: &str) -> Option<&Rank> {
+        self.assigned_at(id, key)
+            .ok()
+            .and_then(|index| self.sets.get(index))
+            .map(|set| &set.rank)
+    }
+
+    /// Leaves `rank` as the floor at `key` of `id`'s item.
+    pub fn assign(&mut self, id: ItemId, key: &str, rank: Rank) {
+        match self.assigned_at(&id, key) {
+            Ok(index) => {
+                if let Some(set) = self.sets.get_mut(index) {
+                    set.rank = rank;
+                }
+            }
+            Err(index) => self.sets.insert(
+                index,
+                Assigned {
+                    id,
+                    key: key.to_owned(),
+                    rank,
+                },
+            ),
         }
     }
 
@@ -316,17 +361,32 @@ impl Ids {
         }
     }
 
+    /// Takes `id`'s entry out, and the floors its sets left: a dropped item takes no set.
     pub fn remove(&mut self, id: &ItemId) {
         if let Ok(index) = self.search(id) {
             self.entries.remove(index);
         }
+        let lo = self
+            .sets
+            .partition_point(|set| set.id.order(id) == Ordering::Less);
+        let hi = self
+            .sets
+            .partition_point(|set| set.id.order(id) != Ordering::Greater);
+        self.sets.drain(lo..hi);
     }
 
     pub fn write(&self, out: &mut Bytes) -> Result<(), Error> {
         out.bool(self.tree());
         out.count(self.entries.len());
         entries(out, self.entries.iter())?;
-        self.write_kept(out)
+        self.write_kept(out)?;
+        out.count(self.sets.len());
+        for set in &self.sets {
+            set.id.write(out, Names::Indexed)?;
+            out.str(&set.key);
+            set.rank.write(out);
+        }
+        Ok(())
     }
 
     /// Whether its entries hold a tree's nodes.
@@ -378,10 +438,20 @@ impl Ids {
         let n = reader.count()?;
         let entries = read_entries(reader, n, tree)?;
         let kept = Self::read_kept(reader)?;
+        let n = reader.count()?;
+        let mut sets = Vec::with_capacity(n.min(reader.rest().len()));
+        for _ in 0..n {
+            sets.push(Assigned {
+                id: ItemId::read(reader, Names::Indexed)?,
+                key: reader.str()?,
+                rank: Rank::read(reader)?,
+            });
+        }
         Ok(Self {
             number,
             entries: entries.into(),
             kept,
+            sets,
         })
     }
 

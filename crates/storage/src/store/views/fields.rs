@@ -125,17 +125,34 @@ impl Fields<'_> {
         self.store.read(|txn| txn.fields_disclosers(table, row))
     }
 
-    /// docs/spec/sync/peers.yaml, Return: whether a field row of `fields` stands on another
-    /// member's row this device holds unanswered.
-    pub fn stands(&self, fields: &[crate::push::FieldRow]) -> Result<bool, StorageError> {
+    /// docs/spec/sync/peers.yaml, Return: the least other member's record, `(author, counter)`,
+    /// whose row of `fields` this store holds unanswered; none where it holds none.
+    pub fn needs(
+        &self,
+        fields: &[crate::push::FieldRow],
+    ) -> Result<Option<(u32, u64)>, StorageError> {
         self.store
-            .read(|txn| Ok(!txn.fields_needs(fields)?.is_empty()))
+            .read(|txn| Ok(txn.fields_needs(fields)?.into_iter().min()))
     }
 
-    /// docs/spec/sync/peers.yaml, Waited: whether a held record of `held` sums a count a placed
-    /// record it saw resets, one the deployment has not admitted.
-    pub fn held_rests(&self, held: &[crate::push::HeldRow]) -> Result<bool, StorageError> {
-        self.store.read(|txn| txn.held_rests(held))
+    /// docs/spec/sync/peers.yaml, Return: the rows of other members, `(author, counter)`, this
+    /// store answered since this was last asked.
+    #[expect(
+        clippy::redundant_closure_for_method_calls,
+        reason = "the method's path takes one Txn lifetime, the read a higher-ranked one"
+    )]
+    pub fn answers(&self) -> Result<Vec<(u32, u64)>, StorageError> {
+        self.store.read(|txn| txn.fields_answers())
+    }
+
+    /// docs/spec/sync/peers.yaml, Waited: the placed record, `(author, counter)`, whose reset a
+    /// held record of `held` sums a count of, one the deployment has not admitted; none where
+    /// none is.
+    pub fn held_resting(
+        &self,
+        held: &[crate::push::HeldRow],
+    ) -> Result<Option<(u32, u64)>, StorageError> {
+        self.store.read(|txn| txn.held_resting(held))
     }
 
     /// docs/spec/fields/log.yaml, Spent: a link opened; answers how many rows of other members

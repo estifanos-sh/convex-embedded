@@ -9,7 +9,9 @@ and only the principal's own framed reset moves its floor (`Rank::moves` in
 A keyed container maps names to slots. A slot holds a value, a count or nothing (a tombstone),
 the record that wrote it, and an optional floor: the principal and rank of the framed reset that
 stands there. Every name is folded on its own: a strip at a prefix `k` is a reset of every name
-under `k`, so the model is the per-name projection of the container (`State.at_fold`).
+under `k`, so the model is the per-name projection of the container (`State.at_fold`). An object
+item's key in a list or a tree (`docs/spec/fields/merge.yaml, Last`, a `Set`) is one more name:
+its floor is kept beside the item's id entry, and every theorem below holds of it unchanged.
 -/
 
 set_option linter.unusedSimpArgs false
@@ -741,6 +743,72 @@ example : fold [(⟨.framed 0 ⟨2, 1, 0, 0, 0⟩, .reset (.val 1), 2⟩ : Eff N
     fold [(⟨.framed 0 ⟨2, 1, 0, 0, 0⟩, .reset (.val 1), 2⟩ : Eff Nat)]
       { content := .val 5, floor := none, src := some 1 } := by
   decide
+
+/-- One of the principal's replicas as the deployment holds it: the greatest stamp of its frames
+admitted (its `admissions` row), and the stamps of its frames still to come. -/
+structure Replica where
+  admitted : Nat
+  later : List Nat
+
+/-- A replica's frames reach the deployment in its own order and its stamps rise (R3), so each
+frame still to come is stamped past what it admitted. -/
+def Rising (rs : List Replica) : Prop := ∀ x ∈ rs, ∀ L ∈ x.later, x.admitted < L
+
+def lowest (m : Nat) (l : List Replica) : Nat := l.foldl (fun m x => min m x.admitted) m
+
+theorem lowest_le : ∀ (l : List Replica) (m : Nat),
+    lowest m l ≤ m ∧ ∀ x ∈ l, lowest m l ≤ x.admitted
+  | [], m => ⟨Nat.le_refl m, by simp⟩
+  | x :: xs, m => by
+    have ih := lowest_le xs (min m x.admitted)
+    simp only [lowest, List.foldl_cons] at ih ⊢
+    refine ⟨Nat.le_trans ih.1 (Nat.min_le_left _ _), ?_⟩
+    intro y hy
+    rcases List.mem_cons.mp hy with rfl | hy
+    · exact Nat.le_trans ih.1 (Nat.min_le_right _ _)
+    · exact ih.2 y hy
+
+/-- **C4 front.** The least admitted stamp over the principal's replicas, 0 for none: no floor is
+collected while a replica has admitted nothing framed. -/
+def front : List Replica → Nat
+  | [] => 0
+  | x :: xs => lowest x.admitted xs
+
+theorem front_le : ∀ (rs : List Replica), ∀ x ∈ rs, front rs ≤ x.admitted
+  | [], _, h => by simp at h
+  | x :: xs, y, hy => by
+    rcases List.mem_cons.mp hy with rfl | hy
+    · exact (lowest_le xs y.admitted).1
+    · exact (lowest_le xs x.admitted).2 y hy
+
+theorem front_below (rs : List Replica) (hr : Rising rs) :
+    ∀ x ∈ rs, ∀ L ∈ x.later, front rs < L :=
+  fun x hx L hL => Nat.lt_of_le_of_lt (front_le rs x hx) (hr x hx L hL)
+
+/-- An op that can still reach the deployment: a framed op of `P` some replica of it has still to
+send, or a plain one. -/
+def Later (P : Nat) (rs : List Replica) (e : Eff V) : Prop :=
+  match e.who with
+  | .framed p r => p = P ∧ ∃ x ∈ rs, r.L ∈ x.later
+  | .plain => True
+
+/-- **(e′) The front collects.** Floors of `P` at or below the least admitted stamp of `P`'s
+replicas change no later result: every op still to come is above the front (`collect_fold`). A
+replica the deployment has not listed is outside `rs`, and its first frames are the stated limit
+(a reset that never saw the collected one, ordered by commit). -/
+theorem front_collects (P : Nat) (rs : List Replica) (hr : Rising rs) (l : List (Eff V))
+    (hl : ∀ e ∈ l, Later P rs e) (s : Slot V) :
+    collect P (front rs) (fold l s) = collect P (front rs) (fold l (collect P (front rs) s)) := by
+  refine collect_fold P (front rs) l s ?_
+  intro e he
+  have h := hl e he
+  rcases e with ⟨w, a, i⟩
+  rcases w with ⟨p, r⟩ | _
+  · simp only [Later] at h
+    obtain ⟨hp, x, hx, hL⟩ := h
+    simp only [Above]
+    exact ⟨hp, front_below rs hr x hx r.L hL⟩
+  · simp only [Above]
 
 /-! ## (f) Cost: register compares per op -/
 

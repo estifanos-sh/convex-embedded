@@ -13,7 +13,8 @@
  * ```text
  * items     = (slot zig(counter) value)*        -- one a position, in key order
  * ids       = bool(tree) uv(n) (slot zig(counter) uv(shared) uv(more) element* zig(offset) node?
- *             floor)* uv(kept) (slot zig(counter) then floor)*
+ *             floor)* uv(kept) (slot zig(counter) then floor)* uv(sets) (slot zig(counter)
+ *             str(key) rank)*
  * node      = opt(slot zig(counter))              -- a tree's: its parent
  * floor     = opt(rank)                           -- a framed move's (rank.ts)
  * then      = 0 | 1 run zig(offset) | 2 run zig(offset) opt(slot zig(counter))  -- a kept drop,
@@ -35,6 +36,7 @@ import { INDEXED, type Names, Spelling } from "./codec";
 import { Directory, type Edge, type Shelf as Chunked } from "./directory";
 import { Author, type Inc, type Run } from "./key";
 import { Rank } from "./rank";
+import { Values } from "../values";
 import type { Opaque } from "../../../../../docs/spec/fields/kinds.yaml";
 import type { Ahead } from "../../../../../docs/spec/sync/peers.yaml";
 import type { Last } from "../../../../../docs/spec/fields/merge.yaml";
@@ -161,14 +163,48 @@ export interface Kept {
   readonly rank?: Rank;
 }
 
-/** An index chunk: its entries in id order, and what it keeps for items not put yet, in id
- * order. */
+/** The floor a framed set left at one key of an object item ({@link Last}). */
+export interface Assigned {
+  readonly id: ItemId;
+  readonly key: string;
+  readonly rank: Rank;
+}
+
+/** An index chunk: its entries in id order, what it keeps for items not put yet, in id order,
+ * and the floors framed sets left on its items, by id and key. */
 export class Ids {
   constructor(
     readonly number: Inc,
     public entries: Placed[],
     public kept: Kept[] = [],
+    public sets: Assigned[] = [],
   ) {}
+
+  #assignedAt(id: ItemId, key: string): readonly [boolean, number] {
+    let [lo, hi] = [0, this.sets.length];
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      const set = this.sets[mid];
+      if (set === undefined) break;
+      const order = set.id.order(id) || Values.compare(set.key, key);
+      if (order === 0) return [true, mid];
+      if (order < 0) lo = mid + 1;
+      else hi = mid;
+    }
+    return [false, lo];
+  }
+
+  /** The floor a framed set left at `key` of `id`'s item. */
+  assigned(id: ItemId, key: string): Rank | undefined {
+    const [found, at] = this.#assignedAt(id, key);
+    return found ? this.sets[at]?.rank : undefined;
+  }
+
+  /** Leaves `rank` as the floor at `key` of `id`'s item. */
+  assign(id: ItemId, key: string, rank: Rank): void {
+    const [found, at] = this.#assignedAt(id, key);
+    this.sets.splice(at, found ? 1 : 0, { id, key, rank });
+  }
 
   #sought(id: ItemId): readonly [boolean, number] {
     let [lo, hi] = [0, this.kept.length];
@@ -227,9 +263,15 @@ export class Ids {
     this.entries.splice(at, found ? 1 : 0, placed);
   }
 
+  /** Takes `id`'s entry out, and the floors its sets left: a dropped item takes no set. */
   remove(id: ItemId): void {
     const [found, at] = this.#search(id);
     if (found) this.entries.splice(at, 1);
+    const lo = this.sets.findIndex((set) => set.id.order(id) >= 0);
+    if (lo < 0) return;
+    let hi = lo;
+    while (this.sets[hi]?.id.order(id) === 0) hi++;
+    this.sets.splice(lo, hi - lo);
   }
 
   write(out: Bytes): void {
@@ -255,6 +297,12 @@ export class Ids {
         }
       }
       Ids.#floor(out, kept.rank);
+    }
+    out.count(this.sets.length);
+    for (const set of this.sets) {
+      set.id.write(out, INDEXED);
+      out.str(set.key);
+      set.rank.write(out);
     }
   }
 
@@ -289,6 +337,7 @@ export class Ids {
         entry.node === undefined ? entry : { ...entry, node: entry.node.clone() },
       ),
       [...this.kept],
+      [...this.sets],
     );
   }
 
@@ -330,7 +379,14 @@ export class Ids {
       const after: Then = { kind: "move", run, off, parent };
       kept.push(rank === undefined ? { id, after } : { id, after, rank });
     }
-    return new Ids(number, entries, kept);
+    const assigned = reader.count();
+    const sets: Assigned[] = [];
+    for (let at = 0; at < assigned; at++) {
+      const id = ItemId.read(reader, INDEXED);
+      const key = reader.str();
+      sets.push({ id, key, rank: Rank.read(reader) });
+    }
+    return new Ids(number, entries, kept, sets);
   }
 
   static decode(this: void, bytes: Uint8Array, number: Inc): Ids {

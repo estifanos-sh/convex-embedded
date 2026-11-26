@@ -2715,6 +2715,7 @@ impl Txn<'_> {
             keys.session_unasked_delete(at, &writer, counter)?;
             keys.field_owed_delete(at, &writer, counter)
         })?;
+        self.fields_heard(writer, counter)?;
         if changed {
             self.fields_owed_changed();
         }
@@ -3270,6 +3271,7 @@ impl Txn<'_> {
                 keys.field_shown_delete(at, &writer, counter)?;
                 keys.field_deferred_delete(at, &writer, counter)
             })?;
+            self.fields_heard(writer, counter)?;
             meta.refused.push(Refused {
                 writer,
                 counter,
@@ -3657,6 +3659,7 @@ impl Txn<'_> {
                         keys.field_own_delete(at, &writer, dot)?;
                         keys.field_shown_delete(at, &writer, dot)
                     })?;
+                    self.fields_heard(writer, dot)?;
                     if !reclaimed {
                         if meta.stood(&writer).is_some() {
                             meta.spent.push((writer, dot, ordinal));

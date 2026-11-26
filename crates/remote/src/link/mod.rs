@@ -114,8 +114,18 @@ pub struct Counts {
     pub push_visits: u64,
     /// The records, pushes and kept entries an admission removed (Principle 7).
     pub admit_visits: u64,
+    /// The standing records an answer looked at again (Principle 7).
+    pub answer_visits: u64,
     /// The rows filed pending since the last link opened that an open asked of the log.
     pub reask_visits: u64,
+}
+
+/// What an own record stands on: the least other member's row of its fields the store holds
+/// unanswered, and the least placed record whose reset one of its held records rests on.
+#[derive(Clone, Copy, Debug, Default)]
+struct Stood {
+    row: Option<(u32, u64)>,
+    rest: Option<(u32, u64)>,
 }
 
 /// A message bound: a frame or a carried record writes and takes no more than a Convex mutation
@@ -345,6 +355,17 @@ pub struct Links {
     /// This member's own records whose field rows stand on another member's row its store holds
     /// unanswered (docs/spec/sync/peers.yaml, Return).
     standing: BTreeSet<u64>,
+    /// Each standing record by the least other member's row it stands on, `(author, counter)`,
+    /// and by the least placed reset it rests on, with those keys by the record: an answer looks
+    /// again only at the records standing on the rows the store answered, or resting on records
+    /// an admission reached, so the answers a session takes cost the records they reach
+    /// (docs/spec/principles.yaml, Cost).
+    rows: BTreeSet<((u32, u64), u64)>,
+    rests: BTreeSet<((u32, u64), u64)>,
+    waiting: BTreeMap<u64, Stood>,
+    /// Whether an end or a removal may have dropped rows a standing record stands on outside
+    /// any admission, so the next answer looks at every standing record once.
+    restand: bool,
     /// This member's own records that stand or stood on such a row: each travels only with this
     /// member, which lowers it (docs/spec/sync/peers.yaml, Carried).
     solo: BTreeSet<u64>,
@@ -412,6 +433,10 @@ impl Links {
             admitted: BTreeMap::new(),
             records: BTreeMap::new(),
             standing: BTreeSet::new(),
+            rows: BTreeSet::new(),
+            rests: BTreeSet::new(),
+            waiting: BTreeMap::new(),
+            restand: false,
             solo: BTreeSet::new(),
             pushing: BTreeSet::new(),
             carrier: false,
@@ -593,6 +618,7 @@ impl Links {
         if !self.removed.insert(key) {
             return Ok(());
         }
+        self.restand = true;
         let links: Vec<u32> = self
             .ends
             .iter()
@@ -658,6 +684,7 @@ impl Links {
         let Some(gone) = self.ends.remove(&link) else {
             return Ok(());
         };
+        self.restand = true;
         self.stranded.extend(gone.waiting);
         self.upstreams.retain(|_, up| up.link() != link);
         self.note(store, gone.peer, false)?;
@@ -754,13 +781,22 @@ impl Links {
             *held = (frame.counter, frame.stamp);
         }
         self.forward(store, &frame, None)?;
-        if !frame.needs.is_empty() && store.fields().stands(&push.fields)? {
-            self.standing.insert(counter);
+        let needs = if frame.needs.is_empty() {
+            None
+        } else {
+            store.fields().needs(&push.fields)?
+        };
+        if needs.is_some() {
             self.solo.insert(counter);
         }
-        if store.fields().held_rests(&push.held)? {
-            self.standing.insert(counter);
-        }
+        let rests = store.fields().held_resting(&push.held)?;
+        self.stand(
+            counter,
+            Stood {
+                row: needs,
+                rest: rests,
+            },
+        );
         if !travels(&push) || push.fields.iter().any(|field| field.expected.is_some()) {
             self.solo.insert(counter);
         }
@@ -780,24 +816,78 @@ impl Links {
     /// docs/spec/sync/peers.yaml, Return: the store answered rows of other members, so each own
     /// record that stood on one it no longer holds unanswered may go.
     pub fn answered(&mut self, store: &EmbeddedStore) -> Result<(), StorageError> {
-        let mut freed = false;
-        for counter in self.standing.clone() {
-            let stands = match self.records.get(&(self.me, counter)) {
-                Some(record) => {
-                    store.fields().stands(&record.push.fields)?
-                        || store.fields().held_rests(&record.push.held)?
-                }
-                None => false,
-            };
-            if !stands {
-                self.standing.remove(&counter);
-                freed = true;
+        let answers = store.fields().answers()?;
+        let due: BTreeSet<u64> = if std::mem::take(&mut self.restand) {
+            self.standing.clone()
+        } else {
+            let mut due = BTreeSet::new();
+            for on in answers {
+                due.extend(
+                    self.rows
+                        .range((on, 0)..=(on, u64::MAX))
+                        .map(|(_, counter)| *counter),
+                );
             }
+            for (author, through) in &self.admitted {
+                due.extend(
+                    self.rests
+                        .range(((*author, 0), 0)..=((*author, *through), u64::MAX))
+                        .map(|(_, counter)| *counter),
+                );
+            }
+            due
+        };
+        let mut freed = false;
+        for counter in due {
+            self.counts.answer_visits += 1;
+            let on = match self.records.get(&(self.me, counter)) {
+                Some(record) => Stood {
+                    row: store.fields().needs(&record.push.fields)?,
+                    rest: store.fields().held_resting(&record.push.held)?,
+                },
+                None => Stood::default(),
+            };
+            self.unstand(counter);
+            freed |= on.row.is_none() && on.rest.is_none();
+            self.stand(counter, on);
         }
         if freed {
             self.push();
         }
         Ok(())
+    }
+
+    /// Own record `counter` stands on what `on` names, or on nothing.
+    fn stand(&mut self, counter: u64, on: Stood) {
+        if on.row.is_none() && on.rest.is_none() {
+            return;
+        }
+        self.standing.insert(counter);
+        if let Some(row) = on.row {
+            self.rows.insert((row, counter));
+        }
+        if let Some(rest) = on.rest {
+            self.rests.insert((rest, counter));
+        }
+        self.waiting.insert(counter, on);
+    }
+
+    /// Own record `counter` stands on nothing.
+    fn unstand(&mut self, counter: u64) {
+        self.standing.remove(&counter);
+        self.unwait(counter);
+    }
+
+    fn unwait(&mut self, counter: u64) {
+        let Some(on) = self.waiting.remove(&counter) else {
+            return;
+        };
+        if let Some(row) = on.row {
+            self.rows.remove(&(row, counter));
+        }
+        if let Some(rest) = on.rest {
+            self.rests.remove(&(rest, counter));
+        }
     }
 
     /// docs/spec/sync/peers.yaml, Signed: the directory's key of each author index, this end's
@@ -1587,7 +1677,10 @@ impl Links {
         if author == self.me {
             let after = counter.saturating_add(1);
             self.handed = self.handed.split_off(&after);
-            self.standing = self.standing.split_off(&after);
+            let standing = self.standing.split_off(&after);
+            for gone in std::mem::replace(&mut self.standing, standing) {
+                self.unwait(gone);
+            }
             self.solo = self.solo.split_off(&after);
         }
         true
@@ -1728,8 +1821,8 @@ impl Links {
                 continue;
             }
             let asked = take.iter().any(|(of, _)| of == author);
-            for (mut frame, _) in store.session().frames(*author, held)? {
-                if *author == self.me && frame.stamp == 0 {
+            for (mut frame, chain) in store.session().frames(*author, held)? {
+                if *author == self.me && chain.is_none() {
                     let seed = &self.seed;
                     match store
                         .session()

@@ -4,7 +4,6 @@ use crate::error::StorageError;
 use crate::held::BOUND;
 use crate::held::fine::Reading;
 use crate::held::record::Dot;
-use crate::held::undo::{self, Undo};
 use crate::held::view::{inc_of, lost};
 use rustc_hash::{FxHashMap, FxHashSet};
 use sequence::chunk::fold::{Content, Doc as Read, Fold};
@@ -21,8 +20,7 @@ impl Containers {
     /// leaves as it is) over the head, in the order given, each
     /// document a record's fold read named in `traced` beside its counter and container; answers
     /// the first refusal a record's fold answered, having folded nothing of it. A container
-    /// `before` holds folds through the maps it held. `undos`, when the fold is the view's, takes
-    /// what takes the view back over each record.
+    /// `before` holds folds through the maps it held.
     pub(super) fn fold_into(
         &self,
         before: &[Option<Docs>],
@@ -30,19 +28,13 @@ impl Containers {
         over: &mut [Docs],
         records: &[&Draft],
         traced: &mut Traces,
-        undos: Option<&mut FxHashMap<Dot, Vec<(usize, Undo)>>>,
     ) -> Result<Option<StorageError>, StorageError> {
-        self.fold_cut(before, ground, over, records, traced, undos, None)
+        self.fold_cut(before, ground, over, records, traced, None)
     }
 
     /// [`Containers::fold_into`], each container finished under [`BOUND`] with its re-keys and
     /// splits numbered from the field's counter `next` when one is given: a first state's cut
     /// (docs/spec/fields/merge.yaml, Born). Without one it never re-keys.
-    #[expect(
-        clippy::too_many_arguments,
-        clippy::too_many_lines,
-        reason = "one fold body behind fold_into and a first state's cut"
-    )]
     pub(super) fn fold_cut(
         &self,
         before: &[Option<Docs>],
@@ -50,16 +42,10 @@ impl Containers {
         over: &mut [Docs],
         records: &[&Draft],
         traced: &mut Traces,
-        mut undos: Option<&mut FxHashMap<Dot, Vec<(usize, Undo)>>>,
         mut next: Option<&mut Inc>,
     ) -> Result<Option<StorageError>, StorageError> {
         let mut refusal = None;
         let own = self.own_index();
-        if let Some(undos) = undos.as_deref_mut() {
-            for record in records {
-                undos.remove(&record.dot());
-            }
-        }
         for (at, head) in self.head.iter().enumerate() {
             let address = self.addresses.get(at).ok_or_else(|| lost("container"))?;
             let edits: Vec<(Dot, Option<Framed>, &[sequence::chunk::op::Op])> = records
@@ -124,15 +110,7 @@ impl Containers {
             };
             for (dot, rank, ops) in &edits {
                 fold.ranked(*rank);
-                let refused = match undos.as_deref_mut() {
-                    Some(undos) => {
-                        let (refused, undo) = undo::folded(&mut fold, content, ops, &[own])
-                            .map_err(crate::fields::engine)?;
-                        undos.entry(*dot).or_default().push((at, undo));
-                        refused
-                    }
-                    None => fold.record(ops, &[own]).map_err(crate::fields::engine)?,
-                };
+                let refused = fold.record(ops, &[own]).map_err(crate::fields::engine)?;
                 if let Some(refused) = refused {
                     refusal.get_or_insert_with(|| crate::fields::engine(refused));
                 }
@@ -147,6 +125,9 @@ impl Containers {
             let folded = fold
                 .finish(bound, counter, 0)
                 .map_err(crate::fields::engine)?;
+            if !(folded.chunks.is_empty() && folded.ids.is_empty() && folded.slots.is_empty()) {
+                self.shifted.set(true);
+            }
             for chunk in folded.chunks {
                 docs.chunks.insert(chunk.inc, chunk);
             }
@@ -188,29 +169,34 @@ impl Containers {
         self.was = vec![None; self.head.len()];
     }
 
+    /// The view folded again from the head, every pending record in rank order, its read index
+    /// and writers noted afresh.
+    fn rebuild(&mut self) -> Result<(), StorageError> {
+        let mut over = vec![Docs::default(); self.head.len()];
+        let records = self.ranked();
+        let mut traced = Traces::default();
+        self.fold_into(&[], &[], &mut over, &records, &mut traced)?;
+        let whole = records.len() as u64;
+        self.folds.records += whole;
+        if std::mem::take(&mut self.naming) {
+            self.folds.named += whole;
+        } else {
+            self.folds.whole += whole;
+        }
+        self.folds.rebuilt += 1;
+        self.view = over;
+        self.shifted.set(true);
+        self.readers.clear();
+        self.fine.clear();
+        self.note(&traced);
+        self.stale = false;
+        self.cleared();
+        Ok(())
+    }
+
     pub(super) fn refresh(&mut self) -> Result<(), StorageError> {
         if self.stale {
-            let mut over = vec![Docs::default(); self.head.len()];
-            let records = self.ranked();
-            let mut traced = Traces::default();
-            let mut undos = FxHashMap::default();
-            self.fold_into(&[], &[], &mut over, &records, &mut traced, Some(&mut undos))?;
-            let whole = records.len() as u64;
-            self.folds.records += whole;
-            if std::mem::take(&mut self.naming) {
-                self.folds.named += whole;
-            } else {
-                self.folds.whole += whole;
-            }
-            self.folds.rebuilt += 1;
-            self.view = over;
-            self.undos = undos;
-            self.readers.clear();
-            self.fine.clear();
-            self.note(&traced);
-            self.stale = false;
-            self.cleared();
-            return Ok(());
+            return self.rebuild();
         }
         self.land()?;
         if self.dirty.is_empty() && self.reshaped.is_empty() && self.folds.items.tighten.is_empty()
@@ -219,35 +205,40 @@ impl Containers {
             return Ok(());
         }
         let mut docs = std::mem::take(&mut self.dirty);
+        let landed = docs.clone();
         let mut seeds: Vec<(usize, Read)> = docs.iter().copied().collect();
         let moved: BTreeSet<Dot> = seeds.iter().flat_map(|doc| self.readers.of(doc)).collect();
+        let mut joins = Joins::default();
         let mut again = BTreeSet::new();
         for dot in std::mem::take(&mut self.folds.items.tighten) {
             if again.insert(dot) {
                 self.folds.tightened += 1;
-                for read in self.unnote(dot) {
-                    if !self.itemwise(read.0, &read.1) && docs.insert(read) {
-                        seeds.push(read);
-                    }
-                }
+                self.join(dot, &mut docs, &mut seeds, &mut joins);
             }
         }
         let mut reshaped = std::mem::take(&mut self.reshaped);
         loop {
             while let Some(doc) = seeds.pop() {
-                let readers: Vec<Dot> = self.readers.of(&doc).collect();
-                for dot in readers {
-                    if !again.insert(dot) {
-                        continue;
+                let readers: Vec<Dot> = match doc {
+                    (at, Read::Entry(id)) if !landed.contains(&doc) => {
+                        self.entry_readers(at, id, &doc, &mut joins)
                     }
-                    for read in self.unnote(dot) {
-                        if !self.itemwise(read.0, &read.1) && docs.insert(read) {
-                            seeds.push(read);
-                        }
+                    _ => self.readers.of(&doc).collect(),
+                };
+                for dot in readers {
+                    if again.insert(dot) {
+                        self.join(dot, &mut docs, &mut seeds, &mut joins);
                     }
                 }
             }
             for (at, doc) in &docs {
+                if let Read::Entry(id) = doc
+                    && !landed.contains(&(*at, *doc))
+                    && !joins.taken.contains_key(&(*at, *id))
+                {
+                    self.folds.unwritten += 1;
+                    continue;
+                }
                 reshaped.insert(*at);
                 self.unfold(*at, *doc)?;
             }
@@ -255,23 +246,25 @@ impl Containers {
                 self.reshape(*at)?;
             }
             let mut view = std::mem::take(&mut self.view);
-            let mut undos = std::mem::take(&mut self.undos);
             let mut records: Vec<&Draft> =
                 again.iter().filter_map(|dot| self.pending(*dot)).collect();
             records.sort_by_key(|record| self.rank(record));
             let count = records.len() as u64;
             let mut traced = Traces::default();
-            let folded =
-                self.fold_into(&[], &[], &mut view, &records, &mut traced, Some(&mut undos));
+            let folded = self.fold_into(&[], &[], &mut view, &records, &mut traced);
             drop(records);
             self.view = view;
-            self.undos = undos;
             self.stale |= folded.is_err();
             folded?;
             self.folds.records += count;
             self.folds.rebuilt += 1;
-            for (_, at, doc) in &traced.docs {
+            for (dot, at, doc) in &traced.docs {
                 let doc = (*at, *doc);
+                if let Read::Item(id) = doc.1
+                    && let Some(rank) = self.pending(*dot).map(|record| self.rank(record))
+                {
+                    joins.wrote(*at, id, rank, &mut seeds);
+                }
                 if !self.itemwise(doc.0, &doc.1) && !docs.contains(&doc) && self.readers.read(&doc)
                 {
                     docs.insert(doc);
@@ -288,12 +281,64 @@ impl Containers {
         }
     }
 
+    /// Record `dot` joins the closure: what it read leaves the index and seeds the documents it
+    /// read, and each entry it wrote may lower that entry's least writer ([`Joins::wrote`]).
+    fn join(
+        &mut self,
+        dot: Dot,
+        docs: &mut FxHashSet<(usize, Read)>,
+        seeds: &mut Vec<(usize, Read)>,
+        joins: &mut Joins,
+    ) {
+        let rank = self.pending(dot).map(|record| self.rank(record));
+        for read in self.unnote(dot) {
+            if let (Read::Item(id), Some(rank)) = (read.1, rank) {
+                joins.wrote(read.0, id, rank, seeds);
+            }
+            if !self.itemwise(read.0, &read.1) && docs.insert(read) {
+                seeds.push(read);
+            }
+        }
+    }
+
+    /// docs/spec/sync/peers.yaml, Placed (flat-tree.md §4.3): the records an entry `id` of
+    /// container `at` joins, one a landing left as the head holds it: its pending writers, and its
+    /// readers ranked from its least writer, those below having read the head's entry, which
+    /// stands; none where no record writes it. Taken again from a lower least writer, it
+    /// answers only the readers between.
+    fn entry_readers(
+        &self,
+        at: usize,
+        id: ItemId,
+        doc: &(usize, Read),
+        joins: &mut Joins,
+    ) -> Vec<Dot> {
+        let written = self.fine.writers(at, &id).next().map(|(rank, _)| rank);
+        let low = [written, joins.lows.get(&(at, id)).copied()]
+            .into_iter()
+            .flatten()
+            .min();
+        let Some(low) = low else {
+            return Vec::new();
+        };
+        let high = joins.taken.insert((at, id), low);
+        if high.is_some_and(|high| high <= low) {
+            return Vec::new();
+        }
+        self.fine
+            .writers(at, &id)
+            .map(|(_, dot)| dot)
+            .chain(self.readers.above(doc, low, high))
+            .collect()
+    }
+
     /// Document `doc` of container `at` in the view put back to the head's: an index entry to the
     /// head's entry for its item, in the view's index chunk that holds it.
     pub(super) fn unfold(&mut self, at: usize, doc: Read) -> Result<(), StorageError> {
         let (Some(view), Some(head)) = (self.view.get_mut(at), self.head.get(at)) else {
             return Err(lost("container"));
         };
+        self.shifted.set(true);
         match doc {
             Read::Chunk(inc) => drop(view.chunks.remove(&inc)),
             Read::Ids(number) => drop(view.ids.remove(&number)),
@@ -370,8 +415,17 @@ impl Containers {
     /// read or a jump replaced that they leave as the head holds it now, which no pending record
     /// before one of them read, stands in the view as it is (every pending record that read it
     /// folded after them already); any other folds again. An index is compared entry by entry,
-    /// and the view's index chunks a jump replaced are cut again at the head's.
+    /// and the view's index chunks a jump replaced are cut again at the head's. With no jump and
+    /// no record left since, nothing moved, and it touches nothing.
     pub(super) fn land(&mut self) -> Result<(), StorageError> {
+        if self.landed.is_empty()
+            && self.replaced.is_empty()
+            && self.added.is_empty()
+            && self.retired.is_empty()
+            && self.was.iter().all(Option::is_none)
+        {
+            return Ok(());
+        }
         let was = std::mem::replace(&mut self.was, vec![None; self.head.len()]);
         let landed = std::mem::take(&mut self.landed);
         let leaving = !landed.is_empty();
@@ -381,11 +435,11 @@ impl Containers {
             .iter()
             .map(|before| before.clone().unwrap_or_default())
             .collect();
-        let mut records: Vec<&Draft> = landed.iter().collect();
+        let mut records: Vec<&Draft> = landed.iter().map(|record| &**record).collect();
         records.sort_by_key(|record| self.rank(record));
         let mut traced = Traces::default();
         if !records.is_empty() {
-            self.fold_into(&was, &[], &mut over, &records, &mut traced, None)?;
+            self.fold_into(&was, &[], &mut over, &records, &mut traced)?;
             self.folds.records += records.len() as u64;
         }
         let moved = self.items_changed(&was, &over, &replaced)?;
@@ -460,5 +514,26 @@ impl Containers {
         }
         self.folds.widest = self.folds.widest.max(self.readers.widest());
         Ok(())
+    }
+}
+
+/// What a closure knows of the entries it joins through (flat-tree.md §4.3): the least rank of a
+/// joined record's write of each entry, and the least writer each entry's readers were taken
+/// from.
+#[derive(Default)]
+struct Joins {
+    lows: FxHashMap<(usize, ItemId), Rank>,
+    taken: FxHashMap<(usize, ItemId), Rank>,
+}
+
+impl Joins {
+    /// A record ranked `rank` wrote entry `id` of container `at`: below the least writer the
+    /// entry's readers were taken from, the entry seeds again, so the readers between join.
+    fn wrote(&mut self, at: usize, id: ItemId, rank: Rank, seeds: &mut Vec<(usize, Read)>) {
+        let low = self.lows.entry((at, id)).or_insert(rank);
+        *low = (*low).min(rank);
+        if self.taken.get(&(at, id)).is_some_and(|taken| rank < *taken) {
+            seeds.push((at, Read::Entry(id)));
+        }
     }
 }

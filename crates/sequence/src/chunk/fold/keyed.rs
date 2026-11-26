@@ -3,16 +3,15 @@
 
 use std::sync::Arc;
 
-use rustc_hash::FxHashSet;
 use value::Value;
 
 use crate::error::Error;
 
 use super::super::directory::Seats;
-use super::super::keyed::{Act, Plan, Shelf, Slots, Stood, plan};
+use super::super::keyed::{Act, Plan, Shelf, Slots, plan};
 use super::super::op::Op;
 use super::super::rank::Rank;
-use super::{Bound, Doc, Fold, Inc, Touch, unkinded};
+use super::{Bound, Doc, Fold, Inc, Touch, Touched, unkinded};
 
 #[cold]
 #[optimize(size)]
@@ -30,26 +29,20 @@ fn unsummed() -> Error {
 
 impl Fold<'_> {
     /// One keyed op in commit order, a framed one where its rank stands over the floors it meets
-    /// (docs/spec/fields/conflicts.yaml, Framed). While a record is journaled, the entries the op
-    /// changes are kept as they stood: what takes a keyed container back over the op.
+    /// (docs/spec/fields/conflicts.yaml, Framed).
     pub(super) fn entry_op(&mut self, op: &Op) -> Result<(), Error> {
         let Op::Keyed { path, edit } = op else {
             return Err(unkinded(self.content));
         };
         let plan = plan(&self.kind, path, edit)?;
         let rank = self.rank.map(|rank| rank.at(self.op));
-        let keeping = self.journal.is_some();
-        let mut stood: Vec<Stood> = Vec::new();
-        let mut docs = FxHashSet::default();
+        let mut docs = Touched::default();
         let admitted = match &rank {
             Some(rank) => self.admitted(&plan, rank, &mut docs)?,
             None => true,
         };
         if admitted {
-            self.act(plan, rank, keeping.then_some(&mut stood), &mut docs)?;
-        }
-        if let Some(journal) = self.journal.as_mut() {
-            journal.stood.push(stood);
+            self.act(plan, rank, &mut docs)?;
         }
         self.tally(docs);
         Ok(())
@@ -61,7 +54,7 @@ impl Fold<'_> {
         &mut self,
         plan: &Plan<'_>,
         rank: &Rank,
-        docs: &mut FxHashSet<Doc>,
+        docs: &mut Touched,
     ) -> Result<bool, Error> {
         for (name, _) in &plan.heads {
             let slots = self.file(name, docs)?;
@@ -82,24 +75,13 @@ impl Fold<'_> {
             .is_none_or(|slot| rank.admits(slot.floor.as_ref())))
     }
 
-    fn act(
-        &mut self,
-        plan: Plan<'_>,
-        rank: Option<Rank>,
-        mut stood: Option<&mut Vec<Stood>>,
-        docs: &mut FxHashSet<Doc>,
-    ) -> Result<(), Error> {
+    fn act(&mut self, plan: Plan<'_>, rank: Option<Rank>, docs: &mut Touched) -> Result<(), Error> {
         for (name, head) in plan.heads {
             self.trace_name(&name, Touch::Read);
             let number = self.directory.find(&name)?;
             let slots = self.load_slots(number, docs)?;
-            if slots.get(&name).is_none() {
-                if let Some(stood) = stood.as_deref_mut() {
-                    stood.push((Arc::clone(&name), slots.slot(&name).cloned()));
-                }
-                if slots.reach(name, head) {
-                    self.restocked.insert(number);
-                }
+            if slots.get(&name).is_none() && slots.reach(name, head) {
+                self.restocked.insert(number);
             }
         }
         match plan.act {
@@ -107,9 +89,6 @@ impl Fold<'_> {
                 self.trace_name(&name, Touch::Put);
                 let number = self.directory.find(&name)?;
                 let slots = self.load_slots(number, docs)?;
-                if let Some(stood) = stood.as_deref_mut() {
-                    stood.push((Arc::clone(&name), slots.slot(&name).cloned()));
-                }
                 if slots.put(name, value.clone(), rank) {
                     self.restocked.insert(number);
                 }
@@ -124,9 +103,6 @@ impl Fold<'_> {
                     Some(_) => return Err(unsummed()),
                 };
                 let sum = held.checked_add(difference).ok_or_else(unsummed)?;
-                if let Some(stood) = stood.as_deref_mut() {
-                    stood.push((Arc::clone(&name), slots.slot(&name).cloned()));
-                }
                 if slots.sum(name, sum) {
                     self.restocked.insert(number);
                 }
@@ -135,14 +111,11 @@ impl Fold<'_> {
                 self.trace_name(&name, Touch::Put);
                 let number = self.directory.find(&name)?;
                 let slots = self.load_slots(number, docs)?;
-                if let Some(stood) = stood.as_deref_mut() {
-                    stood.push((Arc::clone(&name), slots.slot(&name).cloned()));
-                }
                 if slots.take(&name, rank) {
                     self.restocked.insert(number);
                 }
             }
-            Act::Strip(prefix) => self.strip(prefix, rank, stood, docs)?,
+            Act::Strip(prefix) => self.strip(prefix, rank, docs)?,
             Act::None => {}
         }
         Ok(())
@@ -156,34 +129,16 @@ impl Fold<'_> {
         &mut self,
         prefix: Arc<[u8]>,
         rank: Option<Rank>,
-        mut stood: Option<&mut Vec<Stood>>,
-        docs: &mut FxHashSet<Doc>,
+        docs: &mut Touched,
     ) -> Result<(), Error> {
         self.trace(Doc::Scan);
         let first = self.directory.find(&prefix)?;
         let head = self.load_slots(first, docs)?.get(&prefix).cloned();
-        if let Some(stood) = stood.as_deref_mut()
-            && self.load_slots(first, docs)?.slot(&prefix).is_none()
-        {
-            stood.push((Arc::clone(&prefix), None));
-        }
         let mut standing = 0;
         let mut above = Vec::new();
         let mut number = first;
         loop {
             let slots = self.load_slots(number, docs)?;
-            if let Some(stood) = stood.as_deref_mut() {
-                let from = slots.entries.partition_point(|slot| *slot.name < *prefix);
-                stood.extend(
-                    slots
-                        .entries
-                        .get(from..)
-                        .unwrap_or_default()
-                        .iter()
-                        .take_while(|slot| slot.name.starts_with(&prefix))
-                        .map(|slot| (Arc::clone(&slot.name), Some(slot.clone()))),
-                );
-            }
             let (taken, left) = slots.strip(&prefix, rank.as_ref(), &mut above);
             if taken > 0 {
                 self.restocked.insert(number);
@@ -207,12 +162,12 @@ impl Fold<'_> {
     }
 
     /// The chunk that holds `name`, read once a fold.
-    fn file(&mut self, name: &[u8], docs: &mut FxHashSet<Doc>) -> Result<&mut Slots, Error> {
+    fn file(&mut self, name: &[u8], docs: &mut Touched) -> Result<&mut Slots, Error> {
         let number = self.directory.find(name)?;
         self.load_slots(number, docs)
     }
 
-    fn load_slots(&mut self, number: Inc, docs: &mut FxHashSet<Doc>) -> Result<&mut Slots, Error> {
+    fn load_slots(&mut self, number: Inc, docs: &mut Touched) -> Result<&mut Slots, Error> {
         docs.insert(Doc::Slots(number));
         self.trace(Doc::Slots(number));
         if !self.slots.contains_key(&number) {

@@ -7,7 +7,7 @@ use super::super::text::{Seg, Span};
 use crate::error::Error;
 use rustc_hash::FxHashSet;
 
-use super::{Content, Doc, Fold, inc_of, unbuilt, unkeyed, unkinded, unmarked, unread};
+use super::{Content, Doc, Fold, Touched, inc_of, unbuilt, unkeyed, unkinded, unmarked, unread};
 
 impl Fold<'_> {
     /// One op of a record by a call whose table `names` gives each place its index, in commit order; a tree's folds by its
@@ -38,7 +38,6 @@ impl Fold<'_> {
                         let (part, after) = from.split_at(cut);
                         from = after;
                         self.held(&piece.run)?;
-                        self.journal_chunk(&piece.run)?;
                         let chunk = self.held.get_mut(&inc_of(&piece.run)?);
                         let seg = Seg::new(piece.run, piece.off, part.to_owned());
                         if let Some(chunk) = chunk {
@@ -54,7 +53,6 @@ impl Fold<'_> {
                 for span in spans {
                     for piece in self.current(span, names)? {
                         self.held(&piece.run)?;
-                        self.journal_chunk(&piece.run)?;
                         if let Some(chunk) = self.held.get_mut(&inc_of(&piece.run)?) {
                             self.walked += chunk.strike(&self.router, &piece)?;
                         }
@@ -69,7 +67,6 @@ impl Fold<'_> {
                 for span in spans {
                     for piece in self.current(span, names)? {
                         self.held(&piece.run)?;
-                        self.journal_chunk(&piece.run)?;
                         if let Some(chunk) = self.held.get_mut(&inc_of(&piece.run)?) {
                             self.walked +=
                                 chunk.paint(&self.router, &piece, key, value.as_ref())?;
@@ -86,7 +83,6 @@ impl Fold<'_> {
                     let writer = author(&resolve(&span.run, names)?);
                     for piece in self.current(span, names)? {
                         self.held(&piece.run)?;
-                        self.journal_chunk(&piece.run)?;
                         let Some(chunk) = self.held.get_mut(&inc_of(&piece.run)?) else {
                             continue;
                         };
@@ -119,7 +115,7 @@ impl Fold<'_> {
         &mut self,
         id: &ItemId,
         then: Then,
-        docs: &mut FxHashSet<Doc>,
+        docs: &mut Touched,
     ) -> Result<(), Error> {
         let rank = match then {
             Then::Drop => None,
@@ -161,7 +157,7 @@ impl Fold<'_> {
         span: &Span,
         parent: Hung,
         names: &[u32],
-        docs: &mut FxHashSet<Doc>,
+        docs: &mut Touched,
     ) -> Result<(), Error> {
         let mut to = self.translate(span, names, docs)?;
         let (Some(to), true) = (to.pop(), to.is_empty()) else {
@@ -184,7 +180,7 @@ impl Fold<'_> {
         &mut self,
         span: &Span,
         names: &[u32],
-        docs: &mut FxHashSet<Doc>,
+        docs: &mut Touched,
     ) -> Result<Vec<Span>, Error> {
         let span = Span {
             run: resolve(&span.run, names)?,
@@ -201,11 +197,7 @@ impl Fold<'_> {
     }
 
     /// The index chunk that holds `id`'s entry, read once a fold, marked to be written again.
-    pub(super) fn entry(
-        &mut self,
-        id: &ItemId,
-        docs: &mut FxHashSet<Doc>,
-    ) -> Result<&mut Ids, Error> {
+    pub(super) fn entry(&mut self, id: &ItemId, docs: &mut Touched) -> Result<&mut Ids, Error> {
         let number = self.index.find(id)?;
         self.changed.insert(number);
         self.shelf(id, docs)?;
@@ -217,11 +209,7 @@ impl Fold<'_> {
         Ok(ids)
     }
 
-    pub(super) fn shelf(
-        &mut self,
-        id: &ItemId,
-        docs: &mut FxHashSet<Doc>,
-    ) -> Result<&mut Ids, Error> {
+    pub(super) fn shelf(&mut self, id: &ItemId, docs: &mut Touched) -> Result<&mut Ids, Error> {
         let number = self.index.find(id)?;
         docs.insert(Doc::Ids(number));
         self.trace(Doc::Entry(*id));
@@ -246,7 +234,7 @@ impl Fold<'_> {
     pub(super) fn locate(
         &mut self,
         id: &ItemId,
-        docs: &mut FxHashSet<Doc>,
+        docs: &mut Touched,
     ) -> Result<Option<Span>, Error> {
         let Some(placed) = self.shelf(id, docs)?.get(id).cloned() else {
             return Ok(None);
@@ -284,7 +272,7 @@ impl Fold<'_> {
         id: &ItemId,
         span: &Span,
         names: &[u32],
-        docs: &mut FxHashSet<Doc>,
+        docs: &mut Touched,
     ) -> Result<bool, Error> {
         let rank = self.rank.map(|rank| rank.at(self.op));
         if let Some(key) = self.locate(id, docs)? {

@@ -23,7 +23,7 @@ use super::codec::Chunk;
 use super::directory::Seats;
 use super::items::{Ids, Index, Item, ItemId, Items, Shelf};
 use super::key::{El, Inc, Key, Run};
-use super::keyed::{Directory, Edit, Slots, Stood};
+use super::keyed::{Directory, Edit, Slots};
 use super::list::{self, Identity};
 use super::map::{Map, Maps, Moved};
 use super::marks::{self, Frame, Marks, Shown, Stretch};
@@ -279,6 +279,33 @@ pub enum Doc {
     Scan,
 }
 
+/// The documents one op read, which only a bench's counts read: the shipped fold keeps none, so
+/// an op allocates nothing to name them.
+#[derive(Default)]
+pub(crate) struct Touched {
+    #[cfg(feature = "bench")]
+    docs: FxHashSet<Doc>,
+}
+
+impl Touched {
+    pub(crate) fn insert(&mut self, doc: Doc) {
+        #[cfg(feature = "bench")]
+        self.docs.insert(doc);
+        #[cfg(not(feature = "bench"))]
+        let _ = (self, doc);
+    }
+
+    #[cfg(feature = "bench")]
+    pub(crate) fn len(&self) -> usize {
+        self.docs.len()
+    }
+
+    #[cfg(feature = "bench")]
+    pub(crate) fn into_docs(self) -> FxHashSet<Doc> {
+        self.docs
+    }
+}
+
 /// The names of keyed chunks that ops touched, by their exact bytes. A name is one shared block,
 /// which the index of pending reads keeps as its key, so a name is never copied again.
 #[derive(Debug, Default)]
@@ -405,30 +432,6 @@ pub struct Folded {
     pub met: usize,
 }
 
-/// An item as a fold holds it: its key, its value and a tree node's parent.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Standing {
-    pub key: Span,
-    pub item: Item,
-    pub parent: Option<ItemId>,
-}
-
-/// What takes a journaled record back: a text's chunks, a keyed container's steps.
-#[derive(Default)]
-pub struct Returned {
-    pub chunks: Vec<Chunk>,
-    pub steps: Vec<Vec<Stood>>,
-}
-
-/// What a journaled record changed, as it stood before.
-#[derive(Default)]
-struct Journal {
-    /// A text's chunks as they stood before the record first changed each.
-    chunks: FxHashMap<Inc, Chunk>,
-    /// A keyed container's entries each op replaced or removed, as they stood, an op to a step.
-    stood: Vec<Vec<Stood>>,
-}
-
 pub struct Fold<'a> {
     content: Content,
     router: Router,
@@ -446,9 +449,14 @@ pub struct Fold<'a> {
     changed: FxHashSet<Inc>,
     documents: usize,
     parts: [usize; 3],
-    journal: Option<Journal>,
     cycles: usize,
     climbed: usize,
+    /// The tree's nodes this record's climbs found standing, each with every node above it
+    /// (flat-tree.md §2.4): a climb stops at one, so a record's ops cost the ancestors it reads
+    /// once, not once an op. A prune empties it, and so does the next record, whose reads its own
+    /// climbs trace.
+    owned: FxHashSet<ItemId>,
+    path: Vec<ItemId>,
     /// A keyed container's kind, its directory, the chunks the fold read in the order it read them
     /// and those an op changed.
     kind: Kind,
@@ -501,9 +509,10 @@ impl<'a> Fold<'a> {
             changed: FxHashSet::default(),
             documents: 0,
             parts: [0; 3],
-            journal: None,
             cycles: 0,
             climbed: 0,
+            owned: FxHashSet::default(),
+            path: Vec::new(),
             kind: Kind::Cell,
             directory: Directory::default(),
             slots: FxHashMap::default(),
@@ -683,6 +692,10 @@ pub(super) fn shelve(
                 .kept
                 .partition_point(|kept| kept.id.order(&first) == std::cmp::Ordering::Less);
             let late = ids.kept.split_off(cut);
+            let cut = ids
+                .sets
+                .partition_point(|set| set.id.order(&first) == std::cmp::Ordering::Less);
+            let assigned = ids.sets.split_off(cut);
             *next += 1;
             seats.split(
                 number,
@@ -699,6 +712,7 @@ pub(super) fn shelve(
             let mut made = Ids::new(*next, Vec::new());
             made.entries = half;
             made.kept = late;
+            made.sets = assigned;
             held.insert(*next, made);
             held.insert(number, ids);
             continue;
@@ -1295,30 +1309,23 @@ fn text_diff(
     counter: &mut i64,
     router: &Router,
 ) -> Result<(Vec<Op>, Frame), Error> {
-    let old: Vec<char> = view.render().chars().collect();
-    let new: Vec<char> = written.chars().collect();
-    let prefix = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
-    let suffix = old
-        .iter()
-        .rev()
-        .zip(new.iter().rev())
-        .take(old.len().min(new.len()) - prefix)
-        .take_while(|(a, b)| a == b)
-        .count();
+    let (prefix, before) = common_prefix(view, written);
+    let old = view.chars();
+    let new = written.chars().count();
+    let (suffix, after) = common_suffix(view, written, old.min(new) - prefix);
     let mut ops = Vec::new();
-    let spans = view.spans(prefix, old.len() - suffix);
+    let spans = view.spans(prefix, old - suffix);
     if !spans.is_empty() {
         ops.push(Op::Delete { spans });
     }
-    let middle: String = new
-        .get(prefix..new.len() - suffix)
+    let middle = written
+        .get(before..written.len() - after)
         .unwrap_or_default()
-        .iter()
-        .collect();
+        .to_owned();
     let mut inserted = None;
     if !middle.is_empty() {
         let left = prefix.checked_sub(1).and_then(|index| view.at(index));
-        let right = view.at(old.len() - suffix);
+        let right = view.at(old - suffix);
         let left_key = left.as_ref().map(|span| Key::char(&span.run, span.off));
         let right_key = right.as_ref().map(|span| Key::char(&span.run, span.off));
         let len = middle.chars().count();
@@ -1339,9 +1346,77 @@ fn text_diff(
     }
     let frame = Frame {
         prefix,
-        kept: old.len() - suffix,
-        chars: new.len(),
+        kept: old - suffix,
+        chars: new,
         inserted,
     };
     Ok((ops, frame))
+}
+
+/// The chars and bytes `view` and `written` share from their start, compared byte-wise a segment
+/// at a time against `written`, backed off to a char boundary: equal bytes up to a boundary are
+/// equal chars, and nothing renders the view or collects either text.
+fn common_prefix(view: &Text, written: &str) -> (usize, usize) {
+    let (mut chars, mut bytes) = (0, 0);
+    let rest = written.as_bytes();
+    for seg in &view.segs {
+        let ahead = rest.get(bytes..).unwrap_or_default();
+        let mut same = seg
+            .text
+            .bytes()
+            .zip(ahead)
+            .take_while(|(a, b)| a == *b)
+            .count();
+        if same == seg.text.len() {
+            chars += seg.len;
+            bytes += same;
+            continue;
+        }
+        while !seg.text.is_char_boundary(same) {
+            same -= 1;
+        }
+        chars += seg.text.get(..same).unwrap_or_default().chars().count();
+        bytes += same;
+        break;
+    }
+    (chars, bytes)
+}
+
+/// The chars and bytes `view` and `written` share at their end, at most `most` chars, compared as
+/// [`common_prefix`] compares from the end.
+fn common_suffix(view: &Text, written: &str, most: usize) -> (usize, usize) {
+    let (mut chars, mut bytes) = (0, 0);
+    let rest = written.as_bytes();
+    for seg in view.segs.iter().rev() {
+        let behind = rest.get(..rest.len() - bytes).unwrap_or_default();
+        let mut same = seg
+            .text
+            .bytes()
+            .rev()
+            .zip(behind.iter().rev())
+            .take_while(|(a, b)| a == *b)
+            .count();
+        let whole = same == seg.text.len();
+        while !seg.text.is_char_boundary(seg.text.len() - same) {
+            same -= 1;
+        }
+        let tail = seg.text.get(seg.text.len() - same..).unwrap_or_default();
+        let n = if whole { seg.len } else { tail.chars().count() };
+        if chars + n >= most {
+            let take = most - chars;
+            let cut = tail
+                .char_indices()
+                .rev()
+                .nth(take.wrapping_sub(1))
+                .map_or(tail.len(), |(at, _)| at);
+            let kept = if take == 0 { 0 } else { tail.len() - cut };
+            return (most, bytes + kept);
+        }
+        chars += n;
+        bytes += same;
+        if !whole {
+            break;
+        }
+    }
+    (chars, bytes)
 }

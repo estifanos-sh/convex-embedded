@@ -6,11 +6,11 @@ use super::super::op::Op;
 use super::super::router::Entry;
 use super::super::text::{Seg, Span, count};
 use crate::error::Error;
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 use value::Value;
 
 use super::{
-    Bound, Doc, Fold, Folded, Unchanged, inc_of, rekey, shelve, unkeyed, unkinded, unread,
+    Bound, Doc, Fold, Folded, Touched, Unchanged, inc_of, rekey, shelve, unkeyed, unkinded, unread,
 };
 
 impl Fold<'_> {
@@ -25,7 +25,7 @@ impl Fold<'_> {
         items: &[Item],
         names: &[u32],
         node: Option<&Node>,
-        docs: &mut FxHashSet<Doc>,
+        docs: &mut Touched,
     ) -> Result<Vec<ItemId>, Error> {
         let mut out = Vec::new();
         let mut items = items.iter();
@@ -97,7 +97,7 @@ impl Fold<'_> {
         off: i64,
         items: Vec<Item>,
         node: Option<&Node>,
-        docs: &mut FxHashSet<Doc>,
+        docs: &mut Touched,
         out: &mut Vec<ItemId>,
     ) -> Result<bool, Error> {
         if items.is_empty() {
@@ -162,7 +162,7 @@ impl Fold<'_> {
         parent: Hung,
         home: (&Run, i64),
         node: Option<&Node>,
-        docs: &mut FxHashSet<Doc>,
+        docs: &mut Touched,
         out: &mut Vec<ItemId>,
     ) -> Result<(), Error> {
         let span = Span {
@@ -205,7 +205,7 @@ impl Fold<'_> {
     }
 
     pub(super) fn list(&mut self, op: &Op, names: &[u32]) -> Result<(), Error> {
-        let mut docs = FxHashSet::default();
+        let mut docs = Touched::default();
         match op {
             Op::Put { spans, items } => {
                 self.put(spans, items, names, None, &mut docs)?;
@@ -259,15 +259,27 @@ impl Fold<'_> {
     }
 
     /// One key of `id`'s item assigned `value`, or unset when there is none, when the list holds
-    /// it.
+    /// it and a framed set's rank stands past the floor at that key, which only its principal's
+    /// framed sets move (docs/spec/fields/merge.yaml, Last).
     pub(super) fn assign(
         &mut self,
         id: &ItemId,
         key: &str,
         value: Option<&Value>,
-        docs: &mut FxHashSet<Doc>,
+        docs: &mut Touched,
     ) -> Result<(), Error> {
         if let Some(at) = self.locate(id, docs)? {
+            let rank = self.rank.map(|rank| rank.at(self.op));
+            let floor = match rank {
+                Some(_) => self.entry(id, docs)?.assigned(id, key).copied(),
+                None => None,
+            };
+            if rank.is_some_and(|rank| !rank.admits(floor.as_ref())) {
+                return Ok(());
+            }
+            if let Some(rank) = rank.filter(|rank| rank.moves(floor.as_ref())) {
+                self.entry(id, docs)?.assign(*id, key, rank);
+            }
             let chunk = self.held.get_mut(&inc_of(&at.run)?).ok_or_else(unread)?;
             if let Some(item) = chunk.item(&self.router, &at)? {
                 let Value::Object(object) = &mut item.value else {
@@ -287,19 +299,24 @@ impl Fold<'_> {
     }
 
     /// The documents one op read: the router and every document in `docs`.
-    pub(super) fn tally(&mut self, docs: FxHashSet<Doc>) {
-        self.documents += docs.len() + 1;
-        for doc in docs {
-            let part = match doc {
-                Doc::Ids(_) | Doc::Entry(_) => 0,
-                Doc::Chunk(_) | Doc::Slots(_) => 1,
-                Doc::Map(_) => 2,
-                Doc::Scan | Doc::Item(_) => continue,
-            };
-            if let Some(count) = self.parts.get_mut(part) {
-                *count += 1;
+    pub(super) fn tally(&mut self, docs: Touched) {
+        #[cfg(feature = "bench")]
+        {
+            self.documents += docs.len() + 1;
+            for doc in docs.into_docs() {
+                let part = match doc {
+                    Doc::Ids(_) | Doc::Entry(_) => 0,
+                    Doc::Chunk(_) | Doc::Slots(_) => 1,
+                    Doc::Map(_) => 2,
+                    Doc::Scan | Doc::Item(_) => continue,
+                };
+                if let Some(count) = self.parts.get_mut(part) {
+                    *count += 1;
+                }
             }
         }
+        #[cfg(not(feature = "bench"))]
+        let _ = (self, docs);
     }
 
     /// Writes every chunk the fold touched, re-keying one past `bound`; new incarnations count

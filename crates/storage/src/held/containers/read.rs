@@ -99,6 +99,14 @@ impl Containers {
         Ok(())
     }
 
+    /// Whether its view moved since this last answered, once what moved under it folds again: a
+    /// fold wrote it, or a document of it went back to the head's. A landing moves the head,
+    /// which its sequence shows.
+    pub fn moved(&mut self) -> Result<bool, StorageError> {
+        self.fresh()?;
+        Ok(self.shifted.take())
+    }
+
     /// The field's plain value as the device shows it: head ⊕ pending.
     pub fn read(&mut self) -> Result<Value, StorageError> {
         self.fresh()?;
@@ -149,14 +157,14 @@ impl Containers {
         let mut seen: Vec<&Draft> = self
             .retained
             .range(version + 1..)
-            .flat_map(|(_, landing)| landing.folded.iter())
+            .flat_map(|(_, landing)| landing.folded.iter().map(|record| &**record))
             .chain(self.records.values())
             .chain(self.foreign.values().filter(|record| !record.hidden))
             .filter(|record| Self::sees(version, client, record.client, record.sequence))
             .collect();
         seen.sort_by_key(|record| self.rank(record));
         seen.insert(0, &undone);
-        self.fold_into(&[], &[], &mut over, &seen, &mut Traces::default(), None)?;
+        self.fold_into(&[], &[], &mut over, &seen, &mut Traces::default())?;
         Ok(over)
     }
 
@@ -224,14 +232,7 @@ impl Containers {
     #[cfg(feature = "bench")]
     pub fn refolded(&self) -> Result<(Value, usize), StorageError> {
         let mut over = vec![Docs::default(); self.head.len()];
-        self.fold_into(
-            &[],
-            &[],
-            &mut over,
-            &self.ranked(),
-            &mut Traces::default(),
-            None,
-        )?;
+        self.fold_into(&[], &[], &mut over, &self.ranked(), &mut Traces::default())?;
         let (shown, again) = (self.shown(&self.view), self.shown(&over));
         let mut apart = 0;
         for (at, content) in self.contents.iter().enumerate() {

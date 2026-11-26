@@ -7,10 +7,9 @@
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use sequence::chunk::codec::Chunk;
-use sequence::chunk::fold::{Content, Fold, Standing};
-use sequence::chunk::items::{Item, ItemId, Kept, Placed};
+use sequence::chunk::fold::Content;
+use sequence::chunk::items::{Item, ItemId, Placed};
 use sequence::chunk::key::{Inc, Run};
-use sequence::chunk::keyed::Stood;
 use sequence::chunk::op::Op;
 use sequence::chunk::text::{Seg, Span, count};
 use value::Value;
@@ -321,148 +320,6 @@ fn sets(item: &Item, now: &Value, ops: &mut Vec<Op>) {
                 key: (*key).to_owned(),
                 value: None,
             });
-        }
-    }
-}
-
-/// What takes a view back over one pending record's fold in one container, each as it stood
-/// before the record: a list's or a tree's ops and what it kept for each item's put, a keyed
-/// container's entries each op changed, a text's chunks (docs/spec/sync/peers.yaml, Placed).
-#[derive(Clone, Debug, Default)]
-pub(super) struct Undo {
-    pub ops: Vec<Op>,
-    pub kept: Vec<(ItemId, Option<Kept>)>,
-    pub steps: Vec<Vec<Stood>>,
-    pub chunks: Vec<Chunk>,
-}
-
-/// One record's `ops` in a container of `content`, folded by `fold` under `names`: its refusal,
-/// and what takes the fold back over it. What it costs is what the record names: each item it
-/// puts, drops, moves or sets read before and after, each keyed entry before; a text's changed
-/// chunks.
-pub(super) fn folded(
-    fold: &mut Fold<'_>,
-    content: Content,
-    ops: &[Op],
-    names: &[u32],
-) -> Result<(Option<sequence::Error>, Undo), sequence::Error> {
-    let mut undo = Undo::default();
-    match content {
-        Content::Keyed => {
-            let (refused, returned) = fold.journaled(ops, names)?;
-            if refused.is_none() {
-                undo.steps = returned.steps;
-            }
-            Ok((refused, undo))
-        }
-        Content::List | Content::Tree => {
-            let mut ids = Vec::new();
-            for op in ops {
-                named(op, names, &mut ids)?;
-            }
-            let mut seen = FxHashSet::default();
-            ids.retain(|id| seen.insert(*id));
-            let mut was = Vec::with_capacity(ids.len());
-            for id in &ids {
-                was.push(fold.found(id)?);
-            }
-            let refused = fold.record(ops, names)?;
-            if refused.is_some() {
-                return Ok((refused, undo));
-            }
-            let tree = content == Content::Tree;
-            for (id, (before, kept)) in ids.iter().zip(was).rev() {
-                let (here, holds) = fold.present(id)?;
-                let now = match before {
-                    Some(_) if here => fold.found(id)?.0,
-                    _ => None,
-                };
-                reverted(
-                    tree,
-                    *id,
-                    before.as_ref(),
-                    now.as_ref(),
-                    here,
-                    &mut undo.ops,
-                );
-                if kept != holds {
-                    undo.kept.push((*id, kept));
-                }
-            }
-            Ok((None, undo))
-        }
-        Content::Text | Content::Marks => {
-            let (refused, returned) = fold.journaled(ops, names)?;
-            if refused.is_none() {
-                undo.chunks = returned.chunks;
-            }
-            Ok((refused, undo))
-        }
-    }
-}
-
-/// The items `op` names, resolved under `names`, in the order it names them.
-fn named(op: &Op, names: &[u32], out: &mut Vec<ItemId>) -> Result<(), sequence::Error> {
-    match op {
-        Op::Put { items, .. } | Op::Nest { items, .. } => {
-            for item in items {
-                out.push(item.id.resolved(names)?);
-            }
-        }
-        Op::Drop { id } | Op::Move { id, .. } | Op::Set { id, .. } | Op::Hang { id, .. } => {
-            out.push(id.resolved(names)?);
-        }
-        Op::Ahead(inner) => named(inner, names, out)?,
-        Op::Insert { .. } | Op::Delete { .. } | Op::Mark { .. } | Op::Keyed { .. } => {}
-    }
-    Ok(())
-}
-
-/// The ops that take item `id` back from `now` to `was`: dropped where it was not, put back
-/// where it was, moved back and its keys set back where both hold it.
-fn reverted(
-    tree: bool,
-    id: ItemId,
-    was: Option<&Standing>,
-    now: Option<&Standing>,
-    here: bool,
-    ops: &mut Vec<Op>,
-) {
-    match (was, now) {
-        (None, _) => {
-            if here {
-                ops.push(Op::Drop { id });
-            }
-        }
-        (Some(was), None) => {
-            let items = vec![was.item.clone()];
-            let spans = vec![was.key.clone()];
-            ops.push(if tree {
-                Op::Nest {
-                    parent: was.parent,
-                    spans,
-                    items,
-                }
-            } else {
-                Op::Put { spans, items }
-            });
-        }
-        (Some(was), Some(now)) => {
-            if was.key != now.key || was.parent != now.parent {
-                ops.push(if tree {
-                    Op::Hang {
-                        id,
-                        parent: was.parent,
-                        span: was.key.clone(),
-                    }
-                } else {
-                    Op::Move {
-                        id,
-                        span: was.key.clone(),
-                    }
-                });
-            }
-            sets(&was.item, &now.item.value, ops);
         }
     }
 }

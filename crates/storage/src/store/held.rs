@@ -134,35 +134,33 @@ impl Holds {
         Ok(())
     }
 
-    /// The sequence and view of each of the fields `names` the store holds.
-    fn states(&mut self, names: &[String]) -> Result<BTreeMap<String, (u64, Value)>, StorageError> {
+    /// The sequence of each of the fields `names` the store holds, each one's moved view
+    /// answered so that what moves after shows.
+    fn states(&mut self, names: &[String]) -> Result<BTreeMap<String, u64>, StorageError> {
         let mut states = BTreeMap::new();
         for name in names {
             if let Some(field) = self.fields.get_mut(name) {
-                states.insert(name.clone(), (field.sequence(), field.read()?));
+                field.moved()?;
+                states.insert(name.clone(), field.sequence());
             }
         }
         Ok(states)
     }
 
-    /// Each of the fields `before` names whose view moved since, with where it renders and its
-    /// view now.
-    fn moved(
-        &mut self,
-        before: &BTreeMap<String, (u64, Value)>,
-    ) -> Result<Vec<Moved>, StorageError> {
+    /// Each of the fields `before` names whose head or view moved since, with where it renders
+    /// and its view now: one render of each that moved, none of any other.
+    fn moved(&mut self, before: &BTreeMap<String, u64>) -> Result<Vec<Moved>, StorageError> {
         let mut moved = Vec::new();
-        for (name, (_, view)) in before {
+        for (name, sequence) in before {
             let (Some(field), Some(place)) = (self.fields.get_mut(name), self.places.get(name))
             else {
                 continue;
             };
-            let now = field.read()?;
-            if now != *view {
+            if field.moved()? || field.sequence() != *sequence {
                 moved.push(Moved {
                     field: name.clone(),
                     place: place.clone(),
-                    view: now,
+                    view: field.read()?,
                 });
             }
         }
@@ -227,11 +225,11 @@ impl Txn<'_> {
     fn held_landed(
         &self,
         holds: &mut Holds,
-        before: &BTreeMap<String, (u64, Value)>,
+        before: &BTreeMap<String, u64>,
     ) -> Result<(), StorageError> {
         let moved: Vec<(String, u64)> = before
             .iter()
-            .filter_map(|(name, (sequence, _))| {
+            .filter_map(|(name, sequence)| {
                 let field = holds.fields.get(name)?;
                 (field.sequence() != *sequence).then(|| (name.clone(), field.sequence()))
             })
@@ -253,19 +251,21 @@ impl Txn<'_> {
     /// job's run on a device that does not replicate, each record folds into its field's head
     /// at once (docs/spec/mutations/scheduler.yaml, Unreplicated). A row the batch inserts writes
     /// its value plainly: its field's first state is the seed of that value on both sides, so the
-    /// insert records nothing (`arch/writers/wcutover-wire.md`, Inserts).
+    /// insert records nothing (`arch/writers/wcutover-wire.md`, Inserts). Each record takes
+    /// `stamp`, its frame's, which ranks it as the frame does (docs/spec/sync/peers.yaml, Stamp).
     pub(super) fn held_commit(
         &self,
         batch: &mut WriteBatch<'_>,
         writes: Vec<FieldWrite>,
         mutation: Option<&Mutation>,
-        handed: Option<u64>,
+        (handed, stamp): (Option<u64>, u64),
         args: &Value,
         declared: &[(String, String)],
     ) -> Result<Vec<HeldRow>, StorageError> {
         let mut rows = Vec::with_capacity(writes.len());
         let mut rendered = Vec::new();
         let session = self.session_member()?;
+        let (principal, own) = self.held_frames()?;
         let mut holds = self.holds()?;
         let mut before = BTreeMap::new();
         let mut commands = 0;
@@ -298,18 +298,16 @@ impl Txn<'_> {
                     },
                 );
             }
-            before.entry(name.clone()).or_insert_with(|| {
-                (
-                    holds.fields.get(&name).map_or_default(Field::sequence),
-                    Value::Null,
-                )
-            });
+            before
+                .entry(name.clone())
+                .or_insert_with(|| holds.fields.get(&name).map_or_default(Field::sequence));
             let argument = argument(args, declared, &value);
             let version = holds.version(&name, argument.and(handed));
             let Some(held) = holds.fields.get_mut(&name) else {
                 return Err(unheld());
             };
             held.name(session);
+            held.frame_as(principal, own, stamp);
             let counter = held.write(&value, version, 0, mutation.cloned().unwrap_or_default())?;
             if let Some(counter) = counter {
                 commands += held.commands(counter);
@@ -432,6 +430,9 @@ impl Txn<'_> {
             let Some(mut doc) = self.doc_before(&place.table, &place.row)? else {
                 continue;
             };
+            if doc.get(&place.name) == Some(&view) {
+                continue;
+            }
             let runtime = self.store().runtime(&place.table)?;
             doc.insert(place.name, view);
             committed.push(self.commit(
@@ -512,6 +513,8 @@ impl Txn<'_> {
             return Ok(holds);
         }
         let identity = self.identity_key.read();
+        let principal = principal(&identity);
+        let own = (*self.store().replica_id.lock()).map(|id| own_writer(&id));
         let places = self.driver.keys(&mut |keys| keys.held_places(&identity))?;
         for (table, row, name) in places {
             let at = Place {
@@ -523,7 +526,8 @@ impl Txn<'_> {
             let Some(stored) = self.driver.keys(&mut |keys| keys.held_read(at))? else {
                 continue;
             };
-            let field = Field::open(&self.fields_kind(&table, &name)?, &stored)?;
+            let mut field = Field::open(&self.fields_kind(&table, &name)?, &stored)?;
+            field.frame_as(principal, own, 0);
             let reference = super::reference(&table, &row, &name);
             holds.fields.insert(reference.clone(), field);
             holds
@@ -553,24 +557,6 @@ impl Txn<'_> {
                     .unwrap_or_default())
             })
             .collect()
-    }
-
-    /// The own records `held` names went out on a session's link with `stamp`, which ranks each
-    /// among the records other members' frames place (docs/spec/sync/peers.yaml, Stamp).
-    pub(super) fn held_stamped(
-        &self,
-        held: &[(String, i64)],
-        stamp: u64,
-    ) -> Result<(), StorageError> {
-        let mut holds = self.holds()?;
-        let mut names = Vec::with_capacity(held.len());
-        for (name, counter) in held {
-            if let Some(field) = holds.fields.get_mut(name) {
-                field.stamped(*counter, stamp);
-                names.push(name);
-            }
-        }
-        self.held_flush(&mut holds, names)
     }
 
     /// docs/spec/sync/peers.yaml, Placed: member `author`'s frame `frame`, sent with `stamp`, its
@@ -614,13 +600,14 @@ impl Txn<'_> {
             }
         }
         let mut placed = Vec::with_capacity(held.len());
-        let principal = principal(&self.identity_key.read());
+        let (principal, own) = self.held_frames()?;
         let written = self.held_with(&names, &mut |holds| {
             for (name, (_, _, _, counter, rows)) in names.iter().zip(held) {
                 let Some(field) = holds.fields.get_mut(name) else {
                     continue;
                 };
                 field.name(Some(me));
+                field.frame_as(principal, own, 0);
                 if field.place((author, writer), *counter, stamp, frame, rows, principal)? {
                     placed.push((name.clone(), *counter));
                 }
@@ -645,22 +632,44 @@ impl Txn<'_> {
         if held.is_empty() {
             return Ok(None);
         }
-        let replica = value::Hex::encode(&self.replica_id()?);
-        Ok(Some(sequence::Writer::replica(&replica).0.to_vec()))
+        Ok(Some(own_writer(&self.replica_id()?).0.to_vec()))
     }
 
-    /// docs/spec/sync/peers.yaml, Waited: whether a held record of `held` sums a count a placed
-    /// record it saw resets, one the deployment has not admitted.
-    pub(crate) fn held_rests(&self, held: &[HeldRow]) -> Result<bool, StorageError> {
+    /// docs/spec/fields/conflicts.yaml, Framed: the principal this device's records rank under,
+    /// and the writer its own records push under while a session frames them.
+    fn held_frames(
+        &self,
+    ) -> Result<
+        (
+            [u8; sequence::chunk::rank::PRINCIPAL],
+            Option<sequence::Writer>,
+        ),
+        StorageError,
+    > {
+        let principal = principal(&self.identity_key.read());
+        let own = match self.session_member()? {
+            Some(_) => Some(own_writer(&self.replica_id()?)),
+            None => None,
+        };
+        Ok((principal, own))
+    }
+
+    /// docs/spec/sync/peers.yaml, Waited: the least placed record, `(author, counter)`, whose
+    /// reset a held record of `held` sums a count of, one the deployment has not admitted.
+    pub(crate) fn held_resting(
+        &self,
+        held: &[HeldRow],
+    ) -> Result<Option<(u32, u64)>, StorageError> {
         let mut holds = self.holds()?;
+        let mut least = None;
         for row in held {
             if let Some(field) = holds.fields.get_mut(&row.field)
-                && field.rests(row.counter)?
+                && let Some(dot) = field.resting(row.counter)?
             {
-                return Ok(true);
+                least = Some(least.map_or(dot, |held: (u32, u64)| held.min(dot)));
             }
         }
-        Ok(false)
+        Ok(least)
     }
 
     /// `work` over the held field `name` where it moves no view (a mint keys its records), in
@@ -739,6 +748,10 @@ impl Txn<'_> {
 
 /// The rows a placement's views moved, and each record it placed as `(field, counter)`.
 type Placement = (Vec<(String, String)>, Vec<(String, i64)>);
+
+fn own_writer(replica: &[u8; 16]) -> sequence::Writer {
+    sequence::Writer::replica(&value::Hex::encode(replica))
+}
 
 /// The rank bytes of the principal whose partition key is `identity`: its digest's hex after
 /// `ik_` (docs/spec/fields/conflicts.yaml, Framed).

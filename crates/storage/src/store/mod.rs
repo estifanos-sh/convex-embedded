@@ -129,6 +129,10 @@ pub struct EmbeddedStore {
     /// docs/spec/mutations/admission.yaml, Asked: the dots of this member's records a neighbour
     /// holds in custody, which no rewrite of the outbox may touch.
     custody: Guarded<std::collections::BTreeSet<u64>>,
+    /// docs/spec/sync/peers.yaml, Return: the rows of other writers this store answered since a
+    /// session's link last asked, by writer and counter: an own record standing on one looks
+    /// again, and no other does. An open starts with none, its links asking each record anew.
+    answered: Guarded<Vec<(sequence::Writer, u64)>>,
     driver: Driver,
     /// Shared, so every read is a count, never a copy of the key.
     identity_key: Guarded<std::sync::Arc<str>>,

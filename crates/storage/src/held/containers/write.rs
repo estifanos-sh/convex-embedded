@@ -28,24 +28,15 @@ impl Containers {
         }
         self.counter += 1;
         self.sequence += 1;
-        let record = Draft::new(self.counter, mutation, client, self.sequence, edits);
+        let mut record = Draft::new(self.counter, mutation, client, self.sequence, edits);
+        record.stamp = self.frames.stamp;
         self.fresh()?;
         let mut view = std::mem::take(&mut self.view);
-        let mut undos = std::mem::take(&mut self.undos);
         let mut traced = self.traces.take().unwrap_or_default();
-        let folded = self.fold_into(
-            &[],
-            &[],
-            &mut view,
-            &[&record],
-            &mut traced,
-            Some(&mut undos),
-        );
+        let folded = self.fold_into(&[], &[], &mut view, &[&record], &mut traced);
         self.view = view;
-        self.undos = undos;
         self.stale |= folded.is_err();
         if let Some(refused) = folded? {
-            self.undos.remove(&record.dot());
             self.counter -= 1;
             self.sequence -= 1;
             self.dirty.extend(
@@ -100,7 +91,6 @@ impl Containers {
             &mut over,
             &[&record],
             &mut Traces::default(),
-            None,
         )?;
         fold::render(&self.kind, &self.layered(&self.view, &over)).map_err(crate::fields::engine)
     }

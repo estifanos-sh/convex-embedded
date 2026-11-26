@@ -829,7 +829,7 @@ fn land(
         }
         let before = containers.folds.records;
         for pushed in batch.iter().filter(|pushed| pushed.author == me) {
-            if containers.forget(Dot::own(pushed.counter)).is_some() {
+            if containers.forget(Dot::own(pushed.counter)) {
                 released.own += 1;
             }
         }
@@ -898,6 +898,8 @@ fn row(name: &str, members: usize, records: usize, start: u32, mix: Mix) -> Out<
         let me = random.below(members);
         let unique = u32::try_from(index + 1).map_err(|_| "records")?;
         let member = peers.get_mut(me).ok_or("a member")?;
+        let stamp = member.stamp + 1;
+        member.field.frame_as(PRINCIPAL, Some(writer(me)), stamp);
         let (counter, effect) = author(
             name,
             &mut member.field,
@@ -910,9 +912,7 @@ fn row(name: &str, members: usize, records: usize, start: u32, mix: Mix) -> Out<
             *slot = effect.added;
         }
         if let Some(counter) = counter {
-            member.stamp += 1;
-            let stamp = member.stamp;
-            member.field.stamped(counter, stamp);
+            member.stamp = stamp;
             let place = u32::try_from(me).map_err(|_| "member")?;
             let rows = member
                 .field
@@ -988,13 +988,11 @@ fn row(name: &str, members: usize, records: usize, start: u32, mix: Mix) -> Out<
             .filter(|record| record.hidden)
             .count();
     }
-    let (mut folded, mut below, mut reverted) = (0u64, 0u64, 0u64);
+    let mut folded = 0u64;
     let mut placing = [0u64; 11];
     for member in &mut peers {
         let folds = &member.containers()?.folds;
         folded += folds.records;
-        below += folds.late;
-        reverted += folds.reverted;
         for (sum, each) in placing.iter_mut().zip([
             folds.changed,
             folds.resets,
@@ -1252,8 +1250,6 @@ fn row(name: &str, members: usize, records: usize, start: u32, mix: Mix) -> Out<
         "keptBytes": kept_bytes,
         "placedBelow": counts.late,
         "folds/placement": per(folded, placements),
-        "lateFolds": below,
-        "reverted/late": per(reverted, below),
         "placeBytes/placement": per(counts.allocated, placements),
         "placeBlocks/placement": per(counts.blocks, placements),
         "reopenedSame": reopened_same,
@@ -1338,10 +1334,10 @@ fn release(name: &str, case: Case) -> Out<Json> {
     let kind = kind_of(name);
     let mut author = Field::seed(&kind, None).map_err(held)?;
     author.name(Some(0));
+    author.frame_as(PRINCIPAL, Some(writer(0)), 1);
     let mut random = Random::new(7);
     let (counter, _) = self::author(name, &mut author, &mut random, 1, Mix::PLAIN, None)?;
     let counter = counter.ok_or("a record")?;
-    author.stamped(counter, 1);
     let rows = author
         .framed(counter, 0)
         .map_err(held)?
@@ -1796,10 +1792,10 @@ fn dangling(name: &str) -> Out<Json> {
     let kind = kind_of(name);
     let mut author = Field::seed(&kind, None).map_err(held)?;
     author.name(Some(0));
+    author.frame_as(PRINCIPAL, Some(writer(0)), 1);
     let mut random = Random::new(11);
     let (counter, _) = self::author(name, &mut author, &mut random, 1, Mix::PLAIN, None)?;
     let counter = counter.ok_or("a record")?;
-    author.stamped(counter, 1);
     let rows = author
         .framed(counter, 0)
         .map_err(held)?
@@ -1951,8 +1947,8 @@ fn rebased(name: &str, left: Left) -> Out<Json> {
     } else {
         let mut by = Field::seed(&kind, Some(&start)).map_err(held)?;
         by.name(Some(0));
+        by.frame_as(PRINCIPAL, Some(writer(0)), 1);
         let counter = add(&mut by)?;
-        by.stamped(counter, 1);
         let rows = by
             .framed(counter, 0)
             .map_err(held)?
@@ -2108,6 +2104,7 @@ fn late_row(name: &str) -> Out<Json> {
     let mut frames: BTreeMap<usize, (i64, u64, Vec<u8>)> = BTreeMap::new();
     for (who, stamp, unique) in [(0usize, 1u64, 1u32), (3, 2, 2), (2, 3, 3)] {
         let member = peers.get_mut(who).ok_or("a member")?;
+        member.field.frame_as(PRINCIPAL, Some(writer(who)), stamp);
         let (counter, effect) = author(
             name,
             &mut member.field,
@@ -2117,7 +2114,6 @@ fn late_row(name: &str) -> Out<Json> {
             None,
         )?;
         let counter = counter.ok_or("a record")?;
-        member.field.stamped(counter, stamp);
         let rows = member
             .field
             .framed(counter, u32::try_from(who).map_err(|_| "member")?)
@@ -2363,6 +2359,7 @@ fn offline_row(name: &str) -> Out<Json> {
     let mut frames: BTreeMap<usize, (i64, u64, Vec<u8>)> = BTreeMap::new();
     for (who, stamp, unique) in [(0usize, 1u64, 1u32), (2, 2, 2)] {
         let member = peers.get_mut(who).ok_or("a member")?;
+        member.field.frame_as(PRINCIPAL, Some(writer(who)), stamp);
         let (counter, effect) = author(
             name,
             &mut member.field,
@@ -2372,7 +2369,6 @@ fn offline_row(name: &str) -> Out<Json> {
             None,
         )?;
         let counter = counter.ok_or("a record")?;
-        member.field.stamped(counter, stamp);
         let rows = member
             .field
             .framed(counter, u32::try_from(who).map_err(|_| "member")?)
@@ -2524,8 +2520,8 @@ fn collided(name: &str) -> Out<Json> {
     for (who, stamp) in [(0usize, 1u64), (2, 2)] {
         let member = peers.get_mut(who).ok_or("a member")?;
         let at = u32::try_from(who).map_err(|_| "member")?;
+        member.field.frame_as(PRINCIPAL, Some(writer(who)), stamp);
         let counter = put(member, other, i64::from(at) + 1)?;
-        member.field.stamped(counter, stamp);
         let rows = member
             .field
             .framed(counter, at)

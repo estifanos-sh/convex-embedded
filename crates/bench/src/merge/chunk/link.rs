@@ -739,8 +739,9 @@ fn run(config: &Run) -> Out<serde_json::Value> {
                     .member
                     .store
                     .fields()
-                    .stands(&push.fields)
+                    .needs(&push.fields)
                     .map_err(fail)?
+                    .is_some()
                 {
                     alone.insert((peer.member.me, queued));
                 }
@@ -994,7 +995,7 @@ fn run(config: &Run) -> Out<serde_json::Value> {
     let mut forged = 0_u64;
     let mut equivocated = 0_u64;
     let mut equivocated_shown = 0_usize;
-    let mut visits = [0_u64; 5];
+    let mut visits = [0_u64; 6];
     let mut trees: BTreeSet<(u32, [u8; 32])> = BTreeSet::new();
     let linked: BTreeSet<([u8; 32], [u8; 32])> = open
         .iter()
@@ -1062,6 +1063,7 @@ fn run(config: &Run) -> Out<serde_json::Value> {
             counts.admit_visits,
             counts.reask_visits,
             counts.answer_reads,
+            counts.answer_visits,
         ]) {
             *sum += visit;
         }
@@ -1145,6 +1147,7 @@ fn run(config: &Run) -> Out<serde_json::Value> {
         "admit": visits[2],
         "reask": visits[3],
         "answerReads": visits[4],
+        "answered": visits[5],
     });
     let rounds = json!({
         "liveMean": latency.sum as f64 / latency.count.max(1) as f64,
@@ -1439,7 +1442,14 @@ pub(super) fn run_case(arguments: &[String]) -> Out<()> {
             continue;
         }
         let mut rows = Vec::new();
-        for kind in ["custody", "push", "admit", "reask", "answerReads"] {
+        for kind in [
+            "custody",
+            "push",
+            "admit",
+            "reask",
+            "answerReads",
+            "answered",
+        ] {
             let (one, ten) = (
                 at[kind].as_u64().unwrap_or_default(),
                 at_ten[kind].as_u64().unwrap_or_default(),
@@ -2835,8 +2845,9 @@ fn alone() -> Out<serde_json::Value> {
                 .member
                 .store
                 .fields()
-                .stands(&push.fields)
-                .map_err(fail)?;
+                .needs(&push.fields)
+                .map_err(fail)?
+                .is_some();
             push.uploads = uploads;
             peer.links
                 .queued(&peer.member.store, queued, push)

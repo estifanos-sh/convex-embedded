@@ -15,8 +15,10 @@ Effects:
 Stamp:
   rule: >-
     A frame's stamp is a Lamport clock, one past the greatest of the member's last, a frame's or a
-    link note's (Tree), and every stamp it has placed, assigned in the commit that marks the frame
-    first sent; the store keeps it, and the store's clock is never fed a peer's time. A frame's
+    link note's (Tree), and every stamp it has placed, assigned in the commit that queues the frame,
+    so every row and held record of it ranks at its stamp from its first write and a frame queued
+    after outranks it; the commit that marks the frame first sent chains and signs it (Signed). The
+    store keeps it, and the store's clock is never fed a peer's time. A frame's
     counter is its record's dot, one past the record's counter, so an author's first record is frame
     1 and a counter of 0 holds none; every record below the front of the member's queue is decided,
     its own floor whatever records it pushed before a session framed any. A held record's push
@@ -61,13 +63,14 @@ Placed:
     carrying it.
     A held field's record (a set, count, map, keyed list or tree) goes in the frame as the rows it
     was keyed into when written, its writers spelled as names (fields/ids.yaml, Named): place 0 its
-    author, place `1 + m` member `m`. A member folds every record over the deployment's copy in
-    rank order, `(stamp, author, counter)`, its own unsent records above every placed one, so a
-    record placed below one already folded takes back those above it, newest first, and folds them
-    again over it: every member holds one view whatever order the frames reached it in. A placed
-    record's keyed resets fold at its rank against the floors the deployment's chunks carry
-    (fields/conflicts.yaml, Framed), as the deployment's fold will. Each placed record is kept with
-    the field's saved state, and a reopen folds it again.
+    author, place `1 + m` member `m`. A placed record folds over the view as it arrives, its framed
+    ops and the member's own, each at its stamp, standing against the floors the view carries
+    (fields/conflicts.yaml, Framed), as the deployment's fold will, so no record folded is taken
+    back: members are one principal, and framed ops of one principal land in rank order whatever
+    order they fold in, every member holding one view whatever order the frames reached it in. The
+    one order a fold keeps is a framed reset's after an unframed sum of the same key (a count's):
+    the deployment's commit order decides it, and its answer lands it. Each placed record is kept
+    with the field's saved state, and a reopen folds it again.
   from:
     [
       Effects,

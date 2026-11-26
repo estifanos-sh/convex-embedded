@@ -250,6 +250,35 @@ impl Txn<'_> {
         Ok(self.fields_wake(place, risen, landing)? > 0)
     }
 
+    /// docs/spec/sync/peers.yaml, Return: `writer`'s row `counter` is answered here, so an own
+    /// record standing on it looks again ([`Txn::fields_answers`]).
+    pub(in crate::store) fn fields_heard(
+        &self,
+        writer: Writer,
+        counter: u64,
+    ) -> Result<(), StorageError> {
+        if self.session_member()?.is_some() {
+            self.store().answered.lock().push((writer, counter));
+        }
+        Ok(())
+    }
+
+    /// The rows of other members answered since this was last asked, by author and counter.
+    pub(in crate::store) fn fields_answers(&self) -> Result<Vec<(u32, u64)>, StorageError> {
+        let answered = std::mem::take(&mut *self.store().answered.lock());
+        let identity = self.fields_identity();
+        let mut out = Vec::with_capacity(answered.len());
+        for (writer, counter) in answered {
+            if let Some(author) = self
+                .driver
+                .keys(&mut |keys| keys.session_author(&identity, &writer))?
+            {
+                out.push((author, counter));
+            }
+        }
+        Ok(out)
+    }
+
     /// The other members' rows this member placed that its record's field row stands on, each
     /// named by its author's frame (docs/spec/sync/peers.yaml, Return): a frontier entry naming
     /// a row the member still holds pending, of a writer whose frames carried it.
@@ -333,6 +362,7 @@ impl Txn<'_> {
                 keys.session_unasked_delete(at, &writer, counter)?;
                 keys.field_own_delete(at, &writer, counter)
             })?;
+            self.fields_heard(writer, counter)?;
         }
         if fallen.is_empty() {
             return Ok(false);

@@ -117,6 +117,15 @@ impl Field {
         }
     }
 
+    /// Whether its view may have moved since this last answered: a text's always, a kind's where
+    /// a fold wrote its view ([`Containers::moved`]).
+    pub fn moved(&mut self) -> Result<bool, StorageError> {
+        match self {
+            Self::Text(_) => Ok(true),
+            Self::Kinds(containers) => containers.moved(),
+        }
+    }
+
     /// Whether it holds a record the deployment has not folded.
     #[must_use]
     pub fn pending(&self) -> bool {
@@ -414,10 +423,16 @@ impl Field {
         }
     }
 
-    /// The own record `counter` went out on a session's link with `stamp`.
-    pub fn stamped(&mut self, counter: i64, stamp: u64) {
+    /// docs/spec/sync/peers.yaml, Stamp: what this device's own framed records rank under
+    /// ([`Containers::frame_as`]).
+    pub fn frame_as(
+        &mut self,
+        principal: [u8; sequence::chunk::rank::PRINCIPAL],
+        own: Option<Writer>,
+        stamp: u64,
+    ) {
         if let Self::Kinds(containers) = self {
-            containers.stamped(counter, stamp);
+            containers.frame_as(principal, own, stamp);
         }
     }
 
@@ -452,9 +467,14 @@ impl Field {
     /// docs/spec/sync/peers.yaml, Waited: whether own record `counter` sums a count a placed
     /// record it saw resets, one the deployment has not admitted.
     pub fn rests(&mut self, counter: i64) -> Result<bool, StorageError> {
+        Ok(self.resting(counter)?.is_some())
+    }
+
+    /// The placed record, `(author, counter)`, own record `counter` rests on (Waited).
+    pub fn resting(&mut self, counter: i64) -> Result<Option<(u32, u64)>, StorageError> {
         match self {
-            Self::Text(_) => Ok(false),
-            Self::Kinds(containers) => containers.rests(counter),
+            Self::Text(_) => Ok(None),
+            Self::Kinds(containers) => containers.resting(counter),
         }
     }
 

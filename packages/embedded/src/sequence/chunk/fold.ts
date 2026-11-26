@@ -308,6 +308,11 @@ export class Fold {
   #last: Journal | undefined;
   #cycles = 0;
   #climbed = 0;
+  /** The tree's nodes this record's climbs found standing, each with every node above it, by
+   * name (flat-tree.md §2.4): a climb stops at one, so a record's ops cost the ancestors it reads
+   * once, not once an op. A prune empties it, and so does the next record, whose reads its own
+   * climbs trace. */
+  readonly #owned = new Set<string>();
   /** A keyed container's chunks the fold read, in the order it read them, and those an op
    * changed. */
   readonly #slots = new Map<Inc, Slots>();
@@ -442,6 +447,7 @@ export class Fold {
     const over = Fold.oversized(ops);
     if (over !== undefined) return over;
     this.#last = undefined;
+    this.#owned.clear();
     if (this.content === "text" || this.content === "marks") {
       for (const op of ops) this.step(op, names);
       return undefined;
@@ -505,6 +511,7 @@ export class Fold {
       const ids = this.#ids.get(number) ?? unread();
       ids.entries = was.entries;
       ids.kept = was.kept;
+      ids.sets = was.sets;
     }
     for (const [number, was] of journal.slots)
       (this.#slots.get(number) ?? unread()).entries = was.entries;
@@ -1043,10 +1050,17 @@ export class Fold {
   }
 
   /** One key of `id`'s item assigned `value`, or unset when there is none, when the list holds
-   * it. */
+   * it and the set's rank stands past the key's floor ({@link Last}). */
   #assigned(id: ItemId, key: string, value: Value | undefined, docs: Set<Doc>): void {
     const at = this.#locate(id, docs);
     if (at === undefined) return;
+    const rank = this.#rank?.at(this.#op);
+    if (rank !== undefined) {
+      const ids = this.#entry(id, docs);
+      const floor = ids.assigned(id, key);
+      if (!rank.admits(floor)) return;
+      if (rank.moves(floor)) ids.assign(id, key, rank);
+    }
     const item = (this.#held.get(incOf(at.run)) ?? unread()).item(this.router, at);
     if (item !== undefined) item.value = Fold.assign(item.value, key, value);
   }
@@ -1116,17 +1130,25 @@ export class Fold {
   }
 
   /** The walk from `id` to its root: whether `under` stands on the way, `id` included; none when a
-   * node on the way holds no entry. */
+   * node on the way holds no entry. It stops at a node this record found standing unless `under`
+   * is one too and not yet met: every node above an owned one is owned, so `under` stands above
+   * it only then (flat-tree.md §2.4). */
   #climb(id: ItemId, under: ItemId | undefined, docs: Set<Doc>): boolean | undefined {
     let at: ItemId | undefined = id;
     let met = false;
+    const path: string[] = [];
     while (at !== undefined) {
-      met ||= under?.name === at.name;
+      const name = at.name;
+      met ||= under?.name === name;
+      if (this.#owned.has(name) && (met || under === undefined || !this.#owned.has(under.name)))
+        break;
       const entry = this.#shelf(at, docs).get(at);
       if (entry === undefined) return undefined;
       at = (entry.node ?? unnoded()).parent;
+      path.push(name);
       this.#climbed += 1;
     }
+    for (const name of path) this.#owned.add(name);
     return met;
   }
 
@@ -1167,7 +1189,9 @@ export class Fold {
   /** A drop of `id` when it stands: its item taken and its entry removed, its subtree retracted
    * with it. */
   #prune(id: ItemId, docs: Set<Doc>): void {
-    if (this.#climb(id, undefined, docs) === undefined) return;
+    const stands = this.#climb(id, undefined, docs) !== undefined;
+    this.#owned.clear();
+    if (!stands) return;
     const key = this.#locate(id, docs);
     if (key === undefined) return;
     (this.#held.get(incOf(key.run)) ?? unread()).take(this.router, key);
@@ -1315,11 +1339,12 @@ export class Fold {
         const first = all[Math.floor(all.length / 2)] ?? unread();
         const half = ids.entries.splice(below(ids.entries, first));
         const late = ids.kept.splice(below(ids.kept, first));
+        const assigned = ids.sets.splice(below(ids.sets, first));
         next.inc += 1;
         seats.split(number, { number: next.inc, first, version, entries: 0 });
         splits += 1;
         queue.push(number, next.inc);
-        held.set(next.inc, new Ids(next.inc, half, late));
+        held.set(next.inc, new Ids(next.inc, half, late, assigned));
         held.set(number, ids);
         continue;
       }
@@ -1660,25 +1685,20 @@ export class Fold {
     counter: Counter,
     router: Router,
   ): [Op[], Frame] {
-    const old = Array.from(view.render());
-    const now = Array.from(written);
-    let prefix = 0;
-    while (prefix < old.length && prefix < now.length && old[prefix] === now[prefix]) prefix += 1;
-    let suffix = 0;
-    while (
-      suffix < Math.min(old.length, now.length) - prefix &&
-      old[old.length - 1 - suffix] === now[now.length - 1 - suffix]
-    )
-      suffix += 1;
+    const [prefix, before] = Fold.#prefix(view, written);
+    const old = view.chars;
+    let now = 0;
+    for (const _ of written) now += 1;
+    const [suffix, after] = Fold.#suffix(view, written, Math.min(old, now) - prefix);
     const ops: Op[] = [];
-    const spans = view.spans(prefix, old.length - suffix);
+    const spans = view.spans(prefix, old - suffix);
     if (spans.length > 0) ops.push({ kind: "delete", spans });
-    const middle = now.slice(prefix, now.length - suffix).join("");
+    const middle = written.slice(before, written.length - after);
     let inserted: Span | undefined;
     if (middle.length > 0) {
       const left = prefix > 0 ? view.at(prefix - 1) : undefined;
-      const right = view.at(old.length - suffix);
-      const len = now.length - suffix - prefix;
+      const right = view.at(old - suffix);
+      const len = now - suffix - prefix;
       const { run, off } = Mint.run(
         left === undefined ? undefined : Key.char(left.run, left.off),
         right === undefined ? undefined : Key.char(right.run, right.off),
@@ -1690,6 +1710,75 @@ export class Fold {
       inserted = { run, off, len };
       ops.push({ kind: "insert", spans: [inserted], text: middle });
     }
-    return [ops, { prefix, kept: old.length - suffix, chars: now.length, inserted }];
+    return [ops, { prefix, kept: old - suffix, chars: now, inserted }];
+  }
+
+  /** The chars and code units `view` and `written` share from their start, compared unit-wise a
+   * segment at a time, backed off to a char boundary: nothing renders the view or collects either
+   * text. `crates/sequence/src/chunk/fold.rs` compares UTF-8 bytes; both count the same chars. */
+  static #prefix(view: Text, written: string): readonly [number, number] {
+    let [chars, units] = [0, 0];
+    for (const seg of view.segs) {
+      const text = seg.text;
+      let same = 0;
+      while (same < text.length && text.charCodeAt(same) === written.charCodeAt(units + same))
+        same += 1;
+      if (same === text.length && units + same <= written.length) {
+        chars += seg.len;
+        units += same;
+        continue;
+      }
+      if (same > 0 && Fold.#high(text.charCodeAt(same - 1))) same -= 1;
+      chars += Fold.#points(text, 0, same);
+      units += same;
+      break;
+    }
+    return [chars, units];
+  }
+
+  /** The chars and code units `view` and `written` share at their end, at most `most` chars. */
+  static #suffix(view: Text, written: string, most: number): readonly [number, number] {
+    let [chars, units] = [0, 0];
+    for (let index = view.segs.length - 1; index >= 0; index--) {
+      const text = view.segs[index]?.text ?? "";
+      const end = written.length - units;
+      let same = 0;
+      while (
+        same < text.length &&
+        same < end &&
+        text.charCodeAt(text.length - 1 - same) === written.charCodeAt(end - 1 - same)
+      )
+        same += 1;
+      const whole = same === text.length;
+      if (same > 0 && same < text.length && Fold.#high(text.charCodeAt(text.length - 1 - same)))
+        same -= 1;
+      const n = Fold.#points(text, text.length - same, text.length);
+      if (chars + n >= most) {
+        let [take, cut] = [most - chars, text.length];
+        while (take > 0) {
+          cut -= cut >= 2 && Fold.#high(text.charCodeAt(cut - 2)) ? 2 : 1;
+          take -= 1;
+        }
+        return [most, units + text.length - cut];
+      }
+      chars += n;
+      units += same;
+      if (!whole) break;
+    }
+    return [chars, units];
+  }
+
+  static #high(this: void, unit: number): boolean {
+    return unit >= 0xd800 && unit <= 0xdbff;
+  }
+
+  /** The chars of `text` between code units `from` and `to`, each a boundary. */
+  static #points(this: void, text: string, from: number, to: number): number {
+    let n = 0;
+    for (let at = from; at < to; at++) {
+      const unit = text.charCodeAt(at);
+      if (unit < 0xdc00 || unit > 0xdfff) n += 1;
+    }
+    return n;
   }
 }

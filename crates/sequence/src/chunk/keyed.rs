@@ -136,9 +136,6 @@ impl Slot {
     }
 }
 
-/// An entry a keyed op changed, by its name, as it stood: none for one it added.
-pub type Stood = (Arc<[u8]>, Option<Slot>);
-
 /// The floor and strip mark `held` keeps after a write of `rank` (docs/spec/fields/conflicts.yaml,
 /// Framed).
 fn floored(held: &Slot, rank: Option<Rank>, strip: bool) -> (Option<Rank>, bool) {

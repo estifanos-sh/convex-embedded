@@ -518,6 +518,34 @@ impl Txn<'_> {
         )
     }
 
+    /// docs/spec/sync/peers.yaml, Effects: the queuing commit completes `framed` with its
+    /// record's counter, rows and the rows they stand on, stamped `stamp`, and queues it.
+    fn commit_frame(
+        &self,
+        framed: crate::types::Framed,
+        record: &crate::push::Push,
+        stamp: u64,
+    ) -> Result<(), StorageError> {
+        let crate::types::Framed { mut frame, before } = framed;
+        // docs/spec/sync/peers.yaml, Stamp: a frame is the record's dot, its counter one
+        // past the record's, so an author's first frame is 1 and 0 holds none.
+        frame.counter = record.counter + 1;
+        frame.stamp = stamp;
+        frame.fields.clone_from(&record.fields);
+        for (author, counter) in self.fields_needs(&frame.fields)? {
+            frame.needs.push(crate::push::Need { author, counter });
+        }
+        frame
+            .needs
+            .sort_unstable_by_key(|need| (need.author, need.counter));
+        frame.needs.dedup();
+        let framed = self.held_framed(&record.held, frame.author)?;
+        frame.held = super::session::held(&frame.images, &record.held, framed)?;
+        frame.writer = self.held_writer(&frame.held)?;
+        self.session_queued(&frame, &before)?;
+        Ok(())
+    }
+
     pub(super) fn commit_batch(
         &self,
         batch: WriteBatch,
@@ -540,6 +568,10 @@ impl Txn<'_> {
         };
         let writes = std::mem::take(&mut batch.field_writes);
         let (held, writes) = self.held_split(writes)?;
+        let stamp = match options.push.as_ref().and_then(|push| push.framed.as_ref()) {
+            Some(_) => self.session_stamp()?,
+            None => 0,
+        };
         let held = match &options.push {
             Some(push) => self.held_commit(
                 &mut batch,
@@ -548,12 +580,14 @@ impl Txn<'_> {
                     id: push.record.mutation_id.clone(),
                     time: push.record.mutation_time,
                 }),
-                push.handed,
+                (push.handed, stamp),
                 &push.record.args,
                 &push.declared,
             )?,
             None if held.is_empty() => Vec::new(),
-            None => self.held_commit(&mut batch, held, None, None, &value::Value::Null, &[])?,
+            None => {
+                self.held_commit(&mut batch, held, None, (None, 0), &value::Value::Null, &[])?
+            }
         };
         let fresh = batch.fresh_ids.clone();
         let absent = self.fields_absent_before(&writes)?;
@@ -602,22 +636,7 @@ impl Txn<'_> {
             push.record.fields = authored.fields;
             push.record.held = held;
             if let Some(framed) = push.framed.take() {
-                let crate::types::Framed { mut frame, before } = *framed;
-                // docs/spec/sync/peers.yaml, Stamp: a frame is the record's dot, its counter one
-                // past the record's, so an author's first frame is 1 and 0 holds none.
-                frame.counter = push.record.counter + 1;
-                frame.fields.clone_from(&push.record.fields);
-                for (author, counter) in self.fields_needs(&frame.fields)? {
-                    frame.needs.push(crate::push::Need { author, counter });
-                }
-                frame
-                    .needs
-                    .sort_unstable_by_key(|need| (need.author, need.counter));
-                frame.needs.dedup();
-                let framed = self.held_framed(&push.record.held, frame.author)?;
-                frame.held = super::session::held(&frame.images, &push.record.held, framed)?;
-                frame.writer = self.held_writer(&frame.held)?;
-                self.session_queued(&frame, &before)?;
+                self.commit_frame(*framed, &push.record, stamp)?;
             }
             self.write_push_envelope(push, &options.mutation, &result)?;
         }

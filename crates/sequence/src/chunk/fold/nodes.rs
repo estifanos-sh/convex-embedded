@@ -5,19 +5,17 @@
 //! op on a node one of whose ancestors holds no entry, or a put under one, is no work
 //! (docs/spec/fields/conflicts.yaml, Retracted).
 
-use rustc_hash::FxHashSet;
-
 use crate::error::Error;
 
 use super::super::items::{Hung, Item, ItemId, Node, Then};
 use super::super::op::Op;
 use super::super::text::Span;
-use super::{Doc, Fold, inc_of, unkinded, unread};
+use super::{Fold, Touched, inc_of, unkinded, unread};
 
 impl Fold<'_> {
     /// One op of a tree's record by a call whose table `names` gives each place its index.
     pub(super) fn node(&mut self, op: &Op, names: &[u32]) -> Result<(), Error> {
-        let mut docs = FxHashSet::default();
+        let mut docs = Touched::default();
         match op {
             Op::Nest {
                 parent,
@@ -82,7 +80,7 @@ impl Fold<'_> {
     pub(super) fn standing(
         &mut self,
         parent: Option<&ItemId>,
-        docs: &mut FxHashSet<Doc>,
+        docs: &mut Touched,
     ) -> Result<bool, Error> {
         match parent {
             None => Ok(true),
@@ -92,33 +90,53 @@ impl Fold<'_> {
 
     /// The walk from `id` to its root: whether `under` stands on the way, `id` included; none
     /// when a node on the way holds no entry. Only the control without the cycle rule can make a
-    /// cycle, whose nodes it reads as not standing.
+    /// cycle, whose nodes it reads as not standing. It stops at a node this record found standing
+    /// unless `under` is one too and not yet met: every node above an owned one is owned, so
+    /// `under` stands above it only then (flat-tree.md §2.4).
     fn climb(
         &mut self,
         id: &ItemId,
         under: Option<&ItemId>,
-        docs: &mut FxHashSet<Doc>,
+        docs: &mut Touched,
     ) -> Result<Option<bool>, Error> {
+        let memo = self.acyclic();
         let mut at = Some(*id);
         let mut met = false;
+        let mut path = std::mem::take(&mut self.path);
+        path.clear();
         #[cfg(feature = "bench")]
         let mut seen = Vec::new();
-        while let Some(node) = at {
+        let stood = loop {
+            let Some(node) = at else {
+                break Some(met);
+            };
             #[cfg(feature = "bench")]
             {
                 if seen.contains(&node) {
-                    return Ok(None);
+                    break None;
                 }
                 seen.push(node);
             }
             met |= under == Some(&node);
+            if memo
+                && self.owned.contains(&node)
+                && (met || under.is_none_or(|under| !self.owned.contains(under)))
+            {
+                break Some(met);
+            }
             let Some(entry) = self.shelf(&node, docs)?.get(&node) else {
-                return Ok(None);
+                break None;
             };
             at = entry.node.as_ref().ok_or_else(unnoded)?.parent;
+            path.push(node);
             self.climbed += 1;
+        };
+        if memo && stood.is_some() {
+            self.owned.extend(path.iter().copied());
+            path.clear();
         }
-        Ok(Some(met))
+        self.path = path;
+        Ok(stood)
     }
 
     /// Nodes under `parent` at the keys `spans` name.
@@ -128,7 +146,7 @@ impl Fold<'_> {
         spans: &[Span],
         items: &[Item],
         names: &[u32],
-        docs: &mut FxHashSet<Doc>,
+        docs: &mut Touched,
     ) -> Result<(), Error> {
         self.put(spans, items, names, Some(&Node { parent }), docs)?;
         Ok(())
@@ -142,7 +160,7 @@ impl Fold<'_> {
         parent: Option<ItemId>,
         span: &Span,
         names: &[u32],
-        docs: &mut FxHashSet<Doc>,
+        docs: &mut Touched,
     ) -> Result<(), Error> {
         if self.climb(id, None, docs)?.is_none() {
             return Ok(());
@@ -171,8 +189,10 @@ impl Fold<'_> {
 
     /// A drop of `id` when it stands: its item taken and its entry removed, its subtree retracted
     /// with it.
-    fn prune(&mut self, id: &ItemId, docs: &mut FxHashSet<Doc>) -> Result<(), Error> {
-        if self.climb(id, None, docs)?.is_none() {
+    fn prune(&mut self, id: &ItemId, docs: &mut Touched) -> Result<(), Error> {
+        let stands = self.climb(id, None, docs)?.is_some();
+        self.owned.clear();
+        if !stands {
             return Ok(());
         }
         if let Some(key) = self.locate(id, docs)? {

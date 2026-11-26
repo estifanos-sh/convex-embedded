@@ -1,14 +1,12 @@
-//! Loading and journaling a fold's chunks and views.
+//! Loading a fold's chunks and views.
 
 use super::super::codec::Chunk;
-use super::super::items::{ItemId, Kept};
 use super::super::key::{El, Inc, resolve};
 use super::super::op::Op;
 use super::super::text::Span;
 use crate::error::Error;
-use rustc_hash::FxHashSet;
 
-use super::{Content, Doc, Fold, Journal, Returned, Seen, Standing, inc_of, oversized, unread};
+use super::{Content, Doc, Fold, Seen, inc_of, oversized};
 
 impl Fold<'_> {
     /// A chunk of the container, read once a fold.
@@ -129,71 +127,11 @@ impl Fold<'_> {
         if let Some(over) = oversized(ops) {
             return Ok(Some(over));
         }
+        self.owned.clear();
         for (at, op) in ops.iter().enumerate() {
             self.op = u32::try_from(at).unwrap_or(u32::MAX);
             self.step(op, names)?;
         }
         Ok(None)
-    }
-
-    /// One record of a text or keyed container folded as [`Fold::record`] folds it, answered
-    /// beside its refusal with what takes it back over the record: each text chunk the record
-    /// changed as it stood before it, each keyed op's replaced or removed entries as they stood.
-    pub fn journaled(
-        &mut self,
-        ops: &[Op],
-        names: &[u32],
-    ) -> Result<(Option<Error>, Returned), Error> {
-        self.journal = Some(Journal::default());
-        let refused = self.record(ops, names);
-        let journal = self.journal.take().unwrap_or_default();
-        Ok((
-            refused?,
-            Returned {
-                chunks: journal.chunks.into_values().collect(),
-                steps: journal.stood,
-            },
-        ))
-    }
-
-    /// The text chunk `run` names as it stands, kept once a record while one is journaled.
-    pub(super) fn journal_chunk(&mut self, run: &[El]) -> Result<(), Error> {
-        let Some(journal) = self.journal.as_mut() else {
-            return Ok(());
-        };
-        let inc = inc_of(run)?;
-        if let (std::collections::hash_map::Entry::Vacant(entry), Some(chunk)) =
-            (journal.chunks.entry(inc), self.held.get(&inc))
-        {
-            entry.insert(chunk.clone());
-        }
-        Ok(())
-    }
-
-    /// `id`'s item as the fold holds it now, and what it keeps for the item's put: what takes a
-    /// list or a tree back over a record that moved it (docs/spec/sync/peers.yaml, Placed).
-    pub fn found(&mut self, id: &ItemId) -> Result<(Option<Standing>, Option<Kept>), Error> {
-        let mut docs = FxHashSet::default();
-        let ids = self.shelf(id, &mut docs)?;
-        let kept = ids.awaits(id).cloned();
-        let parent = ids
-            .get(id)
-            .and_then(|placed| placed.node.as_ref())
-            .and_then(|node| node.parent);
-        let Some(key) = self.locate(id, &mut docs)? else {
-            return Ok((None, kept));
-        };
-        let chunk = self.held.get_mut(&inc_of(&key.run)?).ok_or_else(unread)?;
-        let item = chunk.item(&self.router, &key)?.map(|item| item.clone());
-        Ok((item.map(|item| Standing { key, item, parent }), kept))
-    }
-
-    /// Whether the fold holds `id`'s item, and what it keeps for the item's put: [`Fold::found`]
-    /// without the item's copy.
-    pub fn present(&mut self, id: &ItemId) -> Result<(bool, Option<Kept>), Error> {
-        let mut docs = FxHashSet::default();
-        let kept = self.shelf(id, &mut docs)?.awaits(id).cloned();
-        let here = self.locate(id, &mut docs)?.is_some();
-        Ok((here, kept))
     }
 }

@@ -203,6 +203,11 @@ impl Fine {
     }
 
     /// Whether a pending record below `rank` wrote item `id`'s entry in container `at`.
+    /// The pending records that wrote `id`'s entry in container `at`, least rank first.
+    pub(super) fn writers(&self, at: usize, id: &ItemId) -> impl Iterator<Item = (Rank, Dot)> + '_ {
+        self.items.get(&(at, *id)).into_iter().flatten().copied()
+    }
+
     pub(super) fn written(&self, at: usize, id: ItemId, rank: Rank) -> bool {
         self.items
             .get(&(at, id))

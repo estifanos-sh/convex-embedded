@@ -766,7 +766,8 @@ fn chained(
     let stood = world.others[0]
         .store
         .fields()
-        .stands(std::slice::from_ref(&queued_d))?;
+        .needs(std::slice::from_ref(&queued_d))?
+        .is_some();
 
     let mut model = Model::open(&world.log)?;
     let logged_s = match fate {
@@ -787,10 +788,11 @@ fn chained(
         .expected
         .clone()
         .ok_or_else(|| failed("D sends no expected"))?;
-    let unstood = !world.others[0]
+    let unstood = world.others[0]
         .store
         .fields()
-        .stands(std::slice::from_ref(&queued_d))?;
+        .needs(std::slice::from_ref(&queued_d))?
+        .is_none();
     let names_s = lowered.frontier.get(&row_s.writer) >= row_s.counter;
     let head_d = model.run(
         Some(&lowered.frontier),

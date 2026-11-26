@@ -201,14 +201,6 @@ fn held_writes(frame: &Frame) -> Vec<(String, String, String, i64, Vec<u8>)> {
         .collect()
 }
 
-/// Each held record `frame` names, by its field's reference and its counter.
-fn held_records(frame: &Frame) -> Vec<(String, i64)> {
-    held_writes(frame)
-        .into_iter()
-        .map(|(table, row, field, counter, _)| (super::reference(&table, &row, &field), counter))
-        .collect()
-}
-
 #[cold]
 #[optimize(size)]
 #[inline(never)]
@@ -289,7 +281,7 @@ impl Txn<'_> {
         self.driver.keys(&mut |keys| {
             for (mut frame, _) in keys.session_frames(&identity, Rank::UNASSIGNED, 0)? {
                 let unsent = Rank {
-                    stamp: Rank::UNSENT,
+                    stamp: frame.stamp,
                     author: Rank::UNASSIGNED,
                     counter: frame.counter,
                 };
@@ -369,7 +361,7 @@ impl Txn<'_> {
     ) -> Result<usize, StorageError> {
         let identity = self.identity_key.read();
         let order = Rank {
-            stamp: Rank::UNSENT,
+            stamp: frame.stamp,
             author: frame.author,
             counter: frame.counter,
         };
@@ -462,11 +454,10 @@ impl Txn<'_> {
         })
     }
 
-    /// docs/spec/sync/peers.yaml, Stamp: marks this member's frame `counter` sent, giving it the
-    /// stamp one past every stamp the member has given or placed, in the commit that marks it,
-    /// and answers the frame as it goes on a link; a frame already sent keeps its stamp. The
-    /// stamped frame keeps the signature `sign` gives of its bytes (Signed). The outbox keeps the
-    /// identity the frame took beside its call `id`, when the caller names it
+    /// docs/spec/sync/peers.yaml, Signed: marks this member's frame `counter` sent, chained after
+    /// the frame before it and signed by `sign`, and answers the frame as it goes on a link; a
+    /// frame already sent keeps its chain and signature. Its stamp is its queuing commit's. The
+    /// outbox keeps the identity the frame took beside its call `id`, when the caller names it
     /// (docs/spec/storage/outbox.md, Framed).
     pub(super) fn session_send(
         &self,
@@ -475,22 +466,20 @@ impl Txn<'_> {
         sign: &mut dyn FnMut(&[u8]) -> Signature,
     ) -> Result<Option<Frame>, StorageError> {
         self.atomic(|| {
-            let mut head = self.session_head()?.ok_or_else(closed)?;
+            let head = self.session_head()?.ok_or_else(closed)?;
             let identity = self.identity_key.read();
             let (line, root) = (self.replica_id()?, self.replica_root()?);
-            let mut stamped = false;
             let mut chained = None;
             let sent = self.driver.keys(&mut |keys| {
-                let Some(mut frame) = keys.session_frame(&identity, head.me, counter)? else {
+                let Some(frame) = keys.session_frame(&identity, head.me, counter)? else {
                     return Ok(None);
                 };
-                if frame.stamp != 0 {
+                if keys
+                    .session_signature(&identity, head.me, counter)?
+                    .is_some()
+                {
                     return Ok(Some(frame));
                 }
-                stamped = true;
-                head.stamp = (head.stamp + 1).min(SAFE);
-                frame.stamp = head.stamp;
-                keys.session_head_write(&identity, head)?;
                 let prior = match counter.checked_sub(1) {
                     Some(before) => match keys.session_chained(&identity, head.me, before)? {
                         Some((_, chain)) => chain.map(Prior::After),
@@ -503,69 +492,37 @@ impl Txn<'_> {
                         Some(sign(bytes))
                     })?;
                 chained = chain;
-                let (inserts, unsets) = (Inserts::new(&frame), Unsets::new(&frame));
-                let unsent = Rank {
-                    stamp: Rank::UNSENT,
-                    author: head.me,
-                    counter,
-                };
-                for (at, image) in frame.images.iter().enumerate() {
-                    let (table, row_id, fields) = match image {
-                        Image::Value {
-                            table,
-                            row_id,
-                            value,
-                            ..
-                        } => {
-                            let mut fields = unsets.written(at, value);
-                            if inserts.holds(table, row_id) {
-                                fields.push((ROW, None));
-                            }
-                            (table, row_id, fields)
-                        }
-                        Image::Deleted { table, row_id } => (table, row_id, vec![(ROW, None)]),
-                    };
-                    for (field, _) in fields {
-                        let Some(mut cell) = keys.session_cell(&identity, table, row_id, field)?
-                        else {
-                            continue;
-                        };
-                        if cell.order == unsent {
-                            cell.order.stamp = frame.stamp;
-                            keys.session_cell_write(&identity, table, row_id, field, &cell)?;
-                        }
-                    }
-                }
                 Ok(Some(frame))
             })?;
-            if let Some(frame) = sent.as_ref().filter(|_| stamped) {
-                self.held_stamped(&held_records(frame), frame.stamp)?;
-                if let (Some(chain), Some(id)) = (chained, id) {
-                    self.driver.outbox_stage(OutboxFrame::Framed {
-                        id: id.to_owned(),
-                        framing: Framing {
-                            writer: frame.author,
-                            frame: frame.counter,
-                            stamp: frame.stamp,
-                            line,
-                            root,
-                            chain,
-                        },
-                    })?;
-                }
+            if let (Some(frame), Some(chain), Some(id)) = (sent.as_ref(), chained, id) {
+                self.driver.outbox_stage(OutboxFrame::Framed {
+                    id: id.to_owned(),
+                    framing: Framing {
+                        writer: frame.author,
+                        frame: frame.counter,
+                        stamp: frame.stamp,
+                        line,
+                        root,
+                        chain,
+                    },
+                })?;
             }
             Ok(sent)
         })
     }
 
+    /// docs/spec/sync/peers.yaml, Stamp: the next stamp, one past the clock, written in the commit
+    /// that takes it: a queuing commit's for its frame, or a link note's.
+    pub(super) fn session_stamp(&self) -> Result<u64, StorageError> {
+        let mut head = self.session_head()?.ok_or_else(closed)?;
+        head.stamp = (head.stamp + 1).min(SAFE);
+        self.session_head_write(head)?;
+        Ok(head.stamp)
+    }
+
     /// docs/spec/sync/peers.yaml, Tree: gives a link note the next stamp, in its own commit.
     pub(super) fn session_note(&self) -> Result<u64, StorageError> {
-        self.atomic(|| {
-            let mut head = self.session_head()?.ok_or_else(closed)?;
-            head.stamp = (head.stamp + 1).min(SAFE);
-            self.session_head_write(head)?;
-            Ok(head.stamp)
-        })
+        self.atomic(|| self.session_stamp())
     }
 
     /// The vector: each author's last counter this member holds, its own last queued.

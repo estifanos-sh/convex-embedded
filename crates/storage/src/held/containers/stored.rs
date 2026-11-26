@@ -51,15 +51,9 @@ impl Containers {
         let mut landing = Landed::default();
         let mut over = vec![Docs::default(); self.head.len()];
         let cut = next.is_some();
-        if let Some(refused) = self.fold_cut(
-            &[],
-            &[],
-            &mut over,
-            &[record],
-            &mut Traces::default(),
-            None,
-            next,
-        )? {
+        if let Some(refused) =
+            self.fold_cut(&[], &[], &mut over, &[record], &mut Traces::default(), next)?
+        {
             return Err(refused);
         }
         for (at, folded) in over.into_iter().enumerate() {
@@ -122,7 +116,7 @@ impl Containers {
             .ok_or_else(|| lost("record"))?;
         self.unsaved_records.insert(Dot::own(counter));
         self.unnote(Dot::own(counter));
-        self.unrank(&record);
+        self.ranks.remove(&self.rank(&record));
         let landing = self.headed(&record, None)?;
         self.sequence += 1;
         self.retained.insert(self.sequence, landing);

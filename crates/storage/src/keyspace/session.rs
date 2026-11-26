@@ -50,7 +50,6 @@ pub struct Rank {
 }
 
 impl Rank {
-    pub(crate) const UNSENT: u64 = u64::MAX;
     /// The index a member frames its records under before the directory names its own, which
     /// the directory never assigns (docs/spec/sync/peers.yaml, Members).
     pub const UNASSIGNED: u32 = 0;

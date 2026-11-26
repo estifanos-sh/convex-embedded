@@ -59,12 +59,11 @@ fn spelled(ops: &[Op], me: u32) -> (Vec<Op>, u32) {
     (out, places)
 }
 
-/// The ops of a frame `author` sent, held: its place 0 as the author's member index, or as this
-/// device's own writer for none, and place `1 + m` as member `m`'s.
-pub(super) fn unspelled(ops: &[Op], author: Option<u32>) -> Result<Vec<Op>, StorageError> {
-    let mut out = ops.to_vec();
+/// The ops of a frame `author` sent, held, renamed where they stand: its place 0 as the author's
+/// member index, or as this device's own writer for none, and place `1 + m` as member `m`'s.
+pub(super) fn unspell(ops: &mut [Op], author: Option<u32>) -> Result<(), StorageError> {
     let mut bad = false;
-    for op in &mut out {
+    for op in ops {
         rename(op, &mut |who| match who {
             Who::Named(0) => author.map_or(Who::OWN, member),
             Who::Named(at) => member(at - 1),
@@ -78,7 +77,7 @@ pub(super) fn unspelled(ops: &[Op], author: Option<u32>) -> Result<Vec<Op>, Stor
     if bad {
         return Err(misspelled());
     }
-    Ok(out)
+    Ok(())
 }
 
 /// `edits` as a frame of member `me` carries them, and as a held record keeps them, `me` the
