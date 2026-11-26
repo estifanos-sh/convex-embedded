@@ -25,6 +25,7 @@ import type {
   Paged,
   Retained,
   Staged,
+  Strict,
 } from "../../../docs/spec/sync/keys.yaml";
 
 const signUp = makeFunctionReference<"mutation">("accounts:signUpWithUsernamePassword");
@@ -50,7 +51,10 @@ const PADDING = 100;
 /** The ratio of a per-member cost at 10N over N past which an op is not linear in members. */
 const LINEAR = 1.5;
 const ZERO = new Uint8Array(32);
-const SIGNATURE = new Uint8Array(64);
+const SIGNATURE = 64;
+/** What an entry's signature covers before its body: `SIGNED_ENTRY` of `crates/seal/src/log.rs`. */
+const SIGNED_ENTRY = new TextEncoder().encode("convex-embedded/seal/signed-entry\0");
+const ED25519 = { name: "Ed25519" } as const;
 /** A wrap's and a sender record's layouts: HPKE's encapsulated key and sealed key, and a signer and signature beside one. */
 const WRAPPED = 80;
 const SENDER = 32 + 16 + WRAPPED + 64;
@@ -76,40 +80,64 @@ const random = (length: number): Uint8Array<ArrayBuffer> =>
   crypto.getRandomValues(new Uint8Array(length));
 const buffer = (bytes: Uint8Array): ArrayBuffer => bytes.slice().buffer;
 
+/** A device's Ed25519 key pair, which signs its entries as the deployment verifies them ({@link Strict}). */
+class Signer {
+  private constructor(
+    readonly key: Uint8Array,
+    private readonly secret: CryptoKey,
+  ) {}
+
+  static async open(): Promise<Signer> {
+    const pair = await crypto.subtle.generateKey(ED25519, true, ["sign", "verify"]);
+    const key = new Uint8Array(await crypto.subtle.exportKey("raw", pair.publicKey));
+    return new Signer(key, pair.privateKey);
+  }
+
+  /** `op` as an entry signed at `prev`, anchored at `anchor` when one is given. */
+  async entry(prev: Uint8Array, op: Op, anchor?: Anchor): Promise<Uint8Array<ArrayBuffer>> {
+    const out = new Writer();
+    writeEntry(out, {
+      body: { prev, signer: this.key, ...(anchor === undefined ? {} : { anchor }), op },
+      signature: new Uint8Array(SIGNATURE),
+    });
+    const bytes = out.finish().slice();
+    const body = bytes.subarray(0, bytes.length - SIGNATURE);
+    const message = new Uint8Array(SIGNED_ENTRY.length + body.length);
+    message.set(SIGNED_ENTRY);
+    message.set(body, SIGNED_ENTRY.length);
+    const signature = await crypto.subtle.sign(ED25519, this.secret, message);
+    bytes.set(new Uint8Array(signature), bytes.length - SIGNATURE);
+    return bytes;
+  }
+}
+
 /**
  * A keyring as its member's device builds it: its root, its tip and the newest generation, its
- * entries signed with no signature at all, since the deployment verifies none ({@link Appended}),
- * each naming as its signer the key the deployment attributes it to ({@link Attributed}).
+ * entries signed by the device the deployment attributes them to ({@link Attributed}), a fresh
+ * one apiece while none is named.
  */
 class Ring {
   root = "";
   tip: Uint8Array = ZERO;
   length = 0;
   key: Uint8Array | undefined;
-  /** The key that signs the entries chained next, a fresh one apiece while none is named. */
-  signer: Uint8Array | undefined;
+  /** The device that signs the entries chained next, a fresh one apiece while none is named. */
+  signer: Signer | undefined;
   /** Where in its account's log an audience's entries are anchored ({@link Attributed}). */
   anchor: Anchor | undefined;
 
   /** `ops` as entries chained from the tip, which they advance. */
-  chain(...ops: Op[]): ArrayBuffer[] {
-    return ops.map((op) => {
-      const out = new Writer();
-      writeEntry(out, {
-        body: {
-          prev: this.tip,
-          signer: this.signer ?? random(32),
-          ...(this.anchor === undefined ? {} : { anchor: this.anchor }),
-          op,
-        },
-        signature: SIGNATURE,
-      });
-      const bytes = out.finish();
+  async chain(...ops: Op[]): Promise<ArrayBuffer[]> {
+    const chained: ArrayBuffer[] = [];
+    for (const op of ops) {
+      const signer = this.signer ?? (await Signer.open());
+      const bytes = await signer.entry(this.tip, op, this.anchor);
       this.tip = new Hasher(Domain.SEAL_ENTRY).fixed(bytes).finish();
       if (this.length === 0) this.root = Hex.encode(this.tip);
       this.length += 1;
-      return buffer(bytes);
-    });
+      chained.push(buffer(bytes));
+    }
+    return chained;
   }
 
   /** A new generation's `Key`, its `prev` linked past the first. */
@@ -188,12 +216,16 @@ class Session {
 class Account {
   readonly ring = new Ring();
   readonly public = random(32);
-  readonly device = random(32);
 
   constructor(
     readonly client: Session,
     readonly user: string,
+    readonly signer: Signer,
   ) {}
+
+  get device(): Uint8Array {
+    return this.signer.key;
+  }
 
   get root(): string {
     return this.ring.root;
@@ -221,8 +253,11 @@ export class KeyringsCheck {
   /**
    * {@link Paged}, {@link Staged}: an audience of {@link AUDIENCE} members, past what one call
    * carries, is rooted with its `Add`s {@link PAGE} a call and its first generation staged a page
-   * of wraps and recipients at a time ahead of its `Key`, then rotated and has a member removed
+   * of wraps at a time ahead of its `Key`, each marked filed, then rotated and has a member removed
    * so, every call within Convex's index ranges, and its recipients read back page by page, whole.
+   * {@link PAGE} + 1 `Remove`s staged as a run leave the log's length as it was until their `Key`;
+   * an `Add` ordered first moves the head past the run, which is staged again on the new head, and
+   * the `Key` then lands with every `Remove` of it.
    * A staging survives an `Add` ordered before its `Key`, which then carries the joiner's wrap
    * alone; a page sent again as filed is answered and one that differs refused; a `Key` missing a
    * member's wrap, one whose staging a `Remove` tainted, and a page of a generation the log holds
@@ -235,7 +270,7 @@ export class KeyringsCheck {
     failures: string[],
   ): Promise<Record<string, unknown>> {
     const ring = new Ring();
-    ring.signer = owner.device;
+    ring.signer = owner.signer;
     ring.anchor = { length: owner.ring.length, tip: owner.ring.tip };
     const device = Hex.encode(owner.device);
     const fresh = () => ({ root: Hex.encode(random(32)), public: random(32) });
@@ -245,11 +280,9 @@ export class KeyringsCheck {
     ];
     type Named = (typeof named)[number];
     const member = (root: string): Member => ({ kind: "account", key: Hex.decode(root) ?? ZERO });
-    const wrapped = (each: Named) => ring.wrap("account", each.root, each.public);
-    const recipient = (each: Named) => ({
-      kind: "account",
-      member: each.root,
-      recipient: buffer(each.public),
+    const wrapped = (each: Named, filed = false) => ({
+      ...ring.wrap("account", each.root, each.public),
+      ...(filed ? { filed: true } : {}),
     });
     const call = (args: Record<string, unknown>) =>
       owner.client.mutation(append, {
@@ -259,21 +292,30 @@ export class KeyringsCheck {
         senders: [],
         ...args,
       });
-    const stage = (files: Named[] = []) => ({
+    const stage = (removes: ArrayBuffer[] = []) => ({
       key: Hex.encode(ring.key ?? ZERO),
       device,
-      recipients: files.map(recipient),
+      entries: removes,
     });
-    /** The newest key's wraps of `members` and the recipients of `files`, a page a call, the last beside `entries`. */
-    const staged = async (entries: ArrayBuffer[], members: Named[], files: Named[] = []) => {
-      const pages = Math.max(1, Math.ceil(members.length / PAGE), Math.ceil(files.length / PAGE));
+    /** The newest key's wraps of `members`, `filed` marking their recipients, a page a call, the last beside `entries`. */
+    const staged = async (entries: ArrayBuffer[], members: Named[], filed = false) => {
+      const pages = Math.max(1, Math.ceil(members.length / PAGE));
       for (let at = 0; at < pages; at += 1)
         await call({
           entries: at === pages - 1 ? entries : [],
-          wraps: members.slice(at * PAGE, (at + 1) * PAGE).map(wrapped),
-          stage: stage(files.slice(at * PAGE, (at + 1) * PAGE)),
+          wraps: members.slice(at * PAGE, (at + 1) * PAGE).map((each) => wrapped(each, filed)),
+          stage: stage(),
         });
     };
+    /** `removes` staged as a run of the newest key, a page a call ({@link Staged}). */
+    const runs = async (removes: ArrayBuffer[]) => {
+      for (let at = 0; at < removes.length; at += PAGE)
+        await call({ stage: stage(removes.slice(at, at + PAGE)) });
+    };
+    const logLength = async (): Promise<number> =>
+      Number(
+        record(await owner.client.query(entries, { root: ring.root, from: 0, count: 1 }))?.length,
+      );
     const refused = async (what: string, op: () => Promise<unknown>): Promise<void> => {
       const { tip, length } = ring;
       try {
@@ -289,7 +331,7 @@ export class KeyringsCheck {
     const measured: Record<string, Usage> = {};
     try {
       measured.create = await usage(async () => {
-        const chained = ring.chain(
+        const chained = await ring.chain(
           {
             op: "root",
             name: { kind: "audience", table: "teams", row: `${run}-paged` },
@@ -304,7 +346,7 @@ export class KeyringsCheck {
         });
         for (let at = PAGE; at < chained.length; at += PAGE)
           await call({ entries: chained.slice(at, at + PAGE) });
-        await staged(ring.chain(ring.rekey()), named, named);
+        await staged(await ring.chain(ring.rekey()), named, true);
       });
       measured.recipients = await usage(async () => {
         let after = "";
@@ -327,15 +369,47 @@ export class KeyringsCheck {
           failures.push(`${AUDIENCE}: the first generation's recipients read ${read}, not all`);
       });
       measured.rotate = await usage(async () => {
-        await staged(ring.chain(ring.rekey()), named);
+        await staged(await ring.chain(ring.rekey()), named);
       });
       const gone = named.pop();
       measured.remove = await usage(async () => {
         await staged(
-          ring.chain({ op: "remove", member: member(gone?.root ?? "") }, ring.rekey()),
+          await ring.chain({ op: "remove", member: member(gone?.root ?? "") }, ring.rekey()),
           named,
         );
       });
+
+      const leaving = named.splice(-(PAGE + 1));
+      const removes = (): Promise<ArrayBuffer[]> =>
+        ring.chain(...leaving.map((each): Op => ({ op: "remove", member: member(each.root) })));
+      const removal = ring.rekey();
+      measured.removes = await usage(async () => {
+        const { tip, length: before } = ring;
+        await runs(await removes());
+        const held = await logLength();
+        if (held !== before)
+          failures.push(
+            `${AUDIENCE}: a staged run of Removes moved the log to ${held} of ${before}`,
+          );
+        ring.tip = tip;
+        ring.length = before;
+        const joined = fresh();
+        await call({
+          entries: await ring.chain({
+            op: "add",
+            member: member(joined.root),
+            recipient: joined.public,
+          }),
+        });
+        await runs(await removes());
+        await staged(await ring.chain(removal), [...named, joined], true);
+        named.push(joined);
+      });
+      const removed = await logLength();
+      if (removed !== ring.length)
+        failures.push(
+          `${AUDIENCE}: ${PAGE + 1} staged Removes and their Key left the log ${removed} long, not ${ring.length}`,
+        );
 
       const raced = ring.rekey();
       const ahead = named.slice();
@@ -343,19 +417,23 @@ export class KeyringsCheck {
         await staged([], ahead);
         const joined = fresh();
         await call({
-          entries: ring.chain({ op: "add", member: member(joined.root), recipient: joined.public }),
+          entries: await ring.chain({
+            op: "add",
+            member: member(joined.root),
+            recipient: joined.public,
+          }),
         });
         named.push(joined);
         await call({
-          entries: ring.chain(raced),
-          wraps: [wrapped(joined)],
-          stage: stage([joined]),
+          entries: await ring.chain(raced),
+          wraps: [wrapped(joined, true)],
+          stage: stage(),
         });
       });
       const logged = Hex.encode(ring.key ?? ZERO);
 
       const next = ring.rekey();
-      const first = named.slice(0, PAGE).map(wrapped);
+      const first = named.slice(0, PAGE).map((each) => wrapped(each));
       await call({ wraps: first, stage: stage() });
       measured.resent = await usage(async () => {
         await call({ wraps: first, stage: stage() });
@@ -365,28 +443,30 @@ export class KeyringsCheck {
         await refused("a staged wrap sent again with other bytes", () =>
           call({ wraps: [{ ...one, bytes: buffer(random(WRAPPED)) }], stage: stage() }),
         );
-      await refused("a Key whose staging lacks a member's wrap", () =>
+      await refused("a Key whose staging lacks a member's wrap", async () =>
         call({
-          entries: ring.chain(next),
-          wraps: named.slice(PAGE, -1).map(wrapped),
+          entries: await ring.chain(next),
+          wraps: named.slice(PAGE, -1).map((each) => wrapped(each)),
           stage: stage(),
         }),
       );
       await call({
-        entries: ring.chain(next),
-        wraps: named.slice(PAGE).map(wrapped),
+        entries: await ring.chain(next),
+        wraps: named.slice(PAGE).map((each) => wrapped(each)),
         stage: stage(),
       });
 
       const tainted = ring.rekey();
       await staged([], named);
-      const removed = named.pop();
-      await call({ entries: ring.chain({ op: "remove", member: member(removed?.root ?? "") }) });
-      await refused("a Key whose staging a Remove tainted", () =>
-        call({ entries: ring.chain(tainted), stage: stage() }),
+      const taint = named.pop();
+      await call({
+        entries: await ring.chain({ op: "remove", member: member(taint?.root ?? "") }),
+      });
+      await refused("a Key whose staging a Remove tainted", async () =>
+        call({ entries: await ring.chain(tainted), stage: stage() }),
       );
       await refused("a staging of a generation the log holds", () =>
-        call({ wraps: [], stage: { key: logged, device, recipients: [] } }),
+        call({ wraps: [], stage: { key: logged, device, entries: [] } }),
       );
       Object.assign(measured, await this.unattributed(owner, usage, run, failures));
       Object.assign(measured, await this.edges(owner, usage, run, failures));
@@ -403,10 +483,9 @@ export class KeyringsCheck {
   }
 
   /**
-   * {@link Staged}: a device the account no longer holds appends {@link PAGE} `Add`s no one
-   * attributes; each counts toward the members a `Key` stages a wrap of, so the owner's `Key`
-   * wrapping only itself is refused, and its re-key that removes them all fits Convex's index
-   * ranges, after which an `Add` is taken again.
+   * {@link Attributed}: a device no member's account holds appends {@link PAGE} `Add`s, refused
+   * whole, so none counts toward the members a `Key` stages a wrap of: the owner's `Key` wrapping
+   * only itself is taken, and so is an `Add` after it.
    */
   async unattributed(
     owner: Account,
@@ -434,44 +513,34 @@ export class KeyringsCheck {
       });
     const measured: Record<string, Usage> = {};
     try {
-      ring.signer = owner.device;
-      const rooted = ring.chain({
+      ring.signer = owner.signer;
+      const rooted = await ring.chain({
         op: "root",
         name: { kind: "audience", table: "teams", row: `${run}-stranger` },
         member: { kind: "account", key: Hex.decode(owner.root) ?? ZERO },
       });
-      rooted.push(...ring.chain(ring.rekey()));
+      rooted.push(...(await ring.chain(ring.rekey())));
       await send(rooted, [ring.wrap("account", owner.root, owner.public)], "");
-      ring.signer = random(32);
-      measured.strangers = await usage(async () => {
-        await send(ring.chain(...strangers.map(add)), []);
-      });
-      ring.signer = owner.device;
+      ring.signer = await Signer.open();
       const { tip, length } = ring;
-      measured.refused = await usage(async () => {
+      measured.strangers = await usage(async () => {
         try {
-          await send(ring.chain(ring.rekey()), [ring.wrap("account", owner.root, owner.public)]);
-          failures.push(`${PAGE}: a Key wrapping none of the unattributed members was answered`);
+          await send(await ring.chain(...strangers.map(add)), []);
+          failures.push(`${PAGE}: Adds signed by no device of a member were answered`);
         } catch (error) {
           if (!String(error).includes("EMBEDDED_INVALID_ARGUMENT"))
-            failures.push(
-              `${PAGE}: a Key short of the unattributed members failed: ${String(error)}`,
-            );
+            failures.push(`${PAGE}: unattributed Adds failed otherwise: ${String(error)}`);
         }
       });
       ring.tip = tip;
       ring.length = length;
-      measured.cleared = await usage(async () => {
-        const chained = ring.chain(
-          ...strangers.map((each): Op => ({
-            op: "remove",
-            member: { kind: "account", key: Hex.decode(each.root) ?? ZERO },
-          })),
-        );
-        chained.push(...ring.chain(ring.rekey()));
-        await send(chained, [ring.wrap("account", owner.root, owner.public)]);
+      ring.signer = owner.signer;
+      measured.keyed = await usage(async () => {
+        await send(await ring.chain(ring.rekey()), [
+          ring.wrap("account", owner.root, owner.public),
+        ]);
       });
-      await send(ring.chain(add({ root: Hex.encode(random(32)) })), []);
+      await send(await ring.chain(add({ root: Hex.encode(random(32)) })), []);
     } catch (error) {
       failures.push(`${PAGE}: unattributed Adds failed: ${String(error)}`);
     }
@@ -480,10 +549,10 @@ export class KeyringsCheck {
 
   /**
    * {@link Staged}: a device the component must not trust forms two calls the honest sealer never
-   * sends. A `Remove` of a member and an unattributed `Add` of it in one call leaves the member
-   * named, so a `Key` wrapping every member but it is refused; and an audience's `Remove`s of
-   * {@link PAGE} members, with no `Key` in the call, fit Convex's index ranges, each seat one
-   * point read.
+   * sends. A `Remove` of a member and an unattributed `Add` of it in one call is refused whole,
+   * leaving the member named, so a `Key` wrapping every member but it is refused; and an
+   * audience's `Remove`s of {@link PAGE} members, with no `Key` in the call, fit Convex's index
+   * ranges, each member one indexed read.
    */
   async edges(
     owner: Account,
@@ -497,9 +566,9 @@ export class KeyringsCheck {
       key: Hex.decode(root) ?? ZERO,
     });
     const open = async (ring: Ring, row: string, members: string[]) => {
-      ring.signer = owner.device;
+      ring.signer = owner.signer;
       ring.anchor = { length: owner.ring.length, tip: owner.ring.tip };
-      const chained = ring.chain(
+      const chained = await ring.chain(
         {
           op: "root",
           name: { kind: "audience", table: "teams", row: `${run}-${row}` },
@@ -511,7 +580,7 @@ export class KeyringsCheck {
           recipient: random(32),
         })),
       );
-      chained.push(...ring.chain(ring.rekey()));
+      chained.push(...(await ring.chain(ring.rekey())));
       await owner.client.mutation(append, {
         entries: chained,
         wraps: [owner.root, ...members].map((root) => ring.wrap("account", root, random(32))),
@@ -525,15 +594,25 @@ export class KeyringsCheck {
       const member = Hex.encode(random(32));
       await open(ghost, "ghost", [member]);
       measured.ghost = await usage(async () => {
-        ghost.signer = owner.device;
-        const chained = ghost.chain({ op: "remove", member: account(member) });
-        ghost.signer = random(32);
-        chained.push(...ghost.chain({ op: "add", member: account(member), recipient: random(32) }));
-        await send(ghost, chained);
-        ghost.signer = owner.device;
         const { tip, length } = ghost;
+        ghost.signer = owner.signer;
+        const chained = await ghost.chain({ op: "remove", member: account(member) });
+        ghost.signer = await Signer.open();
+        chained.push(
+          ...(await ghost.chain({ op: "add", member: account(member), recipient: random(32) })),
+        );
         try {
-          await send(ghost, ghost.chain(ghost.rekey()), [
+          await send(ghost, chained);
+          failures.push("a Remove and an Add no member's device signs, in one call, were answered");
+        } catch (error) {
+          if (!String(error).includes("EMBEDDED_INVALID_ARGUMENT"))
+            failures.push(`the ghost's unattributed Add failed otherwise: ${String(error)}`);
+        }
+        ghost.tip = tip;
+        ghost.length = length;
+        ghost.signer = owner.signer;
+        try {
+          await send(ghost, await ghost.chain(ghost.rekey()), [
             ghost.wrap("account", owner.root, owner.public),
           ]);
           failures.push("a member removed and added again by another device was not counted");
@@ -552,10 +631,10 @@ export class KeyringsCheck {
       const members = Array.from({ length: PAGE }, () => Hex.encode(random(32)));
       await open(ring, "keyless", members);
       measured.keyless = await usage(async () => {
-        ring.signer = owner.device;
+        ring.signer = owner.signer;
         await send(
           ring,
-          ring.chain(...members.map((root): Op => ({ op: "remove", member: account(root) }))),
+          await ring.chain(...members.map((root): Op => ({ op: "remove", member: account(root) }))),
         );
       });
     } catch (error) {
@@ -601,7 +680,7 @@ export class KeyringsCheck {
           return access;
         });
         await client.open();
-        accounts.push(new Account(client, user));
+        accounts.push(new Account(client, user, await Signer.open()));
       }
       const few = () => verdict.fail("too few members");
       const [first, second, ...rest] = accounts;
@@ -619,8 +698,8 @@ export class KeyringsCheck {
       const account = await usage(async () => {
         for (const each of accounts) {
           const { device, ring } = each;
-          ring.signer = device;
-          const chained = ring.chain(
+          ring.signer = each.signer;
+          const chained = await ring.chain(
             {
               op: "root",
               name: { kind: "account", user: each.user },
@@ -637,7 +716,8 @@ export class KeyringsCheck {
       });
 
       const audience = new Ring();
-      audience.signer = owner.device;
+      audience.signer = owner.signer;
+      audience.anchor = { length: owner.ring.length, tip: owner.ring.tip };
       const named = accounts.slice(0, -1);
       const create = await usage(async () => {
         const ops: Op[] = [
@@ -651,8 +731,8 @@ export class KeyringsCheck {
             member: { kind: "account", key: Hex.decode(each.root) ?? ZERO },
           })),
         ];
-        const chained = audience.chain(...ops);
-        chained.push(...audience.chain(audience.rekey()));
+        const chained = await audience.chain(...ops);
+        chained.push(...(await audience.chain(audience.rekey())));
         await owner.client.mutation(append, {
           entries: chained,
           wraps: named.map((each) => audience.wrap("account", each.root, each.public)),
@@ -674,7 +754,7 @@ export class KeyringsCheck {
       const add = await usage(async () => {
         await owner.client.mutation(append, {
           root: audience.root,
-          entries: audience.chain({
+          entries: await audience.chain({
             op: "add",
             member: { kind: "account", key: Hex.decode(joining.root) ?? ZERO },
             recipient: joining.public,
@@ -696,7 +776,7 @@ export class KeyringsCheck {
           await removed.client.mutation(append, {
             root: audience.root,
             entries: [
-              KeyringsCheck.entry(stale, {
+              await KeyringsCheck.entry(stale, {
                 op: "add",
                 member: { kind: "account", key: Hex.decode(joining.root) ?? ZERO },
                 recipient: joining.public,
@@ -726,18 +806,23 @@ export class KeyringsCheck {
       };
       const forger = rest[0] ?? few();
       const forged = await usage(async () => {
-        audience.signer = random(32);
-        const chained = audience.chain({
+        const { tip, length } = audience;
+        audience.signer = await Signer.open();
+        const chained = await audience.chain({
           op: "remove",
           member: { kind: "account", key: Hex.decode(joining.root) ?? ZERO },
         });
-        audience.signer = owner.device;
-        await forger.client.mutation(append, {
-          root: audience.root,
-          entries: chained,
-          wraps: [],
-          senders: [],
-        });
+        audience.signer = owner.signer;
+        audience.tip = tip;
+        audience.length = length;
+        await refused("a member's Remove signed by no device of its own", () =>
+          forger.client.mutation(append, {
+            root: audience.root,
+            entries: chained,
+            wraps: [],
+            senders: [],
+          }),
+        );
       });
       const unchanged = await KeyringsCheck.joined(joining, audience);
       console.log(`check keyrings: ${members}: after a forged Remove ${JSON.stringify(unchanged)}`);
@@ -747,16 +832,21 @@ export class KeyringsCheck {
         );
       const keyed = audience.key;
       const forgedKey = await usage(async () => {
-        audience.signer = random(32);
-        const chained = audience.chain(audience.rekey());
-        audience.signer = owner.device;
+        const { tip, length } = audience;
+        audience.signer = await Signer.open();
+        const chained = await audience.chain(audience.rekey());
+        audience.signer = owner.signer;
         audience.key = keyed;
-        await forger.client.mutation(append, {
-          root: audience.root,
-          entries: chained,
-          wraps: [],
-          senders: [],
-        });
+        audience.tip = tip;
+        audience.length = length;
+        await refused("a member's Key signed by no device of its own", () =>
+          forger.client.mutation(append, {
+            root: audience.root,
+            entries: chained,
+            wraps: [],
+            senders: [],
+          }),
+        );
       });
       const rekeyed = await KeyringsCheck.joined(joining, audience);
       console.log(`check keyrings: ${members}: after a forged Key ${JSON.stringify(rekeyed)}`);
@@ -767,11 +857,11 @@ export class KeyringsCheck {
 
       const remaining = [owner, ...rest];
       const remove = await usage(async () => {
-        const chained = audience.chain({
+        const chained = await audience.chain({
           op: "remove",
           member: { kind: "account", key: Hex.decode(removed.root) ?? ZERO },
         });
-        chained.push(...audience.chain(audience.rekey()));
+        chained.push(...(await audience.chain(audience.rekey())));
         await owner.client.mutation(append, {
           root: audience.root,
           entries: chained,
@@ -784,7 +874,7 @@ export class KeyringsCheck {
         for (let round = 0; round < ROTATIONS; round += 1)
           await owner.client.mutation(append, {
             root: audience.root,
-            entries: audience.chain(audience.rekey()),
+            entries: await audience.chain(audience.rekey()),
             wraps: remaining.map((each) => audience.wrap("account", each.root, each.public)),
             senders: [],
           });
@@ -797,32 +887,32 @@ export class KeyringsCheck {
           [removed, RESET_LONG],
         ] as const) {
           const ring = each.ring;
-          const dropped = random(32);
-          const signer = random(32);
-          const keep = random(32);
+          const dropped = (await Signer.open()).key;
+          const signer = await Signer.open();
+          const keep = await Signer.open();
           const pad = (count: number): Op[] =>
             Array.from({ length: count }, () => ({ op: "pin", root: random(32) }));
           for (let left = length - ring.length - 3; left > 0; left -= PADDING)
             await each.client.mutation(append, {
               root: ring.root,
-              entries: ring.chain(...pad(Math.min(left, PADDING))),
+              entries: await ring.chain(...pad(Math.min(left, PADDING))),
               wraps: [],
               senders: [],
             });
           await each.client.mutation(append, {
             root: ring.root,
-            entries: ring.chain(
+            entries: await ring.chain(
               { op: "add", member: { kind: "device", key: dropped } },
-              { op: "add", member: { kind: "recovery", key: signer } },
+              { op: "add", member: { kind: "recovery", key: signer.key } },
             ),
             wraps: [],
             senders: [],
           });
           const before = ring.length;
           ring.signer = signer;
-          const resetting = ring.chain(
-            { op: "reset", keep },
-            { op: "remove", member: { kind: "recovery", key: signer } },
+          const resetting = await ring.chain(
+            { op: "reset", keep: keep.key },
+            { op: "remove", member: { kind: "recovery", key: signer.key } },
           );
           ring.signer = keep;
           const reset = await usage(async () => {
@@ -836,7 +926,7 @@ export class KeyringsCheck {
           const rejoin = await usage(async () => {
             await each.client.mutation(append, {
               root: ring.root,
-              entries: ring.chain({ op: "add", member: { kind: "device", key: dropped } }),
+              entries: await ring.chain({ op: "add", member: { kind: "device", key: dropped } }),
               wraps: [],
               senders: [],
             });
@@ -859,10 +949,12 @@ export class KeyringsCheck {
         measured.push({ reset: grown });
 
         const ring = owner.ring;
-        const [dropped, rec, keep, mid, later, last] = Array.from({ length: 6 }, () => random(32));
-        const device = (key: Uint8Array | undefined): Op => ({
+        const [dropped, rec, keep, mid, later, last] = await Promise.all(
+          Array.from({ length: 6 }, () => Signer.open()),
+        );
+        const device = (signer: Signer | undefined): Op => ({
           op: "add",
-          member: { kind: "device", key: key ?? ZERO },
+          member: { kind: "device", key: signer?.key ?? ZERO },
         });
         const send = async (chained: ArrayBuffer[], wraps: Wrapped[] = []): Promise<void> => {
           await owner.client.mutation(append, {
@@ -872,36 +964,42 @@ export class KeyringsCheck {
             senders: [],
           });
         };
-        const joinedAs = async (member: Uint8Array | undefined): Promise<string | undefined> =>
+        const joinedAs = async (member: Signer | undefined): Promise<string | undefined> =>
           text(
             record(
               await owner.client.query(wrap, {
                 root: ring.root,
-                member: Hex.encode(member ?? ZERO),
+                member: Hex.encode(member?.key ?? ZERO),
               }),
             )?.key,
           );
-        const signedBy = (signer: Uint8Array | undefined, ...ops: Op[]): ArrayBuffer[] => {
+        const signedBy = async (
+          signer: Signer | undefined,
+          ...ops: Op[]
+        ): Promise<ArrayBuffer[]> => {
           ring.signer = signer;
-          return ring.chain(...ops);
+          return await ring.chain(...ops);
         };
-        await send(signedBy(owner.device, device(dropped), device(rec)));
+        await send(await signedBy(owner.signer, device(dropped), device(rec)));
         const call = [
-          ...signedBy(
+          ...(await signedBy(
             rec,
-            { op: "reset", keep },
+            { op: "reset", keep: keep?.key ?? ZERO },
             device(mid),
-            { op: "remove", member: { kind: "device", key: mid } },
+            { op: "remove", member: { kind: "device", key: mid?.key ?? ZERO } },
             device(mid),
-          ),
-          ...signedBy(keep, device(later)),
-          ...signedBy(owner.device, device(last)),
+          )),
+          ...(await signedBy(keep, device(later))),
+          ...(await signedBy(owner.signer, device(last))),
         ];
         await send(call);
         const gave = ring.rekey();
-        await send(signedBy(mid, gave), [ring.wrap("device", Hex.encode(mid), random(32))]);
+        await send(await signedBy(mid, gave), [
+          ring.wrap("device", Hex.encode(mid?.key ?? ZERO), random(32)),
+        ]);
         const first = ring.key === undefined ? undefined : Hex.encode(ring.key);
-        const ignored = [dropped, last].map((signer) => signedBy(signer, ring.rekey()));
+        const ignored = [];
+        for (const signer of [dropped, last]) ignored.push(await signedBy(signer, ring.rekey()));
         ring.key = first === undefined ? undefined : Hex.decode(first);
         for (const chained of ignored) await send(chained);
         const held = await joinedAs(mid);
@@ -909,20 +1007,20 @@ export class KeyringsCheck {
           failures.push(
             `${members}: a Reset, a Remove and an Add of one device in one call left it ${held === undefined ? "holding no wrap" : "not the signer of the generation it keyed"}, or a device the Reset dismissed or an Add signed by one keyed a generation: ${held ?? "no wrap"} for ${first ?? "none"}`,
           );
-        await send(signedBy(later, ring.rekey()), [
-          ring.wrap("device", Hex.encode(later), random(32)),
+        await send(await signedBy(later, ring.rekey()), [
+          ring.wrap("device", Hex.encode(later?.key ?? ZERO), random(32)),
         ]);
         const lastKey = ring.key === undefined ? undefined : Hex.encode(ring.key);
         if ((await joinedAs(later)) !== lastKey)
           failures.push(`${members}: a device added after a Reset in its call keyed no generation`);
-        ring.signer = owner.device;
+        ring.signer = owner.signer;
       }
 
-      await refused("an entry whose prev is not the head", () =>
+      await refused("an entry whose prev is not the head", async () =>
         owner.client.mutation(append, {
           root: audience.root,
           entries: [
-            KeyringsCheck.entry(stale, {
+            await KeyringsCheck.entry(stale, {
               op: "remove",
               member: { kind: "account", key: Hex.decode(owner.root) ?? ZERO },
             }),
@@ -1015,11 +1113,15 @@ export class KeyringsCheck {
         rotate: rotate.queries - remaining.length,
       });
       // Last, since a deployment that admits it dismisses every member.
-      await refused("a `Reset` in an audience", () =>
+      await refused("a `Reset` in an audience", async () =>
         forger.client.mutation(append, {
           root: audience.root,
           entries: [
-            KeyringsCheck.entry(audience.tip, { op: "reset", keep: forger.device }, forger.device),
+            await KeyringsCheck.entry(
+              audience.tip,
+              { op: "reset", keep: forger.device },
+              forger.signer,
+            ),
           ],
           wraps: [],
           senders: [],
@@ -1090,11 +1192,9 @@ export class KeyringsCheck {
     process.exit(failures.length === 0 ? 0 : 1);
   }
 
-  /** An entry at `prev`, apart from any ring. */
-  static entry(this: void, prev: Uint8Array, op: Op, signer = random(32)): ArrayBuffer {
-    const out = new Writer();
-    writeEntry(out, { body: { prev, signer, op }, signature: SIGNATURE });
-    return buffer(out.finish());
+  /** An entry at `prev`, apart from any ring, signed by `signer` or a fresh device. */
+  static async entry(this: void, prev: Uint8Array, op: Op, signer?: Signer): Promise<ArrayBuffer> {
+    return buffer(await (signer ?? (await Signer.open())).entry(prev, op));
   }
 
   /**

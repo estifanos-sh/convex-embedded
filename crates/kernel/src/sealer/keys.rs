@@ -28,9 +28,9 @@ const FIND: &str = "_embedded/keyrings:find";
 /// The entries, recipients or sender records one read answers; the next read starts where it
 /// ended.
 const PAGE: i64 = 256;
-/// docs/spec/sync/keys.yaml, Paged: the wraps, and the recipients, one staging page carries. Each
-/// wrap spends two of a call's index ranges (its member's seat and the wrap already filed) and each
-/// recipient one, so a full page spends three quarters of them, the rest left to the call's own.
+/// docs/spec/sync/keys.yaml, Paged: the wraps, or the staged `Remove`s, one staging page carries.
+/// Each spends two of a call's index ranges (its member's newest entry and its wrap), so a full page
+/// spends half of them, the rest left to the call's own.
 const STAGED: usize = Limits::INDEX_RANGES / 4;
 
 /// Why a value did not open.
@@ -137,13 +137,13 @@ struct Proposed {
     staging: Option<Box<Staging>>,
 }
 
-/// The members whose wraps, and whose recipients, one staging page carries.
-type Filed = (Vec<Digest>, Vec<Digest>);
+/// The members whose wraps one staging page carries.
+type Filed = Vec<Digest>;
 
 /// docs/spec/sync/keys.yaml, Staged: a fresh generation this device stages on an audience: its key,
 /// its link to the generation `older` it replaces, its own account's wrap, each member's wrap at
-/// the recipient it was wrapped to, the members whose wraps and recipients a page the deployment
-/// answered filed, and each page unanswered. A `Key` refused for an entry ordered ahead of it keeps
+/// the recipient it was wrapped to, the members whose wraps a page the deployment answered filed,
+/// and each page unanswered. A `Key` refused for an entry ordered ahead of it keeps
 /// it, so the next signs on the new tip and stages only what it lacks; another generation, or a
 /// member it wrapped no longer named at that recipient, ends it.
 struct Staging {
@@ -154,7 +154,6 @@ struct Staging {
     own: Option<KeyringWrap>,
     wraps: BTreeMap<Digest, ([u8; 32], Value)>,
     filed: BTreeSet<Digest>,
-    recorded: BTreeSet<Digest>,
     pages: BTreeMap<u64, Filed>,
 }
 
@@ -168,7 +167,6 @@ impl Staging {
             own: None,
             wraps: BTreeMap::new(),
             filed: BTreeSet::new(),
-            recorded: BTreeSet::new(),
             pages: BTreeMap::new(),
         }
     }
@@ -2622,43 +2620,46 @@ impl Keys {
     }
 
     /// docs/spec/sync/keys.yaml, Paged: an append of `entries` keying the audience generation `id`,
-    /// with its `wraps` and the recipients it files, `filed`, in pages of `STAGED`. On a log the
-    /// deployment holds, every page but the last is staged ahead in a call of its own, all sent at
-    /// once, which the deployment runs in order; the last `tail` wraps, of members the entries
-    /// add, ride the entries' own call, and a root carries them whole. Answers the number of the
-    /// call carrying the entries and those of the pages before it, each with what it files.
+    /// the first `removes` of them `Remove`s, with its `wraps`, in pages of `STAGED`. On a log the
+    /// deployment holds, every page of wraps but the last is staged ahead, and the `Remove`s too,
+    /// as a run, when they and the last page's wraps are more than one page holds, each page a call
+    /// of its own, all sent at once, which the deployment runs in order; the last `tail` wraps, of
+    /// members the entries add, ride the entries' own call, and a root carries them whole. Answers
+    /// the number of the call carrying the entries and those of the pages before it, each with the
+    /// members whose wraps it files.
     fn paged(
         &mut self,
         root: Option<&Digest>,
         id: &[u8; KEY_ID],
-        entries: Vec<Vec<u8>>,
+        mut entries: Vec<Vec<u8>>,
+        removes: usize,
         (wraps, tail): (Vec<(Digest, Value)>, usize),
-        filed: &[KeyringRecipient],
     ) -> (u64, Vec<(u64, Filed)>) {
-        let mut rows = filed.iter().filter_map(|each| {
-            let mut row = Object::with_capacity(3);
-            row.insert("kind", text(kind_name(kind_of(each.kind)?)));
-            row.insert("member", text(&Hex::encode(&each.member)));
-            row.insert("recipient", Value::Bytes(each.recipient.to_vec()));
-            Some((each.member, Value::Object(row)))
-        });
         let staged = if root.is_some() {
             wraps.len().saturating_sub(tail).saturating_sub(1) / STAGED
         } else {
             0
         };
+        let last = wraps.len().saturating_sub(staged * STAGED);
+        let removes: Vec<Vec<u8>> = if root.is_some() && removes + last > STAGED {
+            entries.drain(..removes.min(entries.len())).collect()
+        } else {
+            Vec::new()
+        };
         let stage = (Hex::encode(id), Hex::encode(&self.device.key()));
+        let mut pages = Vec::with_capacity(staged + removes.len().div_ceil(STAGED));
+        for run in removes.chunks(STAGED) {
+            let page = staging(root, &stage, Vec::new(), run.to_vec(), Vec::new());
+            pages.push((self.sent(page), Vec::new()));
+        }
         let mut wraps = wraps.into_iter();
-        let mut pages = Vec::with_capacity(staged);
         for _ in 0..staged {
             let (wrapped, wraps): (Vec<Digest>, Vec<Value>) = wraps.by_ref().take(STAGED).unzip();
-            let (recorded, rows): (Vec<Digest>, Vec<Value>) = rows.by_ref().take(STAGED).unzip();
-            let page = staging(root, &stage, wraps, rows, Vec::new());
-            pages.push((self.sent(page), (wrapped, recorded)));
+            let page = staging(root, &stage, wraps, Vec::new(), Vec::new());
+            pages.push((self.sent(page), wrapped));
         }
         let wraps = wraps.map(|(_, row)| row).collect();
-        let rows = rows.map(|(_, row)| row).collect();
-        let call = staging(root, &stage, wraps, rows, entries);
+        let call = staging(root, &stage, wraps, Vec::new(), entries);
         (self.sent(call), pages)
     }
 
@@ -3619,6 +3620,7 @@ impl Keys {
                 recipient: each.recipient,
             })
             .collect();
+        let marks: BTreeSet<Digest> = filed.iter().map(|each| each.member).collect();
         let current: BTreeMap<Digest, [u8; 32]> = recipients
             .iter()
             .map(|each| (each.member.key, each.recipient))
@@ -3651,6 +3653,7 @@ impl Keys {
             .chain(readd.iter().cloned())
             .map(|member| Op::Remove { member })
             .collect();
+        let leaving = ops.len();
         for member in readd.iter().chain(&unremoved) {
             let (_, public) = self
                 .holdings
@@ -3706,16 +3709,16 @@ impl Keys {
                 });
             }
             let row = Self::wrap_row(&id, Kind::Account, &member, &recipient.recipient, &wrap);
+            let row = if marks.contains(&member) {
+                marked(row)
+            } else {
+                row
+            };
             staging
                 .wraps
                 .insert(member, (recipient.recipient, row.clone()));
             wraps.push((member, row));
         }
-        let unrecorded: Vec<KeyringRecipient> = filed
-            .iter()
-            .filter(|each| !staging.recorded.contains(&each.member))
-            .cloned()
-            .collect();
         let stored = keyed(&bytes, bytes.len().saturating_sub(1), &filed);
         let length = held + u64::try_from(bytes.len()).unwrap_or(u64::MAX);
         // Members the entries add again have no seat before them, so their wraps ride the `Key`.
@@ -3724,7 +3727,7 @@ impl Keys {
             .iter()
             .filter(|(member, _)| rejoined.contains(member))
             .count();
-        let (appended, pages) = self.paged(Some(&root), &id, bytes, (wraps, tail), &unrecorded);
+        let (appended, pages) = self.paged(Some(&root), &id, bytes, leaving, (wraps, tail));
         self.proposals.insert(appended, root);
         for (page, members) in pages {
             self.pages.insert(page, root);
@@ -4264,13 +4267,13 @@ impl Keys {
             }
             wraps.push((
                 recipient.member.key,
-                Self::wrap_row(
+                marked(Self::wrap_row(
                     key.id(),
                     Kind::Account,
                     &recipient.member.key,
                     &recipient.recipient,
                     &wrap,
-                ),
+                )),
             ));
         }
         let filed: Vec<KeyringRecipient> = recipients
@@ -4310,7 +4313,7 @@ impl Keys {
             call.insert("senders", Value::Array(Vec::new()));
             self.sent(call);
         }
-        let (appended, _) = self.paged(paged, key.id(), last, (wraps, 0), &filed);
+        let (appended, _) = self.paged(paged, key.id(), last, 0, (wraps, 0));
         self.rootings.insert(
             appended,
             Rooting {
@@ -5019,14 +5022,13 @@ impl Keys {
         else {
             return;
         };
-        let Some((wrapped, recorded)) = staging.pages.remove(&id) else {
+        let Some(wrapped) = staging.pages.remove(&id) else {
             return;
         };
         if filed {
             staging.filed.extend(wrapped);
-            staging.recorded.extend(recorded);
         } else {
-            staging.pages.insert(id, (Vec::new(), Vec::new()));
+            staging.pages.insert(id, Vec::new());
         }
     }
 
@@ -5440,19 +5442,22 @@ fn rescuer(code: &Code, root: &Digest) -> Result<Recipient, seal::SealError> {
     })
 }
 
-/// An append's arguments: `entries` on `root` beside the wraps and recipients of a staging page of
-/// the generation `stage` names, as the device it also names stages it.
+/// An append's arguments: `entries` on `root` beside the wraps and the staged `Remove`s, `run`, of a
+/// staging page of the generation `stage` names, as the device it also names stages it.
 fn staging(
     root: Option<&Digest>,
     stage: &(String, String),
     wraps: Vec<Value>,
-    recipients: Vec<Value>,
+    run: Vec<Vec<u8>>,
     entries: Vec<Vec<u8>>,
 ) -> Object {
     let mut staged = Object::with_capacity(3);
     staged.insert("key", text(&stage.0));
     staged.insert("device", text(&stage.1));
-    staged.insert("recipients", Value::Array(recipients));
+    staged.insert(
+        "entries",
+        Value::Array(run.into_iter().map(Value::Bytes).collect()),
+    );
     let mut call = Object::with_capacity(5);
     if let Some(root) = root {
         call.insert("root", text(&Hex::encode(root)));
@@ -5465,6 +5470,15 @@ fn staging(
     call.insert("senders", Value::Array(Vec::new()));
     call.insert("stage", Value::Object(staged));
     call
+}
+
+/// docs/spec/sync/keys.yaml, Staged: a wrap row whose recipient its `Key` files.
+fn marked(row: Value) -> Value {
+    let Value::Object(mut row) = row else {
+        return row;
+    };
+    row.insert("filed", Value::Boolean(true));
+    Value::Object(row)
 }
 
 fn recipients_of(rows: &[KeyringRecipient]) -> Vec<Recipient> {

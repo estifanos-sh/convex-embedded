@@ -456,34 +456,31 @@ export default defineSchema({
     .index("by_table_and_row_and_successor", ["table", "row", "successor"]),
   /**
    * A keyring's entries in log order, each its frozen bytes beside what the deployment read of
-   * them: the member a `Root`, `Add` or `Remove` names, and a `Key`'s generation id
-   * ({@link Retained}).
+   * them: the member a `Root`, `Add` or `Remove` names, whether it `removed` it, and a `Key`'s
+   * generation id ({@link Retained}). A `Remove` staged ahead of its `Key` is `staged` under its
+   * generation's id in a `run` of its staging, and is the log's only once that generation's `Key`
+   * names the same `run` ({@link Staged}).
    */
   entries: defineTable({
     keyring: v.id("keyrings"),
     at: v.number(),
     bytes: v.bytes(),
     member: v.optional(v.string()),
+    removed: v.optional(v.literal(true)),
     key: v.optional(v.string()),
+    staged: v.optional(v.string()),
+    run: v.optional(v.number()),
   })
     .index("by_keyring_and_at", ["keyring", "at"])
     .index("by_keyring_and_member_and_at", ["keyring", "member", "at"])
-    .index("by_keyring_and_key", ["keyring", "key"]),
-  /**
-   * The recipients an audience `Key`'s members commitment covers that the generation before it
-   * did not: each member whose account generation differs from the one that generation wraps it
-   * at, or who is new since it, by the member's key ({@link Retained}).
-   */
-  recipients: defineTable({
-    keyring: v.id("keyrings"),
-    key: v.string(),
-    ...recipientValidator.fields,
-  }).index("by_keyring_and_key_and_member", ["keyring", "key", "member"]),
+    .index("by_keyring_and_key", ["keyring", "key"])
+    .index("by_keyring_and_staged_and_run", ["keyring", "staged", "run"]),
   /**
    * A generation one device stages on an audience before its `Key` ({@link Staged}): the device
    * and the account it signs for, how many members' wraps it filed, and whether it is still
    * `live`, `keyed` by its `Key`, `superseded` by the next, `reaped` by another's `Key`, or
-   * `tainted` by the `Remove` of a member it wrapped.
+   * `tainted` by the `Remove` of a member it wrapped; and its `run` of staged `Remove`s, `count`
+   * of them chained from the head `base` at the length `from` to the digest `tip`.
    */
   stagings: defineTable({
     keyring: v.id("keyrings"),
@@ -492,12 +489,18 @@ export default defineSchema({
     account: v.string(),
     staged: v.number(),
     state: stagingStateValidator,
+    run: v.number(),
+    base: v.string(),
+    from: v.number(),
+    count: v.number(),
+    tip: v.string(),
   })
     .index("by_keyring_and_key", ["keyring", "key"])
     .index("by_keyring_and_state", ["keyring", "state"]),
   /**
-   * The members a keyring's log names, one row each, `joined` while the deployment attributed the
-   * `Add` that put it there ({@link Appended}); a `Remove` deletes the row.
+   * The members an account's log names, one row each, `joined` while the deployment attributed
+   * the `Add` that put it there ({@link Appended}); a `Remove` deletes the row. An audience's
+   * members are its entries' own, by member.
    */
   seats: defineTable({
     keyring: v.id("keyrings"),
@@ -506,13 +509,20 @@ export default defineSchema({
   })
     .index("by_keyring_and_member", ["keyring", "member"])
     .index("by_keyring_and_joined", ["keyring", "joined"]),
-  /** The newest generation's wrap to one member, by the member's key ({@link Retained}). */
+  /**
+   * A generation's wrap to one member, by the member's key ({@link Retained}): the newest's and
+   * those staged past it, and of every generation the wraps whose recipient its `Key` `filed`, the
+   * rows of its members commitment the generation before it did not cover.
+   */
   wraps: defineTable({
     keyring: v.id("keyrings"),
     key: v.string(),
     ...recipientValidator.fields,
     bytes: v.bytes(),
-  }).index("by_keyring_and_key_and_member", ["keyring", "key", "member"]),
+    filed: v.optional(v.literal(true)),
+  })
+    .index("by_keyring_and_key_and_member", ["keyring", "key", "member"])
+    .index("by_keyring_and_key_and_filed_and_member", ["keyring", "key", "filed", "member"]),
   /** A sender record: a sender key a device drew for one generation, wrapped to it and signed. */
   senders: defineTable({
     keyring: v.id("keyrings"),

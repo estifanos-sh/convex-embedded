@@ -3,8 +3,8 @@ import { v, type Infer } from "convex/values";
 import { Hex } from "../lib/digest";
 import { EmbeddedError, hostedError } from "../lib/error";
 import { Reader } from "../lib/reader";
-import { readWrap } from "../lib/sealed";
-import type { recipientValidator, wrapValidator } from "./keyring";
+import { type Entry, readWrap } from "../lib/sealed";
+import type { wrapValidator } from "./keyring";
 import type { Named } from "./named";
 import type { Doc, MutationCtx } from "./server";
 import type { Paged, Staged as Rule } from "../../../../docs/spec/sync/keys.yaml";
@@ -19,14 +19,16 @@ export const stagingStateValidator = v.union(
 
 type Staging = Doc<"stagings">;
 type Wrap = Infer<typeof wrapValidator>;
-type Recipient = Infer<typeof recipientValidator>;
+/** A signed entry as one call carries it, beside its digest. */
+export type Signed = { entry: Entry; bytes: ArrayBuffer; digest: string };
 
 /**
  * The generations staged on one audience within one call ({@link Rule}): a device files its
- * wraps of a fresh generation under its id, page by page, before the `Key` naming it, so a
- * generation of any audience lands in calls Convex's bounds hold ({@link Paged}). A staging is
- * its stager's alone, a `Remove` of a member it wrapped taints it, and its `Key` lands only once
- * it holds one wrap of every member; each check runs in the transaction of the write it guards.
+ * wraps of a fresh generation under its id, and the `Remove`s its `Key` follows as a run chained
+ * from the log's head, page by page, before the `Key` naming it, so a generation of any audience
+ * lands in calls Convex's bounds hold ({@link Paged}). A staging is its stager's alone, a `Remove`
+ * of a member it wrapped taints it, and its `Key` lands only once it holds one wrap of every
+ * member, its run then the log's; each check runs in the transaction of the write it guards.
  */
 export class Staged {
   #live: Staging[] | undefined;
@@ -43,26 +45,45 @@ export class Staged {
     return this.#reaping;
   }
 
-  /** A staging page: `device`'s wraps and recipients of `key`, a generation the log does not hold. */
+  /**
+   * A staging page: `device`'s wraps of `key`, a generation the log does not hold, and the
+   * `removes` its `Key` follows, the first on the log's head starting a fresh run and every other
+   * on the run's tip.
+   */
   async stage(
     key: string,
     device: string,
     account: string,
     wraps: Wrap[],
-    recipients: Recipient[],
+    removes: Signed[],
   ): Promise<void> {
     const logged = await this.ctx.db
       .query("entries")
       .withIndex("by_keyring_and_key", (q) => q.eq("keyring", this.keyring._id).eq("key", key))
       .first();
     if (logged !== null) throw refused(`a staging of generation ${key}, which the log holds`);
-    await this.#file(await this.#head(key, device, account), wraps, recipients);
+    const head = await this.#head(key, device, account);
+    if (removes.length > 0) await this.#run(head, removes);
+    else if (head.count > 0 && head.base === this.keyring.head) this.named.commit(key, head.run);
+    await this.#file(head, wraps);
   }
 
   /**
-   * The `Key` of `key` signed by `device` for `account`, the call's own wraps and recipients of it
-   * filed: admitted only while its staging is live and holds one wrap of each of the `members`
-   * the log names at its place. It reaps every other live staging, and supersedes the generation
+   * The run of `key`'s staging the entries of a call whose first names `prev` follow: its
+   * `Remove`s, chained from the log's head, become the log's with that call's `Key`.
+   */
+  async run(key: string, prev: string): Promise<Staging | undefined> {
+    const head = await this.#staging(key);
+    if (head?.state !== "live" || head.count === 0) return undefined;
+    if (head.base !== this.keyring.head || head.tip !== prev) return undefined;
+    this.named.commit(key, head.run);
+    return head;
+  }
+
+  /**
+   * The `Key` of `key` signed by `device` for `account`, the call's own wraps of it filed:
+   * admitted only while its staging is live and holds one wrap of each of the `members` the log
+   * names at its place. It reaps every other live staging, and supersedes the generation
    * `previous`'s.
    */
   async key(
@@ -70,12 +91,11 @@ export class Staged {
     device: string,
     account: string,
     wraps: Wrap[],
-    recipients: Recipient[],
     members: number,
     previous: string | undefined,
   ): Promise<void> {
     const head = await this.#head(key, device, account);
-    const staged = await this.#file(head, wraps, recipients);
+    const staged = await this.#file(head, wraps);
     if (staged !== members)
       throw refused(`a key of ${staged} staged wraps for ${members} members of ${this.#root}`);
     await this.ctx.db.patch("stagings", head._id, { state: "keyed" });
@@ -90,14 +110,61 @@ export class Staged {
   async removed(member: string): Promise<void> {
     for (const head of await this.#lives()) {
       if (head.state !== "live") continue;
-      const wrap = await this.ctx.db
-        .query("wraps")
-        .withIndex("by_keyring_and_key_and_member", (q) =>
-          q.eq("keyring", this.keyring._id).eq("key", head.key).eq("member", member),
-        )
-        .unique();
-      if (wrap !== null) await this.#end(head, "tainted");
+      if (await this.#wrapped(head.key, member)) await this.#end(head, "tainted");
     }
+  }
+
+  /**
+   * Files `removes` in `head`'s run: one on the log's head starts the next run, the rows of the
+   * one before left to the reap pass; each names a member the log names past the run, whom the
+   * staging wraps nothing.
+   */
+  async #run(head: Staging, removes: Signed[]): Promise<void> {
+    const first = removes[0];
+    if (first === undefined) return;
+    if (Hex.encode(first.entry.body.prev) === this.keyring.head) {
+      head.run += 1;
+      head.base = this.keyring.head;
+      head.from = this.keyring.length;
+      head.count = 0;
+      head.tip = this.keyring.head;
+    } else if (head.base !== this.keyring.head)
+      throw refused(`a staged run of ${this.#root} the log has moved past`);
+    this.named.commit(head.key, head.run);
+    for (const { entry, bytes, digest } of removes) {
+      if (Hex.encode(entry.body.prev) !== head.tip)
+        throw refused(`a staged entry whose prev is not its run's tip in ${this.#root}`);
+      const { op } = entry.body;
+      if (op.op !== "remove") throw refused(`a staged \`${op.op}\`, which only a call appends`);
+      const member = Hex.encode(op.member.key);
+      if (!(await this.named.remove(member)))
+        throw refused(`a staged \`Remove\` of ${member}, which ${this.#root} does not name`);
+      if (await this.#wrapped(head.key, member))
+        throw refused(`a staged \`Remove\` of ${member}, whom its staging wraps`);
+      await this.ctx.db.insert("entries", {
+        keyring: this.keyring._id,
+        at: head.from + head.count,
+        bytes,
+        member,
+        removed: true,
+        staged: head.key,
+        run: head.run,
+      });
+      head.count += 1;
+      head.tip = digest;
+    }
+    const { run, base, from, count, tip } = head;
+    await this.ctx.db.patch("stagings", head._id, { run, base, from, count, tip });
+  }
+
+  async #wrapped(key: string, member: string): Promise<boolean> {
+    const wrap = await this.ctx.db
+      .query("wraps")
+      .withIndex("by_keyring_and_key_and_member", (q) =>
+        q.eq("keyring", this.keyring._id).eq("key", key).eq("member", member),
+      )
+      .unique();
+    return wrap !== null;
   }
 
   async #end(head: Staging, state: "reaped" | "superseded" | "tainted"): Promise<void> {
@@ -140,6 +207,11 @@ export class Staged {
       account,
       staged: 0,
       state: "live",
+      run: 0,
+      base: this.keyring.head,
+      from: this.keyring.length,
+      count: 0,
+      tip: this.keyring.head,
     });
     const head = await this.ctx.db.get("stagings", id);
     if (head === null) throw refused(`generation ${key} of ${this.#root} was not staged`);
@@ -148,11 +220,11 @@ export class Staged {
   }
 
   /**
-   * Files a page of `head`'s wraps, each to a member the log names, and its recipients, answering
-   * how many wraps it holds: a row sent again as it was filed is the one filed, one that differs
-   * refused, so a page whose answer was lost is sent again whole.
+   * Files a page of `head`'s wraps, each to a member the log names, those whose recipient its
+   * `Key` files marked so, answering how many wraps it holds: a row sent again as it was filed is
+   * the one filed, one that differs refused, so a page whose answer was lost is sent again whole.
    */
-  async #file(head: Staging, wraps: Wrap[], recipients: Recipient[]): Promise<number> {
+  async #file(head: Staging, wraps: Wrap[]): Promise<number> {
     let staged = head.staged;
     for (const wrap of wraps) {
       if (wrap.key !== head.key)
@@ -169,30 +241,17 @@ export class Staged {
         )
         .unique();
       if (held !== null) {
-        if (same(held.bytes, wrap.bytes) && same(held.recipient, wrap.recipient)) continue;
+        if (
+          same(held.bytes, wrap.bytes) &&
+          same(held.recipient, wrap.recipient) &&
+          held.kind === wrap.kind &&
+          held.filed === wrap.filed
+        )
+          continue;
         throw refused(`a second wrap to ${wrap.member} of ${this.#root}`);
       }
       await this.ctx.db.insert("wraps", { keyring: this.keyring._id, ...wrap });
       staged += 1;
-    }
-    for (const recipient of recipients) {
-      if (Hex.decode(recipient.member)?.length !== 32 || recipient.recipient.byteLength !== 32)
-        throw refused("a recipient's member or key is not 32 bytes");
-      const held = await this.ctx.db
-        .query("recipients")
-        .withIndex("by_keyring_and_key_and_member", (q) =>
-          q.eq("keyring", this.keyring._id).eq("key", head.key).eq("member", recipient.member),
-        )
-        .unique();
-      if (held !== null) {
-        if (held.kind === recipient.kind && same(held.recipient, recipient.recipient)) continue;
-        throw refused(`a second recipient ${recipient.member} of ${head.key}`);
-      }
-      await this.ctx.db.insert("recipients", {
-        keyring: this.keyring._id,
-        key: head.key,
-        ...recipient,
-      });
     }
     if (staged !== head.staged) {
       await this.ctx.db.patch("stagings", head._id, { staged });

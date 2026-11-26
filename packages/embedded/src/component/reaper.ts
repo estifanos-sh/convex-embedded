@@ -15,11 +15,12 @@ type Table = TableNamesInDataModel<DataModel>;
 /**
  * The reap pass of one keyring ({@link Retained}): a `Key` supersedes the generation before it
  * and reaps every other live staging, and a `Remove` taints a staging it reaches ({@link Staged});
- * each step deletes at most `STEP` rows of what they left, a superseded generation's wraps, a
- * reaped or tainted staging's wraps and recipients, or every row of a root another's first `Key`
- * outran, and starts the next step until none is left. A keyed generation's recipients are kept,
- * for a device verifying the log from its root. Steps of one keyring started twice delete what
- * the first left, nothing twice.
+ * each step deletes at most `STEP` rows of what they left, a superseded generation's wraps but
+ * those whose recipient its `Key` filed, a reaped or tainted staging's wraps, the staged
+ * `Remove`s of every run of a staging its `Key` did not take, or every row of a root another's
+ * first `Key` outran, and starts the next step until none is left. A keyed generation's filed
+ * wraps are kept, for a device verifying the log from its root. Steps of one keyring started
+ * twice delete what the first left, nothing twice.
  */
 export class Reaper {
   constructor(private readonly ctx: MutationCtx) {}
@@ -49,30 +50,65 @@ export class Reaper {
     if (left === 0) await this.start(keyring);
   }
 
-  /** A staging's wraps, and unless it was keyed its recipients, then the staging itself. */
+  /**
+   * A staging's wraps, but if it was keyed those its `Key` filed, and the staged `Remove`s of
+   * every run but the one its `Key` took, then the staging itself.
+   */
   async #staging(staging: Doc<"stagings">, budget: number): Promise<number> {
     const { keyring, key } = staging;
+    const db = this.ctx.db;
+    const keyed = staging.state === "superseded";
     let left = await this.#delete(
       "wraps",
-      await this.ctx.db
-        .query("wraps")
-        .withIndex("by_keyring_and_key_and_member", (q) => q.eq("keyring", keyring).eq("key", key))
-        .take(budget),
+      keyed
+        ? await db
+            .query("wraps")
+            .withIndex("by_keyring_and_key_and_filed_and_member", (q) =>
+              q.eq("keyring", keyring).eq("key", key).eq("filed", undefined),
+            )
+            .take(budget)
+        : await db
+            .query("wraps")
+            .withIndex("by_keyring_and_key_and_member", (q) =>
+              q.eq("keyring", keyring).eq("key", key),
+            )
+            .take(budget),
       budget,
     );
-    if (left > 0 && staging.state !== "superseded")
+    const taken = keyed
+      ? (
+          await db
+            .query("entries")
+            .withIndex("by_keyring_and_key", (q) => q.eq("keyring", keyring).eq("key", key))
+            .first()
+        )?.run
+      : undefined;
+    if (left > 0)
       left = await this.#delete(
-        "recipients",
-        await this.ctx.db
-          .query("recipients")
-          .withIndex("by_keyring_and_key_and_member", (q) =>
-            q.eq("keyring", keyring).eq("key", key),
+        "entries",
+        await db
+          .query("entries")
+          .withIndex("by_keyring_and_staged_and_run", (q) =>
+            taken === undefined
+              ? q.eq("keyring", keyring).eq("staged", key)
+              : q.eq("keyring", keyring).eq("staged", key).lt("run", taken),
+          )
+          .take(left),
+        left,
+      );
+    if (left > 0 && taken !== undefined)
+      left = await this.#delete(
+        "entries",
+        await db
+          .query("entries")
+          .withIndex("by_keyring_and_staged_and_run", (q) =>
+            q.eq("keyring", keyring).eq("staged", key).gt("run", taken),
           )
           .take(left),
         left,
       );
     if (left === 0) return 0;
-    await this.ctx.db.delete("stagings", staging._id);
+    await db.delete("stagings", staging._id);
     return left - 1;
   }
 
@@ -103,15 +139,6 @@ export class Reaper {
         "wraps",
         await db
           .query("wraps")
-          .withIndex("by_keyring_and_key_and_member", (q) => q.eq("keyring", keyring))
-          .take(left),
-        left,
-      );
-    if (left > 0)
-      left = await this.#delete(
-        "recipients",
-        await db
-          .query("recipients")
           .withIndex("by_keyring_and_key_and_member", (q) => q.eq("keyring", keyring))
           .take(left),
         left,

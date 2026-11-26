@@ -1136,7 +1136,10 @@ fn settle<T: Clone + Weighed>(pages: &mut Vec<Page<T>>, page: usize) {
             let b = pages.remove(right);
             let first = window(&b.items, 0, 1);
             if let Some(a) = pages.get_mut(left) {
-                let joined = b.items.first().map_or_default(|b0| weight(b0, a.items.last()));
+                let joined = b
+                    .items
+                    .first()
+                    .map_or_default(|b0| weight(b0, a.items.last()));
                 let bytes = b.bytes.saturating_sub(first) + joined;
                 let each = own(&mut a.items, b.items.len());
                 match Rc::try_unwrap(b.items) {

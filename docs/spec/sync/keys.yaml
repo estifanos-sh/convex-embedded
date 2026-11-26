@@ -459,7 +459,8 @@ Appended:
     newest generation of that account's log, which it keeps reading as long as it holds it, so a
     root the directory answers later is never taken; a signed-out caller reads nothing, and no membership, wrap or sender
     record of another account's keyrings is disclosed. An append may carry a staging page of an
-    audience generation (`stage`: the generation's id, the stager's device and recipients), and a
+    audience generation (`stage`: the generation's id, the stager's device and the `Remove`s it
+    stages), and a
     member reads a generation's recipients by `recipients(root, key, after, count)`, in member
     order from `after`, answered with whether they end, refused for a generation its log does not
     hold (Staged). Each append and each read is one call into the component.
@@ -469,20 +470,24 @@ Paged:
   rule: >-
     An audience has no bound on its members but Convex's own on each call: every write an audience
     of any size needs lands in calls those bounds hold, each costing what it touches, never what the
-    audience holds. The component reads a member's seat by one indexed point read, once a call,
-    and never a range of every seat, so an `Add`, a `Remove`, a staged wrap or a `Key` costs one of
-    a transaction's 4,096 index ranges for each member it touches whatever the audience's size. A
-    device sizes what it sends by the ranges each row spends: a staged wrap two (its member's seat
-    and the wrap already filed) and a staged recipient one, so a page carries at most 1,024 of each
-    (`indexRanges / 4`), the rest of the budget the call's own; a generation's wraps and recipients
-    past one page are staged ahead of the `Key` in pages of their own (Staged), and an audience's
+    audience holds. The component reads whether the log names a member by one indexed read of
+    that member's newest entries, once a call, and never a range of every member, so an `Add`, a
+    `Remove`, a staged wrap, a staged `Remove` or a `Key` costs one of a transaction's 4,096 index
+    ranges for each member it touches whatever the audience's size. A device sizes what it sends
+    by the ranges each row spends: a staged wrap or a staged `Remove` two (its member's newest
+    entries and the wrap already filed), so a page carries at most 1,024 of them
+    (`indexRanges / 4`), the rest of the budget the call's own; a generation's wraps past one page
+    are staged ahead of the `Key` in pages of their own, and a re-key's `Remove`s, when they and
+    the wraps the `Key`'s call carries are more than one page holds, as a run ahead of them
+    (Staged), and an audience's
     root naming more members than one call holds files its root and `Add`s 1,024 entries a call,
     the root's first, and stages its first generation on the keyring they make, its `Key` alone in
     the last call (Succeeded). A device sends a proposal's calls at once and the deployment runs one
     client's calls in order, so a page lands before the call it stages; a page refused leaves its
-    `Key` refused (Staged), never a generation some member lacks. The `Remove`s and the `Key` of a
-    re-key ride one call, so no verifier holds a `Remove` its `Key` did not follow unless another
-    device signed one apart, which Generation's wait and re-key end. Building an audience is one
+    `Key` refused (Staged), never a generation some member lacks. The `Remove`s of a re-key join the
+    log in the transaction that appends its `Key`, however many pages staged them, so no verifier
+    holds a `Remove` its `Key` did not follow unless another device signed one apart, which
+    Generation's wait and re-key end. Building an audience is one
     `Add` a call, and a churning audience re-keys all its members at each removal: its cost is
     economic, never a refusal.
   from: [Appended, principles.Convex, principles.OnePath, principles.Cost]
@@ -491,24 +496,33 @@ Paged:
 Staged:
   rule: >-
     A fresh audience generation is staged before its `Key`: its stager's device files the
-    generation's wraps, and the recipients its `Key` files, under its id, page by page, each page a
-    call naming the generation's id and the stager's device, and the `Key` is admitted only while
-    that staging holds one wrap of every member the log names after the `Key`'s call's entries
-    before it; it then reaps every other staging of the keyring and supersedes the generation before
-    it. The component keeps a staging head (keyring, generation, stager's device and account, wraps
-    staged, state `live`, `keyed`, `superseded`, `reaped` or `tainted`): a page is refused
-    `EMBEDDED_INVALID_ARGUMENT` when the log holds its generation, its head is not live, its caller
-    is not its stager, or a wrap names a member the log does not name, and a row sent again as it
-    was filed is the one filed, one that differs refused, so a page whose answer was lost is sent
-    again whole. An `Add` ordered while a staging is live leaves it live: the stager signs its `Key`
+    generation's wraps under its id, each marked when its `Key` files its member's recipient, and
+    the `Remove`s its `Key` follows as a run, signed in order from the log's head, page by page,
+    each page a call naming the generation's id and the stager's device, and the `Key` is admitted
+    only while that staging holds one wrap of every member the log names after its run and the
+    `Key`'s call's entries before it; the run joins the log with the `Key`, at the length it was
+    chained from, only while it still chains from the head, so the log takes a re-key's `Remove`s
+    and its `Key` in one transaction however many they are, and the `Key` then reaps every other
+    staging of the keyring and supersedes the generation before it. The component keeps a staging
+    head (keyring, generation, stager's device and account, wraps staged, state `live`, `keyed`,
+    `superseded`, `reaped` or `tainted`, and its run: its number, the head it chains from and the
+    `Remove`s it holds): a page is refused `EMBEDDED_INVALID_ARGUMENT` when the log holds its
+    generation, its head is not live, its caller is not its stager, a wrap names a member the log
+    does not name past the run, or a staged entry is no `Remove` its stager's device signed and
+    anchored, names no member the log names past the run, names one the staging wraps, or chains
+    from neither the head nor the run's tip, and a wrap sent again as it was filed is the one
+    filed, one that differs refused, so a page whose answer was lost is sent again whole; a page
+    whose first `Remove` chains from the head starts the staging's next run, the rows of the one
+    before reaped, so a run the log moved past is signed again on the new head. An `Add` ordered while a staging is live leaves it live: the stager signs its `Key`
     on the new tip, staging only the joiners' wraps, and a staging whose `Key` was refused for an
     entry ordered ahead of it is kept by its device and signed again so, while the generation it
     replaces is still the newest and every member it wrapped is named at the recipient it wrapped.
     A `Remove` of a member a live staging holds a wrap to taints it, as the deployment holds that
     wrap; another generation's `Key` reaps it, and the device then stages a fresh key. Every check
-    runs in the transaction of the write it guards. A `Key` files as recipients only the members
-    whose recipient differs from the generation before it, or who are new since it, every member of
-    a keyring's first: a verifier rebuilds the whole list from the generation before it, the
+    runs in the transaction of the write it guards. A `Key` files as recipients, by the marks on
+    their wraps, only the members whose recipient differs from the generation before it, or who are
+    new since it, every member of a keyring's first, so a generation writes one row a member
+    whatever it files: a verifier rebuilds the whole list from the generation before it, the
     members the log names and those rows, then checks the same members commitment, so an omitted,
     altered or reordered row fails it, and each device reads, per re-key, its own wrap and the
     recipients that changed. A `Key` whose recipients a device has not read whole waits for the
@@ -671,13 +685,14 @@ Retained:
     past it (Staged): a `Key` supersedes the generation before it and reaps every other staging, a
     `Remove` taints a staging it reaches, and a reap pass, a scheduled internal mutation each step
     of which deletes at most 2,048 rows and starts the next while any is left, deletes a superseded
-    generation's wraps, a reaped or tainted staging's wraps and recipients, and every row of a root
-    another root's first `Key` outran; a wrap of any generation but the newest or one staged is
-    refused, so a keyring holds one wrap a member however often it is re-keyed, and a `Remove`
-    deletes the removed member's wrap. A newest key opens every earlier one through `prev`
-    (Keyring), so no member needs a superseded wrap. The recipients a `Key` filed (Staged) stay
-    with its generation for a device verifying the log from its root, 65 bytes a changed member a
-    generation, never deleted while the generation is in the log; wraps are filed only to members
-    the log names. Sender records are kept for every generation, each opening the values sealed
+    generation's wraps but those whose recipient its `Key` filed, a reaped or tainted staging's
+    wraps, the staged `Remove`s of every run of a staging its `Key` did not take, and every row of a
+    root another root's first `Key` outran; a wrap of any generation but the newest or one staged
+    is refused, so a keyring holds one wrap a member of its newest generation however often it is
+    re-keyed, and a `Remove` deletes the removed member's wrap. A newest key opens every earlier one
+    through `prev` (Keyring), so no member needs a superseded wrap. The wraps whose recipient a
+    `Key` filed (Staged) stay with its generation for a device verifying the log from its root, one
+    row a changed member a generation, never deleted while the generation is in the log; wraps are
+    filed only to members the log names. Sender records are kept for every generation, each opening the values sealed
     under its sender key.
   from: [Keyring, Appended, Staged, principles.Cost]
