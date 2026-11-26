@@ -677,7 +677,7 @@ impl Session<'_, '_> {
     fn read_rows(&mut self, def: &TableDef, rows: storage::Objects) -> Result<Buffer, Fault> {
         for document in rows.iter().filter(|document| document.stored) {
             let id = document.id().map_err(|refusal| page_fault(&refusal))?;
-            self.state.tracker.doc(&def.name, id);
+            self.state.tracker.doc(&def.name, &id);
         }
         let mut rows = Buffer::adopt(rows);
         Self::hand(def, &mut rows)?;
@@ -769,7 +769,7 @@ impl Session<'_, '_> {
                 .meter
                 .read(&stream.def.name, size)
                 .map_err(typed)?;
-            self.state.tracker.doc(&stream.def.name, id);
+            self.state.tracker.doc(&stream.def.name, &id);
             search.taken += 1;
             let passes = stream
                 .filters
@@ -1145,7 +1145,7 @@ impl Session<'_, '_> {
             let Some(local) = self.mapped(&stream.def.name, id)? else {
                 continue;
             };
-            self.state.tracker.doc(&stream.def.name, local.clone());
+            self.state.tracker.doc(&stream.def.name, &local);
             let Some(row) = self.stored(&stream.def, &local)? else {
                 continue;
             };
@@ -1539,9 +1539,7 @@ impl Session<'_, '_> {
                 None => continue,
             };
             if !self.state.mutation {
-                self.state
-                    .tracker
-                    .doc(&system_key(candidate), local.clone());
+                self.state.tracker.doc(&system_key(candidate), &local);
             }
             if let Some(document) = self.system_document(candidate, &local)? {
                 return Ok(Value::Object(document));

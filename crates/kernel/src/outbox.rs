@@ -393,17 +393,23 @@ impl Outbox {
                 .or_default()
                 .push(subscriber);
         }
-        for (client, subscribers) in by {
-            let effect = CoreEffect::Publish {
-                watch,
-                subscribers,
-                at,
-                answer: answer.clone(),
-                edits: edits.clone(),
-                puts: puts.clone(),
-            };
+        let mut effect = CoreEffect::Publish {
+            watch,
+            subscribers: Vec::new(),
+            at,
+            answer,
+            edits,
+            puts,
+        };
+        for (client, reached) in by {
+            if let CoreEffect::Publish { subscribers, .. } = &mut effect {
+                *subscribers = reached;
+            }
             self.hand(&effect, Some(client), true);
         }
+        let CoreEffect::Publish { answer, .. } = effect else {
+            return;
+        };
         self.fan.published(watch, at, answer.or(edited), shape);
     }
 

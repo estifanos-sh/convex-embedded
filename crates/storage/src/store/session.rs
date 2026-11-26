@@ -3,6 +3,7 @@
 //! release, retraction and close that take their cells back off.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use sequence::SAFE;
@@ -331,7 +332,7 @@ impl Txn<'_> {
     pub(super) fn session_needs(
         &self,
         me: u32,
-        read: &BTreeMap<String, BTreeSet<String>>,
+        read: &BTreeMap<String, BTreeSet<Arc<str>>>,
     ) -> Result<Vec<Need>, StorageError> {
         let identity = self.identity_key.read();
         let mut needs = BTreeSet::new();

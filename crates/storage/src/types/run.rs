@@ -126,7 +126,7 @@ pub struct RunEffects {
     pub files: Vec<(super::FileMetadata, Vec<u8>)>,
     /// The rows its handler read, by table: while a session is open, its frame names the record
     /// that inserted each one a session placed (docs/spec/sync/peers.yaml, Carried).
-    pub read: std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
+    pub read: std::collections::BTreeMap<String, std::collections::BTreeSet<std::sync::Arc<str>>>,
 }
 
 /// The revision checkpoints a pushed run takes, and the files its push names: each its handler

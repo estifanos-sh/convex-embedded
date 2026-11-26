@@ -654,7 +654,7 @@ impl<'a, 'e> Session<'a, 'e> {
         let local = if minted.is_none() {
             let Some(local) = self.mapped(&def.name, row)? else {
                 if !self.state.mutation {
-                    self.state.tracker.doc(&def.name, id.to_owned());
+                    self.state.tracker.doc(&def.name, id);
                 }
                 self.state.tracker.read_point(false, None);
                 if self
@@ -741,7 +741,7 @@ impl<'a, 'e> Session<'a, 'e> {
                 Value::decode(&row).map_err(|refusal| page_fault(&refusal))
             });
         }
-        self.state.tracker.doc(&def.name, id.to_owned());
+        self.state.tracker.doc(&def.name, id);
         let stored = self.stored(def, id)?;
         self.state.tracker.read_point(stored.is_some(), Some(id));
         let Some(document) = stored else {
@@ -1651,9 +1651,9 @@ impl<'a, 'e> Session<'a, 'e> {
         let filing = self.local_file(row)?;
         let local = filing.as_ref().map_or(storage_id, Filing::id);
         if !self.state.mutation {
-            self.state.tracker.doc("_storage", local.to_owned());
+            self.state.tracker.doc("_storage", local);
             if local != storage_id {
-                self.state.tracker.doc("_storage", storage_id.to_owned());
+                self.state.tracker.doc("_storage", storage_id);
             }
         }
         if self.state.effects.deletes.contains(local) {

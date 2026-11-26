@@ -262,7 +262,7 @@ pub(crate) struct Match {
 )]
 pub(crate) struct Tracker {
     whole: BTreeSet<String>,
-    docs: BTreeMap<String, BTreeSet<String>>,
+    docs: BTreeMap<String, BTreeSet<Arc<str>>>,
     points: Vec<(String, String, ColValue, Match)>,
     windows: Vec<(String, String, Vec<String>, Interval, Match)>,
     disclosed: BTreeMap<String, BTreeSet<String>>,
@@ -284,15 +284,19 @@ impl Tracker {
     }
 
     /// The rows read by id, by table, taken: a mutation's commit names them to its frame.
-    pub(crate) fn rows(&mut self) -> BTreeMap<String, BTreeSet<String>> {
+    pub(crate) fn rows(&mut self) -> BTreeMap<String, BTreeSet<Arc<str>>> {
         std::mem::take(&mut self.docs)
     }
 
-    pub(crate) fn doc(&mut self, table: &str, id: String) {
+    /// A row read by id, its id held once however often it is read.
+    pub(crate) fn doc(&mut self, table: &str, id: &str) {
         if let Some(ids) = self.docs.get_mut(table) {
-            ids.insert(id);
+            if !ids.contains(id) {
+                ids.insert(Arc::from(id));
+            }
         } else {
-            self.docs.insert(table.to_owned(), BTreeSet::from([id]));
+            self.docs
+                .insert(table.to_owned(), BTreeSet::from([Arc::from(id)]));
         }
     }
 
@@ -390,7 +394,7 @@ impl Tracker {
                 .into_iter()
                 .map(|(table, ids)| ReadDocs {
                     table,
-                    ids: ids.into_iter().map(Arc::from).collect(),
+                    ids: ids.into_iter().collect(),
                 })
                 .collect(),
             disclosed: self
