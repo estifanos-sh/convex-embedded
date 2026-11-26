@@ -285,9 +285,10 @@ impl Txn<'_> {
                     author: Rank::UNASSIGNED,
                     counter: frame.counter,
                 };
+                let call = keys.session_call(&identity, Rank::UNASSIGNED, frame.counter)?;
                 keys.session_frame_delete(&identity, Rank::UNASSIGNED, frame.counter)?;
                 frame.author = me;
-                keys.session_frame_write(&identity, &frame, None, &mut |_| None)?;
+                keys.session_frame_write(&identity, &frame, call.as_deref(), None, &mut |_| None)?;
                 let (inserts, unsets) = (Inserts::new(&frame), Unsets::new(&frame));
                 for (at, image) in frame.images.iter().enumerate() {
                     let (table, row_id, fields) = match image {
@@ -357,6 +358,7 @@ impl Txn<'_> {
     pub(super) fn session_queued(
         &self,
         frame: &Frame,
+        mutation: &str,
         before: &[Option<Object>],
     ) -> Result<usize, StorageError> {
         let identity = self.identity_key.read();
@@ -366,7 +368,8 @@ impl Txn<'_> {
             counter: frame.counter,
         };
         self.driver.keys(&mut |keys| {
-            let (bytes, _) = keys.session_frame_write(&identity, frame, None, &mut |_| None)?;
+            let (bytes, _) =
+                keys.session_frame_write(&identity, frame, Some(mutation), None, &mut |_| None)?;
             let (inserts, unsets) = (Inserts::new(frame), Unsets::new(frame));
             for (at, image) in frame.images.iter().enumerate() {
                 match image {
@@ -457,12 +460,11 @@ impl Txn<'_> {
     /// docs/spec/sync/peers.yaml, Signed: marks this member's frame `counter` sent, chained after
     /// the frame before it and signed by `sign`, and answers the frame as it goes on a link; a
     /// frame already sent keeps its chain and signature. Its stamp is its queuing commit's. The
-    /// outbox keeps the identity the frame took beside its call `id`, when the caller names it
-    /// (docs/spec/storage/outbox.md, Framed).
+    /// outbox keeps the identity the frame took beside the call it frames, whichever send signs
+    /// it (docs/spec/storage/outbox.md, Framed).
     pub(super) fn session_send(
         &self,
         counter: u64,
-        id: Option<&str>,
         sign: &mut dyn FnMut(&[u8]) -> Signature,
     ) -> Result<Option<Frame>, StorageError> {
         self.atomic(|| {
@@ -470,6 +472,7 @@ impl Txn<'_> {
             let identity = self.identity_key.read();
             let (line, root) = (self.replica_id()?, self.replica_root()?);
             let mut chained = None;
+            let mut call = None;
             let sent = self.driver.keys(&mut |keys| {
                 let Some(frame) = keys.session_frame(&identity, head.me, counter)? else {
                     return Ok(None);
@@ -487,16 +490,20 @@ impl Txn<'_> {
                     },
                     None => Some(Prior::First),
                 };
-                let (_, chain) =
-                    keys.session_frame_write(&identity, &frame, prior, &mut |bytes| {
-                        Some(sign(bytes))
-                    })?;
+                call = keys.session_call(&identity, head.me, counter)?;
+                let (_, chain) = keys.session_frame_write(
+                    &identity,
+                    &frame,
+                    call.as_deref(),
+                    prior,
+                    &mut |bytes| Some(sign(bytes)),
+                )?;
                 chained = chain;
                 Ok(Some(frame))
             })?;
-            if let (Some(frame), Some(chain), Some(id)) = (sent.as_ref(), chained, id) {
+            if let (Some(frame), Some(chain), Some(id)) = (sent.as_ref(), chained, call) {
                 self.driver.outbox_stage(OutboxFrame::Framed {
-                    id: id.to_owned(),
+                    id,
                     framing: Framing {
                         writer: frame.author,
                         frame: frame.counter,
@@ -776,7 +783,7 @@ impl Txn<'_> {
             return Ok(false);
         }
         self.driver.keys(&mut |keys| {
-            keys.session_frame_write(&identity, frame, prior, &mut |_| signature)
+            keys.session_frame_write(&identity, frame, None, prior, &mut |_| signature)
                 .map(drop)
         })?;
         head.stamp = head.stamp.max(frame.stamp);

@@ -1090,9 +1090,13 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
             keys.session_author_write(IDENTITY, &sequence::Writer([1; sequence::WRITER]), 3)?;
         }
         Table::SessionFrames => {
-            keys.session_frame_write(IDENTITY, &frame(), Some(Prior::First), &mut |_| {
-                Some([7; 64])
-            })?;
+            keys.session_frame_write(
+                IDENTITY,
+                &frame(),
+                Some("call"),
+                Some(Prior::First),
+                &mut |_| Some([7; 64]),
+            )?;
         }
         Table::SessionCells => {
             let order = Rank {

@@ -74,7 +74,7 @@ fn framed(device: &Device, me: u32, sent: Sent) -> Result<(Sent, Frame), Failed>
     let frame = device
         .store
         .session()
-        .send(counter, None, &mut |bytes| seed.framed(bytes))?
+        .send(counter, &mut |bytes| seed.framed(bytes))?
         .ok_or_else(|| failed("the keystroke's frame is gone"))?;
     Ok((sent, frame))
 }

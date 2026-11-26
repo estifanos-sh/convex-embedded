@@ -29,7 +29,7 @@ fn pushed(dir: &Path, n: usize, framed: bool) -> Result<BTreeMap<u64, usize>, St
         for counter in 1..=n as u64 {
             store
                 .session()
-                .send(counter, None, &mut |bytes| seed.framed(bytes))
+                .send(counter, &mut |bytes| seed.framed(bytes))
                 .map_err(fail)?;
         }
     }

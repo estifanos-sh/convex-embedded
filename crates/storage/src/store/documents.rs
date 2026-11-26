@@ -542,7 +542,7 @@ impl Txn<'_> {
         let framed = self.held_framed(&record.held, frame.author)?;
         frame.held = super::session::held(&frame.images, &record.held, framed)?;
         frame.writer = self.held_writer(&frame.held)?;
-        self.session_queued(&frame, &before)?;
+        self.session_queued(&frame, &record.mutation_id, &before)?;
         Ok(())
     }
 

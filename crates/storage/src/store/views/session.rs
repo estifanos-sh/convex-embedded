@@ -28,10 +28,9 @@ impl Session<'_> {
     pub fn send(
         &self,
         counter: u64,
-        id: Option<&str>,
         sign: &mut dyn FnMut(&[u8]) -> Signature,
     ) -> Result<Option<Frame>, StorageError> {
-        self.store.read(|txn| txn.session_send(counter, id, sign))
+        self.store.read(|txn| txn.session_send(counter, sign))
     }
 
     /// docs/spec/sync/peers.yaml, Tree: the generation of this member's next link note, a stamp

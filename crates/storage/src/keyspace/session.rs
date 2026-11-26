@@ -5,9 +5,11 @@
 //!   placed; held while a session is open; and `[Session][identity][writer]` → the member whose
 //!   frames carry that field writer's rows;
 //! - frames: `[SessionFrames][identity][author][counter]` → flags (the member knows the author's
-//!   chain through the frame (Chain), and a verdict named the record rejected (Released)), the
-//!   chain (8 bytes, zero where unknown) and the frame, encoded: an author's last key is its entry
-//!   in the member's vector (Link), so no vector is kept beside them;
+//!   chain through the frame (Chain), a verdict named the record rejected (Released), and the
+//!   frame is the member's own call's), the chain (8 bytes, zero where unknown), the frame,
+//!   encoded, and for the member's own call its mutation id, so a send that finds the frame alone
+//!   still writes the call's framed record (docs/spec/storage/outbox.md, Framed): an author's
+//!   last key is its entry in the member's vector (Link), so no vector is kept beside them;
 //! - cells: `[SessionCells][identity][table][row][field]` → the key of the write a field shows and
 //!   what the field held before the session's first write to it; the field `""` is the row's own
 //!   cell, a session's insert or delete of it, a deleted row's naming every delete placed of it;
@@ -233,6 +235,8 @@ const KNOWN: u8 = 1;
 const REJECTED: u8 = 2;
 /// A frame record's first byte: the record holds its author's signature of the frame.
 const SIGNED: u8 = 4;
+/// A frame record's first byte: the frame's mutation id follows it.
+const CALLED: u8 = 8;
 /// Where a frame record's frame begins: past its flags, chain and signature.
 const FRAMED: usize = 73;
 
@@ -241,12 +245,24 @@ fn chained(bytes: &[u8]) -> Result<(Frame, Option<Chain>), StorageError> {
     let flags = input.byte().map_err(|_| corrupt("a chain"))?;
     let chain = input.array::<8>().map_err(|_| corrupt("a chain"))?;
     input.array::<64>().map_err(|_| corrupt("a signature"))?;
-    if flags & !(KNOWN | REJECTED | SIGNED) != 0 {
+    if flags & !(KNOWN | REJECTED | SIGNED | CALLED) != 0 {
         return Err(corrupt("a chain"));
     }
     let chain = (flags & KNOWN != 0).then_some(chain);
     let frame = Frame::decode(&mut input).map_err(|_| corrupt("a frame"))?;
     Ok((frame, chain))
+}
+
+fn called(bytes: &[u8]) -> Result<Option<String>, StorageError> {
+    let mut input = Reader::new(bytes);
+    let flags = input.byte().map_err(|_| corrupt("a chain"))?;
+    if flags & CALLED == 0 {
+        return Ok(None);
+    }
+    input.array::<8>().map_err(|_| corrupt("a chain"))?;
+    input.array::<64>().map_err(|_| corrupt("a signature"))?;
+    Frame::decode(&mut input).map_err(|_| corrupt("a frame"))?;
+    input.str().map(Some).map_err(|_| corrupt("a frame's call"))
 }
 
 fn signed(bytes: &[u8]) -> Result<Option<Signature>, StorageError> {
@@ -431,12 +447,14 @@ impl Keys<'_> {
     }
 
     /// Writes `frame` under its author and counter with the author's chain through it, from
-    /// `prior` where the member knows it, and the author's signature, which `sign` gives from the
-    /// frame's bytes; answers the frame's encoding's length and the chain.
+    /// `prior` where the member knows it, the author's signature, which `sign` gives from the
+    /// frame's bytes, and the mutation id of the member's own `call` it frames; answers the
+    /// frame's encoding's length and the chain.
     pub(crate) fn session_frame_write(
         &mut self,
         identity: &str,
         frame: &Frame,
+        call: Option<&str>,
         prior: Option<Prior>,
         sign: &mut dyn FnMut(&[u8]) -> Option<Signature>,
     ) -> Result<(usize, Option<Chain>), StorageError> {
@@ -446,15 +464,21 @@ impl Keys<'_> {
         let mut measured = Writer::measure();
         frame.encode(&mut measured);
         let length = measured.size();
-        let mut out = Writer::with_capacity(length + FRAMED);
+        if let Some(call) = call {
+            measured.str(call);
+        }
+        let mut out = Writer::with_capacity(measured.size() + FRAMED);
         out.byte(0);
         out.raw(&[0; FRAMED - 1]);
         frame.encode(&mut out);
+        if let Some(call) = call {
+            out.str(call);
+        }
         let mut bytes = out.finish();
-        let framed = bytes.get(FRAMED..).unwrap_or_default();
+        let framed = bytes.get(FRAMED..FRAMED + length).unwrap_or_default();
         let chain = prior.map(|prior| prior.chain(framed));
         let signature = sign(framed);
-        let mut flags = 0;
+        let mut flags = if call.is_some() { CALLED } else { 0 };
         if let (Some(chain), Some(head)) = (chain, bytes.get_mut(1..9)) {
             flags |= KNOWN;
             head.copy_from_slice(&chain);
@@ -468,6 +492,20 @@ impl Keys<'_> {
         }
         self.write(key, bytes);
         Ok((length, chain))
+    }
+
+    /// The mutation id of the member's own call its frame `counter` frames: one point read.
+    pub(crate) fn session_call(
+        &self,
+        identity: &str,
+        author: u32,
+        counter: u64,
+    ) -> Result<Option<String>, StorageError> {
+        let mut found = Ok(None);
+        self.read_with(self.frame_key(identity, author, counter)?, &mut |bytes| {
+            found = called(bytes);
+        })?;
+        found
     }
 
     /// The author's signature of its frame `counter`, where this member holds the frame signed:

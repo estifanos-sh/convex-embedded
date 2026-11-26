@@ -766,9 +766,7 @@ impl Links {
         let seed = &self.seed;
         let Some(frame) = store
             .session()
-            .send(counter, Some(&push.mutation_id), &mut |bytes| {
-                seed.framed(bytes)
-            })?
+            .send(counter, &mut |bytes| seed.framed(bytes))?
         else {
             return Ok(());
         };
@@ -1826,7 +1824,7 @@ impl Links {
                     let seed = &self.seed;
                     match store
                         .session()
-                        .send(frame.counter, None, &mut |bytes| seed.framed(bytes))?
+                        .send(frame.counter, &mut |bytes| seed.framed(bytes))?
                     {
                         Some(sent) => frame = sent,
                         None => continue,

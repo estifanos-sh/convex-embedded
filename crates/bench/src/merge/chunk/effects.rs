@@ -794,7 +794,7 @@ fn session(config: &Config, retract: bool) -> Out<serde_json::Value> {
             let frame = member
                 .store
                 .session()
-                .send(queued, None, &mut |_| [0; 64])
+                .send(queued, &mut |_| [0; 64])
                 .map_err(fail)?
                 .ok_or("a queued frame that sends nothing")?;
             let order = (frame.stamp, frame.author, frame.counter);

@@ -1933,7 +1933,7 @@ fn forged() -> Out<serde_json::Value> {
     let (_, counter) = own(&store, &row)?;
     let frame = store
         .session()
-        .send(counter, None, &mut |_| [0; 64])
+        .send(counter, &mut |_| [0; 64])
         .map_err(fail)?
         .ok_or("the own frame")?;
     let mut links = member_links(&store, 0, 0, true)?;
@@ -2272,7 +2272,7 @@ fn reject() -> Out<serde_json::Value> {
     let (seq, counter) = own(&store, &row)?;
     let frame = store
         .session()
-        .send(counter, None, &mut |_| [0; 64])
+        .send(counter, &mut |_| [0; 64])
         .map_err(fail)?
         .ok_or("the own frame")?;
     other
