@@ -150,6 +150,18 @@ fn unsealed_of(unsealed: &Unopened, table: &str, row: &str) -> Unsealed {
 #[cold]
 #[optimize(size)]
 #[inline(never)]
+fn unlabelable() -> Failure {
+    let mut failure = Failure::coded(
+        "EMBEDDED_INADMISSIBLE",
+        "a device label longer than a signed keyring entry holds",
+    );
+    failure.refusal = Some("limitExceeded".to_owned());
+    failure
+}
+
+#[cold]
+#[optimize(size)]
+#[inline(never)]
 fn refused(code: &str, message: &str) -> Failure {
     Failure::coded(code, message)
 }
@@ -219,12 +231,17 @@ impl Sealer {
         }
     }
 
-    /// The host's label of this device a `start` named (docs/spec/sync/keys.yaml, Labeled).
-    pub(crate) fn label(&mut self, label: &str) {
+    /// The host's label of this device a `start` named, refused `limitExceeded` past what a
+    /// `Labeled` entry holds (docs/spec/sync/keys.yaml, Labeled).
+    pub(crate) fn label(&mut self, label: &str) -> Result<(), Failure> {
+        if !seal::labelable(label) {
+            return Err(unlabelable());
+        }
         label.clone_into(&mut self.label);
         if let Some(keys) = self.keys.as_mut() {
             keys.label(label);
         }
+        Ok(())
     }
 
     /// Whether the schema seals anything, without which nothing here runs.

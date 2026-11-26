@@ -957,43 +957,11 @@ fn team(seed: Digest, members: usize, writers: usize, notes: usize) -> Result<Si
         );
         refusals.push((name, matches!(verdict, Err(SealError::Forged(_)))));
     }
-    let sealer = acts.device()?;
     let signer = &accounts[0].devices[0];
-    let named = Member {
-        kind: Kind::Sealer,
-        key: sealer.key(),
-    };
-    acts.audience(
-        signer,
-        accounts[0].anchor()?,
-        &mut team.log,
-        Op::Add {
-            member: named.clone(),
-            recipient: None,
-        },
-    )?;
-    kept.extend(&team.log, &held)?;
-    let record_before = acts.sender(&sealer, &root, (&generation.0, &generation.1))?;
-    acts.audience(
-        signer,
-        accounts[0].anchor()?,
-        &mut team.log,
-        Op::Remove { member: named },
-    )?;
     team.rekey(&mut acts, (signer, accounts[0].anchor()?), &everyone)?;
     held.recipients
         .insert(*team.key.id(), team.recipients.clone());
     kept.extend(&team.log, &held)?;
-    refusals.push((
-        "a removed sealer's earlier sender record still opening",
-        kept.sender(
-            &held,
-            (&team_key, &team_holder),
-            record_before.0.id(),
-            &record_before.1,
-        )
-        .is_ok(),
-    ));
     let (newest_key, newest_holder) = kept.unwrap(
         &account_holder,
         team.wraps
@@ -1001,14 +969,6 @@ fn team(seed: Digest, members: usize, writers: usize, notes: usize) -> Result<Si
             .ok_or_else(|| SealError::malformed("the reader's team wrap"))?,
     )?;
     let newest = team.generation()?;
-    let (key, record) = acts.sender(&sealer, &root, (&newest.0, &newest.1))?;
-    refusals.push((
-        "a removed sealer's later sender record",
-        matches!(
-            kept.sender(&held, (&newest_key, &newest_holder), key.id(), &record),
-            Err(SealError::Forged(_))
-        ),
-    ));
     let kept_length = usize::try_from(kept.length()).unwrap_or(usize::MAX);
     refusals.push((
         "an answer short of the kept tip",
@@ -1157,19 +1117,10 @@ fn team(seed: Digest, members: usize, writers: usize, notes: usize) -> Result<Si
         kept.sender(&held, (&newest_key, &newest_holder), key.id(), &record)
             .is_ok(),
     ));
-    let sealer = acts.device()?;
-    acts.audience(
-        device,
-        accounts[1].anchor()?,
-        &mut team.log,
-        Op::Add {
-            member: Member {
-                kind: Kind::Sealer,
-                key: sealer.key(),
-            },
-            recipient: None,
-        },
-    )?;
+    let everyone: Vec<&Account> = accounts.iter().collect();
+    team.rekey(&mut acts, (device, accounts[1].anchor()?), &everyone)?;
+    held.recipients
+        .insert(*team.key.id(), team.recipients.clone());
     refusals.push((
         "an entry of a device linked after the audience's key, kept and afresh",
         kept.extend(&team.log, &held).is_ok() && Log::verify(&team.log, &held).is_ok(),

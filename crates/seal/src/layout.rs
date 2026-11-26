@@ -9,7 +9,6 @@ pub enum Kind {
     Link,
     Recovery,
     Account,
-    Sealer,
 }
 
 impl Kind {
@@ -19,17 +18,15 @@ impl Kind {
             Self::Link => 1,
             Self::Recovery => 2,
             Self::Account => 3,
-            Self::Sealer => 4,
         });
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(match input.tag(5)? {
+        Ok(match input.tag(4)? {
             0 => Self::Device,
             1 => Self::Link,
             2 => Self::Recovery,
-            3 => Self::Account,
-            _ => Self::Sealer,
+            _ => Self::Account,
         })
     }
 
@@ -41,7 +38,6 @@ impl Kind {
             Self::Link => "link",
             Self::Recovery => "recovery",
             Self::Account => "account",
-            Self::Sealer => "sealer",
         }
     }
 }

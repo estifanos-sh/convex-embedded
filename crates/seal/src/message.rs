@@ -4,7 +4,7 @@ use crate::SealError;
 
 /// The longest message this crate signs, hashes or binds: a log entry's body, its root naming a
 /// table of Convex's longest identifier and two ids of Convex's longest id, is under 300 bytes.
-const LONGEST: usize = 512;
+pub(crate) const LONGEST: usize = 512;
 
 /// A domain and the layout written after it, on the stack: what a signature, a digest or an HPKE
 /// info covers, built with no allocation, and the one input [`crate::Device`] signs.

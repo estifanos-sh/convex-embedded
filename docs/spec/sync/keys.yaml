@@ -8,8 +8,8 @@ Keyring:
     (Anchored),
     over the ops `Root{name, member}`, `Add{member, recipient}`, `Remove`, `Key{id, recipient, members, prev}`,
     `Pin{root}`, `Reset{keep}`, `Named{row}`, `Linked{key, nonce, sealed}`, `Labeled{nonce, sealed}`
-    and `Succeeds{root, length, tip}`, each member tagged `device`, `link`, `recovery`,
-    `account` or `sealer`; a `Key` names a new X25519 generation by an id committing to its secret,
+    and `Succeeds{root, length, tip}`, each member tagged `device`, `link`, `recovery`
+    or `account`; a `Key` names a new X25519 generation by an id committing to its secret,
     its public half, a commitment to the (member, recipient) pairs it is wrapped to and, past the
     first, the previous generation's secret sealed under it, so one wrap of the newest opens the
     whole history. An account's entries are signed by its devices, by its link member once, for the
@@ -81,7 +81,7 @@ Sender:
     signed by that writer's device over the keyring's root, the generation's id, the sender key's id,
     the writer and the wrap's digest. A
     record is admitted only when its signer belonged under the generation it names: a device that
-    generation admits (Generation), or a sealer that was a member while it was the newest. A later
+    generation admits (Generation). A later
     removal does not reach back, so a removed member's earlier records and values keep opening, and
     its record under a generation opened after its removal is refused, and so is every value under
     that key. No signature tells a later record naming an older generation from an earlier one; a
@@ -274,7 +274,9 @@ Labeled:
     label opened, the empty string while its log holds none, and the label is that device's own
     claim; it is sealed because any signed-in user reads an account's log (Appended). One after a
     `Reset` before the `Key` that follows it is refused too, as a `Linked` there is (Linked), so no
-    label is sealed under a generation the reset devices hold.
+    label is sealed under a generation the reset devices hold. A host label whose sealed entry
+    passes the bound a signed entry holds refuses the `start` naming it `EMBEDDED_INADMISSIBLE`
+    `limitExceeded`, before anything is appended.
   from: [Keyring, Appended, fields/sealed.Padded, principles.Authorization]
 
 Entropy:

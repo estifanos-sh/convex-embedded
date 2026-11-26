@@ -5,7 +5,8 @@ use value::{Digest, Reader, Writer};
 use zeroize::Zeroize as _;
 
 use crate::envelope::padded;
-use crate::layout::Kind;
+use crate::layout::{Body, Entry, Kind, Op};
+use crate::message::LONGEST;
 use crate::{Device, Entropy, Key, Message, NONCE, SealError, TAG};
 
 /// A code's width: 128 bits, the one factor a code is (docs/spec/sync/keys.yaml, Codes).
@@ -50,7 +51,7 @@ impl Code {
         let label = match kind {
             Kind::Link => LINK,
             Kind::Recovery => RECOVERY,
-            Kind::Device | Kind::Account | Kind::Sealer => {
+            Kind::Device | Kind::Account => {
                 return Err(SealError::malformed("a code of a kind no code derives"));
             }
         };
@@ -159,6 +160,30 @@ pub fn label(
         .map_err(|_| SealError::malformed("a sealed label"))?;
     sealed.extend_from_slice(&tag);
     Ok((nonce, sealed))
+}
+
+/// Whether the `Labeled` entry sealing `text` fits the bound a signed entry holds, so a host's
+/// label past it is refused typed before any append (docs/spec/sync/keys.yaml, Labeled).
+#[must_use]
+pub fn labelable(text: &str) -> bool {
+    let mut plain = Writer::measure();
+    plain.str(text);
+    let sealed = padded(plain.size()) + TAG;
+    sealed <= LONGEST
+        && Entry {
+            body: Body {
+                prev: [0; 32],
+                signer: [0; 32],
+                anchor: None,
+                op: Op::Labeled {
+                    nonce: [0; NONCE],
+                    sealed: vec![0; sealed],
+                },
+            },
+            signature: [0; 64],
+        }
+        .size()
+            <= LONGEST
 }
 
 /// The label a `Labeled` entry `signer` signed seals under `generation`: one opened under

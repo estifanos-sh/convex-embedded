@@ -21,7 +21,7 @@ mod seed;
 mod text;
 mod wrap;
 
-pub use code::{CODE, Code, label, unlabel};
+pub use code::{CODE, Code, label, labelable, unlabel};
 pub use entropy::Entropy;
 pub use envelope::{
     Bound, HANDLE, NONCE, OVERHEAD, Place, TAG, VERSION, generation, link, sealed_under, unlink,

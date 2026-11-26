@@ -611,7 +611,6 @@ const fn kind_byte(kind: Kind) -> u8 {
         Kind::Link => 1,
         Kind::Recovery => 2,
         Kind::Account => 3,
-        Kind::Sealer => 4,
     }
 }
 
@@ -621,7 +620,6 @@ const fn kind_of(byte: u8) -> Option<Kind> {
         1 => Kind::Link,
         2 => Kind::Recovery,
         3 => Kind::Account,
-        4 => Kind::Sealer,
         _ => return None,
     })
 }
@@ -632,7 +630,6 @@ const fn kind_name(kind: Kind) -> &'static str {
         Kind::Link => "link",
         Kind::Recovery => "recovery",
         Kind::Account => "account",
-        Kind::Sealer => "sealer",
     }
 }
 
@@ -642,7 +639,6 @@ fn kind_named(name: &str) -> Option<Kind> {
         "link" => Kind::Link,
         "recovery" => Kind::Recovery,
         "account" => Kind::Account,
-        "sealer" => Kind::Sealer,
         _ => return None,
     })
 }

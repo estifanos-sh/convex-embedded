@@ -34,7 +34,6 @@ export const recipientValidator = v.object({
     v.literal("link"),
     v.literal("recovery"),
     v.literal("account"),
-    v.literal("sealer"),
   ),
   member: v.string(),
   recipient: v.bytes(),

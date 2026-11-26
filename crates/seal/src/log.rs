@@ -33,10 +33,10 @@ pub trait Held {
     fn read(&self, root: &Digest) -> bool;
 }
 
-/// A log's generation as its holder verified it: the key's id and public half, the devices that
-/// sign under it, each with the account it signs for (docs/spec/sync/keys.yaml, Generation), and
-/// the sealers that were members while it was the newest. A later removal leaves both, so a record
-/// under it keeps opening (docs/spec/sync/keys.yaml, Sender).
+/// A log's generation as its holder verified it: the key's id and public half, and the devices
+/// that sign under it, each with the account it signs for (docs/spec/sync/keys.yaml, Generation).
+/// A later removal leaves them, so a record under it keeps opening (docs/spec/sync/keys.yaml,
+/// Sender).
 struct Generation {
     id: [u8; KEY_ID],
     recipient: [u8; 32],
@@ -50,7 +50,6 @@ struct Generation {
     /// An audience's: each account it is wrapped to, and the public half of the account generation
     /// it is wrapped at.
     accounts: BTreeMap<Digest, [u8; 32]>,
-    sealers: BTreeSet<[u8; 32]>,
 }
 
 impl Generation {
@@ -62,7 +61,6 @@ impl Generation {
             link,
             signers: BTreeMap::new(),
             accounts: BTreeMap::new(),
-            sealers: BTreeSet::new(),
         }
     }
 
@@ -83,7 +81,7 @@ impl Generation {
     }
 
     fn admits(&self, held: &dyn Held, signer: &[u8; 32]) -> bool {
-        self.sealers.contains(signer) || self.account(held, signer).is_some()
+        self.account(held, signer).is_some()
     }
 
     /// The member account an audience entry's signer signs for: the account whose log holds its
@@ -594,10 +592,8 @@ impl Log {
         let newest = self.generations.len().checked_sub(1);
         let account = self.signer(held, &signer, anchor)?;
         match &entry.body.op {
-            Op::Add { member, recipient }
-                if matches!(member.kind, Kind::Account | Kind::Sealer) =>
-            {
-                let joining = member.kind == Kind::Account && !self.generations.is_empty();
+            Op::Add { member, recipient } if member.kind == Kind::Account => {
+                let joining = !self.generations.is_empty();
                 if joining != recipient.is_some() {
                     return Err(SealError::malformed("an add's recipient"));
                 }
@@ -614,16 +610,11 @@ impl Log {
                     }
                     None => self.joining.push((member.key, signer, self.length)),
                 }
-                if let Some(generation) = self.generations.last_mut() {
-                    if let Some((recipient, at)) = at {
-                        generation.wrap(&member.key, recipient, at);
-                    }
-                    if member.kind == Kind::Sealer {
-                        generation.sealers.insert(member.key);
-                    }
+                if let Some((generation, (recipient, at))) = self.generations.last_mut().zip(at) {
+                    generation.wrap(&member.key, recipient, at);
                 }
             }
-            Op::Remove { member } if matches!(member.kind, Kind::Account | Kind::Sealer) => {
+            Op::Remove { member } if member.kind == Kind::Account => {
                 self.remove(member)?;
                 self.adders.remove(&member.key);
                 if let Some(by) = account {
@@ -723,12 +714,6 @@ impl Log {
                 "a key wrapping its signer's account past its anchor",
             ));
         }
-        generation.sealers = self
-            .members
-            .iter()
-            .filter(|(_, kind)| **kind == Kind::Sealer)
-            .map(|(key, _)| *key)
-            .collect();
         if self.generations.is_empty() {
             self.first(&mut generation, held, (by, anchor))?;
         }
@@ -1054,8 +1039,7 @@ impl Log {
     }
 
     /// The sender key a sender record wraps to `generation`, admitted only when its signer belonged
-    /// under that generation: a device it admits or a sealer that was a member while it was the
-    /// newest (docs/spec/sync/keys.yaml, Sender).
+    /// under that generation, a device it admits (docs/spec/sync/keys.yaml, Sender).
     ///
     /// # Errors
     /// A record whose signature fails, whose signer is not admitted, or whose wrap does not open.

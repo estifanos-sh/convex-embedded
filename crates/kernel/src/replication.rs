@@ -137,8 +137,10 @@ impl Core {
         {
             return self.outbox.settle(call, failed(&failure));
         }
+        if let Err(failure) = self.outbox.sealer.label(&options.label) {
+            return self.outbox.settle(call, failed(&failure));
+        }
         self.slot.deploy(config.deployment_url.origin().to_owned());
-        self.outbox.sealer.label(&options.label);
         self.replication.terminal = None;
         self.hosted.stir();
         if self.replication.options.as_ref() != Some(&options) {

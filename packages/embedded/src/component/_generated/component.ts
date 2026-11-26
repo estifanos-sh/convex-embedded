@@ -1568,7 +1568,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           wraps: Array<{
             bytes: ArrayBuffer;
             key: string;
-            kind: "device" | "link" | "recovery" | "account" | "sealer";
+            kind: "device" | "link" | "recovery" | "account";
             member: string;
             recipient: ArrayBuffer;
           }>;
@@ -1591,7 +1591,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             at: number;
             bytes: ArrayBuffer;
             recipients?: Array<{
-              kind: "device" | "link" | "recovery" | "account" | "sealer";
+              kind: "device" | "link" | "recovery" | "account";
               member: string;
               recipient: ArrayBuffer;
             }>;
