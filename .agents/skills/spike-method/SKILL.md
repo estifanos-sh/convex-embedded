@@ -1,6 +1,6 @@
 ---
 name: spike-method
-description: How Convex Embedded measures and decides -- spikes and probes over debate, in-process interleaved A/B runs, counted work (allocations, documents read, store work units, bytes) over wall time on a loaded machine, no predictions and no warnings imported from other projects, a proven pattern that measures slow needs a named mechanism or the verdict is inconclusive, Codex reviews the result, and spike code on the measured path must be production-shaped -- plus the design decisions already closed (no wasm engine inside Convex, no test or simulation suites, no SQLite, no compatibility shims, no per-host or threshold-switched second path, no design input from other local-first databases). Use before benchmarking, profiling, comparing two implementations, claiming a speed, size or memory win, answering "should we use X", or reopening an architecture question.
+description: How Convex Embedded measures and decides -- spikes and probes over debate, in-process interleaved A/B runs, counted work (allocations, documents read, store work units, bytes) over wall time on a loaded machine, no predictions and no warnings imported from other projects, a proven pattern that measures slow needs a named mechanism or the verdict is inconclusive, Codex reviews the result, and spike code on the measured path must be production-shaped, a rule's semantics modelled in Lean first (never a Python prototype) -- plus the design decisions already closed (no wasm engine inside Convex, no test or simulation suites, no SQLite, no compatibility shims, no per-host or threshold-switched second path, no design input from other local-first databases). Use before benchmarking, profiling, comparing two implementations, claiming a speed, size or memory win, answering "should we use X", or reopening an architecture question.
 ---
 
 # Spike method
@@ -8,6 +8,28 @@ description: How Convex Embedded measures and decides -- spikes and probes over 
 A design question is settled by a spike, a probe or a throwaway measurement, not by a review
 thread: at most two rounds of review before building the thing that answers it. The question is
 always "what does this cost, counted", never "what do we expect".
+
+## Model in Lean first
+
+A question about what a rule does — merge and conflict order, registers and floors, ranks,
+pagination cuts, tree folds, anything the spec states as a rule over inputs — is modelled in Lean
+before any port changes, never prototyped in Python or another throwaway language (owner,
+2026-11-25: "there's no reason to prototype in python, we should really be doing things in lean
+first").
+
+- The model is a tracked Lake project under `lean/` (`lean/Embedded/Register.lean` is the
+  pattern): an executable definition of the rule, `decide`d counterexamples and laws on small
+  cases, proofs where they pay, and an oracle executable (`lean/Main.lean`) that reads sequences
+  and prints canonical JSON.
+- Random and exhaustive exploration runs in the compiled oracle, not a script: it replayed 5,727
+  orders in 0.46 s.
+- The oracle becomes the parity check for both ports in `--race merge`, so the model that settled
+  the design is the one the code is held to. A Python simulator found nothing the Lean model did
+  not, and its blind spots went unseen until a second model existed.
+- Each model cites the spec rules it models (`fields/conflicts.yaml, Framed`), so a spec change
+  names the proof it breaks.
+- Lean does not pay for I/O-shaped questions (the LSM, the store, the remote driver), or for wall
+  time, allocation and memory: those are spikes in production-shaped Rust, measured as below.
 
 ## Measure
 
@@ -73,7 +95,9 @@ Do not reopen these without new evidence of the kind above and the owner's word.
   `--race merge`.
 - **No test or simulation suites** (owner's decision, 2026-10-09). Quality comes from reading the
   paths (audits, sweeps), cross-model review, the static gates, and the bench's product checks and
-  parity races. Do not add a test runner, a simulation harness, fixtures or snapshot files.
+  parity races. Do not add a test runner, a simulation harness, fixtures or snapshot files. The one
+  exception is the Lean model's oracle fixtures under `lean/fixtures/` (owner, 2026-11-25: the
+  Cedar model, a Lean executable spec as the parity oracle).
 - **No SQLite.** The store is our LSM engine (`crates/lsm`) under typed keyspaces on every host;
   the SQLite and Turso store paths were deleted.
 - **No compatibility shims.** Nothing ships for compatibility before release: a protocol or layout
