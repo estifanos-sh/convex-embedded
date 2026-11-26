@@ -24,14 +24,6 @@
   },
   "devDependencies": {
     "@types/node": "catalog:",
-    "@types/react": "catalog:",
-    "typescript": "catalog:"
-  },
-  "expo": {
-    "install": {
-      "exclude": [
-        "typescript"
-      ]
-    }
+    "@types/react": "catalog:"
   }
 }

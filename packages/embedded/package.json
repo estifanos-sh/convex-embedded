@@ -292,7 +292,6 @@
     "expo": "catalog:",
     "playwright": "catalog:",
     "react-native": "^0.88.1",
-    "typescript": "catalog:",
     "vite": "catalog:",
     "vite-plus": "catalog:",
     "vitest": "catalog:",

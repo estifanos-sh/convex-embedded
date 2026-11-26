@@ -135,9 +135,6 @@ catalogs:
     react-native-screens:
       specifier: ~4.30.1
       version: 4.30.1
-    typescript:
-      specifier: ~7.0.2
-      version: 7.0.2
     unplugin:
       specifier: ^3.7.0
       version: 3.7.0
@@ -201,9 +198,6 @@ importers:
       tsrs:
         specifier: 7.1.0-beta.tsrs5
         version: 7.1.0-beta.tsrs5
-      typescript:
-        specifier: 'catalog:'
-        version: 7.0.2
       vite:
         specifier: npm:@voidzero-dev/vite-plus-core@^8.3.8001
         version: '@voidzero-dev/vite-plus-core@8.3.8001(@types/node@26.6.7)(esbuild@0.27.0)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.15)(typescript@7.0.2)(yaml@2.9.1)'
@@ -262,9 +256,6 @@ importers:
       '@types/react':
         specifier: 'catalog:'
         version: 19.3.1
-      typescript:
-        specifier: 'catalog:'
-        version: 7.0.2
 
   demos/notes/web:
     dependencies:
@@ -302,9 +293,6 @@ importers:
       '@vitejs/plugin-react':
         specifier: 'catalog:'
         version: 6.3.0(@voidzero-dev/vite-plus-core@8.3.8001(@types/node@26.6.7)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.15)(typescript@7.0.2)(yaml@2.9.1))(babel-plugin-react-compiler@1.0.0)
-      typescript:
-        specifier: 'catalog:'
-        version: 7.0.2
       vite:
         specifier: npm:@voidzero-dev/vite-plus-core@^8.3.8001
         version: '@voidzero-dev/vite-plus-core@8.3.8001(@types/node@26.6.7)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.15)(typescript@7.0.2)(yaml@2.9.1)'
@@ -387,9 +375,6 @@ importers:
       react-native:
         specifier: ^0.88.1
         version: 0.88.1(@babel/core@7.29.13)(@react-native/metro-config@0.88.1(@babel/core@7.29.13))(@types/react@19.3.1)(react@19.3.0)
-      typescript:
-        specifier: 'catalog:'
-        version: 7.0.2
       vite:
         specifier: npm:@voidzero-dev/vite-plus-core@^8.3.8001
         version: '@voidzero-dev/vite-plus-core@8.3.8001(@types/node@26.6.7)(esbuild@0.27.0)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.15)(typescript@7.0.2)(yaml@2.9.1)'
@@ -10347,6 +10332,7 @@ snapshots:
       '@typescript/typescript-sunos-x64': 7.0.2
       '@typescript/typescript-win32-arm64': 7.0.2
       '@typescript/typescript-win32-x64': 7.0.2
+    optional: true
 
   ua-parser-js@1.0.41:
     optional: true

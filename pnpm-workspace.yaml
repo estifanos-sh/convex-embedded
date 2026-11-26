@@ -11,7 +11,6 @@ catalog:
   # The Rust port of TypeScript 7.1: type check, declarations, the spec's content mapper and, through
   # `tsrs-lint`, the type-aware rules and type errors of `vp check`.
   tsrs: 7.1.0-beta.tsrs5
-  typescript: ~7.0.2
   vite: npm:@voidzero-dev/vite-plus-core@^8.3.8001
   vitest: ^5.1.1
   vite-plus: ^1.8.0
