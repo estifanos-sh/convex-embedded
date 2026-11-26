@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use value::{Digest, Domain, Hasher, Limits, Writer};
 
-use crate::key::{KEY_ID, strong, verify};
+use crate::key::{KEY_ID, authored, strong, verify};
 use crate::layout::{Anchor, Body, Entry, Kind, Link, Member, Name, Op, Sender, Wrap};
 use crate::{Device, Entropy, Holder, Key, Message, SealError, agreement, unwrap, wrap};
 
@@ -1163,6 +1163,14 @@ impl Entry {
             &Message::new(SIGNED_ENTRY, &mut |out| self.body.encode(out))?,
             &self.signature,
         )
+    }
+
+    /// Whether the device its body names signed it, a strict verifier admitting it or not: what
+    /// holds a refused entry against its signer (docs/spec/sync/keys.yaml, Split).
+    #[must_use]
+    pub fn authored(&self) -> bool {
+        Message::new(SIGNED_ENTRY, &mut |out| self.body.encode(out))
+            .is_ok_and(|message| authored(&self.body.signer, &message, &self.signature))
     }
 }
 

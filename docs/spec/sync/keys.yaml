@@ -159,6 +159,9 @@ Strict:
   rule: >-
     Entry and sender-record signatures are verified strictly (Ed25519's `verify_strict`), and a
     member of a curve kind whose key is not a point or is of small order is refused at its `Add`.
+    The component verifies each entry's signature as it appends it, over the same signed-entry
+    prefix and body, refusing a signer or an `R` among the encodings of the points of small order
+    as `verify_strict` does, so an entry it stores carries the signature every verifier admits.
   from: [Keyring]
   source:
     - name: Edwards-Curve Digital Signature Algorithm (RFC 8032)
@@ -170,7 +173,11 @@ Split:
     A device keeps every log it verified, and an answer is read only as an extension of the kept tip:
     one that does not hold that tip at the kept length is a split, raised and never replacing the
     log, and an entry the log refuses leaves it as it was, every check made before the entry changes
-    a member, a generation or the tip.
+    a member, a generation or the tip. An audience entry on the verified tip that the log refuses,
+    for any reason but an anchor or recipient waiting on an account log not yet read to the
+    deployment's answered length (Anchored), is a split too, never a wait no event ends: every
+    verifier refuses it alike, and it is held against its signer when its signature is that
+    device's by Ed25519's plain equation and its key of large order (Succeeded).
   from: [Keyring, sync/peers.Chain]
 
 Succeeded:
@@ -182,7 +189,8 @@ Succeeded:
     one append. An entry held in the old log's place is held against its signer only when its
     signature verifies on the chain the answer holds and it shows that device took the other side:
     it extends an entry another device signed there, or its device also signed the kept entry at
-    its place on the same `prev`. An honest member's losing concurrent append, its own entries on
+    its place on the same `prev`; an entry the log refuses on its verified tip is held against the
+    device that signed it (Split). An honest member's losing concurrent append, its own entries on
     the kept tip's `prev` that the deployment ordered another's in place of, is so held against no
     one, though a deployment replays it; a device that signed two entries on one `prev` is held
     against all the same. A device never does so by restarting: its store keeps each append to an
@@ -402,10 +410,12 @@ Leave:
 
 Appended:
   rule: >-
-    The deployment stores and orders keyrings, and verifies no signature: members' devices verify.
-    It admits an entry only at its keyring's head, its `prev` naming the head's digest, and refuses
-    one whose `prev` names any other entry `EMBEDDED_INVALID_ARGUMENT`, writing nothing of its call,
-    a refusal no application sees: the device reads the log in its place (Ordered). A `Reset` it
+    The deployment stores and orders keyrings, verifying each entry's signature (Strict) and whom
+    it is signed by (Attributed); members' devices verify every other rule of the log. It admits an
+    entry only at its keyring's head, its `prev` naming the head's digest, and refuses one whose
+    `prev` names any other entry, whose signature does not verify or whose signer it does not
+    attribute `EMBEDDED_INVALID_ARGUMENT`, writing nothing of its call, a refusal no application
+    sees: the device reads the log in its place (Ordered). A `Reset` it
     attributes (Attributed) leaves joined only the recovery member that signs it and the device it
     keeps, found by one indexed read of each member joined and never a walk of the log, so an `Add`
     of a device it dropped is admitted again.
@@ -442,8 +452,7 @@ Bounded:
     index ranges: 2N of them beside 31 more the call reads (4,090 of 4,096 at the bound, measured
     on a preview); a member removed and added again in one append by the same attributed
     device is written and changes nothing the component holds, so it costs its wrap's delete
-    alone, while an `Add` no one attributes takes the seat anew, so the count is every member the
-    log names; a `Remove` in an append with no `Key` costs the same two ranges, the wraps of
+    alone, so the count is every member the log names; a `Remove` in an append with no `Key` costs the same two ranges, the wraps of
     the generation it takes back read as one range, then one delete each; the documents the re-key
     writes (4N of 16,000), an entry's N recipients (a document of 1 MiB) and the call's N wraps
     (8,192 array items) bind later. An `Add` that would take the log past it is refused
@@ -451,7 +460,7 @@ Bounded:
     this device makes crosses it: a membership row's insert or update on the device, which counts
     the members its verified log names, its creator while it roots none, and the `Add`s it still
     owes the audience, and an entry at the component, which counts every member an `Add` or the
-    `Root` names and a `Remove` takes back, attributed or not (Attributed), writing nothing
+    `Root` names and a `Remove` takes back (Attributed), writing nothing
     when it refuses, so a device the account removed cannot name more than the bound and the
     re-key that removes them fits. An `Add` owed that the log reaches the bound before, as when
     two devices fill an audience at once, stays owed, never signed past it nor settled unsent,
@@ -461,19 +470,19 @@ Bounded:
 
 Attributed:
   rule: >-
-    The deployment checks no signature, so it moves which members a log holds joined only for an
-    entry it attributes to the caller through what it authenticates, the caller's user and the
-    members its own index holds joined: an entry of an account's log, whose user is the caller,
-    whose signer is a member that log holds joined at its place, the entries before it in the call
-    already written; an entry of an audience, whose caller is a member, whose signer is a device one
-    of the caller's account logs holds joined; and a root, whose principal Appended checks. An
-    `Add`, `Linked`, `Remove`, `Reset` or `Key` it cannot attribute is stored at the head as any
-    entry is, and joins, removes, dismisses and unwraps no one, the members' devices verifying it deciding
-    what it is; a `Reset` in an audience, which only an account's log holds, is refused
-    `EMBEDDED_INVALID_ARGUMENT`. A `Key` it cannot attribute moves no current generation: the wraps
-    of the generation it holds stay, and a wrap of the unattributed one is refused as any wrap of a
-    generation not the newest is. So a member forging a `Remove`, `Reset` or `Key` no device of its
-    own signs locks no one out of what the deployment discloses.
+    The deployment admits an entry only when it attributes it to the caller through what it
+    authenticates, the caller's user and the members its own index holds joined: an entry of an
+    account's log, whose user is the caller, whose signer is a member that log holds joined at its
+    place, the entries before it in the call already written, and which carries no anchor; an
+    entry of an audience, whose caller is a member, whose signer is a device one of the caller's
+    account logs holds joined, and whose anchor names that account's log within its length, the
+    digest of the entry ending that prefix its tip (Anchored); an account's root, signed by the
+    device it names; and an audience's root, signed by a device the account it names holds joined
+    and anchored there, whose principal Appended checks. Every other entry is refused
+    `EMBEDDED_INVALID_ARGUMENT`, writing nothing of its call, as is a `Reset` in an audience, which
+    only an account's log holds; so no entry the deployment stores is one no member's device signs,
+    and a member appending one its own devices refuse holds a split against itself (Split), never a
+    log no device signs on again.
   from: [Appended, Keyring, principles.Authorization]
   checked: [keyrings]
 

@@ -190,6 +190,22 @@ pub(crate) fn verify(
     .map_err(|_| SealError::forged("a signature"))
 }
 
+/// Whether `signature` over `message` is `signer`'s own: a key of large order and the signature
+/// valid by Ed25519's plain equation, which only that key's holder satisfies, though a strict
+/// verifier may still refuse its `R` (docs/spec/sync/keys.yaml, Split).
+pub(crate) fn authored(signer: &[u8; 32], message: &crate::Message, signature: &[u8; 64]) -> bool {
+    use ed25519_dalek::Verifier as _;
+    ed25519_dalek::VerifyingKey::from_bytes(signer).is_ok_and(|key| {
+        !key.is_weak()
+            && key
+                .verify(
+                    message.bytes(),
+                    &ed25519_dalek::Signature::from_bytes(signature),
+                )
+                .is_ok()
+    })
+}
+
 /// Whether `key` is a point a member may be added under: on the curve and not of small order.
 pub(crate) fn strong(key: &[u8; 32]) -> bool {
     ed25519_dalek::VerifyingKey::from_bytes(key).is_ok_and(|point| !point.is_weak())

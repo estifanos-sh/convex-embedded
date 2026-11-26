@@ -1351,7 +1351,24 @@ impl Keys {
             }
             Err(_) => {
                 let length = audience.ring.log.as_ref().map_or_default(Log::length);
-                audience.ring.refused(length);
+                let tip = audience.ring.log.as_ref().map(|log| *log.tip());
+                let refused = usize::try_from(length)
+                    .ok()
+                    .and_then(|at| audience.ring.entries.get(at))
+                    .filter(|entry| Some(entry.body.prev) == tip)
+                    .map(|entry| (entry.authored(), entry.body.signer));
+                // docs/spec/sync/keys.yaml, Split: an entry on the verified tip the log refuses
+                // is a split, held against its signer when its device signed it, so the log ends
+                // in a successor and never waits on an entry every verifier refuses.
+                match refused {
+                    Some((authored, signer)) => {
+                        if authored {
+                            audience.ring.apart.insert(signer);
+                        }
+                        audience.ring.split = true;
+                    }
+                    None => audience.ring.refused(length),
+                }
             }
         }
         if let (Some(root), Some(log)) = (audience.ring.root(), &audience.ring.log) {

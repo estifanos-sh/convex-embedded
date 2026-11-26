@@ -5,10 +5,9 @@ import type { Id, MutationCtx } from "./server";
 type Seat = { row: Id<"seats"> | undefined; joined: boolean };
 
 /**
- * Which members an audience's log names, joined or not: a seat is a member an `Add` or `Root` the
- * log has not removed put there, whoever signed it, so every `Add` counts toward {@link Keyring}
- * and a `Remove` takes back exactly what it counted. A seat is read once a call, then kept as
- * the call moves it.
+ * Which members an audience's log names: a seat is a member an `Add` or `Root` the log has not
+ * removed put there, so every `Add` counts toward {@link Keyring} and a `Remove` takes back
+ * exactly what it counted. A seat is read once a call, then kept as the call moves it.
  */
 export class Named {
   readonly #seats = new Map<string, Seat>();
@@ -21,19 +20,19 @@ export class Named {
   ) {}
 
   /** An `Add` or `Root` of `member`: whether it names one more. */
-  async add(member: string, attributed: boolean): Promise<boolean> {
+  async add(member: string): Promise<boolean> {
     const seat = await this.#seat(member, false);
     if (seat.row === undefined) {
       const row = await this.ctx.db.insert("seats", {
         keyring: this.keyring,
         member,
-        joined: attributed,
+        joined: true,
       });
-      this.#seats.set(member, { row, joined: attributed });
-      if (attributed) this.joined.enter(member, row);
+      this.#seats.set(member, { row, joined: true });
+      this.joined.enter(member, row);
       return true;
     }
-    if (attributed && !seat.joined) {
+    if (!seat.joined) {
       await this.ctx.db.patch("seats", seat.row, { joined: true });
       seat.joined = true;
       this.joined.enter(member, seat.row);
@@ -46,7 +45,7 @@ export class Named {
     return (await this.#seat(member, true)).row !== undefined;
   }
 
-  /** A `Remove` of `member` signed by an attributed device: whether the log named it. */
+  /** A `Remove` of `member`: whether the log named it. */
   async remove(member: string): Promise<boolean> {
     const seat = await this.#seat(member, true);
     if (seat.row === undefined) return false;

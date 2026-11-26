@@ -7,14 +7,23 @@ import { LIMITS } from "../lib/limits";
 import { Reader } from "../lib/reader";
 import { Joined } from "./joined";
 import { Named } from "./named";
-import { type Entry, readEntry, readSender, readWrap } from "../lib/sealed";
+import {
+  type Anchor,
+  type Entry,
+  type Member,
+  readEntry,
+  readSender,
+  readWrap,
+} from "../lib/sealed";
 import type { Doc, Id, MutationCtx, QueryCtx } from "./server";
 import type {
+  Anchored,
   Appended,
   Attributed,
   Bounded,
   Keyring as Log,
   Retained,
+  Strict,
   Succeeded,
 } from "../../../../docs/spec/sync/keys.yaml";
 
@@ -70,18 +79,36 @@ type Head = Doc<"keyrings">;
 type Known = {
   members: Map<string, boolean>;
   joined: Set<string> | undefined;
-  signers: Map<string, boolean>;
+  signers: Map<string, Head | undefined>;
+  anchors: Map<string, boolean>;
   fresh: Set<string>;
   wrapped: Set<string>;
 };
 
 const ZERO = "0".repeat(64);
+/** What an entry's signature covers before its body: `SIGNED_ENTRY` of `crates/seal/src/log.rs`. */
+const SIGNED_ENTRY = new TextEncoder().encode("convex-embedded/seal/signed-entry\0");
+const SIGNATURE = 64;
+/**
+ * The encodings of Ed25519's points of small order, the sign bit aside, as libsodium's
+ * `ge25519_has_small_order` lists them: `verify_strict` refuses a key or an `R` among them, which
+ * a plain verify accepts.
+ */
+const SMALL = [
+  "0".repeat(64),
+  `01${"00".repeat(31)}`,
+  "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05",
+  "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a",
+  `ec${"ff".repeat(30)}7f`,
+  `ed${"ff".repeat(30)}7f`,
+  `ee${"ff".repeat(30)}7f`,
+];
 
 /**
- * The keyrings the deployment stores and orders ({@link Log}) and never verifies: an entry is
- * admitted only at its keyring's head, by a principal its log names, and members' devices verify
- * every signature ({@link Appended}). A keyring holds its newest generation's wraps alone
- * ({@link Retained}).
+ * The keyrings the deployment stores and orders ({@link Log}): an entry is admitted only at its
+ * keyring's head, its signature verified ({@link Strict}) and its signer a member the caller signs
+ * as ({@link Attributed}), and members' devices verify every rule the log holds
+ * ({@link Appended}). A keyring holds its newest generation's wraps alone ({@link Retained}).
  */
 export class Keyrings {
   constructor(private readonly ctx: QueryCtx) {}
@@ -92,6 +119,9 @@ export class Keyrings {
    */
   async append(ctx: MutationCtx, call: Append): Promise<Infer<typeof headValidator>> {
     const entries = call.entries.map((bytes) => Keyrings.#entry(bytes));
+    for (const { bytes } of entries)
+      if (!(await Keyrings.#verifies(new Uint8Array(bytes))))
+        throw refused("an entry whose signature does not verify");
     const first = entries[0];
     const rooting = first?.entry.body.op.op === "root";
     const head = rooting
@@ -124,6 +154,7 @@ export class Keyrings {
       members: new Map(),
       joined: undefined,
       signers: new Map(),
+      anchors: new Map(),
       fresh: new Set(),
       wrapped: new Set(),
     };
@@ -147,23 +178,31 @@ export class Keyrings {
             : op.op === "reset"
               ? op.keep
               : undefined;
-      const attributed =
-        (member !== undefined || op.op === "key") &&
-        (op.op === "root" ||
-          (await this.#signs(head, call.principal, entry.body.signer, known, joined)));
-      const moves = member !== undefined && attributed;
       const audience = head.user === undefined;
+      if (audience !== (entry.body.anchor !== undefined))
+        throw refused(
+          audience ? "an audience entry with no anchor" : "an account entry with an anchor",
+        );
+      const signs =
+        op.op === "root"
+          ? await this.#rooted(head, op.member, entry.body.signer)
+          : await this.#signs(head, call.principal, entry.body.signer, known, joined);
+      if (signs === undefined)
+        throw refused(`an entry of keyring ${head.root} signed by no member the caller signs as`);
+      const { anchor } = entry.body;
+      if (anchor !== undefined && !(await this.#anchors(signs, anchor, known)))
+        throw refused(`an entry anchored where account ${signs.root} holds no such entry`);
       const hex = member === undefined ? undefined : Hex.encode(member);
       let fields: { member?: string } = {};
       if (hex !== undefined && audience && (op.op === "root" || op.op === "add")) {
-        if (attributed && deferred.delete(hex)) known.members.set(hex, true);
+        if (deferred.delete(hex)) known.members.set(hex, true);
         else {
           if (deferred.has(hex)) {
             await release(hex, deferred.get(hex));
             deferred.delete(hex);
           }
           fields = { member: hex };
-          if (await named.add(hex, attributed)) {
+          if (await named.add(hex)) {
             members += 1;
             if (members > LIMITS.audienceMembers)
               throw inadmissible(
@@ -171,16 +210,16 @@ export class Keyrings {
                 `an audience of more than ${LIMITS.audienceMembers} members`,
               );
           }
-          if (attributed) known.members.set(hex, true);
+          known.members.set(hex, true);
         }
-      } else if (hex !== undefined && audience && op.op === "remove" && attributed) {
+      } else if (hex !== undefined && audience && op.op === "remove") {
         if (readded.has(hex) && (await named.holds(hex))) deferred.set(hex, key);
         else {
           if (await named.remove(hex)) members -= 1;
           if (key !== undefined) unwrapped.push({ key, member: hex });
           known.members.set(hex, false);
         }
-      } else if (moves && hex !== undefined) {
+      } else if (hex !== undefined) {
         if (op.op === "reset") {
           await joined.dismiss(head._id, entry.body.signer);
           known.members.clear();
@@ -192,7 +231,7 @@ export class Keyrings {
         known.members.set(hex, op.op !== "remove");
         fields = { member: hex };
       }
-      const generation = op.op === "key" && attributed ? Hex.encode(op.id) : undefined;
+      const generation = op.op === "key" ? Hex.encode(op.id) : undefined;
       if (generation !== undefined) known.fresh.add(generation);
       if (generation !== undefined && key !== undefined) superseded.add(key);
       await ctx.db.insert("entries", {
@@ -500,9 +539,10 @@ export class Keyrings {
   }
 
   /**
-   * {@link Attributed}: whether `signer` is a member the caller is authenticated to sign as, read
-   * from what the component holds joined: in an account's log, whose user the caller is, one the
-   * log holds joined; in an audience, a device one of the caller's account logs holds joined.
+   * {@link Attributed}: the account log whose member `signer` is, one the caller is authenticated
+   * to sign as, read from what the component holds joined: in an account's log, whose user the
+   * caller is, that log while it holds `signer` joined; in an audience, the one of the caller's
+   * account logs that holds the device `signer` joined.
    */
   async #signs(
     head: Head,
@@ -510,21 +550,59 @@ export class Keyrings {
     signer: Uint8Array,
     known: Known,
     joined: Joined,
-  ): Promise<boolean> {
+  ): Promise<Head | undefined> {
     const device = Hex.encode(signer);
-    if (head.user !== undefined) return await this.#holds(head, device, known, joined);
-    const held = known.signers.get(device);
-    if (held !== undefined) return held;
-    let signs = false;
+    if (head.user !== undefined)
+      return (await this.#holds(head, device, known, joined)) ? head : undefined;
+    if (known.signers.has(device)) return known.signers.get(device);
+    let signs: Head | undefined;
     for await (const account of this.ctx.db
       .query("keyrings")
       .withIndex("by_user", (q) => q.eq("user", principal)))
       if (await this.#added(account, signer)) {
-        signs = true;
+        signs = account;
         break;
       }
     known.signers.set(device, signs);
     return signs;
+  }
+
+  /**
+   * {@link Attributed}: a root's signer, its own member device for an account's, a device the
+   * account it names as its member holds joined for an audience's, whose principal `#root`
+   * checked; that account's log, or the account's own.
+   */
+  async #rooted(head: Head, member: Member, signer: Uint8Array): Promise<Head | undefined> {
+    if (head.user !== undefined)
+      return member.kind === "device" && Hex.encode(member.key) === Hex.encode(signer)
+        ? head
+        : undefined;
+    const account = await this.#head(Hex.encode(member.key));
+    return account !== null && (await this.#added(account, signer)) ? account : undefined;
+  }
+
+  /**
+   * {@link Anchored}: whether `account`'s log holds the entry `anchor` names: its length within
+   * the log, and the digest of the entry ending that prefix its tip.
+   */
+  async #anchors(account: Head, anchor: Anchor, known: Known): Promise<boolean> {
+    const tip = Hex.encode(anchor.tip);
+    if (anchor.length < 1 || anchor.length > account.length) return false;
+    if (anchor.length === account.length) return tip === account.head;
+    const key = `${account.root}:${anchor.length}:${tip}`;
+    const held = known.anchors.get(key);
+    if (held !== undefined) return held;
+    const row = await this.ctx.db
+      .query("entries")
+      .withIndex("by_keyring_and_at", (q) =>
+        q.eq("keyring", account._id).eq("at", anchor.length - 1),
+      )
+      .unique();
+    const anchors =
+      row !== null &&
+      Hex.encode(new Hasher(Domain.SEAL_ENTRY).fixed(new Uint8Array(row.bytes)).finish()) === tip;
+    known.anchors.set(key, anchors);
+    return anchors;
   }
 
   /** Whether `root` is one of the caller's account roots. */
@@ -616,6 +694,35 @@ export class Keyrings {
         again.add(Hex.encode(op.member.key));
     }
     return again;
+  }
+
+  /**
+   * {@link Strict}: whether an entry's signature verifies by the signer its body names, over the
+   * signed-entry prefix and the body, neither the key nor `R` of small order.
+   */
+  static async #verifies(this: void, bytes: Uint8Array<ArrayBuffer>): Promise<boolean> {
+    const body = bytes.subarray(0, bytes.length - SIGNATURE);
+    const signature = bytes.slice(bytes.length - SIGNATURE);
+    const signer = bytes.slice(32, 64);
+    if (Keyrings.#small(signer) || Keyrings.#small(signature.subarray(0, 32))) return false;
+    const message = new Uint8Array(SIGNED_ENTRY.length + body.length);
+    message.set(SIGNED_ENTRY);
+    message.set(body, SIGNED_ENTRY.length);
+    const ed25519 = { name: "Ed25519" } as const;
+    try {
+      const key = await crypto.subtle.importKey("raw", signer, ed25519, false, ["verify"]);
+      return await crypto.subtle.verify(ed25519, key, signature, message);
+    } catch {
+      // A key that is no point on the curve signs nothing.
+      return false;
+    }
+  }
+
+  static #small(this: void, point: Uint8Array): boolean {
+    const masked = point.slice();
+    masked[31] = (masked[31] ?? 0) & 0x7f;
+    const hex = Hex.encode(masked);
+    return SMALL.includes(hex);
   }
 
   static #entry(
