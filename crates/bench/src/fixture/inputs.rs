@@ -36,4 +36,11 @@ impl Inputs {
         let now = Time::decode(0.0, EPOCH_MS).ok_or(StorageError::Clock)?;
         Ok(Self { entropy, now })
     }
+
+    /// The seed an open that empties the store draws: the next of its entropy, as the core's
+    /// reopen draws each open's, so the store it mints is not the one it replaced, whose batches
+    /// the outbox still holds.
+    pub(crate) fn emptied(&self) -> [u8; 32] {
+        value::Entropy::new(self.entropy).read()
+    }
 }

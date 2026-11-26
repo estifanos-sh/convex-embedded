@@ -348,7 +348,7 @@ pub(in super::super) fn elsewhere(dir: &Path, held: usize) -> Result<u64, Storag
         &path,
         "selector",
         "other",
-        inputs.entropy,
+        inputs.emptied(),
         crate::KEY,
         inputs.now,
     )?;

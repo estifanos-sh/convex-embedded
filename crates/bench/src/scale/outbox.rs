@@ -29,10 +29,10 @@
 //! - F25-F30: a failed lay and a withdrawal (`Compact`), rewrites over damage and a scan of a run's
 //!   rest (`Damaged`), `latest` after a rewrite and a failing disk (`Restored`), an uncarried name (`Stale`).
 //! - F31: `n` and `10n` calls and kept rows sealed (`Key`, `Frame`): no plaintext in the four
-//!   files, every call and row read back, none under another key, a flipped base's call and every
-//!   one after it torn, a flipped header copy's tag no file; the bytes a record spans and the
-//!   AEAD calls a write and a replay make, printed. F32: a format 7 outbox of `n` and `10n` calls
-//!   and kept rows, its plaintext found before the open and none after its sync, every call and
+//!   files, every call and row read back, none under another key, a flipped frame passed as rot
+//!   (`Rot`) and every call after it read, a flipped header copy's tag no file; the bytes a
+//!   record spans and the AEAD calls a write and a replay make, printed. F32: a format 7 outbox of
+//!   `n` and `10n` calls and kept rows, its plaintext found before the open and none after its sync, every call and
 //!   row read back, then by a reopen (`Key`); two such outboxes' ids apart, neither zeros; once a
 //!   power cut kept its format 7 files beside the new ones, no plaintext after the next open's
 //!   sync. F34: a move of `n` and `10n` kept rows failing at a
@@ -1551,17 +1551,17 @@ fn sealed(n: usize) -> Result<bool, String> {
         size,
         both(&|at| at.owned),
     );
-    let torn = both(&|at| at.torn);
-    let held = torn == (size / 2, 5 * size);
+    let rotted = both(&|at| at.rotted);
+    let held = rotted == (size - 1, 10 * size - 1);
     println!(
         "{}",
         super::gate(
             "F31",
-            "sealed: calls a reopen reads with call n/2's base flipped",
+            "sealed: calls a reopen reads with call n/2's frame flipped",
             "calls",
             (size, 10 * size),
-            torn,
-            "= n/2",
+            rotted,
+            "= n - 1",
             held
         )
     );

@@ -141,7 +141,7 @@ pub(super) fn reopen(path: &str, emptied: bool) -> Result<EmbeddedStore, Storage
             path,
             "selector",
             "identity",
-            inputs.entropy,
+            inputs.emptied(),
             crate::KEY,
             inputs.now,
         )
@@ -181,7 +181,7 @@ pub(in super::super) fn stranded(dir: &Path, held: usize) -> Result<u64, Storage
         &path,
         "selector",
         "other",
-        inputs.entropy,
+        inputs.emptied(),
         crate::KEY,
         inputs.now,
     )?;
@@ -210,7 +210,7 @@ pub(in super::super) fn uncarried(dir: &Path, held: usize) -> Result<u64, Storag
         &path,
         "selector",
         "other",
-        inputs.entropy,
+        inputs.emptied(),
         crate::KEY,
         inputs.now,
     )?;

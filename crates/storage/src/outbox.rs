@@ -252,6 +252,18 @@ fn unrenewed() -> StorageError {
     })
 }
 
+/// docs/spec/storage/end.md, Torn: rot the open passed may have held a batch the store replays.
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn lost() -> StorageError {
+    StorageError::Engine(lsm::Error::Corrupt {
+        what: "journal",
+        detail: "a frame of the outbox that does not read may hold a batch the store replays"
+            .to_owned(),
+    })
+}
+
 #[cold]
 #[optimize(size)]
 #[inline(never)]
@@ -1876,6 +1888,11 @@ struct Index {
     store: Option<[u8; 16]>,
     floor: Option<([u8; 16], u64)>,
     batches: std::collections::VecDeque<Batch>,
+    /// docs/spec/storage/outbox.md, Rot: where the last rot passed since a record named that store
+    /// lies.
+    rot: Option<u64>,
+    /// docs/spec/storage/outbox.md, Rot: where each rot the open passed in the current file lies.
+    passed: Vec<u64>,
 }
 
 impl Index {
@@ -2178,6 +2195,23 @@ impl Index {
             self.dead += batch.spot.weight;
         }
         self.store = Some(store);
+        self.rot = None;
+    }
+
+    /// docs/spec/storage/outbox.md, Rot: rot of `weight` bytes at `at` was passed, its bytes dead.
+    fn take_rot(&mut self, at: u64, weight: u64) {
+        self.dead += weight;
+        self.rot = Some(at);
+        self.passed.push(at);
+    }
+
+    /// docs/spec/storage/end.md, Torn: whether rot passed may have held a batch of `store` a replay
+    /// reads, no batch it replays having been read past it.
+    fn lost(&self, store: &[u8; 16]) -> bool {
+        self.rot.is_some_and(|rot| {
+            self.store != Some(*store)
+                || self.batches.front().is_none_or(|batch| batch.spot.at < rot)
+        })
     }
 
     fn take_batch(&mut self, sequence: u64, spot: Spot) {
@@ -2242,6 +2276,36 @@ enum Scan {
     Unread,
 }
 
+/// Whether the region ending at `region` holds as a read reaches `at` past it, `summed` its
+/// checksum; a kind it refused refuses the open only now.
+fn entered(
+    at: u64,
+    region: u64,
+    summed: bool,
+    refused: &mut Option<StorageError>,
+) -> Result<bool, StorageError> {
+    if at != region || !summed {
+        return Ok(false);
+    }
+    refused.take().map_or(Ok(true), Err)
+}
+
+/// Gathers each call `record` names into `known`.
+fn know(known: &mut FxHashSet<String>, record: &Record<'_>) {
+    match record {
+        Record::Written(Written::Call { id, .. }) => {
+            known.insert(id.clone().into_owned());
+        }
+        Record::Coded { id, .. } => {
+            known.insert((*id).to_owned());
+        }
+        Record::Written(Written::Plain(Plain::Settled(ids))) => {
+            known.extend(ids.iter().cloned());
+        }
+        _ => {}
+    }
+}
+
 /// Reads every frame of `file` past its header, a window at a time, once its region holds. A frame
 /// of the region whose kind this version does not hold refuses the open only once the region is
 /// found to hold. A region holds once each of its frames does and its checksum, over its frames as
@@ -2267,6 +2331,9 @@ fn scan(
     };
     let mut index = Index::scanning();
     let mut known = FxHashSet::default();
+    // docs/spec/storage/outbox.md, Rot: a frame that does not hold, passed by its length, is rot
+    // once the frame after it holds, and else the torn tail the frames end at.
+    let mut passing = None;
     let mut refused = None;
     let mut checked = false;
     let damaged = |reader: &Reader| {
@@ -2279,16 +2346,31 @@ fn scan(
     loop {
         let summed = !checked && reader.at() >= region && held(&reader);
         let Some(frame) = reader.frame()? else {
-            break;
+            if let Some((at, _)) = passing {
+                reader.seek(at, size);
+                break;
+            }
+            let at = reader.at();
+            if at < region || !reader.pass()? {
+                break;
+            }
+            if !checked {
+                if !entered(at, region, summed, &mut refused)? {
+                    return Ok(Scan::Damaged);
+                }
+                checked = true;
+            }
+            passing = Some((at, reader.at() - at));
+            continue;
         };
+        if let Some((at, weight)) = passing.take() {
+            index.take_rot(at, weight);
+        }
         let (at, length) = (frame.at, frame.length());
         if !checked {
             if at >= region {
-                if at != region || !summed {
+                if !entered(at, region, summed, &mut refused)? {
                     return Ok(Scan::Damaged);
-                }
-                if let Some(error) = refused {
-                    return Err(error);
                 }
                 checked = true;
             } else if at + length > region {
@@ -2298,18 +2380,7 @@ fn scan(
         if refused.is_none() {
             let taken = index.frame(&frame, &mut |record| {
                 if knowing {
-                    match record {
-                        Record::Written(Written::Call { id, .. }) => {
-                            known.insert(id.clone().into_owned());
-                        }
-                        Record::Coded { id, .. } => {
-                            known.insert((*id).to_owned());
-                        }
-                        Record::Written(Written::Plain(Plain::Settled(ids))) => {
-                            known.extend(ids.iter().cloned());
-                        }
-                        _ => {}
-                    }
+                    know(&mut known, record);
                 }
             });
             if let Err(error) = taken {
@@ -2906,6 +2977,9 @@ impl Outbox {
             return Err(unreplayed());
         }
         self.index.retire(*store, from);
+        if self.index.lost(store) {
+            return Err(lost());
+        }
         let Some(first) = self
             .index
             .batches
@@ -3161,7 +3235,12 @@ impl Outbox {
             let mut reader = Reader::new(file, form, self.begin(), self.end);
             while reader.at() < self.end {
                 let Some(frame) = reader.frame()? else {
-                    return Err(unreadable("a frame does not read back"));
+                    let at = reader.at();
+                    if !self.index.passed.contains(&at) || !reader.pass()? {
+                        return Err(unreadable("a frame does not read back"));
+                    }
+                    index.take_rot(at, reader.at() - at);
+                    continue;
                 };
                 index.frame(&frame, &mut |_| {})?;
             }
@@ -3172,6 +3251,7 @@ impl Outbox {
         self.index.calls = index.calls;
         self.index.store = index.store;
         self.index.batches = index.batches;
+        self.index.rot = index.rot;
         Ok(())
     }
 
@@ -3203,6 +3283,7 @@ impl Outbox {
         let file = &self.files[self.current];
         file.truncate(0).map_err(io)?;
         file.write(0, &bytes).map_err(io)?;
+        self.index.passed.clear();
         self.end = FRAMES as u64;
         self.held = bytes.len() as u64;
         self.written = true;
@@ -5898,9 +5979,9 @@ pub struct Sealed {
     /// Calls an open under another key reads, then a reopen under the store's own.
     pub foreign: u64,
     pub owned: u64,
-    /// Calls a reopen reads with one byte of call `n / 2`'s base flipped, and with both header
-    /// copies' tags flipped.
-    pub torn: u64,
+    /// Calls a reopen reads with one byte of call `n / 2`'s frame flipped, which it passes as rot
+    /// (docs/spec/storage/outbox.md, Rot), and with both header copies' tags flipped.
+    pub rotted: u64,
     pub headless: u64,
 }
 
@@ -5951,7 +6032,7 @@ pub fn sealed(n: usize) -> Result<Sealed, StorageError> {
     drop(outbox);
     flip(calls.as_ref(), middle + HEAD as u64 + 2, 0x40)?;
     let mut outbox = Outbox::open(files()?, keyed())?;
-    report.torn = replayed(&mut outbox)?;
+    report.rotted = replayed(&mut outbox)?;
     drop(outbox);
     for copy in [0, COPY as u64] {
         flip(calls.as_ref(), copy + (SEALED_HEADER - 1) as u64, 0x40)?;

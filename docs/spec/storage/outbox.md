@@ -279,8 +279,28 @@ copies or rot would otherwise leave one for as long as the file stays current. A
 ## Tail
 
 Frames are read from the header on, through the region and the appends after it, until the first
-whose length or checksum fails: a torn tail. A read that fails ends no tail: the file is left
-(Left).
+whose length or checksum fails and is not rot (Rot): a torn tail. A read that fails ends no tail:
+the file is left (Left).
+
+## Rot
+
+Past the region, a frame whose checksum or tag fails, whose length lies within the file and the
+frame right after which holds, is rot, never a torn tail: appends are written in order and an open
+cuts past the last frame it read (Cut), so nothing that holds lies past a torn tail. The open passes
+it by its length, its bytes dead, and reads on: every frame before and after it that holds is kept,
+the calls they hold live and replayed once their store is emptied. What it held is lost, whichever
+records: a call, a `settled`, `bound` or kept index, a framing, a store record, a batch. A replay of
+the store the file names last reads on only when every batch it replays lies past the last rot
+passed since a record named that store, so the rot held none of them; any other replay while such
+rot lies in the file refuses corrupt (storage/end.md, Torn), the store emptied once and its open
+replaying nothing (Recovery), since a store record the rot took may have named the store the batches
+after it are of. A record naming another store ends what rot before it can take, every batch before
+it being dead (Recycled). A frame of the region that does not hold fails the region (Current). Rot
+of a frame's length, or of the file's last frame, is a torn tail by the framing and is cut as one
+(Cut); a write the platform landed past a frame a power cut tore reads as rot, its store emptied and
+every call it kept replayed. A store whole past rot sends its queued pushes as ever, one whose call
+the rot took then kept by the store alone. A compaction lays no rotted frame, and until one runs
+each read of the file passes the frames its open passed.
 
 ## Left
 
@@ -309,7 +329,7 @@ left, and the next open reads again.
 
 An open zeroes every byte of the current file past the last frame it read, to its end once a read
 past that frame fails, unless a read of its frames failed (Left), ordered before any later write, so an append never lands in front of a stale frame a power cut kept, which would read as its
-successor.
+successor. Rot it passed lies before that frame and is not cut (Rot).
 
 ## Reserve
 
@@ -397,8 +417,8 @@ write replayed.
 ## Stale
 
 The store records no position of the outbox: one file holds both, so no open reads the outbox
-behind the store, and a frame rot takes is read as a torn tail (Tail) whose batches the store's open
-then lacks (Batch). A call the store answered is settled in the commit that drops its push, by the
+behind the store, and a frame rot takes is passed, a store whose batch it may have held emptied
+(Rot). A call the store answered is settled in the commit that drops its push, by the
 `settled` record riding its batch. A clear, whose partition's live calls the store then holds none
 of but those its queue keeps (sync/auth/partitions.yaml, Clear), fences first and leaves them live
 in the outbox until its carry replays them (Reconcile).

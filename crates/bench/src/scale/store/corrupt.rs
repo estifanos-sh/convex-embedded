@@ -189,17 +189,21 @@ pub(super) fn damage(
     Ok(path)
 }
 
-pub(super) fn keyed(
+/// Opens the store at `path` with the next seed of `entropy`, as the core's reopen draws each
+/// open's: one drawn again mints the emptied store the id of the store it replaced, whose batches
+/// the outbox still holds.
+fn keyed(
     path: &str,
-    inputs: &crate::fixture::inputs::Inputs,
+    entropy: &mut value::Entropy,
+    now: value::Time,
 ) -> Result<EmbeddedStore, StorageError> {
     EmbeddedStore::open(
         path,
         "selector",
         "identity",
-        inputs.entropy,
+        entropy.read(),
         crate::KEY,
-        inputs.now,
+        now,
     )
 }
 
@@ -217,7 +221,8 @@ pub(in super::super) fn corrupt(
     };
     let written = fresh(dir, &format!("scale-corrupt-{label}-{n}"));
     let inputs = crate::fixture::inputs::Inputs::open(&written)?;
-    let open = |path: &str| keyed(path, &inputs);
+    let mut entropy = value::Entropy::new(inputs.entropy);
+    let mut open = |path: &str| keyed(path, &mut entropy, inputs.now);
     let store = open(&written)?;
     store.migration().prepare(&notes())?;
     let content = file(&store, 0)?;
@@ -241,8 +246,7 @@ pub(in super::super) fn corrupt(
         &format!("scale-corrupt-{label}-{n}-image"),
     )?;
     let mut before = storage::FILES.read();
-    let mut opens = 1;
-    let mut answered = None;
+    let (mut opens, mut answered) = (1, None);
     let mut store = open(&path)?;
     let met = match flaw {
         Flaw::Block => {

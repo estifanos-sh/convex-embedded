@@ -317,20 +317,25 @@ impl Engine {
     }
 
     /// The manifest of the store named `name` and the cipher it is sealed under, a new store's
-    /// first manifest published (docs/spec/storage/cipher.md, Store).
-    fn keyed(io: &dyn Io, name: &str, key: &Key) -> Result<(Slots, Manifest, Arc<Cipher>), Error> {
+    /// first manifest published (docs/spec/storage/cipher.md, Store), and whether it was.
+    fn keyed(
+        io: &dyn Io,
+        name: &str,
+        key: &Key,
+    ) -> Result<(Slots, Manifest, Arc<Cipher>, bool), Error> {
         let mut cipher = Cipher::new(key);
         // Files a crash left that the newest manifest does not name go before any file is opened
         // or created: in a pool of fixed size they could otherwise hold every slot.
         Self::collect(io, name, &Slots::newest(io, name, &cipher)?);
         let (slots, mut manifest) = Slots::open(io, name, &cipher)?;
-        if manifest.version == 0 {
+        let fresh = manifest.version == 0;
+        if fresh {
             manifest.version = 1;
             manifest.store = cipher.fresh();
             slots.publish(&manifest, &cipher)?;
         }
         cipher.bind(manifest.store);
-        Ok((slots, manifest, Arc::new(cipher)))
+        Ok((slots, manifest, Arc::new(cipher), fresh))
     }
 
     /// Opens the store named `name` to run by `options`, sealed under `key`, its commits in
@@ -343,7 +348,7 @@ impl Engine {
         key: &Key,
         journal: &Arc<dyn Journal>,
     ) -> Result<Self, Error> {
-        let (slots, manifest, cipher) = Self::keyed(io.as_ref(), name, key)?;
+        let (slots, manifest, cipher, fresh) = Self::keyed(io.as_ref(), name, key)?;
         let cache = Arc::new(Cache::new(options.cache));
         let segments = manifest
             .segments
@@ -351,7 +356,7 @@ impl Engine {
             .map(|id| Segment::open(io.as_ref(), name, *id, &cache, &cipher).map(Arc::new))
             .collect::<Result<Arc<[_]>, _>>()?;
         let mut stamp = 0;
-        let (frozen, live, mut log) = Self::journaled(journal, &manifest, &mut stamp)?;
+        let (frozen, live, mut log) = Self::journaled(journal, &manifest, fresh, &mut stamp)?;
         if let Some(frozen) = frozen.as_ref().and_then(|frozen| frozen.log.as_ref()) {
             log.inherit(frozen);
         }
@@ -406,10 +411,12 @@ impl Engine {
     /// The frozen and live logs of `manifest` as spans of `journal`'s batches, replayed: the
     /// batches from the frozen log's first on, each one sequence past the one before; a batch
     /// out of that order, or a store needing a batch the journal no longer holds, is the store's
-    /// own bytes lost (docs/spec/storage/outbox.md, Batch).
+    /// own bytes lost (docs/spec/storage/outbox.md, Batch). A store whose first manifest this open
+    /// published (`fresh`) never committed, so the journal holds no batch of it.
     fn journaled(
         journal: &Arc<dyn Journal>,
         manifest: &Manifest,
+        fresh: bool,
         stamp: &mut u64,
     ) -> Result<(Option<Frozen>, Mem, Log), Error> {
         let from = manifest.frozen.map_or(manifest.first, |(_, first)| first);
@@ -421,7 +428,7 @@ impl Engine {
         let mut next = from;
         let mut broken = None;
         let mut durable = from;
-        journal.replay(&manifest.store, from, &mut |sequence, synced, payload| {
+        let mut apply = |sequence: u64, synced: u64, payload: &[u8]| {
             if broken.is_some() {
                 return;
             }
@@ -449,7 +456,10 @@ impl Engine {
             }
             next += 1;
             durable = durable.max(synced);
-        })?;
+        };
+        if !fresh {
+            journal.replay(&manifest.store, from, &mut apply)?;
+        }
         if broken.is_some() || next < manifest.first {
             return Err(Error::corrupt(
                 "journal",

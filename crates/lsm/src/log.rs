@@ -24,8 +24,9 @@ pub trait Journal: Send + Sync {
     /// Orders every batch appended so far before every later write, on any file.
     fn order(&self) -> Result<(), Error>;
     /// Hands each batch of `store` from sequence `from` on to `apply`, in the order appended:
-    /// its sequence, synced mark and payload. The journal reads no frame past the first that
-    /// fails (docs/spec/storage/outbox.md, Tail), so no later batch vouches for one it lost.
+    /// its sequence, synced mark and payload. The journal reads no frame past its torn tail
+    /// (docs/spec/storage/outbox.md, Tail), and refuses, corrupt, a replay rot it passed may have
+    /// taken a batch of (docs/spec/storage/outbox.md, Rot).
     fn replay(
         &self,
         store: &[u8; 16],

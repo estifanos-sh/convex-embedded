@@ -45,11 +45,13 @@ or a structure check refuses are Corrupt.
 ## Torn
 
 A store's log is a span of its outbox's batches (storage/outbox.md, Batch), which the outbox reads
-up to the first frame that fails and cuts past (storage/outbox.md, Tail and Cut). The open replays
-the batches from the first its manifest names, each the next sequence; one out of sequence, or a
-batch the store needs that the outbox no longer holds, is corrupt (Corrupt), since the outbox was
-ordered before every manifest naming the batches after it (storage/outbox.md, Recycled), and a
-torn tail the outbox cut held no batch a sync had covered.
+up to its torn tail, passing rot, and cuts past (storage/outbox.md, Tail, Rot and Cut). The open
+replays the batches from the first its manifest names, each the next sequence; one out of sequence,
+a batch the store needs that the outbox no longer holds, or a replay rot may have taken a batch of
+(storage/outbox.md, Rot), is corrupt (Corrupt), since the outbox was ordered before every manifest
+naming the batches after it (storage/outbox.md, Recycled), and a torn tail the outbox cut held no
+batch a sync had covered: a frame that fails with one that holds after it is rot, never a tail. A
+store whose first manifest its open publishes never committed, and replays nothing.
 
 ## Watches
 
