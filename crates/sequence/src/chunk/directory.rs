@@ -4,6 +4,7 @@
 //! over their own names. `packages/embedded/src/sequence/chunk/directory.ts` is the same.
 
 use std::cmp::Ordering;
+use std::rc::Rc;
 
 use rustc_hash::FxHashMap;
 use value::{Reader, Refusal, Writer as Bytes};
@@ -11,6 +12,7 @@ use value::{Reader, Refusal, Writer as Bytes};
 use crate::error::Error;
 
 use super::key::Inc;
+use super::pages::{Pages, Weighed};
 
 /// How a directory orders, writes and reads the first name of a chunk: a lookup names it as
 /// `Name`.
@@ -34,22 +36,38 @@ pub struct Shelf<F> {
     pub entries: u32,
 }
 
+impl<F: Edge> Weighed for Shelf<F> {
+    fn bytes(&self, _: Option<&Self>) -> usize {
+        let mut out = Bytes::measure();
+        out.u32(self.number);
+        if self.first.write(&mut out).is_err() {
+            return 0;
+        }
+        out.u32(self.version);
+        out.u32(self.entries);
+        out.size()
+    }
+}
+
+/// Its shelves are pages shared between copies until one writes them, and its ranks one map
+/// shared until a seat moves them, so a view's copy of the head's costs no shelf, and a fold's
+/// count on one shelf copies one page.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Directory<F> {
-    shelves: Vec<Shelf<F>>,
-    ranks: FxHashMap<Inc, usize>,
+    shelves: Pages<Shelf<F>>,
+    ranks: Rc<FxHashMap<Inc, usize>>,
 }
 
 impl<F> Default for Directory<F> {
     fn default() -> Self {
         Self {
-            shelves: Vec::new(),
-            ranks: FxHashMap::default(),
+            shelves: Pages::default(),
+            ranks: Rc::default(),
         }
     }
 }
 
-impl<F: Edge> Directory<F> {
+impl<F: Edge + Clone> Directory<F> {
     #[must_use]
     pub fn new(shelves: Vec<Shelf<F>>) -> Self {
         let ranks = shelves
@@ -57,11 +75,14 @@ impl<F: Edge> Directory<F> {
             .enumerate()
             .map(|(rank, shelf)| (shelf.number, rank))
             .collect();
-        Self { shelves, ranks }
+        Self {
+            shelves: Pages::from(shelves),
+            ranks: Rc::new(ranks),
+        }
     }
 
     #[must_use]
-    pub fn shelves(&self) -> &[Shelf<F>] {
+    pub const fn shelves(&self) -> &Pages<Shelf<F>> {
         &self.shelves
     }
 
@@ -76,9 +97,10 @@ impl<F: Edge> Directory<F> {
             .ok_or_else(unshelved)
     }
 
-    pub fn shelf(&mut self, number: Inc) -> Result<&mut Shelf<F>, Error> {
+    /// Shelf `number` changed by `change`.
+    pub fn shelf(&mut self, number: Inc, change: impl FnOnce(&mut Shelf<F>)) -> Result<(), Error> {
         let rank = self.ranks.get(&number).copied().ok_or_else(unshelved)?;
-        self.shelves.get_mut(rank).ok_or_else(unshelved)
+        self.shelves.update(rank, change).ok_or_else(unshelved)
     }
 
     /// The chunk after `number`, if one does.
@@ -92,34 +114,39 @@ impl<F: Edge> Directory<F> {
     /// cut from, a later split of that one before it. Seating once a finish costs the shelves
     /// once, as writing the directory does, however many chunks it split.
     pub fn seat(&mut self, mut seats: Seats<F>) -> Result<(), Error> {
-        let Some(first) = self
-            .shelves
-            .iter()
-            .position(|shelf| seats.after.contains_key(&shelf.number))
-        else {
-            return if seats.after.is_empty() {
+        if seats.after.is_empty() {
+            return if seats.made.is_empty() {
                 Ok(())
             } else {
                 Err(unshelved())
             };
-        };
-        let mut shelves = Vec::with_capacity(self.shelves.len() + seats.made.len());
+        }
+        let mut first = usize::MAX;
+        for number in seats.after.keys() {
+            if let Some(rank) = self.ranks.get(number) {
+                first = first.min(*rank);
+            }
+        }
+        if first == usize::MAX {
+            return Err(unshelved());
+        }
+        let rest = self.shelves.split_off(first);
         let mut stack = Vec::new();
-        for shelf in self.shelves.drain(..) {
-            stack.push(shelf);
+        for shelf in &rest {
+            stack.push(shelf.clone());
             while let Some(shelf) = stack.pop() {
                 for number in seats.after.remove(&shelf.number).unwrap_or_default() {
                     stack.push(seats.made.remove(&number).ok_or_else(unshelved)?);
                 }
-                shelves.push(shelf);
+                self.shelves.push(shelf);
             }
         }
-        self.shelves = shelves;
         if !seats.after.is_empty() || !seats.made.is_empty() {
             return Err(unshelved());
         }
-        for (rank, shelf) in self.shelves.iter().enumerate().skip(first) {
-            self.ranks.insert(shelf.number, rank);
+        let ranks = Rc::make_mut(&mut self.ranks);
+        for (rank, shelf) in self.shelves.range(first..self.shelves.len()).enumerate() {
+            ranks.insert(shelf.number, first + rank);
         }
         Ok(())
     }
@@ -165,22 +192,27 @@ impl<F> Default for Seats<F> {
     }
 }
 
-impl<F: Edge> Seats<F> {
+impl<F: Edge + Clone> Seats<F> {
     /// A chunk split after `number`, the new one holding names from `made`'s first.
     pub fn split(&mut self, number: Inc, made: Shelf<F>) {
         self.after.entry(number).or_default().push(made.number);
         self.made.insert(made.number, made);
     }
 
-    /// The chunk `number` names, one split off in this finish or one `directory` holds.
-    pub fn shelf<'a>(
-        &'a mut self,
-        directory: &'a mut Directory<F>,
+    /// The chunk `number` names, one split off in this finish or one `directory` holds, changed
+    /// by `change`.
+    pub fn shelf(
+        &mut self,
+        directory: &mut Directory<F>,
         number: Inc,
-    ) -> Result<&'a mut Shelf<F>, Error> {
+        change: impl FnOnce(&mut Shelf<F>),
+    ) -> Result<(), Error> {
         match self.made.get_mut(&number) {
-            Some(made) => Ok(made),
-            None => directory.shelf(number),
+            Some(made) => {
+                change(made);
+                Ok(())
+            }
+            None => directory.shelf(number, change),
         }
     }
 }

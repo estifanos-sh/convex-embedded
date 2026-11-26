@@ -717,9 +717,11 @@ pub(super) fn shelve(
             held.insert(number, ids);
             continue;
         }
-        let shelf = seats.shelf(index, number)?;
-        shelf.version = version;
-        shelf.entries = u32::try_from(ids.entries.len()).unwrap_or(u32::MAX);
+        let entries = u32::try_from(ids.entries.len()).unwrap_or(u32::MAX);
+        seats.shelf(index, number, |shelf| {
+            shelf.version = version;
+            shelf.entries = entries;
+        })?;
         out.push(ids);
     }
     index.seat(seats)?;

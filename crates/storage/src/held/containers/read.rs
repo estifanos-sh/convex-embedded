@@ -84,15 +84,23 @@ impl Containers {
         }
         let mut index = head.index.clone();
         for (number, ids) in &view.ids {
-            let counted = index.shelf(*number).map_err(crate::fields::engine)?;
-            counted.version = 0;
-            counted.entries = u32::try_from(ids.entries.len()).unwrap_or(u32::MAX);
+            let entries = u32::try_from(ids.entries.len()).unwrap_or(u32::MAX);
+            index
+                .shelf(*number, |counted| {
+                    counted.version = 0;
+                    counted.entries = entries;
+                })
+                .map_err(crate::fields::engine)?;
         }
         let mut directory = head.directory.clone();
         for (number, slots) in &view.slots {
-            let filed = directory.shelf(*number).map_err(crate::fields::engine)?;
-            filed.version = 0;
-            filed.entries = u32::try_from(slots.entries.len()).unwrap_or(u32::MAX);
+            let entries = u32::try_from(slots.entries.len()).unwrap_or(u32::MAX);
+            directory
+                .shelf(*number, |filed| {
+                    filed.version = 0;
+                    filed.entries = entries;
+                })
+                .map_err(crate::fields::engine)?;
         }
         view.router = router;
         view.index = index;

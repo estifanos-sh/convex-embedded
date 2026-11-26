@@ -223,9 +223,11 @@ impl Fold<'_> {
                 self.slots.insert(number, slots);
                 continue;
             }
-            let held = seats.shelf(&mut self.directory, number)?;
-            held.version = version;
-            held.entries = u32::try_from(slots.entries.len()).unwrap_or(u32::MAX);
+            let entries = u32::try_from(slots.entries.len()).unwrap_or(u32::MAX);
+            seats.shelf(&mut self.directory, number, |held| {
+                held.version = version;
+                held.entries = entries;
+            })?;
             out.push(slots);
         }
         self.directory.seat(seats)?;

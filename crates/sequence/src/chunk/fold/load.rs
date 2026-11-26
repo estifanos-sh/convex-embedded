@@ -22,20 +22,16 @@ impl Fold<'_> {
             }
         }
         let indexed = matches!(self.content, Content::List | Content::Tree);
-        let shelves = if indexed { self.index.shelves() } else { &[] };
-        for shelf in shelves {
+        let shelves = indexed.then_some(self.index.shelves());
+        for shelf in shelves.iter().flat_map(|shelves| shelves.iter()) {
             if !self.ids.contains_key(&shelf.number) && !self.seen_ids.contains_key(&shelf.number) {
                 self.reads += 1;
                 self.seen_ids
                     .insert(shelf.number, self.reader.ids(shelf.number)?);
             }
         }
-        let filed = if self.content == Content::Keyed {
-            self.directory.shelves()
-        } else {
-            &[]
-        };
-        for shelf in filed {
+        let filed = (self.content == Content::Keyed).then_some(self.directory.shelves());
+        for shelf in filed.iter().flat_map(|filed| filed.iter()) {
             if !self.slots.contains_key(&shelf.number)
                 && !self.seen_slots.contains_key(&shelf.number)
             {
@@ -60,6 +56,7 @@ impl Fold<'_> {
                 .collect::<Result<_, _>>()?,
             ids: shelves
                 .iter()
+                .flat_map(|shelves| shelves.iter())
                 .map(|shelf| {
                     self.ids
                         .get(&shelf.number)
@@ -69,6 +66,7 @@ impl Fold<'_> {
                 .collect::<Result<_, _>>()?,
             slots: filed
                 .iter()
+                .flat_map(|filed| filed.iter())
                 .map(|shelf| {
                     self.slots
                         .get(&shelf.number)
