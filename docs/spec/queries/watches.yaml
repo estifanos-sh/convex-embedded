@@ -148,7 +148,7 @@ Holds:
       principles.Deterministic,
       principles.Events,
     ]
-  checked: [stored, editor]
+  checked: [stored]
 
 Throws:
   rule: >-

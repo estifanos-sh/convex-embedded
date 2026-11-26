@@ -155,8 +155,6 @@ export class CutCost {
           "keys read, diagonals advanced and items compared",
           (c: Counts) => 3 * c.items * (Math.log2(c.items) + (repeated ? c.moved : 0)),
         ],
-        ["moved", "items its splices remove and place", () => Infinity],
-        ["splices", "splices", () => Infinity],
       ] as const;
       for (const [gate, unit, most] of gates) {
         const [at, atM] = [small[gate], large[gate]];
@@ -164,11 +162,9 @@ export class CutCost {
         const bound =
           gate === "bytes"
             ? "<= 16 bytes an item"
-            : gate !== "work"
-              ? "reported"
-              : repeated
-                ? "<= 3 (N + M) (log2(N + M) + D)"
-                : "<= 3 (N + M) log2(N + M)";
+            : repeated
+              ? "<= 3 (N + M) (log2(N + M) + D)"
+              : "<= 3 (N + M) log2(N + M)";
         lines.push(
           `gate ${JSON.stringify({ item: "Spliced", gate: `cut ${name} ${gate} (TS)`, unit, n, m: 10 * n, at, atM, bound, pass })}`,
         );

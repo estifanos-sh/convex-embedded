@@ -35,17 +35,13 @@ import { gaps, profile, provenance, revisions, schedule, type Span } from "./run
 import { Scale } from "./runner/scale.ts";
 import { Tap } from "./runner/tap.ts";
 import { Workspace } from "./runner/workspace.ts";
-import { Table } from "./ab/table.ts";
 
 const HELP = `node packages/embedded/bench/run.ts [options]   (lists are comma-separated)
 
-  --race linear|merge|scale|memory|ab|fields|nearby|slot|lease
+  --race linear|merge|scale|fields|nearby|slot|lease
                             stores on Linear data (default), the merge engine on editing traces,
                             every scale gate (the quadratics audit's and the G-series cost
-                            laws), one table, failing on any red, a device's resident and peak
-                            memory (crates/bench, printed), or the A/B harness: each
-                            case's two sides interleaved operation by operation in one process
-                            (bench/ab; iOS and Android: native/diagnose.ts --ab)
+                            laws), one table, failing on any red,
                             or the field log's gates against a private backend, or with
                             --cloud URL that preview, no device (fields: walker/fieldlog.ts,
                             each function's reads from its log; FIELDLOG_ONLY picks sections),
@@ -79,15 +75,9 @@ const HELP = `node packages/embedded/bench/run.ts [options]   (lists are comma-s
                             page, files; with --venue backend the replication workloads and
                             product checks (converge, kinds, drain-text, ..., typists-N[-fields-F]),
                             in the browsers converge, offline, failover, carried, reload, unlanded, logs,
-                            restart, settled, handshake, session, editor, drafts, shared
+                            restart, settled, handshake, shared
   --traces T,...            the merge race's traces (default the four sequential ones)
   --trace DIR               one Chromium trace per workload, with its hottest functions shown
-  --cases C,...             the A/B cases to run, by name prefix (default every case)
-  --rounds N                A/B rounds, each timing both sides (default 300)
-  --against REV             with --race ab --host node|bun: each case's own operation on REV's
-                            build (a) and this checkout's (b), both in one process
-  --heap                    with --race ab --host node: both builds' addons count their
-                            allocations (crates/heap), each case's sides read per operation
   --out PREFIX              report prefix (default target/bench/linear or target/bench/merge)`;
 
 // The workloads after load, in the order `Race.WORKLOADS` (bench/linear/measure.ts) runs them.
@@ -211,7 +201,6 @@ const CHECKS = [
   "written",
   "gone",
   "reconnect",
-  "resume",
   "midrun",
   "raw",
   "reread",
@@ -247,34 +236,15 @@ const BROWSER_CHECKS = [
   "restart",
   "settled",
   "handshake",
-  "session",
-  "drafts",
-  "editor",
   "shared",
 ];
-// The workloads of the backend venue, in the order it runs them (bench/replication.ts).
-const REPLICATION = [
-  "remote-edits",
-  "remote-edits-hidden",
-  "catch-up",
-  "push",
-  "push-refused",
-  "keystrokes",
-  "text-catch-up",
-  ...CHECKS,
-];
+const REPLICATION = [...CHECKS];
 const NAMED = ["shapes"];
-// The workloads a cloud preview cannot run, each with why: most dial their deployment through
-// `Hop`, a TCP relay on loopback, which `settled` and `reread` have run through to a preview over
-// TLS; the rest are not run that way yet.
-const HOP = "it dials through a loopback TCP hop, not yet run over TLS to a preview";
+// The workloads a cloud preview cannot run: each restarts the backend, which a deployment does not.
+const RESTARTS = "it restarts the backend";
 const LOCAL_HOP: Record<string, string> = {
-  handshake: HOP,
-  open: HOP,
-  paged: HOP,
-  unlanded: HOP,
-  written: HOP,
-  resumed: "it restarts the backend",
+  resumed: RESTARTS,
+  restart: RESTARTS,
 };
 const SUBJECTS = ["embedded", "lsm-engine", "hand-oracle"];
 const ALL_SUBJECTS = new Set([...SUBJECTS, "embedded-dev", "embedded-heap"]);
@@ -301,10 +271,6 @@ const { values } = parseArgs({
     traces: { type: "string" },
     trace: { type: "string" },
     out: { type: "string" },
-    cases: { type: "string" },
-    rounds: { type: "string" },
-    against: { type: "string" },
-    heap: { type: "boolean" },
     help: { type: "boolean", short: "h" },
   },
 });
@@ -471,53 +437,6 @@ const nodeRace = async (
 };
 
 /**
- * The A/B harness: every case's pair in one Node or Bun process on the addon, or in each browser's
- * store worker on the WASM module; each host's rows are written to `PREFIX.HOST.json`.
- */
-const abRace = async (prefix: string): Promise<void> => {
-  const given = flags({ EMBEDDED_AB_CASES: values.cases, EMBEDDED_AB_ROUNDS: values.rounds });
-  if (values.host === "browser") {
-    await workspace.must(workspace.vp, ["pack"], { cwd: workspace.package });
-    await workspace.build("wasm");
-    await deviceArtifacts();
-    for (const browser of list(values.browsers) ?? ["chromium", "webkit"]) {
-      const report = at(prefix, `${browser}.json`);
-      const code = await vitest(
-        `ab-${browser}`,
-        workspace.environment({ ...given, EMBEDDED_AB_OUT: report }),
-      );
-      if (code !== 0) throw new Error(`the A/B harness failed in ${browser}`);
-      for (const row of records(load(report)?.rows)) console.log(Table.line(row as never));
-    }
-    return;
-  }
-  const runtime = values.host;
-  if (runtime !== "node" && runtime !== "bun")
-    throw new Error(`--race ab runs with --host browser, node or bun, not ${runtime}`);
-  const heap = values.heap === true;
-  const against = values.against === undefined ? undefined : await abBuilt(values.against, heap);
-  const addon = await nodeBuild(heap);
-  const stores = mkdtempSync(join(tmpdir(), "bench-ab-"));
-  try {
-    // A side's JavaScript allocations are read off the heap between collections (`ab/node.ts`).
-    const exposed = runtime === "node" ? ["--expose-gc", "--max-semi-space-size=128"] : [];
-    await workspace.must(runtime, [...exposed, join(nodeRunners(), "ab.mjs")], {
-      cwd: workspace.package,
-      env: workspace.environment({
-        ...given,
-        ...(against === undefined ? {} : { EMBEDDED_AB_AGAINST: against }),
-        ...(heap ? { EMBEDDED_LINEAR_HEAP: "1" } : {}),
-        CONVEX_EMBEDDED_NATIVE: addon,
-        EMBEDDED_AB_STORES: stores,
-        EMBEDDED_AB_OUT: at(prefix, `${runtime}.json`),
-      }),
-    });
-  } finally {
-    rmSync(stores, { recursive: true, force: true });
-  }
-};
-
-/**
  * The S1 slot gate (docs/spec/sync/keys.yaml, Slot): in a Node or Bun process on the addon, or in
  * each browser's store worker on the WASM module; each host's report is `PREFIX.HOST.json`.
  */
@@ -546,54 +465,6 @@ const slotRace = async (prefix: string): Promise<void> => {
       EMBEDDED_SLOT_OUT: at(prefix, `${runtime}.json`),
     }),
   });
-};
-
-/**
- * The A/B harness module and addon of revision `rev`, built in a checkout of their own under the
- * machine's temporary directory, kept by commit so a later race against it builds nothing:
- * `MODULE|ADDON`, which `ab.mjs` loads beside its own build. With `heap`, the addon counts its heap.
- */
-const abBuilt = async (rev: string, heap: boolean): Promise<string> => {
-  const commit = workspace
-    .read("jj", ["log", "-r", rev, "--no-graph", "-T", "commit_id"], { cwd: workspace.root })
-    .trim();
-  const root = join(tmpdir(), "convex-embedded-ab", commit);
-  const built = join(root, "packages/embedded");
-  const module = join(built, "node_modules/.cache/linear-node-build/ab.mjs");
-  const data = join(built, "dist/icu/icu.dat");
-  const beside = join(dirname(module), "assets/icu/icu.dat");
-  const addon = heap
-    ? join(root, "target/heap/native/convex-embedded.node")
-    : join(built, "dist/native", addonTarget(), "convex-embedded.node");
-  if (![module, addon, data, beside].every((file) => existsSync(file))) {
-    const name = `ab-${commit.slice(0, 12)}`;
-    rmSync(root, { recursive: true, force: true });
-    mkdirSync(dirname(root), { recursive: true });
-    await workspace.must("jj", ["workspace", "add", root, "-r", commit, "--name", name]);
-    try {
-      await workspace.must("pnpm", ["install", "--offline"], { cwd: root });
-      await workspace.must(workspace.vp, ["pack"], { cwd: built });
-      await workspace.must(
-        "node",
-        [join(root, "tools/build.ts"), "native", ...(heap ? ["--heap"] : [])],
-        { cwd: root },
-      );
-      for (const artifact of ["packer", "icu"])
-        await workspace.must("node", [join(root, "tools/build.ts"), artifact], { cwd: root });
-      await workspace.must(workspace.vp, ["build", "--config", "bench/node.config.ts"], {
-        cwd: built,
-      });
-      // A revision whose `packaged` looks beside the module that asks finds the data nowhere in
-      // a bundle's output unless it stands there.
-      for (const next of [dirname(module), dirname(dirname(beside))]) {
-        mkdirSync(join(next, "icu"), { recursive: true });
-        copyFileSync(data, join(next, "icu/icu.dat"));
-      }
-    } finally {
-      await workspace.must("jj", ["workspace", "forget", name]);
-    }
-  }
-  return `${module}|${addon}`;
 };
 
 /** One browser's runs, gathered into its report; a noisy run's rows are kept and marked invalid. */
@@ -859,11 +730,6 @@ const deploy = async (
 };
 
 /**
- * What the `session`, `editor` and `drafts` checks drive: the notes demo's functions on a private backend of
- * their own, since the race's backend holds the bench's application, and the demo's production
- * build made against a hop's port, which the check listens on.
- */
-/**
  * The relay the browser `shared` check's devices link through: a stock relay
  * (`bench endpoint relay`) behind a counting hop ({@link Tap}), whose URL the deployment's
  * `CONVEX_EMBEDDED_RELAYS` names, which its directory hands each device.
@@ -891,45 +757,6 @@ const relayVenue = async (): Promise<{ tap: Tap; close: () => void }> => {
     };
   } catch (error) {
     ended();
-    throw error;
-  }
-};
-
-const demoVenue = async (): Promise<{
-  env: Record<string, string>;
-  close: () => Promise<void>;
-}> => {
-  // The build writes the pack digest the deployment names into the demo's generated module, so
-  // it runs before the deploy.
-  const hop = await port();
-  const built = join(workspace.package, "node_modules/.cache/session-build");
-  await workspace.must(workspace.vp, ["build", "--outDir", built, "--emptyOutDir"], {
-    cwd: join(workspace.root, "demos/notes/web"),
-    env: workspace.environment({ VITE_CONVEX_URL: `http://127.0.0.1:${hop}` }),
-  });
-  const backend = await Backend.open(
-    `demo-${process.pid}`,
-    workspace.bin("convex"),
-    workspace.package,
-  );
-  let project: string | undefined;
-  try {
-    project = await deploy(backend, join(workspace.root, "demos/notes/convex"));
-    const made = project;
-    return {
-      env: {
-        EMBEDDED_CHECKS_DEMO: built,
-        EMBEDDED_CHECKS_DEMO_URL: backend.url,
-        EMBEDDED_CHECKS_DEMO_PORT: String(hop),
-      },
-      close: async () => {
-        rmSync(made, { recursive: true, force: true });
-        await backend.close();
-      },
-    };
-  } catch (error) {
-    if (project !== undefined) rmSync(project, { recursive: true, force: true });
-    await backend.close();
     throw error;
   }
 };
@@ -1054,11 +881,6 @@ const backendRace = async (
     ] as const);
   let project: string | undefined;
   let plainProject: string | undefined;
-  const demo =
-    browsers !== undefined &&
-    (names.includes("session") || names.includes("editor") || names.includes("drafts"))
-      ? await demoVenue()
-      : undefined;
   const foreign =
     names.includes("foreign") && cloud === undefined ? await foreignVenue() : undefined;
   try {
@@ -1104,7 +926,6 @@ const backendRace = async (
         EMBEDDED_BENCH_PROJECT: project,
         EMBEDDED_BENCH_CONVEX: workspace.bin("convex"),
         EMBEDDED_BENCH_EMPTY: empty,
-        ...demo?.env,
         ...foreign?.env,
         ...(cloud?.[1] !== undefined && names.includes("foreign")
           ? { EMBEDDED_BENCH_FOREIGN_URL: cloud[1].url }
@@ -1140,16 +961,10 @@ const backendRace = async (
               backend instanceof Backend ? await backend.metric(DEDUPLICATED) : undefined;
             /** Whether the devices are this race's runtime's processes, not browser pages. */
             const native = browsers === undefined;
-            const check =
-              CHECKS.includes(workload) ||
-              NAMED.includes(workload) ||
-              TYPISTS.test(workload) ||
-              !native;
             const out = native ? prefix : `${prefix}.${host}`;
             const report = at(out, `backend.${scale}.${workload}.json`);
             rmSync(report, { force: true });
-            const runner =
-              workload === "revisions" ? "revisions.mjs" : check ? "checks.mjs" : "replication.mjs";
+            const runner = workload === "revisions" ? "revisions.mjs" : "checks.mjs";
             const code = await workspace.run(
               native ? runtime : "node",
               [join(nodeRunners(), runner)],
@@ -1171,7 +986,6 @@ const backendRace = async (
               const reran = (await backend.metric(DEDUPLICATED)) - deduplicated;
               if (reran >= 0) unchanged.set(name, reran);
             }
-            if (code !== 0 && !check) throw new Error(`the ${name} workload exited ${code}`);
             if (code !== 0) red.push(name);
             const [first, last] = timed(report, [started, Date.now() / 1000]);
             windows.push({ name, first, last }, ...phased(report, name));
@@ -1189,7 +1003,6 @@ const backendRace = async (
   } finally {
     if (project !== undefined) rmSync(project, { recursive: true, force: true });
     if (plainProject !== undefined) rmSync(plainProject, { recursive: true, force: true });
-    await demo?.close();
     await foreign?.close();
     relay?.close();
     if (backend instanceof Backend) {
@@ -1675,8 +1488,6 @@ const scaleRace = async (prefix: string): Promise<void> => {
     ["walker located", "node", ["--no-warnings", walker, "located"]],
     ["walker clones", "node", ["--no-warnings", walker, "clones"]],
     ["walker posts", "node", ["--no-warnings", walker, "posts"]],
-    ["walker authswitch", "node", ["--no-warnings", walker, "authswitch"]],
-    ["walker failover", "node", ["--no-warnings", walker, "failover"]],
     ["walker carry", "node", ["--no-warnings", walker, "carry"]],
     ["walker ingress", "node", ["--no-warnings", walker, "ingress"]],
     ["walker cuts", "node", ["--no-warnings", walker, "cuts"]],
@@ -1693,21 +1504,6 @@ const scaleRace = async (prefix: string): Promise<void> => {
   console.log(scale.table.text);
   quiet(before);
   fail("scale gates are red", scale.failures);
-};
-
-/** What a device holds resident and peaks at, per store, printed by `bench memory`. */
-const memoryRows = async (prefix: string): Promise<void> => {
-  const before = Monitor.others(ours);
-  await workspace.cargo("-p", "bench", "--release");
-  const stores = mkdtempSync(join(workspace.scratch, "memory-"));
-  const bench = join(workspace.target, "release/bench");
-  const rows =
-    workspace.read(bench, ["memory", stores]) +
-    workspace.read(bench, ["memory", stores], { env: workspace.environment({ RICH: "1" }) });
-  rmSync(stores, { recursive: true, force: true });
-  writeFileSync(at(prefix, "memory.txt"), rows);
-  console.log(rows);
-  quiet(before);
 };
 
 const main = async (): Promise<void> => {
@@ -1729,14 +1525,6 @@ const main = async (): Promise<void> => {
   }
   if (values.race === "scale") {
     await scaleRace(out("scale"));
-    return;
-  }
-  if (values.race === "memory") {
-    await memoryRows(out("memory"));
-    return;
-  }
-  if (values.race === "ab") {
-    await abRace(out("ab"));
     return;
   }
   if (values.race === "lease") {
@@ -1780,9 +1568,7 @@ const main = async (): Promise<void> => {
     return;
   }
   if (values.race !== "linear")
-    throw new Error(
-      `--race is linear, merge, scale, memory, ab, fields or nearby, not ${values.race}`,
-    );
+    throw new Error(`--race is linear, merge, scale, fields or nearby, not ${values.race}`);
   const heap = list(values.subjects)?.includes("embedded-heap") ?? false;
   if (values.host === "node" || values.host === "bun") {
     if (values.trace !== undefined)

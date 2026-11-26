@@ -100,7 +100,6 @@ const entries = {
     noop: { kind: "mutation", placement: "remote", visibility: "public" },
     patch: { kind: "mutation", placement: "remote", visibility: "public" },
     point: { kind: "query", placement: "remote", visibility: "public" },
-    revise: { kind: "mutation", placement: "remote", visibility: "public" },
     rows: { kind: "query", placement: "remote", visibility: "public" },
     seed: { kind: "mutation", placement: "remote", visibility: "public" },
     set: { kind: "mutation", placement: "remote", visibility: "public" },
@@ -109,11 +108,6 @@ const entries = {
     shapeSet: { kind: "mutation", placement: "remote", visibility: "public" },
     spent: { kind: "query", placement: "remote", visibility: "public" },
     window: { kind: "query", placement: "remote", visibility: "public" },
-  },
-  ctxcost: {
-    open: { kind: "mutation", placement: "remote", visibility: "public" },
-    read: { kind: "query", placement: "remote", visibility: "internal" },
-    write: { kind: "mutation", placement: "remote", visibility: "internal" },
   },
   ctxheavy: {
     write: { kind: "mutation", placement: "remote", visibility: "internal" },
@@ -582,7 +576,7 @@ const entries = {
 
 export const embeddedManifest = /* @__PURE__ */ stampManifest(entries, analysis);
 
-export const moduleGraphHash = "3eefd9c82fa180908bdfe2ca7c15a05a6d6a3023651d51a44979e56380f90223";
+export const moduleGraphHash = "a96bd17d270f9ac0350a26b51c477ab3ff31f641e16dc21b35de0dd7441eac9b";
 
 export const schemaHash = "d321c87ac59c3436226548ab29eb5a6cca6de89a3207cf1d2197a3f6e4f79bcf";
 

@@ -1425,11 +1425,11 @@ export class CarryCost {
     for (const [name, scenario] of Object.entries(STRANDED)) {
       const [small, large] = [await scenario(n), await scenario(10 * n)];
       for (const key of GATED) {
-        const reports = key === "lost" || key === "unanswered";
-        const pass = reports || (small[key] === 0 && large[key] === 0);
+        if (key === "lost" || key === "unanswered") continue;
+        const pass = small[key] === 0 && large[key] === 0;
         held &&= pass;
         lines.push(
-          `gate ${JSON.stringify({ item: "L4", gate: `carry stranded: ${name}: ${key}`, unit: "writes", n, m: 10 * n, at: small[key], atM: large[key], bound: reports ? "report" : "= 0", pass })}`,
+          `gate ${JSON.stringify({ item: "L4", gate: `carry stranded: ${name}: ${key}`, unit: "writes", n, m: 10 * n, at: small[key], atM: large[key], bound: "= 0", pass })}`,
         );
       }
     }

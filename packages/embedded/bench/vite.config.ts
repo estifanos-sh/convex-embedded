@@ -226,53 +226,6 @@ const projects = (["chromium", "webkit", "firefox"] as const).map(
     }) satisfies TestProjectInlineConfiguration,
 );
 
-/**
- * The A/B harness (`run.ts --race ab`) in each browser: every case's pair in a dedicated worker
- * over the package's WASM store, as the product's worker opens one.
- */
-const abs = (["chromium", "webkit", "firefox"] as const).map(
-  (browser) =>
-    ({
-      define: {
-        __AB_BENCH__: JSON.stringify({
-          browser,
-          cases: process.env.EMBEDDED_AB_CASES?.split(",") ?? null,
-          rounds: Number(process.env.EMBEDDED_AB_ROUNDS ?? 300),
-          items: linearSizes(process.env).items,
-          out: process.env.EMBEDDED_AB_OUT ?? null,
-        }),
-      },
-      plugins: [convexEmbedded({ convexDir, local: localDir, schema, pack: { signingKey } })],
-      // Isolated for `performance.now()`'s full resolution, which the A/B's timings read.
-      server: {
-        headers: {
-          "Cross-Origin-Embedder-Policy": "require-corp",
-          "Cross-Origin-Opener-Policy": "same-origin",
-        },
-      },
-      resolve: { alias: aliases },
-      optimizeDeps: { include: ["convex/browser", "convex/server"] },
-      worker: { format: "es" },
-      test: {
-        browser: {
-          commands: linearCommands,
-          enabled: true,
-          headless: true,
-          instances: [{ browser }],
-          // A persistent profile, so OPFS is the browser's own and not an incognito one in memory.
-          provider: playwright({
-            persistentContext: `node_modules/.cache/ab-${browser}-userdata`,
-            launchOptions: browser === "chromium" ? { channel: "chromium" } : {},
-          }) as never,
-        },
-        fileParallelism: false,
-        include: ["bench/ab.ts"],
-        name: `ab-${browser}`,
-        testTimeout: 6 * 60 * 60 * 1000,
-      },
-    }) satisfies TestProjectInlineConfiguration,
-);
-
 /** The S1 slot gate (`run.ts --race slot`) in each browser, in a dedicated worker. */
 const slots = (["chromium", "webkit"] as const).map(
   (browser) =>
@@ -303,4 +256,4 @@ const slots = (["chromium", "webkit"] as const).map(
     }) satisfies TestProjectInlineConfiguration,
 );
 
-export default defineConfig({ test: { projects: [...projects, ...abs, ...slots] } });
+export default defineConfig({ test: { projects: [...projects, ...slots] } });

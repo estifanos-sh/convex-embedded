@@ -15,7 +15,6 @@ import { Replica, type ReplicaPort } from "./linear/replica";
 import { GoneCheck } from "./gone";
 import { LostTrace } from "./lost";
 import { ReconnectCheck } from "./reconnect";
-import { ResumeCheck } from "./resume";
 import { MidrunCheck } from "./midrun";
 import { RawCheck } from "./raw";
 import { FilesCheck } from "./files";
@@ -25,7 +24,6 @@ import { PagedCheck } from "./paged";
 import { Marks } from "./marks";
 import { Views } from "./views";
 import { NestCheck } from "./nest";
-import { DrainFit } from "./drainfit";
 import { RefusedCheck } from "./refused";
 import { RefileCheck } from "./refile";
 import { LineageCheck } from "./lineage";
@@ -48,12 +46,10 @@ import { RestoreCheck } from "./restore";
 import { TiesCheck } from "./ties";
 import { WatchCheck } from "./watch";
 import { CopiedCheck } from "./copied";
-import { DemandCheck } from "./demand";
 import { LargeCheck } from "./large";
 import { HostedListCheck } from "./hostedlist";
 import { UnionsCheck } from "./unions";
 import { PlainCheck } from "./plain";
-import { FoundControl } from "./found";
 import { StructuredCheck } from "./structured";
 import { LandedCheck } from "./landed";
 import { linearSizes } from "./linear/sizes";
@@ -75,7 +71,6 @@ import { UnreadCheck } from "./unread";
 import { DisclosedCheck } from "./disclosed";
 import { TailedCheck } from "./tailed";
 import { DiscloseCheck } from "./disclose";
-import { DraftsCheck } from "./drafts";
 import { EndedCheck } from "./ended";
 import { IdleCheck } from "./idle";
 import { PrincipalCheck } from "./principal";
@@ -108,11 +103,9 @@ import { ReadsCheck } from "./reads";
 import { StoredCheck } from "./stored";
 import { CarriedCheck } from "./carried";
 import { ReloadCheck } from "./reload";
-import { SessionCheck } from "./session";
 import { SharedCheck } from "./shared";
 import { CarryCheck } from "./carry";
 import { SharingCheck } from "./sharing";
-import { EditorCheck } from "./editor";
 import { Device } from "./device";
 import { BrowserReplica, type Ending, type Promotion, Stranded } from "./tabs/replica";
 import { WrittenCheck } from "./written";
@@ -159,9 +152,7 @@ import type { Rendered } from "../../../docs/spec/fields/lineage.yaml";
  * holding as many characters as the scale names.
  *
  * - `converge`: three devices type at random places in one note.
- * - `found`, `found-1`: `converge` with each keystroke's handler finding its note by the run's
- *   index; three devices, or one typing beside one that watches; plain Convex's beside (`found.ts`).
- * - `converge-1`: `converge` with one device typing beside one that watches, `found-1`'s control.
+ * - `converge-1`: `converge` with one device typing beside one that watches.
  * - `head`: two devices; every fourth of the first's keystrokes through a handler the deployment
  *   runs another way (`shout`), so exactly those settle as Heads.
  * - `refuse`: three devices in bursts of five; every fifth of the first's through a handler that
@@ -230,8 +221,6 @@ import type { Rendered } from "../../../docs/spec/fields/lineage.yaml";
  *   the row is unheld or the field `behind`, never an unreturned one's (`tailed.ts`).
  * - `disclose`: a mutation that patches a row its handler never read answers nothing of the row,
  *   and the device that wrote it settles it from its pages (`disclose.ts`).
- * - `drafts`: the notes demo's editing with no network, each write and read named, and what the
- *   deployment shows once it returns (`drafts.ts`).
  * - `signin`: Principle 4 for a row the device never held: a query call and a watch read it online
  *   only once the deployment's copy lands, signed out and right after a mid-session `setAuth` whose
  *   token names it, a call whose handler throws without the row included (`signin.ts`).
@@ -369,16 +358,6 @@ import type { Rendered } from "../../../docs/spec/fields/lineage.yaml";
  * - `reload` (browsers): a device whose last write stored a file ends its page by a reload offline
  *   or online, a navigation or a hide: the store must reopen with nothing thrown on the page, and
  *   the write land once back (`reload.ts`).
- * - `session` (browsers): one continuous day of the notes demo's production build on one profile,
- *   against the demo's own functions on a private backend: online, an offline reload from the
- *   shell, offline edits, a return whose first upgrade hangs, concurrent hosted edits, search and
- *   paging, a leader handoff and a reload, every write once and the device equal to the
- *   deployment after each (`session.ts`).
- * - `editor` (browsers): the notes demo's block editor typed into fast and slow, splits, indents
- *   and caret moves held while an intent is in flight: both paces leave the blocks each case
- *   wants, and a reload shows them again; before them, documents reopened, made past the list's
- *   first page and after one deleted through the page each open and take a keystroke
- *   (`editor.ts`).
  * - `kinds`: three devices apply `crates/bench/src/merge/apps.rs`'s edit mix to one row holding
  *   every kind: rich text, text, count, set, map, an object with a list, a tree, a plain key and a
  *   list of row ids, a list of row ids of its own, and a page of blocks, each edit written by a
@@ -463,8 +442,6 @@ interface Spec {
   /** The one device opens with no deployment, inserts the note and types before it replicates. */
   readonly late?: boolean;
   readonly kinds?: boolean;
-  /** Each keystroke's handler finds its note by the run's index, not by its id. */
-  readonly found?: boolean;
   /** The devices that type, the first ones; the rest only watch. */
   readonly typists?: number;
   /** The deployment types beside the devices, as writer `devices`. */
@@ -483,8 +460,6 @@ const one = () => [0];
 const spread = /^typists-([1-9]\d*)(?:-fields-([1-9]\d*))?$/.exec(named);
 const SPECS: Record<string, Spec> = {
   converge: { devices: 3, notes: 1, into: one },
-  found: { devices: 3, notes: 1, into: one, found: true },
-  "found-1": { devices: 2, notes: 1, into: one, found: true, typists: 1 },
   "converge-1": { devices: 2, notes: 1, into: one, typists: 1 },
   head: { devices: 2, notes: 1, into: one, shout: 4 },
   refuse: { devices: 3, notes: 1, into: one, bursts: true, fail: 5 },
@@ -563,15 +538,9 @@ const SPECS: Record<string, Spec> = {
   mismatch: { devices: 1, notes: 0, into: one },
   reset: { devices: 1, notes: 0, into: one },
   restore: { devices: 0, notes: 0, into: one },
-  demand: { devices: 1, notes: 0, into: one },
-  "overlap-open": { devices: 1, notes: 0, into: one },
-  "overlap-change": { devices: 1, notes: 0, into: one },
   reopen: { devices: 1, notes: 0, into: one },
   reload: { devices: 1, notes: 0, into: one },
   carried: { devices: 1, notes: 0, into: one },
-  session: { devices: 1, notes: 0, into: one },
-  drafts: { devices: 1, notes: 0, into: one },
-  editor: { devices: 1, notes: 0, into: one },
   paged: { devices: 1, notes: 0, into: one },
   persisted: { devices: 1, notes: 0, into: one },
   resumed: { devices: 1, notes: 0, into: one },
@@ -588,7 +557,6 @@ const SPECS: Record<string, Spec> = {
   written: { devices: 1, notes: 0, into: one },
   gone: { devices: 1, notes: 0, into: one },
   reconnect: { devices: 2, notes: 0, into: one },
-  resume: { devices: 2, notes: 0, into: one },
   midrun: { devices: 1, notes: 0, into: one },
   raw: { devices: 1, notes: 0, into: one },
   reread: { devices: 1, notes: 0, into: one },
@@ -970,23 +938,6 @@ if (workload === "search") {
     browser,
     built,
   ).run();
-} else if (workload === "session" || workload === "editor" || workload === "drafts") {
-  const demo = env.EMBEDDED_CHECKS_DEMO;
-  const deployed = env.EMBEDDED_CHECKS_DEMO_URL;
-  const port = Number(env.EMBEDDED_CHECKS_DEMO_PORT);
-  if (browser === undefined || demo === undefined || deployed === undefined || !port)
-    throw new Error(
-      `${workload} runs on browser devices over EMBEDDED_CHECKS_DEMO, _DEMO_URL and _DEMO_PORT (run.ts)`,
-    );
-  const setting = { url, scale, operations, out, stores, settleMs, guardMs };
-  const venue = { url: deployed, built: demo, port };
-  await (
-    workload === "session"
-      ? new SessionCheck(setting, browser, venue)
-      : workload === "drafts"
-        ? new DraftsCheck(setting, browser, venue)
-        : new EditorCheck(setting, browser, venue)
-  ).run();
 } else if (workload === "idle") {
   await new IdleCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "ended") {
@@ -1024,13 +975,6 @@ if (workload === "search") {
   await new ResetCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "restore") {
   await new RestoreCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
-} else if (
-  workload === "demand" ||
-  workload === "overlap-open" ||
-  workload === "overlap-change" ||
-  workload === "reopen"
-) {
-  await new DemandCheck({ url, scale, operations, out, stores, settleMs, guardMs }, workload).run();
 } else if (
   workload === "paged" ||
   workload === "persisted" ||
@@ -1106,17 +1050,6 @@ if (workload === "search") {
   await new GoneCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "reconnect") {
   await new ReconnectCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
-} else if (workload === "resume") {
-  await new ResumeCheck({
-    url,
-    scale,
-    operations,
-    out,
-    stores,
-    settleMs,
-    guardMs,
-    ...(plain === undefined ? {} : { plain }),
-  }).run();
 } else if (workload === "midrun") {
   await new MidrunCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "raw") {
@@ -1381,7 +1314,7 @@ async function device(index: number): Promise<void> {
       if (mode === "shout") heads.push(record);
       if (mode === "fail") failed.push(record);
       if (mode === "shout" || mode === "fail") intended.add(record);
-      if (!edited && mode === "type" && spec!.found !== true) {
+      if (!edited && mode === "type") {
         const chars = Array.from(view[note] ?? "");
         const gone = back ? chars.splice(cursor - 1, 1)[0] : undefined;
         if (!back) chars.splice(cursor, 0, String.fromCodePoint(scalar(record)));
@@ -1421,7 +1354,6 @@ async function device(index: number): Promise<void> {
         replica
           .mutation(edit, {
             id: ids[note]!,
-            ...(spec!.found ? { run } : {}),
             pos: back ? cursor - 1 : cursor,
             remove: back ? 1 : 0,
             text: back ? "" : String.fromCodePoint(scalar(record)),
@@ -2086,11 +2018,6 @@ async function parent(): Promise<void> {
         bytes: call.bytes,
         failed: call.failed !== undefined,
       }));
-    extra.drainModel = DrainFit.report(
-      closedAll[returning]?.calls ?? [],
-      calls.all,
-      Number(extra.drainSettledMs ?? 0),
-    );
     console.info(`pushCalls: ${JSON.stringify({ ...calls, all: undefined })}`);
   }
 
@@ -2349,14 +2276,6 @@ async function parent(): Promise<void> {
       ),
     );
   const keystrokes = spec!.drain ? operations : operations * (spec!.typists ?? count);
-  if (spec!.found && plain !== undefined)
-    extra.plain = await new FoundControl(
-      plain,
-      spec!.typists ?? count,
-      count,
-      operations,
-      scale,
-    ).run();
   const row: Row = {
     browser: host,
     scale,

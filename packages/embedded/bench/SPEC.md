@@ -260,7 +260,7 @@ wanted, 1 and 100 forged instance names claiming one wanted key before its real 
 device wanting no key, two responders and a peer answering with
 the prober's own key, and 4000 mutated packets; it counts what each walks,
 sends, holds and allocates, and fails on a panic or a bound broken (`crates/bench/src/mdns.rs`).
-`--host node --venue backend` (or `--host bun`) races the replication workloads (`remote-edits`, `catch-up`, `push`)
+`--host node --venue backend` (or `--host bun`) races the product checks
 against a private local backend, and writes beside its report what the backend ran over each timed
 part: every function's executions, time and documents read and written, from `convex logs --jsonl`
 (`PREFIX.backend.functions.json`, shown as a table), and the revisions each workload wrote by table,
@@ -279,13 +279,7 @@ runs the product checks (`bench/checks.ts`), the workloads the rebuild is held t
 Node or Bun process of its own, its store on a worker thread over the addon, typing replicated mutations of the bench's application
 (`bench/linear/convex`) into notes holding `--scales` characters: `converge` (three devices at
 random places in one note), `converge-1` (one device typing beside one that only watches, so a
-keystroke's visible time has a reader), `found` and `found-1` (`converge` and `converge-1` with
-each keystroke's handler finding its note by an index, `withIndex("by_run").first()`, and patching
-only its collaborative text: its transaction holds the row by the range, so each record renders in
-its push and no settle writes the row inside the next push's range; each beside plain Convex's
-clients on the plain deployment finding a plain row by its index and patching its string at the
-same rate, `controls:revise`, docs/spec/fields/log.yaml, Deferred and Fence, `bench/found.ts`),
-`head` (every fourth of one device's keystrokes through a handler the
+keystroke's visible time has a reader), `head` (every fourth of one device's keystrokes through a handler the
 deployment runs another way, a flag only the deployment holds deciding it), `refuse` (every fifth
 through one that throws there), `split` (keystrokes that read 4,000 rows on the deployment, so a few
 spend a push's read budget), `install` (a device reopening its store every 25 keystrokes), `fields`
@@ -579,37 +573,7 @@ in or staying offline, on the application's next call, which answers the row), a
 on the page, read the row with no watch refusing, and land the write once, with the bytes the
 deployment sent through its hop while it took up its rows and after each reopen reported (docs/spec/storage/opfs.md, docs/spec/sync/auth/partitions.yaml, Unpushed, `bench/reload.ts`); and `restart`, devices typing while
 `run.ts` restarts the backend on its ports and storage, each of which must lose the deployment and
-reconnect on its backoff; and `session`, one continuous day of the notes demo (`demos/notes/web`)
-on one profile: its production build (service worker, offline shell, precache) made against a
-hop's port and served as `bench/tabs` serves the bench's page, its own functions deployed to a
-private backend of their own, its client driven through the one its page publishes
-(`bench/tabs/app.ts`) and its search and list through its UI. It loads online and creates 60
-documents, reloads offline from the shell, edits offline (two edits of one row, an edit then a
-delete, a new row), returns with the hop holding the first upgrade and then carrying it while a
-plain Convex client edits the same rows, edits online beside that client, searches and loads
-every page of the list, and hands the store to a second tab and reloads; after each step every
-write stands once, the device equals the deployment once idle and once a watch of each shows
-every write, another writer's rendering after its call answers (docs/spec/fields/sequencer.yaml,
-Lag), `connectionState()` reads
-connected exactly when the hop carries a connection, every watch and the page's list answer and
-nothing is thrown or logged on the page, with each step's milliseconds, dials and events
-reported (docs/spec/runtime/shell.yaml, Cold, docs/spec/storage/opfs.md, docs/spec/runtime/tabs.yaml, Handoff, `bench/session.ts`). Beside it, `drafts` opens one document of the same build, the deployment listing eight more, and with the network down retitles it and types into a block through the page, likes, tags, saves a revision and deletes a document never opened: each write commits, each query the page holds answers it, what a never opened document leaves pending is named, and once the network returns the deployment shows every write and the device reads as it does, the rows each side holds reported (docs/spec/queries/watches.yaml, Upgraded, `bench/drafts.ts`), and `editor` types into the
-same build's block editor as a person types, each case on a fresh profile and user and each run a new document made by one click on
-create and one on "Start writing", the deployment keeping every document so the list grows past its first page: first three walks
-through the documents (reopening a document with text and an empty one twice each, two new documents once the deployment holds
-more than a page of the list, and a new one after one deleted through the page once it settled), then splits,
-indents, outdents and caret moves (arrows, Home, End) pressed with no pause (`fast`), each once
-the page settled (`slow`), and in the first round twice more with no pause, holding from the first
-intent key the page's block answers until the device settled, so a new block first reaches the
-editor under its hosted id (`held`), or the editor's watch of where a block it made is filed until
-the pages hold only hosted ids and rendered them, so the block leaves the pages before that watch
-answers (`late`), or that watch held as `late` holds it while the hop keeps the deployment's frames from the first intent key
-until a keystroke write ran, and the keystroke writes resolve only once the pages hold only hosted ids, so a block's refile
-reaches the pages while its keystroke is still written (`refiled`), or, in a case that clicks a block, the answers of the split and merge writes until the click is done, so the click lands while the intent awaits and the keys typed before it still reach their block (`awaiting`), or, in such a case, the answers of the keystroke writes from its first key until its last, so the split runs only once the keys typed after the click are written and cuts the text they joined where the person pressed Enter, a character typed there that shares a surrogate with the one after it among them (`unwritten`), a key pressed while an intent is in flight held and played where the
-intent leaves the caret; at rest, settled on the page's own events (its sync badge `Synced`, every
-block under its hosted id, the device idle), both paces show each case's texts, a drawn case's
-fast run what its slow run shows, and a case that reloads the same texts after the reload, five
-rounds of each, nothing thrown on the page, each run's milliseconds reported (`bench/editor.ts`). A browser's store lives in its leader's worker, which answers a page no
+reconnect on its backoff. A browser's store lives in its leader's worker, which answers a page no
 field reads, so a browser device owes a write while its replication is not online and idle; every
 verdict still reads its values from the store offline. The bench lives in
 `packages/embedded/bench` with its own `bench/vite.config.ts`; vitest and Playwright remain in the

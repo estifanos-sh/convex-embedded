@@ -66,14 +66,6 @@ export interface Edit {
   readonly change: Change;
 }
 
-function writeValue(out: Bytes, value: Value | undefined): void {
-  if (value === undefined) out.byte(0);
-  else {
-    out.byte(1);
-    out.value(value);
-  }
-}
-
 function readValue(reader: Reader): Value | undefined {
   return reader.bool() ? reader.value() : undefined;
 }
@@ -113,84 +105,6 @@ export function minted(edit: Edit): number {
   if (change.kind === "insert") return Array.from(change.text).length;
   if (change.kind === "place") return change.values.length;
   return 0;
-}
-
-function writeEdit(out: Bytes, edit: Edit, ids: Writers): void {
-  writePath(out, edit.path, ids);
-  const change = edit.change;
-  switch (change.kind) {
-    case "insert":
-      out.byte(0);
-      out.u32(change.rank);
-      out.str(change.text);
-      break;
-    case "delete":
-      out.byte(1);
-      out.u32(change.rank);
-      out.u32(change.len);
-      break;
-    case "mark":
-      out.byte(2);
-      out.u32(change.from);
-      out.u32(change.to);
-      out.str(change.key);
-      writeValue(out, change.value);
-      out.count(change.covers.length);
-      for (const [first, count] of change.covers) {
-        ids.id(out, first);
-        out.u32(count);
-      }
-      break;
-    case "place":
-      out.byte(3);
-      ids.optId(out, change.parent);
-      out.u32(change.rank);
-      out.count(change.values.length);
-      for (const value of change.values) out.value(value);
-      break;
-    case "retract":
-      out.byte(4);
-      ids.optId(out, change.parent);
-      out.u32(change.rank);
-      ids.id(out, change.id);
-      break;
-    case "move":
-      out.byte(5);
-      ids.optId(out, change.from);
-      out.u32(change.at);
-      ids.optId(out, change.to);
-      out.u32(change.rank);
-      ids.id(out, change.id);
-      break;
-    case "assign":
-      out.byte(6);
-      out.str(change.key);
-      out.value(change.value);
-      break;
-    case "unset":
-      out.byte(7);
-      out.str(change.key);
-      break;
-    case "add":
-      out.byte(8);
-      out.value(change.value);
-      break;
-    case "remove":
-      out.byte(9);
-      out.value(change.value);
-      break;
-    case "count":
-      out.byte(10);
-      out.i64(change.delta);
-      break;
-    case "cell":
-      out.byte(11);
-      out.value(change.value);
-      break;
-    case "clear":
-      out.byte(12);
-      break;
-  }
 }
 
 function readChange(reader: Reader, ids: Writers): Change {
@@ -250,13 +164,6 @@ function readChange(reader: Reader, ids: Writers): Change {
   }
 }
 
-/** `count edit*`, one message's ids. */
-function writeEdits(out: Bytes, edits: readonly Edit[]): void {
-  const ids = new Writers();
-  out.count(edits.length);
-  for (const edit of edits) writeEdit(out, edit, ids);
-}
-
 function readEdits(reader: Reader): Edit[] {
   const ids = new Writers();
   const count = reader.count();
@@ -266,11 +173,6 @@ function readEdits(reader: Reader): Edit[] {
     edits.push({ path, change: readChange(reader, ids) });
   }
   return edits;
-}
-
-/** The edits' bytes alone: what the deployment's compile must reproduce (model A). */
-export function editBytes(edits: readonly Edit[]): Uint8Array {
-  return Bytes.encode((out) => writeEdits(out, edits));
 }
 
 export function decodeEdits(bytes: Uint8Array): Edit[] {

@@ -1,7 +1,6 @@
 /**
  * What the chunked field reads and writes, one method an access: each read names the one index
- * range Convex records for it (a `first()` records only up to the key it yields), so the counted
- * model the bench runs this code over (`bench/walker/component.ts`) records the same read set.
+ * range Convex records for it (a `first()` records only up to the key it yields).
  * A query's store reads on its own snapshot, a stale one when the caller asked
  * (`useStaleSnapshot`); a mutation's reads enter its read set.
  */

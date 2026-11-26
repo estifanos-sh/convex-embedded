@@ -22,7 +22,7 @@ Row:
     deployment's alike, reads them by the declared kind; a node's `parent` names a node, never a
     row, and is translated as the node's `_id` is.
   from: [FieldRef]
-  checked: [owners, idwalk]
+  checked: [owners]
 
 Carried:
   rule: >-

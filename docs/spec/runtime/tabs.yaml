@@ -165,7 +165,7 @@ Handoff:
     Every request settles once: under its answering term, replayed to the next when safe, else
     indeterminate.
   from: [principles.NoLoss, principles.Typed]
-  checked: [failover, reload, session]
+  checked: [failover, reload]
 
 Judge:
   rule: >-

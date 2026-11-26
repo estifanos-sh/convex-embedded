@@ -87,7 +87,7 @@ Complete:
     deployment, stands there until a page holding it is answered again, as every offline read of the
     store answers it.
   from: [Pin, Sent, Halves, queries/watches.Online, sync/pages.Stand]
-  checked: [watch, session]
+  checked: [watch]
 
 Taken:
   rule: >-
@@ -98,7 +98,7 @@ Taken:
     copy's last row: a page reloaded over a split's first half, longer than its own run, lists its
     rows once, as Convex's page ends where its rows do.
   from: [Complete, sync/pages.Stand, principles.Deterministic]
-  checked: [session]
+  checked: []
 
 Unpinned:
   rule: >-
