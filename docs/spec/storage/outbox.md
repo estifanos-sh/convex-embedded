@@ -1,8 +1,9 @@
 # Outbox
 
 The writes a store has not sent, and what only the store holds while an emptying carries it, kept
-outside the store in a format frozen for good, since a replicated write is kept until answered and
-the store's layout rotates freely.
+outside the store's engine in a format frozen for good, since a replicated write is kept until
+answered and the store's layout rotates freely. It is the store's log too: each commit's batch
+rides in the frame of the calls it committed (Batch).
 
 ## Frozen
 
@@ -12,7 +13,7 @@ unreadable.
 
 ## Key
 
-Format 8 is sealed under the store's key (storage/cipher.md, Key) with AES-256-GCM (NIST SP
+Formats 8 and 9 are sealed under the store's key (storage/cipher.md, Key) with AES-256-GCM (NIST SP
 800-38D): each header copy carries a tag over its fields, and each frame, of a file of calls or a
 kept file, is one message whose tag is its one integrity check in place of its checksum. A header
 copy or frame whose tag does not hold reads as one whose checksum fails: a copy that does not hold
@@ -22,18 +23,21 @@ longer holds therefore holds no file: the store beside it is foreign under that 
 it grows. The key never returns, since the slot that lost it is filled before the open reads a
 byte, so a store whose key is lost loses its unsent writes with it, as a wiped device does, the one
 loss of a write by design; keeping them sealed would hold bytes no key opens in the four files the
-new outbox writes. A file of format 6 or 7 an open finds current is read as it lies until the store
-has compared the position the open read with the one it recorded (Stale); it is then synced and
-written again as format 8, under a newly drawn id, by a compaction that first moves every kept run,
-sealed, to the other kept file, and leaves out each call Stale settles; once a sync makes that
-durable, the files of format 6 or 7 and the kept file it named are emptied and synced, and an open
-that finds, beside a current file of format 8, a file of calls of format 6 or 7, one of a higher
-epoch whose region does not hold, or one that holds bytes but no header that holds, each read whole (Left), empties it so at its first fence, once the current file is ordered. No
+new outbox writes. A file of format 6, 7 or 8 an open finds current is read as it lies until the
+store opened; it is then synced and written again as format 9 by a compaction: one of 6 or 7 under
+a newly drawn id, the compaction first moving every kept run, sealed, to the other kept file, and
+one of 8 keeping its id and its kept runs where they lie, since format 9 seals them alike. Its store
+is of an earlier layout, emptied (Recovery), so every call it holds live replays (Twice). Once a
+sync makes that durable, the earlier file of calls, and for 6 or 7 the kept file it named, are
+emptied and synced, and an open that finds, beside a current file of format 9, a file of calls of
+an earlier format, one of a higher epoch whose region does not hold, or one that holds bytes but no
+header that holds, each read whole (Left), empties it so at its first fence, once the current file
+is ordered. No
 plaintext then outlives that fence except the blocks a truncate frees, which the file system holds
 until it reuses them, the files of an outbox none of whose files of calls holds, which it writes
 over as it grows, and a kept file of format 6 or 7 a partition of which the upgrade could not read,
 which stays whole until a later move reads it (Shelved). An upgrade that fails refuses the open `EMBEDDED_STORAGE`, whatever failed. The
-format 6 or 7 file of calls and the kept file its index names are left whole; only bytes no file of
+earlier file of calls and the kept file its index names are left whole; only bytes no file of
 calls reads are emptied (the older file of calls, a kept file no index names). The next open writes
 it again. A kept run it cannot read fails no upgrade: its partition is left (Shelved), and a kept
 range that does not read refuses no open.
@@ -55,8 +59,8 @@ store leaves them.
 
 ## Version
 
-This version writes format 8 and reads 6, 7 and 8 (1 to 5 were never released), 6 being 7 with no
-call naming a receipt: big-endian integers,
+This version writes format 9 and reads 6, 7, 8 and 9 (1 to 5 were never released), 6 being 7 with
+no call naming a receipt: big-endian integers,
 checksums the low 32 bits of XXH64 seed 0; a file of calls is a 36-byte header at byte 0, the same
 header again at byte 16384, zeros between, then frames from byte 16420; a kept file is frames alone,
 read in the format of the file of calls whose kept index names them. The copy is what orders the two
@@ -66,7 +70,7 @@ flash or of a 16 KiB kernel's cache holds both.
 | Bytes | Header field                                                       |
 | ----- | ------------------------------------------------------------------ |
 | 0–7   | `CEOUTBOX`                                                         |
-| 8     | the version, `0x07` (`0x08` in format 8)                           |
+| 8     | the version, `0x07` (`0x08` in format 8, `0x09` in format 9)       |
 | 9–11  | zero                                                               |
 | 12–19 | the file's epoch, `u64`                                            |
 | 20–27 | the region's length in bytes, `u64`: the frames a compaction wrote |
@@ -85,12 +89,14 @@ epoch mix and it confirms no guess of a payload without the key, and every frame
 | 64–79 | the copy's tag: AES-256-GCM over no bytes, its additional data the kind 6, the id, 0, then bytes 8–35 |
 
 Bytes 0–35 keep format 7's layout and checksum, so a build that reads 7 finds a holding header of
-another version and refuses it, every byte left (Incompatible).
+another version and refuses it, every byte left (Incompatible). Format 9 is 8 with byte 8 `0x09`
+and each payload its records (Records); its header, frame envelope, nonces and additional data are
+8's, so a build that reads 8 refuses 9 by its header, every byte left.
 
 ## Frame
 
 A frame is its payload's length (`u32`, never 0), the payload's checksum (`u32`), and its payload.
-In format 8 a frame is its payload's length (`u32`, never 0), a 12-byte nonce, the payload sealed,
+In formats 8 and 9 a frame is its payload's length (`u32`, never 0), a 12-byte nonce, the payload sealed,
 and its 16-byte tag; its additional data is the kind 6, the outbox's id, then 1, the file's epoch
 (`u64`) and the frame's offset (`u64`) in a file of calls, or 2, the kept file (one byte) and the
 frame's offset in a kept file, or 3, the kept file and the offset for a frame a move carried there
@@ -99,16 +105,71 @@ plus the count of the outbox's draws, its messages and its id, added into its la
 (storage/cipher.md, Nonce: Counted), so no outbox nonce meets one of the engine's. A move re-seals
 each frame whose checksum or tag holds and carries each whose does not, its payload sealed under 3 at its length, and
 the rest of a run whose length cannot be trusted in such frames of at most 64 KiB (Damaged), so a
-move never makes damage read and never joins it to the partition's next run. In a file of calls the
-payload is one UTF-8 JSON object of one kind:
+move never makes damage read and never joins it to the partition's next run. In a file of calls of
+format 6, 7 or 8 the payload is one UTF-8 JSON object of one kind, and in format 9 each record of
+kind 1 to 5 holds one (Records):
 
 | Payload                                                                                                                           | Holds                                                                                                                                                                                 |
 | --------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `{"call":ID,"identity":KEY,"path":PATH,"args":ARGS,"inserts":[[TABLE,ID],...],"images":[...],"receipt":[CLIENT,MUTATION,RESULT]}` | a committed write, `receipt` only for a call a client awaits                                                                                                                          |
 | `{"base":[TABLE,ID,VALUE],"identity":KEY}`                                                                                        | a row's base, `VALUE` its plain fields                                                                                                                                                |
-| `{"settled":[ID,...]}`                                                                                                            | calls never to replay: answered, cut by a migration, or found settled by an open (Stale)                                                                                              |
+| `{"settled":[ID,...]}`                                                                                                            | calls never to replay: answered or cut by a migration                                                                                                                                 |
 | `{"bound":[[FROM,TO],...],"identity":KEY}`                                                                                        | renames in `KEY`'s partition: a device id to its insert's hosted id, or a recorded insert id to its replay's                                                                          |
 | `{"kept":[[KEY,AT,LENGTH],...],"in":F,"left":[[KEY,AT,LENGTH],...]}`                                                              | the kept index (Shelved): the runs of kept file `F` that hold each partition's kept items, and, `left` only when it names any, the runs of the other kept file still of format 6 or 7 |
+
+## Records
+
+A payload of format 9 is one or more records, each its kind (one byte), its body's length (`u32`)
+and its body, so a commit's frame holds everything its transaction wrote under one seal. A payload
+whose first byte is `{` is one record of the table above, as every frame of formats 6 to 8 is.
+
+| Kind   | Body                                                                                                                                                 |
+| ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `0x01` | `{"call":...}`, a committed write (Call)                                                                                                             |
+| `0x02` | `{"base":...}`, a row's base (Base)                                                                                                                  |
+| `0x03` | `{"settled":...}`                                                                                                                                    |
+| `0x04` | `{"bound":...}`                                                                                                                                      |
+| `0x05` | `{"kept":...}`, the kept index                                                                                                                       |
+| `0x06` | a call's framing (Framed): the id's length (`u32`) and UTF-8 bytes, `u32` writer, `u64` frame, `u64` stamp, 16-byte line, 16-byte root, 8-byte chain |
+| `0x80` | the store the batches after it are of: its 16-byte id (Batch)                                                                                        |
+| `0x81` | a batch: `u64` sequence, `u64` synced, then the engine's operations as its log frame lays them (Batch)                                               |
+
+A kind from `0x80` is the store's, its body of the store's layout and never frozen: a version that
+does not know it passes it over, as it passes the store it cannot read (Recovery). A kind below
+`0x80` no version holds refuses the open as a frame of another kind does (Incompatible).
+
+## Batch
+
+Each commit of the store writes its engine batch (storage/durability.md, Atomicity) as a record of
+the one frame that holds what its transaction wrote to the outbox: its calls, `settled`, `bound` and
+framing records, then a store record when the file's last names another store, then the batch. The
+outbox is the engine's log: one write and one seal a commit, and no file of its own beside it. A
+batch states its sequence, one past the store's last, and the first sequence no sync had covered
+when it was laid. The store's open replays its batches from the first log frame its manifest names
+(its frozen log's while a fold is under way) on; one out of sequence, or a store needing a batch the
+outbox no longer holds, is the store's bytes lost (storage/end.md, Torn), since the outbox was
+ordered before every manifest naming the batches after it (Recycled). An open whose current
+file's frames end at a read that failed, or that left a file of calls whose header does not hold or
+names a later epoch than the current's, refuses the store's open `EMBEDDED_STORAGE`, every byte
+left, since the batches past it may be the store's; the next open reads again (Left).
+
+## Recycled
+
+A batch is dead once the store no longer replays it: each below the first log frame its manifest
+names (its frozen log's while a fold is under way), retired by the publish that names the segment
+it folded into, every batch once a clear empties the log, and every batch of a store other than the
+file's last store record. A freeze orders the outbox before the manifest naming the next log
+(storage/durability.md, Order), so no manifest names a first batch a power cut can take from the
+outbox. Dead batches and store records count as dead bytes, which a compaction reclaims (Compact),
+as the log's recycled file is written over (storage/maintenance.md, Recycle).
+
+## Framed
+
+The commit that marks a call's frame first sent on a peer link (sync/peers.yaml, Stamp) writes its
+framing record: the member that signed it, the frame's counter, its stamp `L`, the line and root of
+the replica it was written as, and its chain through the frame (sync/peers.yaml, Chain). It lives
+while its call does, a compaction laying it after the call, and a carry reads it with the call
+(Reconcile). A call first sent by no session holds none.
 
 ## Items
 
@@ -158,36 +219,26 @@ nothing, so no code a call answers names it.
 
 ## Images
 
-An image is `[TABLE,ID,CREATION,SET,UNSET]` for each row written outside the component's tables, or
-`[TABLE,ID]` for a delete: the newest earlier `base` of its `KEY`, `TABLE` and `ID` less each `UNSET`
-name and with each `SET` field, plain fields as Convex JSON without `_id`, `_creationTime` or
-collaborative values.
+An image is `[TABLE,ID,CREATION,VALUE]` for each row written outside the component's tables, or
+`[TABLE,ID]` for a delete, `VALUE` the row's plain fields as Convex JSON without `_id`,
+`_creationTime` or collaborative values, so a commit reads none of the outbox and digests nothing.
+An image of format 8 or before may be `[TABLE,ID,CREATION,SET,UNSET]`: the newest earlier `base` of
+its `KEY`, `TABLE` and `ID` less each `UNSET` name and with each `SET` field.
 
 ## Base
 
-An image of a row with no base in its partition, or whose base no place finds (Placed), is first
-written whole as the base, then sets and removes nothing, so a write costs what it changed.
+Only a format before 9 wrote a base: the whole row an image of it sets and removes against. It
+lives while a live call stands on it, and a compaction lays it before the first such call.
 
 ## Index
 
 Memory holds no per-row state of the outbox but, while an open rejoins a left file (Left), the calls
-the current file names and what the left one holds: its byte counts, its renames and its kept index stand
-alone, and each live call and base is read from the current file when something asks for them. An
+the current file names and what the left one holds: its byte counts, its renames, its kept index and
+where each live batch lies stand alone, and each live call, base and framing is read from the current
+file when something asks for them. An
 open's reading stays for the carry after it, a carry holds what it reads until its end (Reconcile)
 and a compaction reads what it lays, so unsynced rows hold nothing resident and only an open, a
 carry or a compaction costs what the file holds.
-
-## Placed
-
-The store holds where each row's newest base lies: its partition, table and row, the epoch, offset
-and length of its frame, and each of the base's fields, its name and the SHA-256 digest of its plain
-value, written in the commit that writes the base, and forgotten by the first commit after an open
-or after a compaction moved the bases. An append believes a place only if it names that row, the
-current epoch and lies inside the frames; any other writes a new base. Every place believed was
-written since this open, by an append whose frame this process laid and no write moves within an
-epoch, so a place believed is the row's newest base, whatever a power cut left of the store, and an
-image is taken against it without reading it: a field whose value's digest is its base's is
-unchanged, and a base name the value lacks is unset.
 
 ## Renames
 
@@ -219,17 +270,17 @@ whose length or checksum fails: a torn tail. A read that fails ends no tail: the
 A file of calls a read of which fails is never emptied, cut or written over, so no write is lost to a
 read that fails. An open that finds one, in both its header copies or its region, or in the current
 file's frames after its region, leaves it whole, and a header of the other file names it left
-(Version), the store keeping the position it recorded then (Stale). Once the store compared the
-position the open read, an open whose current file's frames end at a read that failed lays what it
+(Version). Once the store opened, an open whose current file's frames end at a read that failed lays what it
 read, the live calls, their bases, the renames and the kept index, as the other file under the next
-epoch (Compact), which names the current one left; any other writes the current file's header again,
+epoch (Compact), which names the current one left, unless the store's manifest replays batches,
+which refuses the open instead (Batch); any other writes the current file's header again,
 both copies, naming the other left, synced before any later frame. While a file is left nothing
 compacts, no kept run moves and no kept file is emptied: the current file grows by each append. Each
 open reads the left file again, and once it reads whole, each live call it holds that no frame of the
 current file names, as a call or `settled`, is appended to the current file after its bases, read
-through every rename, its receipt with it, and the renames it bound that the current file lacks; one
-it holds live while its frames end behind the position kept for it, whose push the store does not
-hold in a partition whose carry has run, is settled instead (Stale). The current file is then synced,
+through every rename, its receipt with it, its framing, and the renames it bound that the current
+file lacks; a left file of an earlier epoch holds no batch the current one lacks, since a
+compaction lays every live batch. The current file is then synced,
 the left file emptied and synced, and the header written again naming none, so a power cut between
 them rejoins nothing twice. A kept index the left file holds past what the current file read is not
 rejoined; its runs stay where they lie while the file is left. An open that could lay only over a
@@ -252,8 +303,9 @@ the reading (Tail).
 
 ## Live
 
-A call is live from its frame until a `settled` names it, a second frame for it is dead, and a base
-lives while a live call stands on it. A kept row or file is live while the newest kept index names
+A call is live from its frame until a `settled` names it, a second frame for it is dead, a base
+lives while a live call stands on it and a framing while its call lives, and a batch is live until
+it is dead (Recycled). A kept row or file is live while the newest kept index names
 the run it lies in; the bytes of a kept file no run names are dead.
 
 ## Incompatible
@@ -264,9 +316,9 @@ A holding header of another version, or a holding frame of another kind, refuses
 
 ## Append
 
-A commit appends its frames forward, O(1) a call, never rewriting the file, so k writes of one d-byte
-row hold k·Δ + d, and d again the first write after an open or a compaction (Placed), each reading
-none of the outbox. Every argument is copied from where it lies through one buffer of at most a piece
+A commit appends one frame forward, its records and its batch, O(1) a call, never rewriting the
+file: k writes of one d-byte row hold k·d until the call settles, each reading none of the outbox and
+taking no digest (Images). Every argument is copied from where it lies through one buffer of at most a piece
 (64 KiB), written whenever full, and a frame's checksum is taken over it there, so an append holds no
 copy of it and a commit shorter than a piece is one write; a write torn across pieces fails its
 frame's checksum (Tail).
@@ -274,9 +326,10 @@ frame's checksum (Tail).
 ## Compact
 
 Once dead bytes of the current file of calls (settled calls, unused bases, older kept indexes,
-`settled` and `bound` frames) match live ones, the kept rows it must write again (Renames) and a
-reserve's worth, the next append, or a restore once its index lands, first writes the live calls,
-each after its bases, renames applied, and the kept index, as the other file's region under the next
+`settled` and `bound` records, dead batches and store records) match live ones, the kept rows it
+must write again (Renames) and a reserve's worth, the next append, or a restore once its index
+lands, first writes the store record and its live batches in sequence, then the live calls, each
+after its bases and before its framing, renames applied, and the kept index, as the other file's region under the next
 epoch, past every epoch a header read names, a piece at a time, header last, then its own frames after them: at most about twice the live
 calls and the reserve, each byte copied a constant number of times. Without the rows (Index) a
 settled call counts as its share of the live bytes, each call a mean's worth, and the first step of
@@ -296,47 +349,42 @@ one its index does not name.
 
 An append's write is its last step that can fail, so a failed append takes nothing in: what its
 write may have laid is cut (the file back to the bytes it held, zeros past its frames) and synced
-before the failure is answered, as the log cuts a failed frame; a cut that fails answers
+before the failure is answered, so a commit whose batch it carried fails whole, nothing of it in
+the store or the outbox, answered the outbox's error; a cut that fails answers
 `EMBEDDED_COMMIT_INDETERMINATE` and ends the instance.
 
 ## Synced
 
-With a call live, a compaction runs only after a sync made the current file durable, since it
-overwrites the file a power cut falls back to; the file it leaves keeps everything until the next.
+With a call or a batch live, a compaction runs only after a sync made the current file durable,
+since it overwrites the file a power cut falls back to; the file it leaves keeps everything until
+the next.
 
 ## Order
 
-A transaction's frames are written just before its commit (a call with its push, a `settled` with
-its settlement, a `bound` with the settlement mapping its rows), none on rollback, and every fence (a
-flush, a close, a FULL commit) orders the outbox before the log's sync, which makes both durable;
-an open treats all its current file holds as unsynced, so the first fence after it syncs it. A commit
-whose log write fails after its frames were written zeroes them, synced, and ends the instance,
-answered `EMBEDDED_COMMIT_INDETERMINATE`: a reopen reads the outcome the log kept; a failed sync or
-order of the outbox ends it too. A kept index written ahead of those frames stays: its sync may
-already have emptied the kept file the one before it named.
+A transaction's records ride in its commit's frame with its batch (a call with its push, a `settled`
+with its settlement, a `bound` with the settlement mapping its rows, a framing with the send that
+stamps it), none on rollback, and a transaction that writes the store nothing appends them as a
+frame alone; so a power cut keeps a commit's records exactly when it keeps its batch. Every fence (a
+flush, a close, a FULL commit) syncs the outbox, the log's one file (storage/durability.md, Fence);
+an open treats all its current file holds as unsynced, so the first fence after it syncs it. A
+failed sync or order of the outbox ends the instance. A kept index written ahead of those frames
+stays: its sync may already have emptied the kept file the one before it named.
 
 ## Invariant
 
 After any power cut every queued push is live in the outbox, and a live call the store lacks is one
-whose commit never reached the store (its caller answered anything but a failure) or whose store was
-emptied: a caller answered a failure never sees its write replayed.
+whose store was emptied: the store is the replay of the batches the outbox kept, so it holds a
+commit exactly when the outbox holds its records, and a caller answered a failure never sees its
+write replayed.
 
 ## Stale
 
-Each fence records in the store, after ordering the outbox and before the log's sync, the outbox's
-position: its current file's epoch and the end of its frames; so does each commit that writes a
-`settled` frame, in the commit itself, at the end of its frames, since a NORMAL commit's log can
-outlive the outbox frames written before it. An open that reads the outbox behind
-that position (an older file, the newer one's header or region damaged, or frames ending before
-the recorded end, one damaged in the middle), where its reading ended before it writes (Key), settles each live call whose push the store does not
-hold (a push a migration cut is not held), since the sync that made the position durable made that call's commit or settlement durable
-too; only a partition whose carry has run holds its calls, the store recording that in its bootstrap table once the carry's replays commit, so any other partition's calls are left to its carry; a store emptied (Recovery) records none, so a store emptied while its outbox reads behind
-replays what the older file holds live (Twice). A rejoin compares so the reading of the left file with the position recorded when it was left
-(Left). A clear, whose partition's live calls the store then
-holds none of but those its queue keeps (sync/auth/partitions.yaml, Clear) until its carry replays
-them, fences first, so no recorded position lies past what
-the outbox holds durably while they wait, and takes the record of its carry
-(sync/auth/partitions.yaml, Partition).
+The store records no position of the outbox: one file holds both, so no open reads the outbox
+behind the store, and a frame rot takes is read as a torn tail (Tail) whose batches the store's open
+then lacks (Batch). A call the store answered is settled in the commit that drops its push, by the
+`settled` record riding its batch. A clear, whose partition's live calls the store then holds none
+of but those its queue keeps (sync/auth/partitions.yaml, Clear), fences first and leaves them live
+in the outbox until its carry replays them (Reconcile).
 
 ## Recovery
 
@@ -380,8 +428,7 @@ With the application's functions and a partition, a queued push the outbox lacks
 live call of the partition whose push a migration cut is settled (storage/migration.md, Policy), and
 each other live call of the partition the store lacks is queued again in written order as a push of
 no device run, under its mutation id, its receipt written in the same commit with the result read
-through the ids minted now, whichever way the store came to stand in the partition, the
-deployment's identity answer included. A replay of its client's then reads that receipt as it
+through the ids minted now, whichever way the store came to stand in the partition, the deployment's identity answer included. A replay of its client's then reads that receipt as it
 would have read the one the store lost (runtime/tabs.yaml, Suspended); a call the deployment answered
 before the store was emptied is not live, and its receipt went with the store.
 

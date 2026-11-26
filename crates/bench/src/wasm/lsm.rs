@@ -193,8 +193,9 @@ pub(crate) extern "C" fn lsm_open(slots: u32, backlog: f64, cache: f64) -> i32 {
         })
     });
     let opened = options.and_then(|options| {
-        PoolIo::open(files)
-            .and_then(|io| Engine::open_with(Arc::new(io), "store", options, &lsm::bench_key()))
+        PoolIo::open(files).and_then(|io| {
+            Engine::open_with(Arc::new(io), "store", options, &lsm::bench_key(), None)
+        })
     });
     let mut entry = ENTRY.lock().unwrap_or_else(PoisonError::into_inner);
     match opened {

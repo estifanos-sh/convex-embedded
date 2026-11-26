@@ -487,23 +487,6 @@ fn bootstrap() -> Vec<(String, Vec<u8>)> {
         ("cursor".to_owned(), cursor.encode()),
     ];
     records.extend(migration());
-    records.push((
-        bootstrap::OUTBOX_KEY.to_owned(),
-        bootstrap::Synced {
-            epoch: 3,
-            end: 4096,
-        }
-        .encode(),
-    ));
-    records.push((
-        bootstrap::OUTBOX_LEFT_KEY.to_owned(),
-        bootstrap::Synced {
-            epoch: 2,
-            end: 2048,
-        }
-        .encode(),
-    ));
-    records.push((bootstrap::carried_key(IDENTITY), vec![1]));
     for full in BRANCHES {
         let policy = super::migration::policy::QueuePolicyCursor {
             origin: cursor.clone(),
@@ -1503,16 +1486,6 @@ impl Samples {
             for mark in marks() {
                 keys.mark_write(mark, IDENTITY, 300)?;
             }
-            crate::outbox::Placing::place(
-                keys,
-                &(IDENTITY.to_owned(), TABLE.to_owned(), "row".to_owned()),
-                crate::outbox::Placed {
-                    epoch: 1,
-                    at: 16420,
-                    length: 64,
-                    fields: vec![("title".to_owned(), [7; 32])],
-                },
-            );
             Ok(())
         })?;
         driver.keys(&mut |keys| keys.entries())

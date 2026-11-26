@@ -135,6 +135,7 @@ fn churn(n: u32, deletes: Deletes) -> Result<Churned, Error> {
         "churn",
         options,
         &lsm::bench_key(),
+        None,
     )?);
     let mut changed = 0;
     for start in (0..n).step_by(BATCH as usize) {
@@ -171,7 +172,13 @@ fn churn(n: u32, deletes: Deletes) -> Result<Churned, Error> {
     }
     engine.close()?;
     drop(engine);
-    let engine = Engine::open_with(Arc::clone(&shared), "churn", options, &lsm::bench_key())?;
+    let engine = Engine::open_with(
+        Arc::clone(&shared),
+        "churn",
+        options,
+        &lsm::bench_key(),
+        None,
+    )?;
     host(&engine, Wake::Idle)?;
     drop(engine);
     let live = u64::from(n.div_ceil(10)) * (key(0).len() + VALUE + 9) as u64;
@@ -265,6 +272,7 @@ fn drain(n: u32, shape: Shape) -> Result<Drained, Error> {
         "drain",
         options,
         &lsm::bench_key(),
+        None,
     )?);
     let (mut changed, mut scans, mut steps) = (0u64, 0u64, 0u64);
     let mut scan = |engine: &Arc<Engine>, lower: &[u8], upper: &[u8], limit: usize| {
@@ -397,6 +405,7 @@ fn scanned(n: u32, limits: &[usize]) -> Result<Vec<(u64, u64, u64)>, Error> {
         "scanned",
         options,
         &lsm::bench_key(),
+        None,
     )?);
     for start in (0..n).step_by(BATCH as usize) {
         let mut txn = engine.transaction();
@@ -413,6 +422,7 @@ fn scanned(n: u32, limits: &[usize]) -> Result<Vec<(u64, u64, u64)>, Error> {
         "scanned",
         options,
         &lsm::bench_key(),
+        None,
     )?);
     host(&engine, Wake::Idle)?;
     let mut out = Vec::new();
@@ -480,6 +490,7 @@ fn walked(n: u32) -> Result<u64, Error> {
         "walked",
         Options::default(),
         &lsm::bench_key(),
+        None,
     )?);
     for start in (0..n + 64).step_by(BATCH as usize) {
         let mut txn = engine.transaction();
@@ -1261,6 +1272,10 @@ fn clear(
     };
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one scripted power-cut run, step by step"
+)]
 fn script(commits: u32, scripted: Scripted, fail: usize) -> Result<Script, Error> {
     let tape = Arc::new(Tape::default());
     let io: Arc<dyn Io> = Arc::new(TapedIo {
@@ -1280,6 +1295,7 @@ fn script(commits: u32, scripted: Scripted, fail: usize) -> Result<Script, Error
         "cut",
         options,
         &lsm::bench_key(),
+        None,
     )?);
     tape.fail.store(fail, Ordering::Relaxed);
     let keys = (commits / 2).max(4);
@@ -1317,7 +1333,7 @@ fn script(commits: u32, scripted: Scripted, fail: usize) -> Result<Script, Error
                 drop(engine);
                 made.reopened = tape.len();
                 let Ok(reopened) =
-                    Engine::open_with(Arc::clone(&io), "cut", options, &lsm::bench_key())
+                    Engine::open_with(Arc::clone(&io), "cut", options, &lsm::bench_key(), None)
                 else {
                     made.failed = true;
                     return Ok(made);

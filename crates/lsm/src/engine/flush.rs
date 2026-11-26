@@ -79,6 +79,7 @@ impl Engine {
         };
         let published = match &spare {
             Some(_) => state.slots.publish(&next, &self.cipher),
+            None if state.log.journal() => state.slots.publish(&next, &self.cipher),
             None => Self::fresh(io, &name).and_then(|()| state.slots.publish(&next, &self.cipher)),
         };
         if let Err(error) = published {
@@ -101,10 +102,11 @@ impl Engine {
         }
         let mut log = match spare {
             Some((_, log)) => log.recycle(next.first),
-            None => Log::open(io, &name, next.first, &self.cipher, &mut |_| {})?,
+            None => state.log.following(io, &name, next.first)?,
         };
         log.inherit(&state.log);
         let retired = std::mem::replace(&mut state.manifest, next);
+        log.retire(&state.manifest);
         let mem = std::mem::take(&mut state.live);
         Ok(state.frozen.replace(Frozen {
             left: mem.memtable.work(),
@@ -308,6 +310,7 @@ impl Engine {
             };
             state.slots.publish(&next, &self.cipher).map(|()| {
                 state.manifest = next;
+                state.log.retire(&state.manifest);
                 state.frozen.take()
             })
         };

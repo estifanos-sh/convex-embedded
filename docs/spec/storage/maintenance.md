@@ -66,7 +66,8 @@ never creates work, the counts of what commits and scans left dead do.
 
 A live log with less than a step of zeros past its last frame gets a step more from the next step
 (one write under the state lock, no sync, paying no debt, its fold and merge taking what its budget
-leaves), so a commit never grows the file.
+leaves), so a commit never grows the file. A log the outbox keeps holds the outbox's zeros instead
+(storage/outbox.md, Reserve).
 
 ## Recycle
 
@@ -79,7 +80,10 @@ sequence, which every log continues, so an old frame left in a recycled file car
 before the new log's first: an open stops at it as at a torn frame and cuts it with the rest (storage/end.md,
 Torn), and a torn frame written over it is never vouched for by one (as RocksDB's recyclable records
 carry their log's number, `db/log_format.h`, `kRecyclableFullType`). The kept file is one more the
-file bound leaves room for; an open deletes it with every file its manifest does not name.
+file bound leaves room for; an open deletes it with every file its manifest does not name. A store's
+log is its outbox (storage/outbox.md, Batch), so it keeps no file of logs: a folded log's batches are
+dead there, and the outbox's compaction reclaims them (storage/outbox.md, Recycled); a log file is
+the bench's engine alone.
 
 ## Growth
 

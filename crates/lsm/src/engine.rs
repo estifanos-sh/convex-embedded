@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use crate::cache::Cache;
 use crate::cipher::{Cipher, Key};
 use crate::frame::{Framed, Op};
-use crate::log::Log;
+use crate::log::{Journal, Log};
 use crate::maintenance::Phase;
 use crate::manifest::{Manifest, Slots};
 use crate::range::{Layer, Ranges};
@@ -301,7 +301,7 @@ impl Engine {
     /// prefix of its log, under the bench's one key.
     #[cfg(feature = "bench")]
     pub fn open(io: Arc<dyn Io>, name: &str) -> Result<Self, Error> {
-        Self::open_with(io, name, Options::default(), &crate::cipher::bench())
+        Self::open_with(io, name, Options::default(), &crate::cipher::bench(), None)
     }
 
     /// The manifest of the store named `name` and the cipher it is sealed under, a new store's
@@ -321,13 +321,15 @@ impl Engine {
         Ok((slots, manifest, Arc::new(cipher)))
     }
 
-    /// Opens the store named `name` to run by `options`, sealed under `key`. A store whose
-    /// manifest `key` does not open is refused, corrupt, before any other file is read.
+    /// Opens the store named `name` to run by `options`, sealed under `key`, its commits in
+    /// `journal` when one is given and otherwise in log files of its own. A store whose manifest
+    /// `key` does not open is refused, corrupt, before any other file is read.
     pub fn open_with(
         io: Arc<dyn Io>,
         name: &str,
         options: Options,
         key: &Key,
+        journal: Option<Arc<dyn Journal>>,
     ) -> Result<Self, Error> {
         let (slots, manifest, cipher) = Self::keyed(io.as_ref(), name, key)?;
         let cache = Arc::new(Cache::new(options.cache));
@@ -337,36 +339,10 @@ impl Engine {
             .map(|id| Segment::open(io.as_ref(), name, *id, &cache, &cipher).map(Arc::new))
             .collect::<Result<Arc<[_]>, _>>()?;
         let mut stamp = 0;
-        let frozen = manifest
-            .frozen
-            .map(|(generation, first)| {
-                let mut mem = Mem::default();
-                Log::open(
-                    io.as_ref(),
-                    &Log::name(name, generation),
-                    first,
-                    &cipher,
-                    &mut |op| {
-                        Self::replay(&mut mem, op, &mut stamp);
-                    },
-                )
-                .map(|log| Frozen {
-                    left: mem.memtable.work(),
-                    log: Some(log),
-                    mem,
-                    generation,
-                    taken: 0,
-                })
-            })
-            .transpose()?;
-        let mut live = Mem::default();
-        let mut log = Log::open(
-            io.as_ref(),
-            &Log::name(name, manifest.generation),
-            manifest.first,
-            &cipher,
-            &mut |op| Self::replay(&mut live, op, &mut stamp),
-        )?;
+        let (frozen, live, mut log) = match journal {
+            Some(journal) => Self::journaled(&journal, &manifest, &cipher, &mut stamp)?,
+            None => Self::logged(io.as_ref(), name, &manifest, &cipher, &mut stamp)?,
+        };
         if let Some(frozen) = frozen.as_ref().and_then(|frozen| frozen.log.as_ref()) {
             log.inherit(frozen);
         }
@@ -417,6 +393,111 @@ impl Engine {
             operations: AtomicU64::new(0),
             io,
         })
+    }
+
+    /// The frozen and live logs of `manifest` in files of their own, replayed.
+    fn logged(
+        io: &dyn Io,
+        name: &str,
+        manifest: &Manifest,
+        cipher: &Arc<Cipher>,
+        stamp: &mut u64,
+    ) -> Result<(Option<Frozen>, Mem, Log), Error> {
+        let frozen = manifest
+            .frozen
+            .map(|(generation, first)| {
+                let mut mem = Mem::default();
+                Log::open(io, &Log::name(name, generation), first, cipher, &mut |op| {
+                    Self::replay(&mut mem, op, stamp);
+                })
+                .map(|log| Frozen {
+                    left: mem.memtable.work(),
+                    log: Some(log),
+                    mem,
+                    generation,
+                    taken: 0,
+                })
+            })
+            .transpose()?;
+        let mut live = Mem::default();
+        let log = Log::open(
+            io,
+            &Log::name(name, manifest.generation),
+            manifest.first,
+            cipher,
+            &mut |op| Self::replay(&mut live, op, stamp),
+        )?;
+        Ok((frozen, live, log))
+    }
+
+    /// The frozen and live logs of `manifest` as spans of `journal`'s batches, replayed: the
+    /// batches from the frozen log's first on, each one sequence past the one before; a batch
+    /// out of that order, or a sync the journal saw cover a batch it no longer reads, is the
+    /// store's own bytes lost (docs/spec/storage/end.md, Torn).
+    fn journaled(
+        journal: &Arc<dyn Journal>,
+        manifest: &Manifest,
+        cipher: &Arc<Cipher>,
+        stamp: &mut u64,
+    ) -> Result<(Option<Frozen>, Mem, Log), Error> {
+        let from = manifest.frozen.map_or(manifest.first, |(_, first)| first);
+        let mut frozen = manifest
+            .frozen
+            .map(|(generation, _)| (Mem::default(), 0u64, generation));
+        let mut live = Mem::default();
+        let mut live_bytes = 0u64;
+        let mut next = from;
+        let mut broken = None;
+        let mut durable = from;
+        let vouched = journal.replay(&manifest.store, from, &mut |sequence, synced, payload| {
+            if broken.is_some() {
+                return;
+            }
+            if sequence != next {
+                broken = Some(sequence);
+                return;
+            }
+            let Ok(ops) = crate::frame::ops(payload) else {
+                broken = Some(sequence);
+                return;
+            };
+            let span = Log::spanned(payload.len()) as u64;
+            let into = match frozen.as_mut() {
+                Some((mem, bytes, _)) if sequence < manifest.first => {
+                    *bytes += span;
+                    mem
+                }
+                _ => {
+                    live_bytes += span;
+                    &mut live
+                }
+            };
+            for op in ops {
+                Self::replay(into, op, stamp);
+            }
+            next += 1;
+            durable = durable.max(synced);
+        })?;
+        if broken.is_some() || vouched > next || next < manifest.first {
+            return Err(Error::corrupt(
+                "journal",
+                format!("batch {next} of the store does not read, and later ones do"),
+            ));
+        }
+        let frozen = frozen.map(|(mem, bytes, generation)| Frozen {
+            left: mem.memtable.work(),
+            log: Some(Log::journaled(
+                journal,
+                manifest.store,
+                (manifest.first, bytes, durable),
+                cipher,
+            )),
+            mem,
+            generation,
+            taken: 0,
+        });
+        let log = Log::journaled(journal, manifest.store, (next, live_bytes, durable), cipher);
+        Ok((frozen, live, log))
     }
 
     /// Applies one replayed operation to `mem`, stamped next.

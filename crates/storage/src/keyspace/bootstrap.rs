@@ -26,14 +26,6 @@ pub(crate) const COMMIT_TS_FLOOR_KEY: &str = "commit_ts_floor_ns";
 pub(crate) const LEADER_FENCE_KEY: &str = "leader_fence";
 pub(crate) const DEPLOYMENT_KEY: &str = "deployment";
 pub(crate) const EPOCH_KEY: &str = "epoch";
-pub(crate) const OUTBOX_KEY: &str = "outbox";
-/// docs/spec/storage/outbox.md, Left: the position recorded for a file of calls an open left.
-pub(crate) const OUTBOX_LEFT_KEY: &str = "outbox_left";
-
-/// docs/spec/storage/outbox.md, Stale: the key that holds that `identity`'s partition was carried.
-pub(crate) fn carried_key(identity: &str) -> String {
-    format!("carried:{identity}")
-}
 
 /// Declares the plain-text states one bootstrap key holds: each is written and compared only as
 /// its enum's text, and `ALL` names every variant, so the layout samples (`store::records`) write
@@ -131,29 +123,6 @@ pub(crate) fn generations(generations: &[i64]) -> Vec<u8> {
         .into_bytes()
 }
 
-/// docs/spec/storage/outbox.md, Stale.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct Synced {
-    pub(crate) epoch: u64,
-    pub(crate) end: u64,
-}
-
-impl Synced {
-    pub(crate) fn encode(self) -> Vec<u8> {
-        let mut out = self.epoch.to_be_bytes().to_vec();
-        out.extend_from_slice(&self.end.to_be_bytes());
-        out
-    }
-
-    pub(crate) fn decode(bytes: &[u8]) -> Option<Self> {
-        let (epoch, end) = bytes.split_first_chunk::<8>()?;
-        Some(Self {
-            epoch: u64::from_be_bytes(*epoch),
-            end: u64::from_be_bytes(<[u8; 8]>::try_from(end).ok()?),
-        })
-    }
-}
-
 /// What a store's keyspace holds before it is opened.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Layout {
@@ -199,7 +168,8 @@ pub(crate) fn manifest() -> Vec<String> {
         "file_arenas=blob.0,blob.1;record=xxh64lo32-le+payload;chunk={}",
         crate::arena::CHUNK
     ));
-    manifest.push("log=frame-synced-through".to_owned());
+    // docs/spec/storage/outbox.md, Batch: the log is the outbox's batches.
+    manifest.push("log=outbox-batch-synced-through".to_owned());
     manifest.extend(
         [
             "active_generation=published-pointer",

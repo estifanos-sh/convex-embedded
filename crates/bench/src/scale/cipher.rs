@@ -184,6 +184,7 @@ fn recycled(freezes: u64) -> Result<Recycled, lsm::Error> {
         "recycled",
         options,
         &lsm::bench_key(),
+        None,
     )?);
     let (mut seen, mut frozen, mut at) = (0, false, 0u32);
     let mut look = |engine: &Engine| -> Result<u64, lsm::Error> {

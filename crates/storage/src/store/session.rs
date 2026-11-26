@@ -11,6 +11,7 @@ use value::{Object, Value, Writer};
 
 use super::{CommitOptions, CommitResult, CommitSource, RowKey, StorageError, Txn};
 use crate::keyspace::session::{Base, Cell, Chain, Did, Head, Prior, ROW, Rank, Signature};
+use crate::outbox::{Frame as OutboxFrame, Framing};
 use crate::push::{Frame, HeldRow, HeldWrite, Image, Need};
 use crate::types::{IdMapping, IdMappingContent};
 
@@ -464,16 +465,21 @@ impl Txn<'_> {
     /// docs/spec/sync/peers.yaml, Stamp: marks this member's frame `counter` sent, giving it the
     /// stamp one past every stamp the member has given or placed, in the commit that marks it,
     /// and answers the frame as it goes on a link; a frame already sent keeps its stamp. The
-    /// stamped frame keeps the signature `sign` gives of its bytes (Signed).
+    /// stamped frame keeps the signature `sign` gives of its bytes (Signed). The outbox keeps the
+    /// identity the frame took beside its call `id`, when the caller names it
+    /// (docs/spec/storage/outbox.md, Framed).
     pub(super) fn session_send(
         &self,
         counter: u64,
+        id: Option<&str>,
         sign: &mut dyn FnMut(&[u8]) -> Signature,
     ) -> Result<Option<Frame>, StorageError> {
         self.atomic(|| {
             let mut head = self.session_head()?.ok_or_else(closed)?;
             let identity = self.identity_key.read();
+            let (line, root) = (self.replica_id()?, self.replica_root()?);
             let mut stamped = false;
+            let mut chained = None;
             let sent = self.driver.keys(&mut |keys| {
                 let Some(mut frame) = keys.session_frame(&identity, head.me, counter)? else {
                     return Ok(None);
@@ -492,7 +498,11 @@ impl Txn<'_> {
                     },
                     None => Some(Prior::First),
                 };
-                keys.session_frame_write(&identity, &frame, prior, &mut |bytes| Some(sign(bytes)))?;
+                let (_, chain) =
+                    keys.session_frame_write(&identity, &frame, prior, &mut |bytes| {
+                        Some(sign(bytes))
+                    })?;
+                chained = chain;
                 let (inserts, unsets) = (Inserts::new(&frame), Unsets::new(&frame));
                 let unsent = Rank {
                     stamp: Rank::UNSENT,
@@ -530,6 +540,19 @@ impl Txn<'_> {
             })?;
             if let Some(frame) = sent.as_ref().filter(|_| stamped) {
                 self.held_stamped(&held_records(frame), frame.stamp)?;
+                if let (Some(chain), Some(id)) = (chained, id) {
+                    self.driver.outbox_stage(OutboxFrame::Framed {
+                        id: id.to_owned(),
+                        framing: Framing {
+                            writer: frame.author,
+                            frame: frame.counter,
+                            stamp: frame.stamp,
+                            line,
+                            root,
+                            chain,
+                        },
+                    })?;
+                }
             }
             Ok(sent)
         })

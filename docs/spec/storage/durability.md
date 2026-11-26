@@ -7,8 +7,9 @@ a cut at any file operation.
 
 A write is durable once `flush` or `close` returns, a lifecycle edge's fence (Edges) or a
 migration's FULL cutover commit: a fence syncs
-the log (`F_FULLFSYNC` on Apple, flushing the device cache) and only orders every other file it covers
-(the outbox, a cleaned arena), so it flushes the device's cache once.
+the log, which is the outbox's current file (storage/outbox.md, Batch) (`F_FULLFSYNC` on Apple,
+flushing the device cache), and only orders every other file it covers (a cleaned arena), so it
+flushes the device's cache once.
 
 ## Edges
 
@@ -60,6 +61,6 @@ recreated.
 
 ## Outbox
 
-A transaction's outbox frames precede its log commit, and every fence orders the outbox before the
-log's sync; its compaction overwrites the older file only once the current is synced, or no call is live
-(storage/outbox.md, Compact).
+A transaction's outbox records ride in the frame of its log commit (storage/outbox.md, Order), and
+every fence syncs that file; its compaction overwrites the older file only once the current is
+synced, or no call or batch is live (storage/outbox.md, Synced).

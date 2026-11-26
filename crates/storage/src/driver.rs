@@ -4,11 +4,9 @@ use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, AtomicU64, Ordering};
 use crate::arena::Arenas;
 use crate::error::StorageError;
 use crate::guarded::Guarded;
-use crate::keyspace::bootstrap::{OUTBOX_KEY, OUTBOX_LEFT_KEY, Synced, carried_key};
 use crate::keyspace::names::Names;
 use crate::keyspace::{Keys, engine};
-use crate::outbox::{Frame, Outbox, Placing, RESERVE, Restored, Restoring, Unplaced};
-use crate::types::OriginKind;
+use crate::outbox::{Frame, Outbox, RESERVE, Restored, Restoring};
 
 #[cfg(feature = "bench")]
 mod cuts;
@@ -104,17 +102,79 @@ pub(crate) struct Driver {
     /// The budget in frames of the step the last commit's wake handed out, until a host takes it:
     /// every commit wakes the machine, so whatever committed, its debt is owed a queued step.
     due: AtomicU64,
-    outbox: Guarded<Outbox>,
-    synced: Guarded<Synced>,
+    /// The outbox, which is the engine's log too (docs/spec/storage/outbox.md, Batch).
+    outbox: Arc<Guarded<Outbox>>,
     setup: AtomicU8,
     #[cfg(feature = "bench")]
     unsynced: AtomicBool,
     fences: AtomicU64,
 }
 
+/// The outbox as the engine's journal (docs/spec/storage/outbox.md, Batch): each commit's batch
+/// rides in the outbox frame of the calls it committed.
+struct Journal(Arc<Guarded<Outbox>>);
+
+/// An outbox failure as the engine's: its own engine error, else a read or write that failed.
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn journal(error: StorageError) -> lsm::Error {
+    match error {
+        StorageError::Engine(error) => error,
+        other => lsm::Error::Io {
+            file: "outbox".to_owned(),
+            detail: other.to_string(),
+        },
+    }
+}
+
+impl lsm::Journal for Journal {
+    fn append(
+        &self,
+        store: &[u8; 16],
+        sequence: u64,
+        synced: u64,
+        payload: &[u8],
+    ) -> Result<(), lsm::Error> {
+        self.0.lock().batch(store, sequence, synced, payload)
+    }
+
+    fn sync(&self) -> Result<(), lsm::Error> {
+        self.0
+            .lock()
+            .synced()
+            .map_err(|_| lsm::Error::Indeterminate)
+    }
+
+    fn order(&self) -> Result<(), lsm::Error> {
+        self.0
+            .lock()
+            .order()
+            .map(|_| ())
+            .map_err(|_| lsm::Error::Indeterminate)
+    }
+
+    fn replay(
+        &self,
+        store: &[u8; 16],
+        from: u64,
+        apply: &mut dyn FnMut(u64, u64, &[u8]),
+    ) -> Result<u64, lsm::Error> {
+        self.0
+            .lock()
+            .replay(store, from, apply)
+            .map(|()| 0)
+            .map_err(journal)
+    }
+
+    fn retire(&self, store: &[u8; 16], sequence: u64) {
+        self.0.lock().retire(store, sequence);
+    }
+}
+
 struct Open {
     txn: Option<lsm::Transaction>,
-    /// What the open transaction writes to the outbox, before its own commit.
+    /// What the open transaction writes to the outbox, in its commit's frame.
     frames: Vec<Frame>,
     /// The highest creation time and commit sequence the open transaction wrote, which its commit
     /// raises the store's marks to. A refused begin leaves them as the open transaction has them.
@@ -325,13 +385,17 @@ impl Driver {
         outbox: Outbox,
         key: &lsm::Key,
     ) -> Result<Self, StorageError> {
+        let outbox = Arc::new(Guarded::new(outbox));
+        let journal: Arc<dyn lsm::Journal> = Arc::new(Journal(Arc::clone(&outbox)));
         // The engine's open frees the slots of files a crash left before the arenas take theirs.
-        let opened = lsm::Engine::open_with(Arc::clone(io), name, Self::options(), key).map_err(
-            |error| match error {
-                lsm::Error::Corrupt { .. } => StorageError::IncompatibleStore(error.to_string()),
-                other => engine(other),
-            },
-        )?;
+        let opened =
+            lsm::Engine::open_with(Arc::clone(io), name, Self::options(), key, Some(journal))
+                .map_err(|error| match error {
+                    lsm::Error::Corrupt { .. } => {
+                        StorageError::IncompatibleStore(error.to_string())
+                    }
+                    other => engine(other),
+                })?;
         let arenas = Arenas::open(io.as_ref(), name, opened.cipher()).map_err(engine)?;
         Ok(Self {
             engine: Arc::new(opened),
@@ -349,8 +413,7 @@ impl Driver {
             corrupt: AtomicBool::new(false),
             full: AtomicBool::new(false),
             due: AtomicU64::new(0),
-            outbox: Guarded::new(outbox),
-            synced: Guarded::new(Synced::default()),
+            outbox,
             setup: AtomicU8::new(UNSET),
             #[cfg(feature = "bench")]
             unsynced: AtomicBool::new(false),
@@ -505,13 +568,7 @@ impl Driver {
                 "WAL durability fence requires no active transaction".into(),
             ));
         }
-        let ordered = self
-            .outbox
-            .lock()
-            .order()
-            .map_err(|error| self.outbox_failed(error))?
-            || ordered;
-        self.outbox_record()?;
+        let ordered = self.outbox.lock().owes() || ordered;
         self.engine
             .flush(ordered)
             .map_err(|error| self.failed(error))?;
@@ -525,133 +582,15 @@ impl Driver {
         self.fences.load(Ordering::Acquire)
     }
 
-    /// docs/spec/storage/outbox.md, Stale: called after the outbox's order, before the log's sync.
-    fn outbox_record(&self) -> Result<(), StorageError> {
-        let (epoch, end) = self.outbox.lock().position();
-        let position = Synced { epoch, end };
-        if !self.writable() || *self.synced.lock() == position {
-            return Ok(());
-        }
-        self.keys(&mut |keys| {
-            keys.bootstrap_write(OUTBOX_KEY, &position.encode());
-            Ok(())
-        })?;
-        *self.synced.lock() = position;
-        Ok(())
-    }
-
-    /// docs/spec/storage/outbox.md, Stale and Key: settles each call the open read behind the
-    /// position a `bootstrapped` store recorded, then writes an outbox of an earlier format
-    /// again in this one, those calls left out.
-    pub(crate) fn outbox_trust(&self, bootstrapped: bool) -> Result<(), StorageError> {
-        let settled = if bootstrapped {
-            self.outbox_stale()?
-        } else {
-            None
-        };
-        self.outbox_leave(bootstrapped)?;
-        let upgraded = self
-            .outbox
-            .lock()
-            .upgrade(settled.as_deref().unwrap_or_default())?;
-        let rejoined = self.outbox_rejoin(bootstrapped)?;
-        let Some(settled) = settled else {
-            return if rejoined { self.fence(false) } else { Ok(()) };
-        };
-        if !upgraded && !settled.is_empty() {
-            self.outbox_write(&[Frame::Settled(settled)], false, &mut Unplaced)?;
-        }
-        self.fence(false)
-    }
-
-    /// docs/spec/storage/outbox.md, Left: once an open leaves a file of calls, keeps the position
-    /// the store recorded for it, which a rejoin compares its reading with (Stale).
-    fn outbox_leave(&self, bootstrapped: bool) -> Result<(), StorageError> {
-        if !self.outbox.lock().leaving() || !self.writable() {
-            return Ok(());
-        }
-        self.keys(&mut |keys| {
-            match keys.bootstrap_read(OUTBOX_KEY)?.filter(|_| bootstrapped) {
-                Some(recorded) => keys.bootstrap_write(OUTBOX_LEFT_KEY, &recorded),
-                None => keys.bootstrap_delete(OUTBOX_LEFT_KEY),
-            }
-            Ok(())
-        })
-    }
-
-    /// docs/spec/storage/outbox.md, Left and Stale: rejoins the calls of a left file of calls a
-    /// reopen read whole, each one it holds live behind the position recorded for it settled
-    /// once its partition was carried and the store holds no push of it. Answers whether it ran.
-    fn outbox_rejoin(&self, bootstrapped: bool) -> Result<bool, StorageError> {
+    /// docs/spec/storage/outbox.md, Key and Left: writes an outbox of an earlier format again in
+    /// this one, then rejoins a left file of calls a reopen read whole.
+    pub(crate) fn outbox_trust(&self) -> Result<(), StorageError> {
+        self.outbox.lock().upgrade(&[])?;
         if !self.outbox.lock().rejoining() {
-            return Ok(false);
+            return Ok(());
         }
-        let recorded = if bootstrapped {
-            self.keys(&mut |keys| keys.bootstrap_read(OUTBOX_LEFT_KEY))?
-                .as_deref()
-                .and_then(Synced::decode)
-        } else {
-            None
-        };
-        let behind = self
-            .outbox
-            .lock()
-            .behind(recorded.map(|recorded| (recorded.epoch, recorded.end)));
-        let settled = self.keys(&mut |keys| {
-            let mut settled = Vec::new();
-            for (id, identity) in &behind {
-                if keys.bootstrap_read(&carried_key(identity))?.is_some()
-                    && !keys.origin_live(
-                        identity,
-                        OriginKind::PushEnvelope as i64,
-                        id.as_bytes(),
-                    )?
-                {
-                    settled.push(id.clone());
-                }
-            }
-            Ok(settled)
-        })?;
-        self.outbox.lock().rejoin(&settled)?;
-        if self.writable() {
-            self.keys(&mut |keys| {
-                keys.bootstrap_delete(OUTBOX_LEFT_KEY);
-                Ok(())
-            })?;
-        }
-        Ok(true)
-    }
-
-    /// docs/spec/storage/outbox.md, Stale: the live calls to settle once the open read the outbox
-    /// behind the position the store recorded; `None` when it did not.
-    fn outbox_stale(&self) -> Result<Option<Vec<String>>, StorageError> {
-        let Some(recorded) = self.keys(&mut |keys| keys.bootstrap_read(OUTBOX_KEY))? else {
-            return Ok(None);
-        };
-        let recorded = Synced::decode(&recorded).ok_or_else(|| {
-            StorageError::IncompatibleStore("the outbox's synced position is corrupt".to_owned())
-        })?;
-        *self.synced.lock() = recorded;
-        let (epoch, end) = self.outbox.lock().position();
-        if (Synced { epoch, end }) >= recorded {
-            return Ok(None);
-        }
-        let calls = self.outbox.lock().calls()?;
-        self.keys(&mut |keys| {
-            let mut settled = Vec::new();
-            for (id, identity) in &calls {
-                if keys.bootstrap_read(&carried_key(identity))?.is_some()
-                    && !keys.origin_live(
-                        identity,
-                        OriginKind::PushEnvelope as i64,
-                        id.as_bytes(),
-                    )?
-                {
-                    settled.push(id.clone());
-                }
-            }
-            Ok(Some(settled))
-        })
+        self.outbox.lock().rejoin(&[])?;
+        self.fence(false)
     }
 
     fn live(&self) -> Result<(), StorageError> {
@@ -717,13 +656,7 @@ impl Driver {
             .phase;
         match phase {
             lsm::Phase::Open => {
-                if self
-                    .outbox
-                    .lock()
-                    .order()
-                    .map_err(|error| self.outbox_failed(error))?
-                {
-                    self.outbox_record()?;
+                if self.outbox.lock().owes() {
                     self.engine
                         .flush(true)
                         .map_err(|error| self.failed(error))?;
@@ -842,31 +775,21 @@ impl Driver {
             self.names.lock().rollback();
             return Err(unset());
         }
-        // The outbox takes the transaction's calls before the log does, and every fence orders
-        // it before the log's sync, so a write the log holds durably the outbox holds too.
-        let mut staged = staged;
-        let settles = self.writable()
-            && frames
-                .iter()
-                .any(|frame| matches!(frame, Frame::Settled(_)));
-        let wrote = staged.staged() || settles;
-        let at = match self.outbox_commit(&mut staged, &frames, wrote) {
-            Ok(at) => at,
-            Err(error) => {
-                self.names.lock().rollback();
-                self.set_up(false);
-                return Err(error);
-            }
+        // docs/spec/storage/outbox.md, Batch: the transaction's frames ride in the frame of its
+        // batch, one write and one seal; a transaction that writes no key writes them alone.
+        let wrote = staged.staged() || !frames.is_empty();
+        self.outbox.lock().carry(frames);
+        let committed = staged.commit(self.durable());
+        let alone = self.outbox.lock().uncarry();
+        let committed = match committed {
+            Ok(()) if alone.is_empty() => Ok(()),
+            Ok(()) => self.outbox_write(&alone).map(|_| ()),
+            Err(error) => Err(self.withdrawn(error)),
         };
-        let wrote = !frames.is_empty();
-        drop(frames);
-        if settles {
-            self.outbox_settled(&mut staged);
-        }
-        if let Err(error) = staged.commit(self.durable()) {
+        if let Err(error) = committed {
             self.names.lock().rollback();
             self.set_up(false);
-            return Err(self.withdrawn(wrote, at, error));
+            return Err(error);
         }
         self.names.lock().commit();
         self.set_up(true);
@@ -900,9 +823,7 @@ impl Driver {
         let mut open = self.open.lock();
         if open.txn.is_none() {
             drop(open);
-            return self
-                .outbox_write(std::slice::from_ref(&frame), false, &mut Unplaced)
-                .map(|_| ());
+            return self.outbox_write(std::slice::from_ref(&frame)).map(|_| ());
         }
         match (open.frames.last_mut(), frame) {
             (Some(Frame::Settled(ids)), Frame::Settled(more)) => ids.extend(more),
@@ -947,7 +868,7 @@ impl Driver {
                 reason = "the keep's own failure is returned; the index before it still waits, and \
                     the next outbox write writes it"
             )]
-            self.outbox_write(&[], false, &mut Unplaced).ok();
+            self.outbox_write(&[]).ok();
         }
         kept
     }
@@ -987,7 +908,7 @@ impl Driver {
             return Ok(());
         }
         self.outbox.lock().shelve(identity, restored);
-        self.outbox_write(&[], false, &mut Unplaced)?;
+        self.outbox_write(&[])?;
         self.outbox
             .lock()
             .tidy()
@@ -997,7 +918,7 @@ impl Driver {
     /// docs/spec/storage/outbox.md, Restored
     pub(crate) fn outbox_land(&self) -> Result<(), StorageError> {
         if self.outbox.lock().naming() {
-            self.outbox_write(&[], false, &mut Unplaced)?;
+            self.outbox_write(&[])?;
         }
         Ok(())
     }
@@ -1007,55 +928,20 @@ impl Driver {
         work(&mut self.outbox.lock())
     }
 
-    fn outbox_commit(
-        &self,
-        staged: &mut lsm::Transaction,
-        frames: &[Frame],
-        logged: bool,
-    ) -> Result<u64, StorageError> {
-        if !frames
-            .iter()
-            .any(|frame| matches!(frame, Frame::Call { .. }))
-        {
-            return self.outbox_write(frames, logged, &mut Unplaced);
-        }
-        let spare = std::mem::take(&mut *self.spare.lock());
-        let mut keys = Keys::new(
-            staged,
-            &self.names,
-            self.generation(),
-            self.writable(),
-            spare,
-        );
-        let at = self.outbox_write(frames, logged, &mut keys);
-        *self.spare.lock() = keys.spare();
-        at
-    }
-
-    /// Appends `frames`, made durable in a FULL store: only ordered when `logged`, a commit
-    /// whose log frame's sync follows and makes them durable with it. Answers where they begin.
-    fn outbox_write(
-        &self,
-        frames: &[Frame],
-        logged: bool,
-        placing: &mut dyn Placing,
-    ) -> Result<u64, StorageError> {
+    /// Appends `frames` alone, made durable in a FULL store, and answers where they begin.
+    fn outbox_write(&self, frames: &[Frame]) -> Result<u64, StorageError> {
         #[cfg(feature = "bench")]
         self.ahead();
         let mut outbox = self.outbox.lock();
         let naming = outbox.naming();
         let at = outbox
-            .append(frames, placing)
+            .append(frames)
             .map_err(|error| self.outbox_failed(error))?;
         if !naming && (frames.is_empty() || !self.durable()) {
             return Ok(at);
         }
-        let durable = if logged && !naming {
-            outbox.order().map(|_| ())
-        } else {
-            outbox.sync()
-        };
-        durable
+        outbox
+            .sync()
             .map(|()| at)
             .map_err(|error| self.outbox_failed(outbox.retract(at).err().unwrap_or(error)))
     }
@@ -1078,38 +964,15 @@ impl Driver {
         error
     }
 
-    /// docs/spec/storage/outbox.md, Stale.
-    fn outbox_settled(&self, staged: &mut lsm::Transaction) {
-        let (epoch, end) = self.outbox.lock().position();
-        let position = Synced { epoch, end };
-        let spare = std::mem::take(&mut *self.spare.lock());
-        let mut keys = Keys::new(
-            staged,
-            &self.names,
-            self.generation(),
-            self.writable(),
-            spare,
-        );
-        keys.bootstrap_write(OUTBOX_KEY, &position.encode());
-        keys.names_flush();
-        *self.spare.lock() = keys.spare();
-        *self.synced.lock() = position;
-    }
-
-    /// docs/spec/storage/outbox.md, Order: the frames a failed commit wrote from `at` on.
+    /// docs/spec/storage/outbox.md, Withdrawn: a commit whose batch the outbox did not take
+    /// answers what failed it there, a withdrawn write or an indeterminate one.
     #[cold]
     #[optimize(size)]
     #[inline(never)]
-    fn withdrawn(&self, wrote: bool, at: u64, error: lsm::Error) -> StorageError {
-        if !wrote {
-            return self.failed(error);
-        }
-        let retracted = self.outbox.lock().retract(at);
-        self.ended.store(true, Ordering::Release);
-        match retracted {
-            Ok(()) => self.failed(error),
-            Err(_) => self.failed(lsm::Error::Indeterminate),
-        }
+    fn withdrawn(&self, error: lsm::Error) -> StorageError {
+        let failure = self.outbox.lock().failure();
+        let error = self.failed(error);
+        failure.map_or(error, |failure| self.outbox_failed(failure))
     }
 
     /// Runs `work` on the store's keyspaces in the open transaction, or in one committed when
@@ -1152,18 +1015,12 @@ impl Driver {
             if wrote && !writable {
                 return Err(unset());
             }
-            if wrote && self.durable() {
-                self.outbox
-                    .lock()
-                    .order()
-                    .map_err(|error| self.outbox_failed(error))?;
-            }
             Ok(())
         });
         let committed = done.and_then(|()| {
             alone
                 .commit(self.durable())
-                .map_err(|error| self.failed(error))
+                .map_err(|error| self.withdrawn(error))
         });
         match committed {
             Ok(()) => {

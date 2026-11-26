@@ -251,7 +251,7 @@ pub(crate) fn decode<'a>(
 }
 
 /// The operations of a payload whose tag held, so its varints are read lax.
-fn ops(payload: &[u8]) -> Result<Vec<Framed<'_>>, Error> {
+pub(crate) fn ops(payload: &[u8]) -> Result<Vec<Framed<'_>>, Error> {
     let mut out = Vec::new();
     let mut payload = value::Lax::new(payload);
     let short = || Error::corrupt("log frame", "truncated field");

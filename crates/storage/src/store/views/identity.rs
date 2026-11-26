@@ -156,7 +156,6 @@ impl Identity<'_> {
                 }
                 txn.driver.keys(&mut |keys| {
                     keys.identity_clear(&identity_key)?;
-                    keys.bootstrap_delete(&crate::keyspace::bootstrap::carried_key(&identity_key));
                     keys.origin_identity_clear(&identity_key)
                 })?;
                 txn.holds_release_identity(&identity_key)?;

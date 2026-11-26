@@ -236,9 +236,11 @@ impl EmbeddedStore {
     /// Checks the layout the store was written under and moves to the identity its selector
     /// caches.
     fn admitted(&self, selector_key: &str) -> Result<(), StorageError> {
+        // docs/spec/storage/outbox.md, Batch: every commit rides in the outbox, so it is written
+        // in this format before the layout's check commits anything.
+        self.driver.outbox_trust()?;
         self.lock().validate_layout()?;
         let bootstrapped = self.layout()? == Layout::Bootstrapped;
-        self.driver.outbox_trust(bootstrapped)?;
         if bootstrapped
             && let Some(state) =
                 self.read(|txn| txn.read_meta_for_identity(selector_key, IDENTITY_STATE_META))?

@@ -6,7 +6,6 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::scoped;
 use crate::arena::Arenas;
-use crate::keyspace::bootstrap::carried_key;
 use crate::keyspace::names::Kind;
 use crate::outbox::{Carried, Filed, Frame, Items, Keep, Latest, Restored, rename};
 use crate::push::Image;
@@ -118,24 +117,12 @@ impl Outbox<'_> {
         })
     }
 
-    /// docs/spec/storage/outbox.md, Stale: the current partition's carry has queued all it answered.
+    /// docs/spec/storage/outbox.md, Index: the current partition's carry has queued all it
+    /// answered, so the outbox holds its rows no longer.
     pub fn carried(&self) -> Result<(), StorageError> {
         self.store.read(|txn| {
             txn.driver.outbox_read(&mut crate::outbox::Outbox::release);
-            let key = carried_key(txn.identity_key.read().as_ref());
-            if txn
-                .driver
-                .keys(&mut |keys| keys.bootstrap_read(&key))?
-                .is_some()
-            {
-                return Ok(());
-            }
-            txn.atomic(|| {
-                txn.driver.keys(&mut |keys| {
-                    keys.bootstrap_write(&key, &[1]);
-                    Ok(())
-                })
-            })
+            Ok(())
         })
     }
 
