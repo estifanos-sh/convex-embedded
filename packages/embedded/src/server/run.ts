@@ -15,6 +15,7 @@ import type { Counters, Filed, Join, Joined, JoinReplay, Replaying } from "./bat
 import { Capture } from "./capture";
 import { applicationName, componentPath } from "./hosted";
 import type { Named } from "../component/sequenced/lineage";
+import { Rows } from "../component/sequenced/dropped";
 import type { Handed } from "../component/sequenced/handed";
 import type { Installation } from "./installation";
 import { assertReplicated, mutationCall, queryCall, replicatedRunQuery } from "./query";
@@ -207,7 +208,9 @@ export class Run {
   async #collect(): Promise<void> {
     const rows = this.capture.dropped.splice(0);
     if (rows.length > 0)
-      await this.ctx.runMutation(this.installation.component.fields.collect, { rows });
+      await this.ctx.runMutation(this.installation.component.fields.collect, {
+        rows: Rows.encode(rows),
+      });
   }
 
   /** {@link Serial}: the run's handler and every nested call it made have returned. */

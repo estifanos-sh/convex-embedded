@@ -1,6 +1,7 @@
 import { ConvexError, type Infer, v, type Value } from "convex/values";
 
 import { Domain } from "../lib/domain";
+import { hostedError } from "../lib/error";
 import { hashValue } from "../lib/hash";
 import { Row } from "../sequence/fold/row";
 import { Writer } from "../sequence/id";
@@ -25,7 +26,8 @@ import {
 } from "./sequenced/answers";
 import { Bytes } from "./sequenced/bytes";
 import { Capabilities } from "./sequenced/capabilities";
-import { Collect, droppedValidator } from "./sequenced/collect";
+import { Collect } from "./sequenced/collect";
+import { Rows } from "./sequenced/dropped";
 import { type Cut, Cuts, cutValidator } from "./sequenced/cut";
 import { Field, STATE_SCALARS } from "./sequenced/field";
 import { Insertions } from "./sequenced/insertions";
@@ -1167,11 +1169,14 @@ export const flip = mutation({
 /** {@link Collected} */
 export const collect = mutation({
   args: {
-    rows: v.array(droppedValidator),
+    rows: v.bytes(),
   },
   returns: v.null(),
   handler: async (ctx, { rows }) => {
-    await new Collect(ctx).start(new Pass(ctx), rows);
+    const dropped = Rows.decode(rows);
+    if (dropped === undefined)
+      throw hostedError("EMBEDDED_INVALID_ARGUMENT", "collect: rows are not a list of rows");
+    await new Collect(ctx).start(new Pass(ctx), dropped);
     return null;
   },
 });

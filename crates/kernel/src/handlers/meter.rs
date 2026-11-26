@@ -336,8 +336,10 @@ struct Frame {
     wrote: Rows,
     named: FxHashSet<String>,
     unnamed: FxHashSet<String>,
-    /// The run deleted a row with collaborative fields, so it starts a collection pass.
-    dropped: bool,
+    /// The rows and entry bytes of the collection pass document the run's last dropped row went
+    /// into, which holds `arrayItems` rows or a document's bytes at most.
+    pass_rows: usize,
+    pass_bytes: usize,
 }
 
 /// The `mints` pages a binding's ids reach, by table and prefix.
@@ -779,13 +781,22 @@ impl Meter {
             return Ok(());
         }
         let frame = Self::frame(replay)?;
-        let first = usize::from(!frame.dropped);
-        frame.dropped = true;
-        let load = Self::load(&mut replay.loaded, COLLECT);
         let entry = 2
             + field("table", string(table.len()))
             + field("rowId", string(id.len()))
             + field("fields", 2 + fields * string(64));
+        let first = usize::from(
+            frame.pass_rows == 0
+                || frame.pass_rows >= Limits::ARRAY_ITEMS
+                || frame.pass_bytes + entry > Limits::DOCUMENT_BYTES - Limits::COMPONENT_ROW_BYTES,
+        );
+        if first == 1 {
+            frame.pass_rows = 0;
+            frame.pass_bytes = 0;
+        }
+        frame.pass_rows += 1;
+        frame.pass_bytes += entry;
+        let load = Self::load(&mut replay.loaded, COLLECT);
         self.predict(&[
             (Metric::DatabaseQueries, load),
             (Metric::DocumentsWritten, first),

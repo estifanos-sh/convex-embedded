@@ -67,6 +67,7 @@ import type * as sequenced_claim from "../sequenced/claim.js";
 import type * as sequenced_collect from "../sequenced/collect.js";
 import type * as sequenced_compile from "../sequenced/compile.js";
 import type * as sequenced_cut from "../sequenced/cut.js";
+import type * as sequenced_dropped from "../sequenced/dropped.js";
 import type * as sequenced_field from "../sequenced/field.js";
 import type * as sequenced_fragment from "../sequenced/fragment.js";
 import type * as sequenced_handed from "../sequenced/handed.js";
@@ -170,6 +171,7 @@ const fullApi: ApiFromModules<{
   "sequenced/collect": typeof sequenced_collect;
   "sequenced/compile": typeof sequenced_compile;
   "sequenced/cut": typeof sequenced_cut;
+  "sequenced/dropped": typeof sequenced_dropped;
   "sequenced/field": typeof sequenced_field;
   "sequenced/fragment": typeof sequenced_fragment;
   "sequenced/handed": typeof sequenced_handed;

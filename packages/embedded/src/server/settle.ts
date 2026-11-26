@@ -21,6 +21,7 @@ import {
 import { Meter } from "../component/meter";
 import { Cuts, type Cut } from "../component/sequenced/cut";
 import { Lineage } from "../component/sequenced/lineage";
+import { Rows } from "../component/sequenced/dropped";
 import { Domain } from "../lib/domain";
 import { EMBEDDED_SNAPSHOT_STALE, errorMessage, hostedError } from "../lib/error";
 import { hashValue } from "../lib/hash";
@@ -246,7 +247,7 @@ export class Settle {
         let row = id === null ? null : (judged ?? (await ctx.db.get(table, id)));
         if (id === null || row === null) {
           await ctx.runMutation(component.fields.collect, {
-            rows: [
+            rows: Rows.encode([
               {
                 table,
                 rowId,
@@ -254,7 +255,7 @@ export class Settle {
                   Lineage.ref(table, rowId, named),
                 ),
               },
-            ],
+            ]),
           });
           return { kind: "folded", more: false, term: 0 };
         }

@@ -1,5 +1,6 @@
 import { type Infer, type Value, v } from "convex/values";
 
+import { LIMITS } from "../../lib/limits";
 import { DocumentSize } from "../../lib/size";
 import { Meter } from "../meter";
 import type { Pass, Work } from "../pass";
@@ -47,13 +48,26 @@ export class Collect {
     this.#meter = new Meter(ctx);
   }
 
-  /** One pass for every row a run dropped: an insert and a schedule, whatever the rows. */
+  /**
+   * The passes for every row a run dropped: as many as a pass document holds, each an insert and a
+   * schedule, whatever the rows.
+   */
   async start(pass: Pass, rows: readonly Dropped[]): Promise<void> {
-    if (rows.length === 0) return;
-    await pass.start({
-      pass: "collect",
-      rows: rows.map(({ table, rowId, fields }) => ({ table, rowId, fields: [...fields] })),
-    });
+    const room = LIMITS.documentBytes - LIMITS.componentRowBytes;
+    let chunk: Dropped[] = [];
+    let bytes = 0;
+    for (const { table, rowId, fields } of rows) {
+      const row = { table, rowId, fields: [...fields] };
+      const size = DocumentSize.value(row);
+      if (chunk.length > 0 && (bytes + size > room || chunk.length >= LIMITS.arrayItems)) {
+        await pass.start({ pass: "collect", rows: chunk });
+        chunk = [];
+        bytes = 0;
+      }
+      chunk.push(row);
+      bytes += size;
+    }
+    if (chunk.length > 0) await pass.start({ pass: "collect", rows: chunk });
   }
 
   async #held({ table, rowId, fields }: Dropped): Promise<boolean> {

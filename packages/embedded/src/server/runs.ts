@@ -260,6 +260,8 @@ export class Runs {
         break;
       }
     }
+    // The last push is the run's, not a record's: a record that spent the room still logs, or the run fails whole.
+    delete opened.room;
     await log();
     marks.add("run", began);
     marks.line("timed", "run", ran);
