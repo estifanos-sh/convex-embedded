@@ -5,8 +5,7 @@ import { basename, dirname, join } from "node:path";
 import { ConvexClient, ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 
-import { Footprint } from "./linear/footprint";
-import type { Row } from "./linear/measure";
+import type { Row } from "./verdict";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import type { Based } from "../../../docs/spec/mutations/admission.yaml";
@@ -71,7 +70,6 @@ export class BasezeroCheck {
       process.exit(1);
     }, guardMs);
     const failures: string[] = [];
-    const started = performance.now();
     const run = crypto.randomUUID().slice(0, 8);
     const hosted = new ConvexHttpClient(url);
     const live = new ConvexClient(url);
@@ -483,13 +481,8 @@ export class BasezeroCheck {
     const row: Row = {
       browser: "node",
       scale,
-      subject: "embedded",
       workload: "basezero",
-      phase: "once",
       ops: 2,
-      ms: performance.now() - started,
-      io: undefined,
-      memory: { process: Footprint.read() },
     };
     const report = {
       browser: "node",

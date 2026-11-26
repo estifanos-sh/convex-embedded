@@ -5,8 +5,7 @@ import { ConvexHttpClient } from "convex/browser";
 import { type FunctionReference, makeFunctionReference } from "convex/server";
 import type { Value } from "convex/values";
 
-import { Footprint } from "./linear/footprint";
-import type { Row } from "./linear/measure";
+import type { Row } from "./verdict";
 import { Replica } from "./linear/replica";
 import { Wire } from "./linear/wire";
 import type { Setting } from "./search";
@@ -97,7 +96,6 @@ export class RelaunchCheck {
       process.exit(1);
     }, guardMs);
     const failures: string[] = [];
-    const started = performance.now();
     const run = crypto.randomUUID().slice(0, 8);
     const hosted = new ConvexHttpClient(url);
     const bounded = async <T>(what: string, waited: Promise<T>): Promise<T | undefined> => {
@@ -250,13 +248,8 @@ export class RelaunchCheck {
     const row: Row = {
       browser: "node",
       scale,
-      subject: "embedded",
       workload: "relaunch",
-      phase: "once",
       ops: launches.length,
-      ms: performance.now() - started,
-      io: undefined,
-      memory: { process: Footprint.read() },
     };
     const result = {
       browser: "node",

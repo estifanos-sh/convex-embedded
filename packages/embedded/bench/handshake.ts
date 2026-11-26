@@ -4,12 +4,10 @@ import type { ConnectionState } from "convex/browser";
 import { dirname, join } from "node:path";
 
 import { type Fault, Gate } from "./gate";
-import { Footprint } from "./linear/footprint";
-import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { BrowserReplica, type Observed } from "./tabs/replica";
-import { Verdict } from "./verdict";
+import { Verdict, type Row } from "./verdict";
 import type { Lost } from "../../../docs/spec/sync/driver.yaml";
 
 /**
@@ -110,7 +108,6 @@ export class HandshakeCheck {
       () => verdict.fail(`the handshake check stalled past its guard at ${stage}`),
       guardMs,
     );
-    const started = performance.now();
     const run = crypto.randomUUID().slice(0, 8);
     const failures: string[] = [];
     const trials: Trial[] = [];
@@ -211,13 +208,8 @@ export class HandshakeCheck {
     const row: Row = {
       browser: host,
       scale,
-      subject: "embedded",
       workload: "handshake",
-      phase: "once",
       ops: CASES.length,
-      ms: performance.now() - started,
-      io: undefined,
-      memory: { process: Footprint.read() },
     };
     const report = {
       browser: host,

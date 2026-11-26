@@ -5,12 +5,10 @@ import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 import type { GenericId } from "convex/values";
 
-import { Footprint } from "./linear/footprint";
 import * as files from "./linear/local/files";
-import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
-import { Verdict } from "./verdict";
+import { Verdict, type Row } from "./verdict";
 import type { Unlisted } from "../../../docs/spec/fields/log.yaml";
 import type { Written } from "../../../docs/spec/mutations/settlement.yaml";
 import type { Held } from "../../../docs/spec/sync/pages.yaml";
@@ -50,7 +48,7 @@ type Attached = { n: number }[];
 
 /**
  * The `held` product check: {@link Held} on one device (on the addon, in this
- * process), against the private backend `run.ts --venue backend` deployed the bench's
+ * process), against the private backend `run.ts --race product` deployed the bench's
  * application to. The device's store is read directly and continually (`Replica.holds`), as
  * devtools reads it, so a row that leaves and comes back between two writes is seen.
  *
@@ -276,13 +274,8 @@ export class HeldCheck {
     const row: Row = {
       browser: "node",
       scale,
-      subject: "embedded",
       workload: "held",
-      phase: "once",
       ops: MOVED,
-      ms: ended - started,
-      io: undefined,
-      memory: { process: Footprint.read() },
     };
     const report = {
       browser: "node",

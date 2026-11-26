@@ -7,8 +7,7 @@ import type { Value } from "convex/values";
 
 import { record } from "../src/lib/record";
 import { Calls } from "./linear/convex/calls";
-import { Footprint } from "./linear/footprint";
-import type { Row } from "./linear/measure";
+import type { Row } from "./verdict";
 import { Replica } from "./linear/replica";
 import { Marks } from "./marks";
 import { Frames } from "./touched";
@@ -110,7 +109,6 @@ export class EditedCheck {
       process.exit(1);
     }
     const marks = new Marks(`${out}.backend.functions.jsonl`);
-    const started = performance.now();
     const run = crypto.randomUUID().slice(0, 8);
     const hosted = new ConvexHttpClient(url);
     await hosted.mutation(seed, { run, count: ROWS, bytes: 32 });
@@ -251,13 +249,8 @@ export class EditedCheck {
     const row: Row = {
       browser: "node",
       scale,
-      subject: "embedded",
       workload: "edited",
-      phase: "once",
       ops: edits.length,
-      ms: performance.now() - started,
-      io: undefined,
-      memory: { process: Footprint.read() },
     };
     const result = {
       browser: "node",

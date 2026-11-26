@@ -9,7 +9,7 @@ import schema from "./linear/convex/schema.js";
 /**
  * The browser devices' page (`bench/tabs/page.ts`) as an application's production build makes
  * it: the bench's application through the embedded plugin over the packed browser entry, its
- * worker and module, which each browser device of `run.ts --host browser --venue backend` serves.
+ * worker and module, which each browser device of `run.ts --host browser --race product` serves.
  */
 export default defineConfig({
   root: fileURLToPath(new URL("../", import.meta.url)),

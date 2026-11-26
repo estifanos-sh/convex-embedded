@@ -4,11 +4,9 @@ import { dirname, join } from "node:path";
 import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 
-import { Footprint } from "./linear/footprint";
-import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
-import { Verdict } from "./verdict";
+import { Verdict, type Row } from "./verdict";
 import type { Fan, OwnWrites, Upgraded } from "../../../docs/spec/queries/watches.yaml";
 import type { Query } from "../../../docs/spec/runtime/limits/transactions.yaml";
 
@@ -72,7 +70,7 @@ class Answers {
 /**
  * The `reads` product check: Principle 1 and {@link Fan} and {@link OwnWrites} (a device's own
  * write reads back at once) and {@link Query} on one device on the addon, its network cut
- * and raised, against the private backend `run.ts --venue backend` deployed the bench's
+ * and raised, against the private backend `run.ts --race product` deployed the bench's
  * application to (`linear/convex/reads.ts`).
  *
  * 1. `online`: the device writes a head row and its detail and watches `listed`, which returns them
@@ -115,7 +113,6 @@ export class ReadsCheck {
     );
     const failures: string[] = [];
     const counts: Record<string, { held: number; stale: number }> = {};
-    const started = performance.now();
     const run = crypto.randomUUID().slice(0, 8);
     const hosted = new ConvexHttpClient(url);
     const path = join(stores, `reads-${run}`, "store.db");
@@ -392,13 +389,8 @@ export class ReadsCheck {
     const row: Row = {
       browser: "node",
       scale,
-      subject: "embedded",
       workload: "reads",
-      phase: "once",
       ops: Object.values(counts).reduce((sum, count) => sum + count.held, 0),
-      ms: performance.now() - started,
-      io: undefined,
-      memory: { process: Footprint.read() },
     };
     const report = {
       browser: "node",

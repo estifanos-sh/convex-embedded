@@ -4,8 +4,7 @@ import { dirname, join } from "node:path";
 import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 
-import { Footprint } from "./linear/footprint";
-import type { Row } from "./linear/measure";
+import type { Row } from "./verdict";
 import { Replica } from "./linear/replica";
 import { Marks } from "./marks";
 import type { Setting } from "./search";
@@ -300,13 +299,8 @@ export class CallSizeCheck {
     const row: Row = {
       browser: "node",
       scale,
-      subject: "embedded",
       workload: "callsize",
-      phase: "once",
       ops: keys,
-      ms: drained,
-      io: undefined,
-      memory: { process: Footprint.read() },
     };
     const path = `${out}.backend.${scale}.callsize.json`;
     mkdirSync(dirname(path), { recursive: true });

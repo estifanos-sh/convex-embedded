@@ -5,11 +5,9 @@ import { ConvexClient, ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 import type { Value } from "convex/values";
 
-import { Footprint } from "./linear/footprint";
-import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
-import { Verdict } from "./verdict";
+import { Verdict, type Row } from "./verdict";
 import { Lineage } from "../src/component/sequenced/lineage";
 import type { Flipped, Reread } from "../../../docs/spec/fields/log.yaml";
 import type { Barrier } from "../../../docs/spec/mutations/online.yaml";
@@ -85,13 +83,8 @@ export class LandedCheck {
     const row: Row = {
       browser: "node",
       scale,
-      subject: "embedded",
       workload: "landed",
-      phase: "once",
       ops: ROUNDS * 2,
-      ms: ended - started,
-      io: undefined,
-      memory: { process: Footprint.read() },
     };
     const report = {
       browser: "node",

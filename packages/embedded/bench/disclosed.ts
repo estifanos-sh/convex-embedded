@@ -7,11 +7,9 @@ import type { GenericId } from "convex/values";
 
 import { EmbeddedError } from "../src/lib/error";
 import { record } from "../src/lib/record";
-import { Footprint } from "./linear/footprint";
-import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
-import { Verdict } from "./verdict";
+import { Verdict, type Row } from "./verdict";
 import type { Capability, Returned } from "../../../docs/spec/fields/disclosure.yaml";
 
 const seed = makeFunctionReference<"mutation">("titles:seed");
@@ -31,7 +29,7 @@ const Zero: Seen = { disclosed: 0, carried: 0 };
 
 /**
  * The `disclosed` product check: {@link Capability} and {@link Returned}, against the private backend
- * `run.ts --venue backend` deployed the bench's application to. Two titles of a run, each a
+ * `run.ts --race product` deployed the bench's application to. Two titles of a run, each a
  * collaborative text past seq 0; a device on the addon, fresh for each variant, holds
  * `titles:pair`, whose handler reads both rows and returns only the first: `returned` hands the
  * first row back whole with its title unread, `read` reads the first's title. Every
@@ -121,13 +119,8 @@ export class DisclosedCheck {
     const row: Row = {
       browser: "node",
       scale,
-      subject: "embedded",
       workload: "disclosed",
-      phase: "once",
       ops: 2,
-      ms: ended - started,
-      io: undefined,
-      memory: { process: Footprint.read() },
     };
     const report = {
       browser: "node",

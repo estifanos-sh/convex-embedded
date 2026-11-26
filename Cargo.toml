@@ -1,7 +1,6 @@
 [workspace]
 resolver = "3"
 members = [
-  "crates/bench",
   "crates/bench-core",
   "crates/bench-driver",
   "crates/bench-gate",
@@ -274,9 +273,6 @@ lto = "fat"
 inherits = "release"
 lto = "fat"
 opt-level = "z"
-
-[profile.release-wasm.package.bench]
-opt-level = 3
 
 [profile.release-wasm.package.lsm]
 opt-level = 3

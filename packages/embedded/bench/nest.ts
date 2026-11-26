@@ -4,8 +4,7 @@ import { dirname, join } from "node:path";
 import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 
-import { Footprint } from "./linear/footprint";
-import type { Row } from "./linear/measure";
+import type { Row } from "./verdict";
 import { Replica } from "./linear/replica";
 import { PushWire } from "./callsize";
 import type { Setting } from "./search";
@@ -149,13 +148,8 @@ export class NestCheck {
     const row: Row = {
       browser: "node",
       scale,
-      subject: "embedded",
       workload: "nest",
-      phase: "once",
       ops: SIZES.reduce((sum, keys) => sum + keys, 0),
-      ms: performance.now() - started,
-      io: undefined,
-      memory: { process: Footprint.read() },
     };
     if (out !== undefined) {
       const report = `${out}.backend.${scale}.nest.json`;

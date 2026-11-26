@@ -7,8 +7,7 @@ import { makeFunctionReference } from "convex/server";
 
 import { EmbeddedError } from "../src/lib/error";
 import { record, text } from "../src/lib/record";
-import { Footprint } from "./linear/footprint";
-import type { Row } from "./linear/measure";
+import type { Row } from "./verdict";
 import { Replica } from "./linear/replica";
 import { Marks } from "./marks";
 import { FOREIGN } from "./linear/tamper";
@@ -83,7 +82,6 @@ export class EpochsCheck {
       });
     }, guardMs);
     const failures: string[] = [];
-    const started = performance.now();
     const run = crypto.randomUUID().slice(0, 8);
     const marks = out === undefined ? undefined : new Marks(`${out}.backend.functions.jsonl`);
     await ResetCheck.fresh();
@@ -341,13 +339,8 @@ export class EpochsCheck {
     const row: Row = {
       browser: "node",
       scale,
-      subject: "embedded",
       workload: "epochs",
-      phase: "once",
       ops: written,
-      ms: performance.now() - started,
-      io: undefined,
-      memory: { process: Footprint.read() },
     };
     const report = {
       browser: "node",

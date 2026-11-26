@@ -4,13 +4,11 @@ import { dirname, join } from "node:path";
 import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 
-import { Footprint } from "./linear/footprint";
-import type { Row } from "./linear/measure";
 import { Replica, type ReplicaPort } from "./linear/replica";
 import { Hop } from "./reload";
 import type { Setting } from "./search";
 import { BrowserReplica } from "./tabs/replica";
-import { Verdict } from "./verdict";
+import { Verdict, type Row } from "./verdict";
 import type { Archive } from "../../../docs/spec/mutations/revisions.yaml";
 import type { Ids } from "../../../docs/spec/storage/ids.md";
 
@@ -160,7 +158,6 @@ export class SettledCheck {
       guardMs,
     );
     const failures: string[] = [];
-    const started = performance.now();
     const run = crypto.randomUUID().slice(0, 8);
     const hosted = new ConvexHttpClient(url);
     const settles = async <T>(waited: Promise<T>, what: string): Promise<T | undefined> => {
@@ -436,13 +433,8 @@ export class SettledCheck {
     const row: Row = {
       browser: host,
       scale,
-      subject: "embedded",
       workload: "settled",
-      phase: "once",
       ops: ROWS + 3,
-      ms: performance.now() - started,
-      io: undefined,
-      memory: { process: Footprint.read() },
     };
     const report = {
       browser: host,

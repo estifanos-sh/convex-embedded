@@ -5,11 +5,9 @@ import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 import type { GenericId } from "convex/values";
 
-import { Footprint } from "./linear/footprint";
-import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
-import { Verdict } from "./verdict";
+import { Verdict, type Row } from "./verdict";
 import type { Deployment } from "../../../docs/spec/mutations/online.yaml";
 
 const seed = makeFunctionReference<"mutation">("notes:seed");
@@ -38,7 +36,7 @@ const shown = (entries: readonly Entry[]): string[] =>
 /**
  * The `unions` product check: a table declared by a union of objects (`linear/convex/entries.ts`),
  * end to end, with one device on the addon in this process against the private backend `run.ts
- * --venue backend` deployed the bench's application to.
+ * --race product` deployed the bench's application to.
  *
  * 1. `online`: the device posts an entry naming a note and one naming none, and voids one; the
  *    deployment replays each, and both hold the same three.
@@ -182,13 +180,8 @@ export class UnionsCheck {
     const row: Row = {
       browser: "node",
       scale,
-      subject: "embedded",
       workload: "unions",
-      phase: "once",
       ops: 6,
-      ms: ended - started,
-      io: undefined,
-      memory: { process: Footprint.read() },
     };
     const report = {
       browser: "node",

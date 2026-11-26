@@ -4,8 +4,7 @@ import { dirname, join } from "node:path";
 import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 
-import { Footprint } from "./linear/footprint";
-import type { Row } from "./linear/measure";
+import type { Row } from "./verdict";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import type { Manifest } from "../../../docs/spec/fields/disclosure.yaml";
@@ -42,7 +41,6 @@ export class CopiedCheck {
       console.error(`copied: stalled past its guard at ${stage}: ${JSON.stringify(failures)}`);
       process.exit(1);
     }, guardMs);
-    const started = performance.now();
     const run = crypto.randomUUID().slice(0, 8);
     const hosted = new ConvexHttpClient(url);
     const a = new Replica(join(stores, `copied-${run}`, "a.db"), url);
@@ -148,13 +146,8 @@ export class CopiedCheck {
     const row: Row = {
       browser: "node",
       scale,
-      subject: "embedded",
       workload: "copied",
-      phase: "once",
       ops: counts.answers,
-      ms: performance.now() - started,
-      io: undefined,
-      memory: { process: Footprint.read() },
     };
     const report = {
       browser: "node",

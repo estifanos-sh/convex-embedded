@@ -6,11 +6,9 @@ import { dirname, join } from "node:path";
 import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 
-import { Footprint } from "./linear/footprint";
-import type { Row } from "./linear/measure";
 import type { Setting } from "./search";
 import { BrowserReplica } from "./tabs/replica";
-import { Verdict } from "./verdict";
+import { Verdict, type Row } from "./verdict";
 import type { Handoff } from "../../../docs/spec/runtime/tabs.yaml";
 import type { Unpushed } from "../../../docs/spec/sync/auth/partitions.yaml";
 import type { Written } from "../../../docs/spec/storage/opfs.md";
@@ -236,7 +234,6 @@ export class ReloadCheck {
           ),
         ),
       ]);
-    const started = performance.now();
     const run = crypto.randomUUID().slice(0, 8);
     const hosted = new ConvexHttpClient(url);
     // A page a mutation keeps the seed under the deployment's write rate.
@@ -408,13 +405,8 @@ export class ReloadCheck {
     const row: Row = {
       browser: this.browser,
       scale,
-      subject: "embedded",
       workload: "reload",
-      phase: "once",
       ops: results.length,
-      ms: performance.now() - started,
-      io: undefined,
-      memory: { process: Footprint.read() },
     };
     const report = {
       browser: this.browser,

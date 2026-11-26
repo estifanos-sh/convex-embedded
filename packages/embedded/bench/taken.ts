@@ -3,8 +3,7 @@ import { dirname, join } from "node:path";
 
 import { makeFunctionReference } from "convex/server";
 
-import { Footprint } from "./linear/footprint";
-import type { Row } from "./linear/measure";
+import type { Row } from "./verdict";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { record } from "../src/lib/record";
@@ -46,7 +45,6 @@ export class TakenCheck {
       process.exit(1);
     }, guardMs);
     const failures: string[] = [];
-    const started = performance.now();
     const run = crypto.randomUUID().slice(0, 8);
     const watched = new Int32Array(new SharedArrayBuffer(4));
     const device = new Replica(join(stores, `taken-${run}`, "store.db"), url, {
@@ -104,13 +102,8 @@ export class TakenCheck {
     const row: Row = {
       browser: "node",
       scale,
-      subject: "embedded",
       workload: "taken",
-      phase: "once",
       ops: 3,
-      ms: performance.now() - started,
-      io: undefined,
-      memory: { process: Footprint.read() },
     };
     const report = {
       browser: "node",

@@ -4,11 +4,9 @@ import { dirname, join } from "node:path";
 import { makeFunctionReference } from "convex/server";
 import { ConvexError } from "convex/values";
 
-import { Footprint } from "./linear/footprint";
-import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
-import { Verdict } from "./verdict";
+import { Verdict, type Row } from "./verdict";
 
 const echo = makeFunctionReference<"action">("actions:echo");
 const refuse = makeFunctionReference<"action">("actions:refuse");
@@ -21,7 +19,7 @@ const LINGER_MS = 20_000;
 /**
  * The `actions` product check: the deployment's own actions a device calls, which its core sends
  * on the replication session as Convex's client does (`crates/kernel/src/hosted.rs`), against the
- * private backend `run.ts --venue backend` deployed the bench's application to.
+ * private backend `run.ts --race product` deployed the bench's application to.
  *
  * 1. `answered`: an action answers its value, and one handed a local id the device just inserted
  *    is sent once the insert maps it, carrying the hosted id the deployment validates.
@@ -153,13 +151,8 @@ export class ActionsCheck {
     const row: Row = {
       browser: "node",
       scale,
-      subject: "embedded",
       workload: "actions",
-      phase: "once",
       ops: 7,
-      ms: ended - started,
-      io: undefined,
-      memory: { process: Footprint.read() },
     };
     const report = {
       browser: "node",

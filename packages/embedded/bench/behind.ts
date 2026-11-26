@@ -7,12 +7,10 @@ import { makeFunctionReference } from "convex/server";
 import { record } from "../src/lib/record";
 import { Lineage } from "../src/component/sequenced/lineage";
 import { InsertsCheck } from "./inserts";
-import { Footprint } from "./linear/footprint";
-import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import { Marks } from "./marks";
 import type { Setting } from "./search";
-import { Verdict } from "./verdict";
+import { Verdict, type Row } from "./verdict";
 import type { Listed, Tail } from "../../../docs/spec/fields/log.yaml";
 
 const seed = makeFunctionReference<"mutation">("kinds:seed");
@@ -120,13 +118,8 @@ export class BehindCheck {
     const row: Row = {
       browser: "node",
       scale,
-      subject: "embedded",
       workload: "behind-limit",
-      phase: "once",
       ops: cases.length,
-      ms: 0,
-      io: undefined,
-      memory: { process: Footprint.read() },
     };
     for (const failure of failures) console.error(`check behind-limit: ${failure}`);
     const written = `${out}.backend.${scale}.behind-limit.json`;
@@ -262,13 +255,8 @@ export class BehindCheck {
     const row: Row = {
       browser: "node",
       scale,
-      subject: "embedded",
       workload: "behind",
-      phase: "once",
       ops: measured.reduce((sum, held) => sum + held.records, 0),
-      ms: measured.reduce((sum, held) => sum + held.ms, 0),
-      io: undefined,
-      memory: { process: Footprint.read() },
     };
     const report = {
       browser: "node",

@@ -9,13 +9,11 @@ import { Hex } from "../src/lib/digest";
 import { Reader } from "../src/lib/reader";
 import { record, text } from "../src/lib/record";
 import { readEntry } from "../src/lib/sealed";
-import { Footprint } from "./linear/footprint";
-import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import { Marks } from "./marks";
 import { Recorded } from "./recorded";
 import type { Setting } from "./search";
-import { Verdict } from "./verdict";
+import { Verdict, type Row } from "./verdict";
 import type {
   Call,
   Delivered,
@@ -1143,13 +1141,8 @@ export class SealedCheck {
     const row: Row = {
       browser: "node",
       scale,
-      subject: "embedded",
       workload: "sealed",
-      phase: "once",
       ops: scale,
-      ms: 0,
-      io: undefined,
-      memory: { process: Footprint.read() },
     };
     const report = {
       browser: "node",

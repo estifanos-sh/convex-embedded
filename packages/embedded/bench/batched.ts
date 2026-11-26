@@ -5,11 +5,9 @@ import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 
 import { record } from "../src/lib/record";
-import { Footprint } from "./linear/footprint";
-import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
-import { Verdict } from "./verdict";
+import { Verdict, type Row } from "./verdict";
 import type { Seated } from "../../../docs/spec/mutations/nested.yaml";
 
 const seed = makeFunctionReference<"mutation">("kinds:seed");
@@ -73,13 +71,8 @@ export class BatchedCheck {
     const row: Row = {
       browser: "node",
       scale,
-      subject: "embedded",
       workload: "batched",
-      phase: "once",
       ops: SIZES.reduce((sum, edits) => sum + edits, 0),
-      ms: ended - started,
-      io: undefined,
-      memory: { process: Footprint.read() },
     };
     const report = {
       browser: "node",

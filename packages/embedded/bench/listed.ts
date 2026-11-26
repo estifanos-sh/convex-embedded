@@ -6,8 +6,7 @@ import { makeFunctionReference } from "convex/server";
 import { convexToJson, type Value } from "convex/values";
 
 import { record } from "../src/lib/record";
-import { Footprint } from "./linear/footprint";
-import type { Row } from "./linear/measure";
+import type { Row } from "./verdict";
 import { Replica } from "./linear/replica";
 import { Marks } from "./marks";
 import { Frames } from "./touched";
@@ -126,7 +125,6 @@ export class ListedCheck {
       process.exit(1);
     }
     const marks = new Marks(`${out}.backend.functions.jsonl`);
-    const started = performance.now();
     const run = crypto.randomUUID().slice(0, 8);
     const hosted = new ConvexHttpClient(url);
     const bounded = async <T>(what: string, waited: Promise<T>): Promise<T | undefined> => {
@@ -308,13 +306,8 @@ export class ListedCheck {
     const row: Row = {
       browser: "node",
       scale,
-      subject: "embedded",
       workload: "listed",
-      phase: "once",
       ops: lists.length,
-      ms: performance.now() - started,
-      io: undefined,
-      memory: { process: Footprint.read() },
     };
     const result = {
       browser: "node",

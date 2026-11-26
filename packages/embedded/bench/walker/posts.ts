@@ -153,12 +153,7 @@ export class PostCost {
   static async lines(): Promise<{ lines: string[]; flat: boolean }> {
     const n = 1;
     const [small, large] = [await PostCost.measure(n), await PostCost.measure(10 * n)];
-    const keys = [...new Set([...small.keys(), ...large.keys()])].sort();
-    const lines = keys.map((key) => {
-      const at = small.get(key) ?? 0;
-      const atM = large.get(key) ?? 0;
-      return `gate ${JSON.stringify({ item: "B7", gate: `mutation ${key} (TS)`, unit: "messages a mutation", n, m: 10 * n, at, atM, bound: "report", pass: true })}`;
-    });
+    const lines: string[] = [];
     const total = (counts: Counts) => [...counts.values()].reduce((sum, at) => sum + at, 0);
     const [at, atM, most] = [total(small), total(large), 3];
     const pass = at <= most && atM <= most;

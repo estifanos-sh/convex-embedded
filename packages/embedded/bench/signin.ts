@@ -5,11 +5,9 @@ import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 
 import { SignIn } from "../../../demos/notes/lib/signin";
-import { Footprint } from "./linear/footprint";
-import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
-import { Verdict } from "./verdict";
+import { Verdict, type Row } from "./verdict";
 import type { Call } from "../../../docs/spec/queries/watches.yaml";
 
 const enroll = makeFunctionReference<"mutation">("signin:enroll");
@@ -50,7 +48,6 @@ export class SigninCheck {
       guardMs,
     );
     const failures: string[] = [];
-    const started = performance.now();
     const run = crypto.randomUUID().slice(0, 8);
     const hosted = new ConvexHttpClient(url);
     const device = new Replica(join(stores, `signin-${run}`, "store.db"), url);
@@ -116,13 +113,8 @@ export class SigninCheck {
     const row: Row = {
       browser: "node",
       scale,
-      subject: "embedded",
       workload: "signin",
-      phase: "once",
       ops: 1,
-      ms: performance.now() - started,
-      io: undefined,
-      memory: { process: Footprint.read() },
     };
     const report = {
       browser: "node",

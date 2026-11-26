@@ -6,8 +6,7 @@ import { ConvexClient, ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 import type { Value } from "convex/values";
 
-import { Footprint } from "./linear/footprint";
-import type { Row } from "./linear/measure";
+import type { Row } from "./verdict";
 import { Replica } from "./linear/replica";
 import { Wire } from "./linear/wire";
 import { Marks } from "./marks";
@@ -1085,13 +1084,8 @@ export class GapCheck {
     const row0: Row = {
       browser: "node",
       scale,
-      subject: "embedded",
       workload: "gap",
-      phase: "once",
       ops: ROUNDS,
-      ms: performance.now() - started,
-      io: undefined,
-      memory: { process: Footprint.read() },
     };
     const result = {
       browser: "node",

@@ -4,8 +4,7 @@ import { dirname } from "node:path";
 import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 
-import { Footprint } from "./linear/footprint";
-import type { Row } from "./linear/measure";
+import type { Row } from "./verdict";
 import { ResetCheck } from "./reset";
 import type { Rendered } from "../../../docs/spec/fields/log.yaml";
 
@@ -57,7 +56,6 @@ export class SearchHostedCheck {
       await hosted.mutation(edit, { id: row.id, ...change });
       await hosted.mutation(type, { id: note, ...change, plain: true });
     }
-    const typed = performance.now();
     const raced: string[] = [];
     const skip = { skipQueue: true };
     for (let round = 0; round < RACE; round += 1)
@@ -100,13 +98,8 @@ export class SearchHostedCheck {
     const measured: Row = {
       browser: "node",
       scale,
-      subject: "embedded",
       workload: "search-hosted",
-      phase: "once",
       ops: scale,
-      ms: typed - started,
-      io: undefined,
-      memory: { process: Footprint.read() },
     };
     const report = {
       browser: "node",

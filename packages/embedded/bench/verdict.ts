@@ -1,8 +1,14 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 
-import { Footprint } from "./linear/footprint";
-import type { Row } from "./linear/measure";
+/** What a product check's report names its run by. */
+export interface Row {
+  /** Where the check ran: a browser, or `node` for the Node addon. */
+  browser: string;
+  scale: number;
+  workload: string;
+  ops: number;
+}
 
 /**
  * A product check's red when it cannot finish: the report it owes, written in place of the one its
@@ -32,13 +38,8 @@ export class Verdict {
       const row: Row = {
         browser: this.host,
         scale: this.scale,
-        subject: "embedded",
         workload: this.workload,
-        phase: "once",
         ops: 0,
-        ms: 0,
-        io: undefined,
-        memory: { process: Footprint.read() },
       };
       const path = `${this.out}.backend.${this.scale}.${this.workload}.json`;
       mkdirSync(dirname(path), { recursive: true });

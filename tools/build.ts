@@ -1,6 +1,5 @@
 // Builds a shipped Rust artifact and proves it was built as its profile says: the browser module
-// (`wasm`), the Node addon (`native`), the module the browser benches load (`bench`), the
-// mobile libraries (`mobile`), QuickJS-ng's pack compiler and the gate runner (`runtime`), the
+// (`wasm`), the Node addon (`native`), the mobile libraries (`mobile`), QuickJS-ng's pack compiler and the gate runner (`runtime`), the
 // pack compiler for linux-x64-gnu built in Docker (`linux`), or
 // everything `npm pack` ships (`all`). Cargo can silently drop a
 // profile setting (it dropped `lto` while the root crate also had an `rlib` crate type), so each
@@ -596,49 +595,6 @@ const clippyWasm = async (): Promise<void> => {
     ],
     { env: wasiEnv(await wasiSdk()) },
   );
-};
-
-/**
- * The browser benches' module (`crates/bench`: the log-structured engine's C ABI), through the
- * shipped browser module's pipeline.
- */
-const bench = (): string => {
-  const name = "release-wasm";
-  const target = join(TARGET, name);
-  const log = cargo(
-    "wasm-bench",
-    [
-      "rustc",
-      "-p",
-      "bench",
-      "--lib",
-      "--verbose",
-      "--crate-type",
-      "cdylib",
-      "--profile",
-      name,
-      "--target",
-      "wasm32-unknown-unknown",
-      "--locked",
-      // The engine's own opt-level override leaves its root unit with cargo's default strip, so
-      // the profile's is passed to the root rustc again.
-      "--",
-      "-C",
-      "strip=symbols",
-    ],
-    { CARGO_TARGET_DIR: target, RUSTC: rustc(), ...BUILD_STD },
-  );
-  const settings = profile(name);
-  const overrides = (settings.package ?? {}) as Record<string, Settings>;
-  delete settings.package;
-  delete settings.strip;
-  // The root is one of the profile's overridden packages, which cargo builds by its override and
-  // strips of debuginfo alone; no other one is in its graph.
-  verify(log, "bench", "bench", { ...settings, ...overrides.bench }, "optimize_for_size");
-  const artifact = join(PACKAGE, "dist/bench/bench.wasm");
-  place(join(target, `wasm32-unknown-unknown/${name}/bench.wasm`), artifact);
-  wasmOpt(artifact);
-  return artifact;
 };
 
 const RUNTIME_PROFILE = "release-native";
@@ -1563,7 +1519,6 @@ const built = (artifact: string): void => {
 const USAGE = `usage: node tools/build.ts <artifact>
   wasm [--names|--heap]  the browser module into dist/wasm (--names, --heap: target/names, target/heap; never packed)
   native [--heap]        the Node addon into dist/native/<target> (--heap: target/heap/native)
-  bench                  the browser benches' module (the LSM engine), into dist/bench
   hosts                  type-check the Swift and Kotlin libraries (swiftc, gradle compileDebugKotlin)
   mobile <ios|android|eas|verify|verify:ios|verify:android> [--prepare] [--dry-run]
          [--release <version> <dir>]
@@ -1601,7 +1556,6 @@ try {
   else if (artifact === "packer") built(packer());
   else if (artifact === "linux") built(linux());
   else if (artifact === "icu") built(icuData());
-  else if (artifact === "bench") built(bench());
   else if (artifact === "runtime") {
     const at = rest.indexOf("--rows");
     const only = at >= 0 ? (rest[at + 1] ?? "").split(",").filter((prefix) => prefix !== "") : [];

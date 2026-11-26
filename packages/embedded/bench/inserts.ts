@@ -6,12 +6,10 @@ import { makeFunctionReference } from "convex/server";
 
 import { record, text } from "../src/lib/record";
 import { Calls } from "./linear/convex/calls";
-import { Footprint } from "./linear/footprint";
 import { Marks } from "./marks";
-import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
-import { Verdict } from "./verdict";
+import { Verdict, type Row } from "./verdict";
 import type { Born, Tail } from "../../../docs/spec/fields/log.yaml";
 import type { Ahead } from "../../../docs/spec/runtime/limits/transactions.yaml";
 import type { Calls as CallsLaw } from "../../../docs/spec/mutations/replay.yaml";
@@ -371,13 +369,8 @@ export class InsertsCheck {
     const row: Row = {
       browser: "node",
       scale,
-      subject: "embedded",
       workload: "inserts",
-      phase: "once",
       ops: small.inserts + large.inserts,
-      ms: small.ms + large.ms,
-      io: undefined,
-      memory: { process: Footprint.read() },
     };
     const report = {
       browser: "node",

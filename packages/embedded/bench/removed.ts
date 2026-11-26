@@ -7,11 +7,9 @@ import { ConvexError, type GenericId, type Value } from "convex/values";
 
 import { EmbeddedError } from "../src/lib/error";
 import { canonicalJson } from "../src/lib/hash";
-import { Footprint } from "./linear/footprint";
-import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
-import { Verdict } from "./verdict";
+import { Verdict, type Row } from "./verdict";
 import type { Faithful, Removed } from "../../../docs/spec/fields/log.yaml";
 
 const insert = makeFunctionReference<"mutation">("borns:insert");
@@ -257,13 +255,8 @@ export class RemovedCheck {
     const verdictRow: Row = {
       browser: "node",
       scale,
-      subject: "embedded",
       workload: "removed",
-      phase: "once",
       ops: 0,
-      ms: performance.now() - started,
-      io: undefined,
-      memory: { process: Footprint.read() },
     };
     const report = {
       browser: "node",

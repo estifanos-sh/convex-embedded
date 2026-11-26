@@ -7,11 +7,9 @@ import { ConvexError, convexToJson, type Value } from "convex/values";
 
 import { DocumentSize } from "../src/lib/size";
 import { LIMITS } from "../src/lib/limits";
-import { Footprint } from "./linear/footprint";
-import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
-import { Verdict } from "./verdict";
+import { Verdict, type Row } from "./verdict";
 import type { Bounded } from "../../../docs/spec/fields/log.yaml";
 
 const seed = makeFunctionReference<"mutation">("parts:seed");
@@ -32,7 +30,7 @@ type Parts = { doc: { items?: { n: number[] }[] } };
 
 /**
  * The `parts` product check: a list field grown toward a value past 1 MiB while its JSON stays
- * inside the field bounds (`fits`), against the private backend `run.ts --venue backend` deployed
+ * inside the field bounds (`fits`), against the private backend `run.ts --race product` deployed
  * the bench's application to. The deployment appends `WRITES` runs of items through a replicated
  * mutation run by no device; each places in its own transaction, and the write whose value would
  * pass 1 MiB is refused `limitExceeded`, writing nothing ({@link Bounded}), the appends after it
@@ -117,13 +115,8 @@ export class PartsCheck {
     const row: Row = {
       browser: "node",
       scale,
-      subject: "embedded",
       workload: "parts",
-      phase: "once",
       ops: WRITES,
-      ms: ended - started,
-      io: undefined,
-      memory: { process: Footprint.read() },
     };
     const report = {
       browser: "node",

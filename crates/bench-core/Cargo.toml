@@ -13,7 +13,6 @@ bench-driver = { workspace = true, features = ["device"] }
 bench-store = { workspace = true, features = ["device"] }
 bench-trace = { workspace = true }
 binding = { workspace = true }
-heap = { workspace = true }
 host = { workspace = true, features = ["abi-c"] }
 kernel = { workspace = true, features = ["bench"] }
 pack = { workspace = true }

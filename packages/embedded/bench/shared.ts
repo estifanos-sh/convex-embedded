@@ -6,11 +6,9 @@ import { makeFunctionReference } from "convex/server";
 
 import { Session, type SessionState } from "../src/peer/session";
 import { record } from "../src/lib/record";
-import { Footprint } from "./linear/footprint";
-import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
-import { Verdict } from "./verdict";
+import { Verdict, type Row } from "./verdict";
 import type { Members, Placed, Return } from "../../../docs/spec/sync/peers.yaml";
 
 const signUp = makeFunctionReference<"mutation">("accounts:signUpWithUsernamePassword");
@@ -112,7 +110,6 @@ export class SharedCheck {
       guardMs,
     );
     const failures: string[] = [];
-    const started = performance.now();
     const run = crypto.randomUUID().slice(0, 8);
     const username = `shared-${run}`;
     const password = `correct-horse-${crypto.randomUUID()}`;
@@ -287,13 +284,8 @@ export class SharedCheck {
     const row: Row = {
       browser: "node",
       scale,
-      subject: "embedded",
       workload: name,
-      phase: "once",
       ops: 2 * operations,
-      ms: performance.now() - started,
-      io: undefined,
-      memory: { process: Footprint.read() },
     };
     const report = {
       browser: "node",

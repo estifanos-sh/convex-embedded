@@ -13,11 +13,9 @@ import { record, text } from "../src/lib/record";
 import { type Anchor, type Kind, type Member, type Op, writeEntry } from "../src/lib/sealed";
 import { Writer } from "../src/lib/writer";
 import { Calls } from "./linear/convex/calls";
-import { Footprint } from "./linear/footprint";
-import type { Row } from "./linear/measure";
 import { Marks } from "./marks";
 import type { Setting } from "./search";
-import { Verdict } from "./verdict";
+import { Verdict, type Row } from "./verdict";
 import type {
   Added,
   Appended,
@@ -1167,13 +1165,8 @@ export class KeyringsCheck {
     const row: Row = {
       browser: "node",
       scale,
-      subject: "embedded",
       workload: "keyrings",
-      phase: "once",
       ops: 0,
-      ms: 0,
-      io: undefined,
-      memory: { process: Footprint.read() },
     };
     const report = {
       browser: "node",

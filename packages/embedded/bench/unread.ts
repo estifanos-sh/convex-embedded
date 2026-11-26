@@ -6,12 +6,10 @@ import { makeFunctionReference, type FunctionReference } from "convex/server";
 import type { GenericId } from "convex/values";
 
 import { EmbeddedError } from "../src/lib/error";
-import { Footprint } from "./linear/footprint";
 import * as files from "./linear/local/files";
-import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
-import { Verdict } from "./verdict";
+import { Verdict, type Row } from "./verdict";
 import type { Absent, Forwarded } from "../../../docs/spec/fields/disclosure.yaml";
 import type { Settled } from "../../../docs/spec/fields/log.yaml";
 
@@ -33,7 +31,7 @@ const REWRITES = 3;
 
 /**
  * The `unread` product check: a field at seq 0 that a hosted write
- * then starts, against the private backend `run.ts --venue backend` deployed the bench's
+ * then starts, against the private backend `run.ts --race product` deployed the bench's
  * application to. One device (on the addon, in this process) holds hosted notes through a query
  * that reads only their rich text, so their plain text, which no write has started, is disclosed
  * at seq 0 and held empty.
@@ -433,13 +431,8 @@ export class UnreadCheck {
     const row: Row = {
       browser: "node",
       scale,
-      subject: "embedded",
       workload: "unread",
-      phase: "once",
       ops: 1,
-      ms: ended - started,
-      io: undefined,
-      memory: { process: Footprint.read() },
     };
     const report = {
       browser: "node",

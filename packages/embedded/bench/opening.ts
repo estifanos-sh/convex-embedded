@@ -3,11 +3,9 @@ import { dirname, join } from "node:path";
 
 import { makeFunctionReference } from "convex/server";
 
-import { Footprint } from "./linear/footprint";
-import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
-import { Verdict } from "./verdict";
+import { Verdict, type Row } from "./verdict";
 import type { Settled, Writer } from "../../../docs/spec/queries/watches.yaml";
 
 const bulk = makeFunctionReference<"mutation">("reads:bulk");
@@ -32,7 +30,6 @@ export class OpeningCheck {
       () => verdict.fail("the opening check stalled past its guard"),
       guardMs,
     );
-    const started = performance.now();
     const run = crypto.randomUUID().slice(0, 8);
     const device = new Replica(join(stores, `opening-${run}`, "store.db"), url);
     await device.open(true);
@@ -75,13 +72,8 @@ export class OpeningCheck {
     const row: Row = {
       browser: "node",
       scale,
-      subject: "embedded",
       workload: "opening",
-      phase: "once",
       ops: keystrokes,
-      ms: performance.now() - started,
-      io: undefined,
-      memory: { process: Footprint.read() },
     };
     const report = {
       browser: "node",

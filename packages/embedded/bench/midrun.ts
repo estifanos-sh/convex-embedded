@@ -5,11 +5,9 @@ import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 import type { GenericId } from "convex/values";
 
-import { Footprint } from "./linear/footprint";
-import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
-import { Verdict } from "./verdict";
+import { Verdict, type Row } from "./verdict";
 import type { Unplaced } from "../../../docs/spec/fields/log.yaml";
 
 const seed = makeFunctionReference<"mutation">("notes:seed");
@@ -181,13 +179,8 @@ export class MidrunCheck {
     const row: Row = {
       browser: "node",
       scale,
-      subject: "embedded",
       workload: "midrun",
-      phase: "once",
       ops: Object.keys(cases).length,
-      ms: ended - started,
-      io: undefined,
-      memory: { process: Footprint.read() },
     };
     const heads = Object.values(cases).reduce((sum, held) => sum + held.heads, 0);
     const records = Object.values(cases).reduce((sum, { keystrokes }) => sum + keystrokes, 0);

@@ -5,11 +5,9 @@ import { makeFunctionReference } from "convex/server";
 
 import { Queries, type QuerySource } from "../src/client/queries";
 import { Transition as Turn } from "../src/lib/transition";
-import { Footprint } from "./linear/footprint";
-import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
-import { Verdict } from "./verdict";
+import { Verdict, type Row } from "./verdict";
 import type { Transition } from "../../../docs/spec/queries/watches.yaml";
 
 const store = makeFunctionReference<"mutation">("attachments:store");
@@ -54,7 +52,6 @@ export class SwappedCheck {
       guardMs,
     );
     const failures: string[] = [];
-    const started = performance.now();
     const run = crypto.randomUUID().slice(0, 8);
     const bounded = async <T>(waited: Promise<T>, what: string): Promise<T | undefined> => {
       let timer: ReturnType<typeof setTimeout> | undefined;
@@ -139,13 +136,8 @@ export class SwappedCheck {
     const row: Row = {
       browser: "node",
       scale,
-      subject: "embedded",
       workload: "swapped",
-      phase: "once",
       ops: FILES,
-      ms: performance.now() - started,
-      io: undefined,
-      memory: { process: Footprint.read() },
     };
     if (out !== undefined) {
       const at = `${out}.backend.${scale}.swapped.json`;

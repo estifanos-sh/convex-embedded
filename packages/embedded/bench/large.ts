@@ -7,11 +7,9 @@ import { ConvexError } from "convex/values";
 import type { GenericId } from "convex/values";
 
 import { EmbeddedError } from "../src/lib/error";
-import { Footprint } from "./linear/footprint";
-import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
-import { Verdict } from "./verdict";
+import { Verdict, type Row } from "./verdict";
 import type { Bounded } from "../../../docs/spec/fields/log.yaml";
 import type { Unreturned } from "../../../docs/spec/sync/pages.yaml";
 
@@ -152,13 +150,8 @@ export class LargeCheck {
     const row: Row = {
       browser: "node",
       scale,
-      subject: "embedded",
       workload: "large",
-      phase: "once",
       ops: 4,
-      ms: ended - started,
-      io: undefined,
-      memory: { process: Footprint.read() },
     };
     const report = {
       browser: "node",

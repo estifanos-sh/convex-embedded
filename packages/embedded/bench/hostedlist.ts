@@ -5,10 +5,8 @@ import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 import { ConvexError } from "convex/values";
 
-import { Footprint } from "./linear/footprint";
-import type { Row } from "./linear/measure";
 import type { Setting } from "./search";
-import { Verdict } from "./verdict";
+import { Verdict, type Row } from "./verdict";
 import type { Write } from "../../../docs/spec/fields/hosted.yaml";
 import type { Items } from "../../../docs/spec/runtime/limits/fields.yaml";
 import type { Lookup, Unhosted } from "../../../docs/spec/fields/lineage.yaml";
@@ -39,7 +37,7 @@ const FILLS = [
 
 /**
  * The `hosted-list` product check: {@link Write}, a hosted write appending to a large list, on the
- * kinds row's nested list against the private backend `run.ts --venue backend` deployed the bench's
+ * kinds row's nested list against the private backend `run.ts --race product` deployed the bench's
  * application to. A client's direct call grows the list to each of `SIZES`, then appends `APPEND`
  * items, the timed write; the last ends on 8,192 items, the most an array holds. Each write must
  * be applied within the deployment's limits, which a mutation past its execution time is not. Then
@@ -100,13 +98,8 @@ export class HostedListCheck {
       rows.push({
         browser: "node",
         scale: size,
-        subject: "embedded",
         workload: "hosted-list",
-        phase: "once",
         ops: 1,
-        ms,
-        io: undefined,
-        memory: { process: Footprint.read() },
       });
     }
     for (const sized of FILLS) {
@@ -123,13 +116,8 @@ export class HostedListCheck {
       rows.push({
         browser: "node",
         scale: sized.list + sized.tree,
-        subject: "embedded",
         workload: `hosted-list fill ${sized.list === 0 ? "tree" : "list"}`,
-        phase: "once",
         ops: 1,
-        ms,
-        io: undefined,
-        memory: { process: Footprint.read() },
       });
     }
     stage = "seed a paper of 8,192 blocks";
@@ -155,13 +143,8 @@ export class HostedListCheck {
       rows.push({
         browser: "node",
         scale: ids.length,
-        subject: "embedded",
         workload: "hosted-list reorder ids",
-        phase: "once",
         ops: 1,
-        ms,
-        io: undefined,
-        memory: { process: Footprint.read() },
       });
       stage = `reverse ${ids.length} block ids`;
       try {

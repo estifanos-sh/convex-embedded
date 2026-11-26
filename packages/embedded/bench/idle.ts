@@ -4,11 +4,9 @@ import { dirname, join } from "node:path";
 import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 
-import { Footprint } from "./linear/footprint";
-import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
-import { Verdict } from "./verdict";
+import { Verdict, type Row } from "./verdict";
 import type { CatchUp, Watch } from "../../../docs/spec/sync/pages.yaml";
 import type { Idle, Own, Scope } from "../../../docs/spec/sync/status.yaml";
 
@@ -107,7 +105,6 @@ export class IdleCheck {
       guardMs,
     );
     const failures: string[] = [];
-    const started = performance.now();
     const run = crypto.randomUUID().slice(0, 8);
     const settles = (waited: Promise<void>) =>
       Promise.race([
@@ -242,13 +239,8 @@ export class IdleCheck {
     const row: Row = {
       browser: "node",
       scale,
-      subject: "embedded",
       workload: "idle",
-      phase: "once",
       ops: changes,
-      ms: performance.now() - started,
-      io: undefined,
-      memory: { process: Footprint.read() },
     };
     const report = {
       browser: "node",

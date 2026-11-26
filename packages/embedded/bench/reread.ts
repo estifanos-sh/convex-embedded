@@ -4,13 +4,11 @@ import { dirname, join } from "node:path";
 import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 
-import { Footprint } from "./linear/footprint";
-import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import { Hop } from "./reload";
 import { record } from "./runner/json.ts";
 import type { Setting } from "./search";
-import { Verdict } from "./verdict";
+import { Verdict, type Row } from "./verdict";
 import type { Settled } from "../../../docs/spec/queries/watches.yaml";
 import type { Held, Watch } from "../../../docs/spec/sync/pages.yaml";
 import type { Scope } from "../../../docs/spec/sync/status.yaml";
@@ -52,7 +50,6 @@ export class RereadCheck {
       guardMs,
     );
     const failures: string[] = [];
-    const started = performance.now();
     const run = crypto.randomUUID().slice(0, 8);
     const path = join(stores, `reread-${run}`, "store.db");
     const args = { run, lo: 0, hi: 1 };
@@ -166,13 +163,8 @@ export class RereadCheck {
     const row: Row = {
       browser: "node",
       scale,
-      subject: "embedded",
       workload: "reread",
-      phase: "once",
       ops: Object.keys(answers).length,
-      ms: performance.now() - started,
-      io: undefined,
-      memory: { process: Footprint.read() },
     };
     const report = {
       browser: "node",

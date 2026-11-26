@@ -61,8 +61,7 @@
     "packages/embedded/bench/linear/local/*.ts",
     "crates/runtime/gate/convex/*.ts",
     "packages/embedded/src/runtime/root.ts",
-    "packages/embedded/src/component/local.ts",
-    "packages/embedded/bench/compat/react.ts"
+    "packages/embedded/src/component/local.ts"
   ],
   "dynamicallyLoaded": [
     "packages/embedded/src/node/worker.ts",

@@ -4,11 +4,9 @@ import { dirname, join } from "node:path";
 import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 
-import { Footprint } from "./linear/footprint";
-import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
-import { Verdict } from "./verdict";
+import { Verdict, type Row } from "./verdict";
 import type { Diff } from "../../../docs/spec/fields/kinds.yaml";
 import type { Archive as ArchiveLaw } from "../../../docs/spec/mutations/revisions.yaml";
 import type { Staged } from "../../../docs/spec/storage/ids.md";
@@ -201,13 +199,8 @@ export class PlainCheck {
     const row: Row = {
       browser: "node",
       scale,
-      subject: "embedded",
       workload: "plain",
-      phase: "once",
       ops: Object.keys(stages).length,
-      ms: ended - started,
-      io: undefined,
-      memory: { process: Footprint.read() },
     };
     const report = {
       browser: "node",

@@ -4,13 +4,11 @@ import { dirname, join } from "node:path";
 import { ConvexClient, ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 
-import { Footprint } from "./linear/footprint";
-import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import { FOREIGN } from "./linear/tamper";
 import { ResetCheck } from "./reset";
 import type { Setting } from "./search";
-import { Verdict } from "./verdict";
+import { Verdict, type Row } from "./verdict";
 import type { Plain } from "../../../docs/spec/fields/kinds.yaml";
 import type { Held } from "../../../docs/spec/sync/pages.yaml";
 import type { Idle } from "../../../docs/spec/sync/status.yaml";
@@ -32,7 +30,7 @@ const FIELDS = ["children", "nested"] as const;
  * The `spread` product check: a document field reads exactly the object its declaration holds
  * ({@link Plain}), so a handler that spreads it back into a patch, as the notes demo's `rewritten`
  * does, writes a value its own validator takes. Two devices on the addon against the private
- * backend `run.ts --venue backend` deployed the bench's application to (`linear/convex/spreads.ts`):
+ * backend `run.ts --race product` deployed the bench's application to (`linear/convex/spreads.ts`):
  * each holding the rows as a screen showing them does ({@link Held}), the first seeds a block with
  * a child, places another child from a device action as the demo places an image, and types into
  * every row, online, settled and offline; the second, a store opened afresh, types once it holds
@@ -76,7 +74,6 @@ export class SpreadCheck {
       guardMs,
     );
     const failures: string[] = [];
-    const started = performance.now();
     const run = crypto.randomUUID().slice(0, 8);
     await ResetCheck.fresh();
     const hosted = new ConvexHttpClient(url);
@@ -270,13 +267,8 @@ export class SpreadCheck {
     const row: Row = {
       browser: "node",
       scale,
-      subject: "embedded",
       workload: "spread",
-      phase: "once",
       ops: writes,
-      ms: performance.now() - started,
-      io: undefined,
-      memory: { process: Footprint.read() },
     };
     const report = {
       browser: "node",

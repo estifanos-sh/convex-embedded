@@ -8,12 +8,10 @@ import type { GenericId, Value } from "convex/values";
 import { LIMITS } from "../src/lib/limits";
 import { record } from "../src/lib/record";
 import { Calls } from "./linear/convex/calls";
-import { Footprint } from "./linear/footprint";
 import { Marks } from "./marks";
-import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
-import { Verdict } from "./verdict";
+import { Verdict, type Row } from "./verdict";
 import type { Snapshot } from "../../../docs/spec/fields/log.yaml";
 import type { Seated, Serial } from "../../../docs/spec/mutations/nested.yaml";
 import type { Made, Stored } from "../../../docs/spec/mutations/revisions.yaml";
@@ -45,7 +43,7 @@ function nest(levels: number, tag: string): Value {
 }
 
 /**
- * The `joined` product check, against the private backend `run.ts --venue backend` deployed the
+ * The `joined` product check, against the private backend `run.ts --race product` deployed the
  * bench's application to, with one device on the addon in this process:
  *
  * 1. `got`: the documents the push of a record whose run reads a row it names by `get` before
@@ -286,13 +284,8 @@ export class JoinedCheck {
     const row: Row = {
       browser: "node",
       scale,
-      subject: "embedded",
       workload: "joined",
-      phase: "once",
       ops: 10,
-      ms: ended - started,
-      io: undefined,
-      memory: { process: Footprint.read() },
     };
     const report = {
       browser: "node",

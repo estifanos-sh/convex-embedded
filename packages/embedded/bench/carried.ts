@@ -6,11 +6,9 @@ import { makeFunctionReference } from "convex/server";
 import { convexToJson } from "convex/values";
 import type { Page } from "playwright";
 
-import { Footprint } from "./linear/footprint";
-import type { Row } from "./linear/measure";
 import type { Setting } from "./search";
 import { BrowserReplica } from "./tabs/replica";
-import { Verdict } from "./verdict";
+import { Verdict, type Row } from "./verdict";
 import type { Stranded, Suspended } from "../../../docs/spec/runtime/tabs.yaml";
 import type { Depart } from "../../../docs/spec/storage/opfs.md";
 
@@ -594,7 +592,6 @@ export class CarriedCheck {
       () => verdict.fail("the carried check stalled past its guard"),
       guardMs,
     );
-    const started = performance.now();
     const lefts: Left[] = [];
     for (const [n, role, warm] of LEFTS) {
       const left = await this.left(n, role, warm);
@@ -627,13 +624,8 @@ export class CarriedCheck {
     const row: Row = {
       browser: this.browser,
       scale,
-      subject: "embedded",
       workload: "carried",
-      phase: "once",
       ops: trials.length,
-      ms: performance.now() - started,
-      io: undefined,
-      memory: { process: Footprint.read() },
     };
     if (out !== undefined) {
       const path = `${out}.backend.${scale}.carried.json`;

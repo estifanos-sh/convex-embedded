@@ -32,7 +32,6 @@ incremental: counted rows do not depend on codegen units) by `packages/embedded/
 | `crates/bench-merge`  | `merge`: the chunk core's and the fold's laws, their TypeScript ports' parity; `scale engine`                   | `node packages/embedded/bench/run.ts --race merge`  |
 | `crates/bench-peer`   | `endpoint`, `book`: the stock iroh peers and `iroh-relay` the `nearby` check runs the vendored endpoint against | `node packages/embedded/bench/run.ts --race nearby` |
 | `crates/bench-gate`   | `gate`: the compatibility gate's engine runner over a stub core                                                 | `packages/embedded/bench/compat/gate.ts`            |
-| `crates/bench`        | the browser benches' module: the `lsm` entry points for WebAssembly                                             | `node tools/build.ts bench`                         |
 | `crates/derive`       | frame bytes, `records.txt` samples, digest fixtures and bytecode for the contract derivations                   | `tools/contract/contract.ts`                        |
 
 `crates/bench-store` and `crates/bench-driver` are also libraries: the driver's gates stand on the

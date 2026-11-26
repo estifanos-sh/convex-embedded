@@ -5,13 +5,11 @@ import { ConvexClient, ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 
 import { WARNING } from "../src/component/meter";
-import { Footprint } from "./linear/footprint";
-import type { Row } from "./linear/measure";
 import { FOREIGN } from "./linear/tamper";
 import { Marks } from "./marks";
 import { ResetCheck } from "./reset";
 import type { Setting } from "./search";
-import { Verdict } from "./verdict";
+import { Verdict, type Row } from "./verdict";
 import type { Cost, Kept as KeptLaw, Slices } from "../../../docs/spec/sync/reset.md";
 
 const create = makeFunctionReference<"mutation">("papers:create");
@@ -169,13 +167,8 @@ export class RestoreCheck {
     const row: Row = {
       browser: "node",
       scale,
-      subject: "embedded",
       workload: "restore",
-      phase: "once",
       ops: large.slices,
-      ms: 0,
-      io: undefined,
-      memory: { process: Footprint.read() },
     };
     const report = {
       browser: "node",

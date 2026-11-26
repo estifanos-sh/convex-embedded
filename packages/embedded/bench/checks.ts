@@ -9,8 +9,6 @@ import { makeFunctionReference, type FunctionReference } from "convex/server";
 import type { GenericId } from "convex/values";
 
 import { record } from "../src/lib/record";
-import { Footprint } from "./linear/footprint";
-import type { Row } from "./linear/measure";
 import { Replica, type ReplicaPort } from "./linear/replica";
 import { GoneCheck } from "./gone";
 import { LostTrace } from "./lost";
@@ -108,7 +106,7 @@ import { SharingCheck } from "./sharing";
 import { Device } from "./device";
 import { BrowserReplica, type Ending, type Promotion, Stranded } from "./tabs/replica";
 import { WrittenCheck } from "./written";
-import { Verdict } from "./verdict";
+import { Verdict, type Row } from "./verdict";
 import type { Start } from "../../../docs/spec/runtime/thread.yaml";
 import type {
   Call,
@@ -145,7 +143,7 @@ import type { Rendered } from "../../../docs/spec/fields/lineage.yaml";
 
 /**
  * The product checks: the product's own replication under the workloads the rebuild is held to,
- * against the private backend `run.ts --venue backend` deployed the bench's application to.
+ * against the private backend `run.ts --race product` deployed the bench's application to.
  * Each device is a process of its own on the addon, as real devices are, typing replicated
  * mutations of the bench's application (`linear/convex/notes.ts`, `kinds.ts`) into notes already
  * holding as many characters as the scale names.
@@ -2272,13 +2270,8 @@ async function parent(): Promise<void> {
   const row: Row = {
     browser: host,
     scale,
-    subject: "embedded",
     workload,
-    phase: "once",
     ops: keystrokes,
-    ms: ended - started,
-    io: undefined,
-    memory: { process: Footprint.read() },
   };
   const report = {
     browser: host,

@@ -10,14 +10,12 @@ import { ConvexError } from "convex/values";
 import { Lineage } from "../src/component/sequenced/lineage";
 import { CURRENT_WIRE_CONTRACT_ID } from "../src/contract/wire";
 import { record, text } from "../src/lib/record";
-import { Footprint } from "./linear/footprint";
-import type { Row as Measured } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Instruments } from "./linear/threaded";
 import { FOREIGN } from "./linear/tamper";
 import { Marks } from "./marks";
 import type { Setting } from "./search";
-import { Verdict } from "./verdict";
+import { Verdict, type Row as Measured } from "./verdict";
 import type {
   Begin,
   Cleared,
@@ -266,7 +264,6 @@ export class ResetCheck {
     if (out === undefined) verdict.fail("the reset check reads the function log beside its report");
     const marks = new Marks(`${out}.backend.functions.jsonl`);
     await ResetCheck.fresh();
-    const started = performance.now();
     const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
     const failures: string[] = [];
     const hosted = new ConvexHttpClient(url);
@@ -474,7 +471,6 @@ export class ResetCheck {
     const after = await reader.until<Kinds[]>(rows, { run }, (answer) => answer.length === ROWS);
     unwatch();
     const detectLate = await reader.tamper(null);
-    const resetMs = Math.round(performance.now() - started);
     const afterHosted = (await hosted.query(rows, { run })) as Kinds[];
     const searchedAfter = ((await hosted.query(titleSearch, { run, query: WORD })) as Json[])
       .length;
@@ -944,13 +940,8 @@ export class ResetCheck {
     const row: Measured = {
       browser: "node",
       scale,
-      subject: "embedded",
       workload: "reset",
-      phase: "once",
       ops: detected.length,
-      ms: resetMs,
-      io: undefined,
-      memory: { process: Footprint.read() },
     };
     const report = {
       browser: "node",

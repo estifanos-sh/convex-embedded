@@ -5,8 +5,7 @@ import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 import type { GenericId, Value } from "convex/values";
 
-import { Footprint } from "./linear/footprint";
-import type { Row } from "./linear/measure";
+import type { Row } from "./verdict";
 import { Replica } from "./linear/replica";
 import { ListedCheck } from "./listed";
 import { Marks } from "./marks";
@@ -68,7 +67,6 @@ export class LazyCheck {
       process.exit(1);
     }
     const marks = new Marks(`${out}.backend.functions.jsonl`);
-    const started = performance.now();
     const run = crypto.randomUUID().slice(0, 8);
     const hosted = new ConvexHttpClient(url);
     const bounded = async <T>(what: string, waited: Promise<T>): Promise<T | undefined> => {
@@ -198,13 +196,8 @@ export class LazyCheck {
     const row: Row = {
       browser: "node",
       scale,
-      subject: "embedded",
       workload: "lazy",
-      phase: "once",
       ops: lists.length,
-      ms: performance.now() - started,
-      io: undefined,
-      memory: { process: Footprint.read() },
     };
     const result = {
       browser: "node",

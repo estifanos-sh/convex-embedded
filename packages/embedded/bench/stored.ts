@@ -11,13 +11,11 @@ import { Minted } from "../src/lib/minted";
 import { record, text } from "../src/lib/record";
 import { Walk } from "../src/schema/id";
 import schema from "./linear/convex/schema";
-import { Footprint } from "./linear/footprint";
 import * as files from "./linear/local/files";
 import * as jobs from "./linear/local/jobs";
-import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
-import { Verdict } from "./verdict";
+import { Verdict, type Row } from "./verdict";
 import type { Release, Unreturned } from "../../../docs/spec/sync/pages.yaml";
 import type { States } from "../../../docs/spec/sync/status.yaml";
 import type { Pending } from "../../../docs/spec/files/reads.yaml";
@@ -108,7 +106,7 @@ type Folder = {
 /**
  * The `stored` product check: {@link StoredRule} for `ctx.storage.store` and
  * `ctx.storage.get` in a replicated mutation (convex 1.48). One device on the addon, its network
- * cut and raised, against the private backend `run.ts --venue backend` deployed the bench's
+ * cut and raised, against the private backend `run.ts --race product` deployed the bench's
  * application to (`linear/convex/attachments.ts`).
  *
  * 1. `online`: the device, holding `attachments:list` of the run, stores file 0 in `attachments:store`.
@@ -180,7 +178,6 @@ export class StoredCheck {
       guardMs,
     );
     const failures: string[] = [];
-    const started = performance.now();
     const run = crypto.randomUUID().slice(0, 8);
     const hosted = new ConvexHttpClient(url);
     const posted: number[] = [];
@@ -977,13 +974,8 @@ export class StoredCheck {
     const row: Row = {
       browser: "node",
       scale,
-      subject: "embedded",
       workload: "stored",
-      phase: "once",
       ops: FILES.length,
-      ms: performance.now() - started,
-      io: undefined,
-      memory: { process: Footprint.read() },
     };
     const report = {
       browser: "node",

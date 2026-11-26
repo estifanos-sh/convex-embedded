@@ -76,7 +76,7 @@ type Page = { page: { n: number; title?: string }[]; isDone: boolean; continueCu
 
 /**
  * The page-protocol counts: what a held paged query and a store holding many pages cost on the
- * wire, against the private backend `run.ts --venue backend` deployed the bench's application to,
+ * wire, against the private backend `run.ts --race product` deployed the bench's application to,
  * one device on the addon in this process.
  *
  * - `paged`: the device holds `scale` rows of `watch:paged` in pages of `PAGE`, each page watched

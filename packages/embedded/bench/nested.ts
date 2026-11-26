@@ -9,13 +9,11 @@ import { Lineage } from "../src/component/sequenced/lineage";
 import { LIMITS } from "../src/lib/limits";
 import { record } from "../src/lib/record";
 import { Calls } from "./linear/convex/calls";
-import { Footprint } from "./linear/footprint";
 import { Marks } from "./marks";
-import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import { ShownStage } from "./shown";
 import type { Setting } from "./search";
-import { Verdict } from "./verdict";
+import { Verdict, type Row } from "./verdict";
 import type { Load, Nested } from "../../../docs/spec/runtime/meta.yaml";
 import type { Seated, Serial, Staged } from "../../../docs/spec/mutations/nested.yaml";
 import type { Barrier } from "../../../docs/spec/mutations/online.yaml";
@@ -98,7 +96,7 @@ const SIBLINGS = [
 type Called = { target: string; args: number; result: number; bytes: number; viewed: number };
 
 /**
- * The `nested` product check: {@link Seated}, {@link Nested} and {@link Load}, against the private backend `run.ts --venue backend` deployed the
+ * The `nested` product check: {@link Seated}, {@link Nested} and {@link Load}, against the private backend `run.ts --race product` deployed the
  * bench's application to, with one device on the addon in this process.
  *
  * First `shown` (`bench/shown.ts`): the rows a held watch shows are the store's when it shows them,
@@ -754,13 +752,8 @@ export class NestedCheck {
     const row: Row = {
       browser: "node",
       scale,
-      subject: "embedded",
       workload: "nested",
-      phase: "once",
       ops: 22 * CALLS + 4,
-      ms: ended - started,
-      io: undefined,
-      memory: { process: Footprint.read() },
     };
     const report = {
       browser: "node",

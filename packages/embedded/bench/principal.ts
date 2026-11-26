@@ -4,11 +4,9 @@ import { dirname, join } from "node:path";
 import { ConvexClient, ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 
-import { Footprint } from "./linear/footprint";
-import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
-import { Verdict } from "./verdict";
+import { Verdict, type Row } from "./verdict";
 import type {
   Clear,
   Partition,
@@ -210,7 +208,6 @@ export class PrincipalCheck {
       guardMs,
     );
     const failures: string[] = [];
-    const started = performance.now();
     const run = crypto.randomUUID().slice(0, 8);
     const username = `principal-${run}`;
     const password = `correct-horse-${crypto.randomUUID()}`;
@@ -370,13 +367,8 @@ export class PrincipalCheck {
     const row: Row = {
       browser: "node",
       scale,
-      subject: "embedded",
       workload: "principal",
-      phase: "once",
       ops: 1,
-      ms: performance.now() - started,
-      io: undefined,
-      memory: { process: Footprint.read() },
     };
     const report = {
       browser: "node",

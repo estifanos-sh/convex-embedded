@@ -11,12 +11,10 @@ import {
   EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
 } from "../src/contract/wire";
 import { Hex } from "../src/lib/digest";
-import { Footprint } from "./linear/footprint";
-import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import { ReclaimCheck, type Wire } from "./reclaim";
 import type { Setting } from "./search";
-import { Verdict } from "./verdict";
+import { Verdict, type Row } from "./verdict";
 import type { Bound, Partitioned, Unbound } from "../../../docs/spec/mutations/admission.yaml";
 import type { Room } from "../../../docs/spec/runtime/limits/transactions.yaml";
 import type { Unpushed } from "../../../docs/spec/sync/auth/partitions.yaml";
@@ -278,13 +276,8 @@ export class ForgedCheck {
     const row: Row = {
       browser: "node",
       scale,
-      subject: "embedded",
       workload: "forged",
-      phase: "once",
       ops: counts.bound + 9 + 3 * WRITES,
-      ms: ended - started,
-      io: undefined,
-      memory: { process: Footprint.read() },
     };
     const report = {
       browser: "node",

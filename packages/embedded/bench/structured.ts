@@ -7,11 +7,9 @@ import type { Value } from "convex/values";
 
 import { EmbeddedError } from "../src/lib/error";
 import { record } from "../src/lib/record";
-import { Footprint } from "./linear/footprint";
-import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
-import { Verdict } from "./verdict";
+import { Verdict, type Row } from "./verdict";
 import type { Landing } from "../../../docs/spec/fields/disclosure.yaml";
 import type { Conflicts } from "../../../docs/spec/fields/conflicts.yaml";
 import type { Diff } from "../../../docs/spec/fields/kinds.yaml";
@@ -111,13 +109,8 @@ export class StructuredCheck {
     const row: Row = {
       browser: "node",
       scale,
-      subject: "embedded",
       workload: "structured",
-      phase: "once",
       ops: cases * StructuredCheck.STEPS,
-      ms: ended - started,
-      io: undefined,
-      memory: { process: Footprint.read() },
     };
     const report = {
       browser: "node",

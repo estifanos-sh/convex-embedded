@@ -5,9 +5,8 @@ import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 
 import { record } from "../src/lib/record";
-import { Footprint } from "./linear/footprint";
 import { Marks } from "./marks";
-import type { Row } from "./linear/measure";
+import type { Row } from "./verdict";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import type { Followed, Seeded } from "../../../docs/spec/fields/log.yaml";
@@ -57,7 +56,6 @@ export class PushesCheck {
       process.exit(1);
     }
     const marks = new Marks(`${out}.backend.functions.jsonl`);
-    const started = performance.now();
     const run = crypto.randomUUID().slice(0, 8);
     const hosted = new ConvexHttpClient(url);
     const ids: string[] = [];
@@ -159,13 +157,8 @@ export class PushesCheck {
     const row: Row = {
       browser: "node",
       scale,
-      subject: "embedded",
       workload: "pushes",
-      phase: "once",
       ops: 2,
-      ms: performance.now() - started,
-      io: undefined,
-      memory: { process: Footprint.read() },
     };
     const report = {
       browser: "node",

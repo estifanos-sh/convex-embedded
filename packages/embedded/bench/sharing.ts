@@ -6,12 +6,10 @@ import { makeFunctionReference } from "convex/server";
 
 import { record } from "../src/lib/record";
 import type { SessionState } from "../src/peer/session";
-import { Footprint } from "./linear/footprint";
-import type { Row } from "./linear/measure";
 import type { Tapped } from "./runner/tap";
 import type { Setting } from "./search";
 import { BrowserReplica } from "./tabs/replica";
-import { Verdict } from "./verdict";
+import { Verdict, type Row } from "./verdict";
 import type { Dialed, Members, Placed, Return } from "../../../docs/spec/sync/peers.yaml";
 import type { Held } from "../../../docs/spec/sync/pages.yaml";
 
@@ -99,7 +97,6 @@ export class SharingCheck {
       guardMs,
     );
     const failures: string[] = [];
-    const started = performance.now();
     const run = crypto.randomUUID().slice(0, 8);
     const name = `shared-${run}`;
     const hosted = new ConvexHttpClient(url);
@@ -240,13 +237,8 @@ export class SharingCheck {
     const row: Row = {
       browser: host,
       scale,
-      subject: "embedded",
       workload: "shared",
-      phase: "once",
       ops: 2 * operations,
-      ms: performance.now() - started,
-      io: undefined,
-      memory: { process: Footprint.read() },
     };
     const report = {
       browser: host,

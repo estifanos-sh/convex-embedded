@@ -181,18 +181,6 @@ export class Gates {
           per(late, (push) => push.readDocuments - push.vDocuments),
           "a check is the whole push on main; n and m are the pushes of the first and last tenth",
         ),
-        {
-          item: "T1",
-          gate: `${workload}: bytes a check reads, net of V (reported: it follows the field's pages, which the text grows)`,
-          unit: "bytes per record",
-          n: early.length,
-          m: late.length,
-          at: round(per(early, (push) => push.readBytes - push.vBytes)),
-          atM: round(per(late, (push) => push.readBytes - push.vBytes)),
-          bound: "reported, not gated",
-          pass: true,
-          note: "a check reads min(the field's pages, its unseen rows) whole pages, so this grows with the text; the gate is the next line",
-        },
         this.#grown(
           "T1",
           `${workload}: bytes a check reads a document it touches, net of V`,

@@ -5,11 +5,9 @@ import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 import type { GenericId } from "convex/values";
 
-import { Footprint } from "./linear/footprint";
-import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
-import { Verdict } from "./verdict";
+import { Verdict, type Row } from "./verdict";
 import type { Rotate } from "../../../docs/spec/sync/reclaim.yaml";
 
 const seed = makeFunctionReference<"mutation">("notes:seed");
@@ -51,7 +49,7 @@ export interface Wire {
 
 /**
  * The `reclaim` product check: {@link Rotate} on the notes' collaborative text, plain and rich,
- * against the private backend `run.ts --venue backend` deployed the bench's application to. Each
+ * against the private backend `run.ts --race product` deployed the bench's application to. Each
  * of {@link CASES} is one fresh note and one device (on the addon, in this process):
  *
  * 1. types `BEFORE` keystrokes and inserts a note online, which binds the prefix of the ids it
@@ -100,13 +98,8 @@ export class ReclaimCheck {
     const row: Row = {
       browser: "node",
       scale,
-      subject: "embedded",
       workload: "reclaim",
-      phase: "once",
       ops: (BEFORE + TWIN + RESTORED) * CASES.length,
-      ms: ended - started,
-      io: undefined,
-      memory: { process: Footprint.read() },
     };
     const report = {
       browser: "node",

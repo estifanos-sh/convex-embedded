@@ -6,12 +6,10 @@ import { ConvexClient, ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 import type { GenericId } from "convex/values";
 
-import { Footprint } from "./linear/footprint";
-import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import { ResetCheck } from "./reset";
 import { Device } from "./device";
-import { Verdict } from "./verdict";
+import { Verdict, type Row } from "./verdict";
 import { Scores } from "./scores";
 
 const seed = makeFunctionReference<"mutation">("titles:seed");
@@ -451,7 +449,6 @@ export class SearchCheck {
         agree();
       });
     });
-    const converged = performance.now();
     stage = "rest";
     const titles = new Map<string, string>();
     for (const of of [run, `${run}x`, `${run}y`, `${run}t`, `${run}b`])
@@ -562,13 +559,8 @@ export class SearchCheck {
     const row: Row = {
       browser: "node",
       scale,
-      subject: "embedded",
       workload: "search",
-      phase: "once",
       ops: operations * DEVICES,
-      ms: converged - started,
-      io: undefined,
-      memory: { process: Footprint.read() },
     };
     const report = {
       browser: "node",

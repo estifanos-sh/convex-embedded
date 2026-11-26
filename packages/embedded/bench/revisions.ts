@@ -7,17 +7,15 @@ import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 import type { GenericId } from "convex/values";
 
-import { Footprint } from "./linear/footprint";
-import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import { Device } from "./device";
-import { Verdict } from "./verdict";
+import { Verdict, type Row } from "./verdict";
 import type { Listed, Restore } from "../../../docs/spec/mutations/revisions.yaml";
 
 /**
  * The `revisions` product check: {@link Restore} on three
  * devices, each a process of its own on the addon, against the private backend `run.ts
- * --venue backend` deployed the bench's application to. One note holds a text as long as the
+ * --race product` deployed the bench's application to. One note holds a text as long as the
  * scale names and a list of five items (`linear/convex/history.ts`).
  *
  * 1. `save`: the first device saves the note; every replica lists the savepoint under one `revId`.
@@ -561,13 +559,8 @@ async function parent(): Promise<void> {
   const row: Row = {
     browser: "node",
     scale,
-    subject: "embedded",
     workload: "revisions",
-    phase: "once",
     ops: DEVICES * operations,
-    ms: ended - started,
-    io: undefined,
-    memory: { process: Footprint.read() },
   };
   const report = {
     browser: "node",

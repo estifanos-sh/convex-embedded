@@ -5,8 +5,7 @@ import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 
 import { record } from "../src/lib/record";
-import { Footprint } from "./linear/footprint";
-import type { Row } from "./linear/measure";
+import type { Row } from "./verdict";
 import { Replica } from "./linear/replica";
 import { ResetCheck } from "./reset";
 import type { Setting } from "./search";
@@ -63,7 +62,6 @@ export class ForeignCheck {
       process.exit(1);
     }, guardMs);
     const failures: string[] = [];
-    const started = performance.now();
     const run = crypto.randomUUID().slice(0, 8);
     await ResetCheck.fresh();
     const path = join(stores, `foreign-${run}`, "device.db");
@@ -341,13 +339,8 @@ export class ForeignCheck {
     const row: Row = {
       browser: "node",
       scale,
-      subject: "embedded",
       workload: "foreign",
-      phase: "once",
       ops: OFFLINE + 1,
-      ms: performance.now() - started,
-      io: undefined,
-      memory: { process: Footprint.read() },
     };
     const report = {
       browser: "node",

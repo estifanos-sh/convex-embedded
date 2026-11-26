@@ -6,8 +6,7 @@ import { promisify } from "node:util";
 import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 
-import { Footprint } from "./linear/footprint";
-import type { Row } from "./linear/measure";
+import type { Row } from "./verdict";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import type { Kept } from "../../../docs/spec/storage/outbox.md";
@@ -41,7 +40,6 @@ export class DivergedCheck {
       process.exit(1);
     }, guardMs);
     const failures: string[] = [];
-    const started = performance.now();
     const run = crypto.randomUUID().slice(0, 8);
     const path = join(stores, `diverged-${run}`, "device.db");
     const snapshot = join(stores, `diverged-${run}`, "export.zip");
@@ -214,13 +212,8 @@ export class DivergedCheck {
     const row: Row = {
       browser: "node",
       scale,
-      subject: "embedded",
       workload: "diverged",
-      phase: "once",
       ops: BEFORE.length + AFTER.length,
-      ms: performance.now() - started,
-      io: undefined,
-      memory: { process: Footprint.read() },
     };
     const report = {
       browser: "node",

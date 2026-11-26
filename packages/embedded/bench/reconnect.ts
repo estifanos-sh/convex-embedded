@@ -6,11 +6,9 @@ import { makeFunctionReference } from "convex/server";
 import type { GenericId } from "convex/values";
 
 import { Lineage } from "../src/component/sequenced/lineage";
-import { Footprint } from "./linear/footprint";
-import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
-import { Verdict } from "./verdict";
+import { Verdict, type Row } from "./verdict";
 import type { Unlanded } from "../../../docs/spec/fields/log.yaml";
 import type { Upgraded } from "../../../docs/spec/queries/watches.yaml";
 import type { CatchUp } from "../../../docs/spec/sync/pages.yaml";
@@ -270,13 +268,8 @@ export class ReconnectCheck {
     const row: Row = {
       browser: "node",
       scale,
-      subject: "embedded",
       workload: "reconnect",
-      phase: "once",
       ops: Object.keys(cases).length,
-      ms: ended - started,
-      io: undefined,
-      memory: { process: Footprint.read() },
     };
     const report = {
       browser: "node",

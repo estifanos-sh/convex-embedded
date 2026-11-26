@@ -6,11 +6,9 @@ import { makeFunctionReference } from "convex/server";
 
 import { Lineage } from "../src/component/sequenced/lineage";
 import { CURRENT_WIRE_CONTRACT_ID } from "../src/contract/wire";
-import { Footprint } from "./linear/footprint";
-import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
-import { Verdict } from "./verdict";
+import { Verdict, type Row } from "./verdict";
 import type { FieldRef } from "../../../docs/spec/fields/lineage.yaml";
 import type { Deferred } from "../../../docs/spec/fields/log.yaml";
 import type { Stateless } from "../../../docs/spec/sync/pages.yaml";
@@ -51,7 +49,6 @@ export class LineageCheck {
       guardMs,
     );
     const failures: string[] = [];
-    const started = performance.now();
     const run = crypto.randomUUID().slice(0, 8);
     const hosted = new ConvexHttpClient(url);
     const bounded = async <T>(waited: Promise<T>, what: string): Promise<T | undefined> => {
@@ -311,13 +308,8 @@ export class LineageCheck {
     const row: Row = {
       browser: "node",
       scale,
-      subject: "embedded",
       workload: "lineage",
-      phase: "once",
       ops: 3,
-      ms: performance.now() - started,
-      io: undefined,
-      memory: { process: Footprint.read() },
     };
     const report = {
       browser: "node",

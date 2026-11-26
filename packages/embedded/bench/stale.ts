@@ -4,8 +4,7 @@ import { dirname, join } from "node:path";
 import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 
-import { Footprint } from "./linear/footprint";
-import type { Row } from "./linear/measure";
+import type { Row } from "./verdict";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import type { Call, OwnWrites } from "../../../docs/spec/queries/watches.yaml";
@@ -46,7 +45,6 @@ export class StaleCheck {
       process.exit(1);
     }, guardMs);
     const failures: string[] = [];
-    const started = performance.now();
     const run = crypto.randomUUID().slice(0, 8);
     const hosted = new ConvexHttpClient(url);
     const device = new Replica(join(stores, `stale-${run}`, "store.db"), url);
@@ -146,13 +144,8 @@ export class StaleCheck {
     const row: Row = {
       browser: "node",
       scale,
-      subject: "embedded",
       workload: "stale",
-      phase: "once",
       ops: 4 * BLOCKS,
-      ms: performance.now() - started,
-      io: undefined,
-      memory: { process: Footprint.read() },
     };
     const report = {
       browser: "node",

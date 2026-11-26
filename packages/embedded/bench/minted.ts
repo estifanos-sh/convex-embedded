@@ -5,8 +5,7 @@ import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 
 import { EmbeddedError } from "../src/lib/error";
-import { Footprint } from "./linear/footprint";
-import type { Row } from "./linear/measure";
+import type { Row } from "./verdict";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import type { Named, Unnamed } from "../../../docs/spec/storage/ids.md";
@@ -35,7 +34,7 @@ const minted = (id: string) => id.includes("|");
  * The `minted` product check: {@link Named} for a burst of inserts, each writing the new row's id
  * into a collaborative list of a parent (`linear/convex/papers.ts`, the notes demo's
  * `blocks:insert`). Devices on the addon in this process against the private backend `run.ts
- * --venue backend` deployed the bench's application to.
+ * --race product` deployed the bench's application to.
  *
  * Device A holds two papers the deployment created and their outlines as watches, as the demos'
  * editors hold a document whole beside its outline ({@link Unreturned}), and inserts 40 blocks
@@ -80,7 +79,6 @@ export class MintedCheck {
       process.exit(1);
     }, guardMs);
     const failures: string[] = [];
-    const started = performance.now();
     const run = crypto.randomUUID().slice(0, 8);
     const hosted = new ConvexHttpClient(url);
     const a = new Replica(join(stores, `minted-${run}`, "a.db"), url);
@@ -531,13 +529,8 @@ export class MintedCheck {
     const row: Row = {
       browser: "node",
       scale,
-      subject: "embedded",
       workload: "minted",
-      phase: "once",
       ops: writes,
-      ms: performance.now() - started,
-      io: undefined,
-      memory: { process: Footprint.read() },
     };
     const result = {
       browser: "node",

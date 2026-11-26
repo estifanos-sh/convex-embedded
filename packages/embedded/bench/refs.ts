@@ -4,11 +4,9 @@ import { dirname, join } from "node:path";
 import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 
-import { Footprint } from "./linear/footprint";
-import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
-import { Verdict } from "./verdict";
+import { Verdict, type Row } from "./verdict";
 import type { Bound, Held } from "../../../docs/spec/storage/ids.md";
 import type { Inflight } from "../../../docs/spec/sync/status.yaml";
 
@@ -22,7 +20,7 @@ type Ref = { _id: string; n: number; ref?: string };
  * The `refs` product check: {@link Bound} for an id a device minted offline
  * held in a plain string position, an argument validated `v.string()` and a field that stores it.
  * One device on the addon, its network cut and raised, against the private backend `run.ts
- * --venue backend` deployed the bench's application to (`linear/convex/refs.ts`), holding a watch of
+ * --race product` deployed the bench's application to (`linear/convex/refs.ts`), holding a watch of
  * the run's rows throughout, as an app naming a row holds it ({@link Held}).
  *
  * 1. `settled`: offline the device inserts row 0; online it settles; offline again `refs:keep`
@@ -48,7 +46,6 @@ export class RefsCheck {
       guardMs,
     );
     const failures: string[] = [];
-    const started = performance.now();
     const run = crypto.randomUUID().slice(0, 8);
     const hosted = new ConvexHttpClient(url);
     const device = new Replica(join(stores, `refs-${run}`, "store.db"), url);
@@ -119,13 +116,8 @@ export class RefsCheck {
     const row: Row = {
       browser: "node",
       scale,
-      subject: "embedded",
       workload: "refs",
-      phase: "once",
       ops: 4,
-      ms: performance.now() - started,
-      io: undefined,
-      memory: { process: Footprint.read() },
     };
     const report = {
       browser: "node",

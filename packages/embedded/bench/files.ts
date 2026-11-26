@@ -7,13 +7,11 @@ import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 import type { GenericId } from "convex/values";
 
-import { Footprint } from "./linear/footprint";
 import * as files from "./linear/local/files";
-import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Device } from "./device";
-import { Verdict } from "./verdict";
+import { Verdict, type Row } from "./verdict";
 import type { Rows } from "../../../docs/spec/files/hosted.yaml";
 import type { Parity } from "../../../docs/spec/files/storage.yaml";
 
@@ -74,7 +72,7 @@ type Report =
 
 /**
  * The `files` product check ({@link Parity}, {@link Rows}), on three devices, each a process of its own on
- * the addon, against the private backend `run.ts --venue backend` deployed the bench's
+ * the addon, against the private backend `run.ts --race product` deployed the bench's
  * application to (`linear/convex/attachments.ts`).
  *
  * 1. `offline`: the first device, its network down, stores three files and names each in a row of
@@ -450,13 +448,8 @@ export class FilesCheck {
     const row: Row = {
       browser: "node",
       scale,
-      subject: "embedded",
       workload: "files",
-      phase: "once",
       ops: rows.length,
-      ms: agreed - started,
-      io: undefined,
-      memory: { process: Footprint.read() },
     };
     const report = {
       browser: "node",

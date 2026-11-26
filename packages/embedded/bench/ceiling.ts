@@ -5,11 +5,9 @@ import { ConvexHttpClient } from "convex/browser";
 import { type FunctionReference, getFunctionName, makeFunctionReference } from "convex/server";
 import type { Value } from "convex/values";
 
-import { Footprint } from "./linear/footprint";
-import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
-import { Verdict } from "./verdict";
+import { Verdict, type Row } from "./verdict";
 import { Meter } from "../src/component/meter";
 import { Limit } from "../src/lib/limit";
 import { LIMITS } from "../src/lib/limits";
@@ -135,7 +133,7 @@ type Verdicts = {
 
 /**
  * The `ceiling` product check: {@link Predicted}, against the private backend
- * `run.ts --venue backend` deployed the bench's application to, with one device on the addon in
+ * `run.ts --race product` deployed the bench's application to, with one device on the addon in
  * this process. For each shape, the device's ceiling is found by dry runs, which throw once their
  * inserts are in and so write nothing: the largest write the device runs. The write a page under
  * it, pushed, must be applied by the deployment (its replay within every limit), and the write a
@@ -562,13 +560,8 @@ export class CeilingCheck {
     const row: Row = {
       browser: "node",
       scale,
-      subject: "embedded",
       workload: "ceiling",
-      phase: "once",
       ops: SHAPES.length,
-      ms: ended - started,
-      io: undefined,
-      memory: { process: Footprint.read() },
     };
     const report = {
       browser: "node",
@@ -731,13 +724,8 @@ class Parity {
     const row: Row = {
       browser: "node",
       scale,
-      subject: "embedded",
       workload: "parity",
-      phase: "once",
       ops: rows.length,
-      ms: ended - started,
-      io: undefined,
-      memory: { process: Footprint.read() },
     };
     const report = {
       browser: "node",

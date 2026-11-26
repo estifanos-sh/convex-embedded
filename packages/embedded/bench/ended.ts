@@ -4,11 +4,9 @@ import { dirname, join } from "node:path";
 import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 
-import { Footprint } from "./linear/footprint";
-import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
-import { Verdict } from "./verdict";
+import { Verdict, type Row } from "./verdict";
 import type { Events, Unknown } from "../../../docs/spec/storage/end.md";
 
 const seed = makeFunctionReference<"mutation">("watch:seed");
@@ -49,7 +47,6 @@ export class EndedCheck {
       guardMs,
     );
     const failures: string[] = [];
-    const started = performance.now();
     const run = crypto.randomUUID().slice(0, 8);
     const watches = Math.max(4, Math.min(64, Math.floor(scale / 10)));
     const bounded = <T>(waited: Promise<T>) =>
@@ -161,13 +158,8 @@ export class EndedCheck {
     const row: Row = {
       browser: "node",
       scale,
-      subject: "embedded",
       workload: "ended",
-      phase: "once",
       ops: watches,
-      ms: performance.now() - started,
-      io: undefined,
-      memory: { process: Footprint.read() },
     };
     const report = {
       browser: "node",

@@ -5,12 +5,10 @@ import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 import type { Page } from "playwright";
 
-import { Footprint } from "./linear/footprint";
-import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { BrowserReplica } from "./tabs/replica";
-import { Verdict } from "./verdict";
+import { Verdict, type Row } from "./verdict";
 import type { Logs, Printed } from "../../../docs/spec/sync/hosted.yaml";
 
 const watched = makeFunctionReference<"query">("logs:watched");
@@ -127,7 +125,6 @@ export class LogsCheck {
         ),
       ]);
     };
-    const started = performance.now();
     const run = crypto.randomUUID().slice(0, 8);
     const hosted = new ConvexHttpClient(url);
     const at = join(stores, `logs-${run}`);
@@ -276,13 +273,8 @@ export class LogsCheck {
     const measured: Row = {
       browser: host,
       scale,
-      subject: "embedded",
       workload: "logs",
-      phase: "once",
       ops: Object.values(printed).reduce((total, lines) => total + lines.length, 0),
-      ms: performance.now() - started,
-      io: undefined,
-      memory: { process: Footprint.read() },
     };
     const report = {
       browser: host,

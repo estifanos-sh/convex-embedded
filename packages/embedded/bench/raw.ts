@@ -8,11 +8,9 @@ import { makeFunctionReference } from "convex/server";
 import type { GenericId } from "convex/values";
 
 import { Lineage } from "../src/component/sequenced/lineage";
-import { Footprint } from "./linear/footprint";
-import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
-import { Verdict } from "./verdict";
+import { Verdict, type Row } from "./verdict";
 import type { Elsewhere, Raw } from "../../../docs/spec/sync/drift.yaml";
 
 const seed = makeFunctionReference<"mutation">("notes:seed");
@@ -197,13 +195,8 @@ export class RawCheck {
     const row: Row = {
       browser: "node",
       scale,
-      subject: "embedded",
       workload: "raw",
-      phase: "once",
       ops: Object.keys(cases).length,
-      ms: ended - started,
-      io: undefined,
-      memory: { process: Footprint.read() },
     };
     const report = {
       browser: "node",

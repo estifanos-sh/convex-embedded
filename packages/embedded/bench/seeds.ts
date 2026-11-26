@@ -6,12 +6,10 @@ import { makeFunctionReference } from "convex/server";
 
 import { record } from "../src/lib/record";
 import { Lineage } from "../src/component/sequenced/lineage";
-import { Footprint } from "./linear/footprint";
-import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import { Marks } from "./marks";
 import type { Setting } from "./search";
-import { Verdict } from "./verdict";
+import { Verdict, type Row } from "./verdict";
 import type { Listed, Wedged } from "../../../docs/spec/fields/log.yaml";
 
 const seed = makeFunctionReference<"mutation">("kinds:seed");
@@ -291,13 +289,8 @@ export class SeedsCheck {
     const row: Row = {
       browser: "node",
       scale,
-      subject: "embedded",
       workload: "seeds",
-      phase: "once",
       ops: hosted.length + rewritten.length,
-      ms: 0,
-      io: undefined,
-      memory: { process: Footprint.read() },
     };
     for (const failure of this.#failures) console.error(`check seeds: ${failure}`);
     const written = `${out}.backend.${scale}.seeds.json`;

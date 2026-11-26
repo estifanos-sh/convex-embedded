@@ -5,12 +5,10 @@ import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 import type { GenericId } from "convex/values";
 
-import { Footprint } from "./linear/footprint";
-import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import { ReclaimCheck, type Wire } from "./reclaim";
 import type { Setting } from "./search";
-import { Verdict } from "./verdict";
+import { Verdict, type Row } from "./verdict";
 import type { Untyped } from "../../../docs/spec/sync/push.yaml";
 
 const seed = makeFunctionReference<"mutation">("notes:seed");
@@ -146,13 +144,8 @@ export class UntypedCheck {
     const row: Row = {
       browser: "node",
       scale,
-      subject: "embedded",
       workload: name,
-      phase: "once",
       ops: KEYS,
-      ms: ended - started,
-      io: undefined,
-      memory: { process: Footprint.read() },
     };
     const report = {
       browser: "node",

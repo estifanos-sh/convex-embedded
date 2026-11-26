@@ -4,11 +4,9 @@ import { dirname, join } from "node:path";
 import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 
-import { Footprint } from "./linear/footprint";
-import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
-import { Verdict } from "./verdict";
+import { Verdict, type Row } from "./verdict";
 import type { Transition } from "../../../docs/spec/queries/watches.yaml";
 import type { Settled } from "../../../docs/spec/storage/ids.md";
 
@@ -59,7 +57,6 @@ export class RefileCheck {
       guardMs,
     );
     const failures: string[] = [];
-    const started = performance.now();
     const run = crypto.randomUUID().slice(0, 8);
     const bounded = async <T>(waited: Promise<T>, what: string): Promise<T | undefined> => {
       let timer: ReturnType<typeof setTimeout> | undefined;
@@ -144,13 +141,8 @@ export class RefileCheck {
     const row: Row = {
       browser: "node",
       scale,
-      subject: "embedded",
       workload: "refile",
-      phase: "once",
       ops: 2 * BLOCKS,
-      ms: performance.now() - started,
-      io: undefined,
-      memory: { process: Footprint.read() },
     };
     const report = {
       browser: "node",

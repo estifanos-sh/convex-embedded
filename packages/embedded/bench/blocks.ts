@@ -5,8 +5,7 @@ import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 
 import { Minted } from "../src/lib/minted";
-import { Footprint } from "./linear/footprint";
-import type { Row } from "./linear/measure";
+import type { Row } from "./verdict";
 import { Replica } from "./linear/replica";
 import { FOREIGN } from "./linear/tamper";
 import { ResetCheck } from "./reset";
@@ -36,7 +35,7 @@ const shown = (order: readonly string[], blocks: readonly Block[]): (string | nu
 /**
  * The `blocks` product check: Principles 1, 4 and 5 for the notes demo's block editor
  * (`linear/convex/papers.ts`, shaped as `demos/notes/convex/blocks.ts`). Two devices on the addon
- * in this process against the private backend `run.ts --venue backend` deployed the bench's
+ * in this process against the private backend `run.ts --race product` deployed the bench's
  * application to. Device B holds the paper's outline and its first page of blocks as a watch, as
  * the demos' editors do, and device A the paper itself too, as a screen showing its title does
  * ({@link Unreturned}). Device A, as a typist presses Enter and types on, inserts a first block
@@ -67,7 +66,6 @@ export class BlocksCheck {
       process.exit(1);
     }, guardMs);
     const failures: string[] = [];
-    const started = performance.now();
     const run = crypto.randomUUID().slice(0, 8);
     await ResetCheck.fresh();
     const hosted = new ConvexHttpClient(url);
@@ -240,13 +238,8 @@ export class BlocksCheck {
     const row: Row = {
       browser: "node",
       scale,
-      subject: "embedded",
       workload: "blocks",
-      phase: "once",
       ops: writes,
-      ms: performance.now() - started,
-      io: undefined,
-      memory: { process: Footprint.read() },
     };
     const report = {
       browser: "node",

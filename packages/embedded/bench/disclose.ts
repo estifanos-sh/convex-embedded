@@ -9,11 +9,9 @@ import { unbase64, unbase64url } from "../src/lib/base64";
 import { EmbeddedError } from "../src/lib/error";
 import { record } from "../src/lib/record";
 import { IndexKey } from "../src/server/key";
-import { Footprint } from "./linear/footprint";
-import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
-import { Verdict } from "./verdict";
+import { Verdict, type Row } from "./verdict";
 import type { Written as Answered } from "../../../docs/spec/mutations/settlement.yaml";
 import type { Withheld as Refused } from "../../../docs/spec/fields/disclosure.yaml";
 import type { Named, Unreturned, Upgraded } from "../../../docs/spec/queries/watches.yaml";
@@ -303,13 +301,8 @@ export class DiscloseCheck {
     const row: Row = {
       browser: "node",
       scale,
-      subject: "embedded",
       workload: "disclose",
-      phase: "once",
       ops: 1,
-      ms: ended - started,
-      io: undefined,
-      memory: { process: Footprint.read() },
     };
     const report = {
       browser: "node",

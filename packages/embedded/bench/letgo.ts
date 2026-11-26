@@ -5,8 +5,7 @@ import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 
 import { BasezeroCheck } from "./basezero";
-import { Footprint } from "./linear/footprint";
-import type { Row } from "./linear/measure";
+import type { Row } from "./verdict";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import type { Followed } from "../../../docs/spec/fields/log.yaml";
@@ -39,7 +38,6 @@ export class LetgoCheck {
       console.error(`letgo: stalled past its guard at ${stage}: ${JSON.stringify(failures)}`);
       process.exit(1);
     }, guardMs);
-    const started = performance.now();
     const run = crypto.randomUUID().slice(0, 8);
     const hosted = new ConvexHttpClient(url);
     const notes: Record<Case, unknown> = {
@@ -116,13 +114,8 @@ export class LetgoCheck {
     const row: Row = {
       browser: "node",
       scale,
-      subject: "embedded",
       workload: "letgo",
-      phase: "once",
       ops: 3,
-      ms: performance.now() - started,
-      io: undefined,
-      memory: { process: Footprint.read() },
     };
     const report = {
       browser: "node",

@@ -4,13 +4,11 @@ import { dirname, join } from "node:path";
 import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 
-import { Footprint } from "./linear/footprint";
-import type { Row } from "./linear/measure";
 import { Replica, type ReplicaPort } from "./linear/replica";
 import { Hop } from "./reload";
 import type { Setting } from "./search";
 import { BrowserReplica } from "./tabs/replica";
-import { Verdict } from "./verdict";
+import { Verdict, type Row } from "./verdict";
 import type { Watches } from "../../../docs/spec/queries/watches.yaml";
 import type { Unlanded } from "../../../docs/spec/storage/ids.md";
 
@@ -98,7 +96,7 @@ interface Trial {
 /**
  * The `unlanded` product check: what a query showed, a mutation sees (AGENTS.md Principle 1,
  * {@link Watches} and {@link Unlanded}). One device, on the addon in this process or a
- * browser (`--host browser`), replicating with the private backend `run.ts --venue backend`
+ * browser (`--host browser`), replicating with the private backend `run.ts --race product`
  * deployed the bench's application to through a `Hop` that delays the deployment's frames by
  * `LAG`, holds no watch. The deployment seeds `ROWS` rows. In each of two rounds, for each row,
  * the device reloads online (a Node device closes its client and opens another on the same
@@ -136,7 +134,6 @@ export class UnlandedCheck {
           setTimeout(() => reject(new Error(`${what} did not settle`)), settleMs),
         ),
       ]);
-    const started = performance.now();
     const run = crypto.randomUUID().slice(0, 8);
     const hosted = new ConvexHttpClient(url);
     await hosted.mutation(seed, { run, count: ROWS, bytes: 16 });
@@ -347,13 +344,8 @@ export class UnlandedCheck {
     const measured: Row = {
       browser: host,
       scale,
-      subject: "embedded",
       workload: "unlanded",
-      phase: "once",
       ops: trials.length,
-      ms: performance.now() - started,
-      io: undefined,
-      memory: { process: Footprint.read() },
     };
     const report = {
       browser: host,
