@@ -1,14 +1,16 @@
 import Lean.Data.Json
 import Embedded.Staging
+import Oracle.Draw
 
 /-!
-# `lake exe staging`: the keyring staging model as an oracle
+# `lake exe oracle staging`: the keyring staging model as an oracle
 
-`staging gen <seed> <n>` prints a trace of `n` component calls on one audience (JSON: `domain`,
-`seed`, `n`, `members` the audience starts with, `calls`), and `staging check <trace>` replays
+`gen <seed> <n>` prints a trace of `n` component calls on one audience (JSON: `domain`,
+`seed`, `n`, `members` the audience starts with, `calls`), and `check <trace>` replays
 one through `Embedded.Staging.call` under the current rule, printing one canonical line per call:
 `call`, whether it landed (`ok`), the entries it appended, and each staging it changed.
-`packages/embedded/bench/walker/staging.ts` prints the same lines over the component's `Staged`.
+The component's `Staged` (`packages/embedded/src/component/staged.ts`) is the port these lines
+hold once a replay prints them.
 
 A call is `["page", gen, device, wraps, removes, fresh]` or
 `["append", device, entries, wraps, takes]`, an entry `"+m"`, `"-m"` or `"kg"`, `takes` a
@@ -16,6 +18,8 @@ generation or null.
 -/
 
 open Lean Embedded.Staging
+
+namespace Oracle.Staging
 
 def entryJson : Op → Json
   | .add m => s!"+{m}"
@@ -76,14 +80,6 @@ def line (i : Nat) (before : World) (out : Option World) : Json :=
   let after := out.getD before
   Json.mkObj [("call", i), ("entries", Json.arr ((after.log.drop before.log.length).map entryJson).toArray),
     ("ok", out.isSome), ("stagings", Json.arr ((changed before.heads after.heads).map headJson).toArray)]
-
-/-- A linear congruential draw, so a seed names one trace on every host. -/
-structure Draw where
-  s : Nat
-
-def Draw.next (d : Draw) (k : Nat) : Draw × Nat :=
-  let s := (d.s * 6364136223846793005 + 1442695040888963407) % 18446744073709551616
-  (⟨s⟩, (s / 65536) % (max k 1))
 
 def MEMBERS : List Nat := [1, 2, 3, 4, 5, 6]
 
@@ -147,15 +143,4 @@ def check (j : Json) : Except String (Array Json) := do
     w := r.getD w
   return out
 
-def main (args : List String) : IO UInt32 := do
-  match args with
-  | ["gen", seed, n] =>
-    IO.println (gen seed.toNat! n.toNat!).compress
-    return 0
-  | ["check", path] =>
-    let text ← IO.FS.readFile path
-    match Json.parse text >>= check with
-    | .ok lines => for l in lines do IO.println l.compress
-                   return 0
-    | .error e => IO.eprintln e; return 1
-  | _ => IO.eprintln "usage: staging gen <seed> <n> | staging check <trace.json>"; return 2
+end Oracle.Staging

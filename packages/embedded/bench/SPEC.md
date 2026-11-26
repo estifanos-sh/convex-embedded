@@ -241,6 +241,19 @@ of the log folded to the root's cursor byte for byte, every bury between parts m
 and no other part may, no part may read more than its allowance's pages and its three checks, no
 seed may take more parts than one past the page keys it meets, and pages must split between parts in every scene
 (docs/spec/fields/log.yaml, Sown, Paged and Root, `bench/walker/parts.ts`).
+The merge race also holds the keyed register's two ports to its Lean model: `lake exe oracle
+register check` (`lean/Main.lean`, `lean/Oracle/Register.lean`), `bench merge chunk oracle`
+(`crates/bench/src/merge/chunk/oracle.rs`) and `walker chunk oracle` (`bench/walker/chunkoracle.ts`)
+fold every sequence of `lean/fixtures` and of a trace the oracle draws (`oracle register gen 1
+100`, its `nested` sequences first) the ports cover, line for line; each port's `plain` control,
+every record unframed, must part from the oracle on some line (docs/spec/fields/conflicts.yaml,
+Framed; `bench/runner/oracle.ts`).
+`run.ts --race trace --domain <register|staging> [--seed s] [--n n]` is one domain's trace race:
+the oracle draws the trace `s` names (default 1) at `n` (default 100) and at `10n`, each port of the
+domain prints its lines for both, and the race prints the first line each port parts at (with the
+trace's op that produced it) and one gate line per port and size, the parity's (no line parts) and
+the control's (some line parts). The staging domain (`lean/Oracle/Staging.lean`, the keyrings'
+staging) has no port yet: its oracle's lines print alone, gated on one line a call.
 `run.ts --race nearby` is the `nearby` product check: two Node devices on the addon, each with a
 store of its own (laid out by `bench book lay`) and an endpoint that advertises itself by DNS-SD and
 browses the local network, each told the other's key as its core's wanted set, whose `browse`

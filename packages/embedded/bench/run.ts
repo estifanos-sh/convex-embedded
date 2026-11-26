@@ -12,7 +12,6 @@ import {
   mkdirSync,
   mkdtempSync,
   readdirSync,
-  readFileSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -31,6 +30,7 @@ import { Linear } from "./runner/linear.ts";
 import { Folds } from "./runner/merge.ts";
 import { Monitor, type Verdict } from "./runner/monitor.ts";
 import { NearbyCheck } from "./runner/nearby.ts";
+import { type Domain, decodeDomain, Oracle, type Port } from "./runner/oracle.ts";
 import { gaps, profile, provenance, revisions, schedule, type Span } from "./runner/machine.ts";
 import { Scale } from "./runner/scale.ts";
 import { Tap } from "./runner/tap.ts";
@@ -38,7 +38,7 @@ import { Workspace } from "./runner/workspace.ts";
 
 const HELP = `node packages/embedded/bench/run.ts [options]   (lists are comma-separated)
 
-  --race linear|merge|scale|fields|nearby|slot|lease
+  --race linear|merge|scale|fields|nearby|slot|lease|trace
                             stores on Linear data (default), the fold and chunk parity of the merge engine,
                             every scale gate (the quadratics audit's and the G-series cost
                             laws), one table, failing on any red,
@@ -52,7 +52,11 @@ const HELP = `node packages/embedded/bench/run.ts [options]   (lists are comma-s
                             or the device key's secret slot on --host node, bun or browser
                             (bench/slot: an open, a clear, a reopen, a second principal
                             and two deployments), or the store's owner lease on --host node:
-                            a second process's open waits for the first's close (bench/lease)
+                            a second process's open waits for the first's close (bench/lease),
+                            or one domain's trace: the Lean oracle draws it, its ports print
+                            their lines for it at --n and 10x, line for line against the oracle's
+  --domain register|staging with --race trace: the domain (staging has no port yet)
+  --n N                     with --race trace: the trace's size (default 100)
   --host browser|node|bun   browsers (default), or Node or Bun processes on the addon
   --venue device|backend|cloud
                             with --host node, bun or browser: the store alone (default), or
@@ -69,7 +73,8 @@ const HELP = `node packages/embedded/bench/run.ts [options]   (lists are comma-s
   --subjects S,...          embedded, lsm-engine, hand-oracle (default), and
                             the diagnostics embedded-dev and embedded-heap
   --trials N                browser trials, each subject once in an order of its own (default 3)
-  --seed N                  the seed the trials' orders are drawn from (default random)
+  --seed N                  the seed the trials' orders are drawn from (default random); with
+                            --race trace the trace's (default 1)
   --browsers B,...          chromium, webkit, firefox (default chromium,webkit)
   --workloads W,...         after load: hydrate, list, filter, point, detail, write, text, items,
                             page, files; with --venue backend the replication workloads and
@@ -264,6 +269,8 @@ const { values } = parseArgs({
     subjects: { type: "string" },
     trials: { type: "string", default: "3" },
     seed: { type: "string" },
+    domain: { type: "string" },
+    n: { type: "string" },
     browsers: { type: "string" },
     workloads: { type: "string" },
     trace: { type: "string" },
@@ -1215,147 +1222,120 @@ const chunkParity = async (runner: string, prefix: string): Promise<string[]> =>
         red.push(`chunk ${args.join(" ")} line ${index + 1}: rust ${a} typescript ${b}`);
     }
   }
-  return [...red, ...registerParity(runner, harness, prefix)];
-};
-
-/** A canonical spelling of `value`: every object's keys in order. */
-const canonical = (value: unknown): string =>
-  Array.isArray(value)
-    ? `[${value.map(canonical).join(",")}]`
-    : record(value)
-      ? `{${Object.keys(value)
-          .sort()
-          .map((key) => `${JSON.stringify(key)}:${canonical(value[key])}`)
-          .join(",")}}`
-      : JSON.stringify(value);
-
-/** What the ports print of an oracle line: its folds, without its checks of the input. */
-const folds = (line: unknown): string =>
-  canonical(
-    record(line)
-      ? {
-          name: line.name,
-          devices: line.devices,
-          orders: records(line.orders).map(({ commit, deployment, rank }) => ({
-            commit,
-            deployment,
-            rank,
-          })),
-        }
-      : line,
-  );
-
-/** The names a fixture record's ops write, each spelled without its closing bracket, and whether
- * the op strips every name it opens. */
-const written = (held: Json): [boolean, string][] =>
-  (Array.isArray(held.ops) ? held.ops : []).flatMap((op: unknown) =>
-    Array.isArray(op) ? [[op[0] === "strip", JSON.stringify(op[1]).slice(0, -1)]] : [],
-  );
-
-/** Whether two fixture records write one name: one's op names it, or strips a name the other's
- * names. */
-const touch = (a: Json, b: Json): boolean => {
-  const opens = (prefix: string, name: string): boolean =>
-    name.startsWith(prefix) && name.slice(prefix.length).startsWith(",");
-  return written(a).some(([strips, name]) =>
-    written(b).some(
-      ([others, other]) =>
-        name === other || (strips && opens(name, other)) || (others && opens(other, name)),
+  // The drawn trace's first sequences are the oracle's `nested` ones: strips under a strip that
+  // outranks them.
+  const oracle = new Oracle(workspace, "register");
+  const lean = join(workspace.root, "lean");
+  const drawn = at(prefix, "register-drawn-source.json");
+  oracle.draw(1, 100, drawn);
+  const ports = registerPorts(runner, harness);
+  return [
+    ...red,
+    ...[
+      ["hard", join(lean, "fixtures/hard.json")],
+      ["rand", join(lean, "fixtures/rand.json")],
+      ["drawn", drawn],
+    ].flatMap(([trace = "", source = ""]) =>
+      oracle
+        .compare(trace, source, at(prefix, `register-${trace}.json`), ports)
+        .flatMap((parity) => parity.red),
     ),
-  );
+  ];
 };
+
+/** The keyed register's ports: the Rust core (`crates/bench/src/merge/chunk/oracle.rs`) and the
+ * TypeScript core (`bench/walker/chunkoracle.ts`). */
+const registerPorts = (runner: string, harness: string): Port[] => [
+  { name: "rust", program: harness, args: ["merge", "chunk", "oracle"] },
+  { name: "typescript", program: "node", args: [runner, "chunk", "oracle"] },
+];
 
 /**
- * The keyed register's parity with its Lean model (`lean/Main.lean`): `lake exe register`, the
- * Rust core (`crates/bench/src/merge/chunk/oracle.rs`) and the TypeScript core
- * (`bench/walker/chunkoracle.ts`) fold each fixture's sequences the keyed register covers, line
- * for line, and each port's `plain` control, every record unframed, must part from the oracle.
- * The fixtures are `lean/fixtures` and the oracle's generated `nested` sequences, strips under a
- * strip that outranks them.
- * Covered: no item name (`#`: a list's or tree's moves, which the chunk core ranks under one
- * floor an item and the model under one a field), and no two framed records of one rank without
- * the chain writing one name (the model's P2, which the outbox change's chain gives).
+ * One domain's trace race: the oracle draws the trace `seed` names at `n` and at `10n`, and each
+ * port of the domain prints its lines for both; the diff and one gate line per port and size
+ * follow, the parity's (no line parts) and the `plain` control's (some line parts). The staging
+ * domain has no port yet: its oracle's lines print alone, gated on one line a call.
  */
-const registerParity = (runner: string, harness: string, prefix: string): string[] => {
-  const lean = join(workspace.root, "lean");
+const traceRace = async (
+  prefix: string,
+  domain: Domain,
+  seed: number,
+  n: number,
+): Promise<void> => {
+  const oracle = new Oracle(workspace, domain);
+  const sizes = [n, 10 * n] as const;
+  const gates: Json[] = [];
   const red: string[] = [];
-  const generated = at(prefix, "register-nested-source.json");
-  workspace.read("lake", ["exe", "register", "fixture", "nested", generated], { cwd: lean });
-  for (const [fixture, source] of [
-    ["hard", join(lean, "fixtures/hard.json")],
-    ["rand", join(lean, "fixtures/rand.json")],
-    ["nested", generated],
-  ]) {
-    const parsed: unknown = JSON.parse(readFileSync(source, "utf8"));
-    const sequences = records(parsed);
-    let items = 0;
-    let tied = 0;
-    const covered = sequences.filter((sequence) => {
-      const listed = records(sequence.records);
-      if (listed.some((held) => written(held).some(([, name]) => name.includes('"#"')))) {
-        items += 1;
-        return false;
-      }
-      const ranks = new Map<string, Json[]>();
-      for (const held of listed)
-        if (typeof held.principal === "string") {
-          const rank = JSON.stringify([held.L, held.writer, held.frame]);
-          ranks.set(rank, [...(ranks.get(rank) ?? []), held]);
-        }
-      const ties = [...ranks.values()].some((same) =>
-        same.some((a, index) => same.slice(index + 1).some((b) => touch(a, b))),
-      );
-      tied += Number(ties);
-      return !ties;
+  if (domain === "staging") {
+    const lines = sizes.map((size) => {
+      const path = at(prefix, `staging-${seed}-${size}.json`);
+      oracle.draw(seed, size, path);
+      return oracle.lines(path);
     });
-    const orders = covered.reduce(
-      (sum, sequence) => sum + (Array.isArray(sequence.orders) ? sequence.orders.length : 0),
-      0,
-    );
-    const path = at(prefix, `register-${fixture}.json`);
-    writeFileSync(path, JSON.stringify(covered));
-    const lines = (output: string): string[] =>
-      output
-        .trim()
-        .split("\n")
-        .map((line) => canonical(JSON.parse(line)));
-    const ours = workspace
-      .read("lake", ["exe", "register", path], { cwd: lean })
-      .trim()
-      .split("\n")
-      .map((line) => folds(JSON.parse(line)));
-    for (const [port, program, args] of [
-      ["rust", harness, ["merge", "chunk", "oracle", path]],
-      ["typescript", "node", [runner, "chunk", "oracle", path]],
-    ] as const) {
-      const theirs = lines(workspace.read(program, args));
-      let parted = 0;
-      for (let index = 0; index < Math.max(ours.length, theirs.length); index++) {
-        const [a, b] = [ours[index], theirs[index]];
-        if (a === b) continue;
-        parted += 1;
-        red.push(`register ${fixture} ${port} line ${index + 1}: lean ${a} ${port} ${b}`);
-      }
-      const plain = lines(workspace.read(program, [...args, "plain"]));
-      const controlled = plain.filter((line, index) => line !== ours[index]).length;
-      if (controlled === 0)
-        red.push(`register ${fixture} ${port}: the plain control parted from no line`);
-      console.log(
-        JSON.stringify({
-          register: fixture,
-          port,
-          sequences: sequences.length,
-          covered: covered.length,
-          items,
-          tied,
-          orders,
-          parted,
-          plainParted: controlled,
-        }),
+    for (const line of lines[1]) console.log(line);
+    const [small, large] = lines.map((each) => each.length);
+    gates.push({
+      item: "trace staging",
+      gate: "oracle",
+      unit: "lines",
+      n,
+      m: 10 * n,
+      at: small,
+      atM: large,
+      bound: "one a call",
+      pass: small === n && large === 10 * n,
+    });
+  } else {
+    await workspace.cargo("-p", "bench", "--release");
+    await workspace.must(workspace.vp, ["build", "--config", "bench/walker.config.ts"], {
+      cwd: workspace.package,
+    });
+    const runner = join(workspace.package, "node_modules/.cache/walker-build/walker.mjs");
+    const ports = registerPorts(runner, join(workspace.target, "release/bench"));
+    const [small, large] = sizes.map((size) => {
+      const source = at(prefix, `register-source-${seed}-${size}.json`);
+      oracle.draw(seed, size, source);
+      return oracle.compare(
+        `${seed}-${size}`,
+        source,
+        at(prefix, `register-${seed}-${size}.json`),
+        ports,
+      );
+    });
+    for (const [index, port] of ports.entries()) {
+      const [a, b] = [small[index], large[index]];
+      if (a === undefined || b === undefined) continue;
+      red.push(...a.red, ...b.red);
+      const gate = { item: "trace register", n, m: 10 * n };
+      gates.push(
+        {
+          ...gate,
+          gate: `${port.name} parity`,
+          unit: "lines parted",
+          at: a.parted,
+          atM: b.parted,
+          bound: "0",
+          pass: a.parted === 0 && b.parted === 0,
+        },
+        {
+          ...gate,
+          gate: `${port.name} plain control`,
+          unit: "lines parted",
+          at: a.plainParted,
+          atM: b.plainParted,
+          bound: "> 0",
+          pass: a.plainParted > 0 && b.plainParted > 0,
+        },
       );
     }
   }
-  return red;
+  const output = gates.map((gate) => `gate ${JSON.stringify(gate)}`).join("\n");
+  console.log(output);
+  for (const line of red) console.log(line);
+  const scale = new Scale([{ harness: "oracle", output, code: 0 }]);
+  writeFileSync(at(prefix, "trace.txt"), scale.table.text);
+  console.log(scale.table.text);
+  fail(`the ${domain} trace is red`, [...red, ...scale.failures]);
 };
 
 /** The fold and chunk parity between the Rust and TypeScript ports. */
@@ -1503,6 +1483,16 @@ const main = async (): Promise<void> => {
     await scaleRace(out("scale"));
     return;
   }
+  if (values.race === "trace") {
+    const domain = decodeDomain(values.domain);
+    if (domain === undefined)
+      throw new Error(`--race trace --domain is register or staging, not ${values.domain}`);
+    const [seed] = numbers(values.seed ?? "1") ?? [];
+    const [n] = numbers(values.n ?? "100") ?? [];
+    if (seed === undefined || n === undefined) throw new Error("--seed and --n are one count each");
+    await traceRace(out(`trace-${domain}`), domain, seed, n);
+    return;
+  }
   if (values.race === "lease") {
     const addon = await nodeBuild(false);
     await workspace.must("node", [join(nodeRunners(), "lease.mjs")], {
@@ -1544,7 +1534,7 @@ const main = async (): Promise<void> => {
     return;
   }
   if (values.race !== "linear")
-    throw new Error(`--race is linear, merge, scale, fields or nearby, not ${values.race}`);
+    throw new Error(`--race is linear, merge, scale, trace, fields or nearby, not ${values.race}`);
   const heap = list(values.subjects)?.includes("embedded-heap") ?? false;
   if (values.host === "node" || values.host === "bun") {
     if (values.trace !== undefined)

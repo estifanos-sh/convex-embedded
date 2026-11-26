@@ -1,0 +1,247 @@
+/**
+ * The models' oracle (`lake exe oracle`, `lean/Main.lean`) and each port held to it: the oracle
+ * draws a domain's trace from a seed, and the oracle and every port print one canonical line (keys
+ * sorted) per sequence or call of the same trace file. A port is right when its lines equal the
+ * oracle's; a red names the first line that parts and the op of the trace that produced it. A
+ * port's `plain` control (every record unframed, so no rank is compared) must part from the oracle
+ * on some line, or the comparison would hold for a port that ranks nothing.
+ */
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+import { type Json, record, records } from "./json.ts";
+import type { Workspace } from "./workspace.ts";
+
+export type Domain = "register" | "staging";
+
+export const decodeDomain = (input: string | undefined): Domain | undefined =>
+  input === "register" || input === "staging" ? input : undefined;
+
+/** A program printing a domain's lines for the trace path after `args`, then `plain` for its
+ * control. */
+export interface Port {
+  readonly name: string;
+  readonly program: string;
+  readonly args: readonly string[];
+}
+
+/** One port's comparison with the oracle on one trace. */
+interface Parity {
+  readonly trace: string;
+  readonly port: string;
+  readonly lines: number;
+  readonly parted: number;
+  readonly plainParted: number;
+  readonly red: readonly string[];
+}
+
+/** What of a trace's sequences the ports cover: none holding an item name, and none with two
+ * framed records of one rank writing one name. */
+interface Coverage {
+  readonly sequences: number;
+  readonly covered: number;
+  readonly items: number;
+  readonly tied: number;
+  readonly orders: number;
+}
+
+export class Oracle {
+  readonly domain: Domain;
+  private readonly workspace: Workspace;
+  private readonly lean: string;
+
+  constructor(workspace: Workspace, domain: Domain) {
+    this.workspace = workspace;
+    this.domain = domain;
+    this.lean = join(workspace.root, "lean");
+  }
+
+  /** The trace `seed` names at `n`, written to `path`. */
+  draw(seed: number, n: number, path: string): void {
+    writeFileSync(path, this.oracle("gen", String(seed), String(n)));
+  }
+
+  /** The oracle's lines for the trace at `path`, as the ports print them. */
+  lines(path: string): string[] {
+    return Oracle.split(this.oracle("check", path)).map((line) =>
+      this.domain === "register"
+        ? Oracle.folds(JSON.parse(line))
+        : Oracle.canonical(JSON.parse(line)),
+    );
+  }
+
+  /**
+   * The register trace at `source` cut to the sequences the ports cover, written to `path`.
+   * Covered: no item name (`#`: a list's or tree's moves, which the chunk core ranks under one
+   * floor an item and the model under one a field), and no two framed records of one rank writing
+   * one name (the model's P2, which the outbox change's chain gives).
+   */
+  private cover(source: string, path: string): Coverage {
+    const sequences = records(JSON.parse(readFileSync(source, "utf8")));
+    let items = 0;
+    let tied = 0;
+    const covered = sequences.filter((sequence) => {
+      const listed = records(sequence.records);
+      if (listed.some((held) => Oracle.written(held).some(([, name]) => name.includes('"#"')))) {
+        items += 1;
+        return false;
+      }
+      const ranks = new Map<string, Json[]>();
+      for (const held of listed)
+        if (typeof held.principal === "string") {
+          const rank = JSON.stringify([held.L, held.writer, held.frame]);
+          ranks.set(rank, [...(ranks.get(rank) ?? []), held]);
+        }
+      const ties = [...ranks.values()].some((same) =>
+        same.some((a, index) => same.slice(index + 1).some((b) => Oracle.touch(a, b))),
+      );
+      tied += Number(ties);
+      return !ties;
+    });
+    writeFileSync(path, JSON.stringify(covered));
+    const orders = covered.reduce(
+      (sum, sequence) => sum + (Array.isArray(sequence.orders) ? sequence.orders.length : 0),
+      0,
+    );
+    return { sequences: sequences.length, covered: covered.length, items, tied, orders };
+  }
+
+  /**
+   * Each port against the oracle on the trace at `source` (a register trace cut to what the ports
+   * cover, at `path`), each comparison printed as one line.
+   */
+  compare(trace: string, source: string, path: string, ports: readonly Port[]): Parity[] {
+    const coverage = this.domain === "register" ? this.cover(source, path) : undefined;
+    if (coverage === undefined) writeFileSync(path, readFileSync(source));
+    const ours = this.lines(path);
+    return ports.map((port) => {
+      const parity = this.against(trace, path, ours, port);
+      const { red, ...counts } = parity;
+      console.log(JSON.stringify({ domain: this.domain, ...coverage, ...counts }));
+      return parity;
+    });
+  }
+
+  /** `port`'s lines and its control's for the trace at `path`, against the oracle's `ours`. */
+  private against(trace: string, path: string, ours: readonly string[], port: Port): Parity {
+    const read = (plain: boolean): string[] =>
+      Oracle.split(
+        this.workspace.read(port.program, [...port.args, path, ...(plain ? ["plain"] : [])]),
+      ).map((line) => Oracle.canonical(JSON.parse(line)));
+    const theirs = read(false);
+    const lines = Math.max(ours.length, theirs.length);
+    let parted = 0;
+    let first: number | undefined;
+    for (let index = 0; index < lines; index++) {
+      if (ours[index] === theirs[index]) continue;
+      parted += 1;
+      first ??= index;
+    }
+    const plainParted = read(true).filter((line, index) => line !== ours[index]).length;
+    const red: string[] = [];
+    if (first !== undefined)
+      red.push(
+        `${this.domain} ${trace} ${port.name}: ${parted} of ${lines} lines part; the first, ` +
+          this.parting(path, first, ours[first], theirs[first], port.name),
+      );
+    if (plainParted === 0)
+      red.push(`${this.domain} ${trace} ${port.name}: the plain control parted from no line`);
+    return { trace, port: port.name, lines, parted, plainParted, red };
+  }
+
+  private oracle(...args: string[]): string {
+    return this.workspace.read("lake", ["exe", "oracle", this.domain, ...args], { cwd: this.lean });
+  }
+
+  /** Line `index + 1`, the trace's op that produced it, and the first value at which it parts. */
+  private parting(
+    path: string,
+    index: number,
+    ours: string | undefined,
+    theirs: string | undefined,
+    port: string,
+  ): string {
+    const trace: unknown = JSON.parse(readFileSync(path, "utf8"));
+    const op =
+      this.domain === "register"
+        ? records(trace)[index]?.name
+        : record(trace) && Array.isArray(trace.calls)
+          ? trace.calls[index]
+          : undefined;
+    const [a, b] = [ours, theirs].map((line): unknown =>
+      line === undefined ? undefined : JSON.parse(line),
+    );
+    const [at, left, right] = Oracle.first(a, b, "");
+    return (
+      `line ${index + 1} (op ${JSON.stringify(op)}), at ${at === "" ? "the line" : at}: ` +
+      `oracle ${JSON.stringify(left)} ${port} ${JSON.stringify(right)}`
+    );
+  }
+
+  /** The path of the first value at which `a` and `b` differ, and the two values there. */
+  private static first(a: unknown, b: unknown, at: string): [string, unknown, unknown] {
+    if (Array.isArray(a) && Array.isArray(b)) {
+      for (let index = 0; index < Math.max(a.length, b.length); index++)
+        if (Oracle.canonical(a[index]) !== Oracle.canonical(b[index]))
+          return Oracle.first(a[index], b[index], `${at}[${index}]`);
+    } else if (record(a) && record(b)) {
+      for (const key of [...new Set([...Object.keys(a), ...Object.keys(b)])].sort())
+        if (Oracle.canonical(a[key]) !== Oracle.canonical(b[key]))
+          return Oracle.first(a[key], b[key], `${at}.${JSON.stringify(key)}`);
+    }
+    return [at, a, b];
+  }
+
+  private static split(output: string): string[] {
+    return output.trim() === "" ? [] : output.trim().split("\n");
+  }
+
+  /** A canonical spelling of `value`: every object's keys in order. */
+  private static canonical(value: unknown): string {
+    return Array.isArray(value)
+      ? `[${value.map((each) => Oracle.canonical(each)).join(",")}]`
+      : record(value)
+        ? `{${Object.keys(value)
+            .sort()
+            .map((key) => `${JSON.stringify(key)}:${Oracle.canonical(value[key])}`)
+            .join(",")}}`
+        : JSON.stringify(value);
+  }
+
+  /** What the ports print of a register line: its folds, without its checks of the input. */
+  private static folds(line: unknown): string {
+    return Oracle.canonical(
+      record(line)
+        ? {
+            name: line.name,
+            devices: line.devices,
+            orders: records(line.orders).map(({ commit, deployment, rank }) => ({
+              commit,
+              deployment,
+              rank,
+            })),
+          }
+        : line,
+    );
+  }
+
+  /** The names a record's ops write, each spelled without its closing bracket, and whether the op
+   * strips every name it opens. */
+  private static written(held: Json): [boolean, string][] {
+    return (Array.isArray(held.ops) ? held.ops : []).flatMap((op: unknown) =>
+      Array.isArray(op) ? [[op[0] === "strip", JSON.stringify(op[1]).slice(0, -1)]] : [],
+    );
+  }
+
+  /** Whether two records write one name: one's op names it, or strips a name the other's names. */
+  private static touch(a: Json, b: Json): boolean {
+    const opens = (prefix: string, name: string): boolean =>
+      name.startsWith(prefix) && name.slice(prefix.length).startsWith(",");
+    return Oracle.written(a).some(([strips, name]) =>
+      Oracle.written(b).some(
+        ([others, other]) =>
+          name === other || (strips && opens(name, other)) || (others && opens(other, name)),
+      ),
+    );
+  }
+}

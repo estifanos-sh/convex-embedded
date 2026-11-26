@@ -5,8 +5,7 @@ package «embedded» where
 
 @[default_target] lean_lib «Embedded» {}
 
-lean_exe register where
-  root := `Main
+lean_lib «Oracle» {}
 
-lean_exe staging where
-  root := `Staged
+@[default_target] lean_exe oracle where
+  root := `Main

@@ -225,7 +225,7 @@ export default defineConfig({
       // trusted to `native_decide`'s compiled evaluation.
       lean: {
         command:
-          "! grep -rnwE 'sorry|native_decide' lean/Main.lean lean/Embedded.lean lean/Embedded && cd lean && lake build Embedded register",
+          "! grep -rnwE 'sorry|native_decide' lean/Main.lean lean/Oracle lean/Embedded.lean lean/Embedded && cd lean && lake build Embedded oracle",
         cache: {
           input: [
             "lean/**/*.lean",
