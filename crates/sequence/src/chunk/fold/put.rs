@@ -1,0 +1,398 @@
+//! A put, a seat and an arrival in the fold, and its finish.
+
+use super::super::items::{Hung, Item, ItemId, Kept, Node, Placed, Then};
+use super::super::key::{Inc, Run};
+use super::super::op::Op;
+use super::super::router::Entry;
+use super::super::text::{Seg, Span, count};
+use crate::error::Error;
+use rustc_hash::{FxHashMap, FxHashSet};
+use value::Value;
+
+use super::{
+    Bound, Doc, Fold, Folded, Unchanged, inc_of, rekey, shelve, unkeyed, unkinded, unread,
+};
+
+impl Fold<'_> {
+    /// Items at the keys `spans` name, one an item, each entry holding `node`: the ids placed,
+    /// none where an item stands already, wherever a later move took it
+    /// (docs/spec/sync/peers.yaml, Once). An item an ahead drop named is not placed, and one an
+    /// ahead move named is placed where [`Self::arrive`] finds; either way what was kept is met
+    /// (docs/spec/sync/peers.yaml, Ahead).
+    pub(super) fn put(
+        &mut self,
+        spans: &[Span],
+        items: &[Item],
+        names: &[u32],
+        node: Option<&Node>,
+        docs: &mut FxHashSet<Doc>,
+    ) -> Result<Vec<ItemId>, Error> {
+        let mut out = Vec::new();
+        let mut items = items.iter();
+        for span in spans {
+            for piece in self.translate(span, names, docs)? {
+                let mut batch: Vec<Item> = Vec::with_capacity(piece.len);
+                let mut start = 0;
+                for at in 0..piece.len {
+                    let item = items
+                        .next()
+                        .ok_or_else(|| Error::mismatch("a put's items as many as its keys"))?;
+                    let item = Item {
+                        id: item.id.resolved(names)?,
+                        value: item.value.clone(),
+                    };
+                    let entries = self.shelf(&item.id, docs)?;
+                    let stands = entries.get(&item.id).is_some();
+                    let kept = if stands {
+                        None
+                    } else {
+                        entries.awaits(&item.id).cloned()
+                    };
+                    if !stands && kept.is_none() {
+                        batch.push(item);
+                        continue;
+                    }
+                    let run = std::mem::take(&mut batch);
+                    self.seat(
+                        &piece.run,
+                        piece.off + count(start),
+                        run,
+                        node,
+                        docs,
+                        &mut out,
+                    )?;
+                    start = at + 1;
+                    let Some(kept) = kept else {
+                        continue;
+                    };
+                    self.met += 1;
+                    let Kept { id, then, rank } = kept;
+                    if let Then::Move { run, off, parent } = then {
+                        self.entry(&id, docs)?.met(&id);
+                        let home = (&piece.run, piece.off + count(at));
+                        self.arrive(item, (run, off), parent, home, node, docs, &mut out)?;
+                        if let Some(placed) = self.entry(&id, docs)?.get_mut(&id) {
+                            placed.floor = rank;
+                        }
+                    }
+                }
+                self.seat(
+                    &piece.run,
+                    piece.off + count(start),
+                    batch,
+                    node,
+                    docs,
+                    &mut out,
+                )?;
+            }
+        }
+        Ok(out)
+    }
+
+    /// `items` at consecutive keys of `run` from `off`, in the parts [`Text::cut`] makes, their
+    /// entries holding `node`; none where an item stands already. Answers whether it placed any.
+    pub(super) fn seat(
+        &mut self,
+        run: &Run,
+        off: i64,
+        items: Vec<Item>,
+        node: Option<&Node>,
+        docs: &mut FxHashSet<Doc>,
+        out: &mut Vec<ItemId>,
+    ) -> Result<bool, Error> {
+        if items.is_empty() {
+            return Ok(false);
+        }
+        let inc = inc_of(run)?;
+        docs.insert(Doc::Chunk(inc));
+        self.load(inc)?;
+        let mut rest = Some(Seg {
+            run: Run::clone(run),
+            off,
+            len: items.len(),
+            text: String::new(),
+        });
+        let mut items = items.into_iter();
+        let mut any = false;
+        while let Some(keys) = rest.take() {
+            let chunk = self.held.get_mut(&inc).ok_or_else(unread)?;
+            let cut = chunk.text.cut(&self.router, &keys)?;
+            let keys = if cut < keys.len {
+                rest = Some(keys.part(cut, keys.len));
+                keys.part(0, cut)
+            } else {
+                keys
+            };
+            let group: Vec<Item> = items.by_ref().take(keys.len).collect();
+            #[expect(
+                clippy::needless_collect,
+                reason = "the ids outlive the items `put` takes"
+            )]
+            let ids: Vec<ItemId> = group.iter().map(|item| item.id).collect();
+            let from = keys.off;
+            if !chunk.put(&self.router, keys, group)? {
+                continue;
+            }
+            any = true;
+            for (at, id) in ids.into_iter().enumerate() {
+                out.push(id);
+                self.entry(&id, docs)?.set(Placed {
+                    id,
+                    run: Run::clone(run),
+                    off: from + count(at),
+                    node: node.cloned(),
+                    floor: None,
+                });
+            }
+        }
+        Ok(any)
+    }
+
+    /// An item whose put folds after an ahead move of it: at the key the move named, translated
+    /// through the re-keys since, under the parent it named, where no item stands there and that
+    /// parent stands; else at `home`, the key its put names.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one item, its two places and the fold's reads"
+    )]
+    pub(super) fn arrive(
+        &mut self,
+        item: Item,
+        to: (Run, i64),
+        parent: Hung,
+        home: (&Run, i64),
+        node: Option<&Node>,
+        docs: &mut FxHashSet<Doc>,
+        out: &mut Vec<ItemId>,
+    ) -> Result<(), Error> {
+        let span = Span {
+            run: to.0,
+            off: to.1,
+            len: 1,
+        };
+        let mut pieces = self.translate(&span, &[], docs)?;
+        let (Some(key), true) = (pieces.pop(), pieces.is_empty()) else {
+            return Err(unkeyed());
+        };
+        let stands = match parent {
+            Hung::Under(parent) => self.standing(Some(&parent), docs)?,
+            Hung::List | Hung::Root => true,
+        };
+        let into = inc_of(&key.run)?;
+        docs.insert(Doc::Chunk(into));
+        self.load(into)?;
+        let free = self
+            .held
+            .get(&into)
+            .ok_or_else(unread)?
+            .text
+            .held(&self.router, &key)?
+            .pieces
+            .is_empty();
+        if !(stands && free) {
+            self.seat(home.0, home.1, vec![item], node, docs, out)?;
+            return Ok(());
+        }
+        let hung = match (parent, node) {
+            (Hung::List, _) | (_, None) => node.cloned(),
+            (Hung::Root, Some(_)) => Some(Node { parent: None }),
+            (Hung::Under(parent), Some(_)) => Some(Node {
+                parent: Some(parent),
+            }),
+        };
+        self.seat(&key.run, key.off, vec![item], hung.as_ref(), docs, out)?;
+        Ok(())
+    }
+
+    pub(super) fn list(&mut self, op: &Op, names: &[u32]) -> Result<(), Error> {
+        let mut docs = FxHashSet::default();
+        match op {
+            Op::Put { spans, items } => {
+                self.put(spans, items, names, None, &mut docs)?;
+            }
+            Op::Drop { id } => {
+                let id = id.resolved(names)?;
+                if let Some(key) = self.locate(&id, &mut docs)? {
+                    let chunk = self.held.get_mut(&inc_of(&key.run)?).ok_or_else(unread)?;
+                    chunk.take(&self.router, &key)?;
+                    self.entry(&id, &mut docs)?.remove(&id);
+                }
+            }
+            Op::Move { id, span } => {
+                self.moved(&id.resolved(names)?, span, names, &mut docs)?;
+            }
+            Op::Set { id, key, value } => {
+                self.assign(&id.resolved(names)?, key, value.as_ref(), &mut docs)?;
+            }
+            Op::Ahead(inner) => match &**inner {
+                Op::Drop { id } => {
+                    let id = id.resolved(names)?;
+                    if let Some(key) = self.locate(&id, &mut docs)? {
+                        let chunk = self.held.get_mut(&inc_of(&key.run)?).ok_or_else(unread)?;
+                        chunk.take(&self.router, &key)?;
+                        self.entry(&id, &mut docs)?.remove(&id);
+                    } else {
+                        self.keep(&id, Then::Drop, &mut docs)?;
+                    }
+                }
+                Op::Move { id, span } => {
+                    let id = id.resolved(names)?;
+                    if self.locate(&id, &mut docs)?.is_some() {
+                        self.moved(&id, span, names, &mut docs)?;
+                    } else {
+                        self.keep_move(&id, span, Hung::List, names, &mut docs)?;
+                    }
+                }
+                _ => return Err(unkinded(self.content)),
+            },
+            Op::Insert { .. }
+            | Op::Delete { .. }
+            | Op::Mark { .. }
+            | Op::Nest { .. }
+            | Op::Hang { .. }
+            | Op::Keyed { .. } => {
+                return Err(unkinded(self.content));
+            }
+        }
+        self.tally(docs);
+        Ok(())
+    }
+
+    /// One key of `id`'s item assigned `value`, or unset when there is none, when the list holds
+    /// it.
+    pub(super) fn assign(
+        &mut self,
+        id: &ItemId,
+        key: &str,
+        value: Option<&Value>,
+        docs: &mut FxHashSet<Doc>,
+    ) -> Result<(), Error> {
+        if let Some(at) = self.locate(id, docs)? {
+            let chunk = self.held.get_mut(&inc_of(&at.run)?).ok_or_else(unread)?;
+            if let Some(item) = chunk.item(&self.router, &at)? {
+                let Value::Object(object) = &mut item.value else {
+                    return Err(Error::mismatch("a set on an item that is not an object"));
+                };
+                match value {
+                    Some(value) => {
+                        object.insert(key, value.clone());
+                    }
+                    None => {
+                        object.remove(key);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The documents one op read: the router and every document in `docs`.
+    pub(super) fn tally(&mut self, docs: FxHashSet<Doc>) {
+        self.documents += docs.len() + 1;
+        for doc in docs {
+            let part = match doc {
+                Doc::Ids(_) | Doc::Entry(_) => 0,
+                Doc::Chunk(_) | Doc::Slots(_) => 1,
+                Doc::Map(_) => 2,
+                Doc::Scan | Doc::Item(_) => continue,
+            };
+            if let Some(count) = self.parts.get_mut(part) {
+                *count += 1;
+            }
+        }
+    }
+
+    /// Writes every chunk the fold touched, re-keying one past `bound`; new incarnations count
+    /// from `next`, and the maps are made at `version`.
+    pub fn finish(mut self, bound: &Bound, next: &mut Inc, version: u32) -> Result<Folded, Error> {
+        let mut queue = std::mem::take(&mut self.touched);
+        let mut chunks = Vec::new();
+        let mut maps = Vec::new();
+        let mut by_levels = 0;
+        let mut seats = FxHashMap::default();
+        while let Some(inc) = queue.pop() {
+            let Some(chunk) = self.held.remove(&inc) else {
+                continue;
+            };
+            let chars = chunk.text.chars();
+            let (runs, deep) = chunk.runs();
+            let over = chars > bound.chars || bound.passed(|| Ok(chunk.encode()?.len()))?;
+            let flat = chunk.text.segs.len() <= 1
+                && chunk
+                    .text
+                    .segs
+                    .first()
+                    .is_none_or(|seg| seg.run.len() == 1 && seg.off == 0);
+            let parts = if over && chars >= 2 {
+                2
+            } else {
+                usize::from((over || runs > bound.runs || deep > bound.runs) && !flat)
+            };
+            if parts == 0 {
+                // A chunk this finish made is seated at its end, its entry as it was made.
+                if self.router.holds(inc) {
+                    let entry = self.router.entry(inc)?;
+                    entry.version = version;
+                    entry.chars = u32::try_from(chars).unwrap_or(u32::MAX);
+                }
+                chunks.push(chunk);
+                continue;
+            }
+            if !over && runs <= bound.runs {
+                by_levels += 1;
+            }
+            let (made, map) = rekey(&chunk, parts, next, version, &self.router)?;
+            let entries: Vec<Entry> = made
+                .iter()
+                .map(|made| Entry {
+                    inc: made.inc,
+                    version,
+                    chars: u32::try_from(made.text.chars()).unwrap_or(u32::MAX),
+                })
+                .collect();
+            seats.insert(inc, entries);
+            maps.push(map);
+            for made in made {
+                queue.push(made.inc);
+                self.held.insert(made.inc, made);
+            }
+        }
+        let seated = self.router.seat(&seats)?;
+        self.rekeyed(&maps)?;
+        let mut queue = std::mem::take(&mut self.shelved);
+        queue.retain(|number| self.changed.contains(number));
+        let (ids, mut splits) =
+            shelve(&mut self.index, &mut self.ids, queue, bound, next, version)?;
+        let slots = self.restock(bound, next, version, &mut splits)?;
+        for (_, chunk) in self.seen.drain() {
+            self.reader.unchanged(Unchanged::Chunk(chunk));
+        }
+        for (_, ids) in self.ids.drain().chain(self.seen_ids.drain()) {
+            self.reader.unchanged(Unchanged::Ids(ids));
+        }
+        for (_, slots) in self.slots.drain().chain(self.seen_slots.drain()) {
+            self.reader.unchanged(Unchanged::Slots(slots));
+        }
+        Ok(Folded {
+            router: self.router,
+            chunks,
+            maps,
+            reads: self.reads,
+            translated: self.translated.len(),
+            by_levels,
+            seated,
+            walked: self.walked,
+            index: self.index,
+            ids,
+            splits,
+            documents: self.documents,
+            parts: self.parts,
+            cycles: self.cycles,
+            climbed: self.climbed,
+            directory: self.directory,
+            slots,
+            kept: self.kept,
+            met: self.met,
+        })
+    }
+}

@@ -1,0 +1,211 @@
+//! A remote document's base and its projection.
+
+use super::super::{
+    AuthoritativeRow, FxHashSet, IdMapping, IdMappingContent, Ident, ProjectionRemoteIdMapping,
+    RowHead, StorageError, Txn,
+};
+use crate::types::HeldRow;
+use std::borrow::Cow;
+
+use super::Deletion;
+
+impl Txn<'_> {
+    pub(in super::super) fn remote_doc_base_write(
+        &self,
+        record: &AuthoritativeRow,
+        local_id: &str,
+    ) -> Result<(), StorageError> {
+        let mut record = Cow::Borrowed(record);
+        self.localize(&mut record)?;
+        let existing = self.remote_doc_read(&record.table, local_id)?;
+        let logical_clock = record.clock(existing.as_ref());
+        let head = RowHead {
+            table: record.table.clone(),
+            local_document_id: local_id.to_owned(),
+            current_rev_id: existing
+                .as_ref()
+                .map_or_else(|| "main".to_owned(), |state| state.current_rev_id.clone()),
+            server_document_id: record.server_document_id.clone(),
+            held: existing.as_ref().is_none_or(|state| {
+                state.held && state.server_base.as_deref() == Some(record.plain_hash.as_str())
+            }),
+            server_base: Some(record.plain_hash.clone()),
+            logical_clock,
+            updated_time: record.received_time,
+        };
+        self.remote_doc_write(&head)?;
+        self.origin_remote_projection_write(&head, record.row.as_ref())
+    }
+
+    pub(in super::super) fn remote_doc_write(&self, state: &RowHead) -> Result<(), StorageError> {
+        let identity = self.identity_key.read();
+        self.driver
+            .keys(&mut |keys| keys.projection_write(&identity, state))
+    }
+
+    pub(in super::super) fn remote_doc_read(
+        &self,
+        table: &str,
+        local_document_id: &str,
+    ) -> Result<Option<RowHead>, StorageError> {
+        let identity = self.identity_key.read();
+        self.driver
+            .keys(&mut |keys| keys.projection_read(&identity, table, local_document_id))
+    }
+
+    pub(in super::super) fn remote_doc_has(
+        &self,
+        table: &str,
+        local_document_id: &str,
+    ) -> Result<bool, StorageError> {
+        Ok(self.remote_doc_read(table, local_document_id)?.is_some())
+    }
+
+    pub(in super::super) fn remote_projection_read(
+        &self,
+        table: &str,
+        server_document_id: &str,
+    ) -> Result<Option<RowHead>, StorageError> {
+        let identity = self.identity_key.read();
+        self.driver
+            .keys(&mut |keys| keys.projection_by_server(&identity, table, server_document_id))
+    }
+
+    /// Whether the store holds one delivered row as delivered: one projection read and, for a
+    /// live row whose adopted hash still matches, one document probe.
+    pub(in super::super) fn remote_projection_held(
+        &self,
+        held: &HeldRow<'_>,
+    ) -> Result<bool, StorageError> {
+        Ident::decode(held.table)?;
+        let Some((document_id, base)) = self
+            .remote_projection_read(held.table, held.server_document_id)?
+            .map(|head| (head.local_document_id, head.server_base))
+        else {
+            return Ok(false);
+        };
+        if base.as_deref() != Some(held.plain_hash) {
+            return Ok(false);
+        }
+        if !held.live {
+            return Ok(true);
+        }
+        self.doc_has(held.table, &document_id)
+    }
+
+    /// Whether this replica deleted the row `server_document_id` names, and whether the delete
+    /// still waits on the deployment.
+    pub(super) fn deletion(
+        &self,
+        table: &str,
+        server_document_id: &str,
+    ) -> Result<Deletion, StorageError> {
+        Ok(match self.id_hosted(table, server_document_id)? {
+            Some(IdMapping {
+                mapping: IdMappingContent::Deleted { .. },
+                local_id,
+                ..
+            }) => {
+                if self.row_has_pending_edit(table, &local_id)? {
+                    Deletion::Pending
+                } else {
+                    Deletion::Settled
+                }
+            }
+            _ => Deletion::None,
+        })
+    }
+
+    pub(in super::super) fn local_id_for_server(
+        &self,
+        table: &str,
+        server_document_id: &str,
+    ) -> Result<Option<String>, StorageError> {
+        let identity = self.identity_key.read();
+        Ok(self
+            .driver
+            .keys(&mut |keys| keys.id_mapping_by_convex(&identity, table, server_document_id))?
+            .filter(|mapping| {
+                mapping.local_id == server_document_id
+                    || crate::types::LocalDocumentId::decode(table, &mapping.local_id).is_some()
+            })
+            .map(|mapping| mapping.local_id))
+    }
+
+    pub(in super::super) fn projection_map_remote_id(
+        &self,
+        table: &str,
+        server_document_id: &str,
+        proposed_local_document_id: Option<&str>,
+        now_ms: i64,
+        at: Option<i64>,
+    ) -> Result<ProjectionRemoteIdMapping, StorageError> {
+        Ident::decode(table)?;
+        if let (Some(at), Some(hosted)) = (at, value::Hosted::decode(server_document_id)) {
+            self.hosted_number_note(table, hosted.table, at)?;
+        }
+        let held_mapping = self.id_hosted(table, server_document_id)?;
+        let mapped_local_id = held_mapping.as_ref().map(|held| held.local_id.clone());
+        let mapped_is_deleted = held_mapping
+            .as_ref()
+            .is_some_and(|held| matches!(held.mapping, IdMappingContent::Deleted { .. }));
+        // A row is filed under its hosted id, except one this device inserted under the id it
+        // minted, which its settlement or a resolve names, and a revision, which every copy files under
+        // the id its revision's own id derives.
+        let proposed_local_id = match proposed_local_document_id
+            .filter(|id| crate::types::LocalDocumentId::decode(table, id).is_some())
+        {
+            Some(id)
+                if table == super::super::revision::REVISIONS
+                    || self.id_read(table, id)?.is_some() =>
+            {
+                Some(id)
+            }
+            _ => None,
+        };
+        let local_id = match (mapped_local_id.as_deref(), proposed_local_id) {
+            (Some(mapped), Some(proposed)) if mapped == server_document_id => proposed.to_owned(),
+            (Some(mapped), _) => mapped.to_owned(),
+            (None, Some(proposed)) => proposed.to_owned(),
+            (None, None) => server_document_id.to_owned(),
+        };
+        let mut stale_document_ids = FxHashSet::default();
+        for candidate in [mapped_local_id.as_deref(), proposed_local_id]
+            .into_iter()
+            .flatten()
+        {
+            if candidate != local_id {
+                stale_document_ids.insert(candidate.to_owned());
+            }
+        }
+        for stale_document_id in &stale_document_ids {
+            let identity = self.identity_key.read();
+            self.driver
+                .keys(&mut |keys| keys.id_mapping_delete(&identity, table, stale_document_id))?;
+        }
+        let mapping = match mapped_local_id.as_deref() {
+            Some(mapped) if mapped == local_id && mapped_is_deleted => IdMappingContent::Deleted {
+                convex_id: Some(server_document_id.to_owned()),
+            },
+            _ => IdMappingContent::Mapped {
+                convex_id: server_document_id.to_owned(),
+            },
+        };
+        let held = stale_document_ids.is_empty()
+            && mapped_local_id.as_deref() == Some(local_id.as_str())
+            && matches!(&held_mapping, Some(held) if held.mapping == mapping);
+        if !held {
+            self.id_write(&IdMapping {
+                created_time: now_ms,
+                local_id: local_id.clone(),
+                mapping,
+                table: table.to_owned(),
+                updated_time: now_ms,
+            })?;
+        }
+        Ok(ProjectionRemoteIdMapping {
+            local_id,
+            stale_document_ids,
+        })
+    }
+}

@@ -1,0 +1,304 @@
+//! One run of the core's loop, and its reply.
+
+use crate::handlers::Handlers;
+use binding::{CoreInput, Reply};
+use value::Time;
+
+use super::{
+    ClientState, Core, IDLE, Phase, Step, dispatch, failed, indeterminate, scheduled, sealer,
+};
+
+impl Core {
+    /// `exchange` for inputs the host already holds decoded.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one turn in its order: each step reads what the one before it wrote"
+    )]
+    pub fn run(&mut self, now: Time, decoded: Vec<CoreInput<'_>>) -> Vec<u8> {
+        self.slot.sealed = false;
+        self.store.clock().write(now);
+        let mut frames = Vec::new();
+        for input in decoded {
+            self.input(now, input, &mut frames);
+        }
+        let placed = self.peers.placed(&mut self.outbox);
+        self.watches.placed(&placed, &mut self.outbox);
+        if let Err(error) = self.admit() {
+            self.failure.get_or_insert_with(|| error.into());
+        }
+        self.stand_keys();
+        self.hold();
+        self.serve_calls(now);
+        self.run_watches(now);
+        self.wake_actions(now);
+        self.stand_keys();
+        if let Err(error) = self.outbox.sealer.keep() {
+            self.failure.get_or_insert_with(|| error.into());
+        }
+        let step = if self.store.gate().held() || self.phase == Phase::Closed {
+            self.keep(frames);
+            IDLE
+        } else {
+            self.supervise(now);
+            self.send_hosted(now);
+            match &mut self.client {
+                ClientState::Idle(operations) => {
+                    if let Err(error) = self.peers.lane(&self.store, false, &mut self.outbox) {
+                        self.failure.get_or_insert_with(|| error.into());
+                    }
+                    self.peers.dropped(&mut self.outbox);
+                    if let Err(error) = Self::settle(&self.store, now, operations, &mut self.posted)
+                    {
+                        self.failure.get_or_insert_with(|| error.into());
+                    }
+                    self.keep(frames);
+                }
+                ClientState::Active(client) => {
+                    let lens = dispatch::lens(self.handlers.as_ref(), &self.calls, None);
+                    self.watches.write(&lens, client);
+                    client.list(now, self.peers.listing());
+                    if let Err(error) = self.peers.offer(&self.store, &mut self.outbox) {
+                        self.failure.get_or_insert_with(|| error.into());
+                    }
+                    client.share(now, self.peers.below(), self.peers.asked());
+                    client.resolve(now, self.peers.resolving(&mut self.outbox));
+                    client.placed(now, self.peers.pending(&mut self.outbox));
+                    let (reads, appends) = self.outbox.sealer.wanted();
+                    client.keyrings(now, reads, appends);
+                    client.run(now, &mut self.outbox, &mut self.watches, frames);
+                    self.peers.moved(client.listed());
+                    if let Err(error) =
+                        self.peers
+                            .lane(&self.store, client.connected(), &mut self.outbox)
+                    {
+                        self.failure.get_or_insert_with(|| error.into());
+                    }
+                    let placed = self.peers.placed(&mut self.outbox);
+                    self.watches.placed(&placed, &mut self.outbox);
+                    // docs/spec/sync/keys.yaml, Held: what the driver answered, taken in the turn it
+                    // landed; what that lets this device sign leaves in the turn this one owes.
+                    let answers = client.keyring_answers();
+                    match self.outbox.sealer.turn(&mut self.sealing, answers) {
+                        Ok(true) => {
+                            self.outbox.unsealed();
+                            self.calls.landed();
+                            // docs/spec/fields/sealed.yaml, Served: a sealed file's URL waited on
+                            // a key, which no commit lands, so the answer runs the watches again.
+                            if self.outbox.sealer.file_waited() {
+                                let rereads = self.watches.reread(None, &mut self.outbox);
+                                self.tally.reread(rereads);
+                            }
+                        }
+                        Ok(false) => {}
+                        Err(error) => {
+                            self.failure.get_or_insert_with(|| error.into());
+                        }
+                    }
+                    let lens = dispatch::lens(self.handlers.as_ref(), &self.calls, Some(&*client));
+                    self.watches.took(&lens, &mut self.outbox);
+                    self.watches.report(&mut self.outbox);
+                    if let Err(error) = self.peers.carry(
+                        now,
+                        &self.store,
+                        client,
+                        &mut self.outbox,
+                        &mut self.watches,
+                    ) {
+                        self.failure.get_or_insert_with(|| error.into());
+                    }
+                    let report = client.report();
+                    self.reported(report);
+                }
+            }
+            if let Err(error) = self.admit() {
+                self.failure.get_or_insert_with(|| error.into());
+            }
+            self.settled_turn();
+            self.serve();
+            if self.phase == Phase::Open {
+                self.expire_jobs(now);
+                self.run_job(now);
+                self.run_watches(now);
+            }
+            // The store closes only once every POST the client left has kept its receipt: the
+            // answer is the event that ends the wait (docs/spec/files/upload.yaml, Answer).
+            if self.phase == Phase::Stopping
+                && self.calls.quiet()
+                && (self.hosted.quiet() || self.carrying())
+                && !self.handlers.as_ref().is_some_and(Handlers::running)
+                && matches!(&self.client, ClientState::Idle(operations) if !operations.posting())
+            {
+                self.phase = Phase::Closing;
+                if self.closed {
+                    self.outbox.end_replays(&failed(&indeterminate().into()));
+                }
+            }
+            self.step(now)
+        };
+        // The turn that notices the end owes the next, which stops the instance.
+        let step = if self.notice() { Step::Busy } else { step };
+        self.reply(step)
+    }
+
+    /// The sealed keys of the partition the store stands in, loaded once the device key's slot
+    /// answered, and the deliveries held back for them delivered (docs/spec/fields/sealed.yaml,
+    /// Pending).
+    pub(super) fn stand_keys(&mut self) {
+        let seed = self.slot.seed(&self.store);
+        let loaded = self.outbox.sealer.stand(&self.store, seed);
+        let keying = self.slot.answering(&self.store);
+        let online = matches!(self.client, ClientState::Active(_));
+        // A slot that answered, a load that failed or a session that ended is the event that
+        // refuses what waited on a key instead of loading it.
+        let ended =
+            (self.outbox.sealer.keying && !keying) || (self.outbox.sealer.online && !online);
+        self.outbox.sealer.reached(online, keying);
+        if loaded || ended {
+            self.outbox.unsealed();
+            self.calls.landed();
+        }
+    }
+
+    /// What the recovery slot is asked this turn, asked, and what it holds handed to the keys; a
+    /// move of what `_embedded/keys` reads runs its watches and its waiting calls again, and owes
+    /// the next turn (docs/spec/sync/keys.yaml, Recovery, Unlocked).
+    pub(super) fn recovery(&mut self) -> bool {
+        match self.outbox.sealer.recovery_wanted() {
+            Some(wanted @ (sealer::Wanted::Mint(root) | sealer::Wanted::Show(root))) => {
+                let mint = matches!(wanted, sealer::Wanted::Mint(_));
+                let code = self.slot.recover(
+                    &root,
+                    mint,
+                    &self.store,
+                    &mut self.sealing,
+                    &mut self.outbox,
+                );
+                self.outbox.sealer.slotted(&root, code);
+            }
+            Some(sealer::Wanted::Renew(root)) => self.slot.renew(&root, &mut self.outbox),
+            Some(sealer::Wanted::Forget(root)) => self.slot.forget(&root, &mut self.outbox),
+            Some(sealer::Wanted::Leave) => self.slot.leave(&mut self.outbox),
+            None => {}
+        }
+        if !self.outbox.sealer.restated() {
+            return false;
+        }
+        let change = binding::WatchChange {
+            tables: vec![sealer::KEYS.to_owned()],
+            rows: Vec::new(),
+        };
+        self.watches.commit(&change, &mut self.outbox);
+        self.calls.landed();
+        true
+    }
+
+    /// The reply that ends a turn whose step is `step`: the effects the outbox released, the
+    /// device key's slot asked or told last, and its owed `fill` after them.
+    pub(super) fn reply(&mut self, mut step: Step) -> Vec<u8> {
+        if self.reopening {
+            // The instance's end is what every failure it raised says; the reopen answers it.
+            self.failure = None;
+        }
+        self.outbox.flush(&self.store);
+        self.release_firsts();
+        self.coordinate();
+        if self.phase == Phase::Open {
+            self.slot.stand(&self.store, &mut self.outbox);
+            if self.recovery() {
+                step = Step::Busy;
+            }
+            let turned = self.peers.turn(
+                &self.store,
+                &self.slot,
+                self.replication.runtime(),
+                &mut self.outbox,
+            );
+            // docs/spec/sync/peers.yaml, Closed: the close dropped every foreign cell, which the
+            // watches read again in the turn this one owes.
+            if std::mem::take(&mut self.peers.closed) {
+                let rereads = self.watches.reread(None, &mut self.outbox);
+                self.tally.reread(rereads);
+                step = Step::Busy;
+            }
+            match turned {
+                // The driver takes a moved listing in the turn this one owes.
+                Ok(true) if matches!(self.client, ClientState::Active(_)) => step = Step::Busy,
+                Ok(_) if self.outbox.sealer.keyed() => step = Step::Busy,
+                Ok(_) => {}
+                Err(error) => {
+                    self.failure.get_or_insert_with(|| error.into());
+                }
+            }
+        }
+        self.outbox.flush(&self.store);
+        let effects = self.outbox.release();
+        if effects.is_empty()
+            && let Some(error) = self.failure.take()
+        {
+            return Reply::failed(&error);
+        }
+        let mut out = Reply::ok(10 + effects.len() + self.slot.owed());
+        match step {
+            Step::Busy => {
+                out.bool(true);
+                out.bool(false);
+            }
+            Step::Idle { wake } => {
+                out.bool(false);
+                out.bool(wake.is_some());
+                if let Some(wake) = wake {
+                    out.f64(wake.at);
+                }
+            }
+        }
+        out.raw(&effects);
+        self.slot.release(&mut out);
+        out.finish()
+    }
+
+    /// Whether the reply of the last exchange holds a seed (a `fill`), which its host wipes once it
+    /// read it (docs/spec/sync/keys.yaml, Slot).
+    #[must_use]
+    pub const fn sealed(&self) -> bool {
+        self.slot.sealed
+    }
+
+    /// What the core owes after its turn: the watches' runs and scope writes, a unit of the
+    /// store's maintenance or close, or the wake of its earliest scheduled job.
+    pub(super) fn step(&mut self, now: Time) -> Step {
+        // An ending instance runs no watch: its queue is the reopened instance's to run.
+        let unwritten = self.watches.owing() && !self.reopening
+            || self.calls.owed()
+            || self.hosted.owes(self.calls.changes()) && (self.is_open() || !self.carrying())
+            || matches!(&self.client, ClientState::Active(client) if client.owed() || !client.ended()
+                && self.watches.unwritten())
+            || self.startable(now)
+            || self.pulling();
+        match self.advance(now) {
+            Ok(Step::Idle { .. }) if unwritten => Step::Busy,
+            Ok(Step::Idle { .. }) if self.phase == Phase::Open => match self.wake(now) {
+                Ok(wake) => Step::Idle { wake },
+                Err(error) => {
+                    self.failure.get_or_insert_with(|| error.into());
+                    IDLE
+                }
+            },
+            // A stop waits for the run in flight, so a sleeping action's wake is all it waits on.
+            Ok(Step::Idle { .. }) if self.phase == Phase::Stopping => Step::Idle {
+                wake: self
+                    .handlers
+                    .as_ref()
+                    .and_then(Handlers::wake)
+                    .map(|at| scheduled(now, at)),
+            },
+            Ok(step) => step,
+            Err(error) => {
+                self.failure.get_or_insert_with(|| error.into());
+                Step::Busy
+            }
+        }
+    }
+
+    /// Why a frame the core no longer reads was not taken: every host closes the socket with it.
+    pub const UNREAD: &'static str = "the replication driver ended";
+}

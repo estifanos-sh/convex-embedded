@@ -1,0 +1,181 @@
+//! The counters the bench reads off a running core.
+
+#[cfg(feature = "bench")]
+use crate::handlers::Handlers;
+#[cfg(feature = "bench")]
+use crate::watches::Queued;
+
+#[cfg(feature = "bench")]
+use super::Phase;
+use super::{ClientState, Core};
+
+impl Core {
+    #[must_use]
+    pub fn reading(&self) -> bool {
+        matches!(&self.client, ClientState::Active(client) if !client.ended())
+    }
+
+    /// The sleeping-action entries the core has examined, which the scale gates count.
+    #[cfg(feature = "bench")]
+    #[must_use]
+    pub fn sleeping_visits(&self) -> u64 {
+        self.handlers.as_ref().map_or_default(Handlers::visits)
+    }
+
+    /// The lookups and scans the store was asked so far, which the scale gates count.
+    #[cfg(feature = "bench")]
+    #[must_use]
+    pub fn store_operations(&self) -> u64 {
+        self.store.maintenance().counters().operations
+    }
+
+    /// The entries the store's scans stepped onto so far, which the scale gates count.
+    #[cfg(feature = "bench")]
+    #[must_use]
+    pub fn store_steps(&self) -> u64 {
+        self.store.maintenance().steps()
+    }
+
+    /// How many times the store's folds rendered a field's value, which the scale gates count.
+    #[cfg(feature = "bench")]
+    #[must_use]
+    pub fn field_renders(&self) -> u64 {
+        self.store.fields().rendered()
+    }
+
+    /// The key buffers the store keeps between operations, and the bytes they hold, which the
+    /// scale gates count.
+    #[cfg(feature = "bench")]
+    #[must_use]
+    pub fn store_spared(&self) -> (u64, u64) {
+        self.store.maintenance().spared()
+    }
+
+    #[cfg(feature = "bench")]
+    #[must_use]
+    pub const fn scope_written(&self) -> (u64, u64) {
+        self.watches.written()
+    }
+
+    /// The runs a page's next page moving its end owed the page.
+    #[cfg(feature = "bench")]
+    #[must_use]
+    pub const fn watch_bounded(&self) -> u64 {
+        self.watches.owed_bounds()
+    }
+
+    /// The pinned ends the watch runs so far were handed to stand their starts and ends before.
+    #[cfg(feature = "bench")]
+    #[must_use]
+    pub const fn watch_closed(&self) -> u64 {
+        self.watches.closed_ends()
+    }
+
+    /// Whether the core's store instance is open, neither stopping nor closed, which the release
+    /// gates step a reopen by.
+    #[cfg(feature = "bench")]
+    #[must_use]
+    pub fn serving(&self) -> bool {
+        self.phase == Phase::Open
+    }
+
+    /// The watch runs the core took so far, which the scale gates count.
+    #[cfg(feature = "bench")]
+    #[must_use]
+    pub const fn watch_runs(&self) -> u64 {
+        self.watches.runs()
+    }
+
+    /// The rows the watches' hosted views keep asking the store of, which the scale gates count.
+    #[cfg(feature = "bench")]
+    #[must_use]
+    pub fn watch_held(&self) -> u64 {
+        self.watches.held()
+    }
+
+    /// Each watch run the core took so far, with what queued it.
+    #[cfg(feature = "bench")]
+    #[must_use]
+    pub fn watch_causes(&self) -> &[(u32, Queued)] {
+        self.watches.causes()
+    }
+
+    /// The watch `subscriber` shares, whose runs [`Self::watch_causes`] names.
+    #[cfg(feature = "bench")]
+    #[must_use]
+    pub fn watch_of(&self, subscriber: u32) -> Option<u32> {
+        self.outbox.fan.watch_of(subscriber)
+    }
+
+    /// The copied rows' entries the readers re-filed so far, which the scale gates count.
+    #[cfg(feature = "bench")]
+    #[must_use]
+    pub const fn watch_shown_refiled(&self) -> u64 {
+        self.watches.shown_refiled()
+    }
+
+    /// The providers the core's identity admission and its session holder have examined, which
+    /// the scale gates count.
+    #[cfg(feature = "bench")]
+    #[must_use]
+    pub fn claimant_visits(&self) -> u64 {
+        self.identity.visits()
+    }
+
+    /// The calls judged against a gate or the partition so far, which the scale gates count.
+    #[cfg(feature = "bench")]
+    #[must_use]
+    pub const fn call_visits(&self) -> u64 {
+        self.calls.visits()
+    }
+
+    /// The deferred calls the recalls examined, which the scale gates count.
+    #[cfg(feature = "bench")]
+    #[must_use]
+    pub const fn recall_visits(&self) -> u64 {
+        self.calls.recalls()
+    }
+
+    /// The hosted calls `send_hosted` has examined, which the scale gates count.
+    #[cfg(feature = "bench")]
+    #[must_use]
+    pub const fn hosted_visits(&self) -> u64 {
+        self.hosted.visits()
+    }
+
+    /// The in-flight lookups the session's client has made, which the scale gates count.
+    #[cfg(feature = "bench")]
+    #[must_use]
+    pub const fn client_looks(&self) -> u64 {
+        match &self.client {
+            ClientState::Active(client) => client.looks(),
+            ClientState::Idle(_) => 0,
+        }
+    }
+
+    /// The watches the release tick's own-write pass has examined, which the scale gates count.
+    #[cfg(feature = "bench")]
+    #[must_use]
+    pub const fn watch_kept_visits(&self) -> u64 {
+        self.watches.kept_visits()
+    }
+
+    /// The sessions the supervisor has started, which the scale gates count.
+    #[cfg(feature = "bench")]
+    #[must_use]
+    pub const fn sessions(&self) -> u64 {
+        self.replication.sessions()
+    }
+
+    #[cfg(feature = "bench")]
+    #[must_use]
+    pub fn store_held(&self) -> u64 {
+        self.store.maintenance().held().unwrap_or(0)
+    }
+
+    #[cfg(feature = "bench")]
+    #[must_use]
+    pub fn store_parts(&self) -> [u64; 5] {
+        self.store.maintenance().held_parts().unwrap_or_default()
+    }
+}
