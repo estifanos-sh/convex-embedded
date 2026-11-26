@@ -57,31 +57,6 @@ fn diffed(
     list::diff(chunks, &lent, identity, author, counter, router)
 }
 
-/// How the fold finds the item a drop, a move or a set names.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum Routing {
-    Id,
-    /// The control: by the key its author saw.
-    Key,
-}
-
-impl Routing {
-    pub(super) fn decode(flag: Option<&str>) -> Option<Self> {
-        match flag {
-            None => Some(Self::Id),
-            Some("key") => Some(Self::Key),
-            Some(_) => None,
-        }
-    }
-
-    pub(super) const fn name(self) -> &'static str {
-        match self {
-            Self::Id => "none",
-            Self::Key => "key",
-        }
-    }
-}
-
 #[derive(Clone, Default)]
 pub(super) struct Store {
     pub(super) chunks: HashMap<Inc, Chunk>,
@@ -158,7 +133,6 @@ pub(super) struct List {
     next: Inc,
     pub(super) version: u32,
     bound: Bound,
-    routing: Routing,
     /// The deployment author's counter, which a reset's ids advance.
     reminted: i64,
     pub(super) rekeys: usize,
@@ -170,7 +144,7 @@ pub(super) struct List {
 
 impl List {
     /// `values` in chunks of `per`, their ids the deployment's.
-    pub(super) fn new(values: &[Value], per: usize, bound: Bound, routing: Routing) -> Out<Self> {
+    pub(super) fn new(values: &[Value], per: usize, bound: Bound) -> Out<Self> {
         let mut chunks = Vec::new();
         for (at, group) in values.chunks(per.max(1)).enumerate() {
             let inc = u32::try_from(at + 1).unwrap_or(u32::MAX);
@@ -226,7 +200,6 @@ impl List {
             next,
             version: 1,
             bound,
-            routing,
             reminted,
             rekeys: 0,
             splits: 0,
@@ -237,7 +210,7 @@ impl List {
     }
 
     /// One fold over records in commit order, each by its writer of index `own`.
-    fn fold(&mut self, records: &[(u32, &Rec)], fresh: &mut i64) -> Out<()> {
+    fn fold(&mut self, records: &[(u32, &Rec)]) -> Out<()> {
         let mut fold = Fold::new(
             Content::List,
             self.router.clone(),
@@ -246,14 +219,9 @@ impl List {
         )
         .indexed(self.index.clone());
         for (own, rec) in records {
-            for (op, seen) in rec.ops.iter().zip(&rec.seen) {
+            for op in &rec.ops {
                 self.ops += 1;
-                let routed = matches!(op, Op::Drop { .. } | Op::Move { .. } | Op::Set { .. });
-                if self.routing == Routing::Id || !routed {
-                    fold.step(op, &[*own]).map_err(fault)?;
-                    continue;
-                }
-                by_key(&mut fold, op, seen.as_ref(), *own, fresh)?;
+                fold.step(op, &[*own]).map_err(fault)?;
             }
         }
         let folded = fold
@@ -396,80 +364,11 @@ impl List {
     }
 }
 
-/// The control's fold of a drop, a move or a set: at the key its author saw.
-fn by_key(fold: &mut Fold<'_>, op: &Op, seen: Option<&Span>, own: u32, fresh: &mut i64) -> Out<()> {
-    let Some(seen) = seen else {
-        return Ok(());
-    };
-    let router = fold.router().clone();
-    for piece in fold.current(seen, &[own]).map_err(fault)? {
-        let Some(El::Inc(inc)) = piece.run.first() else {
-            continue;
-        };
-        if !router.holds(*inc) {
-            continue;
-        }
-        let chunk = fold.chunk(*inc).map_err(fault)?;
-        match op {
-            Op::Set { key, value, .. } => {
-                chunk
-                    .item(&router, &piece, |item| {
-                        if let Value::Object(object) = &mut item.value {
-                            match value {
-                                Some(value) => object.insert(key.as_str(), value.clone()),
-                                None => object.remove(key),
-                            };
-                        }
-                    })
-                    .map_err(fault)?;
-            }
-            Op::Move { span, .. } => {
-                let Some(item) = chunk.take(&router, &piece).map_err(fault)? else {
-                    continue;
-                };
-                for to in fold.current(span, &[own]).map_err(fault)? {
-                    let Some(El::Inc(into)) = to.run.first() else {
-                        continue;
-                    };
-                    let id = ItemId {
-                        author: Author::deployment(Who::Index(own)),
-                        counter: *fresh,
-                    };
-                    *fresh += 1;
-                    let keys = Seg {
-                        run: Run::clone(&to.run),
-                        off: to.off,
-                        len: 1,
-                        text: String::new(),
-                    };
-                    fold.chunk(*into)
-                        .map_err(fault)?
-                        .put(
-                            &router,
-                            keys,
-                            vec![Item {
-                                id,
-                                value: item.value.clone(),
-                            }],
-                        )
-                        .map_err(fault)?;
-                }
-            }
-            _ => {
-                chunk.take(&router, &piece).map_err(fault)?;
-            }
-        }
-    }
-    Ok(())
-}
-
 #[derive(Clone)]
 pub(super) struct Rec {
     id: usize,
     writer: Writer,
     pub(super) ops: Vec<Op>,
-    /// Each op's item's key as its author saw it, for the control.
-    seen: Vec<Option<Span>>,
     /// The whole array it was diffed from, replayed after a reset.
     written: Vec<Wrote>,
     /// The keys it set on items it read.
@@ -656,8 +555,6 @@ pub(super) struct World {
     next_rec: usize,
     next_identity: u64,
     pad: usize,
-    /// The control's ids.
-    fresh: i64,
     pub(super) quiet: bool,
     pub(super) applied: usize,
     pub(super) resets: usize,
@@ -673,7 +570,6 @@ pub(super) struct World {
 }
 
 impl World {
-    #[expect(clippy::too_many_arguments, reason = "one config's world")]
     pub(super) fn new(
         seed: usize,
         per: usize,
@@ -681,7 +577,6 @@ impl World {
         bound: Bound,
         random: Random,
         refuse: f64,
-        routing: Routing,
         identity: Identity,
     ) -> Out<Self> {
         let values: Vec<Value> = (0..seed)
@@ -692,7 +587,7 @@ impl World {
                 }
             })
             .collect();
-        let list = List::new(&values, per, bound, routing)?;
+        let list = List::new(&values, per, bound)?;
         let mut writers = Writers::default();
         writers.admit(seeder());
         let mut oracle = Oracle::default();
@@ -710,7 +605,6 @@ impl World {
             next_rec: 0,
             next_identity: u64::try_from(seed).unwrap_or(0),
             pad,
-            fresh: 0,
             quiet: false,
             applied: 0,
             resets: 0,
@@ -762,7 +656,7 @@ impl World {
             self.oracle.intend(&rec.intent, *own)?;
         }
         let records: Vec<(u32, &Rec)> = owns.iter().copied().zip(&rows).collect();
-        self.list.fold(&records, &mut self.fresh)?;
+        self.list.fold(&records)?;
         for rec in rows {
             self.folded.insert(rec.id);
             self.applied += 1;
@@ -804,8 +698,7 @@ impl World {
                     &d.router,
                 ) {
                     Ok(ops) if !ops.is_empty() => {
-                        let seen = seen(&view, &ops);
-                        d.pending.push(Rec { ops, seen, ..rec });
+                        d.pending.push(Rec { ops, ..rec });
                     }
                     Ok(_) => {}
                     Err(_) => self.refused_at_reset += 1,
@@ -817,7 +710,6 @@ impl World {
                 id: self.next_rec,
                 writer: seeder(),
                 ops: vec![Op::Drop { id }],
-                seen: vec![None],
                 written: Vec::new(),
                 intent: Vec::new(),
                 sent: true,
@@ -854,20 +746,6 @@ fn intended(view: &Chunk, written: &[Wrote]) -> Vec<Intent> {
         }
     }
     out
-}
-
-/// Each op's item's key in `view`: a drop's, a move's or a set's.
-fn seen(view: &Chunk, ops: &[Op]) -> Vec<Option<Span>> {
-    let keyed = list::keyed(&[view]);
-    ops.iter()
-        .map(|op| match op {
-            Op::Drop { id } | Op::Move { id, .. } | Op::Set { id, .. } => keyed
-                .iter()
-                .find(|(_, item)| item.id == *id)
-                .map(|(key, _)| key.clone()),
-            _ => None,
-        })
-        .collect()
 }
 
 /// The key `id` stands at in a device's view.
@@ -1124,14 +1002,12 @@ impl Dev {
         if ops.is_empty() && intent.is_empty() {
             return Ok(());
         }
-        let seen = seen(&view, &ops);
         let id = world.next_rec;
         world.next_rec += 1;
         self.pending.push(Rec {
             id,
             writer: self.writer,
             ops,
-            seen,
             written,
             intent,
             sent: false,
@@ -1345,7 +1221,7 @@ pub(super) struct Ran {
     faults: Faults,
 }
 
-fn fuzz(seed: u32, o: &Config, routing: Routing) -> Out<Ran> {
+fn fuzz(seed: u32, o: &Config) -> Out<Ran> {
     let bound = Bound {
         bytes: o.bytes,
         chars: NONE,
@@ -1358,7 +1234,6 @@ fn fuzz(seed: u32, o: &Config, routing: Routing) -> Out<Ran> {
         bound,
         Random::new(seed),
         o.refuse,
-        routing,
         o.identity,
     )?;
     let mut devices: Vec<Dev> = (0..o.devices)
@@ -1430,7 +1305,7 @@ fn fuzz(seed: u32, o: &Config, routing: Routing) -> Out<Ran> {
 
 /// One line a config: its failures by kind, what it folded, re-keyed and split, and a digest of
 /// every seed's final chunks, router and index, which the TypeScript port must print the same.
-pub(super) fn search(o: &Config, seeds: u32, routing: Routing) -> Out<serde_json::Value> {
+pub(super) fn search(o: &Config, seeds: u32) -> Out<serde_json::Value> {
     let (mut failures, mut threw) = (0, 0);
     let mut first: Option<String> = None;
     let mut kinds = [0usize; 6];
@@ -1442,7 +1317,7 @@ pub(super) fn search(o: &Config, seeds: u32, routing: Routing) -> Out<serde_json
     let mut hash: u32 = 0x811c_9dc5;
     let mut rows_hash: u32 = 0x811c_9dc5;
     for seed in 1..=seeds {
-        let ran = match fuzz(seed, o, routing) {
+        let ran = match fuzz(seed, o) {
             Ok(ran) => ran,
             Err(error) => {
                 threw += 1;
@@ -1490,7 +1365,7 @@ pub(super) fn search(o: &Config, seeds: u32, routing: Routing) -> Out<serde_json
     }
     Ok(json!({
         "lists": o.name,
-        "control": routing.name(),
+        "control": "none",
         "seeds": seeds,
         "failures": failures,
         "kinds": {
@@ -1530,16 +1405,7 @@ pub(super) fn cost(items0: usize, writers: usize) -> Out<serde_json::Value> {
         chars: NONE,
         runs: Bound::RUNS,
     };
-    let mut world = World::new(
-        items0,
-        100,
-        PAD,
-        bound,
-        Random::new(11),
-        0.0,
-        Routing::Id,
-        Identity::Id,
-    )?;
+    let mut world = World::new(items0, 100, PAD, bound, Random::new(11), 0.0, Identity::Id)?;
     world.quiet = true;
     let mut devices: Vec<Dev> = (0..writers)
         .map(|index| Dev::new(index + 1, &world))
@@ -1624,7 +1490,6 @@ pub(super) fn cost(items0: usize, writers: usize) -> Out<serde_json::Value> {
                 world.rows.push(Rec {
                     id,
                     writer: d.writer,
-                    seen: vec![None; ops.len()],
                     ops,
                     written: Vec::new(),
                     intent: Vec::new(),
@@ -1702,7 +1567,6 @@ pub(super) fn churn(big: bool) -> Out<serde_json::Value> {
         bound,
         Random::new(13),
         0.0,
-        Routing::Id,
         Identity::Id,
     )?;
     world.quiet = true;
@@ -1729,7 +1593,6 @@ pub(super) fn churn(big: bool) -> Out<serde_json::Value> {
         world.rows.push(Rec {
             id,
             writer: d.writer,
-            seen: vec![None; ops.len()],
             ops,
             written: Vec::new(),
             intent: Vec::new(),

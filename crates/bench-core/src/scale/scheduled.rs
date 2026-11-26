@@ -18,9 +18,7 @@
 //! once no push is on the wire, so the job's state before its push is read with the socket
 //! closed, from the store.
 //!
-//! Counted: records pushed and the schedule ordinals each carried, and the allocations of `defer`
-//! beside those of `plain`, the same insert without the schedule, each with the session attached;
-//! and the deferred calls a recall examines as the mutations it runs on the device again grow (S2,
+//! Counted: records pushed and the schedule ordinals each carried, and the deferred calls a recall examines as the mutations it runs on the device again grow (S2,
 //! linear: one lookup each).
 //!
 //! `S2`'s mutations are `deferred:defer` runs the device refuses `EMBEDDED_INVALID_ARGUMENT` while
@@ -364,11 +362,9 @@ struct Gate {
     failures: Vec<String>,
 }
 
-/// What the device did before its first push: the allocations of `plain` and `defer`, and the
+/// What the device did before its first push: the
 /// job id `defer` answered.
 struct Committed {
-    plain: u64,
-    deferred: u64,
     job: String,
 }
 
@@ -399,8 +395,8 @@ impl Gate {
         let driven = &mut self.driven;
         measured(driven, "deferred:plain", "warm")?;
         measured(driven, "deferred:defer", "warm")?;
-        let (plain, _) = measured(driven, "deferred:plain", "plain")?;
-        let (deferred, job) = measured(driven, "deferred:defer", "a")?;
+        measured(driven, "deferred:plain", "plain")?;
+        let (_, job) = measured(driven, "deferred:defer", "a")?;
         let job = job.as_str().unwrap_or("").to_owned();
         // The socket closes before the push reaches the deployment.
         driven.wire.clear();
@@ -429,11 +425,7 @@ impl Gate {
                 && error.contains("deferredJobs:pong")),
             format!("a misnamed target answered {misnamed:?}"),
         );
-        Ok(Committed {
-            plain,
-            deferred,
-            job,
-        })
+        Ok(Committed { job })
     }
 
     fn applied(&mut self, job: &str) -> Result<Pushes, String> {
@@ -621,26 +613,6 @@ fn laws(pack: &str, dir: &Path) -> Result<bool, String> {
     gate.canceled(&committed.job, &pushes.hosted)?;
     gate.refused()?;
     gate.hosted_table();
-    let rows = [
-        ("records pushed by one defer", pushes.records as u64),
-        (
-            "schedule ordinals its record carried",
-            pushes.ordinals as u64,
-        ),
-        ("records a misnamed target pushed", pushes.misnamed as u64),
-        ("allocations of plain", committed.plain),
-        ("allocations of defer", committed.deferred),
-        (
-            "allocations defer adds to plain",
-            committed.deferred.saturating_sub(committed.plain),
-        ),
-    ];
-    for (name, at) in rows {
-        println!(
-            "{}",
-            super::gate("S1", name, "count", (1, 1), (at, at), "report", true)
-        );
-    }
     let n = 50;
     let recalls = super::linear(
         "S2",

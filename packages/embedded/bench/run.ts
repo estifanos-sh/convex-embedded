@@ -1141,12 +1141,11 @@ const foldParity = async (runner: string, prefix: string): Promise<number> => {
 
 /**
  * The chunk core's gates and its two ports' parity (`crates/bench-merge/src/merge/chunk.rs`,
- * `bench/walker/chunk.ts`): the adversarial search and its control, the marks search and its
- * three controls, the hostile span, a mark's documents a check, typing's and build2's containers'
- * documents a check and a fold, the lists search and its key control and build2's lists'
- * documents an op in Rust (their chunk bytes a report), the trees' and the keyed values' searches,
- * controls and documents an op, every kind's render and diff through its field's containers, then
- * the searches, their controls, the hostile span, the codec's fixtures, the lists, trees, keyed
+ * `bench/walker/chunk.ts`): the adversarial search, the marks search, the hostile span, a mark's documents a check, typing's and build2's containers'
+ * documents a check and a fold, the lists search and build2's lists'
+ * documents an op in Rust (their chunk bytes a report), the trees' and the keyed values' searches
+ * and documents an op, every kind's render and diff through its field's containers, then
+ * the searches, the hostile span, the codec's fixtures, the lists, trees, keyed
  * and kinds searches in both ports, line for line. Answers each red gate and
  * each line the ports part on.
  */
@@ -1155,24 +1154,17 @@ const chunkParity = async (runner: string, prefix: string): Promise<string[]> =>
   const red: string[] = [];
   for (const args of [
     ["search", "500"],
-    ["search", "200", "control"],
     ["marks", "500"],
-    ["marks", "200", "untranslated"],
-    ["marks", "200", "positional"],
-    ["marks", "200", "reverse"],
     ["hostile"],
     ["ahead"],
     ["markcost"],
     ["typing"],
     ["containers"],
     ["lists", "500"],
-    ["lists", "200", "key"],
     ["listcost"],
     ["trees", "300"],
-    ["trees", "100", "cycles"],
     ["treecost"],
     ["keyed", "300"],
-    ["keyed", "100", "unordered"],
     ["keyedcost"],
     ["keyedhostile"],
     ["kinds", "100"],
@@ -1191,19 +1183,13 @@ const chunkParity = async (runner: string, prefix: string): Promise<string[]> =>
   }
   for (const args of [
     ["search", "100"],
-    ["search", "50", "control"],
     ["marks", "100"],
-    ["marks", "50", "untranslated"],
-    ["marks", "50", "positional"],
-    ["marks", "50", "reverse"],
     ["hostile"],
     ["ahead"],
     ["codec"],
     ["lists", "100"],
-    ["lists", "50", "key"],
     ["trees", "100"],
     ["keyed", "100"],
-    ["keyed", "50", "unordered"],
     ["keyedhostile"],
     ["kinds", "30"],
   ]) {

@@ -10,7 +10,6 @@ use value::Value;
 
 use super::device::{Driven, now, remote_options, request, watch_args};
 use super::scheduled::Played;
-use crate::HEAP;
 
 const INDETERMINATE: &str = "EMBEDDED_HOSTED_INDETERMINATE";
 
@@ -362,7 +361,6 @@ struct Deployment {
     taken: BTreeMap<(u32, u64), String>,
     applied: BTreeMap<String, u64>,
     held: Vec<u64>,
-    frames: u64,
     lines: Vec<String>,
 }
 
@@ -408,7 +406,6 @@ impl Deployment {
             return self.played.reply(message);
         };
         let request = frame["requestId"].as_u64().unwrap_or(0);
-        self.frames += 1;
         if self
             .taken
             .insert((self.session, request), run.to_owned())
@@ -494,10 +491,7 @@ struct Counted {
     lost: u64,
     twice: u64,
     unanswered: u64,
-    indeterminate: u64,
-    frames: u64,
     receipts: u64,
-    kept: u64,
     unprinted: u64,
 }
 
@@ -510,10 +504,7 @@ impl Counted {
                     Some(CoreAnswer::Returned { .. }) => {}
                     Some(CoreAnswer::Threw { .. }) if page.written == Written::Thrown => {}
                     Some(CoreAnswer::Threw { failure } | CoreAnswer::Failed { failure })
-                        if failure.code.as_deref() == Some(INDETERMINATE) =>
-                    {
-                        self.indeterminate += 1;
-                    }
+                        if failure.code.as_deref() == Some(INDETERMINATE) => {}
                     Some(CoreAnswer::Threw { failure } | CoreAnswer::Failed { failure }) => {
                         return Err(format!("{} failed: {}", pending.id, failure.message));
                     }
@@ -560,7 +551,6 @@ impl Counted {
     }
 
     fn ran(&mut self, deployment: &Deployment, page: &Page) {
-        self.frames = deployment.frames;
         for pending in &page.pending {
             let run = format!("{}-{}", page.client, pending.at);
             match deployment.applied.get(&run).copied().unwrap_or(0) {
@@ -706,8 +696,7 @@ fn unacknowledged(ground: &Ground, n: u32) -> Result<Counted, String> {
     counted.answers(&[&page])?;
     counted.rows(&mut leader, &[&page])?;
     let ids = page.ids();
-    let (mut leader, kept) = leader.after(&ids)?;
-    counted.kept = kept;
+    let (mut leader, _) = leader.after(&ids)?;
     leader.driven.drive(vec![CoreInput::Ended {
         client: page.client.clone(),
     }])?;
@@ -980,10 +969,7 @@ fn thrown(ground: &Ground, n: u32) -> Result<Counted, String> {
     let fates = page.attach(&mut leader)?;
     page.replay(&mut leader, &fates, usize::MAX)?;
     page.hear(&mut leader);
-    let mut counted = Counted {
-        kept,
-        ..Counted::default()
-    };
+    let mut counted = Counted::default();
     counted.answers(&[&page])?;
     counted.receipts = kept + leader.receipts(&page.ids())?;
     Ok(counted)
@@ -1014,16 +1000,13 @@ fn swept(ground: &Ground, n: u32) -> Result<Counted, String> {
         .map(|pending| (client.as_str(), pending.id.clone()))
         .collect();
     let (heard, awaited) = ids.split_at(middle);
-    let (mut leader, kept) = leader.after(awaited)?;
+    let (mut leader, _) = leader.after(awaited)?;
     let (next, swept) = leader.after(heard)?;
     leader = next;
     let fates = page.attach(&mut leader)?;
     page.replay(&mut leader, &fates, usize::MAX)?;
     page.hear(&mut leader);
-    let mut counted = Counted {
-        kept,
-        ..Counted::default()
-    };
+    let mut counted = Counted::default();
     counted.answers(&[&page])?;
     counted.rows(&mut leader, &[&page])?;
     page.acknowledge(&mut leader)?;
@@ -1099,23 +1082,15 @@ fn laws(ground: &Ground) -> Result<bool, String> {
     let mut held = true;
     for (name, scenario) in SCENARIOS {
         let (small, large) = (scenario(ground, n)?, scenario(ground, m)?);
-        let rows: [(&str, u64, u64, bool); 8] = [
-            ("lost", small.lost, large.lost, true),
-            ("twice", small.twice, large.twice, true),
-            ("unanswered", small.unanswered, large.unanswered, true),
-            ("receipts left", small.receipts, large.receipts, true),
-            ("lines unprinted", small.unprinted, large.unprinted, true),
-            (
-                "indeterminate",
-                small.indeterminate,
-                large.indeterminate,
-                false,
-            ),
-            ("frames", small.frames, large.frames, false),
-            ("kept while the client lives", small.kept, large.kept, false),
+        let rows: [(&str, u64, u64); 5] = [
+            ("lost", small.lost, large.lost),
+            ("twice", small.twice, large.twice),
+            ("unanswered", small.unanswered, large.unanswered),
+            ("receipts left", small.receipts, large.receipts),
+            ("lines unprinted", small.unprinted, large.unprinted),
         ];
-        for (counter, at, at_m, zero) in rows {
-            let pass = !zero || (at == 0 && at_m == 0);
+        for (counter, at, at_m) in rows {
+            let pass = at == 0 && at_m == 0;
             held &= pass;
             println!(
                 "{}",
@@ -1125,213 +1100,13 @@ fn laws(ground: &Ground) -> Result<bool, String> {
                     "writes",
                     (u64::from(n), u64::from(m)),
                     (at, at_m),
-                    if zero { "= 0" } else { "report" },
+                    "= 0",
                     pass,
                 )
             );
         }
     }
     Ok(held)
-}
-
-#[derive(Default)]
-struct Cost {
-    bare: (u64, u64),
-    receipt: (u64, u64),
-    bare_disk: u64,
-    receipt_disk: u64,
-    replay: (u64, u64),
-    attach: (u64, u64),
-    ack: (u64, u64),
-    keep: (u64, u64),
-}
-
-fn disk(path: &Path) -> u64 {
-    std::fs::read_dir(path).map_or_default(|entries| {
-        entries
-            .flatten()
-            .filter_map(|entry| entry.metadata().ok())
-            .filter(std::fs::Metadata::is_file)
-            .map(|metadata| metadata.len())
-            .sum()
-    })
-}
-
-fn cost(ground: &Ground, n: u32) -> Result<Cost, String> {
-    let per = |usage: heap::Usage| (usage.blocks / u64::from(n), usage.allocated / u64::from(n));
-    let mut cost = Cost::default();
-    let path = ground.dir.join(format!("bare-{n}"));
-    let mut leader = Leader::open(ground.pack, &path, false)?;
-    let mut warm = Page::new("warm", Written::Device, 1);
-    warm.attach(&mut leader)?;
-    warm.post(&mut leader, 0..1)?;
-    let before = disk(&path);
-    let inputs: Vec<CoreInput> = (0..n)
-        .map(|at| {
-            let call = leader.driven.next_call();
-            CoreInput::Call {
-                call,
-                request: request(
-                    CallKind::Mutation,
-                    "watch:seed",
-                    &watch_args(
-                        "bare",
-                        &[("count", 1.0), ("bytes", 8.0), ("from", f64::from(at))],
-                    ),
-                ),
-            }
-        })
-        .collect();
-    let (usage, ran) = HEAP.measure(|| {
-        for input in inputs {
-            leader.driven.drive(vec![input])?;
-        }
-        Ok::<(), String>(())
-    });
-    ran?;
-    cost.bare = per(usage);
-    drop(leader);
-    cost.bare_disk = disk(&path).saturating_sub(before) / u64::from(n);
-
-    let path = ground.dir.join(format!("kept-{n}"));
-    let mut leader = Leader::open(ground.pack, &path, false)?;
-    let mut warm = Page::new("warm", Written::Device, 1);
-    warm.attach(&mut leader)?;
-    warm.post(&mut leader, 0..1)?;
-    let mut page = Page::new("page", Written::Device, n);
-    page.attach(&mut leader)?;
-    let before = disk(&path);
-    let inputs: Vec<CoreInput> = (0..n as usize)
-        .map(|at| page.call(&mut leader, at, false))
-        .collect();
-    let (usage, ran) = HEAP.measure(|| {
-        for input in inputs {
-            leader.driven.drive(vec![input])?;
-        }
-        Ok::<(), String>(())
-    });
-    ran?;
-    cost.receipt = per(usage);
-    let mut leader = leader.die()?;
-    cost.receipt_disk = disk(&path).saturating_sub(before) / u64::from(n);
-    let (usage, fates) = HEAP.measure(|| page.attach(&mut leader));
-    let fates = fates?;
-    cost.attach = per(usage);
-    let inputs: Vec<CoreInput> = fates
-        .iter()
-        .map(|(at, _)| page.call(&mut leader, *at, false))
-        .collect();
-    let (usage, ran) = HEAP.measure(|| {
-        for input in inputs {
-            leader.driven.drive(vec![input])?;
-        }
-        Ok::<(), String>(())
-    });
-    ran?;
-    cost.replay = per(usage);
-    page.hear(&mut leader);
-    let (usage, ran) = HEAP.measure(|| {
-        page.acknowledge(&mut leader)?;
-        let call = leader.driven.next_call();
-        leader.driven.drive(vec![CoreInput::Flush { call }])
-    });
-    ran?;
-    cost.ack = per(usage);
-    let mut swept = Page::new("swept", Written::Device, n);
-    swept.attach(&mut leader)?;
-    swept.post(&mut leader, 0..n as usize)?;
-    let input = CoreInput::Keep {
-        client: swept.client.clone(),
-        mutation_ids: Vec::new(),
-    };
-    let (usage, ran) = HEAP.measure(|| leader.driven.drive(vec![input]));
-    ran?;
-    cost.keep = per(usage);
-    Ok(cost)
-}
-
-fn costs(ground: &Ground) -> Result<(), String> {
-    let (n, m) = (20, 200);
-    let (small, large) = (cost(ground, n)?, cost(ground, m)?);
-    let rows = [
-        (
-            "mutation, no receipt: allocations",
-            small.bare.0,
-            large.bare.0,
-        ),
-        (
-            "mutation, no receipt: bytes requested",
-            small.bare.1,
-            large.bare.1,
-        ),
-        (
-            "mutation, no receipt: bytes on disk",
-            small.bare_disk,
-            large.bare_disk,
-        ),
-        (
-            "mutation, receipt: allocations",
-            small.receipt.0,
-            large.receipt.0,
-        ),
-        (
-            "mutation, receipt: bytes requested",
-            small.receipt.1,
-            large.receipt.1,
-        ),
-        (
-            "mutation, receipt: bytes on disk",
-            small.receipt_disk,
-            large.receipt_disk,
-        ),
-        (
-            "attach, per write carried: allocations",
-            small.attach.0,
-            large.attach.0,
-        ),
-        (
-            "attach, per write carried: bytes requested",
-            small.attach.1,
-            large.attach.1,
-        ),
-        (
-            "replay from a receipt: allocations",
-            small.replay.0,
-            large.replay.0,
-        ),
-        (
-            "replay from a receipt: bytes requested",
-            small.replay.1,
-            large.replay.1,
-        ),
-        ("ack and flush: allocations", small.ack.0, large.ack.0),
-        ("ack and flush: bytes requested", small.ack.1, large.ack.1),
-        (
-            "keep, per receipt swept: allocations",
-            small.keep.0,
-            large.keep.0,
-        ),
-        (
-            "keep, per receipt swept: bytes requested",
-            small.keep.1,
-            large.keep.1,
-        ),
-    ];
-    for (name, at, at_m) in rows {
-        println!(
-            "{}",
-            super::gate(
-                "carry",
-                name,
-                "per write",
-                (u64::from(n), u64::from(m)),
-                (at, at_m),
-                "report",
-                true,
-            )
-        );
-    }
-    Ok(())
 }
 
 pub(crate) fn run(args: &[String]) -> ExitCode {
@@ -1344,7 +1119,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         PathBuf::from,
     );
     let ground = Ground { pack, dir };
-    match laws(&ground).and_then(|held| costs(&ground).map(|()| held)) {
+    match laws(&ground) {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,
         Err(error) => {

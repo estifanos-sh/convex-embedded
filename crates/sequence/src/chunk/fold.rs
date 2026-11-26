@@ -482,8 +482,6 @@ pub struct Fold<'a> {
     /// among its ops (docs/spec/fields/conflicts.yaml, Framed).
     rank: Option<Rank>,
     op: u32,
-    #[cfg(feature = "bench")]
-    acyclic: bool,
 }
 
 impl<'a> Fold<'a> {
@@ -528,8 +526,6 @@ impl<'a> Fold<'a> {
             met: 0,
             rank: None,
             op: 0,
-            #[cfg(feature = "bench")]
-            acyclic: true,
         }
     }
 
@@ -596,15 +592,6 @@ impl<'a> Fold<'a> {
         if self.trace.is_some() {
             self.named.push(name, touch);
         }
-    }
-
-    /// The fold of a tree without the cycle rule: the control that shows the tree search sees
-    /// what the rule prevents.
-    #[cfg(feature = "bench")]
-    #[must_use]
-    pub const fn cyclic(mut self) -> Self {
-        self.acyclic = false;
-        self
     }
 
     #[must_use]

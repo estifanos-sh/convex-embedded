@@ -94,14 +94,12 @@ pub(super) fn writer(index: usize) -> Writer {
     Writer::replica(&format!("chunk writer {index}"))
 }
 
-/// A mark as its author saw it: the identities of the chars it named, and their visible
-/// positions, which only the positional control reads.
+/// A mark as its author saw it: the identities of the chars it named.
 #[derive(Clone)]
 pub(super) struct Marked {
     pub(super) key: String,
     pub(super) value: Option<Value>,
     pub(super) ids: Vec<u32>,
-    pub(super) at: (usize, usize),
 }
 
 #[derive(Clone)]
@@ -116,43 +114,6 @@ pub(super) struct Rec {
     pub(super) del: Vec<u32>,
     pub(super) mark: Option<Marked>,
     pub(super) sent: bool,
-}
-
-/// What a search breaks on purpose, so its oracle is shown to see it: re-keyed incarnations seated
-/// at the router's end, or one of wmarkspike.md's three mark controls.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum Control {
-    None,
-    Append,
-    /// A mark's spans folded in the keys its author saw, not through the maps.
-    Untranslated,
-    /// A mark folded over the visible positions its author saw, not its keys.
-    Positional,
-    /// A fold's marks applied after its text, latest committed first.
-    Reverse,
-}
-
-impl Control {
-    pub(super) fn decode(flag: Option<&str>) -> Option<Self> {
-        match flag {
-            None => Some(Self::None),
-            Some("control") => Some(Self::Append),
-            Some("untranslated") => Some(Self::Untranslated),
-            Some("positional") => Some(Self::Positional),
-            Some("reverse") => Some(Self::Reverse),
-            Some(_) => None,
-        }
-    }
-
-    pub(super) fn name(self) -> &'static str {
-        match self {
-            Self::None => "none",
-            Self::Append => "append",
-            Self::Untranslated => "untranslated",
-            Self::Positional => "positional",
-            Self::Reverse => "reverse",
-        }
-    }
 }
 
 /// The chunks a deployment stores, read by incarnation and counted.
@@ -181,7 +142,6 @@ pub(super) struct Container {
     pub(super) version: u32,
     pub(super) bound: Bound,
     pub(super) content: Content,
-    pub(super) control: Control,
     pub(super) rekeys: usize,
     pub(super) by_levels: usize,
     pub(super) translated: usize,
@@ -200,7 +160,7 @@ pub(super) struct Container {
 impl Container {
     /// The text `seed` as its first state, born under `bound` (docs/spec/fields/merge.yaml,
     /// Born): one chunk of incarnation 1 cut by the fold's own re-key.
-    pub(super) fn new(seed: &str, bound: Bound, control: Control) -> Out<Self> {
+    pub(super) fn new(seed: &str, bound: Bound) -> Out<Self> {
         let run: Run = Rc::from([El::Inc(1)].as_slice());
         let segs = if seed.is_empty() {
             Vec::new()
@@ -240,7 +200,6 @@ impl Container {
             version: 1,
             bound,
             content: Content::Marks,
-            control,
             rekeys: 0,
             by_levels: 0,
             translated: 0,
@@ -254,12 +213,10 @@ impl Container {
 
     /// One fold over records in commit order, a record's ops in order. A record is its name
     /// table, its writer first, and its ops; the field's dictionary `writers` admits the table's
-    /// names, then its writer, at the first record naming each. `at` holds each record's mark as
-    /// its author saw it, for the positional control.
+    /// names, then its writer, at the first record naming each.
     pub(super) fn fold(
         &mut self,
         records: &[(&[Writer], &[Op])],
-        at: &[Option<(usize, usize)>],
         writers: &mut Writers,
     ) -> Out<()> {
         let tables: Vec<Vec<u32>> = records
@@ -271,37 +228,16 @@ impl Container {
                 names.iter().map(|name| writers.admit(*name)).collect()
             })
             .collect();
-        let control = self.control;
         let mut fold = Fold::new(
             self.content,
             self.router.clone(),
             &self.maps,
             &mut self.store,
         );
-        let mut late = Vec::new();
-        for (index, ((_, ops), own)) in records.iter().zip(&tables).enumerate() {
-            let own = own.as_slice();
+        for ((_, ops), own) in records.iter().zip(&tables) {
             for op in *ops {
-                let Op::Mark { key, value, spans } = op else {
-                    fold.step(op, own).map_err(fault)?;
-                    continue;
-                };
-                match control {
-                    Control::Untranslated => {
-                        untranslated(&mut fold, spans, own, key, value.as_ref())?;
-                    }
-                    Control::Positional => {
-                        if let Some(Some((from, len))) = at.get(index) {
-                            positional(&mut fold, *from, *len, key, value.as_ref())?;
-                        }
-                    }
-                    Control::Reverse => late.push((op, own)),
-                    Control::None | Control::Append => fold.step(op, own).map_err(fault)?,
-                }
+                fold.step(op, own).map_err(fault)?;
             }
-        }
-        for (op, own) in late.into_iter().rev() {
-            fold.step(op, own).map_err(fault)?;
         }
         let folded = fold
             .finish(&self.bound, &mut self.next, self.version)
@@ -311,12 +247,6 @@ impl Container {
         self.kept += folded.kept;
         self.met += folded.met;
         self.rekeys += folded.maps.len();
-        let before: HashSet<Inc> = self
-            .router
-            .entries()
-            .iter()
-            .map(|entry| entry.inc)
-            .collect();
         self.by_levels += folded.by_levels;
         for chunk in &folded.chunks {
             self.most_segments = self.most_segments.max(chunk.text.segs.len());
@@ -338,16 +268,7 @@ impl Container {
             self.store.chunks.remove(&map.inc);
             self.maps.insert(map);
         }
-        self.router = if self.control == Control::Append {
-            let (old, made): (Vec<Entry>, Vec<Entry>) = folded
-                .router
-                .entries()
-                .iter()
-                .partition(|entry| before.contains(&entry.inc));
-            Router::new(old.into_iter().chain(made).collect())
-        } else {
-            folded.router
-        };
+        self.router = folded.router;
         self.version += 1;
         Ok(())
     }
@@ -426,62 +347,6 @@ impl Translated {
         }
         Ok(())
     }
-}
-
-/// The untranslated control: a mark over its spans as its record names them, through no map.
-fn untranslated(
-    fold: &mut Fold<'_>,
-    spans: &[Span],
-    names: &[u32],
-    key: &str,
-    value: Option<&Value>,
-) -> Out<()> {
-    let router = fold.router().clone();
-    for span in spans {
-        let span = Span {
-            run: resolve(&span.run, names).map_err(fault)?,
-            off: span.off,
-            len: span.len,
-        };
-        let Some(El::Inc(inc)) = span.run.first() else {
-            continue;
-        };
-        if router.holds(*inc) {
-            fold.chunk(*inc)
-                .map_err(fault)?
-                .paint(&router, &span, key, value)
-                .map_err(fault)?;
-        }
-    }
-    Ok(())
-}
-
-/// The positional control: a mark over the chars at visible positions `from` to `from + len` of
-/// the fold's chunks as they stand.
-fn positional(
-    fold: &mut Fold<'_>,
-    from: usize,
-    len: usize,
-    key: &str,
-    value: Option<&Value>,
-) -> Out<()> {
-    let incs: Vec<Inc> = fold
-        .router()
-        .entries()
-        .iter()
-        .map(|entry| entry.inc)
-        .collect();
-    let mut base = 0;
-    for inc in incs {
-        let chunk = fold.chunk(inc).map_err(fault)?;
-        let chars = chunk.text.chars();
-        let (lo, hi) = (from.max(base), (from + len).min(base + chars));
-        if lo < hi {
-            chunk.marks.paint(&[(lo - base, hi - lo)], key, value);
-        }
-        base += chars;
-    }
-    Ok(())
 }
 
 pub(super) fn translate(maps: &Maps, ops: &[Op], upto: u32, own: Option<u32>) -> Out<Translated> {
@@ -596,13 +461,7 @@ pub(super) struct World {
 const LETTERS: &[u8] = b"abcdefghijklmnopqrstuvw";
 
 impl World {
-    pub(super) fn new(
-        seed_len: usize,
-        bound: Bound,
-        random: Random,
-        refuse: f64,
-        control: Control,
-    ) -> Out<Self> {
+    pub(super) fn new(seed_len: usize, bound: Bound, random: Random, refuse: f64) -> Out<Self> {
         let mut seed = String::new();
         let mut seed_ids = Vec::new();
         let mut next_id = 0;
@@ -612,7 +471,7 @@ impl World {
             next_id += 1;
         }
         Ok(Self {
-            field: Container::new(&seed, bound, control)?,
+            field: Container::new(&seed, bound)?,
             writers: Writers::default(),
             rows: Vec::new(),
             folded: HashSet::new(),
@@ -645,11 +504,7 @@ impl World {
             .zip(&tables)
             .map(|(rec, table)| (table.as_slice(), rec.ops.as_slice()))
             .collect();
-        let at: Vec<Option<(usize, usize)>> = rows
-            .iter()
-            .map(|rec| rec.mark.as_ref().map(|mark| mark.at))
-            .collect();
-        self.field.fold(&ops, &at, &mut self.writers)?;
+        self.field.fold(&ops, &mut self.writers)?;
         let marked = rows.iter().any(|rec| rec.mark.is_some());
         for rec in rows {
             self.folded.insert(rec.id);
@@ -872,7 +727,6 @@ impl Dev {
             mark: Some(Marked {
                 key: key.to_owned(),
                 value,
-                at: (pos, ids.len()),
                 ids,
             }),
             sent: false,

@@ -28,7 +28,7 @@ use storage::held::{Cell, Chars, ROW_BOUND, State};
 use storage::{EmbeddedStore, FieldAt, StoreSchema};
 
 use super::replica::Deployment;
-use super::world::{Container, Control, Out, Random, fault, ratio, writer};
+use super::world::{Container, Out, Random, fault, ratio, writer};
 use crate::HEAP;
 
 const BOUND: Bound = Bound {
@@ -48,7 +48,7 @@ fn held(error: storage::StorageError) -> String {
 /// A head of about `chars` chars: half a seed, half typed by ten writers in runs of five chars at
 /// random places, folded a hundred records at a time.
 fn typed(chars: usize, random: &mut Random) -> Out<Container> {
-    let mut field = Container::new(&".".repeat(chars / 2), BOUND, Control::None)?;
+    let mut field = Container::new(&".".repeat(chars / 2), BOUND)?;
     let mut writers = Writers::default();
     let mut counters = [0i64; 10];
     let mut typed = 0;
@@ -90,7 +90,7 @@ fn typed(chars: usize, random: &mut Random) -> Out<Container> {
             .iter()
             .map(|(writer, ops)| (std::slice::from_ref(writer), ops.as_slice()))
             .collect();
-        field.fold(&refs, &[], &mut writers)?;
+        field.fold(&refs, &mut writers)?;
     }
     Ok(field)
 }

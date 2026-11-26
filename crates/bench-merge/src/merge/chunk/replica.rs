@@ -17,7 +17,7 @@ use sequence::chunk::router::Router;
 use sequence::chunk::writers::Writers;
 use storage::held::{Cell, Chars, Saved, State};
 
-use super::world::{Container, Control, Out, Random, char_id, fault, id_char, writer};
+use super::world::{Container, Out, Random, char_id, fault, id_char, writer};
 
 pub(super) fn held(error: &storage::StorageError) -> String {
     error.to_string()
@@ -61,7 +61,7 @@ pub(super) struct Deployment {
 
 impl Deployment {
     pub(super) fn new(seed: &str, bound: Bound) -> Out<Self> {
-        let field = Container::new(seed, bound, Control::None)?;
+        let field = Container::new(seed, bound)?;
         let mut ever = FxHashSet::default();
         for seg in &field.head().text.segs {
             for k in 0..seg.len {

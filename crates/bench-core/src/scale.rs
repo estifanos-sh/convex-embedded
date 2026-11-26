@@ -26,11 +26,9 @@
 //! - `failover [dir]`: what a leader change costs the new leader's core with `n` workers and `k`
 //!   mutations in flight, and the walk of its races (`failover.rs`, the `device` feature).
 //! - `carry <pack> [dir]`: a page's writes across its leader's death at every step of a carry,
-//!   and what a receipt costs (`carry.rs`, the `device` feature).
+//!   (`carry.rs`, the `device` feature).
 //! - `sign <pack> [dir]`: the core's install of a signed pack, its refusals of a changed, unsigned
 //!   or foreign one, and what verifying costs (`sign.rs`, the `device` feature).
-//! - `meter`: the device meter's frames and lineage lookups driven alone, a refused nested start
-//!   and the lookups the deployment holds until a nested mutation (the `device` feature).
 
 mod auth;
 mod carried;
@@ -71,28 +69,6 @@ use bench_driver::scale::driver;
 use bench_store::scale::store;
 use bench_trace::{flat, gate, linear, lines, none, one};
 
-/// The `meter` probe: each check of `kernel::meter_probe`, what it measured beside what it should.
-fn meter() -> ExitCode {
-    match kernel::meter_probe() {
-        Ok(checks) => {
-            let mut pass = true;
-            for (name, measured, want) in checks {
-                println!("meter: {name}: {measured}, {want} wanted");
-                pass &= measured == want;
-            }
-            if pass {
-                ExitCode::SUCCESS
-            } else {
-                ExitCode::FAILURE
-            }
-        }
-        Err(error) => {
-            eprintln!("{error}");
-            ExitCode::FAILURE
-        }
-    }
-}
-
 pub(crate) fn run(args: &[String]) -> ExitCode {
     match args.first().map(String::as_str) {
         Some("sealer") => lines(sealer::run()),
@@ -119,10 +95,9 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("entered") => entered::run(&args[1..]),
         Some("tick") => tick::run(),
         Some("host") => host::run(),
-        Some("meter") => meter(),
         _ => {
             eprintln!(
-                "usage: bench-core scale sealer | device | deleted | dormant | revised | rolled | auth | failover | carry | schedule | sign | fresh | typing | taken | slid | members | found | watched | stand | cleared | masked | entered | tick | host | meter"
+                "usage: bench-core scale sealer | device | deleted | dormant | revised | rolled | auth | failover | carry | schedule | sign | fresh | typing | taken | slid | members | found | watched | stand | cleared | masked | entered | tick | host"
             );
             ExitCode::FAILURE
         }

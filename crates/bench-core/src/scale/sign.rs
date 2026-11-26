@@ -11,12 +11,10 @@
 //!   `EMBEDDED_DEFINITION`, and a mutation called after the refusal answers that no pack is
 //!   installed.
 //!
-//! Then one verification's allocations for the pack's sections and for ten times as many, and the
-//! wall time of one verification, printed as a `sign` line beside the gates.
+//! Then one verification's allocations for the pack's sections and for ten times as many.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::time::Instant;
 
 use binding::CallKind;
 use pack::{Digest, Manifest, Section};
@@ -29,9 +27,6 @@ use crate::HEAP;
 const SEED: [u8; 32] = *b"the developer's signing key seed";
 const OTHER: [u8; 32] = *b"a key the application never knew";
 
-/// The verifications one wall time is measured over.
-const TIMED: u32 = 1_000;
-
 pub(super) fn run(args: &[String]) -> ExitCode {
     let Some(pack) = args.first() else {
         eprintln!("usage: bench-core scale sign <pack> [dir]");
@@ -41,7 +36,7 @@ pub(super) fn run(args: &[String]) -> ExitCode {
         || std::env::temp_dir().join("device-harness"),
         PathBuf::from,
     );
-    match cases(pack, &dir.join("sign")).and_then(|held| Ok(held && cost(pack)?)) {
+    match cases(pack, &dir.join("sign")).and_then(|held| Ok(held && cost()?)) {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,
         Err(error) => {
@@ -193,7 +188,7 @@ fn synthetic(sections: usize) -> Option<Manifest> {
     Some(manifest)
 }
 
-fn cost(pack: &str) -> Result<bool, String> {
+fn cost() -> Result<bool, String> {
     let mut verified = [0; 2];
     for (slot, sections) in verified.iter_mut().zip([3, 30]) {
         let manifest = synthetic(sections).ok_or("no synthetic manifest")?;
@@ -209,19 +204,6 @@ fn cost(pack: &str) -> Result<bool, String> {
         3,
         verified[0],
         verified[1],
-    );
-    let mut signed = unsigned(pack)?;
-    signed.sign(&SEED);
-    let key = *signed.key().ok_or("no key")?;
-    let started = Instant::now();
-    for _ in 0..TIMED {
-        signed.verify(&key).map_err(|error| error.to_string())?;
-    }
-    let micros = started.elapsed().as_secs_f64() * 1e6 / f64::from(TIMED);
-    println!(
-        "sign {{\"case\":\"verify\",\"sections\":{},\"manifest\":{},\"micros\":{micros:.1}}}",
-        signed.sections().len(),
-        signed.encode().len()
     );
     Ok(held)
 }

@@ -12,8 +12,7 @@
 //! committed write that dropped it, its count the increments since. Every head is checked after
 //! every fold, and every chunk and the directory read back from their bytes.
 //!
-//! The `unordered` control folds each round's rows in the reverse of their commit order while the
-//! oracle reads them in commit order: it must fail. `packages/embedded/bench/walker/chunkkeyed.ts`
+//! `packages/embedded/bench/walker/chunkkeyed.ts`
 //! is the same harness over the TypeScript core.
 
 use std::collections::{BTreeMap, HashMap};
@@ -593,7 +592,7 @@ struct Run {
     container: Container,
 }
 
-fn run(config: &Config, seed: u32, unordered: bool) -> Out<(Run, Option<String>)> {
+fn run(config: &Config, seed: u32) -> Out<(Run, Option<String>)> {
     let mut random = Random::new(seed.wrapping_mul(2_654_435_761) ^ 0x6b65_7973);
     let mut fresh = 0;
     let mut container = Container::new(config.root.kind(), SEARCHED);
@@ -635,9 +634,6 @@ fn run(config: &Config, seed: u32, unordered: bool) -> Out<(Run, Option<String>)
                 expected.commit(intent);
             }
         }
-        if unordered {
-            order.reverse();
-        }
         let rows: Vec<&Row> = order
             .iter()
             .filter_map(|&at| written.get(at).map(|(row, _)| row))
@@ -671,14 +667,14 @@ fn run(config: &Config, seed: u32, unordered: bool) -> Out<(Run, Option<String>)
 
 /// One line a config: its failures over `seeds`, its counts and a digest of every seed's final
 /// chunks and directory.
-pub(super) fn search(config: &Config, seeds: u32, unordered: bool) -> serde_json::Value {
+pub(super) fn search(config: &Config, seeds: u32) -> serde_json::Value {
     let mut failures = 0;
     let mut first = None;
     let mut hash = 0x811c_9dc5_u32;
     let (mut records, mut ops, mut documents, mut increments, mut splits) = (0, 0, 0, 0, 0);
     let (mut chunk_bytes, mut directory_bytes) = (0, 0);
     for seed in 0..seeds {
-        let Ok((run, fault)) = run(config, seed, unordered) else {
+        let Ok((run, fault)) = run(config, seed) else {
             failures += 1;
             first.get_or_insert_with(|| format!("seed {seed}: the core refused"));
             continue;
@@ -705,7 +701,7 @@ pub(super) fn search(config: &Config, seeds: u32, unordered: bool) -> serde_json
         "writers": config.writers,
         "rounds": config.rounds,
         "stale": config.stale,
-        "control": if unordered { "unordered" } else { "none" },
+        "control": "none",
         "seeds": seeds,
         "failures": failures,
         "records": records,

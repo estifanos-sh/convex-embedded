@@ -15,12 +15,6 @@ pub(crate) mod cursor;
 pub(crate) mod ids;
 mod keys;
 mod meter;
-
-/// `meter_probe` in `lib.rs`.
-#[cfg(feature = "bench")]
-pub(crate) fn meter_probe() -> Result<Vec<(&'static str, u64, u64)>, storage::StorageError> {
-    meter::Meter::probe()
-}
 mod nest;
 mod query;
 pub(crate) mod registry;

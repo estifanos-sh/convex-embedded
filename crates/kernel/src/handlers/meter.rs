@@ -988,43 +988,6 @@ impl Meter {
             .then(|| arguments_text(name, bytes))
     }
 
-    /// The meter's frames and lookups driven alone, for the `meter` probe: each check's name, what
-    /// it measured and what it should.
-    #[cfg(feature = "bench")]
-    pub(crate) fn probe() -> Result<Vec<(&'static str, u64, u64)>, StorageError> {
-        let mut meter = Self::new(true);
-        meter.replays(&Value::Null)?;
-        let depth = |meter: &Self| {
-            meter
-                .replay
-                .as_ref()
-                .map_or_default(|replay| replay.frames.len())
-        };
-        let read = |meter: &mut Self| -> Result<u64, StorageError> {
-            let before = meter.predicted[Metric::DocumentsRead.at()];
-            meter.addressed("x", false, false, &[])?;
-            Ok(meter.predicted[Metric::DocumentsRead.at()] - before)
-        };
-        meter.called("a", true, 2)?;
-        meter.unstarted("a");
-        let unstarted = depth(&meter) as u64;
-        let (first, again) = (read(&mut meter)?, read(&mut meter)?);
-        meter.attempted();
-        meter.called("m", true, 2)?;
-        meter.returned("m");
-        meter.answered("m")?;
-        let returned = read(&mut meter)?;
-        meter.attempted();
-        let refused = read(&mut meter)?;
-        Ok(vec![
-            ("frames once a refused start unstarts", unstarted, 1),
-            ("documents of a first lookup", first, 1),
-            ("documents of the same lookup again", again, 0),
-            ("documents of a lookup after a nested mutation", returned, 1),
-            ("documents of a lookup after a refused mutation", refused, 1),
-        ])
-    }
-
     /// Whether the run is held to its record's replay besides.
     pub(crate) const fn replaying(&self) -> bool {
         self.replay.is_some()

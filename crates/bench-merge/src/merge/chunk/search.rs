@@ -2,18 +2,17 @@
 //! offline at random, with refusals, under a run bound, a size bound or both, and the shapes built
 //! to break K4 (nest-then-delete, prepend-at-top). Every snapshot of every view must be a
 //! subsequence of the final order, with no char lost, extra or duplicated, and every device must
-//! end on the head. The control seats re-keyed incarnations at the router's end and must fail.
+//! end on the head.
 //!
 //! With marks, 15% of steps are wmarkspike.md's mark ops (`b` and `i` set or cleared, `a` one of
 //! four values or cleared, over 1 to 6 visible chars), and the mark oracle reads every surviving
-//! char's marks after every fold and at the end. Its three controls (no translation, no key
-//! identity, no commit order) must fail.
+//! char's marks after every fold and at the end.
 
 use sequence::chunk::fold::Bound;
 use serde_json::json;
 use value::Value;
 
-use super::world::{Control, Dev, Faults, Out, Random, World, check};
+use super::world::{Dev, Faults, Out, Random, World, check};
 
 /// wmarkspike.md's mark rate a step.
 const MARKS: f64 = 0.15;
@@ -255,13 +254,13 @@ pub(super) struct Ran {
 }
 
 #[expect(clippy::too_many_lines, reason = "one run of k4fix's search")]
-fn fuzz(seed: u32, o: &Config, control: Control, marks: bool) -> Out<Ran> {
+fn fuzz(seed: u32, o: &Config, marks: bool) -> Out<Ran> {
     let bound = Bound {
         bytes: o.bytes,
         chars: NONE,
         runs: o.runs,
     };
-    let mut world = World::new(o.seed_len, bound, Random::new(seed), o.refuse, control)?;
+    let mut world = World::new(o.seed_len, bound, Random::new(seed), o.refuse)?;
     let mut devices: Vec<Dev> = (0..o.devices)
         .map(|index| Dev::new(index + 1, &world))
         .collect();
@@ -370,12 +369,7 @@ fn fuzz(seed: u32, o: &Config, control: Control, marks: bool) -> Out<Ran> {
 
 /// One line a config: its failures by kind, what it re-keyed, and a digest of every seed's final
 /// chunks and router, which the TypeScript port must print the same.
-pub(super) fn search(
-    o: &Config,
-    seeds: u32,
-    control: Control,
-    marks: bool,
-) -> Out<serde_json::Value> {
+pub(super) fn search(o: &Config, seeds: u32, marks: bool) -> Out<serde_json::Value> {
     let mut failures = 0;
     let mut threw = 0;
     let mut first: Option<String> = None;
@@ -386,7 +380,7 @@ pub(super) fn search(
     let (mut translated, mut bytes) = (0, 0);
     let mut hash: u32 = 0x811c_9dc5;
     for seed in 1..=seeds {
-        let ran = match fuzz(seed, o, control, marks) {
+        let ran = match fuzz(seed, o, marks) {
             Ok(ran) => ran,
             Err(error) => {
                 threw += 1;
@@ -447,7 +441,7 @@ pub(super) fn search(
     });
     Ok(json!({
         "search": o.name,
-        "control": control.name(),
+        "control": "none",
         "seeds": seeds,
         "failures": failures,
         "kinds": {

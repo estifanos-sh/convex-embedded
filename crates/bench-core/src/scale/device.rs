@@ -1705,39 +1705,6 @@ fn fan_laws(pack: &str, dir: &Path) -> Result<bool, String> {
         unasked,
         unasked_m,
     );
-    for (name, unit, at, at_m) in [
-        (
-            "watch fan subscribers",
-            "subscribers addressed per commit",
-            small.subscribers,
-            large.subscribers,
-        ),
-        (
-            "watch fan edits",
-            "edits carried per commit",
-            small.edits,
-            large.edits,
-        ),
-        (
-            "watch fan allocations",
-            "allocations per commit",
-            small.blocks,
-            large.blocks,
-        ),
-    ] {
-        println!(
-            "{}",
-            super::gate(
-                "W1",
-                name,
-                unit,
-                (u64::from(n), u64::from(10 * n)),
-                (at, at_m),
-                "report",
-                true,
-            )
-        );
-    }
     Ok(pass)
 }
 

@@ -17,9 +17,7 @@ use sequence::chunk::text::Span;
 use sequence::chunk::writers::Writers;
 use serde_json::json;
 
-use super::world::{
-    Container, Control, DICTIONARY_ENTRY, Out, Random, fault, key_bytes, ratio, writer,
-};
+use super::world::{Container, DICTIONARY_ENTRY, Out, Random, fault, key_bytes, ratio, writer};
 
 const ITEM_BYTES: usize = 30;
 const ITEM_CHUNK: usize = 4096;
@@ -78,7 +76,7 @@ pub(super) fn containers(nodes0: usize, writers: usize, ops_each: usize) -> Out<
             i,
             Node {
                 parent,
-                content: Container::new(&".".repeat(chars), bound, Control::None)?,
+                content: Container::new(&".".repeat(chars), bound)?,
             },
         );
         live.push(i);
@@ -185,7 +183,7 @@ pub(super) fn containers(nodes0: usize, writers: usize, ops_each: usize) -> Out<
                         nid,
                         Node {
                             parent,
-                            content: Container::new(&".".repeat(chars), bound, Control::None)?,
+                            content: Container::new(&".".repeat(chars), bound)?,
                         },
                     );
                     live.push(nid);
@@ -218,7 +216,7 @@ pub(super) fn containers(nodes0: usize, writers: usize, ops_each: usize) -> Out<
                     .iter()
                     .map(|(writer, ops)| (std::slice::from_ref(writer), ops.as_slice()))
                     .collect();
-                node.content.fold(&ops, &[], &mut dictionary)?;
+                node.content.fold(&ops, &mut dictionary)?;
             }
             if live.contains(id) {
                 written += head_bytes(node)?.0;

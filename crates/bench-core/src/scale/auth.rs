@@ -117,40 +117,6 @@ fn set(driven: &mut Driven, provider: u32) -> Result<Switched, String> {
     )
 }
 
-/// The subscriber `id` of the `at`th window, made as `provider`.
-fn watch(id: u32, at: u32, provider: u32) -> CoreInput<'static> {
-    let mut request = request(
-        CallKind::Query,
-        "watch:window",
-        &watch_args("a", &[("lo", 0.0), ("hi", f64::from(20 + at))]),
-    );
-    request.stand = Stand::Provider { provider };
-    CoreInput::Watch {
-        watch: id,
-        provider,
-        request,
-        hosted: false,
-    }
-}
-
-/// One switch of a provider `n` watches are open as; with `first`, the watches opened before the
-/// provider's first source, which the switch is.
-fn switch(pack: &str, dir: &Path, n: u32, first: bool) -> Result<Switched, String> {
-    let mut driven = Driven::open(pack, &dir.join(format!("auth-{n}-{first}")))?;
-    driven.call(
-        CallKind::Mutation,
-        "watch:seed",
-        &watch_args("a", &[("count", 20.0), ("bytes", 64.0)]),
-    )?;
-    let (provider, _) = arrive(&mut driven, false)?;
-    if !first {
-        set(&mut driven, provider)?;
-    }
-    let watches = (1..=n).map(|at| watch(at, at, provider)).collect();
-    run(&mut driven, watches)?;
-    set(&mut driven, provider)
-}
-
 /// `n` replicating clients attach one after another, each in its own inputs: it arrives and sets
 /// its source. Answers the providers the core examined and the allocations, over all `n`.
 fn attach(pack: &str, dir: &Path, n: u32) -> Result<(u64, u64), String> {
@@ -169,10 +135,9 @@ const PROVIDERS: u32 = 10;
 /// The calls waiting on each provider an event names.
 const AFFECTED: u32 = 10;
 
-/// What one event cost the core: the calls it judged again, and the allocations.
+/// What one event cost the core: the calls it judged again.
 struct Rejudged {
     visits: u64,
-    blocks: u64,
 }
 
 /// `total` calls blocked on `PROVIDERS` providers whose tokens are unanswered, `AFFECTED` of them
@@ -219,10 +184,8 @@ fn recheck(pack: &str, dir: &Path, total: u32) -> Result<(Rejudged, Rejudged), S
     held(&mut driven, calls)?;
     let event = |driven: &mut Driven, input: CoreInput<'static>| {
         let visits = driven.core.call_visits();
-        let (usage, ran) = HEAP.measure(|| driven.drive(vec![input]));
-        ran.map(|()| Rejudged {
+        driven.drive(vec![input]).map(|()| Rejudged {
             visits: driven.core.call_visits() - visits,
-            blocks: usage.blocks,
         })
     };
     let refresh = held(
@@ -298,18 +261,6 @@ fn rechecks(pack: &str, dir: &Path) -> Result<bool, String> {
             at.visits,
             at_m.visits,
         );
-        println!(
-            "{}",
-            super::gate(
-                "A3",
-                &format!("recheck {event} allocations"),
-                "allocations per event",
-                (u64::from(n), u64::from(10 * n)),
-                (at.blocks, at_m.blocks),
-                "report",
-                true,
-            )
-        );
     }
     Ok(passed)
 }
@@ -333,46 +284,6 @@ fn laws(pack: &str, dir: &Path) -> Result<bool, String> {
         blocks,
         blocks_m,
     );
-    let n = 10;
-    for (first, label) in [(false, "auth switch"), (true, "auth switch, first source")] {
-        let (small, large) = (
-            switch(pack, dir, n, first)?,
-            switch(pack, dir, 10 * n, first)?,
-        );
-        let mut rows = vec![
-            (
-                "inputs",
-                "inputs handed the core",
-                small.inputs,
-                large.inputs,
-            ),
-            ("allocations", "allocations", small.blocks, large.blocks),
-        ];
-        let kinds: std::collections::BTreeSet<_> =
-            small.effects.keys().chain(large.effects.keys()).collect();
-        for kind in kinds {
-            rows.push((
-                *kind,
-                "effects of the kind",
-                small.effects.get(kind).copied().unwrap_or(0),
-                large.effects.get(kind).copied().unwrap_or(0),
-            ));
-        }
-        for (name, unit, at, at_m) in rows {
-            println!(
-                "{}",
-                super::gate(
-                    "A1",
-                    &format!("{label} {name}"),
-                    &format!("{unit} per setAuth"),
-                    (u64::from(n), u64::from(10 * n)),
-                    (at, at_m),
-                    "report",
-                    true,
-                )
-            );
-        }
-    }
     Ok(attached & rechecks(pack, dir)?)
 }
 

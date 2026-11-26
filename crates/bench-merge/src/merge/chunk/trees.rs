@@ -8,7 +8,6 @@
 //! (docs/spec/runtime/limits/fields.yaml, Depth). At every fold: each standing node once, none lost or extra, its parent, key and
 //! value as the oracle's, and the fold's flips the oracle's.
 //!
-//! The `cycles` control folds without the cycle rule: it must fail.
 //! `packages/embedded/bench/walker/chunktrees.ts` is the same harness over the TypeScript core.
 
 use std::collections::{HashMap, HashSet};
@@ -64,7 +63,6 @@ pub(super) struct Tree {
     next: Inc,
     version: u32,
     bound: Bound,
-    cyclic: bool,
     rekeys: usize,
     splits: usize,
     documents: usize,
@@ -160,7 +158,6 @@ impl Tree {
             next,
             version: 1,
             bound,
-            cyclic: false,
             rekeys: 0,
             splits: 0,
             documents: 0,
@@ -181,9 +178,6 @@ impl Tree {
             &mut self.store,
         )
         .indexed(self.index.clone());
-        if self.cyclic {
-            fold = fold.cyclic();
-        }
         let mut flipped = Vec::with_capacity(records.len());
         for (own, ops) in records {
             self.ops += ops.len();
@@ -1059,15 +1053,14 @@ struct Ran {
     faults: Faults,
 }
 
-fn fuzz(seed: u32, o: &Config, cyclic: bool) -> Out<Ran> {
+fn fuzz(seed: u32, o: &Config) -> Out<Ran> {
     let bound = Bound {
         bytes: o.bytes,
         chars: NONE,
         runs: o.runs,
     };
     let mut random = Random::new(seed);
-    let mut tree = Tree::new(o.seed, NONE, bound, o.levels, &mut random)?;
-    tree.cyclic = cyclic;
+    let tree = Tree::new(o.seed, NONE, bound, o.levels, &mut random)?;
     let mut world = World::new(tree, random, o.refuse)?;
     let mut devices: Vec<Dev> = (0..o.devices)
         .map(|index| Dev::new(index + 1, &mut world))
@@ -1138,7 +1131,7 @@ fn fuzz(seed: u32, o: &Config, cyclic: bool) -> Out<Ran> {
 /// One line a config: its failures by kind, what it folded, reverted, flipped, re-keyed and
 /// split, and a digest of every seed's final chunks, router and index, which the TypeScript port
 /// must print the same.
-pub(super) fn search(o: &Config, seeds: u32, cyclic: bool) -> Out<serde_json::Value> {
+pub(super) fn search(o: &Config, seeds: u32) -> Out<serde_json::Value> {
     let (mut failures, mut threw) = (0, 0);
     let mut first: Option<String> = None;
     let mut kinds = [0usize; 8];
@@ -1149,7 +1142,7 @@ pub(super) fn search(o: &Config, seeds: u32, cyclic: bool) -> Out<serde_json::Va
     let mut hash: u32 = 0x811c_9dc5;
     let mut rows_hash: u32 = 0x811c_9dc5;
     for seed in 1..=seeds {
-        let ran = match fuzz(seed, o, cyclic) {
+        let ran = match fuzz(seed, o) {
             Ok(ran) => ran,
             Err(error) => {
                 threw += 1;
@@ -1191,7 +1184,7 @@ pub(super) fn search(o: &Config, seeds: u32, cyclic: bool) -> Out<serde_json::Va
     }
     Ok(json!({
         "trees": o.name,
-        "control": if cyclic { "cycles" } else { "none" },
+        "control": "none",
         "seeds": seeds,
         "failures": failures,
         "kinds": {

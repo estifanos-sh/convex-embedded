@@ -17,7 +17,7 @@ use sequence::chunk::op::{Op, Row};
 use serde_json::json;
 use value::Value;
 
-use super::world::{Control, DICTIONARY_ENTRY, Dev, Out, Random, World, fault, key_bytes, ratio};
+use super::world::{DICTIONARY_ENTRY, Dev, Out, Random, World, fault, key_bytes, ratio};
 
 pub(super) struct Typists {
     pub(super) writers: usize,
@@ -67,8 +67,8 @@ fn keystroke(d: &mut Dev, world: &mut World, caret: &mut usize, deletes: f64) ->
 #[expect(clippy::too_many_lines, reason = "one run and its counts")]
 pub(super) fn typists(run: &Typists) -> Out<serde_json::Value> {
     let seed: String = ".".repeat(run.seed);
-    let mut world = World::new(0, run.bound, Random::new(1), 0.0, Control::None)?;
-    world.field = super::world::Container::new(&seed, run.bound, Control::None)?;
+    let mut world = World::new(0, run.bound, Random::new(1), 0.0)?;
+    world.field = super::world::Container::new(&seed, run.bound)?;
     world.quiet = true;
     world.letters = true;
     let mut devices: Vec<Dev> = (0..run.writers)

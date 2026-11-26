@@ -23,7 +23,6 @@ use storage::{EmbeddedStore, StoreSchema};
 use value::Value;
 
 use super::device::{now, request};
-use crate::HEAP;
 
 #[derive(Default)]
 struct Tally {
@@ -227,10 +226,7 @@ fn worker(at: u32) -> String {
 
 /// What one leader change costs with `k` mutations in flight across `n` workers.
 struct Change {
-    tally: Tally,
     fates: BTreeMap<&'static str, u64>,
-    /// The allocations of the fence, the attaches, the replays and the acknowledgements.
-    blocks: [u64; 4],
     left: usize,
 }
 
@@ -247,10 +243,7 @@ fn change(dir: &Path, n: u32, k: u32) -> Result<Change, String> {
     }
     let mut leading = Leading::open(&dir.join(format!("failover-{n}-{k}")), &owned)?;
     let mut tally = Tally::default();
-    let mut blocks = [0; 4];
-    let (usage, fenced) = HEAP.measure(|| leading.fence("1", &worker(0), &mut tally));
-    fenced?;
-    blocks[0] = usage.blocks;
+    leading.fence("1", &worker(0), &mut tally)?;
     let attaches: Vec<(u32, CoreInput)> = (0..n)
         .map(|at| {
             let call = leading.next();
@@ -264,9 +257,7 @@ fn change(dir: &Path, n: u32, k: u32) -> Result<Change, String> {
         .collect();
     let calls: Vec<u32> = attaches.iter().map(|(call, _)| *call).collect();
     let inputs = attaches.into_iter().map(|(_, input)| input).collect();
-    let (usage, ran) = HEAP.measure(|| leading.run(inputs, &mut tally));
-    ran?;
-    blocks[1] = usage.blocks;
+    leading.run(inputs, &mut tally)?;
     let mut providers = BTreeMap::new();
     let mut fates = BTreeMap::new();
     for (at, call) in (0..n).zip(calls) {
@@ -291,9 +282,7 @@ fn change(dir: &Path, n: u32, k: u32) -> Result<Change, String> {
             replay(call, owner, mutation, provider)
         })
         .collect();
-    let (usage, ran) = HEAP.measure(|| leading.run(replays, &mut tally));
-    ran?;
-    blocks[2] = usage.blocks;
+    leading.run(replays, &mut tally)?;
     let acks = by_worker
         .into_iter()
         .map(|(worker, mutation_ids)| CoreInput::Ack {
@@ -301,76 +290,14 @@ fn change(dir: &Path, n: u32, k: u32) -> Result<Change, String> {
             mutation_ids,
         })
         .collect();
-    let (usage, ran) = HEAP.measure(|| leading.run(acks, &mut tally));
-    ran?;
-    blocks[3] = usage.blocks;
+    leading.run(acks, &mut tally)?;
     let left = leading.close()?.len();
-    Ok(Change {
-        tally,
-        fates,
-        blocks,
-        left,
-    })
+    Ok(Change { fates, left })
 }
 
 fn laws(dir: &Path) -> Result<bool, String> {
     let (n, k) = (10, 100);
     let (small, large) = (change(dir, n, k)?, change(dir, 10 * n, k)?);
-    let unit = format!("per leader change, {k} in flight");
-    let mut rows = vec![
-        ("inputs".to_owned(), small.tally.inputs, large.tally.inputs),
-        (
-            "allocations".to_owned(),
-            small.blocks.iter().sum(),
-            large.blocks.iter().sum(),
-        ),
-    ];
-    for (phase, name) in ["fence", "attaches", "replays", "acks"]
-        .into_iter()
-        .enumerate()
-    {
-        rows.push((
-            format!("allocations, {name}"),
-            small.blocks[phase],
-            large.blocks[phase],
-        ));
-    }
-    let kinds: std::collections::BTreeSet<_> = small
-        .tally
-        .effects
-        .keys()
-        .chain(large.tally.effects.keys())
-        .collect();
-    for kind in kinds {
-        rows.push((
-            format!("effects {kind}"),
-            small.tally.effects.get(kind).copied().unwrap_or(0),
-            large.tally.effects.get(kind).copied().unwrap_or(0),
-        ));
-    }
-    let fates: std::collections::BTreeSet<_> =
-        small.fates.keys().chain(large.fates.keys()).collect();
-    for fate in fates {
-        rows.push((
-            format!("fates {fate}"),
-            small.fates.get(fate).copied().unwrap_or(0),
-            large.fates.get(fate).copied().unwrap_or(0),
-        ));
-    }
-    for (name, at, at_m) in rows {
-        println!(
-            "{}",
-            super::gate(
-                "C1",
-                &format!("failover {name}"),
-                &unit,
-                (u64::from(n), u64::from(10 * n)),
-                (at, at_m),
-                "report",
-                true,
-            )
-        );
-    }
     let replays = |change: &Change| change.fates.get("receipt").copied().unwrap_or(0);
     let exact = replays(&small) == u64::from(k) && replays(&large) == u64::from(k);
     println!(

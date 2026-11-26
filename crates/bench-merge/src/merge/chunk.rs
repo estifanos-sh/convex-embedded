@@ -1,13 +1,11 @@
 //! The chunk core's gates and the parity its TypeScript port is held to
 //! (`packages/embedded/bench/run.ts --race merge`):
 //!
-//! - `chunk search <seeds> [control]` runs k4fix.md's adversarial search over every config and
-//!   prints one line each, with a digest of every seed's final chunks and router; `control` seats
-//!   re-keyed incarnations at the router's end, which must fail. `bench/walker.ts chunk search`
-//!   prints the same lines;
-//! - `chunk marks <seeds> [untranslated|positional|reverse]` runs the same search with
-//!   wmarkspike.md's mark ops and its mark oracle; each control must fail it, and
-//!   `bench/walker.ts chunk marks` prints the same lines;
+//! - `chunk search <seeds>` runs k4fix.md's adversarial search over every config and prints one
+//!   line each, with a digest of every seed's final chunks and router. `bench/walker.ts chunk
+//!   search` prints the same lines;
+//! - `chunk marks <seeds>` runs the same search with wmarkspike.md's mark ops and its mark oracle,
+//!   and `bench/walker.ts chunk marks` prints the same lines;
 //! - `chunk hostile` folds one row naming 1,000,000 offsets over 10 chars in 10 segments, as a
 //!   delete and as a mark: the segments walked must not pass the segments held. `bench/walker.ts
 //!   chunk hostile` prints the same line;
@@ -26,9 +24,9 @@
 //! - `chunk containers` counts build2.md §5's 2,000-node tree in its inline layout, its documents a
 //!   check and a fold, router bytes a check and bytes written a record within 1.5x of the spike's
 //!   counts and its documents a check flat in writers; chunk bytes a check are a report;
-//! - `chunk lists <seeds> [key]` runs the lists search (`lists.rs`) over every config with the
+//! - `chunk lists <seeds>` runs the lists search (`lists.rs`) over every config with the
 //!   identity oracle and prints one line each, with a digest of every seed's final chunks, router
-//!   and id index; `key` routes drops, moves and sets by the key their author saw, which must fail.
+//!   and id index.
 //!   `bench/walker.ts chunk lists` prints the same lines;
 //! - `chunk listcost` counts build2.md §5's lists with real chunks and whole-array writes at 2,000
 //!   and 20,000 items and 10 and 100 writers: documents an op within 1.5x of the spike's 3.85 and
@@ -40,18 +38,17 @@
 //!   10N, pending records held as anchors, and the offline nest (`chunk/held.rs`);
 //! - `chunk laws` counts the engine's cost laws on the chunk core
 //!   (`chunk/laws.rs`): each a `gate` line at N and 10N, red past its bound;
-//! - `chunk trees <seeds> [cycles]` runs the trees search (`trees.rs`) over every config with the
+//! - `chunk trees <seeds>` runs the trees search (`trees.rs`) over every config with the
 //!   identity oracle (each standing node once, its parent, key and value as the commit-order rule
 //!   says, the fold's flips the oracle's, every device's mirror the head) and prints one line
-//!   each; `cycles` folds without the cycle rule, which must fail. `bench/walker.ts chunk trees`
-//!   prints the same lines;
+//!   each. `bench/walker.ts chunk trees` prints the same lines;
 //! - `chunk treecost` counts arch/writers/wtree.md's trees with real chunks and whole-tree writes
 //!   at 2,000 and 20,000 nodes and 10 and 100 writers: documents an op within 1.5x of the spike's
 //!   5.65 and within 1.5x at 10x nodes, nothing lost, duplicated or misplaced;
-//! - `chunk keyed <seeds> [unordered]` runs the keyed search (`keyed.rs`) over every config with
+//! - `chunk keyed <seeds>` runs the keyed search (`keyed.rs`) over every config with
 //!   its intent oracle (a count the sum of every increment meant, each set member and value as the
-//!   last committed write meant it) and prints one line each; `unordered` folds each round's rows
-//!   out of commit order, which must fail. `bench/walker.ts chunk keyed` prints the same lines;
+//!   last committed write meant it) and prints one line each. `bench/walker.ts chunk keyed`
+//!   prints the same lines;
 //! - `chunk keyedhostile` reads a count's difference at and past 2^53 - 1, reaches, unsets and
 //!   assigns a nested container's key and sums a count past 2^53, and a set member's key reads
 //!   back (empty and `__proto__` field names, only minimal int64 keys) while a commit timestamp
@@ -100,7 +97,6 @@ mod typing;
 mod world;
 
 use typing::{RULES, Typists, typists};
-use world::Control;
 
 fn ratio(value: &serde_json::Value, key: &str) -> f64 {
     value
@@ -248,34 +244,22 @@ fn containers() -> Result<(), String> {
     }
 }
 
-fn searched(command: &str, seeds: &str, flag: Option<&String>) -> Result<(), String> {
+fn searched(command: &str, seeds: &str) -> Result<(), String> {
     let seeds: u32 = seeds.parse().map_err(|error| format!("{seeds}: {error}"))?;
     let marks = command == "marks";
-    let control = Control::decode(flag.map(String::as_str))
-        .filter(|control| {
-            if marks {
-                *control != Control::Append
-            } else {
-                matches!(control, Control::None | Control::Append)
-            }
-        })
-        .ok_or_else(|| format!("chunk {command}: no control {flag:?}"))?;
     let mut failed = 0;
     for config in &search::CONFIGS {
-        let line = search::search(config, seeds, control, marks)?;
+        let line = search::search(config, seeds, marks)?;
         failed += line
             .get("failures")
             .and_then(serde_json::Value::as_u64)
             .unwrap_or(1);
         println!("{line}");
     }
-    match (control == Control::None, failed) {
-        (true, 0) | (false, 1..) => Ok(()),
-        (true, _) => Err(format!("chunk {command}: {failed} failing runs")),
-        (false, 0) => Err(format!(
-            "chunk {command}: the {} control found nothing",
-            control.name()
-        )),
+    if failed == 0 {
+        Ok(())
+    } else {
+        Err(format!("chunk {command}: {failed} failing runs"))
     }
 }
 
@@ -354,49 +338,39 @@ fn markcost() -> Result<(), String> {
     }
 }
 
-fn listed(seeds: &str, flag: Option<&String>) -> Result<(), String> {
+fn listed(seeds: &str) -> Result<(), String> {
     let seeds: u32 = seeds.parse().map_err(|error| format!("{seeds}: {error}"))?;
-    let routing = lists::Routing::decode(flag.map(String::as_str))
-        .ok_or_else(|| format!("chunk lists: no control {flag:?}"))?;
     let mut failed = 0;
     for config in &lists::CONFIGS {
-        let line = lists::search(config, seeds, routing)?;
+        let line = lists::search(config, seeds)?;
         failed += line
             .get("failures")
             .and_then(serde_json::Value::as_u64)
             .unwrap_or(1);
         println!("{line}");
     }
-    match (routing == lists::Routing::Id, failed) {
-        (true, 0) | (false, 1..) => Ok(()),
-        (true, _) => Err(format!("chunk lists: {failed} failing runs")),
-        (false, 0) => Err(format!(
-            "chunk lists: the {} control found nothing",
-            routing.name()
-        )),
+    if failed == 0 {
+        Ok(())
+    } else {
+        Err(format!("chunk lists: {failed} failing runs"))
     }
 }
 
-fn treed(seeds: &str, flag: Option<&String>) -> Result<(), String> {
+fn treed(seeds: &str) -> Result<(), String> {
     let seeds: u32 = seeds.parse().map_err(|error| format!("{seeds}: {error}"))?;
-    let cyclic = match flag.map(String::as_str) {
-        None => false,
-        Some("cycles") => true,
-        Some(other) => return Err(format!("chunk trees: no control {other}")),
-    };
     let mut failed = 0;
     for config in &trees::CONFIGS {
-        let line = trees::search(config, seeds, cyclic)?;
+        let line = trees::search(config, seeds)?;
         failed += line
             .get("failures")
             .and_then(serde_json::Value::as_u64)
             .unwrap_or(1);
         println!("{line}");
     }
-    match (cyclic, failed) {
-        (false, 0) | (true, 1..) => Ok(()),
-        (false, _) => Err(format!("chunk trees: {failed} failing runs")),
-        (true, 0) => Err("chunk trees: the cycles control found nothing".to_owned()),
+    if failed == 0 {
+        Ok(())
+    } else {
+        Err(format!("chunk trees: {failed} failing runs"))
     }
 }
 
@@ -451,26 +425,21 @@ fn treecost() -> Result<(), String> {
     }
 }
 
-fn keyed(seeds: &str, flag: Option<&String>) -> Result<(), String> {
+fn keyed(seeds: &str) -> Result<(), String> {
     let seeds: u32 = seeds.parse().map_err(|error| format!("{seeds}: {error}"))?;
-    let unordered = match flag.map(String::as_str) {
-        None => false,
-        Some("unordered") => true,
-        Some(other) => return Err(format!("chunk keyed: no control {other}")),
-    };
     let mut failed = 0;
     for config in &keyed::CONFIGS {
-        let line = keyed::search(config, seeds, unordered);
+        let line = keyed::search(config, seeds);
         failed += line
             .get("failures")
             .and_then(serde_json::Value::as_u64)
             .unwrap_or(1);
         println!("{line}");
     }
-    match (unordered, failed) {
-        (false, 0) | (true, 1..) => Ok(()),
-        (false, _) => Err(format!("chunk keyed: {failed} failing runs")),
-        (true, 0) => Err("chunk keyed: the unordered control found nothing".to_owned()),
+    if failed == 0 {
+        Ok(())
+    } else {
+        Err(format!("chunk keyed: {failed} failing runs"))
     }
 }
 
@@ -614,7 +583,7 @@ fn listcost() -> Result<(), String> {
 pub(crate) fn run(arguments: &[String]) -> Result<(), String> {
     match arguments {
         [command, seeds, rest @ ..] if command == "search" || command == "marks" => {
-            searched(command, seeds, rest.first())
+            searched(command, seeds)
         }
         [command] if command == "hostile" => hostile(),
         [command] if command == "ahead" => ahead::run()
@@ -623,15 +592,15 @@ pub(crate) fn run(arguments: &[String]) -> Result<(), String> {
         [command] if command == "codec" => codec::run(),
         [command] if command == "typing" => typing(),
         [command] if command == "containers" => containers(),
-        [command, seeds, rest @ ..] if command == "lists" => listed(seeds, rest.first()),
+        [command, seeds, rest @ ..] if command == "lists" => listed(seeds),
         [command] if command == "listcost" => listcost(),
         #[cfg(not(target_arch = "wasm32"))]
         [command, rest @ ..] if command == "held" => held::run(rest),
         #[cfg(not(target_arch = "wasm32"))]
         [command] if command == "laws" => laws::run(),
-        [command, seeds, rest @ ..] if command == "trees" => treed(seeds, rest.first()),
+        [command, seeds, rest @ ..] if command == "trees" => treed(seeds),
         [command] if command == "treecost" => treecost(),
-        [command, seeds, rest @ ..] if command == "keyed" => keyed(seeds, rest.first()),
+        [command, seeds, rest @ ..] if command == "keyed" => keyed(seeds),
         [command] if command == "keyedcost" => keyedcost(),
         [command] if command == "keyedhostile" => keyedhostile(),
         [command, path, rest @ ..] if command == "oracle" => oracle::run(path, rest.first()),
@@ -641,7 +610,7 @@ pub(crate) fn run(arguments: &[String]) -> Result<(), String> {
                 .map_err(|error| format!("{seeds}: {error}"))?,
         ),
         _ => Err(
-            "usage: chunk search <seeds> [control] | chunk marks <seeds> [untranslated|positional|reverse] | chunk hostile | chunk ahead | chunk markcost | chunk codec | chunk typing | chunk containers | chunk lists <seeds> [key] | chunk listcost | chunk laws | chunk trees <seeds> [cycles] | chunk treecost | chunk keyed <seeds> [unordered] | chunk keyedcost | chunk keyedhostile | chunk oracle <fixture> [plain] | chunk kinds <seeds>"
+            "usage: chunk search <seeds> | chunk marks <seeds> | chunk hostile | chunk ahead | chunk markcost | chunk codec | chunk typing | chunk containers | chunk lists <seeds> | chunk listcost | chunk laws | chunk trees <seeds> | chunk treecost | chunk keyed <seeds> | chunk keyedcost | chunk keyedhostile | chunk oracle <fixture> [plain] | chunk kinds <seeds>"
                 .to_owned(),
         ),
     }

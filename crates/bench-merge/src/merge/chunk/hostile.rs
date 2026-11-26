@@ -11,7 +11,7 @@ use sequence::chunk::text::Span;
 use serde_json::json;
 use value::Value;
 
-use super::world::{Control, Dev, Out, Random, World, writer};
+use super::world::{Dev, Out, Random, World, writer};
 
 pub(super) const LENGTH: usize = 1_000_000;
 
@@ -22,7 +22,7 @@ fn ten() -> Out<World> {
         chars: usize::MAX,
         runs: usize::MAX,
     };
-    let mut world = World::new(5, bound, Random::new(1), 0.0, Control::None)?;
+    let mut world = World::new(5, bound, Random::new(1), 0.0)?;
     let mut d = Dev::new(1, &world);
     for at in [1, 3, 5, 7, 9] {
         d.kind(&mut world, at, 1)?;
@@ -40,7 +40,6 @@ fn row(world: &mut World, op: &Op) -> serde_json::Value {
     let mut writers = std::mem::take(&mut world.writers);
     let folded = world.field.fold(
         &[(std::slice::from_ref(&hostile), std::slice::from_ref(op))],
-        &[],
         &mut writers,
     );
     world.writers = writers;

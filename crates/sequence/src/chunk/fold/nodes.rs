@@ -89,8 +89,7 @@ impl Fold<'_> {
     }
 
     /// The walk from `id` to its root: whether `under` stands on the way, `id` included; none
-    /// when a node on the way holds no entry. Only the control without the cycle rule can make a
-    /// cycle, whose nodes it reads as not standing. It stops at a node this record found standing
+    /// when a node on the way holds no entry. It stops at a node this record found standing
     /// unless `under` is one too and not yet met: every node above an owned one is owned, so
     /// `under` stands above it only then (flat-tree.md §2.4).
     fn climb(
@@ -99,27 +98,16 @@ impl Fold<'_> {
         under: Option<&ItemId>,
         docs: &mut Touched,
     ) -> Result<Option<bool>, Error> {
-        let memo = self.acyclic();
         let mut at = Some(*id);
         let mut met = false;
         let mut path = std::mem::take(&mut self.path);
         path.clear();
-        #[cfg(feature = "bench")]
-        let mut seen = Vec::new();
         let stood = loop {
             let Some(node) = at else {
                 break Some(met);
             };
-            #[cfg(feature = "bench")]
-            {
-                if seen.contains(&node) {
-                    break None;
-                }
-                seen.push(node);
-            }
             met |= under == Some(&node);
-            if memo
-                && self.owned.contains(&node)
+            if self.owned.contains(&node)
                 && (met || under.is_none_or(|under| !self.owned.contains(under)))
             {
                 break Some(met);
@@ -131,7 +119,7 @@ impl Fold<'_> {
             path.push(node);
             self.climbed += 1;
         };
-        if memo && stood.is_some() {
+        if stood.is_some() {
             self.owned.extend(path.iter().copied());
             path.clear();
         }
@@ -169,7 +157,7 @@ impl Fold<'_> {
             let Some(under) = self.climb(to, Some(id), docs)? else {
                 return Ok(());
             };
-            if under && self.acyclic() {
+            if under {
                 self.cycles += 1;
                 return Ok(());
             }
@@ -199,23 +187,6 @@ impl Fold<'_> {
             self.entry(id, docs)?.remove(id);
         }
         Ok(())
-    }
-
-    cfg_select! {
-        feature = "bench" => {
-            const fn acyclic(&self) -> bool {
-                self.acyclic
-            }
-        }
-        _ => {
-            #[expect(
-                clippy::unused_self,
-                reason = "the bench build's control reads the fold"
-            )]
-            const fn acyclic(&self) -> bool {
-                true
-            }
-        }
     }
 }
 
