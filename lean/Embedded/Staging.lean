@@ -489,16 +489,11 @@ def Pass.entry (rule : Rule) (again : List Nat) (d : Nat) (ws : List Nat) (p : P
       { p with deferred := [] }
     p.key rule g d ws
 
-/-- An append: an `Add` of a named member first is the call already landed, nothing written;
-a call taking a run takes it only while the run chains from the head, and must key it. -/
+/-- An append: an `Add` first of a member the log names as the call leaves it, its run taken, is
+the call already landed, nothing written; a call taking a run takes it only while the run chains
+from the head, and must key it. -/
 def appended (rule : Rule) (w : World) (d : Nat) (ops : List Op) (ws : List Nat)
-    (takes : Option Nat) : Option World :=
-  match ops.head? with
-  | some (.add m) => if named w.log m then some w else land rule w d ops ws takes
-  | _ => land rule w d ops ws takes
-where
-  land (rule : Rule) (w : World) (d : Nat) (ops : List Op) (ws : List Nat)
-      (takes : Option Nat) : Option World := do
+    (takes : Option Nat) : Option World := do
   let newest := (w.log.filterMap fun | .key g => some g | _ => none).getLast?
   let taken : Option (List Op × Option Nat) := match takes.bind fun g => w.heads.find? (·.gen = g) with
     | some h => if h.removes = [] then some (w.log, none)
@@ -507,6 +502,13 @@ where
         else none
     | none => some (w.log, none)
   let (log, run) ← taken
+  match ops.head? with
+  | some (.add m) =>
+    if named log m then some w else land rule w d ops ws newest log run
+  | _ => land rule w d ops ws newest log run
+where
+  land (rule : Rule) (w : World) (d : Nat) (ops : List Op) (ws : List Nat)
+      (newest : Option Nat) (log : List Op) (run : Option Nat) : Option World := do
   let p ← ops.foldlM (Pass.entry rule (readded ops) d ws) ⟨log, w.heads, none, [], newest⟩
   guard (run.all fun g => ops.contains (.key g))
   let p := p.deferred.foldl (fun p m => if named p.log m then p.removed m else p) p
@@ -546,11 +548,25 @@ wrap in a page after the run, which is refused as not named. -/
 example : (page .current (calls .current (.empty [1, 2]) [.page 5 9 [1] [2] true]) 5 9 [2] []
     false).isNone = true := by decide +kernel
 
-/-- The current plan rides that wrap on the `Key`'s call, after its `Add`: but an append whose
-first entry is an `Add` of a member the log names before its run is answered as already landed,
-before the run is taken, so that `Key` writes nothing and its staging stays live. -/
+/-- The current plan rides that wrap on the `Key`'s call, after its `Add`. Decided before the run
+is taken, the `Add` of a member the log still names answered the call as already landed and the
+`Key` wrote nothing: the staging stayed live (the rule before wreadd, `landed`). -/
+def landedBefore (w : World) (d : Nat) (ops : List Op) (ws : List Nat) (g : Nat) : World :=
+  match ops.head? with
+  | some (.add m) => if named w.log m then w else (appended .current w d ops ws (some g)).getD w
+  | _ => (appended .current w d ops ws (some g)).getD w
+
+example : stateOfW (landedBefore (calls .current (.empty [1, 2]) [.page 5 9 [1] [2] true]) 9
+    [.add 2, .key 5] [2] 5) 5 = some .live := by decide +kernel
+
+/-- Decided against the log as the call leaves it, the same call keys staging 5. -/
 example : stateOfW (calls .current (.empty [1, 2])
-    [.page 5 9 [1] [2] true, .append 9 [.add 2, .key 5] [2] (some 5)]) 5 = some .live := by decide +kernel
+    [.page 5 9 [1] [2] true, .append 9 [.add 2, .key 5] [2] (some 5)]) 5 = some .keyed := by
+  decide +kernel
+
+/-- A retried lone `Add` of a member the log names is still answered landed, nothing written. -/
+example : (appended .current (.empty [1, 2]) 9 [.add 2] [] none) = some (.empty [1, 2]) := by
+  decide +kernel
 
 /-- A re-add within one call, `Remove` then `Add`, defers the `Remove`: the staging wrapping the
 member is not tainted, and the `Key` lands. -/

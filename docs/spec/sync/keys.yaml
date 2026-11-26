@@ -575,7 +575,8 @@ Added:
     one (its arguments naming a row the device did not hold, or its handler having thrown there),
     refuses `EMBEDDED_PENDING` on the deployment, writing nothing, so the deployment never chooses
     whom a device wraps or re-keys away. The component keeps the first `Add` of an account to a keyring and answers a
-    later one as already added, writing nothing (Ordered). A removed membership row's delete, by the
+    later one as already added, writing nothing (Ordered), deciding against the log as the
+    call leaves it: an `Add` of a member the call's own staged run removes is no later one. A removed membership row's delete, by the
     device whose own committed run deleted it and read from the row as it held it before, appends
     a `Remove` of the user's account and a fresh generation linked to the one it replaces, wrapped
     to every remaining account member's newest generation, so the removed member opens no value

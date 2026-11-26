@@ -153,13 +153,6 @@ export class Keyrings {
     const audience = head.user === undefined;
     const named = new Named(ctx, head._id, rooting);
     const staged = new Staged(ctx, head, named);
-    if (
-      first?.entry.body.op.op === "add" &&
-      (audience
-        ? await named.holds(Hex.encode(first.entry.body.op.member.key))
-        : await this.#added(head, first.entry.body.op.member.key))
-    )
-      return { root: head.root, head: head.head, length: head.length };
     let { length, key } = head;
     let members = head.members ?? 0;
     let tip = head.head;
@@ -172,6 +165,14 @@ export class Keyrings {
       members -= run.count;
       tip = run.tip;
     }
+    // Decided against the log as this call leaves it: a staged run's `Remove`s are already counted.
+    if (
+      first?.entry.body.op.op === "add" &&
+      (audience
+        ? await named.holds(Hex.encode(first.entry.body.op.member.key))
+        : await this.#added(head, first.entry.body.op.member.key))
+    )
+      return { root: head.root, head: head.head, length: head.length };
     const superseded = new Set<string>();
     const unwrapped: Array<{ key: string; member: string }> = [];
     const joined = new Joined(ctx);
