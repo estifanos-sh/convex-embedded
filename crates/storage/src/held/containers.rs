@@ -406,6 +406,42 @@ struct Itemwise {
     tighten: BTreeSet<Dot>,
 }
 
+/// What ranks the frames a member placed (docs/spec/fields/conflicts.yaml, Framed): the
+/// principal of its session, and the greatest stamp of each principal's floors the chunks landed
+/// since the store last took them, which its clock absorbs (docs/spec/sync/peers.yaml, Stamp).
+/// Boxed, so a field never placed in carries one pointer of it.
+#[derive(Default)]
+struct Framing {
+    principal: Option<[u8; PRINCIPAL]>,
+    absorbed: FxHashMap<[u8; PRINCIPAL], u64>,
+}
+
+impl Framing {
+    /// The floors of the keyed entries and the items `heads` carry, each raising its principal's
+    /// greatest stamp.
+    fn absorb(&mut self, heads: &[(Vec<String>, Head)]) {
+        let keyed = heads
+            .iter()
+            .flat_map(|(_, head)| head.slots.iter())
+            .flat_map(|slots| slots.entries.iter())
+            .filter_map(|slot| slot.floor.as_ref());
+        let items = heads
+            .iter()
+            .flat_map(|(_, head)| head.ids.iter())
+            .flat_map(|ids| {
+                let kept = ids.kept.iter().filter_map(|kept| kept.rank.as_ref());
+                ids.entries
+                    .iter()
+                    .filter_map(|placed| placed.floor.as_ref())
+                    .chain(kept)
+            });
+        for floor in keyed.chain(items) {
+            let stamp = self.absorbed.entry(floor.principal).or_default();
+            *stamp = (*stamp).max(floor.stamp);
+        }
+    }
+}
+
 pub struct Containers {
     pub kind: Kind,
     pub addresses: Vec<Vec<String>>,
@@ -462,12 +498,7 @@ pub struct Containers {
     /// status answered here, none where it answered none decided (docs/spec/sync/peers.yaml,
     /// Released).
     decided: BTreeMap<u32, Option<u64>>,
-    /// The principal of the session whose frames this member placed, which ranks them
-    /// (docs/spec/fields/conflicts.yaml, Framed).
-    principal: Option<[u8; PRINCIPAL]>,
-    /// The greatest stamp of each principal's floors the chunks landed since the store last took
-    /// them, which its clock absorbs (docs/spec/sync/peers.yaml, Stamp).
-    absorbed: FxHashMap<[u8; PRINCIPAL], u64>,
+    framing: Box<Framing>,
     /// Records a window stepped over.
     pub windowed: std::cell::Cell<u64>,
     /// Every record below it is on the wire: where a mint, a size or a send starts.
@@ -587,8 +618,7 @@ impl Containers {
             session: None,
             indexes: BTreeMap::new(),
             decided: BTreeMap::new(),
-            principal: None,
-            absorbed: FxHashMap::default(),
+            framing: Box::default(),
             unsent: 0,
             windowed: std::cell::Cell::new(0),
             sequence: 0,
@@ -650,7 +680,7 @@ impl Containers {
     /// one until it lands, nor for one placed before this member knew its principal.
     fn framing(&self, record: &Pending) -> Option<Framed> {
         let (Some(_), Some(principal), Some(writer)) =
-            (record.author, self.principal, record.writer)
+            (record.author, self.framing.principal, record.writer)
         else {
             return None;
         };
@@ -1768,8 +1798,8 @@ impl Containers {
             puts.push((name, value));
         }
         for (name, value) in puts {
-            let held = head.slot(&name);
-            rejoin(view, held, name, value);
+            let landed = head.slot(&name);
+            rejoin(view, landed, name, value);
         }
         true
     }
@@ -2420,15 +2450,7 @@ impl Containers {
             }
         }
         self.sequence += 1;
-        for floor in heads
-            .iter()
-            .flat_map(|(_, head)| head.slots.iter())
-            .flat_map(|slots| slots.entries.iter())
-            .filter_map(|slot| slot.floor.as_ref())
-        {
-            let held = self.absorbed.entry(floor.principal).or_default();
-            *held = (*held).max(floor.stamp);
-        }
+        self.framing.absorb(&heads);
         let mut landing = Landing::default();
         for (address, head) in heads {
             let at = self
@@ -2617,7 +2639,7 @@ impl Containers {
         edits: Vec<Edited>,
         principal: [u8; PRINCIPAL],
     ) -> Result<bool, StorageError> {
-        self.principal = Some(principal);
+        self.framing.principal = Some(principal);
         let dot = Dot {
             place: Place::Member(author),
             counter,
@@ -2943,7 +2965,7 @@ impl Containers {
     /// docs/spec/sync/peers.yaml, Stamp: the greatest stamp of `principal`'s floors the chunks
     /// landed since the last take, 0 for none; the rest are dropped with it.
     pub fn absorbed(&mut self, principal: [u8; PRINCIPAL]) -> u64 {
-        std::mem::take(&mut self.absorbed)
+        std::mem::take(&mut self.framing.absorbed)
             .get(&principal)
             .copied()
             .unwrap_or_default()

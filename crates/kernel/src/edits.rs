@@ -73,17 +73,30 @@ fn diff<'a>(
     }
 }
 
-/// Cut at code points and counted in UTF-16 units, a host's string positions.
+/// Cut at code points and counted in UTF-16 units, a host's string positions. The window is found
+/// over the two strings in place, so an edit allocates only what it puts.
 fn splice(before: &str, after: &str, path: &[String], edits: &mut Vec<WatchEdit>) {
-    let (left, right): (Vec<char>, Vec<char>) = (before.chars().collect(), after.chars().collect());
-    let (at, cut) = window(left.len(), right.len(), &|l, r| left[l] == right[r]);
-    let put = right.len() + cut - left.len();
-    let units = |chars: &[char]| chars.iter().map(|c| c.len_utf16()).sum::<usize>();
+    let head: usize = before
+        .chars()
+        .zip(after.chars())
+        .take_while(|(left, right)| left == right)
+        .map(|(same, _)| same.len_utf8())
+        .sum();
+    let (kept, left) = before.split_at(head);
+    let right = &after[head..];
+    let tail: usize = left
+        .chars()
+        .rev()
+        .zip(right.chars().rev())
+        .take_while(|(left, right)| left == right)
+        .map(|(same, _)| same.len_utf8())
+        .sum();
+    let units = |text: &str| text.encode_utf16().count();
     edits.push(WatchEdit::Text {
         path: path.to_vec(),
-        at: count(units(&left[..at])),
-        cut: count(units(&left[at..at + cut])),
-        put: right[at..at + put].iter().collect(),
+        at: count(units(kept)),
+        cut: count(units(&left[..left.len() - tail])),
+        put: right[..right.len() - tail].to_owned(),
     });
 }
 
