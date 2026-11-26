@@ -1,0 +1,1155 @@
+//! A held field of every kind but text (rich, list, tree, map, set, count; arch/writers
+//! kinds-api.md): its containers, root first, each the head the deployment last answered (its
+//! router, chunks, maps and a tree's id index or a keyed container's directory) and the device's
+//! view of it, head ⊕ pending: the fold the deployment runs, over the head, of each pending
+//! record's ops in counter order. A record is keyed when it is written (its diff mints against
+//! the view), so its ops are what its row sends; a record refused or folded leaves the view by
+//! the view's fold again without it. A head is installed as a clean jump: its containers' docs
+//! replaced, the pending records kept. The view folds again only what a jump or a record leaving
+//! moved: each document it replaced, the records whose fold read one, and every document those
+//! read, in rank order over the head. A record leaving moves a document under the pending records
+//! below it only where they read one item or one name it touched, and two adds to a name never
+//! move each other. Each record's fold keeps what takes the view back over it,
+//! so a record another session member placed below one folded already costs the records ranked
+//! above it: those are taken back, newest first, and folded again after it.
+
+use std::cmp::Ordering;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use rustc_hash::{FxHashMap, FxHashSet};
+use sequence::chunk::codec::Chunk;
+use sequence::chunk::fold::{
+    self, Bound, Chunks, Content, Doc as Read, Edited, Fold, Names, Touch, Unchanged, View, Views,
+};
+use sequence::chunk::items::{Ids, Index, Item, ItemId, Items, Placed};
+use sequence::chunk::key::{Author, Inc, Run, Who, resolve};
+use sequence::chunk::keyed::{Directory, Slot, Slots};
+use sequence::chunk::list;
+use sequence::chunk::map::{Map, Maps};
+use sequence::chunk::op::Op;
+use sequence::chunk::pages::Page;
+use sequence::chunk::rank::{PRINCIPAL, Rank as Framed};
+use sequence::chunk::router::{Entry, Router};
+use sequence::chunk::text::{Span, Text, count};
+use sequence::{Kind, SAFE, Writer};
+use value::{Reader, Refusal, Value, Writer as Bytes};
+
+use crate::held::fine::Fine;
+use crate::held::flush::Doc;
+use crate::held::paged::Paged;
+use crate::held::readers::Readers;
+use crate::held::record::{Dot, Mutation, Pair, Phase, Place, Version};
+
+use super::BOUND;
+use super::session;
+use crate::error::StorageError;
+use crate::held::undo::{Undo, undone};
+use crate::held::view::{inc_of, lost};
+
+mod cut;
+mod folds;
+mod peer;
+mod read;
+mod send;
+mod stored;
+mod write;
+
+/// A device's fold never re-keys or splits: its chunks are the deployment's, and only the
+/// deployment's fold and a first state write new incarnations (docs/spec/fields/merge.yaml, Born).
+const UNBOUNDED: Bound = Bound {
+    bytes: usize::MAX,
+    chars: usize::MAX,
+    runs: usize::MAX,
+};
+
+/// One container as an answer carries it: what replaced since the device's version, and the maps
+/// of the incarnations re-keyed since.
+#[derive(Clone, Debug, Default)]
+pub struct Head {
+    pub router: Router,
+    pub chunks: Vec<Chunk>,
+    pub ids: Vec<Ids>,
+    pub slots: Vec<Slots>,
+    pub index: Index,
+    pub directory: Directory,
+    pub maps: Vec<Map>,
+}
+
+/// One container's documents.
+#[derive(Clone, Debug, Default)]
+pub struct Docs {
+    pub router: Router,
+    pub maps: Maps,
+    pub chunks: FxHashMap<Inc, Chunk>,
+    pub ids: FxHashMap<Inc, Ids>,
+    pub slots: FxHashMap<Inc, Slots>,
+    pub index: Index,
+    pub directory: Directory,
+}
+
+impl Chunks for Docs {
+    fn read(&mut self, inc: Inc) -> Result<Chunk, sequence::Error> {
+        Ok(self
+            .chunks
+            .get(&inc)
+            .cloned()
+            .unwrap_or_else(|| Chunk::new(inc, Text::default())))
+    }
+
+    fn ids(&mut self, number: Inc) -> Result<Ids, sequence::Error> {
+        Ok(self
+            .ids
+            .get(&number)
+            .cloned()
+            .unwrap_or_else(|| Ids::new(number, Vec::new())))
+    }
+
+    fn slots(&mut self, number: Inc) -> Result<Slots, sequence::Error> {
+        Ok(self
+            .slots
+            .get(&number)
+            .cloned()
+            .unwrap_or_else(|| Slots::new(number, Vec::new())))
+    }
+}
+
+/// What a fold over the view reads: the view's docs where the pending records changed them,
+/// moved out of the view rather than copied and handed back as the fold leaves them, else the
+/// ground's (the view under a fold that leaves it as it is) or the head's, copied. A fold reads
+/// each document once, so one it moved is never read again. A fold over it that fails leaves
+/// the view without what it moved: the view is then stale.
+struct Over<'a> {
+    view: &'a mut Docs,
+    ground: Option<&'a Docs>,
+    head: &'a Docs,
+    moved: FxHashSet<Read>,
+}
+
+impl Over<'_> {
+    fn moving(&mut self, doc: Read) -> Result<(), sequence::Error> {
+        if self.moved.insert(doc) {
+            Ok(())
+        } else {
+            Err(reread())
+        }
+    }
+}
+
+impl Chunks for Over<'_> {
+    fn read(&mut self, inc: Inc) -> Result<Chunk, sequence::Error> {
+        if let Some(chunk) = self.view.chunks.remove(&inc) {
+            self.moving(Read::Chunk(inc))?;
+            return Ok(chunk);
+        }
+        Ok(self
+            .ground
+            .and_then(|ground| ground.chunks.get(&inc))
+            .cloned()
+            .unwrap_or_else(|| self.head.clone_read(inc)))
+    }
+
+    fn ids(&mut self, number: Inc) -> Result<Ids, sequence::Error> {
+        if let Some(ids) = self.view.ids.remove(&number) {
+            self.moving(Read::Ids(number))?;
+            return Ok(ids);
+        }
+        Ok(self
+            .ground
+            .and_then(|ground| ground.ids.get(&number))
+            .or_else(|| self.head.ids.get(&number))
+            .cloned()
+            .unwrap_or_else(|| Ids::new(number, Vec::new())))
+    }
+
+    fn slots(&mut self, number: Inc) -> Result<Slots, sequence::Error> {
+        if let Some(slots) = self.view.slots.remove(&number) {
+            self.moving(Read::Slots(number))?;
+            return Ok(slots);
+        }
+        Ok(self
+            .ground
+            .and_then(|ground| ground.slots.get(&number))
+            .or_else(|| self.head.slots.get(&number))
+            .cloned()
+            .unwrap_or_else(|| Slots::new(number, Vec::new())))
+    }
+
+    fn unchanged(&mut self, doc: Unchanged) {
+        match doc {
+            Unchanged::Chunk(chunk) => {
+                if self.moved.remove(&Read::Chunk(chunk.inc)) {
+                    self.view.chunks.insert(chunk.inc, chunk);
+                }
+            }
+            Unchanged::Ids(ids) => {
+                if self.moved.remove(&Read::Ids(ids.number)) {
+                    self.view.ids.insert(ids.number, ids);
+                }
+            }
+            Unchanged::Slots(slots) => {
+                if self.moved.remove(&Read::Slots(slots.number)) {
+                    self.view.slots.insert(slots.number, slots);
+                }
+            }
+        }
+    }
+}
+
+impl Docs {
+    fn clone_read(&self, inc: Inc) -> Chunk {
+        self.chunks
+            .get(&inc)
+            .cloned()
+            .unwrap_or_else(|| Chunk::new(inc, Text::default()))
+    }
+
+    /// An empty container of `content` as the deployment starts it (`Container.empty`), its
+    /// documents numbered past `next`, the field's one counter: one incarnation, a list's or a
+    /// tree's holding no item beside its one index chunk, and a keyed one's one chunk.
+    fn empty(content: Content, next: &mut Inc) -> Result<Self, StorageError> {
+        *next += 1;
+        let number = *next;
+        let mut docs = Self {
+            router: Router::new(vec![Entry {
+                inc: number,
+                version: 0,
+                chars: 0,
+            }]),
+            ..Self::default()
+        };
+        match content {
+            Content::Keyed => {
+                docs.router = Router::default();
+                docs.directory = Directory::empty(number);
+            }
+            Content::List | Content::Tree => {
+                docs.chunks.insert(
+                    number,
+                    Chunk::list(number, Text::default(), Items::default()),
+                );
+                let empty = ItemId {
+                    author: Author::deployment(Who::Index(0)),
+                    counter: 0,
+                };
+                let (index, ids) = list::index(Vec::new(), &BOUND, next, 0, empty)
+                    .map_err(crate::fields::engine)?;
+                docs.index = index;
+                for ids in ids {
+                    docs.ids.insert(ids.number, ids);
+                }
+            }
+            Content::Text | Content::Marks => {}
+        }
+        Ok(docs)
+    }
+}
+
+/// A pending record: the call that authored it, the mutation whose commit made it, the landing
+/// its commit took, its ops on each container it changed, and where it stands on the wire: keyed
+/// when written, it is minted by naming the writer whose call carries it and the pair it keyed
+/// against, which it goes with again, byte for byte, after a reopen (docs/spec/sync/push.yaml,
+/// Lost).
+#[derive(Clone, Debug)]
+pub struct Draft {
+    pub counter: i64,
+    pub mutation: Mutation,
+    pub client: u32,
+    pub sequence: u64,
+    pub edits: Vec<Edited>,
+    pub phase: Phase,
+    pub writer: Option<Writer>,
+    pub pair: Pair,
+    /// The session member whose frame placed it, none for this device's own.
+    pub author: Option<u32>,
+    /// The stamp its frame went or came with, 0 before it went (docs/spec/sync/peers.yaml, Stamp).
+    pub stamp: u64,
+    /// A placed record's frame counter, its dot among its author's frames: the record its author
+    /// pushes it in is one below it (docs/spec/sync/peers.yaml, Stamp).
+    pub frame: u64,
+    /// A placed record held out of the view until its author's status answers it, for the field's
+    /// landed copy may already hold it (docs/spec/sync/peers.yaml, Released).
+    pub hidden: bool,
+}
+
+/// A pending record's place in the fold: by stamp, then author, then counter, an unsent own
+/// record past every stamp (docs/spec/sync/peers.yaml, Placed).
+pub(super) type Rank = (u64, u32, i64);
+
+/// A directory's shelves by number and least name.
+fn layout(directory: &Directory) -> Vec<(Inc, Vec<u8>)> {
+    directory
+        .shelves()
+        .iter()
+        .map(|shelf| (shelf.number, shelf.first.clone()))
+        .collect()
+}
+
+/// A name a jump moves in the view: the entry it takes (none when it is a sum) and the difference
+/// its sum moves by.
+type Move = (Arc<[u8]>, Option<Value>, i64);
+
+/// What a jump does to a name the pending records touched, as [`Containers::jumped`] decides.
+enum Moved {
+    Fold,
+    Keep,
+    Put(Option<Value>, i64),
+}
+
+/// The author an own record ranks as while no session names its place.
+const ALONE: u32 = u32::MAX;
+
+/// A head's landing, kept while a live client can still name a version before it: each keyed
+/// container's docs it replaced as they stood before, the ops that take each sequence container
+/// back over it ([`undone`]), and the records of this device it folded.
+#[derive(Clone, Debug, Default)]
+struct Landed {
+    replaced: Vec<(usize, Docs)>,
+    undo: Vec<(usize, Vec<Op>)>,
+    folded: Vec<Draft>,
+}
+
+impl Landed {
+    /// What takes container `at` back over this landing: `was`, the docs it replaced, for a keyed
+    /// one, else the ops that take `now` back to them over the chunks it wrote, `touched`.
+    fn keep(&mut self, at: usize, content: Content, was: Docs, now: &Docs, touched: &[Inc]) {
+        if content == Content::Keyed {
+            self.replaced.push((at, was));
+            return;
+        }
+        let ops = undone(content, &was, now, touched);
+        if !ops.is_empty() {
+            self.undo.push((at, ops));
+        }
+    }
+}
+
+/// Work the view did, counted: what the gates read in place of time.
+#[derive(Debug, Default)]
+pub struct Folds {
+    /// Records the view folded, and the folds it ran again from the head.
+    pub records: u64,
+    pub rebuilt: u64,
+    /// Of the records a closure folded again, those that read a document a jump or a leaving
+    /// record moved, and those that read one a record folded again had read.
+    pub moved: u64,
+    pub spread: u64,
+    /// Records a mint or a send stepped over to reach the unsent ones.
+    pub stepped: u64,
+    /// Records placed below one folded already, and the records those took back over and
+    /// folded again above them.
+    pub late: u64,
+    pub reverted: u64,
+    /// The most readers one lookup of a document's first reader looked at.
+    pub widest: u64,
+    /// Items a landing left apart from the head the view was folded over, the items put back
+    /// to the head's in the view's chunks, the items and chunks a landing's comparison walked,
+    /// and the records folded by a fold of every record again.
+    pub changed: u64,
+    pub resets: u64,
+    pub walked: u64,
+    pub chunks: u64,
+    pub whole: u64,
+    /// Records a question whether one stands folded again, for reading every part of a re-cut
+    /// chunk.
+    pub tightened: u64,
+    /// Records folded by a fold of every record again that a writer's naming caused (Indexed),
+    /// the records a status or a first landing named a writer's index under, and the placed
+    /// readers below the asking record that `stands` looked at, over the documents it read.
+    pub named: u64,
+    /// List and tree chunks a re-cut of the deployment's made the view cut again, and items a
+    /// landing took from one chunk of the view and put in another.
+    pub recut: u64,
+    pub across: u64,
+    pub asked: u64,
+    pub reads: u64,
+    pub sharing: u64,
+    /// What a list's and a tree's items cost a landing, in the box the counters are in so the
+    /// field stays small.
+    items: Itemwise,
+}
+
+/// What each record's fold read, beside its counter and container: documents, and the keyed
+/// names by their exact bytes.
+#[derive(Default)]
+struct Traces {
+    docs: Vec<(Dot, usize, Read)>,
+    spans: Vec<(Dot, usize, std::ops::Range<usize>)>,
+    names: Names,
+}
+
+impl Traces {
+    fn add(&mut self, dot: Dot, at: usize, fold: &mut Fold<'_>) {
+        let (docs, names) = fold.traced();
+        self.docs.extend(docs.iter().map(|doc| (dot, at, *doc)));
+        if !names.is_empty() {
+            self.spans.push((dot, at, names));
+        }
+    }
+
+    /// Each name a record read, with its record's counter and container.
+    fn each(&self) -> impl Iterator<Item = (Dot, usize, &Arc<[u8]>, Touch)> {
+        self.spans.iter().flat_map(|(dot, at, range)| {
+            self.names
+                .of(range.clone())
+                .map(|(name, touch)| (*dot, *at, name, touch))
+        })
+    }
+}
+
+/// What the landed records did to each name of a container: whether they only added to it, and
+/// the rank of the last.
+type Adds<'a> = FxHashMap<usize, FxHashMap<&'a [u8], (bool, Rank)>>;
+
+/// What the view follows a list's or a tree's items by.
+#[derive(Debug, Default)]
+struct Itemwise {
+    /// Where the view held each item of a list or a tree a landing changed, before the landing
+    /// put it back to the head's.
+    resets: FxHashMap<(usize, ItemId), Option<Placed>>,
+    /// The pending records of a list or a tree that read every part a re-cut chunk's parts their
+    /// ops might reach, not the ones their folds read (docs/spec/fields/log.yaml, Itemized), and
+    /// those a fold of is due before the next read.
+    loose: FxHashSet<Dot>,
+    tighten: BTreeSet<Dot>,
+}
+
+/// What ranks the frames a member placed (docs/spec/fields/conflicts.yaml, Framed): the
+/// principal of its session, and the greatest stamp of each principal's floors the chunks landed
+/// since the store last took them, which its clock absorbs (docs/spec/sync/peers.yaml, Stamp).
+/// Boxed, so a field never placed in carries one pointer of it.
+#[derive(Default)]
+struct Frames {
+    principal: Option<[u8; PRINCIPAL]>,
+    absorbed: FxHashMap<[u8; PRINCIPAL], u64>,
+}
+
+impl Frames {
+    /// The floors of the keyed entries and the items `heads` carry, each raising its principal's
+    /// greatest stamp.
+    fn absorb(&mut self, heads: &[(Vec<String>, Head)]) {
+        let keyed = heads
+            .iter()
+            .flat_map(|(_, head)| head.slots.iter())
+            .flat_map(|slots| slots.entries.iter())
+            .filter_map(|slot| slot.floor.as_ref());
+        let items = heads
+            .iter()
+            .flat_map(|(_, head)| head.ids.iter())
+            .flat_map(|ids| {
+                let kept = ids.kept.iter().filter_map(|kept| kept.rank.as_ref());
+                ids.entries
+                    .iter()
+                    .filter_map(|placed| placed.floor.as_ref())
+                    .chain(kept)
+            });
+        for floor in keyed.chain(items) {
+            let stamp = self.absorbed.entry(floor.principal).or_default();
+            *stamp = (*stamp).max(floor.stamp);
+        }
+    }
+}
+
+pub struct Containers {
+    pub kind: Kind,
+    pub addresses: Vec<Vec<String>>,
+    pub contents: Vec<Content>,
+    pub kinds: Vec<Kind>,
+    pub head: Vec<Docs>,
+    view: Vec<Docs>,
+    /// Whether the view folds every pending record again: none folded since the field opened,
+    /// or the writer's index resolved under the keys its records name as its own.
+    stale: bool,
+    /// Whether the fold of every record again `stale` calls for is a writer's naming's (Indexed).
+    naming: bool,
+    /// The documents each pending record's fold read, by container, and the records that read
+    /// each one, ordered by rank.
+    readers: Readers,
+    /// What the last fold read, emptied: a placement's fold reuses its buffers.
+    traces: Option<Box<Traces>>,
+    /// What each pending record's fold read of a keyed container by name, ordered by rank.
+    fine: Box<Fine>,
+    /// What takes the view back over each pending record's fold, by container, and the pending
+    /// records by rank.
+    undos: FxHashMap<Dot, Vec<(usize, Undo)>>,
+    ranks: BTreeMap<Rank, Dot>,
+    /// The documents the view folds again from the head; those a jump replaced since its last
+    /// fold, which fold again unless the landed records leave them as the head holds them; and
+    /// the containers whose router, index or directory a jump replaced; and the chunks a jump
+    /// retired, by container.
+    dirty: FxHashSet<(usize, Read)>,
+    replaced: FxHashSet<(usize, Read)>,
+    /// Of those, the ones the head did not hold before the jump: a pending record that read
+    /// one read its absence, so it folds again unless the landed records wrote it.
+    added: FxHashSet<(usize, Read)>,
+    reshaped: BTreeSet<usize>,
+    retired: BTreeSet<(usize, Inc)>,
+    /// Each container a jump replaced since the view's last fold as it stood then: its router,
+    /// index, directory and maps, and each document a jump replaced as it stood.
+    was: Vec<Option<Docs>>,
+    /// The records that left pending since the view's last fold, own and placed, folded or
+    /// refused.
+    landed: Vec<Draft>,
+    pub own: Option<u32>,
+    pub counter: i64,
+    /// The writer's key counter: the next key or id a diff mints.
+    pub offs: i64,
+    pub records: BTreeMap<i64, Draft>,
+    /// Each other session member's record placed over the view, by its dot.
+    pub foreign: BTreeMap<Dot, Draft>,
+    /// This member's place while a session is open, whose index its unindexed writer folds as.
+    pub session: Option<u32>,
+    /// The index of the field's dictionary each member's writer holds, by its place, once a
+    /// status answer named it (docs/spec/sync/peers.yaml, Indexed).
+    indexes: BTreeMap<u32, u32>,
+    /// The record through which each member's pushes are decided, by its place, as the latest
+    /// status answered here, none where it answered none decided (docs/spec/sync/peers.yaml,
+    /// Released).
+    decided: BTreeMap<u32, Option<u64>>,
+    frames: Box<Frames>,
+    /// Records a window stepped over.
+    pub windowed: std::cell::Cell<u64>,
+    /// Every record below it is on the wire: where a mint, a size or a send starts.
+    unsent: i64,
+    pub sequence: u64,
+    retained: BTreeMap<u64, Landed>,
+    pub acks: BTreeMap<u32, u64>,
+    pub folds: Box<Folds>,
+    /// What changed since the last flush: each doc by container, kind and number, each
+    /// container's shape, each record.
+    unsaved_docs: BTreeSet<(usize, Doc, Inc)>,
+    unsaved_shapes: BTreeSet<usize>,
+    unsaved_records: BTreeSet<Dot>,
+    unsaved_maps: Vec<(usize, Map)>,
+    /// The pages the store holds of each list chunk and index chunk.
+    paged: Paged,
+}
+
+/// The container `address` names in a field of `kind`.
+fn kind_at(kind: &Kind, address: &[String]) -> Result<Kind, StorageError> {
+    let mut at = kind;
+    for key in address {
+        let Kind::Map(fields) = at else {
+            return Err(lost("container at an address"));
+        };
+        at = fields
+            .iter()
+            .find_map(|(name, inner)| (name == key).then_some(inner))
+            .ok_or_else(|| lost("container at an address"))?;
+    }
+    Ok(at.clone())
+}
+
+/// The containers as a render and a diff read them.
+pub(super) struct Shown<'a> {
+    addresses: &'a [Vec<String>],
+    routers: Vec<&'a Router>,
+    chunks: Vec<Vec<&'a Chunk>>,
+    ids: Vec<Vec<&'a Ids>>,
+    slots: Vec<Vec<&'a Slots>>,
+}
+
+impl Views for Shown<'_> {
+    fn view(&self, address: &[String]) -> Result<View<'_>, sequence::Error> {
+        let at = self
+            .addresses
+            .iter()
+            .position(|each| each.as_slice() == address)
+            .ok_or_else(|| sequence::Error::mismatch("a container the held field does not hold"))?;
+        match (
+            self.routers.get(at),
+            self.chunks.get(at),
+            self.ids.get(at),
+            self.slots.get(at),
+        ) {
+            (Some(router), Some(chunks), Some(ids), Some(slots)) => Ok(View {
+                router,
+                chunks,
+                ids,
+                slots,
+            }),
+            _ => Err(sequence::Error::mismatch(
+                "a container the held field does not hold",
+            )),
+        }
+    }
+}
+
+impl Containers {
+    /// The field as no answer holds it yet: each container empty.
+    pub fn empty(kind: Kind) -> Result<Self, StorageError> {
+        Self::first(kind, &mut 0)
+    }
+
+    /// The field's containers empty, numbered from the field's one counter `next` in address order
+    /// as the deployment's first state numbers them.
+    pub(super) fn first(kind: Kind, next: &mut Inc) -> Result<Self, StorageError> {
+        let addresses = fold::addresses(&kind);
+        let mut kinds = Vec::with_capacity(addresses.len());
+        let mut contents = Vec::with_capacity(addresses.len());
+        let mut head = Vec::with_capacity(addresses.len());
+        for address in &addresses {
+            let inner = kind_at(&kind, address)?;
+            let content = Content::of(&inner).map_err(crate::fields::engine)?;
+            head.push(Docs::empty(content, next)?);
+            contents.push(content);
+            kinds.push(inner);
+        }
+        let view = vec![Docs::default(); head.len()];
+        let head_len = head.len();
+        Ok(Self {
+            kind,
+            addresses,
+            contents,
+            kinds,
+            head,
+            view,
+            stale: false,
+            naming: false,
+            readers: Readers::default(),
+            traces: None,
+            fine: Box::default(),
+            undos: FxHashMap::default(),
+            ranks: BTreeMap::new(),
+            dirty: FxHashSet::default(),
+            replaced: FxHashSet::default(),
+            added: FxHashSet::default(),
+            reshaped: BTreeSet::new(),
+            retired: BTreeSet::new(),
+            was: vec![None; head_len],
+            landed: Vec::new(),
+            own: None,
+            counter: 0,
+            offs: 1,
+            records: BTreeMap::new(),
+            foreign: BTreeMap::new(),
+            session: None,
+            indexes: BTreeMap::new(),
+            decided: BTreeMap::new(),
+            frames: Box::default(),
+            unsent: 0,
+            windowed: std::cell::Cell::new(0),
+            sequence: 0,
+            retained: BTreeMap::new(),
+            acks: BTreeMap::new(),
+            folds: Box::default(),
+            unsaved_docs: BTreeSet::new(),
+            unsaved_shapes: (0..head_len).collect(),
+            unsaved_records: BTreeSet::new(),
+            unsaved_maps: Vec::new(),
+            paged: Paged::default(),
+        })
+    }
+
+    /// Whether `doc` of container `at` is a list's or a tree's chunk, which the view follows by
+    /// its items (docs/spec/fields/log.yaml, Itemized).
+    pub(super) fn itemwise(&self, at: usize, doc: &Read) -> bool {
+        matches!(doc, Read::Chunk(_))
+            && matches!(self.contents.get(at), Some(Content::List | Content::Tree))
+    }
+
+    pub(super) fn author(&self) -> Author {
+        Author::device(self.own.map_or(Who::OWN, Who::Index))
+    }
+
+    pub(super) fn own_index(&self) -> u32 {
+        self.own
+            .unwrap_or_else(|| self.session.map_or(UNINDEXED, session::index))
+    }
+
+    /// The pending record `dot` names, own or placed.
+    pub(super) fn pending(&self, dot: Dot) -> Option<&Draft> {
+        match dot.owned() {
+            Some(counter) => self.records.get(&counter),
+            None => self.foreign.get(&dot),
+        }
+    }
+
+    /// The sequence of the record another member's frame placed that `dot` names.
+    pub(super) fn placed_at(&self, dot: Dot) -> Option<u64> {
+        self.foreign.get(&dot).map(|record| record.sequence)
+    }
+
+    /// The rank of pending record `dot`, the least where none is.
+    pub(super) fn rank_of(&self, dot: Dot) -> Rank {
+        self.pending(dot).map_or_default(|record| self.rank(record))
+    }
+
+    pub(super) fn rank(&self, record: &Draft) -> Rank {
+        match record.author {
+            Some(author) => (record.stamp, author, record.counter),
+            None if record.stamp == 0 => (u64::MAX, self.session.unwrap_or(ALONE), record.counter),
+            None => (record.stamp, self.session.unwrap_or(ALONE), record.counter),
+        }
+    }
+
+    /// docs/spec/fields/conflicts.yaml, Framed: the rank a placed record's keyed resets fold at,
+    /// its principal's framed record: none for an own record, which stands above every placed
+    /// one until it lands, nor for one placed before this member knew its principal.
+    pub(super) fn framing(&self, record: &Draft) -> Option<Framed> {
+        let (Some(_), Some(principal), Some(writer)) =
+            (record.author, self.frames.principal, record.writer)
+        else {
+            return None;
+        };
+        let counter = u64::try_from(record.counter).ok()?;
+        (record.stamp > 0 && record.stamp < SAFE)
+            .then(|| Framed::new(principal, record.stamp, writer, counter))
+    }
+
+    /// Every pending record, own and placed, in rank order.
+    pub(super) fn ranked(&self) -> Vec<&Draft> {
+        self.ranks
+            .values()
+            .filter_map(|dot| self.pending(*dot))
+            .collect()
+    }
+
+    /// One container's docs where `over` changed them, `under`'s elsewhere, as the views read them.
+    pub(super) fn shown<'a>(&'a self, over: &'a [Docs]) -> Shown<'a> {
+        self.layered(&[], over)
+    }
+
+    /// The containers as the views read them through `over` laid on `ground` laid on the head:
+    /// each doc from the first that holds it.
+    pub(super) fn layered<'a>(&'a self, ground: &'a [Docs], over: &'a [Docs]) -> Shown<'a> {
+        let mut shown = Shown {
+            addresses: &self.addresses,
+            routers: Vec::with_capacity(self.head.len()),
+            chunks: Vec::with_capacity(self.head.len()),
+            ids: Vec::with_capacity(self.head.len()),
+            slots: Vec::with_capacity(self.head.len()),
+        };
+        for (at, head) in self.head.iter().enumerate() {
+            let layers = [over.get(at), ground.get(at)];
+            let layers = || layers.iter().copied().flatten();
+            let router = layers()
+                .find(|docs| !docs.router.entries().is_empty())
+                .map_or(&head.router, |docs| &docs.router);
+            shown.routers.push(router);
+            shown.chunks.push(
+                router
+                    .entries()
+                    .iter()
+                    .filter_map(|entry| {
+                        layers()
+                            .find_map(|docs| docs.chunks.get(&entry.inc))
+                            .or_else(|| head.chunks.get(&entry.inc))
+                    })
+                    .collect(),
+            );
+            let index = layers()
+                .find(|docs| !docs.index.shelves().is_empty())
+                .map_or(&head.index, |docs| &docs.index);
+            shown.ids.push(
+                index
+                    .shelves()
+                    .iter()
+                    .filter_map(|shelf| {
+                        layers()
+                            .find_map(|docs| docs.ids.get(&shelf.number))
+                            .or_else(|| head.ids.get(&shelf.number))
+                    })
+                    .collect(),
+            );
+            let directory = layers()
+                .find(|docs| !docs.directory.shelves().is_empty())
+                .map_or(&head.directory, |docs| &docs.directory);
+            shown.slots.push(
+                directory
+                    .shelves()
+                    .iter()
+                    .filter_map(|shelf| {
+                        layers()
+                            .find_map(|docs| docs.slots.get(&shelf.number))
+                            .or_else(|| head.slots.get(&shelf.number))
+                    })
+                    .collect(),
+            );
+        }
+        shown
+    }
+}
+
+/// Entries by the head's index chunk that takes them: one by one, and as whole pages.
+type Routed = (
+    FxHashMap<Inc, Vec<Placed>>,
+    FxHashMap<Inc, Vec<Page<Placed>>>,
+);
+
+/// Where the view's entries of `taken`, its index chunks a jump cut again, stand in the head's
+/// index: each page whose entries one head chunk holds and no `changed` item of container `at`
+/// falls among, whole, to be grafted by pointer, and the entries of every other page one by one,
+/// apart from the changed, which hold the head's.
+/// `name` in `view` holding `value` as a jump to the head leaves it, the floor the head holds at
+/// it kept with it (docs/spec/fields/conflicts.yaml, Framed).
+fn rejoin(view: &mut Slots, head: Option<&Slot>, name: Arc<[u8]>, value: Option<Value>) {
+    let (floor, strip) = head.map_or((None, false), |slot| (slot.floor, slot.strip));
+    let named = Arc::clone(&name);
+    let slot = (value.is_some() || floor.is_some()).then_some(Slot {
+        name,
+        value,
+        floor,
+        strip,
+    });
+    view.restore(&named, slot);
+}
+
+fn routed(
+    at: usize,
+    taken: &[Ids],
+    index: &Index,
+    changed: &FxHashSet<(usize, ItemId)>,
+) -> Result<Routed, StorageError> {
+    let mut moved: Vec<ItemId> = changed
+        .iter()
+        .filter(|(container, _)| *container == at)
+        .map(|(_, id)| *id)
+        .collect();
+    moved.sort_by(ItemId::order);
+    let mut cut: FxHashMap<Inc, Vec<Placed>> = FxHashMap::default();
+    let mut grafts: FxHashMap<Inc, Vec<Page<Placed>>> = FxHashMap::default();
+    for page in taken.iter().flat_map(|ids| ids.entries.parts()) {
+        let (Some(first), Some(last)) = (page.items().first(), page.items().last()) else {
+            continue;
+        };
+        let to = index.find(&first.id).map_err(crate::fields::engine)?;
+        let whole = to == index.find(&last.id).map_err(crate::fields::engine)?
+            && moved.partition_point(|id| id.order(&first.id) == Ordering::Less)
+                == moved.partition_point(|id| id.order(&last.id) != Ordering::Greater);
+        if whole {
+            grafts.entry(to).or_default().push(page.clone());
+            continue;
+        }
+        for placed in page.items() {
+            if !changed.contains(&(at, placed.id)) {
+                let number = index.find(&placed.id).map_err(crate::fields::engine)?;
+                cut.entry(number).or_default().push(placed.clone());
+            }
+        }
+    }
+    Ok((cut, grafts))
+}
+
+/// The index a fold reads `Who::OWN` as while the field's dictionary has given this writer none: the
+/// view holds the writer's own keys and ids under it, so a diff over the view names them so.
+const UNINDEXED: u32 = u32::MAX;
+
+/// Whether entry `was`, through `maps`, stands at `now`'s key, the two alike otherwise: a re-key
+/// of the deployment's fold writes each entry it moved again at its new key.
+fn rekeyed(maps: &Maps, was: &Placed, now: Option<&Placed>) -> Result<bool, StorageError> {
+    let Some(now) = now.filter(|now| now.node == was.node) else {
+        return Ok(false);
+    };
+    if !maps.holds(inc_of(&was.run)?) {
+        return Ok(false);
+    }
+    let span = Span {
+        run: Run::clone(&was.run),
+        off: was.off,
+        len: 1,
+    };
+    let pieces = maps
+        .current(&span, u32::MAX, &mut FxHashSet::default())
+        .map_err(crate::fields::engine)?;
+    Ok(matches!(pieces.as_slice(), [key] if key.run == now.run && key.off == now.off))
+}
+
+/// The parts `incs` of retired chunk `inc` that a record's `spans`, keyed under its call's table
+/// of one place `own`, translate into through `maps`: a key that names a part already, a span's
+/// ends where `inc`'s map holds both, its every piece otherwise.
+fn reached(
+    maps: &Maps,
+    inc: Inc,
+    incs: &[Inc],
+    spans: Vec<Span>,
+    own: u32,
+) -> Result<Vec<Inc>, StorageError> {
+    let mut reached = Vec::new();
+    let mut through = FxHashSet::default();
+    for span in spans {
+        let span = Span {
+            run: resolve(&span.run, &[own]).map_err(crate::fields::engine)?,
+            ..span
+        };
+        let standing = inc_of(&span.run)?;
+        let parts = if incs.contains(&standing) {
+            vec![standing]
+        } else if let Some((first, last)) = maps.ends(inc, &span).map_err(crate::fields::engine)? {
+            let lo = incs.iter().position(|part| *part == first);
+            let hi = incs.iter().position(|part| *part == last);
+            let (Some(lo), Some(hi)) = (lo, hi) else {
+                return Ok(incs.to_vec());
+            };
+            incs.get(lo..=hi).unwrap_or_default().to_vec()
+        } else if maps.holds(standing) {
+            through.clear();
+            let pieces = maps
+                .current(&span, u32::MAX, &mut through)
+                .map_err(crate::fields::engine)?;
+            let mut parts = Vec::with_capacity(pieces.len());
+            for piece in pieces {
+                parts.push(inc_of(&piece.run)?);
+            }
+            parts
+        } else {
+            return Ok(incs.to_vec());
+        };
+        for part in parts {
+            if incs.contains(&part) && !reached.contains(&part) {
+                reached.push(part);
+            }
+        }
+    }
+    Ok(reached)
+}
+
+/// The item key `placed` names through `maps`.
+fn standing_key(maps: &Maps, placed: &Placed) -> Result<Span, StorageError> {
+    let span = Span {
+        run: Run::clone(&placed.run),
+        off: placed.off,
+        len: 1,
+    };
+    if !maps.holds(inc_of(&span.run)?) {
+        return Ok(span);
+    }
+    let mut pieces = maps
+        .current(&span, u32::MAX, &mut FxHashSet::default())
+        .map_err(crate::fields::engine)?;
+    match (pieces.pop(), pieces.is_empty()) {
+        (Some(key), true) => Ok(key),
+        _ => Err(lost("an item's key through the maps")),
+    }
+}
+
+/// The item `chunk` holds at `key`.
+fn item_at<'a>(
+    chunk: &'a Chunk,
+    router: &Router,
+    key: &Span,
+) -> Result<Option<&'a Item>, StorageError> {
+    let held = chunk
+        .text
+        .held(router, key)
+        .map_err(crate::fields::engine)?;
+    Ok(held
+        .pieces
+        .first()
+        .and_then(|piece| chunk.items.as_ref()?.list.get(piece.at)))
+}
+
+/// The items of a list's chunk, each with its key.
+fn keyed(chunk: &Chunk) -> impl Iterator<Item = (&Run, i64, &Item)> {
+    let keys = chunk
+        .text
+        .segs
+        .iter()
+        .flat_map(|seg| (0..seg.len).map(move |at| (&seg.run, seg.off + count(at))));
+    keys.zip(chunk.items.iter().flat_map(|items| items.list.iter()))
+        .map(|((run, off), item)| (run, off, item))
+}
+
+/// The items an op names by id: the one it drops, moves, sets or hangs, and a node's parent.
+fn names(op: &Op) -> bool {
+    match op {
+        Op::Drop { .. } | Op::Move { .. } | Op::Set { .. } | Op::Hang { .. } => true,
+        Op::Nest { parent, .. } => parent.is_some(),
+        Op::Ahead(inner) => names(inner),
+        Op::Insert { .. }
+        | Op::Delete { .. }
+        | Op::Mark { .. }
+        | Op::Put { .. }
+        | Op::Keyed { .. } => false,
+    }
+}
+
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn reread() -> sequence::Error {
+    sequence::Error::mismatch("a document one fold read twice")
+}
+
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn undeclared() -> StorageError {
+    StorageError::Decode {
+        expected: "an address the field's kind declares",
+        index: 0,
+        got: "an undeclared container".to_owned(),
+    }
+}
+
+fn ordinal(at: usize) -> Result<u32, StorageError> {
+    u32::try_from(at).map_err(|_| lost("container"))
+}
+
+impl Draft {
+    #[must_use]
+    pub const fn new(
+        counter: i64,
+        mutation: Mutation,
+        client: u32,
+        sequence: u64,
+        edits: Vec<Edited>,
+    ) -> Self {
+        Self {
+            counter,
+            mutation,
+            client,
+            sequence,
+            edits,
+            phase: Phase::Local,
+            writer: None,
+            pair: Pair {
+                control: None,
+                row: None,
+            },
+            author: None,
+            stamp: 0,
+            frame: 0,
+            hidden: false,
+        }
+    }
+
+    /// Its dot: its author's place and its counter there.
+    #[must_use]
+    pub const fn dot(&self) -> Dot {
+        Dot {
+            place: match self.author {
+                Some(author) => Place::Member(author),
+                None => Place::Own,
+            },
+            counter: self.counter,
+        }
+    }
+
+    /// Its ops as the call's row carries them, each container's at its address.
+    pub fn row(&self) -> Result<Vec<u8>, StorageError> {
+        sequence::chunk::op::Addressed {
+            edits: self.edits.clone(),
+        }
+        .encode()
+        .map_err(crate::fields::engine)
+    }
+
+    /// Its bytes in its store: `zig(counter) lp(mutation id) u64(time bits) opt(u32 author)
+    /// [opt(writer) bool(hidden) where placed] u64(stamp) u64(frame) edits opt(opt(writer) pair)`, its edits as its author's frame spells
+    /// them ([`session::written`]), the last present once minted, a `pair` being `opt(u64 u64)`
+    /// for its control's version, then for its row's.
+    pub fn encode(&self) -> Result<Vec<u8>, StorageError> {
+        let mut out = Bytes::new();
+        out.i64(self.counter);
+        out.str(&self.mutation.id);
+        out.u64(self.mutation.time.to_bits());
+        out.option(self.author.as_ref(), &mut |out, author| out.u32(*author));
+        if self.author.is_some() {
+            out.option(self.writer.as_ref(), &mut |out, writer| out.raw(&writer.0));
+            out.bool(self.hidden);
+        }
+        out.u64(self.stamp);
+        out.u64(self.frame);
+        out.raw(&session::written(
+            &self.edits,
+            self.author.unwrap_or(UNINDEXED),
+        )?);
+        if self.phase == Phase::Local {
+            out.bool(false);
+        } else {
+            out.bool(true);
+            out.option(self.writer.as_ref(), &mut |out, writer| out.raw(&writer.0));
+            for version in [self.pair.control, self.pair.row] {
+                out.option(version.as_ref(), &mut |out, version| {
+                    out.u64(version.counter);
+                    out.u64(version.nonce);
+                });
+            }
+        }
+        Ok(out.finish())
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self, Refusal> {
+        let mut reader = Reader::new(bytes);
+        let counter = reader.i64()?;
+        let mutation = Mutation {
+            id: reader.str()?,
+            time: f64::from_bits(reader.u64()?),
+        };
+        let author = reader.option(&mut |reader| reader.u32())?;
+        let placed = match author {
+            Some(_) => Some((
+                reader.option(&mut |reader| reader.array().map(Writer))?,
+                reader.bool()?,
+            )),
+            None => None,
+        };
+        let stamp = reader.u64()?;
+        let frame = reader.u64()?;
+        let mut edits = session::read_from(&mut reader)?;
+        for edited in &mut edits {
+            edited.ops = session::unspelled(&edited.ops, author)
+                .map_err(|_| reader.refusal_at(0, "a held record's writers"))?;
+        }
+        let mut record = Self::new(counter, mutation, 0, 0, edits);
+        record.author = author;
+        record.stamp = stamp;
+        record.frame = frame;
+        if let Some((writer, hidden)) = placed {
+            record.writer = writer;
+            record.hidden = hidden;
+        }
+        if reader.bool()? {
+            record.phase = Phase::Minted;
+            record.writer = reader.option(&mut |reader| reader.array().map(Writer))?;
+            let version = |reader: &mut Reader<'_>| {
+                reader.option(&mut |reader| {
+                    Ok(Version {
+                        counter: reader.u64()?,
+                        nonce: reader.u64()?,
+                    })
+                })
+            };
+            record.pair = Pair {
+                control: version(&mut reader)?,
+                row: version(&mut reader)?,
+            };
+        }
+        reader.finish()?;
+        Ok(record)
+    }
+}
+
+/// `docs` over `into`: each doc it holds replaces `into`'s, and its router, index and directory
+/// when it holds any.
+fn merge(into: &mut Docs, docs: &Docs) {
+    for (inc, chunk) in &docs.chunks {
+        into.chunks.insert(*inc, chunk.clone());
+    }
+    for (number, ids) in &docs.ids {
+        into.ids.insert(*number, ids.clone());
+    }
+    for (number, slots) in &docs.slots {
+        into.slots.insert(*number, slots.clone());
+    }
+    if !docs.router.entries().is_empty() {
+        into.router = docs.router.clone();
+    }
+    if !docs.index.shelves().is_empty() {
+        into.index = docs.index.clone();
+    }
+    if !docs.directory.shelves().is_empty() {
+        into.directory = docs.directory.clone();
+    }
+}
+
+/// Whether `over` holds document `doc`.
+fn holds(over: &[Docs], (at, doc): (usize, Read)) -> bool {
+    over.get(at).is_some_and(|over| match doc {
+        Read::Chunk(inc) => over.chunks.contains_key(&inc),
+        Read::Ids(number) => over.ids.contains_key(&number),
+        Read::Slots(number) => over.slots.contains_key(&number),
+        Read::Map(_) | Read::Entry(_) | Read::Scan | Read::Item(_) => true,
+    })
+}

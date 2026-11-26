@@ -35,7 +35,7 @@ use sequence::chunk::text::{Seg, Span, Text};
 #[cfg(feature = "bench")]
 pub use call::Controls;
 pub use call::{ROW_BOUND, Sweep};
-pub use containers::{Containers, Docs, Folds, Head, Pending};
+pub use containers::{Containers, Docs, Draft, Folds, Head};
 pub use field::{Field, Recorded};
 pub use flush::{Doc, Flush, Stored, Unsaved, Writing, mapped, shape, unmapped, unshape};
 pub use record::{
@@ -85,7 +85,7 @@ pub struct Work {
 /// version before it (build5.md §9.2). `client` is the device's own call that committed it, none
 /// for another writer's.
 #[derive(Clone, Debug, Default)]
-pub struct Landing {
+pub struct Landed {
     pub client: Option<u32>,
     pub inserted: Vec<(Handle, u32)>,
 }
@@ -108,7 +108,7 @@ pub struct Chars {
     /// The store's landing sequence: one a local commit, one an applied fold.
     pub sequence: u64,
     /// The landings above the floor, by sequence.
-    pub retained: BTreeMap<u64, Landing>,
+    pub retained: BTreeMap<u64, Landed>,
     /// The cells landings took out, kept in the view as gaps, each with every landing that
     /// deleted it (sequence, own client): a base restores one only when it sees none of them, and
     /// the floor collects one once it passes any.
@@ -338,7 +338,7 @@ impl Chars {
     ) -> Result<(), StorageError> {
         self.sequence += 1;
         let mut read = FxHashSet::default();
-        let mut landings: BTreeMap<u64, Landing> = BTreeMap::new();
+        let mut landings: BTreeMap<u64, Landed> = BTreeMap::new();
         for (own, counter, ops) in records {
             let (sequence, client) = match counter.and_then(|counter| self.records.get(&counter)) {
                 Some(record) => (record.sequence, Some(record.client)),
@@ -700,7 +700,7 @@ impl Chars {
             .ok_or_else(|| lost("record"))?;
         self.unsaved
             .left(counter, record.inserts.iter().map(|insert| insert.handle));
-        let mut landing = Landing::default();
+        let mut landing = Landed::default();
         for insert in &record.inserts {
             let end = insert.handle + insert.len;
             let mut handle = insert.handle;

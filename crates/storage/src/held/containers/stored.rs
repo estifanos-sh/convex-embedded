@@ -1,0 +1,303 @@
+//! A field's first state, its flush and its open.
+
+use crate::error::StorageError;
+use crate::held::flush::{Doc, Flush, Stored, Writing, mapped, shape, unmapped, unshape};
+use crate::held::record::{Dot, Mutation};
+use crate::held::view::lost;
+use rustc_hash::FxHashMap;
+use sequence::Kind;
+use sequence::chunk::codec::Chunk;
+use sequence::chunk::fold::{self, Content};
+use sequence::chunk::key::{Author, Inc, Who};
+use sequence::chunk::keyed::Slots;
+use value::{Refusal, Value};
+
+use super::{Containers, Docs, Draft, Landed, Traces, ordinal};
+
+impl Containers {
+    /// The first state of a field no answer holds yet: each container empty, the row's `value`
+    /// then adopted into them as an outside write, as the deployment's first state adopts it
+    /// (build5.md §2.2), under the outside writer's author at the dictionary's first index.
+    pub fn seed(kind: Kind, value: &Value) -> Result<Self, StorageError> {
+        let mut next = 0;
+        let mut field = Self::first(kind, &mut next)?;
+        let mut counter = 0;
+        let edits = fold::diff(
+            &field.kind,
+            &field.shown(&[]),
+            value,
+            Author::device(Who::Index(0)),
+            &mut counter,
+        )
+        .map_err(crate::fields::engine)?;
+        if !edits.is_empty() {
+            field.headed(
+                &Draft::new(0, Mutation::default(), 0, 0, edits),
+                Some(&mut next),
+            )?;
+        }
+        field.unsaved_shapes = (0..field.head.len()).collect();
+        Ok(field)
+    }
+
+    /// `record` folded into the head as a fold of the deployment's would: each document it moved
+    /// replaced in the head, the view folding again over it. Answers each container it moved as
+    /// it stood before, for a base before it.
+    pub(super) fn headed(
+        &mut self,
+        record: &Draft,
+        next: Option<&mut Inc>,
+    ) -> Result<Landed, StorageError> {
+        let mut landing = Landed::default();
+        let mut over = vec![Docs::default(); self.head.len()];
+        let cut = next.is_some();
+        if let Some(refused) = self.fold_cut(
+            &[],
+            &[],
+            &mut over,
+            &[record],
+            &mut Traces::default(),
+            None,
+            next,
+        )? {
+            return Err(refused);
+        }
+        for (at, folded) in over.into_iter().enumerate() {
+            if folded.chunks.is_empty()
+                && folded.ids.is_empty()
+                && folded.slots.is_empty()
+                && folded.router.entries().is_empty()
+            {
+                continue;
+            }
+            let head = self.head.get_mut(at).ok_or_else(|| lost("container"))?;
+            let mut was = Docs {
+                router: head.router.clone(),
+                index: head.index.clone(),
+                directory: head.directory.clone(),
+                ..Docs::default()
+            };
+            let touched: Vec<Inc> = folded.chunks.keys().copied().collect();
+            for (inc, chunk) in folded.chunks {
+                self.unsaved_docs.insert((at, Doc::Chunk, inc));
+                if let Some(old) = head.chunks.insert(inc, chunk) {
+                    was.chunks.insert(inc, old);
+                }
+            }
+            for (number, ids) in folded.ids {
+                self.unsaved_docs.insert((at, Doc::Ids, number));
+                if let Some(old) = head.ids.insert(number, ids) {
+                    was.ids.insert(number, old);
+                }
+            }
+            for (number, slots) in folded.slots {
+                self.unsaved_docs.insert((at, Doc::Slots, number));
+                if let Some(old) = head.slots.insert(number, slots) {
+                    was.slots.insert(number, old);
+                }
+            }
+            head.router = folded.router;
+            head.index = folded.index;
+            head.directory = folded.directory;
+            if cut {
+                let Docs { chunks, router, .. } = head;
+                chunks.retain(|inc, _| router.holds(*inc));
+            }
+            self.unsaved_shapes.insert(at);
+            let content = *self.contents.get(at).ok_or_else(|| lost("container"))?;
+            landing.keep(at, content, was, head, &touched);
+        }
+        self.stale = true;
+        Ok(landing)
+    }
+
+    /// docs/spec/mutations/scheduler.yaml, Unreplicated: the local record `counter` folds into
+    /// the head as the deployment folds one, the device its own folder. It lands as no client's
+    /// call, so a base handed before it lacks it, and nothing of it stays pending or goes on the
+    /// wire.
+    pub fn fold(&mut self, counter: i64) -> Result<(), StorageError> {
+        let record = self
+            .records
+            .remove(&counter)
+            .ok_or_else(|| lost("record"))?;
+        self.unsaved_records.insert(Dot::own(counter));
+        self.unnote(Dot::own(counter));
+        self.unrank(&record);
+        let landing = self.headed(&record, None)?;
+        self.sequence += 1;
+        self.retained.insert(self.sequence, landing);
+        self.collect();
+        Ok(())
+    }
+
+    #[must_use]
+    pub fn floor(&self) -> u64 {
+        self.acks.values().copied().min().unwrap_or(self.sequence)
+    }
+
+    /// The landings kept for a client behind the floor.
+    #[must_use]
+    pub fn trailing(&self) -> usize {
+        self.retained.len()
+    }
+
+    /// `client` applied the transition at `sequence` (build5.md §9.2).
+    pub fn ack(&mut self, client: u32, sequence: u64) {
+        let held = self.acks.entry(client).or_insert(sequence);
+        *held = (*held).max(sequence);
+        self.collect();
+    }
+
+    /// `client`'s port closed: it names no version any more.
+    pub fn leave(&mut self, client: u32) {
+        self.acks.remove(&client);
+        self.collect();
+    }
+
+    /// Whether its store holds it as it stands.
+    #[must_use]
+    pub fn flushed(&self) -> bool {
+        self.unsaved_docs.is_empty()
+            && self.unsaved_shapes.is_empty()
+            && self.unsaved_records.is_empty()
+            && self.unsaved_maps.is_empty()
+    }
+
+    /// What changed since the last flush, for its store to write ([`crate::held::Chars::flush`]'s
+    /// layout, a doc of each container by its place among the field's).
+    pub fn flush(&mut self) -> Result<Flush, StorageError> {
+        let mut flush = Flush {
+            head: Writing {
+                containers: true,
+                own: self.own,
+                counter: self.counter,
+                offs: self.offs,
+            }
+            .encode(),
+            ..Flush::default()
+        };
+        for at in std::mem::take(&mut self.unsaved_shapes) {
+            let docs = self.head.get(at).ok_or_else(|| lost("container"))?;
+            flush.docs.push((
+                ordinal(at)?,
+                Doc::Container,
+                0,
+                Some(shape(&docs.router, &docs.index, &docs.directory)?),
+            ));
+        }
+        for (at, doc, number) in std::mem::take(&mut self.unsaved_docs) {
+            let docs = self.head.get(at).ok_or_else(|| lost("container"))?;
+            let content = *self.contents.get(at).ok_or_else(|| lost("container"))?;
+            let written = match doc {
+                Doc::Chunk if matches!(content, Content::List | Content::Tree) => {
+                    self.paged.chunk(at, number, docs.chunks.get(&number))?
+                }
+                Doc::Ids => self.paged.ids(at, number, docs.ids.get(&number))?,
+                Doc::Chunk => vec![(
+                    doc,
+                    number,
+                    docs.chunks
+                        .get(&number)
+                        .map(Chunk::encode)
+                        .transpose()
+                        .map_err(crate::fields::engine)?,
+                )],
+                Doc::Slots => vec![(doc, number, docs.slots.get(&number).map(Slots::encode))],
+                Doc::Map | Doc::Container | Doc::Page => vec![(doc, number, None)],
+            };
+            let at = ordinal(at)?;
+            flush.docs.extend(
+                written
+                    .into_iter()
+                    .map(|(doc, number, bytes)| (at, doc, number, bytes)),
+            );
+        }
+        for (at, map) in std::mem::take(&mut self.unsaved_maps) {
+            flush
+                .docs
+                .push((ordinal(at)?, Doc::Map, map.inc, Some(mapped(&map)?)));
+        }
+        for dot in std::mem::take(&mut self.unsaved_records) {
+            flush
+                .records
+                .push((dot, self.pending(dot).map(Draft::encode).transpose()?));
+        }
+        Ok(flush)
+    }
+
+    /// The field its store's entries hold, of `kind`: the head's docs as stored, the records
+    /// pending, none on the wire. It folds the view on its first read.
+    pub fn open(kind: Kind, stored: &Stored) -> Result<Self, StorageError> {
+        let writing = Writing::decode(&stored.head)?;
+        let mut field = Self::empty(kind)?;
+        field.own = writing.own;
+        field.counter = writing.counter;
+        field.offs = writing.offs;
+        let mut pages: Vec<FxHashMap<u32, &[u8]>> = vec![FxHashMap::default(); field.head.len()];
+        for (at, doc, id, bytes) in &stored.docs {
+            if *doc == Doc::Page {
+                let at = usize::try_from(*at).map_err(|_| lost("container"))?;
+                pages
+                    .get_mut(at)
+                    .ok_or_else(|| lost("container"))?
+                    .insert(*id, bytes.as_slice());
+                field.paged.stored(*id);
+            }
+        }
+        for (at, doc, number, bytes) in &stored.docs {
+            let at = usize::try_from(*at).map_err(|_| lost("container"))?;
+            let content = *field.contents.get(at).ok_or_else(|| lost("container"))?;
+            let docs = field.head.get_mut(at).ok_or_else(|| lost("container"))?;
+            let unread = |refusal: Refusal| crate::held::flush::unread("a held doc", &refusal);
+            let held = pages.get(at).ok_or_else(|| lost("container"))?;
+            match doc {
+                Doc::Container => {
+                    (docs.router, docs.index, docs.directory) = unshape(bytes)?;
+                }
+                Doc::Chunk if matches!(content, Content::List | Content::Tree) => {
+                    let chunk = field
+                        .paged
+                        .read_chunk(at, *number, bytes, held)
+                        .map_err(unread)?;
+                    docs.chunks.insert(*number, chunk);
+                }
+                Doc::Chunk => {
+                    docs.chunks
+                        .insert(*number, Chunk::decode(bytes, *number).map_err(unread)?);
+                }
+                Doc::Ids => {
+                    let ids = field
+                        .paged
+                        .read_ids(at, *number, bytes, held)
+                        .map_err(unread)?;
+                    docs.ids.insert(*number, ids);
+                }
+                Doc::Page => {}
+                Doc::Slots => {
+                    docs.slots
+                        .insert(*number, Slots::decode(bytes, *number).map_err(unread)?);
+                }
+                Doc::Map => docs.maps.insert(unmapped(bytes)?),
+            }
+        }
+        for (_, bytes) in &stored.records {
+            let record = Draft::decode(bytes)
+                .map_err(|refusal| crate::held::flush::unread("a held record", &refusal))?;
+            if !record.hidden {
+                field.ranks.insert(field.rank(&record), record.dot());
+            }
+            match record.author {
+                Some(_) => drop(field.foreign.insert(record.dot(), record)),
+                None => drop(field.records.insert(record.counter, record)),
+            }
+        }
+        field.unsaved_shapes.clear();
+        field.stale = true;
+        Ok(field)
+    }
+
+    pub(super) fn collect(&mut self) {
+        let floor = self.floor();
+        self.retained = self.retained.split_off(&(floor + 1));
+    }
+}

@@ -1434,7 +1434,7 @@ fn held_samples(keys: &mut Keys<'_>) -> Result<(), StorageError> {
     flush.records.push((
         crate::held::Dot::own(9),
         Some({
-            let mut record = crate::held::Pending::new(
+            let mut record = crate::held::Draft::new(
                 9,
                 crate::held::Mutation::default(),
                 0,

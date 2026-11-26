@@ -1,0 +1,178 @@
+//! Minting, stamping and sending the own records.
+
+use crate::error::StorageError;
+use crate::held::record::{Dot, Pair, Phase};
+use crate::held::session;
+use crate::held::view::lost;
+use sequence::Writer;
+use sequence::chunk::fold::{self, Edited};
+use value::Value;
+
+use super::{Containers, Docs, Draft, Traces};
+
+impl Containers {
+    /// docs/spec/sync/peers.yaml, Indexed: member `place`'s writer holds `index` in the field's
+    /// dictionary, so every record naming it by its member index names it by `index` instead,
+    /// as the deployment's chunks do, and the view folds again.
+    pub fn index(&mut self, place: u32, index: u32) {
+        if self.indexes.insert(place, index) == Some(index) {
+            return;
+        }
+        for record in self.records.values_mut().chain(self.foreign.values_mut()) {
+            let mut renamed = false;
+            for edited in &mut record.edits {
+                renamed |= session::indexed(&mut edited.ops, place, index);
+            }
+            if renamed {
+                self.unsaved_records.insert(record.dot());
+                self.stale = true;
+                self.naming = true;
+            }
+        }
+    }
+
+    /// Whether member `place`'s writer holds an index in the field's dictionary here
+    /// (docs/spec/sync/peers.yaml, Indexed).
+    #[must_use]
+    pub fn indexed(&self, place: u32) -> bool {
+        self.indexes.contains_key(&place)
+    }
+
+    /// C2 for a field whose records are keyed when written: the first `limit` unsent records,
+    /// in counter order, are minted, each local one now; answers those it minted now.
+    pub fn mint(&mut self, limit: usize) -> Vec<i64> {
+        let mut minted = Vec::new();
+        let from = self.unsent();
+        for (_, record) in self
+            .records
+            .range_mut(from..)
+            .filter(|(_, record)| record.phase != Phase::Sent)
+            .take(limit)
+        {
+            if record.phase == Phase::Local {
+                record.phase = Phase::Minted;
+                minted.push(record.counter);
+            }
+        }
+        self.unsaved_records
+            .extend(minted.iter().copied().map(Dot::own));
+        minted
+    }
+
+    /// The first record not on the wire, the bound moved past every record sent since: each
+    /// record is stepped over once, until one before the bound leaves the wire again.
+    pub(super) fn unsent(&mut self) -> i64 {
+        let mut stepped = 0;
+        let first = self
+            .records
+            .range(self.unsent..)
+            .inspect(|_| stepped += 1)
+            .find(|(_, record)| record.phase != Phase::Sent)
+            .map_or(self.counter + 1, |(counter, _)| *counter);
+        self.folds.stepped += stepped;
+        self.unsent = first;
+        first
+    }
+
+    /// The records `minted` name the writer whose call carries them and the pair they keyed
+    /// against.
+    pub fn stamp(&mut self, minted: &[i64], writer: Writer, pair: Pair) {
+        for counter in minted {
+            if let Some(record) = self.records.get_mut(counter) {
+                record.writer = Some(writer);
+                record.pair = pair;
+                self.unsaved_records.insert(Dot::own(*counter));
+            }
+        }
+    }
+
+    /// C3: how many of the minted unsent records, in counter order, one call carries: the longest
+    /// prefix whose rows fit `bound` bytes. A record alone past it is refused.
+    pub fn size(&self, bound: usize) -> Result<usize, StorageError> {
+        let mut bytes = 0;
+        let mut taken = 0;
+        for (_, record) in self.records.range(self.unsent..) {
+            match record.phase {
+                Phase::Sent => continue,
+                Phase::Local => break,
+                Phase::Minted => {}
+            }
+            let row = record.row()?.len();
+            if bytes + row > bound {
+                if taken == 0 {
+                    return Err(crate::held::call::oversized(row, bound));
+                }
+                break;
+            }
+            bytes += row;
+            taken += 1;
+        }
+        Ok(taken)
+    }
+
+    /// The first `count` minted records go on the wire: their ops, in counter order.
+    pub fn send(&mut self, count: usize) -> Vec<(i64, Vec<Edited>)> {
+        let mut out = Vec::new();
+        let from = self.unsent();
+        for (_, record) in self.records.range_mut(from..) {
+            if out.len() == count || record.phase == Phase::Local {
+                break;
+            }
+            if record.phase == Phase::Sent {
+                continue;
+            }
+            record.phase = Phase::Sent;
+            out.push((record.counter, record.edits.clone()));
+        }
+        out
+    }
+
+    /// A record on the wire the deployment answered not run, or whose call closed: it leads the
+    /// next call byte for byte.
+    pub fn keep(&mut self, counter: i64) {
+        if let Some(record) = self.records.get_mut(&counter)
+            && record.phase == Phase::Sent
+        {
+            self.unsent = self.unsent.min(counter);
+            record.phase = Phase::Minted;
+        }
+    }
+
+    /// C6: a minted record the deployment never logged goes back to local, for the next call to
+    /// mint under the writer it carries. Its ops were keyed when written, under the keys and ids
+    /// its fold holds in the view, so they stay.
+    pub fn release(&mut self, counter: i64) {
+        if let Some(record) = self.records.get_mut(&counter)
+            && record.phase != Phase::Local
+        {
+            self.unsent = self.unsent.min(counter);
+            record.phase = Phase::Local;
+            record.writer = None;
+            record.pair = Pair::default();
+            self.unsaved_records.insert(Dot::own(counter));
+        }
+    }
+
+    /// The view as it showed once the record `counter` was written: head ⊕ the pending records
+    /// through it.
+    // docs/spec/mutations/revisions.yaml, AfterImage
+    pub fn image(&mut self, counter: i64) -> Result<Value, StorageError> {
+        if self.records.range(counter + 1..).next().is_none() {
+            return self.read();
+        }
+        let mut over = vec![Docs::default(); self.head.len()];
+        let rank = self
+            .records
+            .get(&counter)
+            .map(|record| self.rank(record))
+            .ok_or_else(|| lost("record"))?;
+        let records: Vec<&Draft> = self
+            .ranks
+            .range(..=rank)
+            .filter_map(|(_, dot)| self.pending(*dot))
+            .filter(|record| record.author.is_some() || record.counter <= counter)
+            .collect();
+        self.fold_into(&[], &[], &mut over, &records, &mut Traces::default(), None)?;
+        fold::render(&self.kind, &self.shown(&over)).map_err(crate::fields::engine)
+    }
+}

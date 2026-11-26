@@ -1,0 +1,285 @@
+//! The reads the view traces, and its reads of a client's base and edits.
+
+use crate::error::StorageError;
+use crate::held::fine::Reading;
+use crate::held::record::{Dot, Mutation};
+use crate::held::session;
+use crate::held::view::lost;
+#[cfg(feature = "bench")]
+use rustc_hash::FxHashMap;
+#[cfg(feature = "bench")]
+use sequence::chunk::fold::Content;
+use sequence::chunk::fold::{self, Doc as Read, Edited};
+use sequence::chunk::items::Index;
+#[cfg(feature = "bench")]
+use sequence::chunk::items::{Ids, ItemId};
+use sequence::chunk::key::Who;
+use sequence::chunk::keyed::Directory;
+use sequence::chunk::op::Op;
+use sequence::chunk::router::Router;
+use value::Value;
+
+use super::{Containers, Docs, Draft, Traces, merge};
+
+impl Containers {
+    /// The documents each record's fold read, kept beside it.
+    pub(super) fn note(&mut self, traced: &Traces) {
+        for &(dot, at, doc) in &traced.docs {
+            if let Some(reading) = Reading::decode(&doc) {
+                self.note_reading(dot, at, reading);
+                continue;
+            }
+            let rank = self.rank_of(dot);
+            let placed = self.placed_at(dot);
+            self.readers.note(rank, dot, (at, doc), placed);
+        }
+        for (dot, at, name, touch) in traced.each() {
+            if let Some(rank) = self.pending(dot).map(|record| self.rank(record)) {
+                self.fine.note_name(rank, dot, at, name, touch);
+            }
+        }
+    }
+
+    /// `traced`, noted, emptied and kept for the next fold: its buffers keep their capacity, so a
+    /// placement allocates none for what its fold read.
+    pub(super) fn recycle(&mut self, mut traced: Box<Traces>) {
+        traced.docs.clear();
+        traced.spans.clear();
+        traced.names.clear();
+        self.traces = Some(traced);
+    }
+
+    pub(super) fn note_reading(&mut self, dot: Dot, at: usize, reading: Reading) {
+        if let Some(rank) = self.pending(dot).map(|record| self.rank(record)) {
+            self.fine.note(rank, dot, at, reading);
+        }
+    }
+
+    /// The documents a record's fold read, no longer kept beside it.
+    pub(super) fn unnote(&mut self, dot: Dot) -> Vec<(usize, Read)> {
+        self.folds.items.loose.remove(&dot);
+        self.fine.unnote(dot);
+        self.readers.unnote(dot)
+    }
+
+    /// Container `at`'s router, index and directory in the view: the head's, each entry of a
+    /// document the view holds as the view's fold writes it (docs/spec/fields/log.yaml, Paged:
+    /// a device's fold writes no new incarnation, so the head names every document it holds);
+    /// none when it holds no document of the container.
+    pub(super) fn reshape(&mut self, at: usize) -> Result<(), StorageError> {
+        let head = self.head.get(at).ok_or_else(|| lost("container"))?;
+        let view = self.view.get_mut(at).ok_or_else(|| lost("container"))?;
+        if view.chunks.is_empty() && view.ids.is_empty() && view.slots.is_empty() {
+            view.router = Router::default();
+            view.index = Index::default();
+            view.directory = Directory::default();
+            return Ok(());
+        }
+        let mut router = head.router.clone();
+        for (inc, chunk) in &view.chunks {
+            let entry = router.entry(*inc).map_err(crate::fields::engine)?;
+            entry.version = 0;
+            entry.chars = u32::try_from(chunk.text.chars()).unwrap_or(u32::MAX);
+        }
+        let mut index = head.index.clone();
+        for (number, ids) in &view.ids {
+            let counted = index.shelf(*number).map_err(crate::fields::engine)?;
+            counted.version = 0;
+            counted.entries = u32::try_from(ids.entries.len()).unwrap_or(u32::MAX);
+        }
+        let mut directory = head.directory.clone();
+        for (number, slots) in &view.slots {
+            let filed = directory.shelf(*number).map_err(crate::fields::engine)?;
+            filed.version = 0;
+            filed.entries = u32::try_from(slots.entries.len()).unwrap_or(u32::MAX);
+        }
+        view.router = router;
+        view.index = index;
+        view.directory = directory;
+        Ok(())
+    }
+
+    /// The field's plain value as the device shows it: head ⊕ pending.
+    pub fn read(&mut self) -> Result<Value, StorageError> {
+        self.fresh()?;
+        fold::render(&self.kind, &self.shown(&self.view)).map_err(crate::fields::engine)
+    }
+
+    /// The field's value as the deployment last answered it.
+    pub fn head_value(&self) -> Result<Value, StorageError> {
+        fold::render(&self.kind, &self.shown(&[])).map_err(crate::fields::engine)
+    }
+
+    /// Whether `client` sees a call of `of` committed at `sequence` in its base at `version`.
+    pub(super) const fn sees(version: u64, client: u32, of: u32, sequence: u64) -> bool {
+        sequence <= version || of == client
+    }
+
+    /// B(`version`, `client`) (build5.md §9.1) in the head's own incarnations: each later
+    /// landing taken back, newest first, a sequence container's by the ops that undo it and a
+    /// keyed one's by the docs it replaced, and over that every pending record, and every record
+    /// of this device a later landing folded, that the client saw (docs/spec/fields/base.yaml,
+    /// Device).
+    pub(super) fn base(&self, version: u64, client: u32) -> Result<Vec<Docs>, StorageError> {
+        let mut over = vec![Docs::default(); self.head.len()];
+        let mut undo: Vec<Vec<Op>> = vec![Vec::new(); self.head.len()];
+        for (_, landing) in self.retained.range(version + 1..).rev() {
+            for (at, docs) in &landing.replaced {
+                if let Some(slot) = over.get_mut(*at) {
+                    merge(slot, docs);
+                }
+            }
+            for (at, ops) in &landing.undo {
+                if let Some(slot) = undo.get_mut(*at) {
+                    slot.extend(ops.iter().cloned());
+                }
+            }
+        }
+        let edits: Vec<Edited> = self
+            .addresses
+            .iter()
+            .zip(undo)
+            .filter(|(_, ops)| !ops.is_empty())
+            .map(|(address, ops)| Edited {
+                address: address.clone(),
+                ops,
+            })
+            .collect();
+        let undone = Draft::new(0, Mutation::default(), client, 0, edits);
+        let mut seen: Vec<&Draft> = self
+            .retained
+            .range(version + 1..)
+            .flat_map(|(_, landing)| landing.folded.iter())
+            .chain(self.records.values())
+            .chain(self.foreign.values().filter(|record| !record.hidden))
+            .filter(|record| Self::sees(version, client, record.client, record.sequence))
+            .collect();
+        seen.sort_by_key(|record| self.rank(record));
+        seen.insert(0, &undone);
+        self.fold_into(&[], &[], &mut over, &seen, &mut Traces::default(), None)?;
+        Ok(over)
+    }
+
+    /// The landings past `version` and the other clients' calls committed past it: when there are
+    /// any, the kernel runs the handler again on [`Containers::rebase`] (build5.md §9.3).
+    /// Records commit in counter order at rising sequences, so those past `version` are a
+    /// suffix of them, the only ones it steps over.
+    #[must_use]
+    pub fn window(&self, version: u64, client: u32) -> usize {
+        let mut stepped = 0;
+        let committed = self
+            .records
+            .values()
+            .rev()
+            .take_while(|record| record.sequence > version)
+            .inspect(|_| stepped += 1)
+            .filter(|record| !Self::sees(version, client, record.client, record.sequence))
+            .count();
+        self.windowed.set(self.windowed.get() + stepped);
+        let placed = self
+            .foreign
+            .values()
+            .filter(|record| !record.hidden && record.sequence > version)
+            .count();
+        self.retained.range(version + 1..).count() + committed + placed
+    }
+
+    pub(super) fn edits(
+        &mut self,
+        written: &Value,
+        version: u64,
+        client: u32,
+    ) -> Result<Vec<Edited>, StorageError> {
+        let author = self.author();
+        let mut offs = self.offs;
+        let mut edits = if self.window(version, client) == 0 {
+            self.fresh()?;
+            fold::diff(
+                &self.kind,
+                &self.shown(&self.view),
+                written,
+                author,
+                &mut offs,
+            )
+        } else {
+            let base = self.base(version, client)?;
+            fold::diff(&self.kind, &self.shown(&base), written, author, &mut offs)
+        }
+        .map_err(crate::fields::engine)?;
+        self.offs = offs;
+        if self.own.is_none() {
+            let own = Who::Index(self.own_index());
+            for edited in &mut edits {
+                for op in &mut edited.ops {
+                    session::rename(op, &mut |who| if who == own { Who::OWN } else { who });
+                }
+            }
+        }
+        Ok(edits)
+    }
+
+    /// The field's value as one fold of every pending record again over the head shows it, and how
+    /// many index entries of the field's trees the view holds apart from that fold (a node's
+    /// parent or its heights): what a gate holds the view to.
+    #[cfg(feature = "bench")]
+    pub fn refolded(&self) -> Result<(Value, usize), StorageError> {
+        let mut over = vec![Docs::default(); self.head.len()];
+        self.fold_into(
+            &[],
+            &[],
+            &mut over,
+            &self.ranked(),
+            &mut Traces::default(),
+            None,
+        )?;
+        let (shown, again) = (self.shown(&self.view), self.shown(&over));
+        let mut apart = 0;
+        for (at, content) in self.contents.iter().enumerate() {
+            if *content != Content::Tree {
+                continue;
+            }
+            let nodes = |ids: Option<&Vec<&Ids>>| -> FxHashMap<ItemId, Option<sequence::chunk::items::Node>> {
+                ids.into_iter()
+                    .flatten()
+                    .flat_map(|ids| ids.entries.iter())
+                    .map(|placed| (placed.id, placed.node.clone()))
+                    .collect()
+            };
+            let (held, folded) = (nodes(shown.ids.get(at)), nodes(again.ids.get(at)));
+            apart += held
+                .iter()
+                .filter(|(id, node)| folded.get(*id) != Some(*node))
+                .count();
+            apart += folded.keys().filter(|id| !held.contains_key(*id)).count();
+        }
+        let value = fold::render(&self.kind, &again).map_err(crate::fields::engine)?;
+        Ok((value, apart))
+    }
+
+    /// What [`Containers::write`] folds again before its diff, alone: what a gate counts apart.
+    #[cfg(feature = "bench")]
+    pub fn freshen(&mut self) -> Result<(), StorageError> {
+        self.fresh()
+    }
+
+    /// The base [`Containers::rebase`] folds, alone: what a gate counts apart from its fold.
+    #[cfg(feature = "bench")]
+    pub fn based(&self, version: u64, client: u32) -> Result<(), StorageError> {
+        self.base(version, client).map(drop)
+    }
+
+    /// The diff [`Containers::write`] folds, alone and minting nothing: what a gate counts apart
+    /// from its fold.
+    #[cfg(feature = "bench")]
+    pub fn diffed(
+        &mut self,
+        written: &Value,
+        version: u64,
+        client: u32,
+    ) -> Result<Vec<Edited>, StorageError> {
+        let offs = self.offs;
+        let edits = self.edits(written, version, client);
+        self.offs = offs;
+        edits
+    }
+}
