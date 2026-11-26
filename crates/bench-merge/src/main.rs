@@ -16,8 +16,6 @@ mod scale;
 
 use std::process::ExitCode;
 
-#[cfg(feature = "device")]
-use bench_trace::fixture;
 use bench_trace::{HEAP, KEY, nested};
 
 fn main() -> ExitCode {

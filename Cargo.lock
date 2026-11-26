@@ -330,7 +330,6 @@ version = "0.0.0"
 dependencies = [
  "bench-trace",
  "heap",
- "kernel",
  "remote",
  "rustc-hash",
  "seal",

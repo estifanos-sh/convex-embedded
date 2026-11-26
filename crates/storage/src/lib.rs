@@ -68,12 +68,6 @@ pub static AHEAD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::n
 /// Comparisons a session frame's lookups of its inserts and unsets took, which the bench reads.
 #[cfg(feature = "bench")]
 pub static COMPARED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-/// Session entries the unfiled-rows lookup visited, which the bench reads.
-#[cfg(feature = "bench")]
-pub static UNFILED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-/// Deletes of a session's unfiled-row entries, which the bench reads.
-#[cfg(feature = "bench")]
-pub static UNFILED_DELETES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 /// Every file operation the store's files took, by class, which the bench reads.
 #[cfg(feature = "bench")]
 pub static FILES: lsm::counted::Counts = lsm::counted::Counts::new();

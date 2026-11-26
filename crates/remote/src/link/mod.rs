@@ -2153,27 +2153,6 @@ impl Links {
             .collect()
     }
 
-    /// The verdicts this end keeps for frames it does not hold yet.
-    #[cfg(feature = "bench")]
-    #[must_use]
-    pub fn kept(&self) -> usize {
-        self.verdicts.len()
-    }
-
-    /// The spanning tree this end holds, each link as its two keys in order.
-    #[cfg(feature = "bench")]
-    #[must_use]
-    pub fn spanning(&self) -> BTreeSet<(Key, Key)> {
-        self.spanning.clone()
-    }
-
-    /// The link set this end holds, each link as its two keys in order.
-    #[cfg(feature = "bench")]
-    #[must_use]
-    pub fn linked(&self) -> BTreeSet<(Key, Key)> {
-        self.set()
-    }
-
     fn vector(store: &EmbeddedStore) -> Result<Vec<Entry>, StorageError> {
         store
             .session()

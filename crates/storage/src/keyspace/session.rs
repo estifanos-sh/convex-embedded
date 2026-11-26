@@ -702,8 +702,6 @@ impl Keys<'_> {
             lsm::Order::Asc,
             usize::MAX,
             &mut |mut key, _| {
-                #[cfg(feature = "bench")]
-                crate::UNFILED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 out.push(read_id(&mut key, table)?);
                 Ok(true)
             },
@@ -735,8 +733,6 @@ impl Keys<'_> {
         row: &str,
     ) -> Result<(), StorageError> {
         let key = self.unfiled_key(identity, table, row)?;
-        #[cfg(feature = "bench")]
-        crate::UNFILED_DELETES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.delete(key);
         Ok(())
     }

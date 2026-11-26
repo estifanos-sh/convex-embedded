@@ -8,14 +8,9 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
-[features]
-# The chunk core's runs over the kernel and real member stores (`src/merge/chunk.rs`).
-device = ["dep:kernel"]
-
 [dependencies]
 bench-trace = { workspace = true }
 heap = { workspace = true }
-kernel = { workspace = true, optional = true, features = ["bench"] }
 remote = { workspace = true, features = ["bench"] }
 rustc-hash = { workspace = true }
 seal = { workspace = true }

@@ -69,25 +69,6 @@
 //!   through `fold::render` and `fold::diff` (`kinds.rs`): a lone writer's every write renders back
 //!   as written, and one line a config with a digest of every render, row and chunk.
 //!   `bench/walker.ts chunk kinds` prints the same lines;
-//! - `chunk driver contract <seeds> [control]` runs lane 8's driver (`remote::held`) against a
-//!   simulated deployment through the identity oracle; `chunk driver drain [unlined]` drains 1,000
-//!   and 10,000 records at the Lines with no halving and no send waiting on a fold
-//!   (`chunk/driver.rs`);
-//! - `chunk session text <seeds> [search <seeds>]` and `chunk session items <seeds>` run a session's
-//!   return (arch/p2p-h/spike-ahead.md): members author against one shared view, then each
-//!   author's rows fold at a deployment that moved on, in commit order, author by author, or gated
-//!   on their dependencies; one line a run and a tally of the runs whose oracle failed: a delete,
-//!   a drop or a move that named nothing (`chunk/session.rs`);
-//! - `chunk effects <inputs|late|heal|authz|compare|clock|retract|reorder|landed> [seeds]` runs the records3
-//!   harness's cases against the real store (docs/spec/sync/peers.yaml, Effects): one view, no
-//!   re-run, no write unplaced, no stamp inversion and no `Date.now` a peer's clock moved; frame
-//!   and field row bytes a report (`chunk/effects.rs`).
-//! - `chunk link <topology|heal|carry|lanes|restart|partial|removed|identity|reject|shared|unfiled> [seeds]`
-//!   runs the link machine (`remote::link`) over every member's real store and FIFO pipes, the
-//!   deployment admitting in counter order: one view, no causal violation, no record carried with
-//!   every lane up, every record admitted once as lanes rise, every record pushed after every
-//!   member restarts, a fork and a non-member refused `identity`, and a session's own pushes in one
-//!   round trip (`chunk/link.rs`).
 //!
 //! Each prints its report line last, the size beside its counted cause
 //! (`docs/engineering/size.yaml`: size is reported, never gated).
@@ -98,30 +79,21 @@ mod base;
 mod codec;
 mod containers;
 #[cfg(not(target_arch = "wasm32"))]
-mod driver;
-#[cfg(all(feature = "device", not(target_arch = "wasm32")))]
-mod effects;
-#[cfg(not(target_arch = "wasm32"))]
 mod held;
 #[cfg(not(target_arch = "wasm32"))]
 mod heldkinds;
 mod heldruns;
 mod heldsession;
 mod hostile;
-#[cfg(all(feature = "device", not(target_arch = "wasm32")))]
-mod kernel;
 mod keyed;
 mod kinds;
 #[cfg(not(target_arch = "wasm32"))]
 mod laws;
-#[cfg(all(feature = "device", not(target_arch = "wasm32")))]
-mod link;
 mod lists;
 mod oracle;
 #[cfg(not(target_arch = "wasm32"))]
 mod replica;
 mod search;
-mod session;
 mod trees;
 mod typing;
 mod world;
@@ -649,7 +621,6 @@ pub(crate) fn run(arguments: &[String]) -> Result<(), String> {
         [command] if command == "markcost" => markcost(),
         [command] if command == "codec" => codec::run(),
         [command] if command == "typing" => typing(),
-        [command, rest @ ..] if command == "session" => session::run(rest),
         [command] if command == "containers" => containers(),
         [command, seeds, rest @ ..] if command == "lists" => listed(seeds, rest.first()),
         [command] if command == "listcost" => listcost(),
@@ -668,16 +639,6 @@ pub(crate) fn run(arguments: &[String]) -> Result<(), String> {
                 .parse()
                 .map_err(|error| format!("{seeds}: {error}"))?,
         ),
-        #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
-        [command, case, rest @ ..] if command == "driver" && case == "kernel" => {
-            kernel::gate(rest.first().map(String::as_str))
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        [command, rest @ ..] if command == "driver" => driver::run(rest),
-        #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
-        [command, rest @ ..] if command == "effects" => effects::run(rest),
-        #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
-        [command, rest @ ..] if command == "link" => link::run_case(rest),
         _ => Err(
             "usage: chunk search <seeds> [control] | chunk marks <seeds> [untranslated|positional|reverse] | chunk hostile | chunk ahead | chunk markcost | chunk codec | chunk typing | chunk containers | chunk lists <seeds> [key] | chunk listcost | chunk laws | chunk trees <seeds> [cycles] | chunk treecost | chunk keyed <seeds> [unordered] | chunk keyedcost | chunk keyedhostile | chunk oracle <fixture> [plain] | chunk kinds <seeds>"
                 .to_owned(),

@@ -13,7 +13,7 @@
 // A failure crosses the binding as the crate's typed error; a panic crosses as nothing.
 #![deny(clippy::unwrap_used, clippy::expect_used)]
 
-pub mod acks;
+mod acks;
 mod calls;
 mod client;
 mod dispatch;
@@ -29,7 +29,6 @@ mod outbox;
 mod peers;
 mod reads;
 mod replication;
-pub mod rerun;
 mod schedule;
 mod scope;
 mod sealer;
