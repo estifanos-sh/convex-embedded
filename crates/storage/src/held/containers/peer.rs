@@ -295,10 +295,11 @@ impl Containers {
         Ok(())
     }
 
-    /// docs/spec/sync/peers.yaml, Placed: `record` folded over the view as it arrives, no record
-    /// taken back: its framed ops meet the floors the view holds as the deployment's fold meets
-    /// them (docs/spec/fields/conflicts.yaml, Framed), so the order frames arrive in changes no
-    /// framed write's outcome.
+    /// docs/spec/sync/peers.yaml, Placed: `record` folded over the view as it arrives: its framed
+    /// ops meet the floors the view holds as the deployment's fold meets them
+    /// (docs/spec/fields/conflicts.yaml, Framed), so the order frames arrive in changes no framed
+    /// write's outcome; one that crosses a record ranked above it ([`Self::crossed`]) folds again
+    /// with it from the head, in rank order.
     pub(super) fn enter(&mut self, dot: Dot, record: Draft) -> Result<bool, StorageError> {
         let resets = self.resets_of(&record)?;
         let mut view = std::mem::take(&mut self.view);
@@ -314,7 +315,40 @@ impl Containers {
         self.note(&traced);
         self.recycle(traced);
         self.folds.records += 1;
+        if self.crossed(dot) {
+            self.folds.items.tighten.insert(dot);
+            self.fresh()?;
+        }
         Ok(true)
+    }
+
+    /// docs/spec/fields/conflicts.yaml, Retracted: whether a pending record ranked above placed
+    /// record `dot` read an item's entry `dot`'s fold wrote, or wrote one it read, the other only
+    /// reading it: a drop of a node and a move under it, or out of it, decide apart in the two
+    /// orders, which no floor settles, so both fold again from the head in rank order. Two writes
+    /// of one entry stand in rank order under its floor (fields/merge.yaml, Last) and fold in place.
+    fn crossed(&self, dot: Dot) -> bool {
+        let rank = self.rank_of(dot);
+        self.readers
+            .reads(dot)
+            .into_iter()
+            .flatten()
+            .any(|&(at, doc)| {
+                let Read::Entry(id) = doc else {
+                    return false;
+                };
+                if !self.fine.wrote_entry(at, &id, (rank, dot)) {
+                    return self.fine.written_above(at, &id, rank);
+                }
+                self.readers
+                    .above(&(at, doc), rank, None)
+                    .filter(|reader| *reader != dot)
+                    .any(|reader| {
+                        !self
+                            .fine
+                            .wrote_entry(at, &id, (self.rank_of(reader), reader))
+                    })
+            })
     }
 
     /// docs/spec/sync/peers.yaml, Stamp: the greatest stamp of `principal`'s floors the chunks

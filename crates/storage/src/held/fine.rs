@@ -218,6 +218,21 @@ impl Fine {
         self.items.get(&(at, *id)).into_iter().flatten().copied()
     }
 
+    /// Whether pending record `ranked` wrote item `id`'s entry in container `at`.
+    pub(super) fn wrote_entry(&self, at: usize, id: &ItemId, ranked: (Rank, Dot)) -> bool {
+        self.items
+            .get(&(at, *id))
+            .is_some_and(|writers| writers.contains(&ranked))
+    }
+
+    /// Whether a pending record above `rank` wrote item `id`'s entry in container `at`.
+    pub(super) fn written_above(&self, at: usize, id: &ItemId, rank: Rank) -> bool {
+        self.items
+            .get(&(at, *id))
+            .and_then(BTreeSet::last)
+            .is_some_and(|(held, _)| *held > rank)
+    }
+
     pub(super) fn written(&self, at: usize, id: ItemId, rank: Rank) -> bool {
         self.items
             .get(&(at, id))
