@@ -293,16 +293,14 @@ impl Containers {
         };
         let refines = before.directory.shelves().iter().all(|old| {
             head.directory
-                .shelves()
-                .iter()
-                .any(|now| now.number == old.number && now.first == old.first)
+                .get(old.number)
+                .is_some_and(|now| now.first == old.first)
         }) && head.directory.shelves().iter().all(|now| {
             group.contains(&now.number)
                 || before
                     .directory
-                    .shelves()
-                    .iter()
-                    .any(|old| old.number == now.number && old.first == now.first)
+                    .get(now.number)
+                    .is_some_and(|old| old.first == now.first)
         });
         if !refines {
             return false;
@@ -311,11 +309,7 @@ impl Containers {
             .iter()
             .copied()
             .filter(|number| {
-                before
-                    .directory
-                    .shelves()
-                    .iter()
-                    .any(|old| old.number == *number)
+                before.directory.get(*number).is_some()
                     && self
                         .view
                         .get(at)
@@ -416,12 +410,7 @@ impl Containers {
         let kind = self.kinds.get(at)?;
         let mut reads = Vec::new();
         for number in group {
-            if !before
-                .directory
-                .shelves()
-                .iter()
-                .any(|old| old.number == *number)
-            {
+            if before.directory.get(*number).is_none() {
                 continue;
             }
             for dot in self.readers.of(&(at, Read::Slots(*number))) {

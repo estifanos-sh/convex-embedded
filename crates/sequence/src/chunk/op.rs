@@ -435,7 +435,11 @@ impl Answer {
                 ops: read_ops(&mut reader, Names::Named(Row::OWN))?,
             });
         }
-        let router = Router::read(&mut reader)?.entries().to_vec();
+        let router = Router::read(&mut reader)?
+            .entries()
+            .iter()
+            .copied()
+            .collect();
         reader.finish()?;
         Ok(Self { logged, router })
     }

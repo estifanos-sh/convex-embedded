@@ -346,9 +346,11 @@ impl Fold<'_> {
             if parts == 0 {
                 // A chunk this finish made is seated at its end, its entry as it was made.
                 if self.router.holds(inc) {
-                    let entry = self.router.entry(inc)?;
-                    entry.version = version;
-                    entry.chars = u32::try_from(chars).unwrap_or(u32::MAX);
+                    let chars = u32::try_from(chars).unwrap_or(u32::MAX);
+                    self.router.entry(inc, |entry| {
+                        entry.version = version;
+                        entry.chars = chars;
+                    })?;
                 }
                 chunks.push(chunk);
                 continue;

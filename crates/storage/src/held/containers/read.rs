@@ -78,9 +78,13 @@ impl Containers {
         }
         let mut router = head.router.clone();
         for (inc, chunk) in &view.chunks {
-            let entry = router.entry(*inc).map_err(crate::fields::engine)?;
-            entry.version = 0;
-            entry.chars = u32::try_from(chunk.text.chars()).unwrap_or(u32::MAX);
+            let chars = u32::try_from(chunk.text.chars()).unwrap_or(u32::MAX);
+            router
+                .entry(*inc, |entry| {
+                    entry.version = 0;
+                    entry.chars = chars;
+                })
+                .map_err(crate::fields::engine)?;
         }
         let mut index = head.index.clone();
         for (number, ids) in &view.ids {

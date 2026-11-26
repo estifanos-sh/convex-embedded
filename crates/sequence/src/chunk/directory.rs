@@ -103,6 +103,12 @@ impl<F: Edge + Clone> Directory<F> {
         self.shelves.update(rank, change).ok_or_else(unshelved)
     }
 
+    /// The shelf of chunk `number`, if it holds one.
+    #[must_use]
+    pub fn get(&self, number: Inc) -> Option<&Shelf<F>> {
+        self.shelves.get(*self.ranks.get(&number)?)
+    }
+
     /// The chunk after `number`, if one does.
     #[must_use]
     pub fn next(&self, number: Inc) -> Option<&Shelf<F>> {

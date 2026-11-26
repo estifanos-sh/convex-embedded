@@ -7,6 +7,7 @@
 //! that holds no keyed char mints there (wmint.md, rule 4; spikes-review F7).
 
 use std::cmp::Ordering;
+use std::rc::Rc;
 
 use rustc_hash::FxHashMap;
 use value::{Reader, Refusal, Writer as Bytes};
@@ -14,6 +15,7 @@ use value::{Reader, Refusal, Writer as Bytes};
 use crate::error::Error;
 
 use super::key::{Inc, Key};
+use super::pages::{Pages, Weighed};
 
 /// One chunk as its router names it: its incarnation, the fold that last wrote it, and the chars
 /// it holds, so a reader finds a position without reading chunks.
@@ -22,6 +24,14 @@ pub struct Entry {
     pub inc: Inc,
     pub version: u32,
     pub chars: u32,
+}
+
+impl Weighed for Entry {
+    fn bytes(&self, _: Option<&Self>) -> usize {
+        let mut out = Bytes::measure();
+        self.write(&mut out);
+        out.size()
+    }
 }
 
 impl Entry {
@@ -40,10 +50,13 @@ impl Entry {
     }
 }
 
+/// Its entries are pages shared between copies until one writes them, and its ranks one map
+/// shared until a seat moves them, so a view's copy of the head's costs no entry, and a fold's
+/// count on one chunk copies one page.
 #[derive(Clone, Debug, Default)]
 pub struct Router {
-    entries: Vec<Entry>,
-    ranks: FxHashMap<Inc, usize>,
+    entries: Pages<Entry>,
+    ranks: Rc<FxHashMap<Inc, usize>>,
 }
 
 impl Router {
@@ -54,11 +67,14 @@ impl Router {
             .enumerate()
             .map(|(rank, entry)| (entry.inc, rank))
             .collect();
-        Self { entries, ranks }
+        Self {
+            entries: Pages::from(entries),
+            ranks: Rc::new(ranks),
+        }
     }
 
     #[must_use]
-    pub fn entries(&self) -> &[Entry] {
+    pub const fn entries(&self) -> &Pages<Entry> {
         &self.entries
     }
 
@@ -77,50 +93,54 @@ impl Router {
         self.ranks.get(&inc).copied().ok_or_else(|| unknown(inc))
     }
 
-    pub fn entry(&mut self, inc: Inc) -> Result<&mut Entry, Error> {
+    /// The entry of `inc` changed by `change`.
+    pub fn entry(&mut self, inc: Inc, change: impl FnOnce(&mut Entry)) -> Result<(), Error> {
         let rank = self.rank(inc)?;
-        self.entries.get_mut(rank).ok_or_else(|| unknown(inc))
+        self.entries
+            .update(rank, change)
+            .ok_or_else(|| unknown(inc))
     }
 
     /// Every re-key a fold's finish made, in one pass: each incarnation `made` names replaced
     /// where it stood by the ones made from it, a made one replaced again in turn. Seating once a
-    /// finish costs the entries once, as writing the router does, however many chunks it cut.
+    /// finish costs the entries from the first it replaced once, however many chunks it cut.
     /// Answers the ranks it wrote.
     pub fn seat(&mut self, made: &FxHashMap<Inc, Vec<Entry>>) -> Result<usize, Error> {
-        let Some(first) = self
-            .entries
-            .iter()
-            .position(|entry| made.contains_key(&entry.inc))
-        else {
+        let mut first = usize::MAX;
+        for inc in made.keys() {
+            if let Some(rank) = self.ranks.get(inc) {
+                first = first.min(*rank);
+            }
+        }
+        if first == usize::MAX {
             return match made.keys().next() {
                 Some(inc) => Err(unknown(*inc)),
                 None => Ok(0),
             };
-        };
-        let added: usize = made.values().map(Vec::len).sum();
-        let mut entries = Vec::with_capacity(self.entries.len() + added);
+        }
+        let rest = self.entries.split_off(first);
+        let ranks = Rc::make_mut(&mut self.ranks);
         let mut replaced = 0;
         let mut stack = Vec::new();
-        for entry in self.entries.drain(..) {
-            stack.push(entry);
+        for entry in &rest {
+            stack.push(*entry);
             while let Some(entry) = stack.pop() {
                 if let Some(parts) = made.get(&entry.inc) {
                     replaced += 1;
-                    self.ranks.remove(&entry.inc);
+                    ranks.remove(&entry.inc);
                     stack.extend(parts.iter().rev().copied());
                 } else {
-                    entries.push(entry);
+                    self.entries.push(entry);
                 }
             }
         }
-        self.entries = entries;
         if replaced != made.len() {
             return Err(Error::mismatch(
                 "a re-key of an incarnation the router never held",
             ));
         }
-        for (rank, entry) in self.entries.iter().enumerate().skip(first) {
-            self.ranks.insert(entry.inc, rank);
+        for (rank, entry) in self.entries.range(first..self.entries.len()).enumerate() {
+            ranks.insert(entry.inc, first + rank);
         }
         Ok(self.entries.len() - first)
     }
