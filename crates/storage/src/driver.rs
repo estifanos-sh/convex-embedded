@@ -1167,30 +1167,30 @@ impl lsm::File for FailingFile {
     }
 }
 
-/// docs/spec/storage/outbox.md, Order: the calls live at reopen after their settlement's log write
-/// failed, and whether the instance ended.
+/// docs/spec/storage/outbox.md, Order and Withdrawn: the calls live at reopen after the frame
+/// carrying their settlement and its batch failed to write, and whether the instance ended.
 #[cfg(feature = "bench")]
 pub fn withdrawn(calls: usize) -> Result<(usize, bool), StorageError> {
-    let memory = lsm::MemoryIo::new();
+    let memory = Arc::new(lsm::MemoryIo::new());
     let names = crate::outbox::names("withdrawn");
-    let files = || -> Result<[Arc<dyn lsm::File>; 4], StorageError> {
+    let files = |io: &dyn lsm::Io| -> Result<[Arc<dyn lsm::File>; 4], StorageError> {
         Ok([
-            lsm::Io::open(&memory, &names[0]).map_err(engine)?,
-            lsm::Io::open(&memory, &names[1]).map_err(engine)?,
-            lsm::Io::open(&memory, &names[2]).map_err(engine)?,
-            lsm::Io::open(&memory, &names[3]).map_err(engine)?,
+            io.open(&names[0]).map_err(engine)?,
+            io.open(&names[1]).map_err(engine)?,
+            io.open(&names[2]).map_err(engine)?,
+            io.open(&names[3]).map_err(engine)?,
         ])
     };
     let failing = Arc::new(AtomicBool::new(false));
     let io: Arc<dyn lsm::Io> = Arc::new(Failing {
-        io: Arc::new(lsm::MemoryIo::new()),
+        io: Arc::clone(&memory),
         armed: Arc::clone(&failing),
         growing: false,
     });
     let driver = Driver::named(
         &io,
         "withdrawn",
-        Outbox::open(files()?, crate::outbox::keyed())?,
+        Outbox::open(files(io.as_ref())?, crate::outbox::keyed())?,
         &lsm::bench_key(),
     )?;
     let write = |key: &str| {
@@ -1222,17 +1222,34 @@ pub fn withdrawn(calls: usize) -> Result<(usize, bool), StorageError> {
     driver.outbox_stage(Frame::Settled(ids.clone()))?;
     if driver.commit().is_ok() {
         return Err(StorageError::Invariant(
-            "the probe's failing log took a commit".to_owned(),
+            "the probe's failing outbox took a commit".to_owned(),
         ));
     }
     let ended = driver.ended();
     drop(driver);
-    let mut outbox = Outbox::open(files()?, crate::outbox::keyed())?;
+    let mut outbox = Outbox::open(files(memory.as_ref())?, crate::outbox::keyed())?;
     let live = ids
         .iter()
         .filter(|id| outbox.holds(id).unwrap_or(false))
         .count();
     Ok((live, ended))
+}
+
+/// `bytes` bytes no compression shrinks, drawn from `seed`, so the batch they ride in fills the
+/// disk by their length (docs/spec/storage/outbox.md, Batch: its operations as one LZ4 block).
+#[cfg(feature = "bench")]
+fn noise(seed: &str, bytes: usize) -> Vec<u8> {
+    let mut state = seed.bytes().fold(0x9E37_79B9_7F4A_7C15_u64, |state, byte| {
+        (state ^ u64::from(byte)).wrapping_mul(0x0100_0000_01B3)
+    }) | 1;
+    (0..bytes)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state.to_le_bytes()[0]
+        })
+        .collect()
 }
 
 #[cfg(feature = "bench")]
@@ -1245,8 +1262,9 @@ pub struct Filled {
     pub served: bool,
 }
 
-/// docs/spec/storage/outbox.md, Withdrawn and Order: commits on a filling disk until the instance
-/// ends, reopened full and once space returns, each answer checked against the log and outbox.
+/// docs/spec/storage/outbox.md, Withdrawn and Order: 64 commits on a filling disk, or until the
+/// instance ends, reopened full and once space returns, each answer checked against the store and
+/// the outbox.
 #[cfg(feature = "bench")]
 pub fn filled(calls: usize) -> Result<Filled, StorageError> {
     let memory = Arc::new(lsm::MemoryIo::new());
@@ -1274,7 +1292,7 @@ pub fn filled(calls: usize) -> Result<Filled, StorageError> {
     let commit = |driver: &Driver, id: &str, bytes: usize| -> Result<(), StorageError> {
         driver.begin()?;
         if let Some(txn) = driver.open.lock().txn.as_mut() {
-            txn.write(id.as_bytes().to_vec(), vec![1; bytes]);
+            txn.write(id.as_bytes().to_vec(), noise(id, bytes));
         }
         driver.outbox_stage(Frame::call(
             id.to_owned(),

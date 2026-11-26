@@ -17,7 +17,8 @@
 //!   (`Withdrawn`).
 //! - F6 to F13, `n` and `10n` calls each: `Order`, storage/migration.md Policy,
 //!   sync/auth/partitions.yaml Clear (pushes the clear keeps queued land once; with none queued
-//!   the carry queues the unsent calls, Unpushed), `Incompatible`, `Stale` across a clear, and a store whose disk fills ending and reopening (`Withdrawn`).
+//!   the carry queues the unsent calls, Unpushed), `Incompatible`, `Stale` across a clear, and a store whose disk fills answering its commits failure, serving on
+//!   and reopening (`Withdrawn`: a commit's batch rides its outbox frame, so it is withdrawn whole).
 //! - F14: `n` and `10n` local rows, `rejected` revisions and files awaiting upload, each held
 //!   again after an emptying (`Kept`, `Restored`); the carry's cost held linear, its peak flat;
 //!   a name before its write is durable, a failed keep's or a refused row's restore, none.
@@ -237,10 +238,11 @@ fn filled(n: usize) -> Result<bool, String> {
             true
         )
     );
+    let serving = |filled: &storage::Filled| filled.answered.1 > 0 && !filled.ended;
     let mut pass = each(
         item,
-        "store on a full disk: instance ended",
-        (small.ended, large.ended),
+        "store on a full disk: commits answered failure, the instance serving on",
+        (serving(&small), serving(&large)),
     );
     for (name, small, large) in [
         ("succeeded writes lost", small.lost, large.lost),
@@ -1351,17 +1353,56 @@ fn rebound(n: usize) -> Result<bool, String> {
         "outbox rewrites: bytes the kept files hold",
         "bytes",
         n as u64,
-        small.0,
-        large.0,
+        small.held,
+        large.held,
     );
     let per = |bytes: u64, rounds: usize| bytes / rounds as u64;
+    for (name, unit, one, ten) in [
+        (
+            "compactions",
+            "compactions",
+            small.compactions,
+            large.compactions,
+        ),
+        (
+            "files of calls: bytes written a round trip",
+            "bytes",
+            per(small.calls, n),
+            per(large.calls, 10 * n),
+        ),
+        (
+            "of them zeros reserved a round trip",
+            "bytes",
+            per(small.reserved, n),
+            per(large.reserved, 10 * n),
+        ),
+        (
+            "kept files: bytes rewritten a round trip",
+            "bytes",
+            per(small.kept, n),
+            per(large.kept, 10 * n),
+        ),
+    ] {
+        println!(
+            "{}",
+            super::gate(
+                "F19",
+                &format!("outbox rewrites: {name}"),
+                unit,
+                (n as u64, 10 * n as u64),
+                (one, ten),
+                "printed",
+                true
+            )
+        );
+    }
     Ok(super::flat(
         "F19",
         "outbox rewrites: bytes written a round trip",
         "bytes",
         n as u64,
-        per(small.1, n),
-        per(large.1, 10 * n),
+        per(small.calls + small.kept, n),
+        per(large.calls + large.kept, 10 * n),
     ) && flat)
 }
 
@@ -2394,7 +2435,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         moves(10),
         damaged(10),
         appends(),
-        rebound(1_000),
+        rebound(10_000),
         unemptied(8),
         argued(),
         grown(1_000),

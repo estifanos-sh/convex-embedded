@@ -311,7 +311,7 @@ impl Play {
             });
         let synced = self.tape.ops.lock()[from..]
             .iter()
-            .position(|op| matches!(op, Op::Sync { file: LOG }));
+            .position(|op| matches!(op, Op::Sync { file } if *file < 2));
         if let (false, Some(synced)) = (ids.is_empty(), synced) {
             self.marks
                 .push((from + synced + 1, Mark::Restored(ids.clone())));

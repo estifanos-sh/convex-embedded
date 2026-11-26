@@ -4936,11 +4936,36 @@ pub fn reopened(
     measure(&mut || Outbox::open(files()?, keyed()).map(drop))
 }
 
+/// What the rewrite probe counted over its round trips: the bytes the kept files hold at its
+/// end, and the bytes written to the files of calls (frames and the zeros they write ahead,
+/// compactions' regions and reserves) and to the kept files (each compaction's rewrite of the
+/// rows renames reached), with the compactions run and the zeros its reserves wrote.
 #[cfg(feature = "bench")]
-pub fn rebound(n: usize) -> Result<(u64, u64), StorageError> {
+pub struct Rebound {
+    pub held: u64,
+    pub calls: u64,
+    pub kept: u64,
+    pub compactions: u64,
+    pub reserved: u64,
+}
+
+#[cfg(feature = "bench")]
+pub fn rebound(n: usize) -> Result<Rebound, StorageError> {
     let memory = lsm::MemoryIo::new();
-    let counts: &'static lsm::counted::Counts = Box::leak(Box::default());
-    let mut outbox = Outbox::open(counted(&memory, "rebound", counts)?, keyed())?;
+    let calls: &'static lsm::counted::Counts = Box::leak(Box::default());
+    let kept: &'static lsm::counted::Counts = Box::leak(Box::default());
+    let [first, second, shelf, other] = probed(&memory, "rebound", &|file| file)?;
+    let wrap =
+        |file, counts| lsm::counted::Counted::file(file, lsm::counted::Class::Outbox, counts);
+    let mut outbox = Outbox::open(
+        [
+            wrap(first, calls),
+            wrap(second, calls),
+            wrap(shelf, kept),
+            wrap(other, kept),
+        ],
+        keyed(),
+    )?;
     let mut fields = Object::new();
     fields.insert("ref", Value::String("minted".to_owned()));
     fields.insert("body", Value::String("x".repeat(1024)));
@@ -4951,7 +4976,10 @@ pub fn rebound(n: usize) -> Result<(u64, u64), StorageError> {
     outbox.keep_rows("probe", "drafts", &rows)?;
     outbox.keep_end()?;
     outbox.sync()?;
-    let before = counts.read()[lsm::counted::Class::Outbox as usize];
+    let class = lsm::counted::Class::Outbox as usize;
+    let (from_calls, from_kept, from_epoch) =
+        (calls.read()[class], kept.read()[class], outbox.epoch);
+    let mut reserved = 0;
     for at in 0..n {
         let id = format!("call{at:08}");
         outbox.probe(&[Frame::call(
@@ -4963,7 +4991,7 @@ pub fn rebound(n: usize) -> Result<(u64, u64), StorageError> {
             &[],
             None,
         )])?;
-        outbox.reserve()?;
+        reserved += outbox.reserve()?;
         outbox.probe(&[
             Frame::Bound {
                 identity: "probe".to_owned(),
@@ -4971,11 +4999,16 @@ pub fn rebound(n: usize) -> Result<(u64, u64), StorageError> {
             },
             Frame::Settled(vec![id]),
         ])?;
-        outbox.reserve()?;
+        reserved += outbox.reserve()?;
         outbox.sync()?;
     }
-    let tally = counts.read()[lsm::counted::Class::Outbox as usize].since(before);
-    Ok((outbox.filled[0] + outbox.filled[1], tally.bytes))
+    Ok(Rebound {
+        held: outbox.filled[0] + outbox.filled[1],
+        calls: calls.read()[class].since(from_calls).bytes,
+        kept: kept.read()[class].since(from_kept).bytes,
+        compactions: outbox.epoch - from_epoch,
+        reserved,
+    })
 }
 
 #[cfg(feature = "bench")]
