@@ -230,10 +230,7 @@ sequential editing traces (`automerge-paper`, MIT, from automerge-perf; `seph-bl
 by sha256 and kept decompressed in `target/bench/traces` (`--traces` names some), are replayed
 one transaction per patch through the device's held text (`storage::held::Chars` driven by
 `crates/bench`, each patch a local record keyed and folded into the head as a device folds one it
-is its own folder for, its update the row its push would carry), natively
-(`crates/bench/src/merge/race.rs`, memory counted by the allocator), each replay and load checked
-against the trace's final text. It writes `merge.native.json`, shown as a table of µs per op, µs per op with each update encoded, wire bytes per op, resident MiB, and
-save and load. Eg-walker's concurrent traces (`C1`, `C2`, `A1`, `A2` from
+is its own folder for, its update the row its push would carry). Eg-walker's concurrent traces (`C1`, `C2`, `A1`, `A2` from
 `josephg/egwalker-paper`) are not raced, since their transactions stand on branches no record the
 deployment sequences stands on. `walker parts` types a
 text and a rich text by one and three writers, and a text one writer types backward and deletes,
@@ -250,16 +247,7 @@ browses the local network, each told the other's key as its core's wanted set, w
 effect starts the endpoint's browse over, find each other's key in their stores' books; one dials the other by key
 alone, at the addresses its book holds and then through a local `iroh-relay` with none, and each
 link opens on both ends with the other's key proven by TLS (docs/spec/sync/peers.yaml, Book,
-Advertised and Dialed, `bench/runner/nearby.ts`, `bench/nearby.ts`). `bench book gate` counts the
-allocations and bytes a DNS-SD report costs the core's turn and the store's write, with 8 and 80
-peers in the book (`crates/bench/src/book.rs`). `bench mdns probe` drives the Linux endpoint's
-Multicast DNS responder with packets anyone on the link can send: pointer chains, names past 255
-octets, empty and foreign PTRs, floods of new names and addresses, a cache flush, a host's
-addresses on two interfaces, 10,000 made-up keys against the one it wants, a key found once it is
-wanted, 1 and 100 forged instance names claiming one wanted key before its real announcement, a
-device wanting no key, two responders and a peer answering with
-the prober's own key, and 4000 mutated packets; it counts what each walks,
-sends, holds and allocates, and fails on a panic or a bound broken (`crates/bench/src/mdns.rs`).
+Advertised and Dialed, `bench/runner/nearby.ts`, `bench/nearby.ts`).
 `--host node --venue backend` (or `--host bun`) races the product checks
 against a private local backend, and writes beside its report what the backend ran over each timed
 part: every function's executions, time and documents read and written, from `convex logs --jsonl`
@@ -615,9 +603,7 @@ sorted, 100, then 1,000, rows (docs/spec/principles.yaml, Convex, `crates/bench/
 16, then 160, rows (docs/spec/search/consistency.yaml,
 Staged); `scale search` C3, a mutation inserting rows into a table with no committed row ranks
 each of them in a search of their term, 16, then 160, rows (docs/spec/search/consistency.yaml,
-Staged, `crates/bench/src/scale/search.rs`); and `scale refs` "reach by hosted id", the rows of an
-index on an id field a read by the hosted id of a row adopted from its minted id misses, 16, then
-160, referencing rows (docs/spec/storage/ids.md, Settled, `crates/bench/src/scale/refs.rs`).
+Staged, `crates/bench/src/scale/search.rs`).
 
 The engine's cost laws (`--race scale`) count one operation of the engine the product runs at n and
 10n, in the allocator's blocks and bytes and the engine's own work, each a `gate` line red past its
@@ -681,48 +667,6 @@ overwrites of one row and tombstones), `fields` (row bytes and fields per row up
 `EMBEDDED_SHAPES_SESSION` the session's operations (100,000). Nothing here is a verdict: the
 workload is read by its ratios per 10x, and a shape that fails to finish is the only thing it fails
 on. Wall time means a lock, `lockf /tmp/heavy.lock`; the counters need none.
-
-### The core floor
-
-What each operation of the notes demo costs the core alone, with no platform around it, is
-`bench core` (`crates/bench/src/scale/floor.rs`): the demo's device pack, a deployment played in
-process holding `--n` documents and then ten times as many, and each operation (a cold open of a
-held and of a fresh store, split into store open, pack load and install, the first run to the
-list, and the host's decode of the page; opening a note; a title keystroke; a body keystroke
-through `blocks:edit`; a search; a list page; a remote change applied) run `--rounds` times, first
-on the kernel driven in the bench's thread as a host drives it, then through `crates/host`'s C
-ABI as Swift reaches it. Each row reports wall time to the event the app waits for (median and
-p95) and to idle, allocations and bytes, store lookups and scans (the kernel's), the bytes the
-store's files grew by, the bytes crossing to and from the host, and from `SIGPROF` samples the
-share by leaf (QuickJS, a Rust crate, file IO, the allocator, thread handoffs) and by what the core
-was doing; the overhead table is the C ABI's median less the kernel's. Gate lines on each path fail
-the run when an operation allocates more than twice at `10n` what it does at `n`: opening a note
-(`F1`), the first run of a cold open of a held store (`F2`) and a search (`F3`, whose page holds
-`n / 8` rows where that is under 32). Every open of the kernel takes its own entropy, as a host's does,
-so a reopened store's session mints no page id an earlier session of it holds. One command, from the
-root, after `vp run build:ts` in `packages/embedded`, built as the shipped native libraries
-are (`release-native`, fat LTO) with symbols kept for the samples:
-
-```sh
-node packages/embedded/dist/internal/platform.mjs pack . target/corefloor notes &&
-  CARGO_PROFILE_RELEASE_NATIVE_STRIP=none cargo build -p bench --profile release-native --features device &&
-  lockf /tmp/heavy.lock target/release-native/bench core target/corefloor/notes.pack target/corefloor/run --n 1000 --rounds 30
-```
-
-`--held <k>` counts what the kernel keeps for each note held open (its five watches) at `k` and
-`10k` held, over a store of `--n` documents, on the counting allocator (QuickJS's blocks counted
-only in a `--features device,runtime/heap` build): the live bytes their opening added, and what
-dropping each part of the core in turn frees (`Core::shed`: the fan's last answers and the rest
-of it, each watch's retained result, edits, reads, the readers index, the subscriptions described
-and the scope holding them, the watches, the handlers, the replication driver's parts), the
-store engine's memtables and cache, and the rest, each less the same at none held, a note. One
-`held` line a count, and an `H7` gate line: the bytes a note at `10k` at most twice those at `k`.
-
-`--trace` runs the session at `--n` alone, unsampled, and prints each keystroke's hops as a
-timeline (`crates/bench/src/scale/floor/trace.rs`): on the kernel each `Core::run`; through the
-C ABI `cem_give`, the core thread's pass starting (its first allocation after the performer
-returned), the performer's entry and exit, the caller waking and `cem_frame`; and per turn its
-wall and thread CPU time, instructions retired and cycles.
 
 ### The mobile landing gates
 

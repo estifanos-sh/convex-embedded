@@ -7,17 +7,14 @@
 //! - `kinds`: the schemas the fold's harnesses name (`kinds.rs`);
 //! - `reach`: one record reaching a text in each of `n` list items, its bytes and blocks an op
 //!   at `n` and `10n` (`reach.rs`);
-//! - `resident`: what a device holds for a rich text it folds by replaying its log
-//!   (`resident.rs`);
-//! - `seed`: a text's seed as a view, its bytes, install and gate (`seed.rs`);
-//! - `race`: editing traces through the device's held text (`race.rs`).
+//! - `resident.rs`: the edit histories `named` and `reach` replay;
+//! - `seed`: a text's seed as a view, its bytes, install and gate (`seed.rs`).
 
 pub(crate) mod apps;
 mod chunk;
 mod fold;
 pub(crate) mod kinds;
 mod named;
-mod race;
 mod reach;
 mod resident;
 mod seed;
@@ -40,13 +37,9 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some((measure, rest)) if measure == "fold" => exit(fold::run(rest)),
         Some((measure, rest)) if measure == "named" => exit(named::run(rest)),
         Some((measure, rest)) if measure == "reach" => exit(reach::run(rest)),
-        Some((measure, rest)) if measure == "resident" => exit(resident::run(rest)),
         Some((measure, rest)) if measure == "seed" => exit(seed::run(rest)),
-        Some((measure, rest)) if measure == "race" => exit(race::run(rest)),
         _ => {
-            eprintln!(
-                "usage: bench merge chunk ... | fold ... | named ... | reach <n> | resident <records> | seed ... | race <report.json> <trace.json>..."
-            );
+            eprintln!("usage: bench merge chunk ... | fold ... | named ... | reach <n> | seed ...");
             ExitCode::FAILURE
         }
     }

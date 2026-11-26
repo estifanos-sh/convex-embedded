@@ -22,14 +22,13 @@ Memory is reported, never gated.
 `crates/bench` is one binary, `bench <measure>`, plus a library (in the browser bench build, the
 `lsm` entry points for WebAssembly). Its measures:
 
-| Measure    | What it does                                                                                                                   | Driven by                                                           |
-| ---------- | ------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------- |
-| `scale`    | the quadratics gates and cost laws at n and 10n: store, search, `lsm`, driver, engine, host, rows                              | `node packages/embedded/bench/run.ts --race scale`                  |
-| `merge`    | the chunk core's and the fold's laws, their TypeScript ports' parity, and editing traces through the held text                 | `node packages/embedded/bench/run.ts --race merge`                  |
-| `memory`   | a device's resident and peak bytes per field kind, on the counting allocator                                                   | `packages/embedded/bench/run.ts`                                    |
-| `derive`   | frame bytes, `records.txt` samples, digest fixtures and bytecode for the contract derivations                                  | `tools/contract/contract.ts`                                        |
-| `gate`     | the compatibility gate's engine runner over a stub core                                                                        | `packages/embedded/bench/compat/gate.ts`                            |
-| `endpoint` | the vendored iroh endpoint's cost a frame at n and 10n frames and 8 and 80 links, and interop with stock iroh and `iroh-relay` | `cargo run -p bench --features endpoint --release -- endpoint gate` |
+| Measure    | What it does                                                                                  | Driven by                                           |
+| ---------- | --------------------------------------------------------------------------------------------- | --------------------------------------------------- |
+| `scale`    | the quadratics gates and cost laws at n and 10n: store, search, `lsm`, driver, engine, host   | `node packages/embedded/bench/run.ts --race scale`  |
+| `merge`    | the chunk core's and the fold's laws, their TypeScript ports' parity                          | `node packages/embedded/bench/run.ts --race merge`  |
+| `derive`   | frame bytes, `records.txt` samples, digest fixtures and bytecode for the contract derivations | `tools/contract/contract.ts`                        |
+| `gate`     | the compatibility gate's engine runner over a stub core                                       | `packages/embedded/bench/compat/gate.ts`            |
+| `endpoint` | the stock iroh peers and `iroh-relay` the `nearby` check runs the vendored endpoint against   | `node packages/embedded/bench/run.ts --race nearby` |
 
 Stock iroh, `iroh-relay` and tokio (the `endpoint` feature) appear only here and never reach
 shipped code (the `engines` task). The bench's

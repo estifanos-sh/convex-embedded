@@ -10,17 +10,8 @@
 use std::io::BufRead as _;
 use std::str::FromStr as _;
 
-use host::endpoint::Protocol;
 use iroh::endpoint::presets;
 use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMap, RelayMode, RelayUrl, SecretKey};
-
-/// The runtime every link of the gate speaks (`bench/spoken.ts`, `STOCK`).
-pub(crate) fn protocol() -> Protocol {
-    Protocol {
-        contract: "gate".to_owned(),
-        schema: "0".to_owned(),
-    }
-}
 
 /// The full form of [`protocol`]'s offers, the one a stock peer offers and accepts.
 pub(crate) const ALPN: &[u8] = b"ce/gate/0";

@@ -112,9 +112,6 @@ pub struct Responder {
     reported: BTreeMap<Key, Vec<SocketAddr>>,
     seen: Vec<Seen>,
     sent: Vec<Vec<u8>>,
-    /// The names read and the labels and pointers walked reading them.
-    #[cfg(feature = "bench")]
-    walked: [u64; 2],
 }
 
 impl Responder {
@@ -137,8 +134,6 @@ impl Responder {
             reported: BTreeMap::new(),
             seen: Vec::new(),
             sent: Vec::new(),
-            #[cfg(feature = "bench")]
-            walked: [0; 2],
         }
     }
 
@@ -246,34 +241,12 @@ impl Responder {
         self.sent.drain(..)
     }
 
-    /// The names read and the labels and pointers walked reading them, since it was made.
-    #[cfg(feature = "bench")]
-    #[must_use]
-    pub const fn walked(&self) -> [u64; 2] {
-        self.walked
-    }
-
-    /// The instances, hosts and host addresses held.
-    #[cfg(feature = "bench")]
-    #[must_use]
-    pub fn held(&self) -> [usize; 3] {
-        [
-            self.instances.values().map(BTreeMap::len).sum(),
-            self.hosts.len(),
-            self.hosts.values().map(Vec::len).sum(),
-        ]
-    }
-
     /// Answers a question about the advertisement, or learns from a response that arrived on the
     /// interface `interface` while some key is wanted; any other packet (another service's, one
     /// that does not parse) is dropped where it stops parsing.
     pub fn packet(&mut self, packet: &[u8], interface: u32) {
         let mut reader = Reader::new(packet);
         self.read(&mut reader, interface);
-        #[cfg(feature = "bench")]
-        for (sum, walked) in self.walked.iter_mut().zip(reader.walked) {
-            *sum += walked;
-        }
     }
 
     fn read(&mut self, reader: &mut Reader<'_>, interface: u32) {
@@ -734,18 +707,11 @@ impl<'n> Packet<'n> {
 struct Reader<'p> {
     packet: &'p [u8],
     at: usize,
-    #[cfg(feature = "bench")]
-    walked: [u64; 2],
 }
 
 impl<'p> Reader<'p> {
     const fn new(packet: &'p [u8]) -> Self {
-        Self {
-            packet,
-            at: 0,
-            #[cfg(feature = "bench")]
-            walked: [0; 2],
-        }
+        Self { packet, at: 0 }
     }
 
     fn bytes(&mut self, len: usize) -> Option<&'p [u8]> {
@@ -785,10 +751,6 @@ impl<'p> Reader<'p> {
         let mut end = None;
         let mut pointers = 0;
         loop {
-            #[cfg(feature = "bench")]
-            {
-                self.walked[1] += 1;
-            }
             let len = *self.packet.get(at)?;
             match len & 0xC0 {
                 0x00 if len == 0 => {
@@ -820,10 +782,6 @@ impl<'p> Reader<'p> {
             }
         }
         self.at = end.unwrap_or(at);
-        #[cfg(feature = "bench")]
-        {
-            self.walked[0] += 1;
-        }
         Some(name)
     }
 
@@ -856,10 +814,6 @@ impl<'p> Reader<'p> {
                 .map(|octets| Data::Ip(IpAddr::V6(Ipv6Addr::from(octets)))),
             _ => Some(Data::Other),
         };
-        #[cfg(feature = "bench")]
-        for (sum, walked) in self.walked.iter_mut().zip(inner.walked) {
-            *sum += walked;
-        }
         let data = data?;
         if matches!(data, Data::Ptr(_) | Data::Srv { .. }) && inner.at != start + len {
             return None;

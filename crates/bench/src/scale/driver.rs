@@ -892,23 +892,6 @@ impl Served {
         self.reads.remove(&query);
     }
 
-    /// Each watch whose page carries the row `id` of `table`, with the ids of that table's rows
-    /// its page carries, in order.
-    #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
-    pub(super) fn carrying(&self, table: &str, id: &str) -> Vec<(u64, Vec<String>)> {
-        self.spans
-            .iter()
-            .filter_map(|(query, key)| {
-                let rows = self.pages.get(key)?["changes"]
-                    .as_array()?
-                    .iter()
-                    .filter(|row| row["table"] == table)
-                    .filter_map(|row| row["rowId"].as_str().map(str::to_owned))
-                    .collect::<Vec<_>>();
-                rows.iter().any(|row| row == id).then_some((*query, rows))
-            })
-            .collect()
-    }
     /// Each `rows` subscription of the span `named` and its answer as the span's page now reads.
     #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
     pub(super) fn spanned(
@@ -927,23 +910,6 @@ impl Served {
             answers.push((*query, answer));
         }
         Ok(answers)
-    }
-
-    #[cfg(feature = "device")]
-    /// The `rows` read `query`'s answer once `changed`, what changed in its page, is taken in.
-    pub(super) fn change(&mut self, query: u64, changed: &str) -> Result<String, String> {
-        let changed = serde_json::from_str(changed).map_err(|error| error.to_string())?;
-        let page = self
-            .spans
-            .iter()
-            .find(|(span, _)| *span == query)
-            .and_then(|(_, key)| self.pages.get_mut(key))
-            .ok_or("no page is watched under the query")?;
-        merged(page, &changed);
-        let read = self.reads.get(&query).ok_or("the query reads no rows")?;
-        let answer = fetched(page, read)?;
-        self.fetches += usize::from(carries(&answer));
-        Ok(answer)
     }
 }
 

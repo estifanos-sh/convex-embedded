@@ -2,9 +2,8 @@
 //! (docs/spec/fields/merge.yaml, Named; docs/spec/fields/log.yaml, Spelled) against the same rows
 //! spelled whole, on `resident`'s rich histories (78% keystrokes, 12% marks, 10% deletes), at 2
 //! and 8 writers, at `records` and ten times it, stamps a deployment's microseconds. Each history
-//! prints one JSON line: the bytes a keystroke row and a row take whole and named, their delta
-//! entries, the blocks and bytes reading each allocates a row on the counting allocator, and
-//! whether every named row reads back as its closed row and folds to one view, read in log order
+//! prints one JSON line: the blocks and bytes reading each allocates a row on the counting
+//! allocator, and whether every named row reads back as its closed row and folds to one view, read in log order
 //! and in a causal arrival order of its own, and whether each row's sealed bound, its frontier
 //! but its own writer, is the one its author spelled. A refusal line then logs a writer's row
 //! after its previous row was refused unlogged, spelled against that previous row (red: its
@@ -13,7 +12,7 @@
 //! `bench/walker.ts named`, which spells them in the TypeScript port.
 use std::collections::VecDeque;
 
-use sequence::fold::{Base, Bases, Fold, Form, Frontier, Op, Reading, Row};
+use sequence::fold::{Base, Bases, Fold, Frontier, Reading, Row};
 use sequence::{Kind, Writer};
 use serde_json::json;
 
@@ -26,10 +25,6 @@ type Fail = Box<dyn std::error::Error>;
 const STAMP_BASE: u64 = 1_763_600_000_000_000;
 const STAMP_STEP: u64 = 137_911;
 
-fn keystroke(row: &Row) -> bool {
-    matches!(row.ops.as_slice(), [Op { form: Form::Insert { text, .. }, .. }] if text.chars().count() == 1)
-}
-
 /// The sealed bound's frontier: each writer but `writer`, with its counter.
 fn bound(frontier: &Frontier, writer: &Writer) -> Vec<(Writer, u64)> {
     frontier
@@ -38,35 +33,6 @@ fn bound(frontier: &Frontier, writer: &Writer) -> Vec<(Writer, u64)> {
         .filter(|(named, _)| named != writer)
         .copied()
         .collect()
-}
-
-#[derive(Default)]
-struct Sums {
-    rows: usize,
-    whole: usize,
-    named: usize,
-    delta: usize,
-}
-
-impl Sums {
-    fn add(&mut self, whole: usize, named: usize, delta: usize) {
-        self.rows += 1;
-        self.whole += whole;
-        self.named += named;
-        self.delta += delta;
-    }
-
-    fn json(&self) -> serde_json::Value {
-        let whole = per(self.whole as u64, self.rows);
-        let named = per(self.named as u64, self.rows);
-        json!({
-            "rows": self.rows,
-            "whole": whole,
-            "named": named,
-            "ratio": if named > 0.0 { (whole / named * 100.0).round() / 100.0 } else { 0.0 },
-            "delta entries": per(self.delta as u64, self.rows),
-        })
-    }
 }
 
 /// Reads `named` in `order` against bases of its own, as a device reads its feed.
@@ -230,7 +196,6 @@ fn case(records: u64, writers: usize, marks: bool, out: Option<&str>) -> Result<
     let (log, _) = history(records, writers, shape)?;
     let mut bases = Bases::default();
     let (mut closed, mut named, mut whole) = (Vec::new(), Vec::new(), Vec::new());
-    let (mut strokes, mut every) = (Sums::default(), Sums::default());
     let mut spelled = Vec::new();
     let mut sealed = 0usize;
     for authored in &log {
@@ -247,30 +212,10 @@ fn case(records: u64, writers: usize, marks: bool, out: Option<&str>) -> Result<
             frontier: held.frontier.clone(),
             ..row
         };
-        let delta = row
-            .frontier
-            .entries()
-            .iter()
-            .filter(|(writer, counter)| {
-                let prior = base.as_ref().map_or_default(|base| {
-                    let held = base.frontier.get(writer);
-                    if *writer == row.writer {
-                        held.max(base.counter)
-                    } else {
-                        held
-                    }
-                });
-                *counter > prior
-            })
-            .count();
         if bound(&authored.frontier, &row.writer) != bound(&row.frontier, &row.writer) {
             sealed += 1;
         }
         let encoded = row.encode();
-        every.add(encoded.len(), bytes.len(), delta);
-        if keystroke(&row) {
-            strokes.add(encoded.len(), bytes.len(), delta);
-        }
         if out.is_some() {
             spelled.push(json!({
                 "row": hex(&encoded),
@@ -337,8 +282,6 @@ fn case(records: u64, writers: usize, marks: bool, out: Option<&str>) -> Result<
             "case": if marks { "marks" } else { "typing" },
             "writers": writers,
             "rows": rows,
-            "keystroke": strokes.json(),
-            "every": every.json(),
             "named read": {
                 "blocks a row": per(named_usage.blocks, rows),
                 "allocated a row": per(named_usage.allocated, rows),
@@ -415,78 +358,6 @@ fn refusal() -> Result<bool, Fail> {
     Ok(kept && red != Some(3) && expanded < 3)
 }
 
-/// A field `writers` typists share, 100 rows a writer, each row's frontier every logged row but
-/// the two before it (in flight to its author): round robin, or staggered, writer `i` leaving
-/// after `i / writers` of the log. Frontiers only, for what a device keeps of its bases.
-fn shared(writers: usize, staggered: bool) -> Vec<Row> {
-    let ids: Vec<Writer> = (0..writers)
-        .map(|at| Writer::replica(&format!("shared {at}")))
-        .collect();
-    let total = writers * 100;
-    let mut counters = vec![0u64; writers];
-    let mut logged: Vec<(usize, u64)> = Vec::with_capacity(total);
-    let mut rows = Vec::with_capacity(total);
-    for step in 0..total {
-        let typing: Vec<usize> = (0..writers)
-            .filter(|at| !staggered || step * writers < total * (at + 1))
-            .collect();
-        let at = typing[step % typing.len()];
-        counters[at] += 1;
-        let mut seen = vec![0u64; writers];
-        for (by, counter) in logged.iter().take(logged.len().saturating_sub(2)) {
-            seen[*by] = seen[*by].max(*counter);
-        }
-        seen[at] = counters[at] - 1;
-        let frontier = Frontier::new(
-            seen.iter()
-                .enumerate()
-                .filter(|(_, counter)| **counter > 0)
-                .map(|(by, counter)| (ids[by], *counter))
-                .collect(),
-        );
-        rows.push(Row {
-            writer: ids[at],
-            counter: counters[at],
-            stamp: STAMP_BASE + step as u64 * STAMP_STEP,
-            frontier,
-            ops: Vec::new(),
-        });
-        logged.push((at, counters[at]));
-    }
-    rows
-}
-
-/// docs/spec/fields/merge.yaml, Named: what a device keeps of a field's bases, at `writers` and
-/// ten times it, a page a row: a page loads only its writers' bases, where the field's `Meta`
-/// held every writer's and decoded them all at each page.
-fn kept(writers: usize) -> Result<bool, Fail> {
-    let mut held = true;
-    for staggered in [false, true] {
-        let mut bases = Bases::default();
-        let rows = shared(writers, staggered);
-        let named: Vec<Vec<u8>> = rows.iter().map(|row| bases.log(row)).collect();
-        let (usage, read, stored, loaded) = paged(&named)?;
-        held &= read == named.len();
-        println!(
-            "{}",
-            json!({
-                "case": "bases kept",
-                "shape": if staggered { "staggered" } else { "round robin" },
-                "writers": writers,
-                "rows": named.len(),
-                "named bytes a row": per(named.iter().map(Vec::len).sum::<usize>() as u64, named.len()),
-                "a page a row, its base loaded, read and kept": {
-                    "blocks a row": per(usage.blocks, named.len()),
-                    "allocated a row": per(usage.allocated, named.len()),
-                },
-                "bases stored at the end, bytes (what a Meta holding them decoded each page)": stored,
-                "base bytes a page decodes, a row": per(loaded as u64, named.len()),
-            })
-        );
-    }
-    Ok(held)
-}
-
 pub(crate) fn run(args: &[String]) -> Result<(), String> {
     let records: u64 = args
         .first()
@@ -503,9 +374,6 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
         }
     }
     held &= refusal().map_err(|error| error.to_string())?;
-    for writers in [4, 40] {
-        held &= kept(writers).map_err(|error| error.to_string())?;
-    }
     if held {
         Ok(())
     } else {

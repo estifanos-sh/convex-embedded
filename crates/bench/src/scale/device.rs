@@ -1741,28 +1741,6 @@ fn fan_laws(pack: &str, dir: &Path) -> Result<bool, String> {
     Ok(pass)
 }
 
-/// `fan <pack> [dir]`: the watch fan gates alone (`fan_laws`).
-pub(crate) fn fan(args: &[String]) -> ExitCode {
-    let Some(pack) = args.first() else {
-        eprintln!("usage: bench scale fan <pack> [dir]");
-        return ExitCode::FAILURE;
-    };
-    let dir = args.get(1).map_or_else(
-        || std::env::temp_dir().join("fan-scale"),
-        std::path::PathBuf::from,
-    );
-    let measured = fan_laws(pack, &dir);
-    std::fs::remove_dir_all(&dir).ok();
-    match measured {
-        Ok(true) => ExitCode::SUCCESS,
-        Ok(false) => ExitCode::FAILURE,
-        Err(error) => {
-            eprintln!("fan: {error}");
-            ExitCode::FAILURE
-        }
-    }
-}
-
 pub(super) fn remote_options(root: &str) -> Result<binding::RemoteOptions, String> {
     let (folder, file) = pack::Folder::of(root).map_err(|error| error.to_string())?;
     let pack = pack::Installed::open(std::rc::Rc::new(folder), &file, &runtime::ENGINE)

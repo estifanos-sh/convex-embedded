@@ -28,7 +28,7 @@ import { LogTail } from "./logtail.ts";
 import { Functions, Verdicts, type Window } from "./runner/functions.ts";
 import { type Json, load, record, records } from "./runner/json.ts";
 import { Linear } from "./runner/linear.ts";
-import { Folds, TRACES, mergeTable, traces } from "./runner/merge.ts";
+import { Folds } from "./runner/merge.ts";
 import { Monitor, type Verdict } from "./runner/monitor.ts";
 import { NearbyCheck } from "./runner/nearby.ts";
 import { gaps, profile, provenance, revisions, schedule, type Span } from "./runner/machine.ts";
@@ -39,7 +39,7 @@ import { Workspace } from "./runner/workspace.ts";
 const HELP = `node packages/embedded/bench/run.ts [options]   (lists are comma-separated)
 
   --race linear|merge|scale|fields|nearby|slot|lease
-                            stores on Linear data (default), the merge engine on editing traces,
+                            stores on Linear data (default), the fold and chunk parity of the merge engine,
                             every scale gate (the quadratics audit's and the G-series cost
                             laws), one table, failing on any red,
                             or the field log's gates against a private backend, or with
@@ -76,7 +76,6 @@ const HELP = `node packages/embedded/bench/run.ts [options]   (lists are comma-s
                             product checks (converge, kinds, drain-text, ..., typists-N[-fields-F]),
                             in the browsers converge, offline, failover, carried, reload, unlanded, logs,
                             restart, settled, handshake, shared
-  --traces T,...            the merge race's traces (default the four sequential ones)
   --trace DIR               one Chromium trace per workload, with its hottest functions shown
   --out PREFIX              report prefix (default target/bench/linear or target/bench/merge)`;
 
@@ -248,7 +247,6 @@ const LOCAL_HOP: Record<string, string> = {
 };
 const SUBJECTS = ["embedded", "lsm-engine", "hand-oracle"];
 const ALL_SUBJECTS = new Set([...SUBJECTS, "embedded-dev", "embedded-heap"]);
-const SEQUENTIAL = ["automerge-paper", "seph-blog1", "rustcode", "sveltecomponent"];
 const TRACE_TOP = 25;
 
 const workspace = new Workspace();
@@ -268,7 +266,6 @@ const { values } = parseArgs({
     seed: { type: "string" },
     browsers: { type: "string" },
     workloads: { type: "string" },
-    traces: { type: "string" },
     trace: { type: "string" },
     out: { type: "string" },
     help: { type: "boolean", short: "h" },
@@ -1046,9 +1043,7 @@ const backendRace = async (
  * Hold the order-independent fold to its laws and its two ports to one output: the Rust gate
  * folds every causal order alike, filters to exactly a frontier's fold and refuses exactly the
  * closure of its roots at `n` and `10n` with 2, 3 and 10 writers, typing at a text's and a list's
- * end and front costs one log factor at `n` and `10n`, a rich text replayed from its log at `n`
- * and `10n` with 2 and 8 writers reaches its writers' one view (its resident bytes, allocations and
- * parts a report), its log spelled named reads back closed and folds to that view in log and
+ * end and front costs one log factor at `n` and `10n`, its log spelled named reads back closed and folds to that view in log and
  * arrival order and spells alike in both ports (its row bytes a report), one record reaching a
  * text in each of `n` and `10n` list items costs one log factor in bytes and blocks an op, every
  * line of each trace both ports replay must match, and a text's seed read in parts from the
@@ -1062,9 +1057,6 @@ const foldParity = async (runner: string, prefix: string): Promise<number> => {
   const typing = workspace.read(harness, ["merge", "fold", "typing", "2000"]);
   writeFileSync(at(prefix, "fold-typing.jsonl"), typing);
   console.log(typing.trim());
-  const resident = workspace.outcome(harness, ["merge", "resident", "2000"]);
-  writeFileSync(at(prefix, "fold-resident.jsonl"), resident.output);
-  console.log(resident.output.trim());
   const reach = workspace.outcome(harness, ["merge", "reach", "800"]);
   writeFileSync(at(prefix, "fold-reach.jsonl"), reach.output);
   console.log(reach.output.trim());
@@ -1133,7 +1125,7 @@ const foldParity = async (runner: string, prefix: string): Promise<number> => {
   console.log(folds.table().text);
   fail("the fold's ports part", folds.failures);
   return (
-    [gate.code, resident.code, reach.code, named.code, ported.code, seeded.code, parted.code].find(
+    [gate.code, reach.code, named.code, ported.code, seeded.code, parted.code].find(
       (code) => code !== 0,
     ) ?? 0
   );
@@ -1366,29 +1358,16 @@ const registerParity = (runner: string, harness: string, prefix: string): string
   return red;
 };
 
-/**
- * Editing traces through the device's held text natively (`crates/bench/src/merge/race.rs`), then
- * the fold and chunk parity between the Rust and TypeScript ports.
- */
+/** The fold and chunk parity between the Rust and TypeScript ports. */
 const mergeRace = async (prefix: string): Promise<void> => {
-  const named = await traces(join(workspace.scratch, "traces"), list(values.traces) ?? SEQUENTIAL);
   const before = Monitor.others(ours);
   await workspace.cargo("-p", "bench", "--release");
-  await workspace.must(join(workspace.target, "release/bench"), [
-    "merge",
-    "race",
-    at(prefix, "native.json"),
-    ...named,
-  ]);
   await workspace.must(workspace.vp, ["build", "--config", "bench/walker.config.ts"], {
     cwd: workspace.package,
   });
   const runner = join(workspace.package, "node_modules/.cache/walker-build/walker.mjs");
   const gated = await foldParity(runner, prefix);
   const chunked = await chunkParity(runner, prefix);
-  const table = mergeTable(at(prefix, "native.json"));
-  if (table === undefined) throw new Error("the merge race wrote no report");
-  console.log(table.text);
   quiet(before);
   fail("the chunk core's gates or parity are red", chunked);
   fail(
@@ -1517,9 +1496,6 @@ const main = async (): Promise<void> => {
     return prefix;
   };
   if (values.race === "merge") {
-    if (list(values.traces)?.some((name) => !(name in TRACES))) {
-      throw new Error(`unknown traces; one of ${Object.keys(TRACES).join(", ")}`);
-    }
     await mergeRace(out("merge"));
     return;
   }

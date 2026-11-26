@@ -13,7 +13,7 @@ use sequence::{Kind, Writer};
 use storage::{Cursor, MergeFieldDef, MergeFieldKind, Tail, TailRow, Value};
 use value::Object;
 
-use super::fold::{BODY, Device, KINDS, NOTES, Sent, stamped};
+use super::fold::{Device, KINDS, Sent, stamped};
 use crate::HEAP;
 
 pub(super) type Failed = storage::StorageError;
@@ -344,21 +344,6 @@ pub(super) struct Edited {
     kind: Kind,
     pub(super) start: fn(usize) -> Value,
     pub(super) next: fn(&mut Value, usize),
-}
-
-pub(super) fn text() -> Edited {
-    Edited {
-        name: "",
-        table: NOTES,
-        field: BODY,
-        kind: Kind::Text,
-        start: |chars| Value::String("a".repeat(chars)),
-        next: |value, at| {
-            if let Value::String(text) = value {
-                *text = typed(text, usize::midpoint(text.chars().count(), at));
-            }
-        },
-    }
 }
 
 /// The kinds the field log keeps, each rewritten in place at a fixed size: lists whose items hold

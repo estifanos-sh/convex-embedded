@@ -59,8 +59,8 @@ use held::{
     carried, crowded, deepest, heldout, nested, object, outnamed, restored, retirings, tombstone,
     unheld, waited, woken,
 };
-use sweeps::{gate, grown, seed_floors, seed_lag, snapshots, swept_one, unwritten};
-use traces::{drain, replay, seatings, shifted, trace, typing, writes};
+use sweeps::{gate, grown, unwritten};
+use traces::{drain, replay, seatings, shifted, trace, typing};
 
 type Fail = Box<dyn std::error::Error>;
 
@@ -3375,7 +3375,6 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
         Some((command, rest)) if command == "outnamed" => outnamed(rest.first()),
         Some((command, _)) if command == "deepest" => deepest(),
         Some((command, rest)) if command == "typing" => typing(rest),
-        Some((command, rest)) if command == "write" => writes(rest),
         Some((command, _)) if command == "laws" => laws::run(),
         Some((command, rest)) if command == "dependents" => dependents(rest.first()),
         Some((command, rest)) if command == "unwritten" => unwritten(rest.first()),
@@ -3386,17 +3385,13 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
         Some((command, rest)) if command == "crossed" => crossed(rest.first()),
         Some((command, rest)) if command == "marks" => marks::run(rest.first()),
         Some((command, rest)) if command == "trace" => trace(rest),
-        Some((command, rest)) if command == "sweep" => swept_one(rest),
-        Some((command, rest)) if command == "seed" => seed_floors(rest),
-        Some((command, rest)) if command == "snapshot" => snapshots(rest),
-        Some((command, rest)) if command == "lag" => seed_lag(rest),
         Some((command, rest)) if command == "replay" => rest.iter().try_fold(true, |agreed, path| {
             for line in replay(path)? {
                 println!("{path} {line}");
             }
             Ok(agreed)
         }),
-        _ => Err("usage: bench merge fold gate <steps> <writers>... | deepest | typing <n> | write <bytes>... | laws | dependents [out.json] | unwritten [out.json] | cleared [out.json] | emptied [out.json] | enclosed [out.json] | inverted [out.json] | crossed [out.json] | marks [out.json] | outnamed [out.json] | sweep <writers> <seed> <form>... [out.json] | trace <seed> <steps> <writers> <out.json> [purged|cycles|seeded|grouped|reopened] | seed <writers>... | snapshot <n> | lag <writers>... | replay <trace.json>...".into()),
+        _ => Err("usage: bench merge fold gate <steps> <writers>... | deepest | typing <n> | laws | dependents [out.json] | unwritten [out.json] | cleared [out.json] | emptied [out.json] | enclosed [out.json] | inverted [out.json] | crossed [out.json] | marks [out.json] | outnamed [out.json] | trace <seed> <steps> <writers> <out.json> [purged|cycles|seeded|grouped|reopened] | replay <trace.json>...".into()),
     };
     match result {
         Ok(true) => Ok(()),

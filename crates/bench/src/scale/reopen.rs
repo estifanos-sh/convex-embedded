@@ -49,7 +49,7 @@ use super::scheduled::args;
 enum Seen {
     Settle(u32, bool),
     Publish { watch: u32, at: i64, failed: bool },
-    Landed(i64),
+    Landed,
 }
 
 struct Turned {
@@ -94,7 +94,7 @@ fn turn(
                         failed,
                     }));
                 }
-                CoreEffect::Landed { at } => seen.push(Seen::Landed(at)),
+                CoreEffect::Landed { .. } => seen.push(Seen::Landed),
                 _ => {}
             }
         }
@@ -828,7 +828,7 @@ fn sequence(pack: &str, dir: &Path, n: u32) -> Result<u64, String> {
         .iter()
         .filter_map(|seen| match seen {
             Seen::Publish { at, .. } => Some(*at),
-            Seen::Settle(..) | Seen::Landed(_) => None,
+            Seen::Settle(..) | Seen::Landed => None,
         })
         .max()
         .ok_or("the watch never published")?;
@@ -1303,91 +1303,4 @@ pub(super) fn run(pack: &str, dir: &Path) -> Result<bool, String> {
     pass &= small.1 && large.1 && served;
     pass &= owed_gate(pack, dir, n)?;
     Ok(pass)
-}
-
-/// docs/spec/fields/base.yaml, Landed: `WRITES` declared writes of a note's text, each naming the
-/// landing its host last heard, half before the store instance ends under the core and half after
-/// it reopened. Answers whether every write after the first named a landing past the one the write
-/// before it named: each commit files a row, so a host that heard no later landing names a
-/// landing short of the rows its watch showed it. Prints the writes that did not.
-pub(super) fn landed(path: &Path, pack: &str) -> Result<bool, String> {
-    const WRITES: usize = 8;
-    let mut driven = Driven::open(pack, path)?;
-    let note = driven.note()?;
-    let mut seen = Vec::new();
-    idle(
-        &mut driven,
-        vec![watch(1, "notes:whole", &id(note.clone()), false)],
-        &mut seen,
-    )?;
-    let mut named = Vec::with_capacity(WRITES);
-    for at in 0..WRITES {
-        if at == WRITES / 2 {
-            driven.core.crash();
-            idle(&mut driven, Vec::new(), &mut seen)?;
-        }
-        let token = seen
-            .iter()
-            .rev()
-            .find_map(|seen| match seen {
-                Seen::Landed(at) => Some(*at),
-                _ => None,
-            })
-            .or(driven.landed);
-        let mut args = Object::new();
-        args.insert("id", note.clone());
-        args.insert("title", Value::String(format!("title {at}")));
-        let mut asked = request(CallKind::Mutation, "notes:retitle", &Value::Object(args));
-        asked.landed = token;
-        let call = driven.next_call();
-        idle(
-            &mut driven,
-            vec![CoreInput::Call {
-                call,
-                request: asked,
-            }],
-            &mut seen,
-        )?;
-        if !seen
-            .iter()
-            .any(|seen| matches!(seen, Seen::Settle(settled, _) if *settled == call))
-        {
-            return Err(format!("write {at} did not settle"));
-        }
-        named.push(token.unwrap_or(0));
-    }
-    let stale = named
-        .windows(2)
-        .filter(|pair| pair.last() <= pair.first())
-        .count();
-    let named: Vec<String> = named.iter().map(ToString::to_string).collect();
-    println!(
-        "based: reopened: {WRITES} writes, a reopen after {}: {stale} named no landing past the \
-         write's before it; named {}",
-        WRITES / 2,
-        named.join(", "),
-    );
-    Ok(stale == 0)
-}
-
-/// The reopen checks alone: `reopen <pack> [dir]`.
-pub(super) fn run_alone(args: &[String]) -> std::process::ExitCode {
-    let Some(pack) = args.first() else {
-        eprintln!("usage: bench scale reopen <pack> [dir]");
-        return std::process::ExitCode::FAILURE;
-    };
-    let dir = args.get(1).map_or_else(
-        || std::env::temp_dir().join("reopen-scale"),
-        std::path::PathBuf::from,
-    );
-    let ran = run(pack, &dir);
-    std::fs::remove_dir_all(&dir).ok();
-    match ran {
-        Ok(true) => std::process::ExitCode::SUCCESS,
-        Ok(false) => std::process::ExitCode::FAILURE,
-        Err(error) => {
-            eprintln!("reopen: {error}");
-            std::process::ExitCode::FAILURE
-        }
-    }
 }

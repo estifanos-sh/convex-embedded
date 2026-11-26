@@ -169,12 +169,6 @@ impl Core {
 
     #[cfg(feature = "bench")]
     #[must_use]
-    pub fn store_held(&self) -> u64 {
-        self.store.maintenance().held().unwrap_or(0)
-    }
-
-    #[cfg(feature = "bench")]
-    #[must_use]
     pub fn store_parts(&self) -> [u64; 5] {
         self.store.maintenance().held_parts().unwrap_or_default()
     }

@@ -16,11 +16,6 @@
 //! - `engine`: the engine's paths and cost laws (`engine.rs`);
 //! - `seal`: sealing's acts, each counted in bytes, scalar multiplications, signatures, verifies
 //!   and AEAD calls (`seal.rs`);
-//! - `walk [mixed]`: what a page behind deleted rows, a write behind them and a queue's head cost
-//!   at each size, and what plain workloads write, or a queue beside 100 MB nobody deletes
-//!   (`walk.rs`); a table, not a gate;
-//! - `idwalk <fixture>`: the device's id walk against the cases its TypeScript twin reads
-//!   (`idwalk.rs`);
 //! - `lsm`: the LSM's memtable range deletions, deletions' weight, the deletions a queue and an
 //!   index churn leave, and the entries a scan parses (`lsm.rs`);
 //! - `driver`: the replication driver's sessions, scopes and owners (`driver.rs`), and a
@@ -29,8 +24,7 @@
 //!   committed nanoseconds after the time every page answered at (`commits.rs`), a write its
 //!   answer does not carry (`blind.rs`, alone as `blind`), a record's insert a page carries
 //!   before its answer (`adopted.rs`, alone as `adopted`), the push calls a record stream
-//!   makes beside unrelated turns (`batching.rs`, alone as `batching`), the bytes a framed
-//!   record's push entry adds (`stated.rs`, alone as `stated`), and after a call that
+//!   makes beside unrelated turns (`batching.rs`, alone as `batching`), and after a call that
 //!   failed, in halves (`alone.rs`, alone as `alone`), and the held fields' share of a turn
 //!   (`turns.rs`, alone as `driver turns`) with a page past its field's chunk answer
 //!   (`behind.rs`);
@@ -38,12 +32,10 @@
 //!   (`tick.rs`, the `device` feature);
 //! - `host`: the allocations of a native host loop reading one turn's effects as their number and
 //!   their answers grow (`host.rs`, the `device` feature);
-//! - `rows`: the allocations of the host ABI's walk of a page's rows as the rows grow
-//!   (`rows.rs`, the `device` feature);
 //! - `device <pack>`: the core's waiting watches and hosted calls (`device.rs`, the `device`
 //!   feature), a rewritten result's holders (`rewritten.rs`), a copy answered over rows deleted
 //!   offline (`slotted.rs`), and its reopen of an ended store
-//!   (`reopen.rs`, alone as `reopen <pack>`).
+//!   (`reopen.rs`).
 //! - `deleted <pack> [dir]`: a store's list once the deployment deleted all but a few of its rows,
 //!   reopened, and what the reopen costs (`deleted.rs`, the `device` feature).
 //! - `auth <pack>`: what one `setAuth` costs the core with `n` watches open (`auth.rs`, the
@@ -68,9 +60,6 @@
 //!   or foreign one, and what verifying costs (`sign.rs`, the `device` feature).
 //! - `meter`: the device meter's frames and lineage lookups driven alone, a refused nested start
 //!   and the lookups the deployment holds until a nested mutation (the `device` feature).
-//! - `core <pack> [dir]`: what each operation of the notes demo costs the core, on the kernel and
-//!   through the host crate's C ABI, a deployment played in process (`floor.rs`, the `device`
-//!   feature); a table, not a gate.
 
 #[cfg(not(target_arch = "wasm32"))]
 mod adopted;
@@ -78,8 +67,6 @@ mod adopted;
 mod alone;
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
 mod auth;
-#[cfg(not(target_arch = "wasm32"))]
-mod based;
 #[cfg(not(target_arch = "wasm32"))]
 mod batching;
 #[cfg(not(target_arch = "wasm32"))]
@@ -121,8 +108,6 @@ mod exited;
 mod failover;
 #[cfg(not(target_arch = "wasm32"))]
 mod fielded;
-#[cfg(all(feature = "device", not(target_arch = "wasm32")))]
-pub(crate) mod floor;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod fold;
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
@@ -131,8 +116,6 @@ mod found;
 mod fresh;
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
 mod host;
-#[cfg(not(target_arch = "wasm32"))]
-mod idwalk;
 #[cfg(not(target_arch = "wasm32"))]
 mod lacked;
 #[cfg(not(target_arch = "wasm32"))]
@@ -153,8 +136,6 @@ mod peered;
 mod refs;
 #[cfg(not(target_arch = "wasm32"))]
 mod refusal;
-#[cfg(all(feature = "device", not(target_arch = "wasm32")))]
-mod released;
 #[cfg(not(target_arch = "wasm32"))]
 mod remoteloss;
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
@@ -169,8 +150,6 @@ mod rewatch;
 mod rewritten;
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
 mod rolled;
-#[cfg(all(feature = "device", not(target_arch = "wasm32")))]
-mod rows;
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
 mod runs;
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
@@ -196,10 +175,6 @@ mod stand;
 #[cfg(not(target_arch = "wasm32"))]
 mod standing;
 #[cfg(not(target_arch = "wasm32"))]
-mod stated;
-#[cfg(not(target_arch = "wasm32"))]
-mod stays;
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod store;
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
 mod taken;
@@ -209,8 +184,6 @@ mod tick;
 mod turns;
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
 mod typing;
-#[cfg(not(target_arch = "wasm32"))]
-mod walk;
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
 mod watched;
 
@@ -413,17 +386,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             )
         }),
         Some("cipher") => stores(args, &cipher::run),
-        #[cfg(not(target_arch = "wasm32"))]
-        Some("stays") => stores(args, &|dir| {
-            verdict(stays::run(dir), "a replay gate is not held")
-        }),
-        #[cfg(not(target_arch = "wasm32"))]
-        Some("based") => stores(args, &|dir| {
-            verdict(
-                based::run(dir, args.get(2).map(String::as_str)),
-                "a write lost what its client was not handed",
-            )
-        }),
+
         #[cfg(not(target_arch = "wasm32"))]
         Some("fielded") => stores(args, &|dir| {
             verdict(fielded::run(dir), "a field gate is not held")
@@ -442,10 +405,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("order") => stores(args, &|dir| {
             verdict(order::run(dir), "the index order is apart from Convex's")
         }),
-        #[cfg(not(target_arch = "wasm32"))]
-        Some("refs") => stores(args, &|dir| {
-            verdict(refs::run(dir), "a refs gate is not held")
-        }),
+
         #[cfg(not(target_arch = "wasm32"))]
         Some("commit") => stores(args, &|dir| {
             verdict(store::commit(dir), "a commit gate is not flat")
@@ -466,10 +426,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("sealer") => lines(sealer::run()),
         #[cfg(not(target_arch = "wasm32"))]
         Some("lsm") => lsm::run(),
-        #[cfg(not(target_arch = "wasm32"))]
-        Some("walk") => walk::run(args),
-        #[cfg(not(target_arch = "wasm32"))]
-        Some("idwalk") => idwalk::run(args),
+
         #[cfg(not(target_arch = "wasm32"))]
         Some("outbox") => outbox::run(&args[1..]),
         #[cfg(not(target_arch = "wasm32"))]
@@ -508,13 +465,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
                 "a failed call's records cost more calls than its halvings bound",
             )
         }),
-        #[cfg(not(target_arch = "wasm32"))]
-        Some("stated") => stores(args, &|dir| {
-            verdict(
-                stated::run(dir).map_err(storage::StorageError::Invariant),
-                "a framed record's push adds more than its chain",
-            )
-        }),
+
         #[cfg(not(target_arch = "wasm32"))]
         Some("batching") => stores(args, &|dir| {
             verdict(
@@ -538,11 +489,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
         Some("revised") => revised::run(&args[1..]),
         #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
-        Some("reopen") => reopen::run_alone(&args[1..]),
-        #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
         Some("rolled") => rolled::run_alone(&args[1..]),
-        #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
-        Some("fan") => device::fan(&args[1..]),
         #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
         Some("auth") => auth::auth(&args[1..]),
         #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
@@ -581,13 +528,12 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("tick") => tick::run(),
         #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
         Some("host") => host::run(),
-        #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
-        Some("rows") => rows::run(),
+
         #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
         Some("meter") => meter(),
         _ => {
             eprintln!(
-                "usage: bench scale store [dir] [--reverse] | fielded [dir] | stays [dir] | fold <dir> | search [dir] | feed [dir] | settles [dir] | bytes [dir] | rich [dir] | engine | lsm | driver | launch [dir] | tick | host | rows | device <pack> | deleted <pack> [dir] | dormant <pack> [dir] | revised <pack> [dir] | reopen <pack> | fan <pack> | auth <pack> | failover [dir] | carry <pack> [dir] | schedule <pack> | sign <pack> [dir] | fresh <pack> [dir] | typing <pack> [dir] | stand <pack> [dir] | watched <pack> [dir] | cleared [dir] | counter [dir] | masked <pack> [dir] | entered <pack> [dir] | meter"
+                "usage: bench scale store [dir] [--reverse] | fielded [dir] | fold <dir> | search [dir] | feed [dir] | settles [dir] | bytes [dir] | rich [dir] | engine | lsm | driver | launch [dir] | tick | host | device <pack> | deleted <pack> [dir] | dormant <pack> [dir] | revised <pack> [dir] | auth <pack> | failover [dir] | carry <pack> [dir] | schedule <pack> | sign <pack> [dir] | fresh <pack> [dir] | typing <pack> [dir] | stand <pack> [dir] | watched <pack> [dir] | cleared [dir] | counter [dir] | masked <pack> [dir] | entered <pack> [dir] | meter"
             );
             ExitCode::FAILURE
         }

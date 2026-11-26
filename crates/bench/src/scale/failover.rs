@@ -4,8 +4,7 @@
 //! carrying what its page has not settled. Counted from the fence until every worker acknowledged
 //! its answers: the inputs the hosts hand the core, its effects by kind, the fates it judged by
 //! kind, the receipts left, and the allocations. The replayed calls run with no pack installed, so
-//! each settles at once as refused: the mutations' own runs are the runner's
-//! (`walker failover` counts them), and the core's part is the judging, the keeping and the sweep.
+//! each settles at once as refused: the core's part is the judging, the keeping and the sweep.
 //!
 //! Then the walk: a deposed leader's late frames, two leaders racing one lock release, a page that
 //! closes mid-replay or as it attaches, a page that arrives during the handoff, a call and its

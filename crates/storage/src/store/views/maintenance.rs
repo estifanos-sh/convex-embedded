@@ -61,14 +61,6 @@ impl Maintenance<'_> {
         })
     }
 
-    /// Bytes the engine holds in memory: its memtables and its block cache, each within its
-    /// budget, and its segments' tables. What the store holds beside them is what grows with the
-    /// work it holds.
-    #[cfg(feature = "bench")]
-    pub fn held(&self) -> Result<u64, StorageError> {
-        Ok(self.store.driver.held()?.iter().sum())
-    }
-
     #[cfg(feature = "bench")]
     pub fn held_parts(&self) -> Result<[u64; 5], StorageError> {
         let [memtables, cache, tables] = self.store.driver.held()?;

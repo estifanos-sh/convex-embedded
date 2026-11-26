@@ -116,8 +116,7 @@ late transfer) is refused as closed rather than reaching another store.
 `endpoint` (the feature both ABIs and the Node addon enable) runs the sans-I/O endpoint of
 `crates/endpoint` on the loop: `net.rs` holds the UDP socket and the relay's TCP socket on the
 loop's poll, and the endpoint carries the relay's WebSocket over that byte stream itself, with TLS
-through rustls for `https`. QUIC's loss and idle deadline is the loop's one timer. The bench's
-`endpoint gate` counts it against stock iroh and `iroh-relay`, run locally.
+through rustls for `https`. QUIC's loss and idle deadline is the loop's one timer.
 
 A socket's read buffer is sized by what its peer may send: the UDP socket's one datagram of the
 `max_udp_payload_size` the endpoint advertises free before each read, in one buffer that makes
@@ -157,8 +156,7 @@ when bytes had already gone into it.
 - Every ABI entry point copies its input bytes once into the core's queue; the performer decodes
   only the effects the loop answers itself, and copies the platform's effects once into their own
   reply, the rest compacted in place.
-- `cem_rows_walk` reads rows in place: its allocations scale with the page, not the rows (the
-  bench's `scale rows` gate).
+- `cem_rows_walk` reads rows in place: its allocations scale with the page, not the rows.
 - JNI chunk reads reuse the caller's direct buffer when it fits.
 
 ## Further reading

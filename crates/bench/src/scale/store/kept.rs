@@ -5,8 +5,8 @@ use crate::fixture::fresh;
 use std::path::Path;
 use storage::{
     ColumnDef, EmbeddedStore, FileStoreInput, IndexDef, Rejection, RemoteRowTarget,
-    RemoteSettlementOutcome, RunEffects, RunFinish, RunPush, RunStart, RunWrite, StorageError,
-    StoreSchema, TableDef, TablePlacement, Value,
+    RemoteSettlementOutcome, RunEffects, RunFinish, RunWrite, StorageError, StoreSchema, TableDef,
+    TablePlacement, Value,
 };
 use value::Object;
 
@@ -606,85 +606,6 @@ pub(in super::super) fn revived(dir: &Path, held: usize) -> Result<u64, StorageE
     let rows = u64::try_from(store.doc().count().read(DRAFTS)?).unwrap_or_default();
     store.close()?;
     Ok(rows)
-}
-
-pub(in super::super) struct Argued {
-    pub(in super::super) commit: u64,
-    pub(in super::super) open: u64,
-    pub(in super::super) resident: i64,
-}
-
-pub(in super::super) fn argued(
-    dir: &Path,
-    size: usize,
-    calls: usize,
-    row: bool,
-    receipt: bool,
-) -> Result<Argued, StorageError> {
-    let path = fresh(dir, &format!("scale-argued-{size}-{calls}-{row}-{receipt}"));
-    let inputs = crate::fixture::inputs::Inputs::open(&path)?;
-    let store = EmbeddedStore::open(
-        &path,
-        "selector",
-        "identity",
-        inputs.entropy,
-        crate::KEY,
-        inputs.now,
-    )?;
-    store.migration().prepare(&notes())?;
-    let mut commit = 0;
-    for at in 0..calls {
-        let args = Value::Object(Object::from([("body".to_owned(), body(size))]));
-        let mut fields = Object::new();
-        fields.insert("body", body(if row { size } else { 8 }));
-        let encoded = Value::Object(fields).encode();
-        let (usage, done) = HEAP.measure(|| -> Result<(), StorageError> {
-            store.run().start(RunStart {
-                device: false,
-                args: Some(args),
-                call: receipt.then(|| storage::RunCall {
-                    mutation_id: format!("argued{at}"),
-                    owner: "worker".to_owned(),
-                    carried: false,
-                }),
-                push: Some(RunPush {
-                    mutation_id: format!("argued{at}"),
-                    function: "notes:put".to_owned(),
-                    id_paths: Vec::new(),
-                    schema_hash: "0".repeat(64),
-                    module_graph_hash: "0".repeat(64),
-                    handed: None,
-                    declared: Vec::new(),
-                }),
-            })?;
-            let write = RunWrite::Insert {
-                table: NOTES.to_owned(),
-                id: note(at),
-                root: true,
-            };
-            store.run().write(&write, ROOM, &encoded)?;
-            store.run().finish(RunFinish::Returned {
-                result: receipt.then_some(Value::Null),
-                commit_ts: false,
-                effects: RunEffects::default(),
-                changes: false,
-            })?;
-            Ok(())
-        });
-        done?;
-        commit = usage.peak;
-    }
-    store.close()?;
-    drop(store);
-    let (usage, opened) = HEAP.measure(|| reopen(&path, false));
-    let store = opened?;
-    store.migration().prepare(&notes())?;
-    store.close()?;
-    Ok(Argued {
-        commit,
-        open: usage.peak,
-        resident: usage.live,
-    })
 }
 
 /// docs/spec/storage/outbox.md, Restored

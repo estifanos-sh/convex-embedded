@@ -1,18 +1,10 @@
-//! `resident <records>`: what a device holds for one rich text it folds by replaying its stored
-//! log, as `fields_build` (`crates/storage/src/store/fields.rs`) does at every reopen, on the
-//! counting allocator. Writers type at their own views and push in batches; 78% of edits are
-//! keystrokes, 12% marks and 10% deletes (`marks`), or 90% keystrokes and 10% deletes
-//! (`typing`), at 2 and 8 writers, at `records` and ten times it; or, as `items`, 88% keystrokes
-//! and 12% marks over a list of `ITEMS` items each holding a rich text. Each history prints one JSON
-//! line: the live bytes, blocks and bytes allocated a row of the replayed fold, the live bytes
-//! each of its structures frees when dropped in turn, and a digest of its value's and seed's
-//! bytes. It holds one view: every writer's fold and the replay end on the same value and seed.
-use std::hash::Hasher;
+//! The edit histories the merge harnesses replay (`named.rs`, `reach.rs`): writers typing at their
+//! own views and pushing in batches, 78% of edits keystrokes, 12% marks and 10% deletes
+//! (`Marks`), or 90% keystrokes and 10% deletes (`Typing`), or, as `Items`, 88% keystrokes and
+//! 12% marks over a list of `ITEMS` items each holding a rich text.
 
-use rustc_hash::FxHasher;
 use sequence::fold::{Fold, Form, Op, PENDING, Row};
 use sequence::{Change, Edit, Id, Kind, Step, Writer};
-use serde_json::json;
 use value::Value;
 
 type Fail = Box<dyn std::error::Error>;
@@ -27,14 +19,6 @@ pub(super) enum Shape {
 }
 
 impl Shape {
-    fn name(self) -> &'static str {
-        match self {
-            Self::Marks => "marks",
-            Self::Typing => "typing",
-            Self::Items => "items",
-        }
-    }
-
     fn kind(self) -> Kind {
         match self {
             Self::Items => Kind::Map(vec![(
@@ -333,12 +317,6 @@ pub(super) fn history(
     Ok((log, devices))
 }
 
-fn digest(bytes: &[u8]) -> String {
-    let mut hasher = FxHasher::default();
-    hasher.write(bytes);
-    format!("{:016x}:{}", hasher.finish(), bytes.len())
-}
-
 pub(super) fn viewed(fold: &mut Fold) -> Result<(Vec<u8>, Vec<u8>), Fail> {
     Ok((
         fold.value(None).map_err(fail)?.encode(),
@@ -350,76 +328,4 @@ pub(super) fn per(total: u64, rows: usize) -> f64 {
     #[expect(clippy::cast_precision_loss, reason = "a report's ratio")]
     let ratio = total as f64 / rows.max(1) as f64;
     (ratio * 10.0).round() / 10.0
-}
-
-fn case(records: u64, writers: usize, shape: Shape) -> Result<bool, Fail> {
-    let (log, mut devices) = history(records, writers, shape)?;
-    let (usage, fold) = crate::HEAP.measure(|| -> Result<Fold, Fail> {
-        let mut fold = Fold::new(shape.kind(), Fold::TOP);
-        for row in &log {
-            fold.apply(row).map_err(fail)?;
-        }
-        Ok(fold)
-    });
-    let mut fold = fold?;
-    let (value, seed) = viewed(&mut fold)?;
-    let mut one = true;
-    for device in &mut devices {
-        let (held, sown) = viewed(&mut device.fold)?;
-        one &= held == value && sown == seed;
-    }
-    let rows = log.len();
-    let mut held: std::collections::BTreeMap<&'static str, u64> = std::collections::BTreeMap::new();
-    let mut before = crate::HEAP.thread().live;
-    fold.shed(&mut |part| {
-        let now = crate::HEAP.thread().live;
-        *held.entry(part).or_insert(0u64) += u64::try_from(before - now).unwrap_or(0);
-        before = now;
-    });
-    let parts: serde_json::Map<String, serde_json::Value> = held
-        .into_iter()
-        .map(|(part, bytes)| (part.to_owned(), json!(per(bytes, rows))))
-        .collect();
-    let live = u64::try_from(usage.live).unwrap_or(0);
-    println!(
-        "{}",
-        json!({
-            "case": shape.name(),
-            "writers": writers,
-            "rows": rows,
-            "live": live,
-            "live a row": per(live, rows),
-            "blocks a row": per(usage.blocks, rows),
-            "allocated a row": per(usage.allocated, rows),
-            "parts a row": parts,
-            "value": digest(&value),
-            "seed": digest(&seed),
-            "one view": one,
-        })
-    );
-    Ok(one)
-}
-
-pub(crate) fn run(args: &[String]) -> Result<(), String> {
-    let records: u64 = args
-        .first()
-        .and_then(|records| records.parse().ok())
-        .ok_or("usage: bench merge resident <records> [marks|typing|items]")?;
-    let only = args.get(1);
-    let mut one = true;
-    for shape in [Shape::Marks, Shape::Typing, Shape::Items] {
-        if only.is_some_and(|name| name != shape.name()) {
-            continue;
-        }
-        for writers in [2, 8] {
-            for scale in [records, records * 10] {
-                one &= case(scale, writers, shape).map_err(|error| error.to_string())?;
-            }
-        }
-    }
-    if one {
-        Ok(())
-    } else {
-        Err("a replayed fold parts from its writers' view".to_owned())
-    }
 }
