@@ -10,6 +10,7 @@ import { defineEmbeddedSchema, replicatedTable } from "../../src/schema";
 import { Limit } from "../../src/lib/limit";
 import { TableNumber } from "../../src/lib/table";
 import { Capture } from "../../src/server/capture";
+import { Computed } from "../../src/server/computed";
 import { Installation } from "../../src/server/installation";
 import type { Addressed } from "../../../../docs/spec/mutations/replay.yaml";
 
@@ -24,8 +25,10 @@ export class AddressCost {
     const names = Array.from({ length: tables }, (_, at) => `t${at}`);
     const installation = new Installation({
       component: componentsGeneric().embedded as never,
-      schema: defineEmbeddedSchema(
-        Object.fromEntries(names.map((name) => [name, replicatedTable({ n: v.number() })])),
+      schema: new Computed(
+        defineEmbeddedSchema(
+          Object.fromEntries(names.map((name) => [name, replicatedTable({ n: v.number() })])),
+        ),
       ),
     });
     const numbers = new Map(names.map((name, at) => [name, FIRST + at]));

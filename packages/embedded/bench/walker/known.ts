@@ -14,6 +14,7 @@ import { Answer, type Ask } from "../../src/server/answer";
 import { Bounds } from "../../src/server/bounds";
 import { referencePath } from "../../src/server/hosted";
 import type { EmbeddedComponent } from "../../src/server/define";
+import { Computed } from "../../src/server/computed";
 import { Installation } from "../../src/server/installation";
 import { Page } from "../../src/server/page";
 import type { QueryRow } from "../../src/server/query";
@@ -31,7 +32,9 @@ export class KnownCost {
     const component: EmbeddedComponent = componentsGeneric().embedded as never;
     const installation = new Installation({
       component,
-      schema: defineEmbeddedSchema({ notes: replicatedTable({ n: v.number(), body: v.string() }) }),
+      schema: new Computed(
+        defineEmbeddedSchema({ notes: replicatedTable({ n: v.number(), body: v.string() }) }),
+      ),
     });
     const keysPath = referencePath(component.rows.page);
     const ring = {

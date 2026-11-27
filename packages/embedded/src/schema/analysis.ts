@@ -9,26 +9,12 @@ import type {
   SealedFieldDef,
   TableDef,
 } from "../storage/types";
-import type {
-  EmbeddedIndexPlacements,
-  EmbeddedSchemaAnalysis,
-  EmbeddedSchemaPlacements,
-} from "./define";
+import type { EmbeddedIndexPlacements, EmbeddedSchemaPlacements } from "./define";
 import type { EmbeddedMergeMeta } from "./meta";
 import { decodeShape } from "./shape";
 
-/** The analysis `_embedded/schema.ts` carries, read back from its JSON, or `undefined`. */
-export function decodeAnalysis(value: unknown): EmbeddedSchemaAnalysis | undefined {
-  const analysis = record(value);
-  const placements = decodePlacements(analysis?.placements);
-  const tables = whole(array(record(analysis?.storeSchema)?.tables)?.map(decodeTable));
-  const names = strings(analysis?.tables);
-  return placements === undefined || tables === undefined || names === undefined
-    ? undefined
-    : { placements, storeSchema: { tables }, tables: names };
-}
-
-function decodePlacements(value: unknown): EmbeddedSchemaPlacements | undefined {
+/** The placements `_embedded/schema.ts` carries, read back from its JSON, or `undefined`. */
+export function decodePlacements(value: unknown): EmbeddedSchemaPlacements | undefined {
   const placements = record(value);
   const replicatedTables = strings(placements?.replicatedTables);
   const remoteTables = strings(placements?.remoteTables);
@@ -80,7 +66,8 @@ function decodeIndexPlacements(value: unknown): EmbeddedIndexPlacements | undefi
     : { replicated, remote, local };
 }
 
-function decodeTable(value: unknown): TableDef | undefined {
+/** One store table `_embedded/schema.ts` carries, read back from its JSON, or `undefined`. */
+export function decodeTable(value: unknown): TableDef | undefined {
   const table = record(value);
   const name = text(table?.name);
   const placement = table?.placement;

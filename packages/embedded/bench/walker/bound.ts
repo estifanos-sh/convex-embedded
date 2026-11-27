@@ -11,6 +11,7 @@ import { v } from "convex/values";
 import { defineEmbeddedSchema, replicatedTable } from "../../src/schema";
 import { Minted } from "../../src/lib/minted";
 import { TableNumber } from "../../src/lib/table";
+import { Computed } from "../../src/server/computed";
 import { Installation } from "../../src/server/installation";
 import { Lineages } from "../../src/server/lineage";
 import { Touches } from "./touches";
@@ -24,7 +25,9 @@ export class BoundCost {
   static async run(records: number, found: boolean): Promise<number> {
     const installation = new Installation({
       component: componentsGeneric().embedded as never,
-      schema: defineEmbeddedSchema({ notes: replicatedTable({ parent: v.optional(v.string()) }) }),
+      schema: new Computed(
+        defineEmbeddedSchema({ notes: replicatedTable({ parent: v.optional(v.string()) }) }),
+      ),
     });
     const bits = (at: number): Uint8Array => {
       const out = new Uint8Array(16);

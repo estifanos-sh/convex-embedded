@@ -1,4 +1,4 @@
-import { ConvexError, type Value } from "convex/values";
+import { ConvexError, type Value, v } from "convex/values";
 import {
   internalMutationGeneric,
   type GenericDataModel,
@@ -20,18 +20,13 @@ import type { Tailed } from "../component/sequenced/tail";
 import { Chain } from "./chain";
 import { Marks } from "./marks";
 import { Lineage } from "../component/sequenced/lineage";
-import {
-  type Pending,
-  type Ran,
-  ranValidator,
-  type Replayed,
-  type RunRequest,
-  runValidator,
-  type Wrote,
-} from "./batch";
+import { type Pending, type Ran, type Replayed, type RunRequest, type Wrote } from "./batch";
 import { type Logging, type Logs, Mutation } from "./mutation";
 import { Transport } from "./transport";
-import type { Runs as RunsLaw } from "../../../../docs/spec/mutations/replay.yaml";
+import type {
+  Runs as RunsLaw,
+  Transport as ReplayTransport,
+} from "../../../../docs/spec/mutations/replay.yaml";
 import type { Turn } from "../../../../docs/spec/fields/merge.yaml";
 
 type Ctx = GenericMutationCtx<GenericDataModel>;
@@ -43,6 +38,7 @@ export class Runs {
     private readonly replaying: ReadonlyMap<string, Mutation>,
   ) {}
 
+  /** The module's shared run of a call's records, its transport ({@link ReplayTransport}). */
   static of(
     this: void,
     app: Readonly<Record<string, unknown>>,
@@ -63,8 +59,7 @@ export class Runs {
       }),
     );
     return internalMutationGeneric({
-      args: { [Transport.FIELD]: runValidator },
-      returns: ranValidator,
+      args: { [Transport.FIELD]: v.any() },
       handler: async (ctx: Ctx, { [Transport.FIELD]: run }: { [Transport.FIELD]: RunRequest }) =>
         await new Runs(ctx, replaying).run(run),
     });

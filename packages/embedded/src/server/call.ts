@@ -904,7 +904,7 @@ export class Call {
         "EMBEDDED_INVARIANT",
         "An Embedded mutation transport answered a replay with no record answer.",
       );
-    // The transport's own return, which its validator checked.
+    // The transport's own return, which this deployment's own code built as its type states.
     return answered as Replayed;
   }
 

@@ -235,7 +235,7 @@ const leftValidator = {
   unmetered: readValidator,
 };
 
-export const replayedValidator = v.object({
+const replayedValidator = v.object({
   ...recordAnswerValidator.fields,
   ...leftValidator,
   heads: v.optional(v.array(wroteValidator)),
@@ -243,7 +243,7 @@ export const replayedValidator = v.object({
 });
 export type Replayed = Infer<typeof replayedValidator>;
 
-export const deferredValidator = v.object({
+const deferredValidator = v.object({
   deferred: v.object({
     push: v.object({ ...loggingValidator.fields, tails: tailsValidator }),
     woken: leftValidator.woken,
@@ -355,7 +355,7 @@ const usageValidator = v.object({
 });
 
 /** {@link Runs}; `first`, a run that begins its call, runs its first record past the room ({@link Room}). */
-export const runValidator = v.object({
+const runValidator = v.object({
   ...replayValidator.omit("seq", "pushed", "run", "heads").fields,
   first: v.optional(v.literal(true)),
   bytes: v.number(),
@@ -376,7 +376,7 @@ export const runValidator = v.object({
 });
 export type RunRequest = Infer<typeof runValidator>;
 
-export const ranValidator = v.object({
+const ranValidator = v.object({
   answers: v.array(replayedValidator),
   contexts: v.number(),
   ended: v.optional(v.object({ at: v.number(), why: v.string() })),
@@ -439,6 +439,8 @@ export const joinValidator = v.object({
   unmetered: readValidator,
   room: v.optional(v.number()),
   named: v.array(namedValidator),
+  /** The table numbers the caller learned, so the callee's reads of an id find its table at once. */
+  numbers: leftValidator.numbers,
   /** {@link CarriedLaw}: the joined run's record was pushed by another device than its author's. */
   carried: v.optional(v.literal(true)),
 });
@@ -473,7 +475,7 @@ export const effectValidator = v.object({
  * holds, the value each held before the first of them seated it, their effects and the checkpoints
  * they took, its handler's value, and the refusal of that value by the call's return validator.
  */
-export const joinedValidator = v.object({
+const joinedValidator = v.object({
   embeddedJoined: countersValidator,
   named: v.array(namedValidator),
   rows: v.array(touchedValidator),

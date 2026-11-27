@@ -2,6 +2,7 @@ import type { ComponentApi } from "../component/_generated/component";
 import { EmbeddedDefinitionError } from "../lib/error";
 import type { EmbeddedSchema, MergeField } from "../schema/define";
 import { decodeStamp } from "../schema/stamp";
+import { Computed } from "./computed";
 import { Deployment } from "./deployment";
 import { Installation } from "./installation";
 import { Pull } from "./pull";
@@ -52,7 +53,7 @@ export class Embedded<Schema extends EmbeddedSchema = EmbeddedSchema> extends Su
       throw new EmbeddedDefinitionError(
         "convex/schema.ts changed since the bundler wrote convex/_embedded/: rebuild to regenerate them.",
       );
-    const installation = new Installation(options);
+    const installation = new Installation({ ...options, schema: new Computed(options.schema) });
     super(installation, new Deployment());
     this.pull = new Pull(installation).query;
     this.push = new Push(installation).mutation;

@@ -13,6 +13,7 @@ import { EmbeddedInvariantError } from "../../src/lib/error";
 import { Limit } from "../../src/lib/limit";
 import { TableNumber } from "../../src/lib/table";
 import { Meter } from "../../src/component/meter";
+import { Computed } from "../../src/server/computed";
 import { Installation } from "../../src/server/installation";
 import { Mutation } from "../../src/server/mutation";
 import { encodeValidator } from "../../src/schema/meta";
@@ -28,7 +29,7 @@ export class WrittenCost {
   static async run(records: number): Promise<number> {
     const installation = new Installation({
       component: componentsGeneric().embedded as never,
-      schema: defineEmbeddedSchema({ notes: replicatedTable({ n: v.number() }) }),
+      schema: new Computed(defineEmbeddedSchema({ notes: replicatedTable({ n: v.number() }) })),
     });
     const id = TableNumber.encode(NUMBER, new Uint8Array(16).fill(1));
     let row: Record<string, unknown> = { _id: id, _creationTime: 1, n: 0 };

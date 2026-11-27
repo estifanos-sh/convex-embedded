@@ -124,7 +124,7 @@ export class Run {
         this.source.rows.map(({ table, rowId }) => ({ table, id: rowId })),
       );
     this.#handed = joining?.named ?? [];
-    this.capture.lineages.hand(this.#handed, []);
+    this.capture.lineages.hand(this.#handed, joining?.numbers ?? []);
     const pushed = replay?.pushed;
     this.schedules = new Allocations(
       pushed?.schedules ?? [],
@@ -408,6 +408,7 @@ export class Run {
           unmetered: this.#standing,
           ...(this.opened.room === undefined ? {} : { room: this.opened.room }),
           named: this.capture.lineages.given(args),
+          numbers: this.capture.lineages.numbers,
           ...(this.#carried ? { carried: true as const } : {}),
         },
       },

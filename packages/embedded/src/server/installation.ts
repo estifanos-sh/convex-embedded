@@ -1,10 +1,7 @@
-import type {
-  EmbeddedSchema,
-  EmbeddedSchemaAnalysis,
-  EmbeddedSchemaPlacements,
-  StoreTables,
-} from "../schema/define";
+import type { EmbeddedSchemaPlacements, StoreTables } from "../schema/define";
+import type { TableDef } from "../storage/types";
 import type { EmbeddedComponent, MergeFields } from "./define";
+import { Lookup } from "./lookup";
 import type { Placements } from "./query";
 import { Walk } from "../schema/id";
 import type { Kind } from "../sequence/schema";
@@ -13,90 +10,62 @@ import { Kinds } from "./kinds";
 /** A membership table's `e.readers` field, as the store schema declares it. */
 type Readers = NonNullable<StoreTables["tables"][number]["readers"]>;
 
-type Analyzed = Pick<EmbeddedSchema, "analysis">;
+/** What an installation reads of its schema's analysis: the placements, and each store table by name. */
+export interface Analyzed {
+  readonly placements: EmbeddedSchemaPlacements;
+  /** Every store table's name. */
+  readonly names: readonly string[];
+  table(name: string): TableDef | undefined;
+}
 
 /**
- * What an installation derives from its schema, each part built the first time a function reads
- * it, so a call pays for the parts its run reads.
+ * What an installation derives from its schema, each part of a table built the first time a
+ * function reads it, so a call pays for the tables its run reads.
  */
 class Derived {
-  #mergeFields: MergeFields | undefined;
-  #kinds: ReadonlyMap<string, ReadonlyMap<string, Kind>> | undefined;
-  #indexes: ReadonlyMap<string, ReadonlyMap<string, string[]>> | undefined;
-  #walks: ReadonlyMap<string, Walk> | undefined;
-  #analysis: EmbeddedSchemaAnalysis | undefined;
-  #memberships: ReadonlyMap<string, Readers> | undefined;
+  readonly indexes: ReadonlyMap<string, ReadonlyMap<string, string[]>>;
+  readonly mergeFields: MergeFields;
+  readonly memberships: ReadonlyMap<string, Readers>;
+  readonly kinds: ReadonlyMap<string, ReadonlyMap<string, Kind>>;
+  readonly walks: ReadonlyMap<string, Walk>;
 
-  constructor(private readonly schema: Analyzed) {}
-
-  private get analysis(): EmbeddedSchemaAnalysis {
-    this.#analysis ??= this.schema.analysis;
-    return this.#analysis;
+  constructor(private readonly schema: Analyzed) {
+    const names = () => schema.names;
+    this.indexes = new Lookup(names, (name) => {
+      const table = schema.table(name);
+      return table === undefined
+        ? undefined
+        : new Map(table.indexes.map((index) => [index.name, index.fields]));
+    });
+    const mergeFields = new Lookup(names, (name) => {
+      const fields = schema.table(name)?.mergeFields;
+      return fields === undefined
+        ? undefined
+        : new Map(fields.map((field) => [field.field, field]));
+    });
+    this.mergeFields = mergeFields;
+    this.memberships = new Lookup(names, (name) => schema.table(name)?.readers);
+    const kinds = new Lookup(names, (name) => {
+      const fields = mergeFields.get(name);
+      return fields === undefined
+        ? undefined
+        : new Map([...fields].map(([field, definition]) => [field, Kinds.of(definition)]));
+    });
+    this.kinds = kinds;
+    this.walks = new Lookup(names, (name) => {
+      const table = schema.table(name);
+      return table === undefined
+        ? undefined
+        : Walk.compile(table.document, { kind: "map", fields: [...(kinds.get(name) ?? [])] });
+    });
   }
 
   get placements(): EmbeddedSchemaPlacements {
-    return this.analysis.placements;
+    return this.schema.placements;
   }
 
   get tableNames(): string[] {
     return this.placements.replicatedTables;
-  }
-
-  private get store(): StoreTables {
-    return this.analysis.storeSchema;
-  }
-
-  get indexes(): ReadonlyMap<string, ReadonlyMap<string, string[]>> {
-    this.#indexes ??= new Map(
-      this.store.tables.map((table) => [
-        table.name,
-        new Map(table.indexes.map((index) => [index.name, index.fields])),
-      ]),
-    );
-    return this.#indexes;
-  }
-
-  get mergeFields(): MergeFields {
-    this.#mergeFields ??= new Map(
-      this.store.tables.flatMap((table) =>
-        table.mergeFields === undefined
-          ? []
-          : [[table.name, new Map(table.mergeFields.map((field) => [field.field, field]))]],
-      ),
-    );
-    return this.#mergeFields;
-  }
-
-  get memberships(): ReadonlyMap<string, Readers> {
-    this.#memberships ??= new Map(
-      this.store.tables.flatMap((table) =>
-        table.readers === undefined ? [] : [[table.name, table.readers]],
-      ),
-    );
-    return this.#memberships;
-  }
-
-  get kinds(): ReadonlyMap<string, ReadonlyMap<string, Kind>> {
-    this.#kinds ??= new Map(
-      [...this.mergeFields].map(([table, fields]) => [
-        table,
-        new Map([...fields].map(([field, definition]) => [field, Kinds.of(definition)])),
-      ]),
-    );
-    return this.#kinds;
-  }
-
-  get walks(): ReadonlyMap<string, Walk> {
-    this.#walks ??= new Map(
-      this.store.tables.map((table) => [
-        table.name,
-        Walk.compile(table.document, {
-          kind: "map",
-          fields: [...(this.kinds.get(table.name) ?? [])],
-        }),
-      ]),
-    );
-    return this.#walks;
   }
 }
 

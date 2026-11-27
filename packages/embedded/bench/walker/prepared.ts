@@ -23,6 +23,7 @@ import { Limit } from "../../src/lib/limit";
 import { TableNumber } from "../../src/lib/table";
 import { Meter } from "../../src/component/meter";
 import type { Cut } from "../../src/component/sequenced/cut";
+import { Computed } from "../../src/server/computed";
 import { Installation } from "../../src/server/installation";
 import { Chain } from "../../src/server/chain";
 import { Push } from "../../src/server/push";
@@ -229,7 +230,7 @@ export class PreparedCost {
   static async run(records: number, short: number, why: Why, layout: Layout): Promise<Counts> {
     const installation = new Installation({
       component: componentsGeneric().embedded as never,
-      schema: defineEmbeddedSchema({ notes: replicatedTable({ n: v.number() }) }),
+      schema: new Computed(defineEmbeddedSchema({ notes: replicatedTable({ n: v.number() }) })),
     });
     const writer = Writer.replica("prepared");
     const row = PreparedCost.layout(layout, short);

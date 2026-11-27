@@ -37,17 +37,13 @@ import { Writer } from "../sequence/id";
 import {
   Envelopes,
   type Forwarded,
-  forwardedValidator,
   type Join,
   type Joined,
-  joinedValidator,
-  mutationTransportValidator,
+  type mutationTransportValidator,
   type Pending,
-  deferredValidator,
   type Pushed,
   type PushedField,
   type Replayed,
-  replayedValidator,
   type Replaying,
 } from "./batch";
 import type { Bases } from "./bases";
@@ -80,7 +76,12 @@ import type {
 import type { Write } from "../../../../docs/spec/fields/hosted.yaml";
 import type { Added } from "../../../../docs/spec/sync/keys.yaml";
 import type { Forward as ForwardLaw } from "../../../../docs/spec/sync/push.yaml";
-import type { Admitted, Calls, Runs } from "../../../../docs/spec/mutations/replay.yaml";
+import type {
+  Admitted,
+  Calls,
+  Runs,
+  Transport as ReplayTransport,
+} from "../../../../docs/spec/mutations/replay.yaml";
 
 /**
  * A replicated mutation as its builder's implementation receives it: the typed overload has
@@ -118,7 +119,7 @@ type MutationTransport = Infer<typeof mutationTransportValidator>;
  * Registers one replicated mutation: the application's function, a hosted run with exactly the
  * arguments and return value it declared, and beside it, for the generated module to export
  * (`Transport`), the internal mutation that runs the same handler for a device's record or a
- * nested call inside another replicated mutation's run.
+ * nested call inside another replicated mutation's run ({@link ReplayTransport}).
  */
 export function replicatedMutation<Visibility extends FunctionVisibility, Definition>(
   base: MutationBuilder<GenericDataModel, Visibility>,
@@ -157,8 +158,7 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Defini
   });
   const replayable = "isPublic" in registered && registered.isPublic === true;
   const transport = internalMutationGeneric({
-    args: redacted.extend({ [Transport.FIELD]: mutationTransportValidator }),
-    returns: v.union(replayedValidator, deferredValidator, joinedValidator, forwardedValidator),
+    args: redacted.extend({ [Transport.FIELD]: v.any() }),
     handler: async (
       ctx: Ctx,
       {
