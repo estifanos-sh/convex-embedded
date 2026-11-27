@@ -104,12 +104,16 @@ export class Seg {
 }
 
 export class Text {
-  constructor(public segs: Seg[] = []) {}
+  /** The chars its segments hold, kept through every change, as the Rust port's pages keep
+   * theirs. */
+  #chars = 0;
+
+  constructor(readonly segs: Seg[] = []) {
+    for (const seg of segs) this.#chars += seg.len;
+  }
 
   get chars(): number {
-    let n = 0;
-    for (const seg of this.segs) n += seg.len;
-    return n;
+    return this.#chars;
   }
 
   render(): string {
@@ -161,6 +165,7 @@ export class Text {
       if (same && prev.end === ins.off) {
         prev.text += ins.text;
         prev.len += n;
+        this.#chars += n;
         return before;
       }
       const cut = prev.below(router, ins.key);
@@ -168,6 +173,7 @@ export class Text {
         const rest = prev.part(cut, prev.len);
         this.segs[at - 1] = prev.part(0, cut);
         this.segs.splice(at, 0, ins, rest);
+        this.#chars += n;
         return start + cut;
       }
     }
@@ -176,17 +182,23 @@ export class Text {
       next.off = ins.off;
       next.text = ins.text + next.text;
       next.len += n;
+      this.#chars += n;
       return before;
     }
     this.segs.splice(at, 0, ins);
+    this.#chars += n;
     return before;
   }
 
-  /** The chars of the segments before segment `index`. */
+  /** The chars of the segments before segment `index`, summed from the nearer end. */
   #before(index: number): number {
     let n = 0;
-    for (let at = 0; at < index; at++) n += this.segs[at]?.len ?? 0;
-    return n;
+    if (2 * index <= this.segs.length) {
+      for (let at = 0; at < index; at++) n += this.segs[at]?.len ?? 0;
+      return n;
+    }
+    for (let at = index; at < this.segs.length; at++) n += this.segs[at]?.len ?? 0;
+    return this.#chars - n;
   }
 
   /** Drops the chars of a span it holds; a key it does not hold is no work. Answers what it
@@ -213,6 +225,7 @@ export class Text {
         continue;
       }
       next += 1;
+      this.#chars -= piece.len;
       if (piece.from > 0) kept.push(seg.part(0, piece.from));
       if (piece.from + piece.len < seg.len) kept.push(seg.part(piece.from + piece.len, seg.len));
     }

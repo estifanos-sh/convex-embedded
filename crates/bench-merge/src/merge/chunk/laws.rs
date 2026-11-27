@@ -40,8 +40,11 @@
 //!   spelled place within 2x of a text typed to 1k afresh. The chunk bytes of a surviving piece
 //!   are reported, not gated.
 //! - `keystroke` and `seeded keystroke` (20): a keystroke into a text `n` long that the device
-//!   installed from the deployment's bounded chunks, and into one it holds as its seed, in bytes
-//!   allocated.
+//!   installed from the deployment's bounded chunks, and into one it holds as its seed: its
+//!   allocations, bytes allocated and elements weighed, each at most 1.6x its floor (floors.md
+//!   E1). `keystroke fold`: the deployment's fold of one keystroke into its bounded chunks, the
+//!   elements it weighs at most 1.6x the floor of 4, and its page steps. `chunk laws keystroke`
+//!   runs these rows alone.
 //! - `scatter` (S1) and `paged` (S3): `n` remote inserts scattered over a 100,000- and a
 //!   3,000,000-char text, folded in one call and landing on the device as one jump: per insert,
 //!   the view's steps and the allocations.
@@ -708,9 +711,9 @@ fn landed(long: usize, n: usize) -> Out<(u64, u64)> {
 }
 
 /// A text `long` chars long the device installed from the deployment's chunks under the bound,
-/// or, `seeded`, holds as its seed: the mean allocations and bytes of 20 keystrokes at random
-/// places.
-fn keystrokes(long: usize, seeded: bool) -> Out<(u64, u64)> {
+/// or, `seeded`, holds as its seed: the mean allocations, bytes and elements weighed
+/// (`pages::weighed`) of 20 keystrokes at random places.
+fn keystrokes(long: usize, seeded: bool) -> Out<[u64; 3]> {
     let seed = ".".repeat(long);
     let mut field = Chars::seed(&seed).map_err(held)?;
     if !seeded {
@@ -725,6 +728,7 @@ fn keystrokes(long: usize, seeded: bool) -> Out<(u64, u64)> {
     }
     let mut random = Random::new(37);
     let (mut blocks, mut bytes) = (0, 0);
+    let weighed = sequence::chunk::pages::weighed();
     for _ in 0..20 {
         let at = wide(random.below(long));
         let (usage, typed) = HEAP.measure(|| field.insert(at, "x"));
@@ -732,7 +736,80 @@ fn keystrokes(long: usize, seeded: bool) -> Out<(u64, u64)> {
         blocks += usage.blocks;
         bytes += usage.allocated;
     }
-    Ok((blocks.div_ceil(20), bytes.div_ceil(20)))
+    Ok([
+        blocks.div_ceil(20),
+        bytes.div_ceil(20),
+        (sequence::chunk::pages::weighed() - weighed).div_ceil(20),
+    ])
+}
+
+/// A text `long` chars long the deployment holds in chunks under the bound: the mean elements
+/// weighed (`pages::weighed`) and page steps of 20 folds of one keystroke each, at random places.
+fn keystroke_folds(long: usize) -> Out<[u64; 2]> {
+    let mut deployment = Deployment::new(&".".repeat(long), BOUND)?;
+    let mut random = Random::new(41);
+    let mut counter = 0i64;
+    let (mut weighed, mut steps) = (0, 0);
+    for _ in 0..20 {
+        let ops = inserted(&deployment, random.below(long), &mut counter)?;
+        deployment.queue(writer(2), counter, ops);
+        let (was, stepped) = (
+            sequence::chunk::pages::weighed(),
+            sequence::chunk::pages::steps(),
+        );
+        deployment.fold()?;
+        weighed += sequence::chunk::pages::weighed() - was;
+        steps += sequence::chunk::pages::steps() - stepped;
+    }
+    Ok([weighed.div_ceil(20), steps.div_ceil(20)])
+}
+
+/// The `keystroke` rows: a keystroke's bytes, allocations and elements weighed at most 1.6x their
+/// floors (floors.md E1: 80 B, 2 allocations, 4 elements an edit weighs), and flat from `n` to
+/// `10n`.
+fn keystroke_lines() -> Out<Vec<String>> {
+    let mut out = Vec::new();
+    let sizes = (100_000, 1_000_000);
+    let within = |name: &str, unit: &str, (at, at_m): (u64, u64), floor: u64| {
+        gate(
+            "20",
+            name,
+            unit,
+            sizes,
+            (at, at_m),
+            &format!("<= 1.6 x {floor}"),
+            5 * at.max(at_m) <= 8 * floor,
+        )
+    };
+    for (name, seeded) in [("keystroke", false), ("seeded keystroke", true)] {
+        let (small, large) = (keystrokes(100_000, seeded)?, keystrokes(1_000_000, seeded)?);
+        out.extend(flat(
+            "20",
+            name,
+            sizes,
+            &[
+                ("allocations", small[0], large[0]),
+                ("bytes allocated", small[1], large[1]),
+            ],
+        ));
+        out.push(within(name, "allocations", (small[0], large[0]), 2));
+        out.push(within(name, "bytes allocated", (small[1], large[1]), 80));
+        out.push(within(name, "elements weighed", (small[2], large[2]), 4));
+    }
+    let (small, large) = (keystroke_folds(100_000)?, keystroke_folds(1_000_000)?);
+    out.push(within(
+        "keystroke fold",
+        "elements weighed",
+        (small[0], large[0]),
+        4,
+    ));
+    out.extend(flat(
+        "20",
+        "keystroke fold",
+        sizes,
+        &[("page steps", small[1], large[1])],
+    ));
+    Ok(out)
 }
 
 /// The one chunk a seed's cut reads, as the device's seed hands it over.
@@ -968,26 +1045,7 @@ fn lines() -> Out<Vec<String>> {
         ],
     ));
     out.extend(churn()?);
-    let (small, large) = (keystrokes(100_000, false)?, keystrokes(1_000_000, false)?);
-    out.extend(flat(
-        "20",
-        "keystroke",
-        (100_000, 1_000_000),
-        &[
-            ("allocations", small.0, large.0),
-            ("bytes allocated", small.1, large.1),
-        ],
-    ));
-    let (small, large) = (keystrokes(100_000, true)?, keystrokes(1_000_000, true)?);
-    out.extend(flat(
-        "20",
-        "seeded keystroke",
-        (100_000, 1_000_000),
-        &[
-            ("allocations", small.0, large.0),
-            ("bytes allocated", small.1, large.1),
-        ],
-    ));
+    out.extend(keystroke_lines()?);
     let (small, large) = (landed(100_000, 18)?, landed(100_000, 180)?);
     out.extend(flat(
         "S1",
@@ -1023,8 +1081,13 @@ fn lines() -> Out<Vec<String>> {
 }
 
 /// Prints every law's lines; red when any is.
-pub(super) fn run() -> Out<()> {
-    let lines = lines()?;
+/// Every law, or with `keystroke` the keystroke rows alone.
+pub(super) fn run(only: Option<&str>) -> Out<()> {
+    let lines = match only {
+        None => lines()?,
+        Some("keystroke") => keystroke_lines()?,
+        Some(other) => return Err(format!("chunk laws: no row {other}")),
+    };
     let red: Vec<&String> = lines
         .iter()
         .filter(|line| line.ends_with("\"pass\":false}"))

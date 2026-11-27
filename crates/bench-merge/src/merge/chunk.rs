@@ -597,7 +597,7 @@ pub(crate) fn run(arguments: &[String]) -> Result<(), String> {
         #[cfg(not(target_arch = "wasm32"))]
         [command, rest @ ..] if command == "held" => held::run(rest),
         #[cfg(not(target_arch = "wasm32"))]
-        [command] if command == "laws" => laws::run(),
+        [command, rest @ ..] if command == "laws" => laws::run(rest.first().map(String::as_str)),
         [command, seeds, rest @ ..] if command == "trees" => treed(seeds),
         [command] if command == "treecost" => treecost(),
         [command, seeds, rest @ ..] if command == "keyed" => keyed(seeds),

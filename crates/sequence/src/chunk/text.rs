@@ -124,7 +124,7 @@ impl Text {
 
     #[must_use]
     pub fn chars(&self) -> usize {
-        self.segs.iter().map(|seg| seg.len).sum()
+        self.segs.chars()
     }
 
     #[must_use]
@@ -214,7 +214,7 @@ impl Text {
 
     /// The chars of the segments before segment `index`.
     fn before(&self, index: usize) -> usize {
-        self.segs.range(0..index).map(|seg| seg.len).sum()
+        self.segs.chars_before(index)
     }
 
     /// Drops the chars of a span it holds; a key it does not hold is no work. Answers what it

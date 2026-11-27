@@ -635,4 +635,8 @@ impl Weighed for Seg {
             out.size() + self.text.len()
         })
     }
+
+    fn chars(&self) -> usize {
+        self.len
+    }
 }
