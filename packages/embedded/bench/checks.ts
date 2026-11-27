@@ -625,6 +625,8 @@ const kindsNotes = makeFunctionReference<"query">("kinds:notes");
 const plainSeed = makeFunctionReference<"mutation">("controls:seed");
 const plainSet = makeFunctionReference<"mutation">("controls:set");
 const plainPoint = makeFunctionReference<"query">("controls:point");
+const plainCreate = makeFunctionReference<"mutation">("plain:create");
+const plainEdit = makeFunctionReference<"mutation">("plain:edit");
 
 /** The first marker; device d's keystroke k is `MARKS + d * operations + k`, typed as `scalar` of it. */
 const MARKS = 0x4e00;
@@ -1747,6 +1749,47 @@ async function parent(): Promise<void> {
     };
   };
 
+  /**
+   * `kinds`'s plain Convex control on the plain preview: a client a device calls `plain:edit`, a
+   * read, a caught nested throw and a nested write of one row, at the device's rate and count, so
+   * the plain preview's function log counts the conflicts plain Convex meets for the same
+   * workload; the edits Convex refused once every retry lost its race are counted here.
+   */
+  const typePlain = async (url: string, startedAt: number): Promise<number> => {
+    const seeder = new ConvexHttpClient(url);
+    const paper = await seeder.mutation(plainCreate, { run: `${run}-kinds` });
+    let failed = 0;
+    await Promise.all(
+      Array.from({ length: spec!.devices }, async (_, device) => {
+        const client = new ConvexClient(url);
+        let random = 7 + device * 7919;
+        const uniform = () => {
+          random = (random * 1103515245 + 12345) % 2147483648;
+          return (random % 1_000_000) / 1_000_000;
+        };
+        const rate = 5 + uniform() * 3;
+        const sent: Promise<void>[] = [];
+        let due = startedAt;
+        for (let at = 0; at < operations; at += 1) {
+          due += (-Math.log(1 - uniform()) * 1000) / rate;
+          await new Promise((resolve) => setTimeout(resolve, Math.max(0, due - now())));
+          sent.push(
+            client.mutation(plainEdit, { paper, run: `${run}-${device}-${at}` }).then(
+              () => undefined,
+              (error: unknown) => {
+                if (convexCode(error) === OCC_EXHAUSTED || String(error).includes(OCC_EXHAUSTED))
+                  failed += 1;
+              },
+            ),
+          );
+        }
+        await Promise.all(sent);
+        await client.close();
+      }),
+    );
+    return failed;
+  };
+
   stage.at = "open";
   await all("ready");
   const extra: Record<string, unknown> = {};
@@ -1789,9 +1832,12 @@ async function parent(): Promise<void> {
   stage.at = "type";
   send({ go: "type", at: started });
   const typedHosted = spec!.hosted ? typeHosted(started) : undefined;
+  const typedPlain =
+    workload === "kinds" && plain !== undefined ? typePlain(plain, started) : undefined;
   const restarted = restart ? askRestart() : undefined;
   const typed = await all("typed");
   const hostedTyped = await typedHosted;
+  if (typedPlain !== undefined) extra.plainOccFailed = await typedPlain;
   if (restarted !== undefined) extra.restartMs = await restarted;
   const finished = now();
   const promotions = typed.flatMap((report) => report.promotions);
