@@ -1,7 +1,6 @@
 use std::{collections::BTreeMap, sync::Arc};
 
-use storage::{RowChange, RowChangeOp};
-use value::{Domain, Hasher, Hex, Tag, Writer};
+use value::{Domain, Hasher, Hex, Shared, Tag, Writer};
 
 use crate::{
     RemoteError, RemoteResult,
@@ -9,10 +8,20 @@ use crate::{
     sync::{Timestamp, Value},
 };
 
+/// The row a pulled change carries: its table, its hosted id, and its fields as the answer
+/// encodes them, a part of the answer's own buffer (docs/spec/sync/pages.yaml, Lean); `None`
+/// for a withheld row.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Pulled {
+    pub table: String,
+    pub id: String,
+    pub row: Option<Shared>,
+}
+
 /// One authoritative app-row change returned by the retained pull query.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PullChange {
-    pub row: RowChange,
+    pub row: Pulled,
     pub plain_hash: String,
     /// docs/spec/sync/pages.yaml, Fingerprint
     pub fingerprint: storage::Fingerprint,
@@ -27,20 +36,19 @@ pub struct PullChange {
 }
 
 impl PullChange {
-    /// docs/spec/sync/pages.yaml, Lean: the row is built once, from its fields' bytes, as the
-    /// store takes it.
+    /// docs/spec/sync/pages.yaml, Lean: the row is the part of `answer` its fields' bytes are,
+    /// as the store takes it, nothing built or copied.
     fn decode(
         wire: &Spans<'_>,
+        answer: &Shared,
         (plain_hash, fingerprint): (String, storage::Fingerprint),
-        names: &mut Names,
     ) -> RemoteResult<Self> {
         let table = wire.string("table")?;
         let row_id = wire.string("rowId")?;
         let Some(fields) = wire.present("fields") else {
             wire.only(&["table", "rowId"])?;
             return Ok(Self {
-                row: RowChange {
-                    op: RowChangeOp::Write,
+                row: Pulled {
                     table,
                     id: row_id,
                     row: None,
@@ -53,19 +61,22 @@ impl PullChange {
                 entries: None,
             });
         };
-        let fields =
-            Self::row(fields, &row_id, names).ok_or_else(|| wire.invalid("fields", "an object"))?;
+        if fields.first() != Some(&Tag::OBJECT) {
+            return Err(wire.invalid("fields", "an object"));
+        }
+        let row = answer
+            .part(fields)
+            .ok_or_else(|| wire.invalid("fields", "a part of the answer"))?;
         let caps = match wire.optional_array("caps")? {
             None => Vec::new(),
             Some(caps) => caps.map(decode_grant).collect::<RemoteResult<_>>()?,
         };
         let entries = wire.value("embedded")?;
         Ok(Self {
-            row: RowChange {
-                op: RowChangeOp::Write,
+            row: Pulled {
                 table,
                 id: row_id,
-                row: Some(Value::Object(fields)),
+                row: Some(row),
             },
             plain_hash,
             fingerprint,
@@ -74,19 +85,6 @@ impl PullChange {
             withheld: false,
             entries,
         })
-    }
-
-    /// The row the object `fields` encodes, its id `id` among its fields after them, each name
-    /// held once for every row of the page that names it at the same place.
-    fn row(fields: &[u8], id: &str, names: &mut Names) -> Option<::value::Object> {
-        let entries = ::value::Entries::new(fields).ok()?;
-        let count = entries.size_hint().1?;
-        let mut row = ::value::Object::with_capacity(count + 1);
-        for (at, (name, value)) in entries.enumerate() {
-            row.insert(names.name(at, name), Value::decode(value).ok()?);
-        }
-        row.insert(names.name(count, "_id"), Value::String(id.to_owned()));
-        Some(row)
     }
 }
 
@@ -578,6 +576,7 @@ impl PullPage {
     /// the answer may not name.
     pub(crate) fn fields(
         fields: &Spans<'_>,
+        answer: &Shared,
         listed: Listed<'_>,
         seam: Option<Value>,
     ) -> RemoteResult<Self> {
@@ -586,11 +585,10 @@ impl PullPage {
             .map(|change| Spans::open(change, "pull change"))
             .collect::<RemoteResult<Vec<_>>>()?;
         let hashes = hashes(&changes, fields.present("files").and_then(Items::decode))?;
-        let mut names = Names::default();
         let changes = changes
             .iter()
             .zip(hashes)
-            .map(|(change, hashed)| PullChange::decode(change, hashed, &mut names))
+            .map(|(change, hashed)| PullChange::decode(change, answer, hashed))
             .collect::<RemoteResult<Vec<_>>>()?;
         let mut tables = Names::default();
         let carried = |change: &PullChange| PullMember {

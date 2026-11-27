@@ -79,17 +79,19 @@ impl PageRequest {
 /// What `embedded:pull` read for a watching replica's open or re-run: each page's rows as of one
 /// snapshot, read off the bytes the answer arrived as.
 pub struct PageRead<'a> {
+    answer: &'a ::value::Shared,
     read: Result<(Items<'a>, Items<'a>), PageAnswer>,
 }
 
 impl<'a> PageRead<'a> {
-    pub fn decode(value: &'a [u8]) -> RemoteResult<Self> {
-        let fields = Spans::open(value, "embedded:pull page read")?;
+    pub fn decode(answer: &'a ::value::Shared) -> RemoteResult<Self> {
+        let fields = Spans::open(answer.bytes(), "embedded:pull page read")?;
         if let Some(refused) = fields.optional_string("withheld")? {
             let code = fields.string("code")?;
             let refusal = fields.optional_string("refusal")?;
             fields.only(&["withheld", "code", "refusal"])?;
             return Ok(Self {
+                answer,
                 read: Err(PageAnswer::Withheld {
                     refused,
                     code,
@@ -101,6 +103,7 @@ impl<'a> PageRead<'a> {
         let spans = fields.array("spans")?;
         fields.only(&["withheld", "pages", "spans"])?;
         Ok(Self {
+            answer,
             read: Ok((pages, spans)),
         })
     }
@@ -125,7 +128,7 @@ impl<'a> PageRead<'a> {
                 Some(seam) => Some(seam),
                 None => answer.value("seam")?,
             };
-            answers.push(PageAnswer::decode_one(&answer, page_id, seam)?);
+            answers.push(PageAnswer::decode_one(&answer, self.answer, page_id, seam)?);
         }
         Ok(answers)
     }
@@ -231,11 +234,11 @@ impl Span {
     /// A `rows` answer for `page_id`, read off its bytes, its rows named by fingerprint: each
     /// one it carries or one of `held`, which is sorted by fingerprint.
     pub fn fetched(
-        value: &[u8],
+        answer: &::value::Shared,
         page_id: &str,
         held: &std::sync::Arc<[storage::RemotePrint]>,
     ) -> RemoteResult<Spanned> {
-        let fields = match Self::other(value, page_id, "embedded:pull rows")? {
+        let fields = match Self::other(answer, page_id, "embedded:pull rows")? {
             Ok(spanned) => return Ok(spanned),
             Err(fields) => fields,
         };
@@ -261,7 +264,7 @@ impl Span {
                 .collect::<RemoteResult<Vec<_>>>()?,
         };
         let seam = fields.value("seam")?;
-        let mut page = PullPage::fields(&fields, Listed::Prints(prints, held), seam)?;
+        let mut page = PullPage::fields(&fields, answer, Listed::Prints(prints, held), seam)?;
         page.tails = tails;
         Ok(Spanned::Rows(Box::new(PageAnswer::Rows {
             page_id: page_id.to_owned(),
@@ -279,15 +282,15 @@ impl Span {
 
     /// The split, holding or refusal `value` answers, or its fields when it answers none.
     fn other<'a>(
-        value: &'a [u8],
+        answer: &'a ::value::Shared,
         page_id: &str,
         what: &'static str,
     ) -> RemoteResult<Result<Spanned, Spans<'a>>> {
-        let fields = Spans::open(value, what)?;
+        let fields = Spans::open(answer.bytes(), what)?;
         if fields.present("refused").is_some() {
-            let answer = Spans::open(value, "embedded:pull page answer")?;
-            let seam = answer.value("seam")?;
-            return PageAnswer::decode_one(&answer, page_id.to_owned(), seam)
+            let refused = Spans::open(answer.bytes(), "embedded:pull page answer")?;
+            let seam = refused.value("seam")?;
+            return PageAnswer::decode_one(&refused, answer, page_id.to_owned(), seam)
                 .map(|answer| Ok(Spanned::Refused(Box::new(answer))));
         }
         if fields.optional_boolean("split")? == Some(true) {
@@ -369,7 +372,12 @@ impl PageAnswer {
 
     /// One page's answer, `page_id` and `seam` its own: an open's or a re-run's every member.
     /// The device reads a page's rows from its members and its own cursor.
-    fn decode_one(fields: &Spans<'_>, page_id: String, seam: Option<Value>) -> RemoteResult<Self> {
+    fn decode_one(
+        fields: &Spans<'_>,
+        answer: &::value::Shared,
+        page_id: String,
+        seam: Option<Value>,
+    ) -> RemoteResult<Self> {
         if fields.present("pending") == Some(&[::value::Tag::TRUE]) {
             fields.only(&["pageId", "seam", "pending"])?;
             return Ok(Self::Pending { page_id, seam });
@@ -413,7 +421,7 @@ impl PageAnswer {
             .present("members")
             .map(PullMember::decode_all)
             .transpose()?;
-        let page = PullPage::fields(fields, Listed::Members(members), seam)?;
+        let page = PullPage::fields(fields, answer, Listed::Members(members), seam)?;
         Ok(Self::Rows { page_id, page })
     }
 }

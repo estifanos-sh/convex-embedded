@@ -561,25 +561,30 @@ impl DocWrite<'_> {
         Ok(value::Value::Object(fields))
     }
 
-    /// A row's fields as a local document write, keeping its creation time when they carry one.
-    pub(crate) fn listed(
+    /// The row whose object `row` encodes as a local document write, keeping its creation time
+    /// when it carries one: every other field copied as its own encoding, none built.
+    pub(crate) fn encoded(
         table: &TableDef,
         local_id: &str,
-        mut fields: crate::data::Fields,
+        row: &[u8],
         now_ms: i64,
-    ) -> Self {
-        let creation_time = match fields.remove("_creationTime") {
-            Some(value::Value::Float64(time)) => time,
-            _ => crate::clock::float(now_ms),
-        };
-        fields.remove("_id");
-        Self {
-            creation_time,
-            data: Cow::Owned(value::Value::Object(fields).encode()),
+    ) -> Result<Self, StorageError> {
+        let created = value::Entries::new(row)
+            .map_err(crate::data::refused)?
+            .find(|(name, _)| *name == "_creationTime")
+            .and_then(|(_, created)| match value::Value::decode(created) {
+                Ok(value::Value::Float64(time)) => Some(time),
+                _ => None,
+            });
+        let data = value::Entries::patched(row, &mut [("_creationTime", None), ("_id", None)])
+            .map_err(crate::data::refused)?;
+        Ok(Self {
+            creation_time: created.unwrap_or_else(|| crate::clock::float(now_ms)),
+            data: Cow::Owned(data),
             id: local_id.to_owned(),
             table: table.name.clone(),
             insert: false,
-        }
+        })
     }
 }
 

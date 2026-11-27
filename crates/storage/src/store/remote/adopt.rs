@@ -52,19 +52,20 @@ impl Txn<'_> {
     ) -> Result<CommitResult, StorageError> {
         let accepted = accepted_row.is_some();
         let batch = match accepted_row {
-            Some(mut row) => {
+            Some(row) => {
+                let mut row = value::Shared::from(&row);
                 self.fields_overlay(table, local_id, &mut row)?;
                 let held = self.doc_read(table, local_id)?;
-                let same = held.is_some_and(|held| held == row);
+                let same = held.is_some_and(|held| held.encode() == row.bytes());
                 let doc_writes = if same {
                     Vec::new()
                 } else {
-                    vec![DocWrite::listed(
+                    vec![DocWrite::encoded(
                         self.store().def(table)?.as_ref(),
                         local_id,
-                        crate::data::Data::fields(row)?,
+                        row.bytes(),
                         now_ms,
-                    )]
+                    )?]
                 };
                 WriteBatch {
                     doc_writes,

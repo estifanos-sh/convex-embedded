@@ -163,7 +163,12 @@ impl Txn<'_> {
             let rev_id = revision.archived_rev_id.as_str();
             let row = self.rev_listing(archive, images, revision, rev_id, "rejected")?;
             let id = self.rev_local_id(rev_id)?;
-            doc_writes.push(DocWrite::listed(&def, &id, row, now_ms));
+            doc_writes.push(DocWrite::encoded(
+                &def,
+                &id,
+                &value::Value::Object(row).encode(),
+                now_ms,
+            )?);
         }
         self.commit(
             WriteBatch {
@@ -335,7 +340,12 @@ impl Txn<'_> {
         let now = self.store().clock.lock().reading.now_ms();
         self.commit(
             WriteBatch {
-                doc_writes: vec![DocWrite::listed(&def, &id, row, now)],
+                doc_writes: vec![DocWrite::encoded(
+                    &def,
+                    &id,
+                    &value::Value::Object(row).encode(),
+                    now,
+                )?],
                 deletes: vec![crate::types::DeleteIn {
                     table: REVISIONS.to_owned(),
                     id: held,
@@ -388,22 +398,30 @@ impl Txn<'_> {
         &self,
         record: &mut std::borrow::Cow<'_, AuthoritativeRow>,
     ) -> Result<(), StorageError> {
-        let Some(value::Value::Object(row)) = &record.row else {
+        let Some(row) = &record.row else {
             return Ok(());
         };
-        let text = |name: &str| match row.get(name) {
-            Some(value::Value::String(text)) => Ok(text.clone()),
-            _ => Err(super::json_decode(name)),
+        let text = |name: &str| {
+            let field = value::Entries::new(row.bytes())
+                .map_err(crate::data::refused)?
+                .find(|(held, _)| *held == name)
+                .map(|(_, field)| value::Value::decode(field));
+            match field {
+                Some(Ok(value::Value::String(text))) => Ok(text),
+                _ => Err(super::json_decode(name)),
+            }
         };
         let rev_id = text("revId")?;
         let table = text("table")?;
         let hosted = text("rowId")?;
         let row_id = self.local_id_for_server(&table, &hosted)?.unwrap_or(hosted);
         let id = self.rev_local_id(&rev_id)?;
+        let named = value::Value::String(row_id).encode();
+        let bytes = row
+            .patched(&mut [("rowId", Some(&named))])
+            .map_err(crate::data::refused)?;
         let owned = record.to_mut();
-        if let Some(value::Value::Object(row)) = owned.row.as_mut() {
-            row.insert("rowId".to_owned(), value::Value::String(row_id));
-        }
+        owned.row = Some(value::Shared::new(bytes.into_boxed_slice()));
         owned.local_document_id = Some(id);
         Ok(())
     }
@@ -509,7 +527,9 @@ impl Txn<'_> {
             let Some(head) = head.filter(|head| head.server_base.is_some()) else {
                 continue;
             };
-            let row_value = self.origin_accepted_row(REVISIONS, &row.document_id)?;
+            let row_value = self
+                .origin_accepted_row(REVISIONS, &row.document_id)?
+                .map(|row| value::Shared::from(&row));
             let mut record = AuthoritativeRow {
                 table: REVISIONS.to_owned(),
                 local_document_id: Some(row.document_id.clone()),

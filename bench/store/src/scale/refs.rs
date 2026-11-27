@@ -118,7 +118,6 @@ pub fn schema() -> StoreSchema {
 /// naming a row no page carries.
 pub fn pulled(at: usize) -> AuthoritativeRow {
     let mut row = Object::new();
-    row.insert("_id", Value::String(convex_id(at + 1)));
     row.insert("_creationTime", Value::Float64(1.0));
     row.insert("parent", Value::String(convex_id(at)));
     row.insert(
@@ -130,7 +129,7 @@ pub fn pulled(at: usize) -> AuthoritativeRow {
         local_document_id: None,
         server_document_id: convex_id(at + 1),
         plain_hash: format!("{at:064x}"),
-        row: Some(Value::Object(row)),
+        row: Some(value::Shared::from(&Value::Object(row))),
         logical_clock: Some(1),
         received_time: 1,
     }

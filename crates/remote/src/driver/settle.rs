@@ -229,7 +229,7 @@ fn answered(
     queued: &PushEnvelope,
     answer: &RecordAnswer,
     change: &AuthoritativeChange,
-) -> RemoteResult<(String, String, Option<Value>, String)> {
+) -> RemoteResult<(String, String, Option<value::Shared>, String)> {
     match change {
         AuthoritativeChange::Whole {
             table,
@@ -248,7 +248,13 @@ fn answered(
                 .map(|field| field.field.as_str())
                 .collect();
             let plain = AuthoritativeRow::plain(object, &collaborative);
-            Ok((table.clone(), row_id.clone(), fields.clone(), plain))
+            let row = fields
+                .as_ref()
+                .map(|fields| value::Entries::patched(&fields.encode(), &mut [("_id", None)]))
+                .transpose()
+                .map_err(|_| RemoteError::protocol("an answered row is not an object"))?
+                .map(|row| value::Shared::new(row.into_boxed_slice()));
+            Ok((table.clone(), row_id.clone(), row, plain))
         }
         AuthoritativeChange::Same {
             at,
@@ -275,7 +281,6 @@ fn answered(
                 None => None,
                 Some(Value::Object(held)) => {
                     let mut row = held.clone();
-                    row.insert("_id", Value::String(server_id.clone()));
                     row.insert(
                         "_creationTime",
                         Value::Float64(creation_time.unwrap_or(wrote.creation_time)),
@@ -293,7 +298,7 @@ fn answered(
                             ));
                         }
                     }
-                    Some(Value::Object(row))
+                    Some(value::Shared::from(&Value::Object(row)))
                 }
                 Some(_) => return Err(RemoteError::protocol("a written row is not an object")),
             };

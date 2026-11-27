@@ -100,13 +100,18 @@ impl Txn<'_> {
     pub(super) fn origin_remote_projection_write(
         &self,
         head: &RowHead,
-        row: Option<&value::Value>,
+        row: Option<&value::Shared>,
     ) -> Result<(), StorageError> {
         if self.row_has_pending_edit(&head.table, &head.local_document_id)? {
+            let id = value::Value::String(head.server_document_id.clone()).encode();
+            let row = row
+                .map(|row| row.patched(&mut [("_id", Some(&id))]))
+                .transpose()
+                .map_err(crate::data::refused)?;
             self.origin_write(
                 OriginKind::RemoteProjection,
                 &origin_key(&[head.table.as_bytes(), head.local_document_id.as_bytes()]),
-                Origin::projection_payload(head, row),
+                Origin::projection_payload_encoded(head, row.as_deref()),
             )
         } else {
             self.origin_base_forget(&head.table, &head.local_document_id)

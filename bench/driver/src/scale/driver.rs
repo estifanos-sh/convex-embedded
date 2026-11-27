@@ -418,14 +418,13 @@ pub fn scoped(
 pub fn disclosing(holding: &storage::Holding) -> storage::AuthoritativeRow {
     let id = holding.member.server_document_id.clone();
     let mut row = Object::new();
-    row.insert("_id", Value::String(id.clone()));
     row.insert("_creationTime", Value::Float64(1.0));
     storage::AuthoritativeRow {
         table: "notes".to_owned(),
         local_document_id: None,
         server_document_id: id,
         plain_hash: "h".to_owned(),
-        row: Some(Value::Object(row)),
+        row: Some(value::Shared::from(&Value::Object(row))),
         logical_clock: Some(1),
         received_time: 1,
     }
@@ -1961,7 +1960,7 @@ fn changed(dir: &Path, n: usize) -> Result<Changed, String> {
             .into_iter()
             .all(|modification| match modification {
                 StateModification::QueryUpdated { value, .. } => {
-                    Span::fetched(value.bytes(), &id, &held).is_ok()
+                    Span::fetched(value.shared(), &id, &held).is_ok()
                 }
                 _ => false,
             })
@@ -2739,14 +2738,13 @@ pub fn granted(store: &EmbeddedStore, n: usize) -> Result<(), storage::StorageEr
             .iter()
             .map(|id| {
                 let mut row = Object::new();
-                row.insert("_id", Value::String(id.clone()));
                 row.insert("_creationTime", Value::Float64(1.0));
                 storage::AuthoritativeRow {
                     table: "notes".to_owned(),
                     local_document_id: None,
                     server_document_id: id.clone(),
                     plain_hash: "0".repeat(64),
-                    row: Some(Value::Object(row)),
+                    row: Some(value::Shared::from(&Value::Object(row))),
                     logical_clock: Some(1),
                     received_time: 1,
                 }
@@ -3000,7 +2998,9 @@ fn answer(n: usize) -> Result<(u64, u64), String> {
     let (received, applied) = HEAP.measure(|| client.receive_message(transition));
     applied?;
     let (taken, watched) = HEAP.measure(|| match client.lift(subscriber) {
-        Some(FunctionResult::Value(value)) => Span::fetched(value.bytes(), "page", &held).map(drop),
+        Some(FunctionResult::Value(value)) => {
+            Span::fetched(value.shared(), "page", &held).map(drop)
+        }
         _ => Ok(()),
     });
     watched.map_err(|error| error.to_string())?;

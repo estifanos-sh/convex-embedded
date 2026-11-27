@@ -1552,7 +1552,7 @@ impl Txn<'_> {
         &self,
         table: &str,
         id: &str,
-        row: &mut Option<Value>,
+        row: &mut Option<value::Shared>,
     ) -> Result<bool, StorageError> {
         let Some(head) = self.session_head()? else {
             return Ok(false);
@@ -1570,18 +1570,34 @@ impl Txn<'_> {
             Some(doc) => Some(runtime.layout.data.decode(doc.data())?),
             None => None,
         };
-        for (field, cell) in cells {
+        let answered_field = |field: &str| -> Result<Option<Value>, StorageError> {
+            let Some(row) = row.as_ref() else {
+                return Ok(None);
+            };
+            value::Entries::new(row.bytes())
+                .map_err(crate::data::refused)?
+                .find(|(name, _)| *name == field)
+                .map(|(_, held)| Value::decode(held))
+                .transpose()
+                .map_err(crate::data::refused)
+        };
+        let mut edits = Vec::new();
+        for (field, cell) in &cells {
             let previous = (cell.did, cell.order.author);
             let kept = if field == ROW {
                 match (cell.did, row.as_ref()) {
-                    (Did::Deleted, Some(Value::Object(answered))) => {
+                    (Did::Deleted, Some(answered)) => {
                         cell.kept(&|rank| rank.author != head.me).map(|mut kept| {
-                            let mut base = answered.clone();
-                            if let Some(Value::Float64(created)) = base.remove("_creationTime") {
+                            let mut base = answered.value().ok().and_then(|base| match base {
+                                Value::Object(base) => Some(base),
+                                _ => None,
+                            });
+                            if let Some(Value::Float64(created)) =
+                                base.as_mut().and_then(|base| base.remove("_creationTime"))
+                            {
                                 kept.created = created;
                             }
-                            base.remove("_id");
-                            kept.base = Base::Held(Value::Object(base));
+                            kept.base = Base::Held(Value::Object(base.unwrap_or_default()));
                             kept
                         })
                     }
@@ -1589,33 +1605,27 @@ impl Txn<'_> {
                 }
             } else if cell.order.author == head.me {
                 None
-            } else if let Some(Value::Object(answered)) = row.as_mut() {
+            } else if row.is_some() {
                 let mut placed = Object::new();
                 match &shown {
                     Some(shown) => {
-                        if let Some(value) = shown.get(&field) {
+                        if let Some(value) = shown.get(field) {
                             placed.insert(field.as_str(), value.clone());
                         }
                     }
-                    None => self.session_take(cell.order, (table, id), &field, &mut placed)?,
+                    None => self.session_take(cell.order, (table, id), field, &mut placed)?,
                 }
-                let placed = placed.remove(&field);
-                if placed.as_ref() == answered.get(&field) {
+                let placed = placed.remove(field);
+                let answered = answered_field(field)?;
+                if placed == answered {
                     None
                 } else {
-                    let base = answered
-                        .get(&field)
-                        .cloned()
-                        .map_or(Base::Absent, Base::Held);
-                    match placed {
-                        Some(value) => {
-                            answered.insert(field.as_str(), value);
-                        }
-                        None => {
-                            answered.remove(&field);
-                        }
-                    }
-                    Some(Cell { base, ..cell })
+                    let base = answered.map_or(Base::Absent, Base::Held);
+                    edits.push((field.as_str(), placed));
+                    Some(Cell {
+                        base,
+                        ..cell.clone()
+                    })
                 }
             } else {
                 None
@@ -1626,10 +1636,15 @@ impl Txn<'_> {
                     keys.session_unfiled_release(&identity, table, id, previous)?;
                 }
                 match &kept {
-                    Some(kept) => keys.session_cell_write(&identity, table, id, &field, kept),
-                    None => keys.session_cell_delete(&identity, table, id, &field),
+                    Some(kept) => keys.session_cell_write(&identity, table, id, field, kept),
+                    None => keys.session_cell_delete(&identity, table, id, field),
                 }
             })?;
+        }
+        if let Some(answered) = row.as_ref()
+            && let Some(patched) = crate::data::put_paths(answered, edits)?
+        {
+            *row = Some(patched);
         }
         Ok(overlaid)
     }

@@ -59,8 +59,9 @@ pub struct AuthoritativeRow {
     pub server_document_id: String,
     /// Stable hash of the app-visible plain fields, excluding ids, creation time, and merge fields.
     pub plain_hash: String,
-    /// The row as the deployment holds it, its id and creation time among its fields.
-    pub row: Option<value::Value>,
+    /// The row's object as the deployment holds it, in its encoding: its creation time among its
+    /// fields, its id not, which is `server_document_id`.
+    pub row: Option<value::Shared>,
     pub logical_clock: Option<i64>,
     pub received_time: i64,
 }
@@ -1002,7 +1003,7 @@ impl AuthoritativeRow {
 
     /// The record with `row` in place of its own, every other field copied.
     #[must_use]
-    pub(crate) fn with_row(&self, row: Option<value::Value>) -> Self {
+    pub(crate) fn with_row(&self, row: Option<value::Shared>) -> Self {
         Self {
             table: self.table.clone(),
             local_document_id: self.local_document_id.clone(),

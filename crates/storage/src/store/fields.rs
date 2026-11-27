@@ -3414,21 +3414,19 @@ impl Txn<'_> {
         &self,
         table: &str,
         id: &str,
-        row: &mut Value,
+        row: &mut value::Shared,
     ) -> Result<(), StorageError> {
         let runtime = self.store().runtime(table)?;
         if runtime.def.merge_fields.is_empty() {
             return Ok(());
         }
         let identity = self.fields_identity();
-        let Value::Object(object) = row else {
-            return Ok(());
-        };
-        let held = self.doc_before(table, id)?;
+        let mut held = None;
+        let mut edits = Vec::new();
         for (def, kind) in runtime.def.merge_fields.iter().zip(&runtime.kinds) {
             if super::held::holds(kind) {
                 if let Some(view) = self.held_view(table, id, &def.field)? {
-                    put_path(object, &def.field, Some(view));
+                    edits.push((def.field.as_str(), Some(view)));
                 }
                 continue;
             }
@@ -3447,7 +3445,10 @@ impl Txn<'_> {
             if !landed && !unlanded {
                 continue;
             }
-            let kept = match held.as_ref() {
+            if held.is_none() {
+                held = Some(self.doc_before(table, id)?);
+            }
+            let kept = match held.as_ref().and_then(Option::as_ref) {
                 Some(doc) => at_path(doc, &def.field).cloned(),
                 None if landed => {
                     let place = (table.to_owned(), id.to_owned(), def.field.clone());
@@ -3456,7 +3457,10 @@ impl Txn<'_> {
                 }
                 None => None,
             };
-            put_path(object, &def.field, kept);
+            edits.push((def.field.as_str(), kept));
+        }
+        if let Some(patched) = crate::data::put_paths(row, edits)? {
+            *row = patched;
         }
         Ok(())
     }

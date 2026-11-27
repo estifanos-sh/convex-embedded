@@ -109,8 +109,13 @@ impl Paged {
             else {
                 continue;
             };
+            let fields = ::value::Entries::new(row.bytes())
+                .map_err(|_| RemoteError::protocol("a pulled row is no object"))?;
             for held in placed {
-                let digest = row.get(&held.field).map_or(held.unwritten, digest);
+                let digest = fields
+                    .clone()
+                    .find(|(name, _)| *name == held.field)
+                    .map_or(held.unwritten, |(_, value)| digest(value));
                 let entry = change
                     .entries
                     .as_ref()
@@ -128,9 +133,9 @@ impl Paged {
 
 /// The 16 B digest of a held value as its row holds it, as the deployment answers it beside a
 /// chunk answer's row version.
-fn digest(value: &Value) -> u128 {
+fn digest(value: &[u8]) -> u128 {
     let mut hasher = Hasher::new(Domain::PLAIN);
-    hasher.value(value);
+    hasher.fixed(value);
     u128::from_be_bytes(hasher.finish().first_chunk().copied().unwrap_or_default())
 }
 
@@ -480,7 +485,7 @@ impl Watch {
             Placed {
                 field: place.name.clone(),
                 name: name.to_owned(),
-                unwritten: digest(unwritten.as_ref().unwrap_or(&Value::Null)),
+                unwritten: digest(&unwritten.as_ref().unwrap_or(&Value::Null).encode()),
             },
         );
         let field = storage::reference(&place.table, &row, &place.name);

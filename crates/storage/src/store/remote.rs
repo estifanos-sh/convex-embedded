@@ -186,7 +186,7 @@ impl EmbeddedStore {
 pub(super) fn adopt_batch(
     table: &TableDef,
     record: &AuthoritativeRow,
-    row: Option<Value>,
+    row: Option<value::Shared>,
     local_id: &str,
     stale_document_ids: &FxHashSet<String>,
 ) -> Result<WriteBatch<'static>, StorageError> {
@@ -203,19 +203,12 @@ pub(super) fn adopt_batch(
     };
     Ok(match row {
         Some(row) => WriteBatch {
-            doc_writes: vec![DocWrite::listed(
+            doc_writes: vec![DocWrite::encoded(
                 table,
                 local_id,
-                match row {
-                    Value::Object(fields) => fields,
-                    _ => {
-                        return Err(StorageError::Unsatisfiable(
-                            "a remote projection is not an object".to_owned(),
-                        ));
-                    }
-                },
+                row.bytes(),
                 record.received_time,
-            )],
+            )?],
             id_mappings: vec![mapping(IdMappingContent::Mapped {
                 convex_id: record.server_document_id.clone(),
             })],

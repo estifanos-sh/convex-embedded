@@ -1361,7 +1361,6 @@ fn membership_schema() -> StoreSchema {
 
 fn delivered(table: &str, id: &str, fields: &[(&str, &str)]) -> AuthoritativeRow {
     let mut row = value::Object::new();
-    row.insert("_id", Value::String(id.to_owned()));
     row.insert("_creationTime", Value::Float64(1.0));
     for (name, text) in fields {
         row.insert(*name, Value::String((*text).to_owned()));
@@ -1371,7 +1370,7 @@ fn delivered(table: &str, id: &str, fields: &[(&str, &str)]) -> AuthoritativeRow
         local_document_id: None,
         server_document_id: id.to_owned(),
         plain_hash: "h".to_owned(),
-        row: Some(Value::Object(row)),
+        row: Some(value::Shared::from(&Value::Object(row))),
         logical_clock: Some(1),
         received_time: 1,
     }

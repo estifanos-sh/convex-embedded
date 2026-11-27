@@ -314,33 +314,21 @@ impl Txn<'_> {
         &self,
         record: &mut std::borrow::Cow<'_, AuthoritativeRow>,
     ) -> Result<(), StorageError> {
-        if record.row.is_none() {
+        let Some(row) = record.row.as_ref() else {
             return Ok(());
-        }
+        };
         let runtime = self.store().runtime(&record.table)?;
         let Some(walk) = runtime.walk.as_ref() else {
             return Ok(());
         };
         let now = record.received_time;
-        let rewrite = |value: &mut value::Value| {
-            walk.rewrite(value, &mut |tables, id| {
-                self.local_for(tables, id, Alias::Record(now))
-            })
-        };
-        match record {
-            // An owned record is rewritten in place; a lent one is copied only when an id in it
-            // changes.
-            std::borrow::Cow::Owned(owned) => {
-                if let Some(value) = owned.row.as_mut() {
-                    rewrite(value)?;
-                }
-            }
-            std::borrow::Cow::Borrowed(lent) => {
-                let Some(mut value) = lent.row.clone() else {
-                    return Ok(());
-                };
-                if rewrite(&mut value)? {
-                    *record = std::borrow::Cow::Owned(lent.with_row(Some(value)));
+        if let Some(bound) = walk.rewrite_encoded(row, &mut |tables, id| {
+            self.local_for(tables, id, Alias::Record(now))
+        })? {
+            match record {
+                std::borrow::Cow::Owned(owned) => owned.row = Some(bound),
+                std::borrow::Cow::Borrowed(lent) => {
+                    *record = std::borrow::Cow::Owned(lent.with_row(Some(bound)));
                 }
             }
         }

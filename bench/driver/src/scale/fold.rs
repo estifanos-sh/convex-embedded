@@ -229,7 +229,6 @@ impl Device {
         subscription: &str,
     ) -> Result<(), Failed> {
         let mut row = Object::new();
-        row.insert("_id", Value::String(id.to_owned()));
         row.insert("_creationTime", Value::Float64(1.0));
         row.insert(TITLE, Value::Float64(0.0));
         store.remote().page().write(RemotePageWrite {
@@ -244,7 +243,7 @@ impl Device {
                 local_document_id: None,
                 server_document_id: id.to_owned(),
                 plain_hash: "0".repeat(64),
-                row: Some(Value::Object(row)),
+                row: Some(value::Shared::from(&Value::Object(row))),
                 logical_clock: Some(1),
                 received_time: 1,
             }],
@@ -647,7 +646,6 @@ fn committed(
 pub fn unlanded_device(dir: &Path, label: &str, body: &str) -> Result<Device, Failed> {
     let device = Device::open_on(dir, label, OUTLINES, NOTE)?;
     let mut row = Object::new();
-    row.insert("_id", Value::String(device.id.clone()));
     row.insert("_creationTime", Value::Float64(1.0));
     row.insert(TITLE, Value::Float64(0.0));
     row.insert(NOTE, rich(body));
@@ -663,7 +661,7 @@ pub fn unlanded_device(dir: &Path, label: &str, body: &str) -> Result<Device, Fa
             local_document_id: None,
             server_document_id: device.id.clone(),
             plain_hash: "1".repeat(64),
-            row: Some(Value::Object(row)),
+            row: Some(value::Shared::from(&Value::Object(row))),
             logical_clock: Some(2),
             received_time: 2,
         }],

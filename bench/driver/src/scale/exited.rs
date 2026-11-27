@@ -64,14 +64,13 @@ fn page(table: &str, subscription: &str, ids: &[String]) -> RemotePageWrite {
             .iter()
             .map(|id| {
                 let mut row = Object::new();
-                row.insert("_id", Value::String(id.clone()));
                 row.insert("_creationTime", Value::Float64(1.0));
                 AuthoritativeRow {
                     table: table.to_owned(),
                     local_document_id: None,
                     server_document_id: id.clone(),
                     plain_hash: "0".repeat(64),
-                    row: Some(Value::Object(row)),
+                    row: Some(value::Shared::from(&Value::Object(row))),
                     logical_clock: Some(1),
                     received_time: 1,
                 }

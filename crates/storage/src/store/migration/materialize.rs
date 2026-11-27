@@ -381,12 +381,12 @@ impl Txn<'_> {
             .is_none()
             && let Some(row) = row
         {
-            let write = DocWrite::listed(
+            let write = DocWrite::encoded(
                 &definition,
                 &head.local_document_id,
-                crate::data::Data::fields(row)?,
+                &row.encode(),
                 head.updated_time,
-            );
+            )?;
             self.doc_write(&write, &table, false)?;
         }
         self.remote_doc_write(head)

@@ -94,7 +94,6 @@ fn seed(kind: Kind, written: &Value) -> Result<Row, String> {
 fn page(device: &Device, body: Option<Value>, grant: Option<(&str, i64)>) -> Result<(), String> {
     let (table, id, field) = device.place();
     let mut row = Object::new();
-    row.insert("_id", Value::String(id.clone()));
     row.insert("_creationTime", Value::Float64(1.0));
     if let Some(body) = body {
         row.insert(field.as_str(), body);
@@ -116,7 +115,7 @@ fn page(device: &Device, body: Option<Value>, grant: Option<(&str, i64)>) -> Res
                 local_document_id: None,
                 server_document_id: id,
                 plain_hash: "2".repeat(64),
-                row: Some(Value::Object(row)),
+                row: Some(value::Shared::from(&Value::Object(row))),
                 logical_clock: Some(3),
                 received_time: 3,
             }],

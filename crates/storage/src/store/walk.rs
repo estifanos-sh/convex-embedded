@@ -166,6 +166,46 @@ impl Walk {
         }
     }
 
+    /// The object `row` encodes with every id in it that `bind` answers rewritten: only the
+    /// fields this shape types an id in are built, every other copied as its own encoding.
+    /// `None` when none changed.
+    pub(crate) fn rewrite_encoded(
+        &self,
+        row: &value::Shared,
+        bind: &mut Bind<'_>,
+    ) -> Result<Option<value::Shared>, StorageError> {
+        let mut changed = Vec::new();
+        for (name, bytes) in value::Entries::new(row.bytes()).map_err(crate::data::refused)? {
+            let child = self
+                .fields
+                .iter()
+                .find_map(|(held, child)| (held == name).then_some(child));
+            if child.is_none() && self.values.is_none() {
+                continue;
+            }
+            let mut field = Value::decode(bytes).map_err(crate::data::refused)?;
+            let mut moved = false;
+            if let Some(child) = child {
+                moved |= child.rewrite(&mut field, bind)?;
+            }
+            if let Some(values) = &self.values {
+                moved |= values.rewrite(&mut field, bind)?;
+            }
+            if moved {
+                changed.push((name, field.encode()));
+            }
+        }
+        if changed.is_empty() {
+            return Ok(None);
+        }
+        let mut patch = changed
+            .iter()
+            .map(|(name, bytes)| (*name, Some(bytes.as_slice())))
+            .collect::<Vec<_>>();
+        let bytes = row.patched(&mut patch).map_err(crate::data::refused)?;
+        Ok(Some(value::Shared::new(bytes.into_boxed_slice())))
+    }
+
     /// Rewrites every id in `value` that `bind` answers, given the tables its position may name;
     /// whether any changed.
     pub fn rewrite(

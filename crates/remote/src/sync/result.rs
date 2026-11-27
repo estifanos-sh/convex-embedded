@@ -11,7 +11,7 @@ use crate::{RemoteError, RemoteResult};
 /// ([`storage::json::encode`]), so a watch is answered with it as it is held and a protocol
 /// answer is built from it once, never first a tree the next reader transcodes.
 #[derive(Clone, PartialEq, Eq)]
-pub struct Returned(Box<[u8]>);
+pub struct Returned(::value::Shared);
 
 impl Returned {
     /// The value its Convex JSON `text` spells.
@@ -20,32 +20,38 @@ impl Returned {
             .map_err(|error| RemoteError::protocol(&error.to_string()))?;
         #[cfg(feature = "counters")]
         super::CROSSINGS.transcode(bytes.len());
-        Ok(Self(bytes.into_boxed_slice()))
+        Ok(Self(::value::Shared::new(bytes.into_boxed_slice())))
     }
 
     #[must_use]
     pub fn written(value: &Value) -> Self {
-        Self(value.encode().into_boxed_slice())
+        Self(::value::Shared::from(value))
     }
 
     #[must_use]
     pub fn bytes(&self) -> &[u8] {
+        self.0.bytes()
+    }
+
+    /// The encoding as the one buffer its parts share: a page's rows are read off it uncopied.
+    #[must_use]
+    pub const fn shared(&self) -> &::value::Shared {
         &self.0
     }
 
     /// The value, built as a tree.
     pub fn value(&self) -> RemoteResult<Value> {
-        let value = Value::decode(&self.0)
+        let value = Value::decode(self.bytes())
             .map_err(|refusal| RemoteError::protocol(&refusal.to_string()))?;
         #[cfg(feature = "counters")]
-        super::CROSSINGS.transcode(self.0.len());
+        super::CROSSINGS.transcode(self.bytes().len());
         Ok(value)
     }
 }
 
 impl std::fmt::Debug for Returned {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match Value::decode(&self.0) {
+        match Value::decode(self.bytes()) {
             Ok(value) => value.fmt(f),
             Err(_) => f.write_str("an encoding"),
         }
@@ -94,8 +100,8 @@ impl FunctionResult {
             return None;
         };
         #[cfg(feature = "counters")]
-        super::CROSSINGS.copy(value.0.len());
-        Some(value.0.to_vec())
+        super::CROSSINGS.copy(value.bytes().len());
+        Some(value.bytes().to_vec())
     }
 
     /// A digest of the result: two results with one digest are one result.

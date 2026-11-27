@@ -19,8 +19,8 @@ use crate::held::{Field, Mutation};
 use crate::keyspace::fields::Place;
 use crate::push::HeldRow;
 use crate::types::{
-    CommitChanges, CommitOptions, CommitResult, CommitSource, DocWrite, FieldWrite, MergeFieldDef,
-    Rejection, RetainedRevision, RowKey, WriteBatch,
+    CommitChanges, CommitOptions, CommitResult, CommitSource, FieldWrite, MergeFieldDef, Rejection,
+    RetainedRevision, RowKey, WriteBatch,
 };
 
 /// Where a held field renders: its row's table and id on this device, and its name there.
@@ -425,22 +425,15 @@ impl Txn<'_> {
         }
         let committed = &mut written.committed;
         for Moved { place, view, .. } in moved {
-            let Some(mut doc) = self.doc_before(&place.table, &place.row)? else {
+            let runtime = self.store().runtime(&place.table)?;
+            let Some(Some(write)) =
+                self.doc_patched(&runtime, &place.row, &place.name, Some(view))?
+            else {
                 continue;
             };
-            if doc.get(&place.name) == Some(&view) {
-                continue;
-            }
-            let runtime = self.store().runtime(&place.table)?;
-            doc.insert(place.name, view);
             committed.push(self.commit(
                 WriteBatch {
-                    doc_writes: vec![DocWrite::listed(
-                        runtime.def.as_ref(),
-                        &place.row,
-                        crate::data::Data::fields(Value::Object(doc))?,
-                        self.store().clock.lock().reading.now_ms(),
-                    )],
+                    doc_writes: vec![write],
                     ..WriteBatch::default()
                 },
                 &CommitOptions {

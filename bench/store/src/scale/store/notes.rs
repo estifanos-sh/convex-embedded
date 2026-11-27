@@ -181,7 +181,6 @@ pub const KNOWN: usize = 16;
 
 pub fn pulled(at: usize, fields: usize) -> AuthoritativeRow {
     let mut row = Object::new();
-    row.insert("_id", Value::String(hosted(at)));
     row.insert("_creationTime", Value::Float64(1.0));
     for field in 0..fields {
         row.insert(format!("f{field}"), number(field));
@@ -191,7 +190,7 @@ pub fn pulled(at: usize, fields: usize) -> AuthoritativeRow {
         local_document_id: None,
         server_document_id: hosted(at),
         plain_hash: "h".to_owned(),
-        row: Some(Value::Object(row)),
+        row: Some(value::Shared::from(&Value::Object(row))),
         logical_clock: Some(1),
         received_time: 1,
     }
@@ -286,7 +285,6 @@ pub fn unions(dir: &Path, n: usize) -> Result<u64, StorageError> {
     let rows = (1..=n)
         .map(|at| {
             let mut row = Object::new();
-            row.insert("_id", Value::String(convex_id(at)));
             row.insert("_creationTime", Value::Float64(1.0));
             row.insert("real", Value::String(convex_id(n + at)));
             row.insert("shaped", Value::String(shaped.clone()));
@@ -296,7 +294,7 @@ pub fn unions(dir: &Path, n: usize) -> Result<u64, StorageError> {
                 local_document_id: None,
                 server_document_id: convex_id(at),
                 plain_hash: "h".to_owned(),
-                row: Some(Value::Object(row)),
+                row: Some(value::Shared::from(&Value::Object(row))),
                 logical_clock: Some(1),
                 received_time: 1,
             }
@@ -518,7 +516,6 @@ pub fn holding(dir: &Path, n: usize, disclosed: bool) -> Result<u64, StorageErro
     let rows = (0..n)
         .map(|at| {
             let mut row = Object::new();
-            row.insert("_id", Value::String(convex_id(at)));
             row.insert("_creationTime", Value::Float64(1.0));
             row.insert("title", title(at));
             AuthoritativeRow {
@@ -526,7 +523,7 @@ pub fn holding(dir: &Path, n: usize, disclosed: bool) -> Result<u64, StorageErro
                 local_document_id: None,
                 server_document_id: convex_id(at),
                 plain_hash: format!("{at:064x}"),
-                row: Some(Value::Object(row)),
+                row: Some(value::Shared::from(&Value::Object(row))),
                 logical_clock: Some(1),
                 received_time: 1,
             }

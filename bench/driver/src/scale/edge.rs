@@ -100,7 +100,7 @@ fn held(n: usize) -> Result<(), String> {
         client.receive_message(message)?;
         match client.lift(subscriber) {
             Some(remote::sync::FunctionResult::Value(value)) => {
-                Span::fetched(value.bytes(), "page", &held)
+                Span::fetched(value.shared(), "page", &held)
                     .map(drop)
                     .map_err(|error| error.to_string())
             }

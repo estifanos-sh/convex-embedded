@@ -38,13 +38,6 @@ fn decoded_time() -> StorageError {
     }
 }
 
-#[cold]
-#[optimize(size)]
-#[inline(never)]
-fn not_object() -> StorageError {
-    StorageError::Unsatisfiable("stored document data must be an object".to_owned())
-}
-
 /// The id the next table codec takes: each is told apart in this instance of the artifact by its
 /// own, which a page names its shape by. `0` is the empty shape's.
 static SHAPES: AtomicU32 = AtomicU32::new(1);
@@ -565,14 +558,6 @@ impl Data {
         Ok((!same).then_some(bytes))
     }
 
-    /// The fields of a document value.
-    pub(crate) fn fields(data: Value) -> Result<Fields, StorageError> {
-        match data {
-            Value::Object(fields) => Ok(fields),
-            _ => Err(not_object()),
-        }
-    }
-
     /// `value` with every pending commit timestamp resolved to `timestamp`.
     pub(crate) fn resolve_commit_ts(value: &mut Value, timestamp: i64) {
         match value {
@@ -593,6 +578,60 @@ impl Data {
 }
 
 /// Puts `value` at the dotted `path` of `object`, or removes what it holds there.
+/// The object `row` encodes with each `(path, value)` of `edits` put as [`put_path`] puts it:
+/// a field a dotted path leads into is the only one built, every other copied as its own
+/// encoding. `None` when `edits` is empty.
+pub(crate) fn put_paths(
+    row: &value::Shared,
+    edits: Vec<(&str, Option<Value>)>,
+) -> Result<Option<value::Shared>, StorageError> {
+    if edits.is_empty() {
+        return Ok(None);
+    }
+    let mut tops: Vec<(&str, Option<Value>)> = Vec::with_capacity(edits.len());
+    for (path, value) in edits {
+        let (top, rest) = path.split_once('.').unwrap_or((path, ""));
+        let at = if let Some(at) = tops.iter().position(|(held, _)| *held == top) {
+            at
+        } else {
+            let held = value::Entries::new(row.bytes())
+                .map_err(refused)?
+                .find(|(name, _)| *name == top)
+                .map(|(_, held)| Value::decode(held))
+                .transpose()
+                .map_err(refused)?;
+            tops.push((top, held));
+            tops.len() - 1
+        };
+        let Some((_, held)) = tops.get_mut(at) else {
+            continue;
+        };
+        if rest.is_empty() {
+            *held = value;
+            continue;
+        }
+        if !matches!(held, Some(Value::Object(_))) {
+            if value.is_none() {
+                continue;
+            }
+            *held = Some(Value::Object(Fields::new()));
+        }
+        if let Some(Value::Object(object)) = held {
+            put_path(object, rest, value);
+        }
+    }
+    let encoded = tops
+        .iter()
+        .map(|(top, value)| (*top, value.as_ref().map(Value::encode)))
+        .collect::<Vec<_>>();
+    let mut patch = encoded
+        .iter()
+        .map(|(top, value)| (*top, value.as_deref()))
+        .collect::<Vec<_>>();
+    let bytes = row.patched(&mut patch).map_err(refused)?;
+    Ok(Some(value::Shared::new(bytes.into_boxed_slice())))
+}
+
 pub(crate) fn put_path(object: &mut Fields, path: &str, value: Option<Value>) {
     match path.split_once('.') {
         None => {
