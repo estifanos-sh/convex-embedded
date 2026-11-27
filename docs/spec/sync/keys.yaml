@@ -183,7 +183,8 @@ Strict:
 
 Split:
   rule: >-
-    A device keeps every log it verified, and an answer is read only as an extension of the kept tip:
+    A device keeps every log it verified, and an answer, the deployment's or the key records a
+    member's link carried (sync/peers.yaml, Keyrings), is read only as an extension of the kept tip:
     one that does not hold that tip at the kept length is a split, raised and never replacing the
     log, and an entry the log refuses leaves it as it was, every check made before the entry changes
     a member, a generation or the tip. An audience entry on the verified tip that the log refuses,

@@ -826,6 +826,51 @@ impl Sealer {
         }
     }
 
+    /// docs/spec/sync/peers.yaml, Keyrings: how many keeps moved a keyring this device holds, one
+    /// past it once keys load and 0 before, so their load moves it too.
+    pub(crate) fn moves(&self) -> u64 {
+        self.keys.as_ref().map_or_default(|keys| keys.moves + 1)
+    }
+
+    /// docs/spec/sync/peers.yaml, Keyrings: what this device holds of each keyring.
+    pub(crate) fn tips(&self) -> Result<Vec<remote::link::wire::Tip>, storage::StorageError> {
+        match (self.keys.as_ref(), self.store.as_ref()) {
+            (Some(keys), Some(store)) => keys.tips(store),
+            _ => Ok(Vec::new()),
+        }
+    }
+
+    /// docs/spec/sync/peers.yaml, Keyrings: the key records a peer's tips show it lacks, and
+    /// whether it holds what this device lacks.
+    pub(crate) fn lacks(
+        &self,
+        far: &[remote::link::wire::Tip],
+    ) -> Result<(Vec<remote::link::wire::Records>, bool), storage::StorageError> {
+        match (self.keys.as_ref(), self.store.as_ref()) {
+            (Some(keys), Some(store)) => keys.lacks(store, far),
+            _ => Ok((Vec::new(), false)),
+        }
+    }
+
+    /// docs/spec/sync/peers.yaml, Keyrings: a link's key records, taken as the deployment's
+    /// answers of them are, and what they let this device append signed; whether a key moved.
+    pub(crate) fn linked(
+        &mut self,
+        entropy: &mut Entropy,
+        records: Vec<remote::link::wire::Records>,
+    ) -> Result<bool, storage::StorageError> {
+        let (Some(keys), Some(store)) = (self.keys.as_mut(), self.store.as_ref()) else {
+            return Ok(false);
+        };
+        if records.is_empty() {
+            return Ok(false);
+        }
+        let linked = keys.linked(store, records)?;
+        let advanced = keys.advance(store, entropy)?;
+        self.keyed |= linked || advanced;
+        Ok(linked || advanced)
+    }
+
     /// One keyring turn: the deployment's answers taken, what they let this device append signed,
     /// and whether a key moved.
     pub(crate) fn turn(

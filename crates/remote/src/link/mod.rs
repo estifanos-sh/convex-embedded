@@ -5,8 +5,10 @@
 //! refusal, a record to push, rows placement held), over the store's session. It keeps no timer:
 //! every wait is a state an input ends (Principle 3).
 //!
-//! - `hello` carries the end's vector with each author's chain; the deployment's admissions as
-//!   it heard them and the link notes it holds follow it;
+//! - `hello` carries the end's vector with each author's chain and the tip of each keyring it
+//!   holds; the deployment's admissions as it heard them and the link notes it holds follow it;
+//!   a keyring that moves is told again, and each end answers tips with the key records the far
+//!   end lacks;
 //! - an end takes each author's frames over one link, its upstream for the author, which it
 //!   chooses alone: the tree's way toward the author, or for an author who left the tree
 //!   neighbour that holds the most of it; a switch is answered, so the old link's frames land
@@ -32,7 +34,7 @@ use storage::push::{Frame, Image, Push};
 use storage::{EmbeddedStore, Given, Prior, Signature, StorageError};
 
 use self::tree::Key;
-use self::wire::{Entry, Message, Note, Replica, Verdict};
+use self::wire::{Entry, Message, Note, Records, Replica, Tip, Verdict};
 
 /// A refusal of a link, each its QUIC application close code (docs/spec/sync/peers.yaml, Gated):
 /// another contract and another schema the handshake refuses before the machine hears the link.
@@ -73,6 +75,17 @@ pub enum Effect {
     /// docs/spec/sync/peers.yaml, Released: placement filed these held records in their fields,
     /// each pending until its author's push is decided.
     Pending { held: Vec<storage::PlacedHeld> },
+    /// docs/spec/sync/peers.yaml, Keyrings: the keyrings the far end of `link` holds, which this
+    /// end answers with the key records it lacks, and with its own tips where the far end holds
+    /// what this end lacks and `reply` is false.
+    Tips {
+        link: u32,
+        tips: Vec<Tip>,
+        reply: bool,
+    },
+    /// docs/spec/sync/peers.yaml, Keyrings: key records a link brought, which this end verifies as
+    /// it does the deployment's answers of them.
+    Keys { records: Vec<Records> },
 }
 
 /// What the machine counted, for the gates.
@@ -118,6 +131,11 @@ pub struct Counts {
     pub answer_visits: u64,
     /// The rows filed pending since the last link opened that an open asked of the log.
     pub reask_visits: u64,
+    /// docs/spec/sync/peers.yaml, Keyrings: the tips messages and key records sent, and their
+    /// bytes.
+    pub tips: u64,
+    pub keys: u64,
+    pub key_bytes: u64,
 }
 
 /// What an own record stands on: the least other member's row of its fields the store holds
@@ -389,6 +407,8 @@ pub struct Links {
     verdicts: BTreeMap<(u32, u64), Verdict>,
     /// The link each author's frames last came over: the tree's way toward it.
     via: BTreeMap<u32, u32>,
+    /// docs/spec/sync/peers.yaml, Keyrings: the keyrings this end holds, as its host last told it.
+    tips: Vec<Tip>,
     effects: Vec<Effect>,
     pub counts: Counts,
 }
@@ -447,6 +467,7 @@ impl Links {
             told: BTreeMap::new(),
             verdicts: BTreeMap::new(),
             via: BTreeMap::new(),
+            tips: Vec::new(),
             effects: Vec::new(),
             counts: Counts::default(),
         })
@@ -585,6 +606,7 @@ impl Links {
         );
         let hello = Message::Hello {
             vector: Self::vector(store)?,
+            tips: self.tips.clone(),
         };
         self.counts.hellos += 1;
         let bytes = hello.encode();
@@ -1041,7 +1063,16 @@ impl Links {
         message: Message,
     ) -> Result<(), StorageError> {
         match message {
-            Message::Hello { vector } => self.hello(store, link, &vector),
+            Message::Hello { vector, tips } => {
+                if !tips.is_empty() {
+                    self.effects.push(Effect::Tips {
+                        link,
+                        tips,
+                        reply: false,
+                    });
+                }
+                self.hello(store, link, &vector)
+            }
             Message::Take(take) => self.take(store, link, &take),
             Message::Leave(authors) => {
                 if let Some(open) = self.ends.get_mut(&link) {
@@ -1107,6 +1138,14 @@ impl Links {
                 }
                 self.custody(store)?;
                 self.push();
+                Ok(())
+            }
+            Message::Tips { tips, reply } => {
+                self.effects.push(Effect::Tips { link, tips, reply });
+                Ok(())
+            }
+            Message::Keys(records) => {
+                self.effects.push(Effect::Keys { records });
                 Ok(())
             }
             Message::Admitted(admitted) => {
@@ -1946,6 +1985,43 @@ impl Links {
         self.counts.bytes += bytes.len() as u64;
         self.counts.messages += 1;
         self.effects.push(Effect::Send { link, bytes });
+    }
+
+    /// docs/spec/sync/peers.yaml, Keyrings: the keyrings this end holds moved, told to every link.
+    pub fn keyrings(&mut self, tips: Vec<Tip>) {
+        if tips == self.tips {
+            return;
+        }
+        self.tips = tips;
+        for link in self.opened_links() {
+            self.tips(link, false);
+        }
+    }
+
+    /// docs/spec/sync/peers.yaml, Keyrings: this end's tips to `link`, `reply` when they answer
+    /// the far end's, which answers them with records alone.
+    pub fn tips(&mut self, link: u32, reply: bool) {
+        if (self.tips.is_empty() && !reply) || !self.ends.contains_key(&link) {
+            return;
+        }
+        self.counts.tips += 1;
+        let bytes = Message::Tips {
+            tips: self.tips.clone(),
+            reply,
+        }
+        .encode();
+        self.send(link, bytes);
+    }
+
+    /// docs/spec/sync/peers.yaml, Keyrings: key records the far end of `link` lacks.
+    pub fn keys(&mut self, link: u32, records: Vec<Records>) {
+        if records.is_empty() || !self.ends.contains_key(&link) {
+            return;
+        }
+        let bytes = Message::Keys(records).encode();
+        self.counts.keys += 1;
+        self.counts.key_bytes += bytes.len() as u64;
+        self.send(link, bytes);
     }
 
     fn refuse(&mut self, link: u32, refusal: Refusal) {

@@ -157,6 +157,19 @@ impl Peers {
         Ok(())
     }
 
+    /// docs/spec/sync/peers.yaml, Keyrings: the key records the session's links brought and
+    /// asked; whether a key moved.
+    pub(crate) fn keyrings(
+        &mut self,
+        entropy: &mut seal::Entropy,
+        outbox: &mut Outbox,
+    ) -> Result<bool, StorageError> {
+        match &mut self.session {
+            Some(session) => session.keyrings(entropy, outbox),
+            None => Ok(false),
+        }
+    }
+
     /// The rows the session's placement wrote since this was last asked.
     pub(crate) fn placed(&mut self, outbox: &mut Outbox) -> Vec<(String, String)> {
         self.session

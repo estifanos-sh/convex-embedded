@@ -75,6 +75,7 @@ import { PrincipalCheck } from "./principal";
 import { DirectoryCheck } from "./directory";
 import { KeyringsCheck } from "./keyrings";
 import { SealedCheck } from "./sealed";
+import { SealedPeerCheck } from "./sealedpeer";
 import { SigninCheck } from "./signin";
 import { RefsCheck } from "./refs";
 import { SpreadCheck } from "./spread";
@@ -877,6 +878,8 @@ if (workload === "search") {
   await new KeyringsCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "sealed") {
   await new SealedCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
+} else if (workload === "sealedpeer") {
+  await new SealedPeerCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "directory") {
   await new DirectoryCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "signin") {

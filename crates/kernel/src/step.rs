@@ -35,6 +35,7 @@ impl Core {
         if let Err(error) = self.outbox.sealer.keep() {
             self.failure.get_or_insert_with(|| error.into());
         }
+        self.linked_keys();
         let step = if self.store.gate().held() || self.phase == Phase::Closed {
             self.keep(frames);
             IDLE
@@ -78,7 +79,12 @@ impl Core {
                     // docs/spec/sync/keys.yaml, Held: what the driver answered, taken in the turn it
                     // landed; what that lets this device sign leaves in the turn this one owes.
                     let answers = client.keyring_answers();
-                    match self.outbox.sealer.turn(&mut self.sealing, answers) {
+                    let turned = self.outbox.sealer.turn(&mut self.sealing, answers);
+                    let linked = turned.and_then(|turned| {
+                        let linked = self.peers.keyrings(&mut self.sealing, &mut self.outbox)?;
+                        Ok(turned || linked)
+                    });
+                    match linked {
                         Ok(true) => {
                             self.outbox.unsealed();
                             self.calls.landed();
@@ -143,6 +149,26 @@ impl Core {
     /// The sealed keys of the partition the store stands in, loaded once the device key's slot
     /// answered, and the deliveries held back for them delivered (docs/spec/fields/sealed.yaml,
     /// Pending).
+    /// docs/spec/sync/peers.yaml, Keyrings: the key records the session's links brought, taken as
+    /// the deployment's answers are, and the tips its links told answered; a key that moved
+    /// delivers again every call and answer that waited on one.
+    fn linked_keys(&mut self) {
+        match self.peers.keyrings(&mut self.sealing, &mut self.outbox) {
+            Ok(true) => {
+                self.outbox.unsealed();
+                self.calls.landed();
+                if self.outbox.sealer.file_waited() {
+                    let rereads = self.watches.reread(None, &mut self.outbox);
+                    self.tally.reread(rereads);
+                }
+            }
+            Ok(false) => {}
+            Err(error) => {
+                self.failure.get_or_insert_with(|| error.into());
+            }
+        }
+    }
+
     pub(super) fn stand_keys(&mut self) {
         let seed = self.slot.seed(&self.store);
         let loaded = self.outbox.sealer.stand(&self.store, seed);

@@ -2,7 +2,9 @@
 //! stream, its length first. `hello` is frozen; every other message is the wire contract's.
 
 use storage::push::{FieldRow, Frame, HeldWrite, Image, Insert, Need, Push, Unset};
-use storage::{Chain, Prior, Signature};
+use storage::{
+    Chain, KeyringEntry, KeyringRecipient, KeyringSender, KeyringWrap, Prior, Signature,
+};
 use value::{Reader, Refusal, Writer};
 
 /// What an end holds of one author: its last counter and its chain through that frame, where it
@@ -44,13 +46,38 @@ pub struct Replica {
     pub root: [u8; 16],
 }
 
+/// What an end holds of one keyring (docs/spec/sync/peers.yaml, Keyrings): its root, its log's
+/// length and the digest of its last entry, and the sum (XOR) of the ids of the sender records it
+/// holds under it, which two ends holding one set agree on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Tip {
+    pub root: [u8; 32],
+    pub length: u64,
+    pub tip: [u8; 32],
+    pub senders: [u8; 16],
+}
+
+/// Key records of one keyring an end holds and the far end's tip showed it lacks
+/// (docs/spec/sync/peers.yaml, Keyrings): the log's entries from `from`, the kept tip's place
+/// first, with the recipients each `Key` filed, its newest wrap to the principal's account, and
+/// its sender records.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Records {
+    pub root: [u8; 32],
+    pub from: u64,
+    pub entries: Vec<KeyringEntry>,
+    pub wrap: Option<KeyringWrap>,
+    pub senders: Vec<KeyringSender>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Message {
-    /// docs/spec/sync/peers.yaml, Link, Chain and Frozen: the end's vector, each author's chain
-    /// at its counter. The admissions it heard and the link notes it holds follow as their own
-    /// messages.
+    /// docs/spec/sync/peers.yaml, Link, Chain, Keyrings and Frozen: the end's vector, each
+    /// author's chain at its counter, and the tip of each keyring it holds. The admissions it
+    /// heard and the link notes it holds follow as their own messages.
     Hello {
         vector: Vec<Entry>,
+        tips: Vec<Tip>,
     },
     /// An effect frame, with what its author's chain stood at before it where the far end may not
     /// hold the frame before it, its author's signature of it (docs/spec/sync/peers.yaml, Signed),
@@ -93,6 +120,14 @@ pub enum Message {
     /// docs/spec/sync/peers.yaml, Released: the records of other members whose cells the end
     /// still shows, each answered by the far end's verdict where it holds one.
     Undecided(Vec<(u32, u64)>),
+    /// docs/spec/sync/peers.yaml, Keyrings: the keyrings the end holds, sent to every link again
+    /// when one moves past what its `hello` told; `reply` answers the far end's.
+    Tips {
+        tips: Vec<Tip>,
+        reply: bool,
+    },
+    /// docs/spec/sync/peers.yaml, Keyrings: key records the far end's tips showed it lacks.
+    Keys(Vec<Records>),
 }
 
 /// A frame's prior, its tag past 3 where a barrier follows the frame, which most frames lack.
@@ -157,9 +192,10 @@ impl Message {
 
     fn body(&self, out: &mut Writer) {
         match self {
-            Self::Hello { vector } => {
+            Self::Hello { vector, tips } => {
                 out.u64(0);
                 entries(out, vector);
+                self::tips(out, tips);
             }
             Self::Frame {
                 prior: given,
@@ -231,15 +267,25 @@ impl Message {
                 out.u64(11);
                 pairs(out, records);
             }
+            Self::Tips { tips, reply } => {
+                out.u64(12);
+                out.bool(*reply);
+                self::tips(out, tips);
+            }
+            Self::Keys(records) => {
+                out.u64(13);
+                out.list(records, &mut |out, records| keys(out, records));
+            }
         }
     }
 
     /// Decodes one message's body.
     pub fn decode(bytes: &[u8]) -> Result<Self, Refusal> {
         let mut input = Reader::new(bytes);
-        let message = match input.tag(12)? {
+        let message = match input.tag(14)? {
             0 => Self::Hello {
                 vector: decode_entries(&mut input)?,
+                tips: decode_tips(&mut input)?,
             },
             1 => {
                 let tag = input.tag(6)?;
@@ -313,11 +359,101 @@ impl Message {
             8 => Self::Leave(input.list(&mut |input| input.u32())?),
             9 => Self::Left(decode_pairs(&mut input)?),
             10 => Self::Holds(decode_pairs(&mut input)?),
-            _ => Self::Undecided(decode_pairs(&mut input)?),
+            11 => Self::Undecided(decode_pairs(&mut input)?),
+            12 => Self::Tips {
+                reply: input.bool()?,
+                tips: decode_tips(&mut input)?,
+            },
+            _ => Self::Keys(input.list(&mut |input| decode_keys(input))?),
         };
         input.finish()?;
         Ok(message)
     }
+}
+
+fn tips(out: &mut Writer, tips: &[Tip]) {
+    out.list(tips, &mut |out, tip| {
+        out.raw(&tip.root);
+        out.u64(tip.length);
+        out.raw(&tip.tip);
+        out.raw(&tip.senders);
+    });
+}
+
+fn decode_tips(input: &mut Reader<'_>) -> Result<Vec<Tip>, Refusal> {
+    input.list(&mut |input| {
+        Ok(Tip {
+            root: input.array::<32>()?,
+            length: input.u64()?,
+            tip: input.array::<32>()?,
+            senders: input.array::<16>()?,
+        })
+    })
+}
+
+fn keys(out: &mut Writer, records: &Records) {
+    out.raw(&records.root);
+    out.u64(records.from);
+    out.list(&records.entries, &mut |out, entry| {
+        out.bytes(&entry.bytes);
+        out.list(&entry.recipients, &mut |out, recipient| {
+            out.byte(recipient.kind);
+            out.raw(&recipient.member);
+            out.raw(&recipient.recipient);
+        });
+    });
+    out.option(records.wrap.as_ref(), &mut |out, wrap| {
+        out.raw(&wrap.key);
+        out.raw(&wrap.member);
+        out.raw(&wrap.recipient);
+        out.bytes(&wrap.bytes);
+    });
+    out.list(&records.senders, &mut |out, sender| {
+        out.raw(&sender.key);
+        out.str(&sender.sender);
+        out.bytes(&sender.bytes);
+    });
+}
+
+fn decode_keys(input: &mut Reader<'_>) -> Result<Records, Refusal> {
+    let root = input.array::<32>()?;
+    let from = input.u64()?;
+    let entries = input.list(&mut |input| {
+        Ok(KeyringEntry {
+            bytes: input.bytes()?,
+            recipients: input.list(&mut |input| {
+                Ok(KeyringRecipient {
+                    kind: input.byte()?,
+                    member: input.array::<32>()?,
+                    recipient: input.array::<32>()?,
+                })
+            })?,
+        })
+    })?;
+    let wrap = input.option(&mut |input| {
+        Ok(KeyringWrap {
+            root,
+            key: input.array::<16>()?,
+            member: input.array::<32>()?,
+            recipient: input.array::<32>()?,
+            bytes: input.bytes()?,
+        })
+    })?;
+    let senders = input.list(&mut |input| {
+        Ok(KeyringSender {
+            root,
+            key: input.array::<16>()?,
+            sender: input.str()?,
+            bytes: input.bytes()?,
+        })
+    })?;
+    Ok(Records {
+        root,
+        from,
+        entries,
+        wrap,
+        senders,
+    })
 }
 
 fn decode_pairs(input: &mut Reader<'_>) -> Result<Vec<(u32, u64)>, Refusal> {

@@ -7,6 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use binding::CoreEffect;
+use remote::link::wire::{Records, Tip};
 use remote::link::{Effect, Links, Refusal};
 use remote::{CarriedAnswer, Carry};
 use storage::{EmbeddedStore, Member, StorageError};
@@ -44,6 +45,11 @@ pub(crate) struct Session {
     pending: Vec<storage::PlacedHeld>,
     /// The reason of the latest link refused, cleared when a link opens.
     pub(crate) refused: Option<&'static str>,
+    /// docs/spec/sync/peers.yaml, Keyrings: the sealer's keeps this session last told its links
+    /// the tips of, each link's tips still to answer, and the key records links brought.
+    told: Option<u64>,
+    asked: Vec<(u32, Vec<Tip>, bool)>,
+    keys: Vec<Records>,
 }
 
 impl Session {
@@ -75,6 +81,9 @@ impl Session {
             pushing: BTreeSet::new(),
             pending: Vec::new(),
             refused: None,
+            told: None,
+            asked: Vec::new(),
+            keys: Vec::new(),
         })
     }
 
@@ -221,6 +230,7 @@ impl Session {
             self.peers.insert(peer);
             self.refused = None;
         }
+        self.tell(outbox)?;
         self.links.opened(store, link, peer, member)?;
         self.drain(outbox);
         Ok(())
@@ -385,6 +395,42 @@ impl Session {
         self.drain(outbox);
     }
 
+    /// docs/spec/sync/peers.yaml, Keyrings: tells every link the keyrings this device holds when a
+    /// keep moved one since it last told them.
+    fn tell(&mut self, outbox: &Outbox) -> Result<(), StorageError> {
+        let moves = outbox.sealer.moves();
+        if self.told == Some(moves) {
+            return Ok(());
+        }
+        self.told = Some(moves);
+        self.links.keyrings(outbox.sealer.tips()?);
+        Ok(())
+    }
+
+    /// docs/spec/sync/peers.yaml, Keyrings: the key records links brought taken as the
+    /// deployment's answers are, each link's tips answered with the records it lacks (and with
+    /// this device's tips where it holds what this device lacks and its tips asked no reply), and
+    /// the links told again of the keyrings that moved; whether a key moved.
+    pub(crate) fn keyrings(
+        &mut self,
+        entropy: &mut seal::Entropy,
+        outbox: &mut Outbox,
+    ) -> Result<bool, StorageError> {
+        self.drain(outbox);
+        let keys = std::mem::take(&mut self.keys);
+        let moved = outbox.sealer.linked(entropy, keys)?;
+        self.tell(outbox)?;
+        for (link, tips, reply) in std::mem::take(&mut self.asked) {
+            let (records, more) = outbox.sealer.lacks(&tips)?;
+            self.links.keys(link, records);
+            if more && !reply {
+                self.links.tips(link, true);
+            }
+        }
+        self.drain(outbox);
+        Ok(moved)
+    }
+
     /// The machine's effects, in order: bytes and closes for the endpoint, this member's records
     /// released to the deployment, other members' released to push as carried, and the rows
     /// placement wrote. This member's records the deployment admitted, as a neighbour's push
@@ -421,6 +467,8 @@ impl Session {
                 Effect::Held { rows } => self.placed.extend(rows),
                 Effect::Resolve { inserts } => self.resolving.extend(inserts),
                 Effect::Pending { held } => self.pending.extend(held),
+                Effect::Tips { link, tips, reply } => self.asked.push((link, tips, reply)),
+                Effect::Keys { records } => self.keys.extend(records),
             }
         }
         let through = self.links.through(self.me);

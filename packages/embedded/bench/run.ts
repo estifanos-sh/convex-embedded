@@ -129,6 +129,7 @@ const CHECKS = [
   "carry-plain",
   "keyrings",
   "sealed",
+  "sealedpeer",
   "directory",
   "refs",
   "owners",

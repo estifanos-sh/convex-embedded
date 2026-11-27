@@ -89,7 +89,8 @@ Placed:
 
 Link:
   rule: >-
-    Each end sends its version vector at `hello`, a counter an author, and takes each author's
+    Each end sends its version vector at `hello`, a counter an author, beside its keyring tips
+    (Keyrings), and takes each author's
     frames over one link, its upstream for the author, which it chooses alone (Tree): `take` asks
     the far end for the author's frames past what this end holds, and the far end streams what it
     holds of them past that counter, a take's lack in stamp order, which is causal, then each frame
@@ -640,6 +641,66 @@ Once:
       what: an element carries its unique id, so an insert applied again to a sequence that holds the element changes nothing
       url: https://doi.org/10.1016/j.jpdc.2010.12.006
 
+Sealed:
+  rule: >-
+    A sealed field travels on a frame as the envelope its author's store holds, the plain value of
+    the field it changed (Effects), never opened in transit: a member places it and relays it as
+    it places and relays any value, and the spanning tree forwards it whatever keys an end holds.
+    A member's read opens it at delivery as it opens the deployment's copy, under the keyring its
+    audience field's row roots, by the one open of fields/sealed.yaml, Delivered: a member
+    holding the audience's generation and the author's sender record reads the plaintext, one
+    holding neither holds the envelope alone and its read is Pending's, and one whose log holds
+    another entry at the generation's place refuses the value `EMBEDDED_SEALED` `forged`. A
+    member's own sealed call seals before its handler runs (fields/sealed.yaml, Call), so its frame
+    carries the envelope its record carries.
+  from:
+    [Effects, Placed, Keyrings, fields/sealed.Delivered, fields/sealed.Blind, principles.OnePath]
+  checked: [sealedpeer]
+
+Keyrings:
+  rule: >-
+    Key records travel as effects: `hello` carries, beside the vector, each keyring the end holds
+    as its tip, its root, its log's length, the digest of its last entry and the XOR of the ids of
+    its sender records, and an end whose held keyrings move (a keep writes an entry, a wrap or a
+    sender record, its own sealing's first record among them) tells every link its tips again.
+    An end answers a link's tips with what the far end lacks of each keyring both hold: where the
+    two tips differ and its log is no shorter, its entries from the far end's length less one, the
+    far end's kept tip's place, each `Key` with the recipients it filed, and an audience's newest
+    wrap to the principal's account; and where the sums differ, every sender record it holds of
+    the keyring. Where the far end holds what it lacks, a longer log, the same length at another
+    tip or another sum, it answers tips that were not themselves an answer with its own, marked
+    an answer, which the far end answers with records alone, so a move costs one exchange a link
+    and none echoes. An end takes a link's records as the deployment's answers of the same reads
+    (sync/keys.yaml, Held): one verifier extends the log past its kept tip, files the wrap and
+    admits each sender record, so a device learns a generation and another device's sender
+    record from a member with the deployment out of reach, and keeps them as it keeps an
+    answer's; a record it refuses is not kept and not told on. Two tips neither extends, entries
+    that do not hold the kept tip at its place, are a split (sync/keys.yaml, Split): raised on
+    the end that holds them, never merged and never replacing the log, so a value sealed under the
+    other side's generation is refused `EMBEDDED_SEALED` `forged` and none of its log is kept or
+    sent on. A keyring only the far end holds is not sent: a device learns a keyring's root from
+    the deployment's answer of the audience row, a stated limit.
+  from:
+    [
+      Effects,
+      Link,
+      Members,
+      sync/keys.Held,
+      sync/keys.Split,
+      sync/keys.Sender,
+      principles.OnePath,
+      principles.Events,
+      principles.Cost,
+    ]
+  checked: [sealedpeer]
+  source:
+    - name: Parker et al., Detection of Mutual Inconsistency in Distributed Systems (1983)
+      what: each end names what it holds, so only the lack is sent
+      url: https://doi.org/10.1109/TSE.1983.236733
+    - name: Kleppmann, Making CRDTs Byzantine Fault Tolerant (2022)
+      what: a hash chain's head compared between replicas makes a fork detectable
+      url: https://martin.kleppmann.com/papers/bft-crdt-papoc22.pdf
+
 Disclosed:
   rule: >-
     A member sees the rows and fields other members' runs wrote, never their arguments, identity
@@ -651,7 +712,8 @@ Disclosed:
 Frozen:
   rule: >-
     Another version reads the handshake's offers (`ce/<contract>/<schema>`, then `ce/<contract>`)
-    and the close code of each refusal reason (Gated), `hello` (its envelope, vector and chains) and
+    and the close code of each refusal reason (Gated), `hello` (its envelope, vector, chains and
+    keyring tips, Keyrings) and
     the DNS-SD advertisement (Advertised), so none moves by a step; every byte after `hello` is the wire
     contract and moves with it. The address book (Book) is not among them: no other version reads
     it, and it rotates with the store's layout.

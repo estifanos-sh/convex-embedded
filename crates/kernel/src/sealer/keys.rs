@@ -5,6 +5,7 @@
 //! key once a value names it.
 
 mod acts;
+mod tips;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -683,6 +684,9 @@ pub(crate) struct Keys {
     /// Unlocked), and how many times it did.
     restatements: u64,
     heard: u64,
+    /// How many keeps wrote a log entry, a wrap or a sender record, so a session tells its links
+    /// its tips again only when one moved (docs/spec/sync/peers.yaml, Keyrings).
+    pub(crate) moves: u64,
     /// Counted work at open (docs/spec/sync/keys.yaml, Held).
     pub(crate) counted: Counted,
 }
@@ -878,6 +882,7 @@ impl Keys {
             minter: None,
             restatements: 0,
             heard: 0,
+            moves: 0,
             counted: Counted::default(),
         }
     }
@@ -5337,6 +5342,9 @@ impl Keys {
             return Ok(());
         }
         let kept = std::mem::take(&mut self.unkept);
+        if !kept.logs.is_empty() || !kept.wraps.is_empty() || !kept.senders.is_empty() {
+            self.moves += 1;
+        }
         store.keyrings().keep(&self.partition, &kept)
     }
 
