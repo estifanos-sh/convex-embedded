@@ -130,13 +130,11 @@ def gen (seed n : Nat) : Json := Id.run do
   Json.mkObj [("domain", "outbox"), ("seed", toJson seed), ("n", toJson n),
     ("ops", Json.arr (g.ops.map opJson))]
 
-def check (j : Json) : Except String (Array Json) := do
-  let ops ← (← (← j.getObjVal? "ops").getArr?).toList.mapM opOf
+def check (emit : Json → IO Unit) (j : Json) : ExceptT String IO Unit := do
+  let ops ← liftExcept ((← (← j.getObjVal? "ops").getArr?).toList.mapM opOf)
   let mut b : Box := {}
-  let mut out := #[]
   for (op, i) in ops.zipIdx do
-    out := out.push (line i b op)
+    emit (line i b op)
     b := b.step op
-  return out
 
 end Oracle.Outbox

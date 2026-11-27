@@ -393,7 +393,8 @@ def gen (seed n : Nat) : Json := Id.run do
     out := out.push s
   return Json.arr out
 
-def check (trace : Json) : Except String (Array Json) := do
-  (← trace.getArr?).mapM runSeq
+def check (emit : Json → IO Unit) (trace : Json) : ExceptT String IO Unit := do
+  for s in ← liftExcept trace.getArr? do
+    emit (← liftExcept (runSeq s))
 
 end Oracle.Register

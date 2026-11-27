@@ -6,6 +6,8 @@ A linear congruential draw, so a seed names one trace on every host and in every
 
 namespace Oracle
 
+def liftExcept {α : Type} (x : Except String α) : ExceptT String IO α := ExceptT.mk (pure x)
+
 structure Draw where
   s : Nat
 

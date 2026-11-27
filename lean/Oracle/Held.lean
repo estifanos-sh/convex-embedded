@@ -77,7 +77,7 @@ structure Session where
   placed : Array (Array Nat)
   frames : Array (Array Frame)
   head : HState := HState.empty
-  gone : List (Nat × Nat) := []
+  gone : Std.HashSet (Nat × Nat) := {}
 
 def Session.empty (name : String) (members : Nat) : Session :=
   let words := name.splitOn " "
@@ -101,7 +101,8 @@ def standingOf (t : Tree) : List (Nat × Option Nat) :=
     | k + 1, some x => match at_.get? x with
       | some p => climbs k p
       | none => false
-  (t.filter fun (x, _) => climbs (t.length + 1) (some x)).mergeSort (fun a b => a.1 ≤ b.1)
+  let k := t.length + 1
+  (t.filter fun (x, _) => climbs k (some x)).mergeSort (fun a b => a.1 ≤ b.1)
 
 def KEYS : Nat := 8
 
@@ -176,7 +177,7 @@ def Session.land (s : Session) (order skip : List Nat) (refuse : List (Nat × Na
   let batch := (order.filter (!skip.contains ·)).flatMap (s.pushes cap)
   let ids := batch.map fun r => (r.author, r.counter)
   let head := (batch.filter fun r => !refuse.contains (r.author, r.counter - 1)).foldl hap s.head
-  { s with head, gone := s.gone ++ ids, fields := s.fields.map (·.step hap (.land head ids)) }
+  { s with head, gone := ids.foldl (·.insert ·) s.gone, fields := s.fields.map (·.step hap (.land head ids)) }
 
 /-- Runs one op, and the line it prints. -/
 def exec (ss : Array Session) (i : Nat) : Op → Except String (Array Session × Json)
@@ -267,7 +268,10 @@ def drawWrite (d : Draw) (s : Session) (view : HState) (unique : Nat) (taking : 
     Draw × List WOp := Id.run do
   let standing := standingOf view.1.1
   let roots := (standing.filter (·.2.isNone)).map (·.1)
-  let under (r : Nat) := (standing.filter (·.2 == some r)).map (·.1)
+  let kids : Std.HashMap Nat (Array Nat) := standing.foldl (fun m (x, p) => match p with
+    | some r => m.insert r ((m.getD r #[]).push x)
+    | none => m) {}
+  let under (r : Nat) := (kids.getD r #[]).toList
   let mut d := d
   if s.kind == "count" then
     let (d', k) := d.next 5
@@ -290,14 +294,18 @@ def drawWrite (d : Draw) (s : Session) (view : HState) (unique : Nat) (taking : 
         let x := roots.getD k 0
         if change == 0 && roots.length ≥ 4 then return (d', [.tree (.move x none none) none])
         return (d', [.mark x unique])
-      let leaves := roots.filter fun r => (under r).isEmpty
-      let lifts := roots.flatMap fun r => (under r).map fun c => (TOp.move c none (some r), roots)
-      let nests := leaves.flatMap fun x =>
-        (leaves.filter (· != x)).map fun y => (TOp.move x (some y) none, [])
-      let moves := lifts ++ nests
-      if !moves.isEmpty then
-        let (d', k) := d.next moves.length
-        let (o, siblings) := moves.getD k (.move 0 none none, [])
+      let leaves := (roots.filter fun r => (under r).isEmpty).toArray
+      let lifts := (roots.flatMap fun r => (under r).map fun c => (TOp.move c none (some r), roots)).toArray
+      let l := leaves.size
+      let total := lifts.size + l * (l - 1)
+      if total != 0 then
+        let (d', k) := d.next total
+        let (o, siblings) := if k < lifts.size then lifts.getD k (.move 0 none none, []) else
+          let j := k - lifts.size
+          let i := j / (l - 1)
+          let r := j % (l - 1)
+          let y := if r < i then leaves.getD r 0 else leaves.getD (r + 1) 0
+          (TOp.move (leaves.getD i 0) (some y) none, [])
         let (d', after) := drawAfter d' siblings
         return (d', [.tree o after])
   let (d', drop) := d.next 5
@@ -328,9 +336,20 @@ structure Gen where
   writes : Array Nat := FIELDS.map fun _ => 0
   added : Array (Array (Option Nat)) := FIELDS.map fun _ => Array.replicate MEMBERS none
 
+def apply (ss : Array Session) : Op → Except String (Array Session)
+  | .write fi m ops => do
+    let s := (ss.getD fi (Session.empty "" 0)).write m (ops.map WOp.model)
+    return ss.set! fi s
+  | .deliver fi m a => do
+    let s ← (ss.getD fi (Session.empty "" 0)).deliver m a
+    return ss.set! fi s
+  | .land fi order skip refuse cap => do
+    let s := (ss.getD fi (Session.empty "" 0)).land order skip refuse cap
+    return ss.set! fi s
+
 def Gen.run (g : Gen) (op : Op) : Gen :=
-  match exec g.ss g.step op with
-  | .ok (ss, _) => { g with ss, ops := g.ops.push op, step := g.step + 1 }
+  match apply g.ss op with
+  | .ok ss => { g with ss, ops := g.ops.push op, step := g.step + 1 }
   | .error _ => g
 
 /-- Whether member `m` places author `a`'s frames of the session: in the `blind` mix no member
@@ -405,16 +424,14 @@ def gen (seed n : Nat) : Json := Id.run do
     ("members", toJson MEMBERS), ("fields", Json.arr (FIELDS.map Json.str)),
     ("ops", Json.arr (g.ops.map (opJson FIELDS)))]
 
-def check (j : Json) : Except String (Array Json) := do
-  let members ← (← j.getObjVal? "members").getNat?
-  let fields ← (← (← j.getObjVal? "fields").getArr?).mapM (·.getStr?)
-  let ops ← (← (← j.getObjVal? "ops").getArr?).toList.mapM (opOf fields)
+def check (emit : Json → IO Unit) (j : Json) : ExceptT String IO Unit := do
+  let members ← liftExcept (do (← j.getObjVal? "members").getNat?)
+  let fields ← liftExcept (do (← (← j.getObjVal? "fields").getArr?).mapM (·.getStr?))
+  let ops ← liftExcept (do (← (← j.getObjVal? "ops").getArr?).toList.mapM (opOf fields))
   let mut ss := fields.map (Session.empty · members)
-  let mut out := #[]
   for (op, i) in ops.zipIdx do
-    let (ss', l) ← exec ss i op
+    let (ss', l) ← liftExcept (exec ss i op)
     ss := ss'
-    out := out.push l
-  return out
+    emit l
 
 end Oracle.Held

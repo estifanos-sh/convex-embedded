@@ -18,7 +18,7 @@ open Lean
 def usage : String :=
   "usage: oracle <register|staging|held|outbox> gen <seed> <n> | oracle <register|staging|held|outbox> check <trace.json>"
 
-def domain : String → Option ((Nat → Nat → Json) × (Json → Except String (Array Json)))
+def domain : String → Option ((Nat → Nat → Json) × ((Json → IO Unit) → Json → ExceptT String IO Unit))
   | "register" => some (Oracle.Register.gen, Oracle.Register.check)
   | "staging" => some (Oracle.Staging.gen, Oracle.Staging.check)
   | "held" => some (Oracle.Held.gen, Oracle.Held.check)
@@ -35,10 +35,11 @@ def main (args : List String) : IO UInt32 := do
     match domain d with
     | none => IO.eprintln usage; return 2
     | some (_, check) =>
-      match Json.parse (← IO.FS.readFile path) >>= check with
-      | .ok lines =>
-        let out ← IO.getStdout
-        for l in lines do out.putStrLn l.compress
-        return 0
+      match Json.parse (← IO.FS.readFile path) with
       | .error e => IO.eprintln e; return 1
+      | .ok trace =>
+        let out ← IO.getStdout
+        match ← (check (fun l => out.putStrLn l.compress) trace).run with
+        | .ok () => return 0
+        | .error e => IO.eprintln e; return 1
   | _ => IO.eprintln usage; return 2

@@ -132,15 +132,13 @@ def gen (seed n : Nat) : Json := Id.run do
   Json.mkObj [("calls", Json.arr out), ("domain", "staging"), ("members", nats (MEMBERS.take 4)),
     ("n", n), ("seed", seed)]
 
-def check (j : Json) : Except String (Array Json) := do
-  let members ← natsOf (← j.getObjVal? "members")
-  let calls ← (← (← j.getObjVal? "calls").getArr?).toList.mapM callOf
+def check (emit : Json → IO Unit) (j : Json) : ExceptT String IO Unit := do
+  let members ← liftExcept (natsOf (← j.getObjVal? "members"))
+  let calls ← liftExcept ((← (← j.getObjVal? "calls").getArr?).toList.mapM callOf)
   let mut w := World.empty members
-  let mut out := #[]
   for (c, i) in calls.zipIdx do
     let r := call .current w c
-    out := out.push (line i w r)
+    emit (line i w r)
     w := r.getD w
-  return out
 
 end Oracle.Staging
