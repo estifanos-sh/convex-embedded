@@ -14,7 +14,8 @@ export class Ancestry {
   /**
    * File `writer` under `root` on its first admitted push, beside the writer the root last pushed
    * as, which it succeeds; registered under `identity` at its commit, from `base`, the low that
-   * push stated ({@link Front}).
+   * push stated ({@link Front}). The writer is its store's partition's and {@link Bound} admits it
+   * under that identity alone, so keyed on the writer a store registers once per principal.
    */
   async file(
     root: string,

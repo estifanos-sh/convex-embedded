@@ -721,5 +721,70 @@ theorem floor_keeps (clock s f : Nat) (hs : clock < s) (hf : f ≤ clock) :
   simp [admitsAt]
   omega
 
+/-! ## A store that signs in as another principal is registered under it
+
+A store keeps a partition per principal, each its own replica (`docs/spec/sync/auth/partitions.yaml,
+Partition`), so signed in as `B` it pushes as its `B` partition's writer, fresh, never as the one it
+pushed as under `A`; and `Bound` (`docs/spec/mutations/admission.yaml`) answers a writer pushed under
+an identity other than its admission row's `unbound`, admitting nothing. The deployment files a
+writer once, at its first admitted push, under that push's principal (`Ancestry.file`), and the
+store keeps the registration in the partition's own clock record. So the store is registered once
+per principal, and under `B` from its first admitted `B` push. -/
+
+/-- An `ancestry` row: the writer, the principal it registered under, the commit that did, and the
+low its first push stated. -/
+structure Anc where
+  w : Nat
+  p : Nat
+  ts : Nat
+  base : Nat
+deriving DecidableEq, Repr
+
+/-- `Ancestry.file`: a writer filed is left as it is; another is filed under `p` at `ts`. -/
+def file (a : List Anc) (w p ts base : Nat) : List Anc :=
+  if a.any (fun r => r.w == w) then a else a ++ [⟨w, p, ts, base⟩]
+
+/-- The writers a fold at snapshot `S` reads registered under `p`. -/
+def members (a : List Anc) (p S : Nat) : List Anc :=
+  a.filter (fun r => r.p == p && decide (r.ts ≤ S))
+
+/-- `Bound`: a push of writer `w` under `p` is admitted only where `w`'s admission row names `p`,
+or it has none. -/
+def binds (adm : List (Nat × Nat)) (w p : Nat) : Bool :=
+  match adm.find? (fun r => r.1 == w) with
+  | some r => r.2 == p
+  | none => true
+
+/-- **Registered under `B` from its first `B` push.** The store's `B` writer is filed by no earlier
+push, under `A` or any principal; its first admitted push at commit `t` files it under `B`, and
+every fold at a snapshot at or past `t` reads it among `B`'s writers. -/
+theorem switched_registered (a : List Anc) (wB B t base S : Nat)
+    (hfresh : ∀ r ∈ a, r.w ≠ wB) (hS : t ≤ S) :
+    (⟨wB, B, t, base⟩ : Anc) ∈ members (file a wB B t base) B S := by
+  have hany : a.any (fun r => r.w == wB) = false := by
+    simp only [List.any_eq_false, beq_iff_eq]
+    exact hfresh
+  simp [file, hany, members, hS]
+
+/-- **In `B`'s front.** So the front such a fold reads for `B` is at or below the low the store's
+first `B` push stated, and every frame the store stamps under `B` after it is above that front
+(`registered_above`). -/
+theorem switched_in_front (a : List Anc) (wB B t base S : Nat)
+    (hfresh : ∀ r ∈ a, r.w ≠ wB) (hS : t ≤ S) :
+    frontOf ((members (file a wB B t base) B S).map Anc.base) ≤ base :=
+  frontOf_le _ _ (List.mem_map.mpr ⟨_, switched_registered a wB B t base S hfresh hS, rfl⟩)
+
+/-- A store signed in as `A` (principal 0) registered writer 7 at commit 1; signed in as `B`
+(principal 1) it pushes as writer 8 at commit 2, which `B`'s fold at 3 reads. -/
+example : members (file (file [] 7 0 1 2) 8 1 2 4) 1 3 = [⟨8, 1, 2, 4⟩] := by decide
+
+/-- **Why one writer per partition.** One writer for the whole store, filed once under `A`, would
+be filed under `B` by no push: `B`'s fold reads none of the store's writers at any snapshot, its
+front passes the store's frames, and `gap1_resurrects` follows. `Bound` keeps that writer out of
+`B` instead: its push under `B` is `unbound`. -/
+theorem shared_unregistered :
+    members (file (file [] 7 0 1 2) 7 1 2 4) 1 10 = [] ∧ binds [(7, 0)] 7 1 = false := by
+  decide
+
 end C4R
 end Embedded

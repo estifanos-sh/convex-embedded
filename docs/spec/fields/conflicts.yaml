@@ -49,8 +49,12 @@ Front:
     Every push of a store with an open session states its low: one less than the least stamp among
     its frames not yet admitted, its clock when none is, and none from a carried push or a cut one
     framing nothing; its admission keeps the greatest low stated, and a framed record stamped at or
-    below it is a second live copy's, answered `reclaimed` (sync/reclaim.Copies). A store's first
-    admitted push registers its writer under its principal at that commit, from the low it stated.
+    below it is a second live copy's, answered `reclaimed` (sync/reclaim.Copies). A store is
+    registered once per principal: each partition is its own replica (sync/auth/partitions.Partition)
+    and a writer is admitted under one identity alone (mutations/admission.Bound), so a store's first
+    admitted push under a principal, signed in as it first or after another, registers that
+    partition's writer under it at that commit, from the low it stated, and the store is in the
+    principal's front from then on (`switched_registered`, `switched_in_front`).
     A fold that read every row through its snapshot reads its principals' writers registered at or
     below that snapshot, inserted once and never changed, and their lows on a stale snapshot, so no
     push of the principal conflicts it: the front is the least, over the registered roots, of the
@@ -65,7 +69,8 @@ Front:
     (`retire_keeps_taken`). The chunk keeps the front as the principal's mark there. A device's
     clock passes every mark the chunks it lands carry, a session open or not (sync/peers.Stamp), so
     every frame it stamps after is above them (`late_registered_above`). A store keeps its
-    registration, the commit timestamp of the first push answer that settled a record of it, and
+    registration in each partition, the commit timestamp of the first push answer that settled a
+    record of the partition's replica, and
     each held field whose chunks were answered in a query set at or past it, once the commit that
     landed them raised the clock. A frame that writes a held field of a kind other than a text,
     whose fold keeps no floor and reads no rank, is gated: its stamp is given only once the store
@@ -83,7 +88,9 @@ Front:
       Framed,
       sync/peers.Stamp,
       sync/reclaim.Copies,
+      sync/auth/partitions.Partition,
       mutations/admission.Writer,
+      mutations/admission.Bound,
       principles.NoLoss,
       principles.Cost,
     ]
