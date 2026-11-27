@@ -394,12 +394,19 @@ export class Functions {
 export class Verdicts {
   readonly rows: readonly [string, Json][];
   readonly functions: Functions;
+  /** The plain preview's function log, when a workload ran its plain Convex control. */
+  readonly plain: Functions | undefined;
   /** The checks whose process failed, by window: each is red whatever its report says. */
   readonly red: ReadonlySet<string>;
   /** The red checks that wrote no report. */
   readonly silent: readonly string[];
 
-  constructor(written: readonly string[], functions: Functions, red: readonly string[]) {
+  constructor(
+    written: readonly string[],
+    functions: Functions,
+    red: readonly string[],
+    plain?: Functions,
+  ) {
     const rows: [string, Json][] = [];
     for (const path of written) {
       const report = load(path);
@@ -413,6 +420,7 @@ export class Verdicts {
     const named = new Set(rows.map(([name]) => name));
     this.rows = rows;
     this.functions = functions;
+    this.plain = plain;
     this.red = new Set(red);
     this.silent = red.filter((name) => !named.has(name));
   }
@@ -420,6 +428,7 @@ export class Verdicts {
   /** The checks holding the component's functions under {@link Line}. */
   static readonly #LINED: ReadonlySet<string> = new Set([
     "kinds",
+    "kinds-typed",
     "drain-kinds",
     "blocks",
     "reset",
@@ -443,7 +452,9 @@ export class Verdicts {
     return [
       ...this.grown(report),
       ...this.touched(report),
-      ...(name === undefined ? [] : new Gates(this.functions, this.rows).of(name, report)),
+      ...(name === undefined
+        ? []
+        : new Gates(this.functions, this.rows, this.plain).of(name, report)),
     ];
   }
 
@@ -633,9 +644,10 @@ export class Verdicts {
             ...this.lined(name, report),
             ...this.counted(report, name)
               .filter((gate) => !gate.pass)
-              .map(
-                (gate) =>
-                  `${gate.unit} grew from ${gate.at} at ${gate.n} to ${gate.atM} at ${gate.m}`,
+              .map((gate) =>
+                gate.item === "kinds"
+                  ? `${gate.gate}: ${gate.at} against ${gate.atM}`
+                  : `${gate.unit} grew from ${gate.at} at ${gate.n} to ${gate.atM} at ${gate.m}`,
               ),
           ].slice(0, 3);
           return `${name}: ${failures.join(", ") || "its process failed"}`;

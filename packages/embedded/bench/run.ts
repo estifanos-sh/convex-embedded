@@ -91,6 +91,7 @@ const CHECKS = [
   "hosted",
   "hosted-read",
   "kinds",
+  "kinds-typed",
   "drain-kinds",
   "revisions",
   "search",
@@ -736,7 +737,10 @@ const backendRace = async (
   writeFileSync(at(prefix, "backend.functions.json"), JSON.stringify(stats.report(), null, 2));
   console.log(stats.table().text);
   for (const table of stats.health()) if (table.rows.length > 0) console.log(table.text);
-  const verdicts = new Verdicts(written, stats, red);
+  const plainStats = existsSync(plainFunctions)
+    ? new Functions(plainFunctions, windows, new Map(), new Map())
+    : undefined;
+  const verdicts = new Verdicts(written, stats, red, plainStats);
   if (verdicts.rows.length > 0 || verdicts.silent.length > 0) console.log(verdicts.table().text);
   for (const gate of verdicts.gates) console.log(gate);
   quiet(before);

@@ -361,6 +361,11 @@ import type { Rendered } from "../../../docs/spec/fields/lineage.yaml";
  *   list of row ids, a list of row ids of its own, and a page of blocks, each edit written by a
  *   nested mutation after a caught one that threw; the first device's first write is a record its
  *   nested call carries past 256 commands, which must be refused.
+ * - `kinds-typed`: `kinds` below saturation: each device writes one record a second, an editing
+ *   rate of structured fields (a toggle, a count, a tag), so the three together offer about 3 a
+ *   second to one row, under the 3.5 a second the deployment commits (`arch/kinds-prepare.md`).
+ *   Its plain control types at the same rate; its bar is no failed push beyond plain's and no more
+ *   conflicts per edit.
  * - `drain-kinds`: `kinds` with `drain`'s returning device: its offline edits go in pushes past one
  *   read-ahead segment, so each call folds a writer's records of every kind at its boundary.
  *
@@ -440,6 +445,8 @@ interface Spec {
   /** The one device opens with no deployment, inserts the note and types before it replicates. */
   readonly late?: boolean;
   readonly kinds?: boolean;
+  /** Records a second each typist writes, in place of a draw from 5 to 8. */
+  readonly rate?: number;
   /** The devices that type, the first ones; the rest only watch. */
   readonly typists?: number;
   /** The deployment types beside the devices, as writer `devices`. */
@@ -470,6 +477,7 @@ const SPECS: Record<string, Spec> = {
   hosted: { devices: 2, notes: 1, into: one, hosted: true },
   "hosted-read": { devices: 2, notes: 1, into: one, hosted: true, readBack: true },
   kinds: { devices: 3, notes: 6, into: one, kinds: true },
+  "kinds-typed": { devices: 3, notes: 6, into: one, kinds: true, rate: 1 },
   "drain-kinds": { devices: 2, notes: 6, into: one, kinds: true, drain: true },
   offline: { devices: 2, notes: 1, into: one, drain: true, network: true },
   restart: { devices: 2, notes: 1, into: one, restart: true },
@@ -1229,7 +1237,7 @@ async function device(index: number): Promise<void> {
     const promotions: Promotion[] = [];
     const stranded: number[] = [];
     let reopened = 0;
-    const rate = 5 + pick(300) / 100;
+    const rate = spec!.rate ?? 5 + pick(300) / 100;
     const cursors = new Map(into.map((note) => [note, pick(len(note))]));
     let due = startedAt;
     let typed: Promise<void>[] = [];
@@ -1767,7 +1775,7 @@ async function parent(): Promise<void> {
           random = (random * 1103515245 + 12345) % 2147483648;
           return (random % 1_000_000) / 1_000_000;
         };
-        const rate = 5 + uniform() * 3;
+        const rate = spec!.rate ?? 5 + uniform() * 3;
         const sent: Promise<void>[] = [];
         let due = startedAt;
         for (let at = 0; at < operations; at += 1) {
@@ -1833,7 +1841,9 @@ async function parent(): Promise<void> {
   send({ go: "type", at: started });
   const typedHosted = spec!.hosted ? typeHosted(started) : undefined;
   const typedPlain =
-    workload === "kinds" && plain !== undefined ? typePlain(plain, started) : undefined;
+    (workload === "kinds" || workload === "kinds-typed") && plain !== undefined
+      ? typePlain(plain, started)
+      : undefined;
   const restarted = restart ? askRestart() : undefined;
   const typed = await all("typed");
   const hostedTyped = await typedHosted;

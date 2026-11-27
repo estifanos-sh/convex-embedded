@@ -60,10 +60,12 @@ const side = (source: string): "push" | "settle" | "app" =>
 export class Gates {
   readonly #functions: Functions;
   readonly #rows: readonly (readonly [string, Json])[];
+  readonly #plain: Functions | undefined;
 
-  constructor(functions: Functions, rows: readonly (readonly [string, Json])[]) {
+  constructor(functions: Functions, rows: readonly (readonly [string, Json])[], plain?: Functions) {
     this.#functions = functions;
     this.#rows = rows;
+    this.#plain = plain;
   }
 
   of(name: string, report: Json): Gate[] {
@@ -78,7 +80,83 @@ export class Gates {
       ...this.#drain(workload, report, window),
       ...this.#nest(report),
       ...this.#oracle(workload, check),
+      ...(window === undefined ? [] : this.#kinds(workload, report, check, window)),
     ];
+  }
+
+  /**
+   * `kinds` and `kinds-typed` against plain Convex's `plain:edit` control, both read from the
+   * function logs: conflicts per edit ours no more than plain's; and below saturation
+   * (`kinds-typed`) no push failed after its retries beyond plain's failures. Nothing is lost.
+   * The note carries what the row reports beside them.
+   */
+  #kinds(workload: string, report: Json, check: Json, window: Window): Gate[] {
+    if (workload !== "kinds" && workload !== "kinds-typed") return [];
+    const edits = Number(records(report.rows)[0]?.ops ?? 0);
+    const lost = Number(check.lost ?? 0);
+    const ours = this.#conflicts(this.#functions, window, undefined);
+    const gates: Gate[] = [
+      {
+        item: "kinds",
+        gate: `${workload}: no write lost`,
+        unit: "writes lost",
+        n: edits,
+        m: edits,
+        at: lost,
+        atM: 0,
+        bound: "0",
+        pass: lost === 0,
+      },
+    ];
+    if (this.#plain === undefined || edits === 0) return gates;
+    const plain = this.#conflicts(this.#plain, window, "plain:edit");
+    const push = this.#functions.functions(window).get("embedded:push");
+    const edit = this.#plain.functions(window).get("plain:edit");
+    const note =
+      `ours ${edits} edits, ${ours.count} conflicts, ${ours.failed} failed, push p50/p90 ` +
+      `${push?.p50Ms ?? "-"}/${push?.p90Ms ?? "-"} ms; plain ${edits} edits, ${plain.count} ` +
+      `conflicts, ${plain.failed} failed, edit p50/p90 ${edit?.p50Ms ?? "-"}/${edit?.p90Ms ?? "-"} ms`;
+    gates.push({
+      item: "kinds",
+      gate: `${workload}: conflicts per edit, ours then plain Convex's`,
+      unit: "conflicts per edit",
+      n: edits,
+      m: edits,
+      at: round(ours.count / edits),
+      atM: round(plain.count / edits),
+      bound: "ours <= plain",
+      pass: ours.count <= plain.count,
+      note,
+    });
+    if (workload === "kinds-typed")
+      gates.push({
+        item: "kinds",
+        gate: `${workload}: pushes failed after their retries, ours then plain Convex's`,
+        unit: "failed",
+        n: edits,
+        m: edits,
+        at: ours.failed,
+        atM: plain.failed,
+        bound: "ours <= plain",
+        pass: ours.failed <= plain.failed,
+        note,
+      });
+    return gates;
+  }
+
+  /** The conflicts within `window` of `reader`'s runs, or of every function's, and those that failed. */
+  #conflicts(
+    functions: Functions,
+    window: Window,
+    reader: string | undefined,
+  ): { count: number; failed: number } {
+    const pairs = functions
+      .conflicts(window)
+      .filter((pair) => reader === undefined || pair.reader === reader);
+    return {
+      count: sum(pairs.map((pair) => pair.count)),
+      failed: sum(pairs.map((pair) => pair.failed)),
+    };
   }
 
   #pushes(window: Window): Push[] {
