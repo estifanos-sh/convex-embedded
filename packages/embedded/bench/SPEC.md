@@ -4,7 +4,7 @@ Version: `linear-bench/3` (2026-10-15). A change to anything below that changes 
 bumps the version, and a report states the version it was measured under.
 
 The bench holds the product to its rules on Linear-shaped data and on the replication workloads.
-`node packages/embedded/bench/run.ts` runs it (`AGENTS.md`, "Commands"); the code is `linear/*`,
+`node packages/embedded/bench/run.ts` runs it (the `lanes-and-landing` skill, "Integrator commands"); the code is `linear/*`,
 `run.ts` and `runner/*`. The device-store timing race (a browser or Node process per subject,
 per-operation tables) is deleted: only what can fail stays.
 
