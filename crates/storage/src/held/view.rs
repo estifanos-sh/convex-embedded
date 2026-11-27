@@ -49,11 +49,20 @@ pub enum State {
     Gap,
 }
 
-/// A piece's chars: its own until it is cut, then a byte range of the text its pieces share, so a
-/// cut copies neither side. A join that is not one shared range is owned again, so a piece that
-/// grows by joins grows its own buffer rather than copying itself at each.
+/// The bytes a slice holds in its own footprint: what fits beside a `String`'s capacity, whose
+/// unused values carry the tag.
+const INLINE: usize = size_of::<String>() - size_of::<usize>() - 1;
+
+/// A piece's chars: in the slice itself while they fit (a typed char always does), else its own
+/// until it is cut, then a byte range of the text its pieces share, so a cut copies neither side.
+/// A join that is not one shared range is owned again, so a piece that grows by joins grows its
+/// own buffer rather than copying itself at each.
 #[derive(Clone, Debug)]
 pub enum Slice {
+    Inline {
+        len: u8,
+        bytes: [u8; INLINE],
+    },
     Own(String),
     Shared {
         text: Rc<String>,
@@ -64,13 +73,23 @@ pub enum Slice {
 
 impl Default for Slice {
     fn default() -> Self {
-        Self::Own(String::new())
+        Self::Inline {
+            len: 0,
+            bytes: [0; INLINE],
+        }
     }
 }
 
 impl From<&str> for Slice {
     fn from(text: &str) -> Self {
-        Self::Own(text.to_owned())
+        let mut bytes = [0; INLINE];
+        match (bytes.get_mut(..text.len()), u8::try_from(text.len())) {
+            (Some(into), Ok(len)) => {
+                into.copy_from_slice(text.as_bytes());
+                Self::Inline { len, bytes }
+            }
+            _ => Self::Own(text.to_owned()),
+        }
     }
 }
 
@@ -79,6 +98,10 @@ impl std::ops::Deref for Slice {
 
     fn deref(&self) -> &str {
         match self {
+            Self::Inline { len, bytes } => bytes
+                .get(..usize::from(*len))
+                .and_then(|held| std::str::from_utf8(held).ok())
+                .unwrap_or_default(),
             Self::Own(text) => text,
             Self::Shared { text, from, to } => {
                 text.get(*from as usize..*to as usize).unwrap_or_default()
@@ -92,6 +115,10 @@ impl Slice {
     fn split(&mut self, at: usize) -> Self {
         let cut = byte(self, at);
         let (text, from, to) = match std::mem::take(self) {
+            inline @ Self::Inline { .. } => {
+                *self = Self::from(inline.get(..cut).unwrap_or_default());
+                return Self::from(inline.get(cut..).unwrap_or_default());
+            }
             Self::Own(own) => {
                 let to = u32::try_from(own.len()).unwrap_or(u32::MAX);
                 (Rc::new(own), 0, to)
@@ -114,6 +141,13 @@ impl Slice {
     fn join(&mut self, next: &Self) {
         match (&mut *self, next) {
             (Self::Own(own), _) => own.push_str(next),
+            (Self::Inline { len, bytes }, _) if usize::from(*len) + next.len() <= INLINE => {
+                let at = usize::from(*len);
+                if let Some(into) = bytes.get_mut(at..at + next.len()) {
+                    into.copy_from_slice(next.as_bytes());
+                    *len += u8::try_from(next.len()).unwrap_or(0);
+                }
+            }
             (
                 Self::Shared { text, to, .. },
                 Self::Shared {
@@ -122,7 +156,7 @@ impl Slice {
                     to: end,
                 },
             ) if Rc::ptr_eq(text, after) && to == from => *to = *end,
-            (Self::Shared { .. }, _) => {
+            (Self::Inline { .. } | Self::Shared { .. }, _) => {
                 let mut own = String::with_capacity(self.len() + next.len());
                 own.push_str(self);
                 own.push_str(next);
