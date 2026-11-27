@@ -64,6 +64,16 @@ pub struct Given {
     pub prior: Prior,
 }
 
+/// docs/spec/fields/conflicts.yaml, Front: where the held fields' chunks stand as the driver last
+/// took them up: the version of the deployment's query set, and the held fields whose chunks it
+/// holds answered there. A process starts with none, so a frame that writes a held field waits for
+/// the field to land.
+#[derive(Clone, Default)]
+pub(super) struct Landed {
+    version: u64,
+    current: FxHashSet<String>,
+}
+
 /// What the store knows of the partition's session, kept beside its head.
 #[derive(Clone, Copy)]
 pub(super) enum Peers {
@@ -176,6 +186,44 @@ pub(super) fn held(
         .collect()
 }
 
+/// Moves each cell `frame` shows from the order `was` to `now`, every one its images name that
+/// still shows it.
+fn reorder(
+    keys: &mut crate::keyspace::Keys<'_>,
+    identity: &str,
+    frame: &Frame,
+    was: Rank,
+    now: Rank,
+) -> Result<(), StorageError> {
+    let (inserts, unsets) = (Inserts::new(frame), Unsets::new(frame));
+    for (at, image) in frame.images.iter().enumerate() {
+        let (table, row_id, fields) = match image {
+            Image::Value {
+                table,
+                row_id,
+                value,
+                ..
+            } => {
+                let mut fields = unsets.written(at, value);
+                if inserts.holds(table, row_id) {
+                    fields.push((ROW, None));
+                }
+                (table, row_id, fields)
+            }
+            Image::Deleted { table, row_id } => (table, row_id, vec![(ROW, None)]),
+        };
+        for (field, _) in fields {
+            if let Some(mut cell) = keys.session_cell(identity, table, row_id, field)?
+                && cell.order == was
+            {
+                cell.order = now;
+                keys.session_cell_write(identity, table, row_id, field, &cell)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Each held record `frame` names, as `(table, row, field, counter, rows)`.
 fn held_writes(frame: &Frame) -> Vec<(String, String, String, i64, Vec<u8>)> {
     frame
@@ -260,9 +308,11 @@ impl Txn<'_> {
     }
 
     fn session_head_write(&self, head: Head) -> Result<(), StorageError> {
+        let clock = self.session_clock()?;
         self.session_clock_write(Clock {
             me: Some(head.me),
             stamp: head.stamp,
+            ..clock
         })
     }
 
@@ -302,33 +352,16 @@ impl Txn<'_> {
                 keys.session_frame_delete(&identity, Rank::UNASSIGNED, frame.counter)?;
                 frame.author = me;
                 keys.session_frame_write(&identity, &frame, call.as_deref(), None, &mut |_| None)?;
-                let (inserts, unsets) = (Inserts::new(&frame), Unsets::new(&frame));
-                for (at, image) in frame.images.iter().enumerate() {
-                    let (table, row_id, fields) = match image {
-                        Image::Value {
-                            table,
-                            row_id,
-                            value,
-                            ..
-                        } => {
-                            let mut fields = unsets.written(at, value);
-                            if inserts.holds(table, row_id) {
-                                fields.push((ROW, None));
-                            }
-                            (table, row_id, fields)
-                        }
-                        Image::Deleted { table, row_id } => (table, row_id, vec![(ROW, None)]),
-                    };
-                    for (field, _) in fields {
-                        if let Some(mut cell) =
-                            keys.session_cell(&identity, table, row_id, field)?
-                            && cell.order == unsent
-                        {
-                            cell.order.author = me;
-                            keys.session_cell_write(&identity, table, row_id, field, &cell)?;
-                        }
-                    }
-                }
+                reorder(
+                    keys,
+                    &identity,
+                    &frame,
+                    unsent,
+                    Rank {
+                        author: me,
+                        ..unsent
+                    },
+                )?;
             }
             Ok(())
         })
@@ -363,7 +396,7 @@ impl Txn<'_> {
     }
 
     /// docs/spec/sync/peers.yaml, Effects: the queuing commit's frame, kept unsent, and a cell of
-    /// each field it sets keyed above every stamp until its send gives it one, its base what the
+    /// each field it sets keyed at its stamp (a waiting frame's moves at its send), its base what the
     /// field held before the session first wrote it (`before`, by image, what the run found the
     /// fields it set holding, where no cell holds it).
     /// A row it inserts keeps its insert's cell; a row it deletes keeps only the delete's: its
@@ -472,8 +505,8 @@ impl Txn<'_> {
 
     /// docs/spec/sync/peers.yaml, Signed: marks this member's frame `counter` sent, chained after
     /// the frame before it and signed by `sign`, and answers the frame as it goes on a link; a
-    /// frame already sent keeps its chain and signature. Its stamp is its queuing commit's. The
-    /// outbox keeps the identity the frame took beside the call it frames, whichever send signs
+    /// frame already sent keeps its chain and signature, and one whose stamp waits on its gate
+    /// answers none (`session_stamped`). The outbox keeps the identity the frame took beside the call it frames, whichever send signs
     /// it (docs/spec/storage/outbox.md, Framed).
     pub(super) fn session_send(
         &self,
@@ -481,6 +514,9 @@ impl Txn<'_> {
         sign: &mut dyn FnMut(&[u8]) -> Signature,
     ) -> Result<Option<Frame>, StorageError> {
         self.atomic(|| {
+            if !self.session_stamped(counter, false)? {
+                return Ok(None);
+            }
             let head = self.session_head()?.ok_or_else(closed)?;
             let identity = self.identity_key.read();
             let (line, root) = (self.replica_id()?, self.replica_root()?);
@@ -531,6 +567,127 @@ impl Txn<'_> {
                 })?;
             }
             Ok(sent)
+        })
+    }
+
+    /// docs/spec/fields/conflicts.yaml, Front: the driver took up the deployment's query set at
+    /// `version`, the chunks of the held fields `current` answered there.
+    pub(super) fn session_current(&self, version: u64, current: FxHashSet<String>) {
+        self.store().landed.write(Landed { version, current });
+    }
+
+    /// docs/spec/fields/conflicts.yaml, Front: a push answer that settled a record of the store
+    /// committed at `ts`, at or after the commit that registered it; the first named is kept.
+    pub(super) fn session_registered(&self, ts: u64) -> Result<(), StorageError> {
+        let clock = self.session_clock()?;
+        if clock.registered.is_none() {
+            self.session_clock_write(Clock {
+                registered: Some(ts),
+                ..clock
+            })?;
+        }
+        Ok(())
+    }
+
+    /// docs/spec/fields/conflicts.yaml, Front: the gate of a frame writing the held fields `names`:
+    /// open for one writing none, and otherwise once the store is registered and its chunks of
+    /// each landed at or past its registration (`lean/Embedded/Front.lean`, `sent_gated`).
+    fn session_gated(&self, clock: Clock, names: &[String]) -> bool {
+        if names.is_empty() {
+            return true;
+        }
+        let Some(registered) = clock.registered else {
+            return false;
+        };
+        let landed = self.store().landed.lock();
+        landed.version >= registered && names.iter().all(|name| landed.current.contains(name))
+    }
+
+    /// docs/spec/sync/peers.yaml, Stamp: whether the queuing commit's stamp is its frame's, for a
+    /// frame writing the held fields `names`: its gate is open and no own frame before it waits.
+    pub(super) fn session_queue_gated(&self, names: &[String]) -> Result<bool, StorageError> {
+        let clock = self.session_clock()?;
+        Ok(clock.unstamped.is_none() && self.session_gated(clock, names))
+    }
+
+    /// docs/spec/sync/peers.yaml, Stamp: own frame `counter` waits on its gate, its queuing
+    /// commit's stamp held until its first send replaces it.
+    pub(super) fn session_waits(&self, counter: u64) -> Result<(), StorageError> {
+        let clock = self.session_clock()?;
+        if clock.unstamped.is_none() {
+            self.session_clock_write(Clock {
+                unstamped: Some(counter),
+                ..clock
+            })?;
+        }
+        Ok(())
+    }
+
+    /// docs/spec/sync/peers.yaml, Stamp: whether own frame `counter` holds its stamp. The own
+    /// frames that wait take theirs together at the first send of one, a link's or a push's
+    /// (`push`), each one past the clock in counter order, once the gate of every one is open, or
+    /// at once in the push that registers the store, which waits on nothing
+    /// (`lean/Embedded/Front.lean`, `registering_goes`): so they keep their order among
+    /// themselves and above every frame they were queued after. Each cell and held record a frame
+    /// ranks moves to its stamp.
+    pub(super) fn session_stamped(&self, counter: u64, push: bool) -> Result<bool, StorageError> {
+        self.atomic(|| {
+            let clock = self.session_clock()?;
+            let (Some(from), Some(me)) = (clock.unstamped, clock.me) else {
+                return Ok(true);
+            };
+            if counter < from {
+                return Ok(true);
+            }
+            let identity = self.identity_key.read();
+            let waiting: Vec<(Frame, Vec<_>)> = self
+                .driver
+                .keys(&mut |keys| keys.session_frames(&identity, me, from.saturating_sub(1)))?
+                .into_iter()
+                .map(|(frame, _)| {
+                    let writes = held_writes(&frame);
+                    (frame, writes)
+                })
+                .collect();
+            if !(push && clock.registered.is_none()) {
+                let names: Vec<String> = waiting
+                    .iter()
+                    .flat_map(|(_, writes)| writes)
+                    .map(|(table, row, field, _, _)| super::reference(table, row, field))
+                    .collect();
+                if !self.session_gated(clock, &names) {
+                    return Ok(false);
+                }
+            }
+            let mut stamp = clock.stamp;
+            for (mut frame, writes) in waiting {
+                let was = Rank {
+                    stamp: frame.stamp,
+                    author: me,
+                    counter: frame.counter,
+                };
+                stamp = (stamp.max(self.session_clock()?.stamp) + 1).min(SAFE);
+                frame.stamp = stamp;
+                self.driver.keys(&mut |keys| {
+                    let call = keys.session_call(&identity, me, frame.counter)?;
+                    keys.session_frame_write(
+                        &identity,
+                        &frame,
+                        call.as_deref(),
+                        None,
+                        &mut |_| None,
+                    )?;
+                    reorder(keys, &identity, &frame, was, Rank { stamp, ..was })
+                })?;
+                self.held_restamped(&writes, stamp)?;
+            }
+            let clock = self.session_clock()?;
+            self.session_clock_write(Clock {
+                stamp: clock.stamp.max(stamp),
+                unstamped: None,
+                ..clock
+            })?;
+            Ok(true)
         })
     }
 
@@ -1531,9 +1688,11 @@ impl Txn<'_> {
             }
             self.driver
                 .keys(&mut |keys| keys.session_clear(&identity))?;
+            let clock = self.session_clock()?;
             self.session_clock_write(Clock {
                 me: None,
-                stamp: head.stamp,
+                unstamped: None,
+                ..clock
             })?;
             let commit = self.session_commit(rows)?;
             self.fields_closed(&frames)?;

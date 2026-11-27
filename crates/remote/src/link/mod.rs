@@ -777,20 +777,24 @@ impl Links {
         }
     }
 
-    /// This member queued its record `counter`, `push` as its outbox holds it: its frame takes
-    /// its stamp (Stamp) and goes to every tree link that lacks it.
+    /// This member queued its record `counter`, `push` as its outbox holds it: its frame goes to
+    /// every tree link that lacks it once it holds its stamp (Stamp). Answers false while the
+    /// frame waits on its gate, unsent, so the record is offered again.
     pub fn queued(
         &mut self,
         store: &EmbeddedStore,
         counter: u64,
         push: Push,
-    ) -> Result<(), StorageError> {
+    ) -> Result<bool, StorageError> {
+        if !store.session().stamped(counter, false)? {
+            return Ok(false);
+        }
         let seed = &self.seed;
         let Some(frame) = store
             .session()
             .send(counter, &mut |bytes| seed.framed(bytes))?
         else {
-            return Ok(());
+            return Ok(true);
         };
         let replica = Replica {
             id: store.replica().id()?,
@@ -830,7 +834,7 @@ impl Links {
         );
         self.custody(store)?;
         self.push();
-        Ok(())
+        Ok(true)
     }
 
     /// docs/spec/sync/peers.yaml, Return: the store answered rows of other members, so each own

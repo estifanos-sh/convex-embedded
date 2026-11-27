@@ -124,6 +124,9 @@ pub struct EmbeddedStore {
     /// docs/spec/mutations/admission.yaml, Asked: the dots of this member's records a neighbour
     /// holds in custody, which no rewrite of the outbox may touch.
     custody: Guarded<std::collections::BTreeSet<u64>>,
+    /// docs/spec/fields/conflicts.yaml, Front: where the held fields' chunks stand, as the
+    /// driver last took them up, which an own frame's gate reads.
+    landed: Guarded<session::Landed>,
     /// docs/spec/sync/peers.yaml, Return: the rows of other writers this store answered since a
     /// session's link last asked, by writer and counter: an own record standing on one looks
     /// again, and no other does. An open starts with none, its links asking each record anew.

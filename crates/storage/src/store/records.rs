@@ -1087,6 +1087,8 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                 Clock {
                     me: Some(2),
                     stamp: 300,
+                    registered: Some(1_700_000_000_000_000_000),
+                    unstamped: Some(4),
                 },
             )?;
             keys.session_author_write(IDENTITY, &sequence::Writer([1; sequence::WRITER]), 3)?;

@@ -688,6 +688,25 @@ impl Txn<'_> {
         self.held_flush(&mut holds, &names)
     }
 
+    /// docs/spec/sync/peers.yaml, Stamp: each own record of `held` took `stamp`, its frame's at
+    /// its first send.
+    pub(super) fn held_restamped(
+        &self,
+        held: &[(String, String, String, i64, Vec<u8>)],
+        stamp: u64,
+    ) -> Result<(), StorageError> {
+        let mut holds = self.holds()?;
+        let mut names = Vec::with_capacity(held.len());
+        for (table, row, field, counter, _) in held {
+            let name = super::reference(table, row, field);
+            if let Some(field) = holds.fields.get_mut(&name) {
+                field.restamp(*counter, stamp)?;
+                names.push(name);
+            }
+        }
+        self.held_flush(&mut holds, &names)
+    }
+
     /// `work` over the held field `name` where it moves no view (a mint keys its records), in
     /// one store transaction that writes what it moved.
     pub(crate) fn held_minted<T>(

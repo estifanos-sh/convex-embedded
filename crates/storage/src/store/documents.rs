@@ -554,18 +554,22 @@ impl Txn<'_> {
     }
 
     /// docs/spec/sync/peers.yaml, Effects: the queuing commit completes `framed` with its
-    /// record's counter, rows and the rows they stand on, stamped `stamp`, and queues it.
+    /// record's counter, rows and the rows they stand on, stamped `stamp`, and queues it; one
+    /// not `gated` waits on its gate, its stamp replaced at its first send (Stamp).
     fn commit_frame(
         &self,
         framed: crate::types::Framed,
         record: &crate::push::Push,
-        stamp: u64,
+        (stamp, gated): (u64, bool),
     ) -> Result<(), StorageError> {
         let crate::types::Framed { mut frame, before } = framed;
         // docs/spec/sync/peers.yaml, Stamp: a frame is the record's dot, its counter one
         // past the record's, so an author's first frame is 1 and 0 holds none.
         frame.counter = record.counter + 1;
         frame.stamp = stamp;
+        if !gated {
+            self.session_waits(frame.counter)?;
+        }
         frame.fields.clone_from(&record.fields);
         for (author, counter) in self.fields_needs(&frame.fields)? {
             frame.needs.push(crate::push::Need { author, counter });
@@ -611,9 +615,24 @@ impl Txn<'_> {
         #[cfg(feature = "counters")]
         let held_phase = crate::Phase::enter("held");
         let (held, writes) = self.held_split(writes)?;
-        let stamp = match options.push.as_ref().and_then(|push| push.framed.as_ref()) {
-            Some(_) => self.session_stamp()?,
-            None => 0,
+        let (stamp, gated) = match options.push.as_ref().and_then(|push| push.framed.as_ref()) {
+            Some(_) => {
+                let names: Vec<String> = held
+                    .iter()
+                    .filter(|write| {
+                        !batch.fresh_ids.iter().any(|fresh| {
+                            fresh.table == write.row.table
+                                && fresh.document_id == write.row.document_id
+                        })
+                    })
+                    .map(|write| {
+                        super::reference(&write.row.table, &write.row.document_id, &write.field)
+                    })
+                    .collect();
+                let gated = self.session_queue_gated(&names)?;
+                (self.session_stamp()?, gated)
+            }
+            None => (0, true),
         };
         let held = match &options.push {
             Some(push) => self.held_commit(
@@ -687,7 +706,7 @@ impl Txn<'_> {
             push.record.fields = authored.fields;
             push.record.held = held;
             if let Some(framed) = push.framed.take() {
-                self.commit_frame(*framed, &push.record, stamp)?;
+                self.commit_frame(*framed, &push.record, (stamp, gated))?;
             }
             self.write_push_envelope(push, &options.mutation, &result)?;
         }

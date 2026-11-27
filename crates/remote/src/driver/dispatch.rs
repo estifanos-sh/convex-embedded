@@ -1020,6 +1020,21 @@ impl PushLane {
                 "embedded:push answered more records than its batch carried",
             ));
         }
+        // docs/spec/fields/conflicts.yaml, Front: a record settled by this commit or before it
+        // registered the store at or before it.
+        let settled = answers
+            .iter()
+            .skip(call.asked)
+            .any(|answer| match &answer.outcome {
+                Outcome::Merge | Outcome::Head | Outcome::None => true,
+                Outcome::Rejected(code) => *code != RejectionCode::Reclaimed,
+                _ => false,
+            });
+        if settled && let Some(ts) = committed_at.and_then(|at| u64::try_from(at.nanos()).ok()) {
+            session
+                .store
+                .read(|store| Ok(store.session().registered(ts)?))?;
+        }
         call.answers = Some(answers.into());
         Ok(true)
     }
@@ -1289,6 +1304,12 @@ impl PushLane {
             }
             let asked = limit.asked.is_some_and(|asked| envelope.counter < asked)
                 && ready.iter().all(|ready| ready.asked);
+            // docs/spec/sync/peers.yaml, Stamp: a frame waiting on its gate holds its record,
+            // and every one after it, until a landing opens the gate; the push that registers
+            // the store stamps as it goes.
+            if !asked && !store.session().stamped(envelope.counter + 1, true)? {
+                break;
+            }
             let entries = if asked {
                 Vec::new()
             } else {

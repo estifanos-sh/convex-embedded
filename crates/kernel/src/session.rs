@@ -294,8 +294,9 @@ impl Session {
     }
 
     /// docs/spec/sync/peers.yaml, Stamp: offers the machine each push queued since it was last
-    /// offered one; a push queued before the session opened carries no frame, and the machine
-    /// takes none of it. Answers whether it took one, a frame to send.
+    /// offered one, stopping at one whose frame waits on its gate, offered again at the next turn;
+    /// a push queued before the session opened carries no frame, and the machine takes none of
+    /// it. Answers whether it took one, a frame to send.
     pub(crate) fn queued(
         &mut self,
         store: &EmbeddedStore,
@@ -313,10 +314,13 @@ impl Session {
             queue.after(self.cursor.as_ref().map(|(seq, id)| (*seq, id.as_str())))?
         {
             let push = queued.push;
-            self.cursor = Some((push.commit_seq, push.mutation_id.clone()));
+            let cursor = (push.commit_seq, push.mutation_id.clone());
             let counter = push.counter + 1;
             let id = push.mutation_id.clone();
-            self.links.queued(store, counter, push)?;
+            if !self.links.queued(store, counter, push)? {
+                break;
+            }
+            self.cursor = Some(cursor);
             if self.links.held(self.me, counter).is_some() {
                 self.held.insert(counter);
                 self.ids.insert(id, counter);

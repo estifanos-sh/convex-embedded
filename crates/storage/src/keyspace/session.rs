@@ -3,7 +3,9 @@
 //!
 //! - clock: `[Session][identity]` → the member's index while a session is open, and the store's
 //!   clock, the greatest stamp it has given, placed or absorbed, kept whether or not one is open
-//!   (docs/spec/sync/peers.yaml, Stamp); and `[Session][identity][writer]` → the member whose
+//!   (docs/spec/sync/peers.yaml, Stamp), the commit timestamp that registered the store
+//!   (docs/spec/fields/conflicts.yaml, Front) and the first own frame whose stamp waits on its
+//!   gate; and `[Session][identity][writer]` → the member whose
 //!   frames carry that field writer's rows;
 //! - frames: `[SessionFrames][identity][author][counter]` → flags (the member knows the author's
 //!   chain through the frame (Chain), a verdict named the record rejected (Released), the record
@@ -45,8 +47,8 @@ use crate::push::Frame;
 pub(crate) const ROW: &str = "";
 
 /// docs/spec/sync/peers.yaml, Placed: `(stamp, author, counter)`, the order every member places
-/// by. A record queued and not yet sent orders above every stamp, since the stamp it is given at
-/// send is above every stamp the member has placed (Stamp).
+/// by. A record queued orders at its queuing commit's stamp, above every stamp the member had
+/// placed, and one whose frame waits on its gate moves to the stamp its first send gives (Stamp).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Rank {
     pub stamp: u64,
@@ -100,6 +102,14 @@ pub(crate) struct Head {
 pub(crate) struct Clock {
     pub(crate) me: Option<u32>,
     pub(crate) stamp: u64,
+    /// docs/spec/fields/conflicts.yaml, Front: the commit timestamp at or before which the
+    /// deployment registered the store under the partition's principal, the first a push answer
+    /// that settled a record of it named.
+    pub(crate) registered: Option<u64>,
+    /// docs/spec/sync/peers.yaml, Stamp: the member's first own frame whose stamp waits on its
+    /// gate; it and every own frame after it hold the stamp their queuing commit gave, which their
+    /// first send replaces.
+    pub(crate) unstamped: Option<u64>,
 }
 
 impl Clock {
@@ -325,8 +335,15 @@ impl Keys<'_> {
                     .map(|me| u32::try_from(me).map_err(|_| corrupt("a member index")))
                     .transpose()?;
                 let stamp = values.int()?.cast_unsigned();
+                let registered = values.opt_int()?.map(i64::cast_unsigned);
+                let unstamped = values.opt_int()?.map(i64::cast_unsigned);
                 values.end()?;
-                Ok(Clock { me, stamp })
+                Ok(Clock {
+                    me,
+                    stamp,
+                    registered,
+                    unstamped,
+                })
             })();
         })?;
         found
@@ -340,7 +357,9 @@ impl Keys<'_> {
         let key = self.scoped(Table::Session, identity)?.into_bytes();
         let record = Record::default()
             .opt_int(clock.me.map(i64::from))
-            .int(clock.stamp.cast_signed());
+            .int(clock.stamp.cast_signed())
+            .opt_int(clock.registered.map(u64::cast_signed))
+            .opt_int(clock.unstamped.map(u64::cast_signed));
         self.write(key, record.into_bytes());
         Ok(())
     }

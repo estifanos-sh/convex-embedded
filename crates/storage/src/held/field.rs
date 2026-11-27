@@ -483,6 +483,15 @@ impl Field {
         }
     }
 
+    /// docs/spec/sync/peers.yaml, Stamp: own record `counter`'s frame took `stamp` at its first
+    /// send ([`Containers::restamp`]).
+    pub fn restamp(&mut self, counter: i64, stamp: u64) -> Result<(), StorageError> {
+        match self {
+            Self::Text(_) => Ok(()),
+            Self::Kinds(containers) => containers.restamp(counter, stamp),
+        }
+    }
+
     /// docs/spec/sync/peers.yaml, Waited: whether own record `counter` stands on a placed record
     /// it saw, one the deployment has not admitted.
     pub fn rests(&mut self, counter: i64) -> Result<bool, StorageError> {

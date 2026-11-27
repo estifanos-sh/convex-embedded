@@ -499,5 +499,167 @@ theorem after_clear (es : List Ev) (hm : ∀ m, Ev.lands m ∈ es → m < cap) (
   have : f < r := absorb_rank f r (by omega)
   simp [blocks, this]
 
+/-! ## Stamp at send: the gate made sound
+
+The stamp is drawn when the frame is first sent, on a link or in a push, not when it is queued
+(`docs/spec/sync/peers.yaml, Stamp`). A frame is sent through the gate: the store holds its
+registration `T` and its chunks landed at a version at or past it. A landing raises the clock past
+the mark its chunk carries at that version, so a stamp drawn after it is above that mark, which is
+`gated_above`'s `hL`; a frame queued while the gate is shut waits unsent. The gate reads only the
+registration and the landed version, never a frame, so no frame waits on another's send: the
+store's first push, which registers it, goes ungated, its frames stamped as it is dispatched, and
+every later wait ends on a landing at or past `T`. -/
+
+theorem foldl_max_le : ∀ (l : List Coll) (m M : Nat), m ≤ M → (∀ c ∈ l, c.f ≤ M) →
+    l.foldl (fun m c => max m c.f) m ≤ M
+  | [], _, _, hm, _ => by simpa using hm
+  | c :: cs, m, M, hm, h => by
+    simp only [List.foldl_cons]
+    exact foldl_max_le cs _ M (by have := h c (by simp); omega)
+      (fun d hd => h d (by simp [hd]))
+
+/-- A later version carries every mark an earlier one does. -/
+theorem markAt_mono (cs : List Coll) (v w : Nat) (h : v ≤ w) : markAt cs v ≤ markAt cs w := by
+  unfold markAt
+  refine foldl_max_le _ 0 _ (Nat.zero_le _) (fun c hc => ?_)
+  obtain ⟨hc, hs⟩ := List.mem_filter.mp hc
+  exact le_markAt cs w c hc (by simp at hs; omega)
+
+theorem markAt_lt_cap (cs : List Coll) (h : ∀ c ∈ cs, c.f < cap) (v : Nat) :
+    markAt cs v < cap := by
+  unfold markAt
+  exact foldl_max_lt _ 0 cap (by simp [cap]) (fun c hc => h c (List.mem_filter.mp hc).1)
+
+/-- The store as the gate reads it: its clock, the version its chunks landed at, its registration
+once a push answer named it, and how many frames it holds queued unsent. -/
+structure Gs where
+  clock : Nat
+  version : Nat
+  reg : Option Nat
+  unsent : Nat
+deriving DecidableEq, Repr
+
+/-- The gate: registered at `T`, and landed at or past it. -/
+def Gs.gated (g : Gs) : Bool :=
+  match g.reg with
+  | some T => decide (T ≤ g.version)
+  | none => false
+
+/-- What the store does: land its chunks at version `v`; learn its registration `T` from a push
+answer, the first it learns kept; queue a frame, unstamped; send its oldest unsent frame through
+the gate; or dispatch the push that registers it, which stamps its frames as it goes. -/
+inductive Gv where
+  | lands (v : Nat)
+  | registers (T : Nat)
+  | queues
+  | sends
+  | registering
+deriving DecidableEq, Repr
+
+/-- One step, and the stamp it drew, if any. A landing older than the one held lands nothing. -/
+def gstep (cs : List Coll) (g : Gs) : Gv → Gs × Option Nat
+  | .lands v =>
+    if g.version ≤ v then ({ g with version := v, clock := max g.clock (markAt cs v) }, none)
+    else (g, none)
+  | .registers T => ({ g with reg := g.reg.or (some T) }, none)
+  | .queues => ({ g with unsent := g.unsent + 1 }, none)
+  | .sends =>
+    if 0 < g.unsent ∧ g.gated = true then
+      ({ g with clock := stamp g.clock, unsent := g.unsent - 1 }, some (stamp g.clock))
+    else (g, none)
+  | .registering =>
+    if 0 < g.unsent ∧ g.reg = none then
+      ({ g with clock := stamp g.clock, unsent := g.unsent - 1 }, some (stamp g.clock))
+    else (g, none)
+
+/-- The landing invariant: the clock is at or past the mark its chunks carry where they landed. -/
+def Gs.ok (cs : List Coll) (g : Gs) : Prop := markAt cs g.version ≤ g.clock
+
+theorem gstep_ok (cs : List Coll) (hcap : ∀ c ∈ cs, c.f < cap) (g : Gs) (e : Gv)
+    (h : g.ok cs) : (gstep cs g e).1.ok cs := by
+  unfold Gs.ok at *
+  have hm := markAt_lt_cap cs hcap g.version
+  cases e with
+  | lands v =>
+    simp only [gstep]
+    split
+    · simp only; omega
+    · exact h
+  | registers T => exact h
+  | queues => exact h
+  | sends =>
+    simp only [gstep]
+    split
+    · simp only; unfold stamp; omega
+    · exact h
+  | registering =>
+    simp only [gstep]
+    split
+    · simp only; unfold stamp; omega
+    · exact h
+
+/-- Over a run from any store that keeps the invariant (one that landed nothing does), every
+state keeps it. -/
+theorem grun_ok (cs : List Coll) (hcap : ∀ c ∈ cs, c.f < cap) : ∀ (es : List Gv) (g : Gs),
+    g.ok cs → (es.foldl (fun g e => (gstep cs g e).1) g).ok cs
+  | [], _, h => h
+  | e :: es, g, h => grun_ok cs hcap es _ (gstep_ok cs hcap g e h)
+
+/-- **Gated, a stamp drawn at send is above every mark it can meet.** A frame sent through the
+gate by a store whose chunks landed at `version ≥ T` is stamped past the mark there (the clock
+absorbed it, `grun_ok`); with every collection that read the store registered leaving a front
+below the stamp (`registered_above`: a stamp drawn after a low is above it), no mark at any
+version reaches it, so the own-mark refusal of `docs/spec/fields/conflicts.yaml, Front` never
+meets a gated frame. -/
+theorem sent_gated (cs : List Coll) (hcap : ∀ c ∈ cs, c.f < cap) (g : Gs) (hg : g.ok cs)
+    (T : Nat) (hT : g.reg = some T) (L : Nat) (hL : (gstep cs g .sends).2 = some L)
+    (hreg : ∀ c ∈ cs, T ≤ c.s → c.f < L) (W : Nat) : ¬ L ≤ markAt cs W := by
+  simp only [gstep] at hL
+  split at hL
+  · rename_i hc
+    obtain ⟨_, hgate⟩ := hc
+    simp only [Option.some.injEq] at hL
+    subst hL
+    have hv : T ≤ g.version := by simpa [Gs.gated, hT] using hgate
+    have hm := markAt_lt_cap cs hcap g.version
+    have hlt : markAt cs g.version < stamp g.clock := by unfold Gs.ok at hg; unfold stamp; omega
+    exact gated_above cs T g.version (stamp g.clock) hv hlt hreg W
+  · simp at hL
+
+/-- **The first push cannot deadlock.** An unregistered store with a frame queued always draws a
+stamp for it in the push that registers it: that push waits on nothing. -/
+theorem registering_goes (cs : List Coll) (g : Gs) (hu : 0 < g.unsent) (hr : g.reg = none) :
+    (gstep cs g .registering).2 = some (stamp g.clock) := by
+  simp [gstep, hu, hr]
+
+/-- **Every later wait ends on a landing.** Once registered at `T`, a landing at or past `T` and
+the one held opens the gate, whatever frames are queued: the gate reads no frame, so no wait is on
+another frame's send. -/
+theorem lands_opens (cs : List Coll) (g : Gs) (T v : Nat) (hr : g.reg = some T) (hv : T ≤ v)
+    (hver : g.version ≤ v) : (gstep cs g (.lands v)).1.gated = true := by
+  simp [gstep, hver, Gs.gated, hr, hv]
+
+/-- A registration learnt is kept: a later answer naming a later commit moves no gate. -/
+theorem registers_keeps (cs : List Coll) (g : Gs) (T T' : Nat) (hr : g.reg = some T) :
+    (gstep cs g (.registers T')).1.reg = some T := by
+  simp [gstep, hr]
+
+/-- **What the gate cannot cover.** The registering push stamps its frames before the store is
+registered: landed at 2, it stamps 1, and a collection at 3 that left it out marks 4 before the
+push commits at 5. The frame meets its principal's mark at its stamp, so the own-mark refusal of
+`Front` stays, reachable for a registering push's frames alone (`sent_gated`). -/
+theorem registering_meets :
+    (gstep [⟨3, 4⟩] (gstep [⟨3, 4⟩] (gstep [⟨3, 4⟩] ⟨0, 0, none, 0⟩ (.lands 2)).1 .queues).1
+        .registering).2 = some 1 ∧ 1 ≤ markAt [⟨3, 4⟩] 5 := by
+  decide
+
+/-- The frame of `waited_meets`, gated: registered at 5, it waits unsent at the landing at 2, and
+once its chunks land at 6 the clock passes the mark 4, so its stamp at send is 5, above it. -/
+theorem gated_waits :
+    (gstep [⟨3, 4⟩] ⟨0, 2, some 5, 1⟩ .sends).2 = none ∧
+    (gstep [⟨3, 4⟩] (gstep [⟨3, 4⟩] ⟨0, 2, some 5, 1⟩ (.lands 6)).1 .sends).2 = some 5 ∧
+    ¬ 5 ≤ markAt [⟨3, 4⟩] 6 := by
+  decide
+
 end C4R
 end Embedded

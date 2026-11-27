@@ -62,15 +62,19 @@ Front:
     standing, so no op of any principal folds otherwise (`lean/Embedded/Front.lean`,
     `retire_fold`, `designA_invisible`, `gap4_residual`). The entry stays, a take's too: an absent
     entry holds no floor, and another principal's reset there would set its own
-    (`retire_keeps_taken`). The chunk keeps the front as the principal's mark there. A framed op
-    stamped at or below its own principal's mark in the chunk it meets is refused
-    `EMBEDDED_REJECTED` and its record kept on its device as a rejected revision (a device
-    registered after the collection that framed against a chunk landed before it), even when the
-    frame waits unsent: its stamp is its queuing commit's (sync/peers.Stamp), and only a stamp
-    given after the device landed the chunk at or past its registration is above every mark there
-    (`gated_above`, `ungated_meets`, `waited_meets`). A device's
-    clock passes every mark the chunks it lands carry, a session open or not (sync/peers.Stamp), so every frame it stamps
-    after is above them (`late_registered_above`).
+    (`retire_keeps_taken`). The chunk keeps the front as the principal's mark there. A device's
+    clock passes every mark the chunks it lands carry, a session open or not (sync/peers.Stamp), so
+    every frame it stamps after is above them (`late_registered_above`). A store keeps its
+    registration, the commit timestamp of the first push answer that settled a record of it, and a
+    frame that writes a held field is gated: its stamp is given only once the store holds its
+    registration and its chunks of each such field are answered in a query set at or past it, so
+    the clock has passed every mark a collection that left the store out wrote there, and every
+    collection that read it registered leaves a front below the stamp (sync/peers.Stamp;
+    `sent_gated`, `gated_above`, `gated_waits`); a stamp given before the wait would meet it
+    (`waited_meets`). A framed op stamped at or below its own principal's mark in the chunk it
+    meets is refused `EMBEDDED_REJECTED` and its record kept on its device as a rejected revision:
+    only a frame the registering push stamped, before the store was registered, reaches it
+    (`registering_meets`, `ungated_meets`).
   from:
     [
       Framed,

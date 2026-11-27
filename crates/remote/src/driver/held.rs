@@ -284,12 +284,28 @@ impl Watch {
             })
             .collect();
         moved |= !transition.current.is_empty() && !transition.status.is_empty();
+        // docs/spec/fields/conflicts.yaml, Front: told only after the landing's commit, whose
+        // flush raised the clock past what the chunks carry, so no stamp the gate opens for is
+        // drawn below them.
+        let current: rustc_hash::FxHashSet<String> = self
+            .open
+            .iter()
+            .filter_map(|(want, open)| match want {
+                Want::Chunks(name, _) if session.base.lift(open.subscriber).is_some() => {
+                    Some(name.clone())
+                }
+                _ => None,
+            })
+            .collect();
         if !moved {
+            session
+                .store
+                .read(|store| Ok(store.session().current(ts, current)?))?;
             return Ok((Vec::new(), storage::Written::default()));
         }
         self.transitions += 1;
         let touched = Held::touched(&transition);
-        session.store.write(|store| {
+        let taken = session.store.write(|store| {
             Ok(store.fields().held(&touched, |holds| {
                 let settled = held
                     .transition(&mut holds.fields, transition)
@@ -297,7 +313,11 @@ impl Watch {
                 reject(holds, &settled);
                 Ok(settled)
             })?)
-        })
+        })?;
+        session
+            .store
+            .read(|store| Ok(store.session().current(ts, current)?))?;
+        Ok(taken)
     }
 
     /// Holds open what the fields whose wants moved ask for, and closes what they no longer ask

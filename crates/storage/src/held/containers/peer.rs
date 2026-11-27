@@ -113,6 +113,39 @@ impl Containers {
         Ok(())
     }
 
+    /// docs/spec/sync/peers.yaml, Stamp: own record `counter`'s frame waited on its gate, and its
+    /// first send gave it `stamp`, past the one its queuing commit gave. Its rank takes the stamp
+    /// from now on, and a framed record folds again from the head as a new chain does
+    /// ([`Self::chained`]).
+    pub fn restamp(&mut self, counter: i64, stamp: u64) -> Result<(), StorageError> {
+        let Some(record) = self.records.get(&counter) else {
+            return Ok(());
+        };
+        if record.stamp == stamp {
+            return Ok(());
+        }
+        let (was, dot) = (self.rank(record), record.dot());
+        if let Some(record) = self.records.get_mut(&counter) {
+            record.stamp = stamp;
+        }
+        let Some(record) = self.records.get(&counter) else {
+            return Ok(());
+        };
+        let rank = self.rank(record);
+        let refolds = self.framing(record).is_some() && self.floored(record);
+        if self.ranks.remove(&was).is_some() {
+            self.ranks.insert(rank, dot);
+        }
+        self.fine.refile(dot, rank);
+        self.readers.refile(dot, rank);
+        self.unsaved_records.insert(dot);
+        if refolds {
+            self.folds.items.tighten.insert(dot);
+            self.fresh()?;
+        }
+        Ok(())
+    }
+
     /// Whether `record` edits a container whose fold reads a framed op's rank against a floor: a
     /// keyed container's names, a list's or a tree's items (docs/spec/fields/merge.yaml, Last).
     fn floored(&self, record: &Draft) -> bool {
