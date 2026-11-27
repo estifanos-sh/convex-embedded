@@ -65,6 +65,7 @@ export class Oracle {
   readonly domain: Domain;
   private readonly workspace: Workspace;
   private readonly lean: string;
+  private built: string | undefined;
 
   constructor(workspace: Workspace, domain: Domain) {
     this.workspace = workspace;
@@ -246,7 +247,7 @@ export class Oracle {
       key === undefined || !record(trace) ? ops : { ...trace, [key]: ops };
     const parts = (ops: unknown[]): boolean => {
       writeFileSync(candidate, JSON.stringify(build(ops)));
-      const ran = spawnSync("lake", ["exe", "oracle", this.domain, "check", candidate], {
+      const ran = spawnSync(this.binary(), [this.domain, "check", candidate], {
         cwd: this.lean,
         env: this.workspace.environment(),
         encoding: "utf8",
@@ -290,7 +291,19 @@ export class Oracle {
   }
 
   private oracle(...args: string[]): string {
-    return this.workspace.read("lake", ["exe", "oracle", this.domain, ...args], { cwd: this.lean });
+    return this.workspace.read(this.binary(), [this.domain, ...args], { cwd: this.lean });
+  }
+
+  /**
+   * The built oracle, run directly: `lake exe` re-reads the workspace before every run, about
+   * 3.7e9 instructions against 0.23e9 for the binary, paid again for every shrink candidate.
+   */
+  private binary(): string {
+    if (this.built === undefined) {
+      this.workspace.read("lake", ["build", "oracle"], { cwd: this.lean });
+      this.built = join(this.lean, ".lake", "build", "bin", "oracle");
+    }
+    return this.built;
   }
 
   /** The op of the trace at `path` that produces line `index + 1`. */
