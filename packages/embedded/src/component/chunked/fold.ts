@@ -178,6 +178,8 @@ export class Folding {
         inc: body.inc,
         chunk: stored(body.chunk),
       });
+    for (const { inc, map } of first.maps)
+      await this.store.insert("chunkMaps", { field: asked.field, inc, map: stored(map) });
     const control = await this.store.head(asked.field);
     if (control === null || control._id !== id)
       throw new EmbeddedInvariantError("chunked: a started field's control unread");

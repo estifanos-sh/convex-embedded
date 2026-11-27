@@ -306,7 +306,7 @@ export class Meter {
     loaded: readonly unknown[] = [],
   ): Ctx | Reader {
     const meter = new Meter(ctx);
-    const called = new Set(loaded.map((reference) => Meter.#module(reference)));
+    const called = new Set(loaded.map((reference) => Meter.module(reference)));
     const runQuery = async <
       Query extends
         | FunctionReference<"query", "public" | "internal">
@@ -315,7 +315,7 @@ export class Meter {
       query: Query,
       ...args: ArgsAndOptions<Query, AdvancedRunQueryOptions>
     ): Promise<FunctionReturnType<Query>> => {
-      await meter.#call(called, Meter.#module(query));
+      await meter.#call(called, Meter.module(query));
       Meter.#open(opened);
       return await ctx.runQuery(query, ...args);
     };
@@ -328,7 +328,7 @@ export class Meter {
       mutation: Mutation,
       ...args: ArgsAndOptions<Mutation, { transactionLimits?: TransactionLimits }>
     ): Promise<FunctionReturnType<Mutation>> => {
-      await meter.#call(called, Meter.#module(mutation));
+      await meter.#call(called, Meter.module(mutation));
       Meter.#open(opened);
       return await ctx.runMutation(mutation, ...args);
     };
@@ -368,7 +368,7 @@ export class Meter {
    * application function's `module:name`, or a component's `_reference/childComponent/<path>`,
    * which `getFunctionName` refuses.
    */
-  static #module(this: void, reference: unknown): string {
+  static module(this: void, reference: unknown): string {
     const address = getFunctionAddress(reference);
     const { reference: path, functionHandle } = address;
     const name: unknown = address.name;

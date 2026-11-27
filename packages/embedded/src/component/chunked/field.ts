@@ -118,11 +118,13 @@ export interface Body {
   readonly chunk: Uint8Array;
 }
 
-/** An unstarted field's first state: its control, and the documents of its containers that are
- * not its head. */
+/** An unstarted field's first state: its control, the documents of its containers that are
+ * not its head, and the maps of the re-keys its seed's finish made, which a device that seeded
+ * from another value follows its keys of incarnation 1 through ({@link Born}). */
 export interface First {
   readonly control: Control;
   readonly bodies: readonly Body[];
+  readonly maps: readonly { readonly inc: Inc; readonly map: Uint8Array }[];
 }
 
 /** What a fold of one container wrote, and the container, which holds each document's bytes. */
@@ -224,7 +226,7 @@ export class Field {
   static seed(
     this: void,
     value: string,
-  ): { router: Router; chunks: readonly Chunk[]; next: number } {
+  ): { router: Router; chunks: readonly Chunk[]; maps: readonly KeyMap[]; next: number } {
     const segs = value.length === 0 ? [] : [Seg.of([{ kind: "inc", inc: 1 }], 0, value)];
     let seed: Chunk | undefined = new Chunk(1, new Text(segs));
     const router = new Router([{ inc: 1, version: 0, chars: seed.text.chars }]);
@@ -238,7 +240,7 @@ export class Field {
     fold.chunk(1);
     const next = { inc: 1 };
     const folded = fold.finish(BOUND, next, 0);
-    return { router: folded.router, chunks: folded.chunks, next: next.inc };
+    return { router: folded.router, chunks: folded.chunks, maps: folded.maps, next: next.inc };
   }
 
   /** The first state of an unstarted field: a text's {@link seed}; any other kind's containers
@@ -258,7 +260,7 @@ export class Field {
     if (kind.kind === "text") {
       if (typeof value !== "string")
         throw new EmbeddedInvalidArgumentError("a text field's value is a string");
-      const { router, chunks, next } = Field.seed(value);
+      const { router, chunks, maps, next } = Field.seed(value);
       const head = chunks.find((chunk) => chunk.inc === router.first);
       if (head === undefined)
         throw new EmbeddedInvariantError("chunked: a seed with no head chunk");
@@ -274,6 +276,11 @@ export class Field {
         bodies: chunks
           .filter((chunk) => chunk !== head)
           .map((chunk) => ({ inc: chunk.inc, holding: "chunk", chunk: chunk.encode() })),
+        maps: maps.map((map) => {
+          const out = new Bytes();
+          map.write(out);
+          return { inc: map.inc, map: out.finish() };
+        }),
       };
     }
     const next = { inc: 0 };
@@ -310,6 +317,7 @@ export class Field {
         bytes: sized(nothing),
       },
       bodies,
+      maps: [],
     };
   }
 
