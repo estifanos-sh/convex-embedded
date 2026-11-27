@@ -231,12 +231,14 @@ extension Wire {
     var audience: String
     var table: String
     var verified: Bool
+    var sealer: Bool
 
-    init(field: String, audience: String, table: String, verified: Bool = false) {
+    init(field: String, audience: String, table: String, verified: Bool = false, sealer: Bool = false) {
       self.field = field
       self.audience = audience
       self.table = table
       self.verified = verified
+      self.sealer = sealer
     }
   }
 
@@ -1431,6 +1433,7 @@ extension Wire {
     out.str(value.audience)
     out.str(value.table)
     out.bool(value.verified)
+    out.bool(value.sealer)
   }
 
   static func readReadersDef(_ input: Reader) throws -> ReadersDef {
@@ -1438,7 +1441,8 @@ extension Wire {
     let f_audience = try input.str()
     let f_table = try input.str()
     let f_verified = try input.bool()
-    return ReadersDef(field: f_field, audience: f_audience, table: f_table, verified: f_verified)
+    let f_sealer = try input.bool()
+    return ReadersDef(field: f_field, audience: f_audience, table: f_table, verified: f_verified, sealer: f_sealer)
   }
 
   static func writeTableDef(_ out: Writer, _ value: TableDef) throws {

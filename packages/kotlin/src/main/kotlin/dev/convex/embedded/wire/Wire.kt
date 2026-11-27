@@ -121,7 +121,7 @@ sealed interface MergeFieldDef {
 
 data class SealedFieldDef(val field: String, val audience: String, val table: String, val validator: String)
 
-data class ReadersDef(val field: String, val audience: String, val table: String, val verified: Boolean = false)
+data class ReadersDef(val field: String, val audience: String, val table: String, val verified: Boolean = false, val sealer: Boolean = false)
 
 data class TableDef(val name: String, val placement: dev.convex.embedded.wire.Placement, val columns: List<dev.convex.embedded.wire.ColumnDef>, val indexes: List<dev.convex.embedded.wire.IndexDef>, val mergeFields: List<dev.convex.embedded.wire.MergeFieldDef>? = null, val sealedFields: List<dev.convex.embedded.wire.SealedFieldDef>? = null, val readers: dev.convex.embedded.wire.ReadersDef? = null, val document: String? = null, val searchIndexes: List<String>? = null)
 
@@ -983,6 +983,7 @@ internal fun writeReadersDef(out: Writer, value: ReadersDef) {
   out.str(value.audience)
   out.str(value.table)
   out.bool(value.verified)
+  out.bool(value.sealer)
 }
 
 internal fun readReadersDef(input: Reader): ReadersDef {
@@ -990,7 +991,8 @@ internal fun readReadersDef(input: Reader): ReadersDef {
   val f_audience = input.str()
   val f_table = input.str()
   val f_verified = input.bool()
-  return ReadersDef(field = f_field, audience = f_audience, table = f_table, verified = f_verified)
+  val f_sealer = input.bool()
+  return ReadersDef(field = f_field, audience = f_audience, table = f_table, verified = f_verified, sealer = f_sealer)
 }
 
 internal fun writeTableDef(out: Writer, value: TableDef) {
