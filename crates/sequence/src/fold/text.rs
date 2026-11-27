@@ -19,6 +19,7 @@ use super::positions::{Positions, ROOT, Shifts};
 use super::row::{Form, Frontier, Side};
 use super::rows::{Dot, FLOOR, NONE, Rows, Scope, Seen};
 use super::runs::Runs;
+use super::scalars::Scalars;
 use super::touched::Touched;
 
 pub(super) type Holds<'a> = dyn Fn(u32, u32) -> Option<(&'a Frontier, &'a Form)> + 'a;
@@ -140,7 +141,7 @@ impl<'a> Marked<'a> {
 /// docs/spec/fields/conflicts.yaml, Marks
 pub(super) struct Text {
     pub(super) pos: Positions,
-    scalars: Vec<char>,
+    scalars: Scalars,
     deleters: FxHashMap<u32, Vec<u32>>,
     marks: FxHashMap<Cover, Mark>,
     fresh: BTreeSet<Fresh>,
@@ -161,9 +162,13 @@ fn shifted(shifts: &mut Vec<Shifts>, lens: usize) -> &mut Shifts {
 
 impl Text {
     pub(super) fn new() -> Self {
+        Self::with(Positions::new())
+    }
+
+    fn with(pos: Positions) -> Self {
         Self {
-            pos: Positions::new(),
-            scalars: vec!['\0'],
+            pos,
+            scalars: Scalars::new(),
             deleters: FxHashMap::default(),
             marks: FxHashMap::default(),
             fresh: BTreeSet::new(),
@@ -189,12 +194,13 @@ impl Text {
         let mut changed = Vec::new();
         let (mut ordinal, mut gap) = (0, 0);
         let spans: Vec<Span> = self.pos.spans().collect();
+        let mut scalars = self.scalars.reader();
         Over::walk(rows, &self.marks, &spans, &mut |over, node, shown| {
             if !shown {
                 gap += 1;
                 return true;
             }
-            live.push(self.scalars[node as usize]);
+            live.push(scalars.get(node));
             let minted = self.minted(rows, node);
             if !sown.last_mut().is_some_and(|run| run.takes(minted, gap)) {
                 sown.push(Sowing::new(minted));
@@ -274,11 +280,12 @@ impl Text {
         let mut changed = Vec::new();
         let mut ordinal = 0;
         let spans: Vec<Span> = self.pos.spans().collect();
+        let mut scalars = self.scalars.reader();
         Over::walk(rows, &self.marks, &spans, &mut |over, node, shown| {
             if !shown {
                 return true;
             }
-            live.push(self.scalars[node as usize]);
+            live.push(scalars.get(node));
             changed.clear();
             over.changed(&mut changed);
             for key in changed.iter().copied() {
@@ -321,19 +328,18 @@ impl Text {
     }
 
     fn read(reader: &mut Reader<'_>, ids: &mut Writers) -> Result<(Self, usize), Refusal> {
-        let mut out = Self::new();
-        out.pos = Positions::decode(reader, ids)?;
-        out.scalars.resize(out.pos.handles(), '\0');
+        let mut out = Self::with(Positions::decode(reader, ids)?);
+        let handles = out.pos.handles();
         let text = reader.text()?;
         let mut scalars = text.chars();
         let shown = usize::try_from(out.pos.shown()).unwrap_or(0);
-        out.deleters
-            .reserve(out.pos.handles().saturating_sub(shown + 1));
+        out.deleters.reserve(handles.saturating_sub(shown + 1));
         for (node, shown) in out.pos.ahead() {
             if !shown {
                 out.deleters.insert(node, vec![FLOOR]);
+                out.scalars.set(node, '\0', handles);
             } else if let Some(scalar) = scalars.next() {
-                out.scalars[node as usize] = scalar;
+                out.scalars.set(node, scalar, handles);
             }
         }
         Ok((out, shown))
@@ -481,7 +487,7 @@ impl Text {
         let mut runs = reader.count()?;
         rows.reserve_sown(runs);
         let mut run: Option<(u32, u64, u64, u64, u32)> = None;
-        let mut sown: Vec<(u32, u32, u32)> = Vec::new();
+        let mut sown: Vec<(Dot, u32, u32, u32)> = Vec::new();
         self.pos.sow(&mut |node| {
             if run.is_none_or(|(_, past, ..)| u64::from(node) >= past) {
                 if runs == 0 {
@@ -512,8 +518,8 @@ impl Text {
                     if step != FALL || first >= u64::from(node - start) =>
                 {
                     match sown.last_mut() {
-                        Some((held, at, len)) if *held == row && *at + *len == node => *len += 1,
-                        _ => sown.push((row, node, 1)),
+                        Some((_, held, at, len)) if *held == row && *at + *len == node => *len += 1,
+                        _ => sown.push(((0, 0), row, node, 1)),
                     }
                     Ok(row)
                 }
@@ -527,14 +533,13 @@ impl Text {
                 .refusal_at(reader.at(), "a counter per live scalar")
                 .into());
         }
-        self.sown = sown
-            .into_iter()
-            .map(|(row, first, len)| {
-                let (low, high) = (rows.minted(row, first), rows.minted(row, first + len - 1));
-                (low.max(high), row, first, len)
-            })
-            .collect();
-        self.sown.sort_unstable();
+        for (top, row, first, len) in &mut sown {
+            *top = rows
+                .minted(*row, *first)
+                .max(rows.minted(*row, *first + *len - 1));
+        }
+        sown.sort_unstable();
+        self.sown = sown;
         Ok(())
     }
 
@@ -740,10 +745,7 @@ impl Text {
         let start = self
             .pos
             .insert((left, right, side), (first, len), (row, true), scope.work);
-        self.scalars.resize(self.pos.handles(), '\0');
-        for (offset, scalar) in (0u32..).zip(text.chars()) {
-            self.scalars[(start + offset) as usize] = scalar;
-        }
+        self.scalars.write(start, text);
         self.touch(row, start, len);
         self.spread((start, len), scope.work)?;
         for (at, lens) in scope.lenses.iter().enumerate() {
@@ -1216,9 +1218,11 @@ impl Text {
         seen: &'s Seen,
         read: &'s Cell<u64>,
     ) -> impl Iterator<Item = char> + 's {
+        let mut scalars = self.scalars.reader();
         self.pos
             .ahead()
-            .filter_map(move |(node, shown)| self.scalar(rows, seen, read, node, shown))
+            .filter(|&(node, shown)| self.visible_at(rows, seen, read, node, shown))
+            .map(move |(node, _)| scalars.get(node))
     }
 
     pub(super) fn behind<'s>(
@@ -1227,26 +1231,27 @@ impl Text {
         seen: &'s Seen,
         read: &'s Cell<u64>,
     ) -> impl Iterator<Item = char> + 's {
+        let mut scalars = self.scalars.reader();
         self.pos
             .behind()
-            .filter_map(move |(node, shown)| self.scalar(rows, seen, read, node, shown))
+            .filter(|&(node, shown)| self.visible_at(rows, seen, read, node, shown))
+            .map(move |(node, _)| scalars.get(node))
     }
 
-    fn scalar(
+    fn visible_at(
         &self,
         rows: &Rows,
         seen: &Seen,
         read: &Cell<u64>,
         node: u32,
         shown: bool,
-    ) -> Option<char> {
+    ) -> bool {
         read.set(read.get() + 1);
-        let visible = if seen.whole() {
+        if seen.whole() {
             shown
         } else {
             self.visible(rows, seen, node)
-        };
-        visible.then(|| self.scalars[node as usize])
+        }
     }
 
     pub(super) fn visibles(&self, rows: &Rows, seen: &Seen, read: &Cell<u64>) -> usize {
@@ -1273,6 +1278,7 @@ impl Text {
         let plain = FxHashMap::default();
         let marks = if rich { &self.marks } else { &plain };
         let spans: Vec<Span> = self.pos.spans().collect();
+        let mut scalars = self.scalars.reader();
         Over::walk(rows, marks, &spans, &mut |over, at, shown| {
             work.rendered += 1;
             let visible = if whole {
@@ -1283,7 +1289,7 @@ impl Text {
             if !visible {
                 return true;
             }
-            each(self.scalars[at as usize]);
+            each(scalars.get(at));
             changed.clear();
             over.changed(&mut changed);
             for key in changed.iter().copied() {

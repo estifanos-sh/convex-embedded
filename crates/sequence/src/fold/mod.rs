@@ -11,6 +11,7 @@ mod reach;
 mod row;
 mod rows;
 mod runs;
+mod scalars;
 mod text;
 mod touched;
 mod view;

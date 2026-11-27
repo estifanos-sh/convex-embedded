@@ -1,5 +1,5 @@
-const SHIFT: u32 = 8;
-const BLOCK: usize = 1 << SHIFT;
+pub(super) const SHIFT: u32 = 8;
+pub(super) const BLOCK: usize = 1 << SHIFT;
 
 /// The row each handle belongs to, in blocks of `BLOCK` handles: only the last block ever
 /// reallocates, so placing one handle copies at most one block however many handles are held.
