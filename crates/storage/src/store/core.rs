@@ -421,6 +421,7 @@ impl EmbeddedStore {
     pub(super) fn partition_forget(&self) {
         self.fields.lock().forget();
         self.held.lock().forget();
+        *self.landed.lock() = super::session::Landed::default();
         self.peers.write(super::session::Peers::Unread);
         self.lease.write(self.entropy.lock().uuid());
     }
