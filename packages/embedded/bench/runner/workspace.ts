@@ -95,18 +95,19 @@ export class Workspace {
     if (code !== 0) throw new Error(`${program} ${args.join(" ")} exited ${code}`);
   }
 
-  /** A program's standard output; `check` fails the bench when the program fails. */
+  /** A program's standard output; `check` fails the bench when the program fails, and its
+   * standard error passes through unless `quiet`. */
   read(
     program: string,
     args: readonly string[],
-    options: { cwd?: string; env?: NodeJS.ProcessEnv; check?: boolean } = {},
+    options: { cwd?: string; env?: NodeJS.ProcessEnv; check?: boolean; quiet?: boolean } = {},
   ): string {
     const ran = spawnSync(program, args, {
       cwd: options.cwd ?? this.root,
       env: options.env ?? this.environment(),
       encoding: "utf8",
       maxBuffer: 1 << 30,
-      stdio: ["ignore", "pipe", "inherit"],
+      stdio: ["ignore", "pipe", options.quiet === true ? "ignore" : "inherit"],
     });
     if ((options.check ?? true) && ran.status !== 0) {
       throw new Error(`${program} ${args.join(" ")} exited ${ran.status ?? ran.signal}`);

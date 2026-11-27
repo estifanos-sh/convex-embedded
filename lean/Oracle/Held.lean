@@ -28,7 +28,7 @@ The trace: `domain`, `seed`, `n`, `members`, `fields` (each a kind, then its mix
 and `ops`, each
 - `["write", field, member, ops]`, an op `["put", item, parent or null, after or null]` (right
   after its sibling `after`, else first among its siblings), `["drop", item]`, `["move", item,
-  parent or null, after or null, from]` (`from` the parent its author saw it under, or null), `["mark", item, w]` (a list item's field `w` set: the model's `mark`, reading its entry), `["sum", d]` or
+  parent or null, after or null, from]` (`from` the parent its author saw it under, or null), `["mark", item, w]` (a list item's field `w` set: the model's `mark`, writing its entry), `["sum", d]` or
   `["key", k, v]` (key `k<k>` put to `v`), `["ins", x, after or null]` (a text's char `x` right
   after the char `after`, else first) or `["del", x]` (char `x` struck); a list's move names no
   sibling: the port moves the
@@ -62,7 +62,7 @@ inductive WOp where
   | ins (x : Nat) (after : Option Nat)
   | del (x : Nat)
 
-/-- What the op is to the model: a list item's change reads its entry and moves no item. -/
+/-- What the op is to the model: a list item's change writes its entry and moves no item. -/
 def WOp.model : WOp → HOp
   | .tree o _ => .inl o
   | .mark x _ => .inl (.mark x)
@@ -151,9 +151,10 @@ def Session.own (s : Session) (m : Nat) : List (Rec HOp) :=
 /-- The member's own records a push takes: up to the first that waits, at most `cap`. -/
 def Session.pushes (s : Session) (cap : Option Nat) (m : Nat) : List (Rec HOp) :=
   let f := s.fields.getD m HField.empty
+  let under := f.under hap
   let going := (s.own m).takeWhile fun r =>
     let saw := ((s.frames.getD m #[]).getD (r.counter - 1) ⟨r, #[], []⟩).saw
-    !waits hrests f saw r
+    !waits hrests under f.view saw r
   match cap with
   | some k => going.take k
   | none => going

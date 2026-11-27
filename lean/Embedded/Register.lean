@@ -1106,12 +1106,15 @@ entries of the nodes it reads and writes, and the deployment's fold of an op who
 holds no entry is no work (`crates/sequence/src/chunk/fold/nodes.rs`). An own record that went
 out before a placed record it saw put a node, or dropped one, lands an order its author never
 saw: a child put under the placed node is lost, and a drop of it is undone when the put commits
-after. The rule waits on a placed record whose entry the own record read or wrote, or whose read
-entry it wrote: the orders of two records the rule lets go in either order fold alike. -/
+after. The rule waits on a placed record that wrote an entry the own record's fold read, or read
+one it wrote, each over the index it folds over in the member's view: a fold reads the walks from
+the nodes it names to the root and writes the entry of the node it changes, none where it is no
+work, as the port's fold traces them. The orders of two records the rule lets go in either order
+fold alike. -/
 
 /-- A tree's op: a node put under a parent (none, a root), a node's drop, a node's move under
-a parent from the parent its author saw it under, or a change to a node's fields, which reads
-its entry and moves no node. -/
+a parent from the parent its author saw it under, or a change to a node's fields, which writes
+its entry (the floor of the field it sets) and moves no node. -/
 inductive TOp where
   | put (x : Nat) (p : Option Nat)
   | drop (x : Nat)
@@ -1119,20 +1122,10 @@ inductive TOp where
   | mark (x : Nat)
 deriving DecidableEq, Repr
 
-/-- The entries an op reads: the parent it climbs from, the node it drops or changes, or the
-node it moves with the parents it leaves and joins. -/
-def TOp.reads : TOp → List Nat
-  | .put _ p => p.toList
-  | .drop x => [x]
-  | .move x p was => x :: p.toList ++ was.toList
-  | .mark x => [x]
 
-/-- The entries an op writes. -/
-def TOp.writes : TOp → List Nat
-  | .put x _ => [x]
-  | .drop x => [x]
-  | .move x _ _ => [x]
-  | .mark _ => []
+/-- The node an op names. -/
+def TOp.node : TOp → Nat
+  | .put x _ | .drop x | .move x _ _ | .mark x => x
 
 /-- The index: each node's parent. -/
 abbrev Tree := List (Nat × Option Nat)
@@ -1147,6 +1140,26 @@ def climbs (t : Tree) : Nat → Option Nat → Bool
     | none => false
 
 def standing (t : Tree) (x : Option Nat) : Bool := climbs t (t.length + 1) x
+
+/-- The entries the walk from `x` to its root reads, within `n` steps: each node's on the way,
+the first that holds none included, where the walk ends. -/
+def climbed (t : Tree) : Nat → Option Nat → List Nat
+  | _, none => []
+  | 0, some _ => []
+  | n + 1, some x => x :: match t.lookup x with
+    | some p => climbed t n p
+    | none => []
+
+/-- The entries an op reads over the index `t` it folds over, as the port's fold does
+(`crates/sequence/src/chunk/fold/nodes.rs`): the walk from its parent, then a put's node's once
+the parent stands; the walk from its node, then a move's from its new parent once the node
+stands. A walk climbs from a node to its parent, so an op reads the entry of every node above the
+one it names (`docs/spec/sync/peers.yaml, Waited`: "its parent ... read"). -/
+def TOp.reads (t : Tree) : TOp → List Nat
+  | .put x p => climbed t (t.length + 1) p ++ if standing t p then [x] else []
+  | .drop x | .mark x => climbed t (t.length + 1) (some x)
+  | .move x p _ => climbed t (t.length + 1) (some x) ++
+    if standing t (some x) then climbed t (t.length + 1) p else []
 
 /-- Whether the walk from `y` to its root meets `x`, within `n` steps. -/
 def meets (t : Tree) (x : Nat) : Nat → Option Nat → Bool
@@ -1171,6 +1184,14 @@ def tstep (t : Tree) : TOp → Tree
   | .mark _ => t
 
 def tfold (l : List TOp) : Tree := l.foldl tstep []
+
+/-- The entry an op writes over the index `t`, none when it is no work there: a put's node under a
+parent that stands, a dropped or changed node that stands, a moved node `tmoves` moves. A framed
+move or change a floor skips still writes its node's entry, whose floor its fold read. -/
+def TOp.writes (t : Tree) : TOp → List Nat
+  | .put x p => if standing t p then [x] else []
+  | .drop x | .mark x => if standing t (some x) then [x] else []
+  | .move x p _ => if tmoves t x p then [x] else []
 
 /-- Each item's floor: the principal and rank of the framed move that stands at it. -/
 abbrev Floors := List (Nat × (Nat × Rank))
@@ -1216,11 +1237,21 @@ def ffold (l : List (Who × TOp)) (s : FTree) : FTree := l.foldl (fun s (w, o) =
 /-- The nodes `1`, `2` and `3` the fold leaves standing. -/
 def shown (t : Tree) : List Nat := [1, 2, 3].filter fun x => standing t (some x)
 
-/-- Waited: own ops `o` wait on the placed record's ops `p` when one reads or writes an entry
-the other writes. -/
-def rests (o p : List TOp) : Bool :=
-  o.any fun a => p.any fun b =>
-    (a.reads ++ a.writes).any b.writes.contains || a.writes.any b.reads.contains
+/-- The entries ops `l` read, folded in order over the index `t`, each over the index the ops
+before it left. -/
+def readsOver (t : Tree) (l : List TOp) : List Nat :=
+  (l.foldl (fun (r, t) o => (r ++ o.reads t, tstep t o)) ([], t)).1
+
+/-- The entries ops `l` write, folded likewise. -/
+def writesOver (t : Tree) (l : List TOp) : List Nat :=
+  (l.foldl (fun (w, t) o => (w ++ o.writes t, tstep t o)) ([], t)).1
+
+/-- Waited: own ops `o`, folded over the index `t`, wait on the placed record's ops `p`, folded
+over `u`, when one fold reads an entry the other wrote (each fold reads every entry it writes). -/
+def rests (t : Tree) (o : List TOp) (u : Tree) (p : List TOp) : Bool :=
+  let wo := writesOver t o
+  let wp := writesOver u p
+  (readsOver t o).any wp.contains || wo.any (readsOver u p).contains
 
 /-- The sum rule alone (R2): a tree's op sums no count, so it never waits. -/
 def restsSums (_ _ : List TOp) : Bool := false
@@ -1229,7 +1260,7 @@ def restsSums (_ _ : List TOp) : Bool := false
 work. The rule waits, the sum rule does not. -/
 example : shown (tfold [.put 1 none, .put 2 (some 1)]) = [1, 2] ∧
     shown (tfold [.put 2 (some 1), .put 1 none]) = [1] ∧
-    rests [.put 2 (some 1)] [.put 1 none] = true ∧
+    rests [(1, none)] [.put 2 (some 1)] [] [.put 1 none] = true ∧
     restsSums [.put 2 (some 1)] [.put 1 none] = false := by
   decide
 
@@ -1237,7 +1268,7 @@ example : shown (tfold [.put 1 none, .put 2 (some 1)]) = [1, 2] ∧
 work and the put that commits after stands. -/
 example : shown (tfold [.put 1 none, .drop 1]) = [] ∧
     shown (tfold [.drop 1, .put 1 none]) = [1] ∧
-    rests [.drop 1] [.put 1 none] = true := by
+    rests [(1, none)] [.drop 1] [] [.put 1 none] = true := by
   decide
 
 /-- Every op over nodes `1` and `2`. -/
@@ -1248,7 +1279,7 @@ def tops : List TOp :=
 two commit orders fold alike unless the rule waits, so only the pairs it holds in order can
 differ. -/
 theorem waited_sound : ∀ a ∈ tops, ∀ b ∈ tops,
-    rests [a] [b] = false → shown (tfold [a, b]) = shown (tfold [b, a]) := by
+    rests (tstep [] b) [a] [] [b] = false → shown (tfold [a, b]) = shown (tfold [b, a]) := by
   decide
 
 /-- Every op over nodes `1` and `2`, moves among them from where they stood. -/
@@ -1270,20 +1301,21 @@ def placedAt (t : Tree) : List (Nat × Option Nat) :=
 
 /-- **The narrow wait is sound over moves.** Over both nodes standing, as roots or one under the
 other, every placed op `b` and own op `a` its author wrote after it, a move among them included,
-fold alike in both commit orders, parents and all, unless the rule waits. A move reads the parent
-it leaves: an own drop of it, after a placed move lifted its child out, would otherwise go first
-and take the child with it. -/
+fold alike in both commit orders, parents and all, unless the rule waits. A move's walk from its
+node reads the parent it leaves: an own drop of it, after a placed move lifted its child out,
+would otherwise go first and take the child with it. -/
 theorem waited_sound_moves : ∀ t ∈ mbases, ∀ a ∈ mops, ∀ b ∈ mops,
-    b.from t = true → a.from (tstep t b) = true → rests [a] [b] = false →
+    b.from t = true → a.from (tstep t b) = true → rests (tstep t b) [a] t [b] = false →
       placedAt ([a, b].foldl tstep t) = placedAt ([b, a].foldl tstep t) := by
   decide
 
 /-- Without the parent it leaves among a move's reads, the drop goes first and takes the lifted
-child. -/
+child; the move's walk from `2`, under `1` where it folds, reads it. -/
 example : placedAt ([TOp.drop 1, .move 2 none (some 1)].foldl tstep [(2, some 1), (1, none)]) = [] ∧
     placedAt ([TOp.move 2 none (some 1), .drop 1].foldl tstep [(2, some 1), (1, none)]) =
       [(2, none)] ∧
-    rests [.drop 1] [.move 2 none (some 1)] = true := by
+    rests (tstep [(2, some 1), (1, none)] (.move 2 none (some 1))) [.drop 1] [(2, some 1), (1, none)]
+      [.move 2 none (some 1)] = true := by
   decide
 
 /-- The session's principal's framed op at stamp `L`. -/
@@ -1302,7 +1334,8 @@ def flooredAt (s : FTree) : List (Nat × Option Nat) × List (Option (Nat × Ran
 an own op `a` its author wrote after it, both the principal's framed ops and `a` ranked above,
 fold alike in both commit orders, parents and floors, unless the rule waits. -/
 theorem waited_sound_floors : ∀ s ∈ fbases, ∀ a ∈ mops, ∀ b ∈ mops,
-    b.from s.1 = true → a.from (tstep s.1 b) = true → rests [a] [b] = false →
+    b.from s.1 = true → a.from (tstep s.1 b) = true →
+      rests (fstep (framedAt 1) s b).1 [a] s.1 [b] = false →
       flooredAt (ffold [(framedAt 2, a), (framedAt 1, b)] s) =
         flooredAt (ffold [(framedAt 1, b), (framedAt 2, a)] s) := by
   decide
@@ -1313,7 +1346,7 @@ def moveOps : List TOp := mops.filter fun | .move .. => true | _ => false
 /-- **One principal's framed moves of one item stand in rank order.** Two of its moves of one node
 fold alike in both commit orders under the node's floor, parents and floors: the one ranked
 above stands, whichever commits last. -/
-theorem moves_rank_order : ∀ s ∈ fbases, ∀ a ∈ moveOps, ∀ b ∈ moveOps, a.writes = b.writes →
+theorem moves_rank_order : ∀ s ∈ fbases, ∀ a ∈ moveOps, ∀ b ∈ moveOps, a.node = b.node →
     flooredAt (ffold [(framedAt 2, a), (framedAt 1, b)] s) =
       flooredAt (ffold [(framedAt 1, b), (framedAt 2, a)] s) := by
   decide
@@ -1326,9 +1359,16 @@ example : placedAt (ffold [(.plain, .move 1 none none), (.plain, .move 1 (some 2
       ([(2, none), (1, none)], [])).1 = [(1, none), (2, none)] := by
   decide
 
+/-- **A walk reads every entry above its node.** An own drop of `2`, under `1`, waits on a placed
+move of `1`, which its walk from `2` reads: the port's fold climbs to the root before it drops. -/
+example : rests [(1, some 3), (2, some 1), (3, none)] [.drop 2] [(2, some 1), (1, none), (3, none)]
+      [.move 1 (some 3) none] = true ∧
+    readsOver [(1, some 3), (2, some 1), (3, none)] [.drop 2] = [2, 1, 3] := by
+  decide
+
 /-- **And it waits for less than every shared read.** Two puts under one placed parent read the
 same entry and fold alike in both orders; the rule lets them go. -/
-example : rests [.put 2 (some 1)] [.put 3 (some 1)] = false ∧
+example : rests [(1, none)] [.put 2 (some 1)] [(1, none)] [.put 3 (some 1)] = false ∧
     shown (tfold [.put 1 none, .put 2 (some 1), .put 3 (some 1)]) =
       shown (tfold [.put 1 none, .put 3 (some 1), .put 2 (some 1)]) := by
   decide

@@ -26,9 +26,10 @@ rank order `(stamp, author, counter)`; its view is kept step by step:
 `view_sound` proves the view after every step equals a fold of the pending records in rank order
 over the head, for every kind, the comparison `chunk held session` counts as `diverged`. Which
 own records a landing takes is `Waited`: an own record goes only once no placed record it saw and
-still holds `rests` with it (Register's `rests` over a tree's entries, a list item's change
-reading its entry, and `krests` over a keyed container's sums, which `waited_sound`,
-`waited_sound_moves` and `waited_keyed` prove enough over one op each).
+still holds `rests` with it (Register's `rests` over a tree's entries, each record's read and
+written over the state the records it ranks above leave, a list item's change writing its entry,
+and `krests` over a keyed container's sums, which `waited_sound`, `waited_sound_moves` and
+`waited_keyed` prove enough over one op each).
 -/
 
 namespace Embedded.Held
@@ -244,11 +245,19 @@ theorem view_sound (ap : S → Rec O → S) :
 theorem init_sound (ap : S → Rec O → S) (s : S) : (Field.init s : Field S O).Sound ap :=
   ⟨rfl, List.Pairwise.nil⟩
 
+/-- Each pending record beside the state its fold folds over: the head, and every record it ranks
+above folded in order. -/
+def Field.under (ap : S → Rec O → S) (f : Field S O) : List (Rec O × S) :=
+  (f.pending.foldl (fun (l, s) r => ((r, s) :: l, ap s r)) ([], f.head)).1
+
 /-- Waited: an own record waits while a placed record it saw, still pending, holds `rests` with
-it. -/
-def waits (rests : List O → List O → Bool) (f : Field S O) (saw : List (Nat × Nat)) (r : Rec O) :
-    Bool :=
-  f.pending.any fun p => saw.contains (p.author, p.counter) && rests r.ops p.ops
+it, each beside the state its fold folds over in `under` (`Field.under`), which its reads climb
+(`docs/spec/sync/peers.yaml, Waited`); an own record not pending folds over the view. -/
+def waits (rests : S → List O → S → List O → Bool) (under : List (Rec O × S)) (view : S)
+    (saw : List (Nat × Nat)) (r : Rec O) : Bool :=
+  let own := ((under.find? fun (p, _) => p.author == r.author && p.counter == r.counter).map
+    (·.2)).getD view
+  under.any fun (p, s) => saw.contains (p.author, p.counter) && rests own r.ops s p.ops
 
 /-! ## The kinds a session holds -/
 
@@ -306,10 +315,10 @@ def krests (o p : List (Op Nat)) : Bool :=
 
 /-- Waited over a session field: its tree ops by `Embedded.rests`, its keyed ops by `krests`; a
 text's never wait. -/
-def hrests (o p : List HOp) : Bool :=
+def hrests (s : HState) (o : List HOp) (u : HState) (p : List HOp) : Bool :=
   let trees (l : List HOp) := l.filterMap fun | .inl x => some x | .inr _ => none
   let keys (l : List HOp) := l.filterMap fun | .inr (.inl x) => some x | _ => none
-  rests (trees o) (trees p) || krests (keys o) (keys p)
+  rests s.1.1 (trees o) u.1.1 (trees p) || krests (keys o) (keys p)
 
 /-- Every keyed op at one name. -/
 def kops : List (Op Nat) := [.put [] (.val 1), .put [] (.count 3), .take [], .sum [] 2, .sum [] 5]
@@ -336,9 +345,9 @@ a parent read does not (Register's two Waited examples, over a member's field). 
 example :
     let p : Rec HOp := ⟨1, 0, 1, [.inl (.put 1 none)]⟩
     let f : Field HState HOp := { Field.init HState.empty with decided := [0] }.step hap (.place p)
-    waits hrests f [(0, 1)] ⟨2, 1, 1, [.inl (.put 2 (some 1))]⟩ = true ∧
-    waits hrests (f.step hap (.place ⟨2, 0, 2, [.inl (.put 3 (some 1))]⟩)) [(0, 2)]
-      ⟨3, 1, 1, [.inl (.put 4 (some 1))]⟩ = false := by
+    let g := f.step hap (.place ⟨2, 0, 2, [.inl (.put 3 (some 1))]⟩)
+    waits hrests (f.under hap) f.view [(0, 1)] ⟨2, 1, 1, [.inl (.put 2 (some 1))]⟩ = true ∧
+    waits hrests (g.under hap) g.view [(0, 2)] ⟨3, 1, 1, [.inl (.put 4 (some 1))]⟩ = false := by
   decide
 
 /-- Released over a text: a member holds member 0's insert out, its status unanswered, and places

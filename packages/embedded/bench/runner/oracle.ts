@@ -11,8 +11,9 @@
  * stops on an error parts at every line it did not print. A held port's landing line, and every
  * outbox line, also carries its `cost`, counters the oracle has no model of: the comparison drops
  * it and sums it by field (the outbox's under its domain). A red also carries the trace
- * shrunk: cut at the first parted op, then ddmin over the remaining ops, a candidate kept only
- * when the oracle accepts it and the port still parts, written beside the trace as `.min.json`.
+ * shrunk: cut at the first parted op, then delta debugging by halving chunks over the remaining
+ * ops, a candidate kept only when the oracle accepts it and the port still parts, written beside
+ * the trace as `.min.json`.
  */
 import { spawnSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
@@ -190,7 +191,7 @@ export class Oracle {
       red.push(
         `${this.domain} ${trace} ${port.name}: ${parted} of ${lines} lines part; the first, ` +
           this.parting(path, first, ours[first], theirs[first], port.name) +
-          this.shrink(path, first, port),
+          this.shrink(path, first, port, Oracle.erred(theirs[first])),
       );
     if (plainParted === 0)
       red.push(`${this.domain} ${trace} ${port.name}: the plain control parted from no line`);
@@ -212,10 +213,12 @@ export class Oracle {
     port: Port,
     path: string,
     plain: boolean,
+    quiet = false,
   ): { line: string; field: string; cost: Record<string, unknown> | undefined }[] {
     return Oracle.split(
       this.workspace.read(port.program, [...port.args, path, ...(plain ? ["plain"] : [])], {
         check: false,
+        quiet,
       }),
     ).map((text) => {
       const line: unknown = JSON.parse(text);
@@ -228,12 +231,17 @@ export class Oracle {
   }
 
   /**
-   * The trace at `path` cut after the op at `first`, its other ops reduced by ddmin to a set that
-   * still parts `port` from the oracle, written to `path` + `.min.json`; the red's closing words.
-   * A candidate the oracle refuses (exit status) is not a trace and is skipped. Each test is one
-   * oracle run and one port run, and the tests are bounded by n (log2 n + 2) for n ops.
+   * The trace at `path` cut after the op at `first`, a held trace's to the parted op's field (its
+   * fields share no state), then reduced by delta debugging to ops that still part `port` from the
+   * oracle, written to `path` + `.min.json`; the red's closing words. Each test is one oracle run
+   * and one port run, and a candidate the oracle refuses (exit status) is not a trace and is
+   * skipped; one parts only as the trace did, its first parted line the port's error line exactly
+   * when the trace's was, so a candidate the port cannot take (an op on an item its view lacks)
+   * does not stand in for a red it can. Chunks halve from half the ops to one, each tried removed
+   * once against the ops still kept, so the halving costs at most 2n tests for n ops; the one-op
+   * pass repeats until it removes none, so the shrink ends when no chunk can be removed.
    */
-  private shrink(path: string, first: number, port: Port): string {
+  private shrink(path: string, first: number, port: Port, erred: boolean): string {
     const trace: unknown = JSON.parse(readFileSync(path, "utf8"));
     const key = Array.isArray(trace)
       ? undefined
@@ -242,10 +250,12 @@ export class Oracle {
         : "ops";
     const all: unknown = key === undefined ? trace : record(trace) ? trace[key] : undefined;
     if (!Array.isArray(all)) return "";
-    const candidate = path + ".candidate.json";
     const build = (ops: unknown[]): unknown =>
       key === undefined || !record(trace) ? ops : { ...trace, [key]: ops };
+    const candidate = path + ".candidate.json";
+    let tests = 0;
     const parts = (ops: unknown[]): boolean => {
+      tests += 1;
       writeFileSync(candidate, JSON.stringify(build(ops)));
       const ran = spawnSync(this.binary(), [this.domain, "check", candidate], {
         cwd: this.lean,
@@ -260,34 +270,32 @@ export class Oracle {
           ? Oracle.folds(JSON.parse(line))
           : Oracle.canonical(JSON.parse(line)),
       );
-      const theirs = this.printed(port, candidate, false).map(({ line }) => line);
-      return ours.length !== theirs.length || ours.some((line, index) => line !== theirs[index]);
+      const theirs = this.printed(port, candidate, false, true).map(({ line }) => line);
+      for (let index = 0; index < Math.max(ours.length, theirs.length); index++)
+        if (ours[index] !== theirs[index]) return Oracle.erred(theirs[index]) === erred;
+      return false;
     };
     let ops: unknown[] = key === undefined ? [all[first]] : all.slice(0, first + 1);
-    if (!parts(ops)) ops = key === undefined ? all : all.slice(0, first + 1);
-    let budget = all.length * (Math.floor(Math.log2(Math.max(all.length, 1))) + 2);
-    let chunks = 2;
-    while (ops.length >= 2 && budget > 0) {
-      const size = Math.ceil(ops.length / chunks);
-      let reduced = false;
-      for (let at = 0; at < ops.length && budget > 0; at += size) {
+    if (key === undefined && !parts(ops)) ops = all;
+    const parted: unknown = all[first];
+    if (this.domain === "held" && Array.isArray(parted)) {
+      const field = ops.filter((op) => Array.isArray(op) && op[1] === parted[1]);
+      if (field.length < ops.length && parts(field)) ops = field;
+    }
+    for (let size = Math.ceil(ops.length / 2); ops.length >= 2; size = Math.ceil(size / 2)) {
+      let removed = false;
+      for (let at = 0; at < ops.length;) {
         const complement = [...ops.slice(0, at), ...ops.slice(at + size)];
-        budget -= 1;
         if (complement.length > 0 && parts(complement)) {
           ops = complement;
-          chunks = Math.max(chunks - 1, 2);
-          reduced = true;
-          break;
-        }
+          removed = true;
+        } else at += size;
       }
-      if (!reduced) {
-        if (chunks >= ops.length) break;
-        chunks = Math.min(chunks * 2, ops.length);
-      }
+      if (size === 1 && !removed) break;
     }
     const minimal = path + ".min.json";
     writeFileSync(minimal, JSON.stringify(build(ops)));
-    return `; shrunk to ${ops.length} of ${all.length} ops, ${minimal}`;
+    return `; shrunk to ${ops.length} of ${all.length} ops in ${tests} tests, ${minimal}`;
   }
 
   private oracle(...args: string[]): string {
@@ -349,6 +357,13 @@ export class Oracle {
           return Oracle.first(a[key], b[key], `${at}.${JSON.stringify(key)}`);
     }
     return [at, a, b];
+  }
+
+  /** Whether a port's line is the error it stopped on. */
+  private static erred(line: string | undefined): boolean {
+    if (line === undefined) return true;
+    const parsed: unknown = JSON.parse(line);
+    return record(parsed) && "error" in parsed;
   }
 
   private static split(output: string): string[] {
