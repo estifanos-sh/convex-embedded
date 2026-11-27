@@ -14,7 +14,7 @@ use value::{Reader, Refusal, Writer as Bytes};
 use crate::error::Error;
 
 use super::key::{El, Inc, Key, Run};
-use super::text::{Seg, Span, count};
+use super::text::{Chars, Seg, Span, count};
 
 /// One span of the old incarnation's chars, and where its first char went.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -37,7 +37,7 @@ impl Moved {
             run: Run::clone(&self.run),
             off: self.off,
             len: self.len,
-            text: String::new(),
+            text: Chars::default(),
         };
         below(&seg, key)
     }
@@ -123,7 +123,7 @@ impl Map {
                 run: Run::clone(&span.run),
                 off: o,
                 len: usize::try_from(end - o).unwrap_or(0),
-                text: String::new(),
+                text: Chars::default(),
             };
             let n = match self.entries.get(lo) {
                 None => end - o,
@@ -159,7 +159,7 @@ impl Map {
                 run: Run::clone(&entry.run),
                 off: entry.off,
                 len: entry.len,
-                text: String::new(),
+                text: Chars::default(),
             })
             .collect();
         super::codec::segments(out, &segs)?;

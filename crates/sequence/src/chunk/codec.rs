@@ -29,7 +29,7 @@ use super::key::{Author, El, Inc, Minter, Run, Who};
 use super::marks::Marks;
 use super::pages::Weighed;
 use super::router::Router;
-use super::text::{Seg, Span, Text};
+use super::text::{Chars, Seg, Span, Text};
 
 fn element(out: &mut Bytes, element: &El, names: Names) -> Result<(), crate::Error> {
     match element {
@@ -229,7 +229,7 @@ fn read_segments_as(reader: &mut Reader<'_>, inc: Inc, names: Names) -> Result<V
             run,
             off,
             len,
-            text: String::new(),
+            text: Chars::default(),
         });
     }
     Ok(segs)
@@ -447,7 +447,7 @@ impl Chunk {
                     run: gap.run,
                     off: lo,
                     len,
-                    text: String::new(),
+                    text: Chars::default(),
                 },
             )?;
         }
@@ -551,14 +551,18 @@ impl Chunk {
         let marks = Marks::read(reader, chars)?;
         let at = reader.at();
         let text = reader.text()?;
-        let mut rest = text;
+        let whole = (!text.is_empty()).then(|| Rc::new(text.to_owned()));
+        let (mut rest, mut from) = (text, 0);
         for seg in &mut segs {
             let cut = super::text::byte(rest, seg.len);
             let (head, tail) = rest.split_at(cut);
             if head.chars().count() != seg.len {
                 return Err(reader.refusal_at(at, "a text as long as its segments"));
             }
-            head.clone_into(&mut seg.text);
+            seg.text = whole
+                .as_ref()
+                .map_or_default(|whole| Chars::shared(whole, from, from + cut));
+            from += cut;
             rest = tail;
         }
         if !rest.is_empty() {

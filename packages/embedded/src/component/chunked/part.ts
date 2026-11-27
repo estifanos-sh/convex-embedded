@@ -115,6 +115,7 @@ export class Part {
       folded.router,
       folded.index,
       folded.directory,
+      folded.encoded,
     );
     this.#fold = this.#open();
     return folded;

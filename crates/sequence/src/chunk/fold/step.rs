@@ -3,7 +3,7 @@
 use super::super::items::{Hung, Ids, ItemId, Kept, Placed, Then};
 use super::super::key::{Run, author, resolve};
 use super::super::op::Op;
-use super::super::text::{Seg, Span};
+use super::super::text::{Chars, Seg, Span};
 use crate::error::Error;
 use rustc_hash::FxHashSet;
 
@@ -279,7 +279,7 @@ impl Fold<'_> {
             let floor = self
                 .entry(id, docs)?
                 .get(id)
-                .and_then(|placed| placed.floor);
+                .and_then(|placed| placed.floor.as_deref().copied());
             if rank.is_some_and(|rank| !rank.admits(floor.as_ref())) {
                 return Ok(false);
             }
@@ -298,7 +298,7 @@ impl Fold<'_> {
                         run: Run::clone(&to.run),
                         off: to.off,
                         len: 1,
-                        text: String::new(),
+                        text: Chars::default(),
                     };
                     let chunk = self.held.get_mut(&into).ok_or_else(unread)?;
                     chunk.put(&self.router, keys, vec![item])?;
@@ -309,7 +309,10 @@ impl Fold<'_> {
                         run: to.run,
                         off: to.off,
                         node,
-                        floor: rank.filter(|rank| rank.moves(floor.as_ref())).or(floor),
+                        floor: rank
+                            .filter(|rank| rank.moves(floor.as_ref()))
+                            .or(floor)
+                            .map(Box::new),
                     });
                     return Ok(true);
                 }

@@ -219,7 +219,13 @@ impl Fold<'_> {
                 *splits += 1;
                 queue.push(number);
                 queue.push(*next);
-                self.slots.insert(*next, Slots::new(*next, half));
+                self.slots.insert(
+                    *next,
+                    Slots {
+                        number: *next,
+                        entries: half,
+                    },
+                );
                 self.slots.insert(number, slots);
                 continue;
             }

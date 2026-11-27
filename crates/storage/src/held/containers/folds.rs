@@ -9,7 +9,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use sequence::chunk::fold::{Content, Doc as Read, Fold, Folded};
 use sequence::chunk::items::ItemId;
 use sequence::chunk::key::Inc;
-use sequence::chunk::text::Seg;
+use sequence::chunk::text::{Chars, Seg};
 use std::collections::BTreeSet;
 
 use super::{Containers, Docs, Draft, Over, Rank, Traces, UNBOUNDED, holds, item_at, standing_key};
@@ -366,7 +366,7 @@ impl Containers {
                                 run: key.run,
                                 off: key.off,
                                 len: 1,
-                                text: String::new(),
+                                text: Chars::default(),
                             };
                             chunk
                                 .put(&head.router, keys, vec![item.clone()])

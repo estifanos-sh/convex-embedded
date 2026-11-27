@@ -24,7 +24,7 @@ use sequence::chunk::list::{self, Identity, Written};
 use sequence::chunk::map::Maps;
 use sequence::chunk::op::{Op, Row};
 use sequence::chunk::router::{Entry, Router};
-use sequence::chunk::text::{Seg, Span, Text};
+use sequence::chunk::text::{Chars, Seg, Span, Text};
 use sequence::chunk::writers::Writers;
 use serde_json::json;
 use value::{Object, Value};
@@ -163,7 +163,7 @@ impl List {
                 run,
                 off: 0,
                 len: group.len(),
-                text: String::new(),
+                text: Chars::default(),
             }]);
             chunks.push(Chunk::list(inc, keys, Items { list: items.into() }));
         }
@@ -805,7 +805,7 @@ fn apply(
                         run: piece.run,
                         off: piece.off,
                         len: piece.len,
-                        text: String::new(),
+                        text: Chars::default(),
                     };
                     view.put(router, keys, placed).map_err(fault)?;
                 }
@@ -831,7 +831,7 @@ fn apply(
                         run: Run::clone(&to.run),
                         off: to.off,
                         len: 1,
-                        text: String::new(),
+                        text: Chars::default(),
                     };
                     view.put(router, keys, vec![item]).map_err(fault)?;
                 }

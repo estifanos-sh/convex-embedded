@@ -158,14 +158,15 @@ impl Items {
 
 /// One entry of the id index: an item's id and the key it stood at when the entry was written,
 /// a tree's node, and the floor the last framed move of it left (docs/spec/fields/merge.yaml,
-/// Last).
+/// Last). The floor is boxed, held by a framed move's item alone, so a page copy copies a pointer
+/// of it; a node, which every entry of a tree holds, stays inline, so the copy allocates none.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Placed {
     pub id: ItemId,
     pub run: Run,
     pub off: i64,
     pub node: Option<Node>,
-    pub floor: Option<Rank>,
+    pub floor: Option<Box<Rank>>,
 }
 
 /// A tree node's place in its tree: its parent, none for a root.
@@ -208,7 +209,7 @@ impl Placed {
         if let Some(node) = &self.node {
             node.write(out)?;
         }
-        floor(out, self.floor.as_ref());
+        floor(out, self.floor.as_deref());
         Ok(())
     }
 
@@ -584,7 +585,7 @@ pub fn read_entries(reader: &mut Reader<'_>, n: usize, tree: bool) -> Result<Vec
         } else {
             None
         };
-        let floor = read_floor(reader)?;
+        let floor = read_floor(reader)?.map(Box::new);
         entries.push(Placed {
             id,
             run,

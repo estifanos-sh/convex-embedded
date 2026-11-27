@@ -474,15 +474,15 @@ impl Containers {
                 .and_then(|slots| slots.slot(&name));
             rejoin(&mut cutting, held, name, value);
             true
-        }) && cutting.entries.drain(..).all(|slot| {
-            match heads.directory.find(&slot.name) {
+        }) && std::mem::take(&mut cutting.entries).into_iter().all(
+            |slot| match heads.directory.find(&slot.name) {
                 Ok(number) => {
                     cut.entry(number).or_default().push(slot);
                     true
                 }
                 Err(_) => false,
-            }
-        });
+            },
+        );
         if !applied {
             for slots in taken {
                 view.slots.insert(slots.number, slots);

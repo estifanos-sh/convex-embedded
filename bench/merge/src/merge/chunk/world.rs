@@ -861,7 +861,7 @@ impl Dev {
                     .text
                     .position(&self.router, &Key::char(&first_key.0, first_key.1))
                     .map_err(fault)?;
-                let text: String = ins.iter().map(|seg| seg.text.as_str()).collect();
+                let text: String = ins.iter().map(|seg| &*seg.text).collect();
                 let len = text.chars().count();
                 let left = at.checked_sub(1).and_then(|at| fresh.text.at(at));
                 let right = fresh.text.at(at);

@@ -13,7 +13,7 @@ use sequence::chunk::list;
 use sequence::chunk::map::Maps;
 use sequence::chunk::op::Op;
 use sequence::chunk::router::{Entry, Router};
-use sequence::chunk::text::{Seg, Span, Text};
+use sequence::chunk::text::{Chars, Seg, Span, Text};
 use sequence::chunk::tree;
 use serde_json::json;
 use value::Value;
@@ -105,7 +105,7 @@ impl Field {
                     run,
                     off: 0,
                     len: 5,
-                    text: "abcde".to_owned(),
+                    text: Chars::from("abcde"),
                 }]),
             )
         } else {
@@ -113,7 +113,7 @@ impl Field {
                 run: Rc::clone(&run),
                 off: 0,
                 len: 4,
-                text: String::new(),
+                text: Chars::default(),
             }]);
             let entries = (0..4)
                 .map(|at| Placed {

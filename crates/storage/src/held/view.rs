@@ -10,7 +10,7 @@ use std::rc::Rc;
 
 use sequence::chunk::key::{El, Inc, Key, Run};
 use sequence::chunk::router::Router;
-use sequence::chunk::text::{Seg, byte};
+use sequence::chunk::text::{Chars, Seg, byte};
 use sequence::shared::Shared;
 use sequence::tree::{At, Total, Tree, Unit, Write};
 
@@ -540,7 +540,7 @@ impl View {
             run: Run::clone(run),
             off,
             len: 1,
-            text: String::from("\u{fffc}"),
+            text: Chars::from("\u{fffc}"),
         };
         self.place(&seg, State::Gap)?;
         let held = self.held(run, off)?.ok_or_else(|| lost("gap"))?;

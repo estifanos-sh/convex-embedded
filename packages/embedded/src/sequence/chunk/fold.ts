@@ -163,6 +163,9 @@ export interface Folded {
   /** A keyed container's directory after it, and the chunks it wrote. */
   readonly directory: Directory;
   readonly slots: readonly Slots[];
+  /** The bytes of each document it wrote that its bound check encoded, by number, which a store
+   * writes as they are rather than encoding again. */
+  readonly encoded: ReadonlyMap<Inc, Uint8Array>;
   /** The chars and items its ahead ops kept for an insert or a put not folded yet, and those its
    * inserts and puts met ({@link Ahead}). */
   readonly kept: number;
@@ -734,7 +737,12 @@ export class Fold {
 
   /** Every keyed chunk an op changed, one past `bound`'s bytes split in two by name, new numbers
    * counted from `next`; answers them and the splits. */
-  #restock(bound: Bound, next: Next, version: number): [Slots[], number] {
+  #restock(
+    bound: Bound,
+    next: Next,
+    version: number,
+    encoded: Map<Inc, Uint8Array>,
+  ): [Slots[], number] {
     const queue = this.#filed.filter((number) => this.#restocked.has(number));
     this.#filed = [];
     const out: Slots[] = [];
@@ -744,7 +752,8 @@ export class Fold {
       const slots = this.#slots.get(number);
       if (slots === undefined) continue;
       this.#slots.delete(number);
-      if (slots.entries.length >= 2 && slots.encode().length > bound.bytes) {
+      const bytes = slots.entries.length >= 2 ? slots.encode() : undefined;
+      if (bytes !== undefined && bytes.length > bound.bytes) {
         const half = slots.entries.splice(Math.floor(slots.entries.length / 2));
         const first = half[0]?.name ?? unread();
         next.inc += 1;
@@ -758,6 +767,7 @@ export class Fold {
       const shelf = seats.shelf(this.directory, number);
       shelf.version = version;
       shelf.entries = slots.entries.length;
+      if (bytes !== undefined) encoded.set(number, bytes);
       out.push(slots);
     }
     this.directory.seat(seats);
@@ -1220,14 +1230,15 @@ export class Fold {
     const maps: KeyMap[] = [];
     let byLevels = 0;
     const seats = new Map<Inc, Entry[]>();
+    const encoded = new Map<Inc, Uint8Array>();
     for (let inc = queue.pop(); inc !== undefined; inc = queue.pop()) {
       const chunk = this.#held.get(inc);
       if (chunk === undefined) continue;
       this.#held.delete(inc);
-      const bytes = chunk.encode().length;
+      const bytes = chunk.encode();
       const chars = chunk.text.chars;
       const [runs, deep] = chunk.runs;
-      const over = bytes > bound.bytes || chars > bound.chars;
+      const over = bytes.length > bound.bytes || chars > bound.chars;
       const only = chunk.text.segs[0];
       const flat =
         chunk.text.segs.length <= 1 &&
@@ -1241,6 +1252,7 @@ export class Fold {
           entry.version = version;
           entry.chars = chars;
         }
+        encoded.set(inc, bytes);
         chunks.push(chunk);
         continue;
       }
@@ -1262,8 +1274,16 @@ export class Fold {
     this.#rekeyed(maps);
     const shelved = this.#shelved.filter((number) => this.#changed.has(number));
     this.#shelved = [];
-    const [ids, shelvedSplits] = Fold.shelve(this.index, this.#ids, shelved, bound, next, version);
-    const [slots, restocked] = this.#restock(bound, next, version);
+    const [ids, shelvedSplits] = Fold.shelve(
+      this.index,
+      this.#ids,
+      shelved,
+      bound,
+      next,
+      version,
+      encoded,
+    );
+    const [slots, restocked] = this.#restock(bound, next, version, encoded);
     const splits = shelvedSplits + restocked;
     return {
       router: this.router,
@@ -1283,6 +1303,7 @@ export class Fold {
       climbed: this.#climbed,
       directory: this.directory,
       slots,
+      encoded,
       kept: this.#kept,
       met: this.#met,
     };
@@ -1314,7 +1335,7 @@ export class Fold {
   }
 
   /** Every index chunk of `queue`, one past `bound`'s bytes split in two by id, new numbers
-   * counted from `next`. */
+   * counted from `next`; the bytes of each it answers that the check encoded, in `encoded`. */
   static shelve(
     this: void,
     index: Index,
@@ -1323,6 +1344,7 @@ export class Fold {
     bound: Bound,
     next: Next,
     version: number,
+    encoded: Map<Inc, Uint8Array>,
   ): [Ids[], number] {
     const out: Ids[] = [];
     let splits = 0;
@@ -1331,7 +1353,8 @@ export class Fold {
       const ids = held.get(number);
       if (ids === undefined) continue;
       held.delete(number);
-      if (ids.entries.length + ids.kept.length >= 2 && ids.encode().length > bound.bytes) {
+      const bytes = ids.entries.length + ids.kept.length >= 2 ? ids.encode() : undefined;
+      if (bytes !== undefined && bytes.length > bound.bytes) {
         // The middle of its entries and its kept ops together: a writer's kept ops lie past its
         // last put, so the entries' middle alone would leave every one in the upper half.
         const all = [...ids.entries.map((placed) => placed.id), ...ids.kept.map((kept) => kept.id)];
@@ -1351,6 +1374,7 @@ export class Fold {
       const shelf = seats.shelf(index, number);
       shelf.version = version;
       shelf.entries = ids.entries.length;
+      if (bytes !== undefined) encoded.set(number, bytes);
       out.push(ids);
     }
     index.seat(seats);

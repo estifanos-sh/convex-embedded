@@ -1,8 +1,10 @@
 //! A sequence held as pages (arch/chunk-parts.md): runs of consecutive elements, each at most
-//! [`PAGE`] bytes, shared between copies until one of them writes it. A copy of a chunk copies its
-//! pages' pointers, and a write copies the one page it reaches first when another copy holds it,
-//! so a fold of an unbounded chunk costs the pages its ops touch (docs/spec/fields/log.yaml,
-//! Paged). A page is a part of one document, never one any key, map or record names.
+//! [`PAGE`] bytes and [`NODE`] elements, shared between copies until one of them writes it. A copy
+//! of a chunk copies its pages' pointers, and a write copies the one page it reaches first when
+//! another copy holds it, so a fold of an unbounded chunk costs the pages its ops touch
+//! (docs/spec/fields/log.yaml, Paged), and that copy is at most [`NODE`] elements whatever an
+//! element weighs in memory against its encoding. A page is a part of one document, never one any
+//! key, map or record names.
 //!
 //! The pages are the leaves of a counted B-tree whose nodes, like the pages, are shared between
 //! copies until one writes them: each node keeps the elements and pages under it, so finding an
@@ -17,11 +19,12 @@ use std::rc::Rc;
 /// The page bound: the bytes a page holds at most, the bound a deployment's fold cuts a chunk at.
 pub const PAGE: usize = 4096;
 
-/// The pages or nodes a node holds before it splits, as `tree::NODE_CHILDREN`.
+/// The elements a page, and the pages or nodes a node, holds before it splits, as
+/// `tree::NODE_CHILDREN`.
 const NODE: usize = 32;
 
 /// An element's bytes as its chunk's codec spells it after `prev`, the element before it in its
-/// page: a page weighs what its elements encode to, so a chunk within the bound is one page.
+/// page: a page weighs what its elements encode to.
 pub trait Weighed {
     fn bytes(&self, prev: Option<&Self>) -> usize;
 
@@ -278,6 +281,20 @@ impl<T> Node<T> {
         self.recount();
     }
 
+    /// The levels of nodes from it down to its leaves: none for a leaf.
+    fn height(&self) -> usize {
+        let mut node = self;
+        let mut height = 0;
+        while let Kids::Nodes(nodes) = &node.kids {
+            let Some(first) = nodes.first() else {
+                break;
+            };
+            step(1);
+            (node, height) = (first, height + 1);
+        }
+        height
+    }
+
     fn last_page(&self) -> Option<&Page<T>> {
         step(1);
         match &self.kids {
@@ -289,14 +306,31 @@ impl<T> Node<T> {
     /// The leaf holding element `index`, its pages, and the elements before it; for
     /// `index == len`, the last leaf.
     fn leaf_at(&self, index: usize) -> Option<(&[Page<T>], usize)> {
+        self.leaf_in(index).map(|leaf| (leaf.pages, leaf.before))
+    }
+
+    /// The leaf holding element `index`, as [`Node::leaf_at`], with the leaves beside it under
+    /// its parent.
+    fn leaf_in(&self, index: usize) -> Option<Leaf<'_, T>> {
         let mut node = self;
         let mut before = 0;
+        let (mut siblings, mut kid): (&[Rc<Self>], usize) = (&[], 0);
         loop {
             match &node.kids {
-                Kids::Pages(pages) => return Some((pages, before)),
+                Kids::Pages(pages) => {
+                    return Some(Leaf {
+                        pages,
+                        before,
+                        len: node.len,
+                        after: siblings.get(kid + 1..).unwrap_or_default(),
+                        prior: siblings.get(..kid).unwrap_or_default(),
+                    });
+                }
                 Kids::Nodes(nodes) => {
-                    let (kid, at) = place(nodes.iter().map(|node| node.len), index - before);
+                    let at;
+                    (kid, at) = place(nodes.iter().map(|node| node.len), index - before);
                     before += index - before - at;
+                    siblings = nodes;
                     node = nodes.get(kid)?;
                 }
             }
@@ -335,6 +369,16 @@ impl<T> Node<T> {
     }
 }
 
+/// A leaf a descent found: its pages, the elements before it and under it, and its parent's other
+/// children after it and before it.
+struct Leaf<'a, T> {
+    pages: &'a [Page<T>],
+    before: usize,
+    len: usize,
+    after: &'a [Rc<Node<T>>],
+    prior: &'a [Rc<Node<T>>],
+}
+
 /// The child of `lens` holding element `index` and its place in it; for `index` past them all,
 /// the last child and past its end.
 fn place(lens: impl ExactSizeIterator<Item = usize>, index: usize) -> (usize, usize) {
@@ -356,25 +400,37 @@ type Change<'a, T, R> = dyn FnMut(&mut Vec<Page<T>>, usize, usize) -> R + 'a;
 impl<T: Clone> Node<T> {
     /// The leaf holding element `index` changed by `change`, given its pages, the page and the
     /// place in it; each node on the way copied when another copy holds it, and settled after.
+    /// A branch's counts move by its changed child's, for settling its children moves
+    /// children between nodes and keeps their sum, so only a leaf counts its pages again.
     fn edit<R>(this: &mut Rc<Self>, index: usize, change: &mut Change<'_, T, R>) -> R {
         let node = Rc::make_mut(this);
-        let out = match &mut node.kids {
+        let (out, moved) = match &mut node.kids {
             Kids::Pages(pages) => {
                 let (page, at) = place(pages.iter().map(|page| page.items.len()), index);
-                change(pages, page, at)
+                (change(pages, page, at), None)
             }
             Kids::Nodes(nodes) => {
                 let (kid, at) = place(nodes.iter().map(|node| node.len), index);
-                let out = if let Some(node) = nodes.get_mut(kid) {
-                    Self::edit(node, at, change)
+                let (out, moved) = if let Some(node) = nodes.get_mut(kid) {
+                    let was = (node.len, node.pages, node.chars);
+                    let out = Self::edit(node, at, change);
+                    (out, Some((was, (node.len, node.pages, node.chars))))
                 } else {
-                    change(&mut Vec::new(), 0, 0)
+                    (change(&mut Vec::new(), 0, 0), Some(((0, 0, 0), (0, 0, 0))))
                 };
                 settle_nodes(nodes, kid);
-                out
+                (out, moved)
             }
         };
-        node.recount();
+        match moved {
+            Some((was, now)) => {
+                step(1);
+                node.len = node.len - was.0 + now.0;
+                node.pages = node.pages - was.1 + now.1;
+                node.chars = node.chars - was.2 + now.2;
+            }
+            None => node.recount(),
+        }
         out
     }
 
@@ -453,38 +509,130 @@ fn settle_nodes<T: Clone>(nodes: &mut Vec<Rc<Node<T>>>, kid: usize) {
     }
 }
 
-/// The pages of a [`Pages`] in order.
+/// A node of a [`Pages`] tree and everything under it, shared with the tree: a store holds each
+/// node as a document of its own, so a flush writes the nodes a write copied, the one path it
+/// changed, never the tree whole.
+pub struct Tree<T>(Rc<Node<T>>);
+
+impl<T> Clone for Tree<T> {
+    fn clone(&self) -> Self {
+        Self(Rc::clone(&self.0))
+    }
+}
+
+impl<T> Tree<T> {
+    /// Where it lives: equal for two copies of one node, and unique among the nodes alive.
+    #[must_use]
+    pub fn addr(&self) -> usize {
+        Rc::as_ptr(&self.0).addr()
+    }
+
+    /// Its pages, for a leaf.
+    #[must_use]
+    pub fn pages(&self) -> Option<&[Page<T>]> {
+        match &self.0.kids {
+            Kids::Pages(pages) => Some(pages),
+            Kids::Nodes(_) => None,
+        }
+    }
+
+    /// Its children, none for a leaf.
+    pub fn nodes(&self) -> impl Iterator<Item = Self> + '_ {
+        let nodes = match &self.0.kids {
+            Kids::Pages(_) => &[][..],
+            Kids::Nodes(nodes) => nodes.as_slice(),
+        };
+        nodes.iter().map(|node| Self(Rc::clone(node)))
+    }
+
+    /// The levels of nodes from it down to its leaves: none for a leaf.
+    #[must_use]
+    pub fn height(&self) -> usize {
+        self.0.height()
+    }
+
+    /// A node over `nodes`, each as tall as the others; none when there are none or past the
+    /// node bound.
+    #[must_use]
+    pub fn branch(nodes: Vec<Self>) -> Option<Self> {
+        let height = nodes.first()?.height();
+        if nodes.len() > NODE || nodes.iter().any(|node| node.height() != height) {
+            return None;
+        }
+        Some(Self(Rc::new(Node::branch(
+            nodes.into_iter().map(|node| node.0).collect(),
+        ))))
+    }
+}
+
+impl<T: Weighed> Tree<T> {
+    /// A leaf over `pages`, each one page as it was held; none when there are none, past the
+    /// node bound, or one is empty.
+    #[must_use]
+    pub fn leaf(pages: Vec<Vec<T>>) -> Option<Self> {
+        if pages.is_empty() || pages.len() > NODE || pages.iter().any(Vec::is_empty) {
+            return None;
+        }
+        let pages = pages
+            .into_iter()
+            .map(|page| Page {
+                bytes: weigh(&page),
+                chars: tally(&page),
+                items: Rc::new(page),
+            })
+            .collect();
+        Some(Self(Rc::new(Node::leaf(pages))))
+    }
+}
+
+impl<T> From<Option<Tree<T>>> for Pages<T> {
+    fn from(tree: Option<Tree<T>>) -> Self {
+        Self {
+            root: tree.map(|tree| tree.0),
+        }
+    }
+}
+
 /// The pages of a [`Pages`] in order, from either end: each end walks its leaf, and the count of
 /// pages left stops the two where they meet.
+/// A leaf's pages walked, the next leaf is the one beside it under its parent, so a walk of every
+/// page descends from the root once a parent rather than once a leaf.
 pub struct Parts<'a, T> {
     root: Option<&'a Node<T>>,
     /// The element the leaf after `pages` starts at.
     next: usize,
     pages: std::slice::Iter<'a, Page<T>>,
+    /// The leaves after the one of `pages` under its parent.
+    after: std::slice::Iter<'a, Rc<Node<T>>>,
     /// The element the leaf of `back` starts at.
     start: usize,
     back: std::slice::Iter<'a, Page<T>>,
+    /// The leaves before the one of `back` under its parent.
+    prior: std::slice::Iter<'a, Rc<Node<T>>>,
     left: usize,
 }
 
 impl<'a, T> Parts<'a, T> {
     /// The pages from the one holding element `index` on, and the place of `index` in it.
     fn from(root: Option<&'a Node<T>>, index: usize) -> (Self, usize) {
-        let Some((pages, before)) = root.and_then(|node| node.leaf_at(index)) else {
+        let Some(leaf) = root.and_then(|node| node.leaf_in(index)) else {
             return (
                 Self {
                     root,
                     next: 0,
                     pages: [].iter(),
+                    after: [].iter(),
                     start: 0,
                     back: [].iter(),
+                    prior: [].iter(),
                     left: 0,
                 },
                 0,
             );
         };
+        let (pages, before) = (leaf.pages, leaf.before);
         let (page, at) = place(pages.iter().map(|page| page.items.len()), index - before);
-        let next = before + pages.iter().map(|page| page.items.len()).sum::<usize>();
+        let next = before + leaf.len;
         let skipped = pages.get(..page).map_or_default(<[Page<T>]>::len);
         let total = root.map_or_default(|node| node.pages);
         let behind: usize = root.map_or_default(|node| pages_before(node, before)) + skipped;
@@ -493,8 +641,10 @@ impl<'a, T> Parts<'a, T> {
                 root,
                 next,
                 pages: pages.get(page..).unwrap_or_default().iter(),
+                after: leaf.after.iter(),
                 start: root.map_or_default(|node| node.len),
                 back: [].iter(),
+                prior: [].iter(),
                 left: total - behind,
             },
             at,
@@ -541,9 +691,18 @@ impl<'a, T> Iterator for Parts<'a, T> {
                 self.left -= 1;
                 return Some(page);
             }
-            let (pages, before) = self.root?.leaf_at(self.next)?;
-            self.next = before + pages.iter().map(|page| page.items.len()).sum::<usize>();
-            self.pages = pages.iter();
+            if let Some(leaf) = self.after.next() {
+                step(1);
+                if let Kids::Pages(pages) = &leaf.kids {
+                    self.next += leaf.len;
+                    self.pages = pages.iter();
+                    continue;
+                }
+            }
+            let leaf = self.root?.leaf_in(self.next)?;
+            self.next = leaf.before + leaf.len;
+            self.pages = leaf.pages.iter();
+            self.after = leaf.after.iter();
         }
     }
 
@@ -562,9 +721,18 @@ impl<T> DoubleEndedIterator for Parts<'_, T> {
                 self.left -= 1;
                 return Some(page);
             }
-            let (pages, before) = self.root?.leaf_at(self.start.checked_sub(1)?)?;
-            self.start = before;
-            self.back = pages.iter();
+            if let Some(leaf) = self.prior.next_back() {
+                step(1);
+                if let Kids::Pages(pages) = &leaf.kids {
+                    self.start -= leaf.len;
+                    self.back = pages.iter();
+                    continue;
+                }
+            }
+            let leaf = self.root?.leaf_in(self.start.checked_sub(1)?)?;
+            self.start = leaf.before;
+            self.back = leaf.pages.iter();
+            self.prior = leaf.prior.iter();
         }
     }
 }
@@ -607,15 +775,15 @@ impl<T: PartialEq> PartialEq for Pages<T> {
 impl<T: Eq> Eq for Pages<T> {}
 
 impl<T: Clone + Weighed> From<Vec<T>> for Pages<T> {
-    /// The elements cut into pages in order, each page filled to the bound; elements that fit one
-    /// page are that page as they are.
+    /// The elements cut into pages in order, each page filled to the bounds; elements that fit
+    /// one page are that page as they are.
     fn from(items: Vec<T>) -> Self {
         let mut cuts = Vec::new();
         let (mut n, mut bytes) = (0, 0);
         let mut prev: Option<&T> = None;
         for item in &items {
             let weighs = weight(item, prev);
-            if n > 0 && bytes + weighs > PAGE {
+            if n > 0 && (bytes + weighs > PAGE || n >= NODE) {
                 cuts.push((n, bytes));
                 (n, bytes) = (0, weight(item, None));
             } else {
@@ -750,24 +918,47 @@ impl<T> Pages<T> {
         self.parts().flat_map(each)
     }
 
-    /// The pages of each of `parts` in order, shared with them.
+    /// The pages of each of `parts` in order, shared with them: their roots, each raised to the
+    /// tallest by nodes of one child, under nodes of their own, so a join costs its parts, never
+    /// their pages.
     pub fn joined<'a>(parts: impl Iterator<Item = &'a Self>) -> Self
     where
         T: 'a,
     {
-        let mut parts = parts.peekable();
-        let Some(first) = parts.next() else {
-            return Self::default();
-        };
-        if parts.peek().is_none() {
-            return first.clone();
+        let mut level: Vec<(Rc<Node<T>>, usize)> = parts
+            .filter_map(|part| part.root.as_ref())
+            .map(|root| (Rc::clone(root), root.height()))
+            .collect();
+        if level.len() <= 1 {
+            return Self {
+                root: level.pop().map(|(root, _)| root),
+            };
         }
-        let mut pages = Vec::with_capacity(first.parts().len());
-        pages.extend(first.parts().cloned());
-        for part in parts {
-            pages.extend(part.parts().cloned());
+        let top = level.iter().map(|(_, height)| *height).max().unwrap_or(0);
+        let mut level: Vec<Rc<Node<T>>> = level
+            .into_iter()
+            .map(|(mut root, height)| {
+                for _ in height..top {
+                    root = Rc::new(Node::branch(vec![root]));
+                }
+                root
+            })
+            .collect();
+        while level.len() > 1 {
+            let mut up = Vec::with_capacity(level.len().div_ceil(NODE));
+            let mut rest = level.into_iter();
+            while rest.len() > 0 {
+                up.push(Rc::new(Node::branch(rest.by_ref().take(NODE).collect())));
+            }
+            level = up;
         }
-        Self::built(pages)
+        Self { root: level.pop() }
+    }
+
+    /// Its tree, none when it is empty.
+    #[must_use]
+    pub fn tree(&self) -> Option<Tree<T>> {
+        self.root.as_ref().map(|root| Tree(Rc::clone(root)))
     }
 
     /// Its pages, in order.
@@ -1043,7 +1234,7 @@ impl<T: Clone + Weighed> Pages<T> {
             let at = at.min(held.items.len());
             if last && at >= held.items.len() {
                 let bytes = weight(&item, held.items.last());
-                if held.bytes + bytes > PAGE {
+                if held.bytes + bytes > PAGE || held.items.len() >= NODE {
                     let (bytes, chars) = (weight(&item, None), item.chars());
                     pages.push(Page {
                         items: Rc::new(vec![item]),
@@ -1165,9 +1356,10 @@ impl<T: Clone + Weighed> Pages<T> {
     }
 }
 
-/// Page `page` of a leaf under the bound: split at its middle by bytes past it, removed when
-/// empty, joined with a neighbour when both together hold at most half the bound. The right half
-/// of a split keeps the room the page had, so pages grow as one vector does, each element copied
+/// Page `page` of a leaf under the bounds: split past either, at its middle by bytes or by
+/// elements, whichever comes first, removed when empty, joined with a neighbour when both together
+/// hold at most half of each bound. The right half of a split keeps the room the page had, up to
+/// the most a page holds before it splits, so pages grow as one vector does, each element copied
 /// once a doubling, rather than the half copied exact and then again at its next insert. Its
 /// bytes are exact as it comes, and each half's and a join's stay exact: the first element of a
 /// page weighs as no element precedes it, the one weight a cut or a join changes.
@@ -1179,15 +1371,20 @@ fn settle<T: Clone + Weighed>(pages: &mut Vec<Page<T>>, page: usize) {
         pages.remove(page);
         return;
     }
-    if held.bytes > PAGE && held.items.len() > 1 {
+    if (held.bytes > PAGE || held.items.len() > NODE) && held.items.len() > 1 {
         let total = held.bytes;
         let items = own(&mut held.items, 0);
         let half = total / 2;
         let last = items.len() - 1;
+        let middle = items.len() / 2;
         let (mut sum, mut left, mut cut) = (0, 0, last);
         let mut prev = None;
         for (at, item) in items.iter().enumerate() {
             left = sum;
+            if at == middle {
+                cut = at;
+                break;
+            }
             sum += weight(item, prev);
             prev = Some(item);
             if sum >= half {
@@ -1200,7 +1397,7 @@ fn settle<T: Clone + Weighed>(pages: &mut Vec<Page<T>>, page: usize) {
             }
         }
         let joined = window(items, cut, cut + 1);
-        let mut rest = Vec::with_capacity(items.capacity());
+        let mut rest = Vec::with_capacity(items.capacity().min(NODE + 1));
         rest.extend(items.drain(cut..));
         let right = total.saturating_sub(left + joined) + window(&rest, 0, 1);
         let chars = tally(&rest);
@@ -1222,7 +1419,7 @@ fn settle<T: Clone + Weighed>(pages: &mut Vec<Page<T>>, page: usize) {
         let (Some(a), Some(b)) = (pages.get(left), pages.get(right)) else {
             continue;
         };
-        if a.bytes + b.bytes <= PAGE / 2 {
+        if a.bytes + b.bytes <= PAGE / 2 && a.items.len() + b.items.len() <= NODE / 2 {
             let b = pages.remove(right);
             let first = window(&b.items, 0, 1);
             if let Some(a) = pages.get_mut(left) {

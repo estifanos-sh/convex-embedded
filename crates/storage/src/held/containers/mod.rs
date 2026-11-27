@@ -561,7 +561,7 @@ impl Frames {
                 let kept = ids.kept.iter().filter_map(|kept| kept.rank.as_ref());
                 ids.entries
                     .iter()
-                    .filter_map(|placed| placed.floor.as_ref())
+                    .filter_map(|placed| placed.floor.as_deref())
                     .chain(kept)
             });
         for floor in keyed.chain(items) {

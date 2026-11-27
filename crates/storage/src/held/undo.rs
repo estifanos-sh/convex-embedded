@@ -84,7 +84,7 @@ fn chars(content: Content, olds: &[&Chunk], news: &[&Chunk]) -> Vec<Op> {
                 off: seg.off,
                 len: seg.len,
             }],
-            text: seg.text.clone(),
+            text: String::from(&*seg.text),
         });
     }
     if content != Content::Marks {

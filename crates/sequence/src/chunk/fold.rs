@@ -32,7 +32,7 @@ use super::op::Op;
 use super::pages::Pages;
 use super::rank::Rank;
 use super::router::Router;
-use super::text::{Seg, Span, Text, count};
+use super::text::{Chars, Seg, Span, Text, count};
 use super::tree;
 use crate::schema::Kind;
 
@@ -794,7 +794,7 @@ fn rekey(
                 run,
                 off: 0,
                 len,
-                text,
+                text: text.into(),
             }]
         };
         let lo = if index == 0 { 0 } else { cut };
@@ -857,7 +857,7 @@ pub fn cut(chunk: &Chunk, maps: &Maps, router: &Router) -> Result<Vec<Chunk>, Er
             off: seg.off,
             len: seg.len,
         };
-        let mut rest = seg.text.as_str();
+        let mut rest: &str = &seg.text;
         through.clear();
         for piece in maps.current(&span, u32::MAX, &mut through)? {
             let inc = inc_of(&piece.run)?;
@@ -881,7 +881,7 @@ pub fn cut(chunk: &Chunk, maps: &Maps, router: &Router) -> Result<Vec<Chunk>, Er
                     run: piece.run,
                     off: piece.off,
                     len: piece.len,
-                    text: text.to_owned(),
+                    text: text.into(),
                 });
             }
             let range = ranges.get_mut(part).ok_or_else(uncut)?;
@@ -919,7 +919,7 @@ pub fn cut(chunk: &Chunk, maps: &Maps, router: &Router) -> Result<Vec<Chunk>, Er
                     run: piece.run,
                     off: piece.off,
                     len: piece.len,
-                    text: String::new(),
+                    text: Chars::default(),
                 },
             )?;
         }
@@ -955,7 +955,7 @@ fn file(ahead: &Text, map: &Map, made: &mut [Chunk], router: &Router) -> Result<
                     run: piece.run,
                     off: piece.off,
                     len: piece.len,
-                    text: String::new(),
+                    text: Chars::default(),
                 },
             )?;
         }

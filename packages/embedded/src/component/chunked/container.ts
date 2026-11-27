@@ -290,7 +290,8 @@ export class Container {
     return held;
   }
 
-  /** What a fold wrote, held as the container now stands, each document encoded once. */
+  /** What a fold wrote, held as the container now stands, each document encoded once: the bytes
+   * its bound check encoded, `encoded`, kept as they are. */
   wrote(
     chunks: readonly Chunk[],
     ids: readonly Ids[],
@@ -298,18 +299,19 @@ export class Container {
     router: Router,
     index: Index,
     directory: Directory,
+    encoded: ReadonlyMap<Inc, Uint8Array>,
   ): void {
     for (const chunk of chunks) {
       this.#chunks.set(chunk.inc, chunk);
-      this.#stored.set(chunk.inc, chunk.encode());
+      this.#stored.set(chunk.inc, encoded.get(chunk.inc) ?? chunk.encode());
     }
     for (const each of ids) {
       this.#ids.set(each.number, each);
-      this.#stored.set(each.number, each.encode());
+      this.#stored.set(each.number, encoded.get(each.number) ?? each.encode());
     }
     for (const each of slots) {
       this.#slots.set(each.number, each);
-      this.#stored.set(each.number, each.encode());
+      this.#stored.set(each.number, encoded.get(each.number) ?? each.encode());
     }
     this.router = router;
     this.index = index;

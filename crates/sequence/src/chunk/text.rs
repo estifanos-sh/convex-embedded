@@ -3,6 +3,8 @@
 //! already held and a delete of a key not held are no work (hybrid.md).
 
 use std::cmp::Ordering;
+use std::ops::Deref;
+use std::rc::Rc;
 
 use crate::error::Error;
 
@@ -16,7 +18,120 @@ pub struct Seg {
     pub off: i64,
     /// Its chars, as scalars.
     pub len: usize,
-    pub text: String,
+    pub text: Chars,
+}
+
+/// A segment's chars: a byte range of a text the segments of one read share, or of its own once
+/// it changes, so a page copy copies a pointer a segment, never its chars, and a cut copies
+/// neither side. None is held for no chars.
+#[derive(Clone, Debug, Default)]
+pub struct Chars {
+    #[expect(
+        clippy::rc_buffer,
+        reason = "a segment's own chars grow in place, which a shared str cannot"
+    )]
+    text: Option<Rc<String>>,
+    from: usize,
+    to: usize,
+}
+
+impl Deref for Chars {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        self.text
+            .as_deref()
+            .and_then(|text| text.get(self.from..self.to))
+            .unwrap_or_default()
+    }
+}
+
+impl PartialEq for Chars {
+    fn eq(&self, other: &Self) -> bool {
+        **self == **other
+    }
+}
+
+impl Eq for Chars {}
+
+impl From<String> for Chars {
+    fn from(text: String) -> Self {
+        if text.is_empty() {
+            return Self::default();
+        }
+        Self {
+            to: text.len(),
+            text: Some(Rc::new(text)),
+            from: 0,
+        }
+    }
+}
+
+impl From<&str> for Chars {
+    fn from(text: &str) -> Self {
+        Self::from(text.to_owned())
+    }
+}
+
+impl std::fmt::Display for Chars {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str(self)
+    }
+}
+
+impl Chars {
+    /// Bytes `from..to` of `text`, shared with it.
+    #[must_use]
+    pub fn shared(text: &Rc<String>, from: usize, to: usize) -> Self {
+        if from >= to {
+            return Self::default();
+        }
+        Self {
+            text: Some(Rc::clone(text)),
+            from,
+            to,
+        }
+    }
+
+    /// Bytes `from..to` of it, sharing its text.
+    fn slice(&self, from: usize, to: usize) -> Self {
+        match &self.text {
+            Some(text) => Self::shared(text, self.from + from, self.from + to.min(self.len())),
+            None => Self::default(),
+        }
+    }
+
+    /// Its own chars, with room for `more` bytes: copied once where it is a range of a text
+    /// another holds.
+    fn own(&mut self, more: usize) -> &mut String {
+        let whole = self.from == 0
+            && self
+                .text
+                .as_mut()
+                .is_some_and(|text| text.len() == self.to && Rc::get_mut(text).is_some());
+        if !whole {
+            let mut copy = String::with_capacity(self.len() + more);
+            copy.push_str(self);
+            self.from = 0;
+            self.to = copy.len();
+            self.text = Some(Rc::new(copy));
+        }
+        Rc::make_mut(self.text.get_or_insert_default())
+    }
+
+    pub fn push_str(&mut self, text: &str) {
+        let own = self.own(text.len());
+        own.push_str(text);
+        let len = own.len();
+        self.to = len;
+    }
+
+    pub fn insert_str(&mut self, at: usize, text: &str) {
+        let own = self.own(text.len());
+        own.insert_str(at, text);
+        let len = own.len();
+        self.to = len;
+    }
 }
 
 /// `len` chars of a run from `off`, named and not held: a delete's or a mark's target, an
@@ -52,7 +167,7 @@ impl Seg {
             len: text.chars().count(),
             run,
             off,
-            text,
+            text: Chars::from(text),
         }
     }
 
@@ -74,7 +189,7 @@ impl Seg {
             run: Run::clone(&self.run),
             off: self.off + count(from),
             len: to - from,
-            text: self.text.get(a..b).unwrap_or_default().to_owned(),
+            text: self.text.slice(a, b),
         }
     }
 

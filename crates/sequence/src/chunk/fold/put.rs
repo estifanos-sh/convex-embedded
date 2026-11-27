@@ -4,7 +4,7 @@ use super::super::items::{Hung, Item, ItemId, Kept, Node, Placed, Then};
 use super::super::key::{Inc, Run};
 use super::super::op::Op;
 use super::super::router::Entry;
-use super::super::text::{Seg, Span, count};
+use super::super::text::{Chars, Seg, Span, count};
 use crate::error::Error;
 use rustc_hash::FxHashMap;
 use value::Value;
@@ -77,7 +77,7 @@ impl Fold<'_> {
                         let home = (&piece.run, piece.off + count(at));
                         self.arrive(item, (run, off), parent, home, node, docs, &mut out)?;
                         self.entry(&id, docs)?
-                            .update(&id, |placed| placed.floor = rank);
+                            .update(&id, |placed| placed.floor = rank.map(Box::new));
                     }
                 }
                 self.seat(
@@ -114,7 +114,7 @@ impl Fold<'_> {
             run: Run::clone(run),
             off,
             len: items.len(),
-            text: String::new(),
+            text: Chars::default(),
         });
         let mut items = items.into_iter();
         let mut any = false;

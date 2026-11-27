@@ -22,7 +22,7 @@ use sequence::chunk::list;
 use sequence::chunk::map::Maps;
 use sequence::chunk::op::{Op, Row};
 use sequence::chunk::router::{Entry, Router};
-use sequence::chunk::text::{Seg, Span, Text};
+use sequence::chunk::text::{Chars, Seg, Span, Text};
 use sequence::chunk::tree::{self, Standing, Written};
 use sequence::chunk::writers::Writers;
 use serde_json::json;
@@ -120,7 +120,7 @@ impl Tree {
                 run,
                 off: 0,
                 len: group.len(),
-                text: String::new(),
+                text: Chars::default(),
             }]);
             chunks.push(Chunk::list(inc, keys, Items { list: items }));
         }

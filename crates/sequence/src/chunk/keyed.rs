@@ -49,6 +49,7 @@ use crate::schema::Kind;
 use super::directory::{self, Edge, Shelf as Chunk};
 use super::key::Inc;
 use super::op::Op;
+use super::pages::{Pages, Weighed};
 use super::rank::Rank;
 
 /// The least magnitude a count's difference may not reach (docs/spec/fields/conflicts.yaml, Exact).
@@ -151,17 +152,51 @@ const VALUED: u32 = 1;
 const FLOORED: u32 = 2;
 const STRIPPED: u32 = 4;
 
-/// A chunk of a keyed container: its entries in name order.
+/// A chunk of a keyed container: its entries in name order, as pages a copy shares.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Slots {
     pub number: Inc,
-    pub entries: Vec<Slot>,
+    pub entries: Pages<Slot>,
+}
+
+impl Weighed for Slot {
+    fn bytes(&self, prev: Option<&Self>) -> usize {
+        let mut out = Bytes::measure();
+        self.write(&mut out, prev.map_or(&[][..], |prev| &*prev.name));
+        out.size()
+    }
+}
+
+impl Slot {
+    /// The entry spelled against `prev`, the name of the one before it.
+    fn write(&self, out: &mut Bytes, prev: &[u8]) {
+        let shared = prev
+            .iter()
+            .zip(self.name.iter())
+            .take_while(|(a, b)| a == b)
+            .count();
+        out.u32(u32::try_from(shared).unwrap_or(u32::MAX));
+        out.bytes(self.name.get(shared..).unwrap_or_default());
+        let tag = if self.value.is_some() { VALUED } else { 0 }
+            | if self.floor.is_some() { FLOORED } else { 0 }
+            | if self.strip { STRIPPED } else { 0 };
+        out.u32(tag);
+        if let Some(value) = &self.value {
+            value.write(out);
+        }
+        if let Some(floor) = &self.floor {
+            floor.write(out);
+        }
+    }
 }
 
 impl Slots {
     #[must_use]
-    pub const fn new(number: Inc, entries: Vec<Slot>) -> Self {
-        Self { number, entries }
+    pub fn new(number: Inc, entries: Vec<Slot>) -> Self {
+        Self {
+            number,
+            entries: Pages::from(entries),
+        }
     }
 
     fn search(&self, name: &[u8]) -> Result<usize, usize> {
@@ -188,19 +223,21 @@ impl Slots {
     /// Answers whether the entry changed.
     pub fn put(&mut self, name: Arc<[u8]>, value: Value, rank: Option<Rank>) -> bool {
         match self.search(&name) {
-            Ok(at) => self.entries.get_mut(at).is_some_and(|slot| {
-                let (floor, strip) = floored(slot, rank, false);
-                let same = slot.floor == floor
-                    && slot.strip == strip
-                    && slot
-                        .value
-                        .as_ref()
-                        .is_some_and(|held| Values::same(held, &value));
-                slot.value = Some(value);
-                slot.floor = floor;
-                slot.strip = strip;
-                !same
-            }),
+            Ok(at) => {
+                self.entries.update(at, |slot| {
+                    let (floor, strip) = floored(slot, rank, false);
+                    let same = slot.floor == floor
+                        && slot.strip == strip
+                        && slot
+                            .value
+                            .as_ref()
+                            .is_some_and(|held| Values::same(held, &value));
+                    slot.value = Some(value);
+                    slot.floor = floor;
+                    slot.strip = strip;
+                    !same
+                }) == Some(true)
+            }
             Err(at) => {
                 self.entries.insert(
                     at,
@@ -220,13 +257,15 @@ impl Slots {
     /// Answers whether the entry changed.
     pub fn reach(&mut self, name: Arc<[u8]>, head: &Value) -> bool {
         match self.search(&name) {
-            Ok(at) => self.entries.get_mut(at).is_some_and(|slot| {
-                let empty = slot.value.is_none();
-                if empty {
-                    slot.value = Some(head.clone());
-                }
-                empty
-            }),
+            Ok(at) => {
+                self.entries.update(at, |slot| {
+                    let empty = slot.value.is_none();
+                    if empty {
+                        slot.value = Some(head.clone());
+                    }
+                    empty
+                }) == Some(true)
+            }
             Err(at) => {
                 self.entries.insert(at, Slot::plain(name, head.clone()));
                 true
@@ -237,11 +276,13 @@ impl Slots {
     /// A count's sum at `name` moved to `sum`, its floor as it stood: a sum is no reset.
     pub fn sum(&mut self, name: Arc<[u8]>, sum: i64) -> bool {
         match self.search(&name) {
-            Ok(at) => self.entries.get_mut(at).is_some_and(|slot| {
-                let same = slot.value == Some(Value::Int64(sum));
-                slot.value = Some(Value::Int64(sum));
-                !same
-            }),
+            Ok(at) => {
+                self.entries.update(at, |slot| {
+                    let same = slot.value == Some(Value::Int64(sum));
+                    slot.value = Some(Value::Int64(sum));
+                    !same
+                }) == Some(true)
+            }
             Err(at) => {
                 self.entries
                     .insert(at, Slot::plain(name, Value::Int64(sum)));
@@ -267,13 +308,13 @@ impl Slots {
             self.entries.remove(at);
             return true;
         }
-        self.entries.get_mut(at).is_some_and(|slot| {
+        self.entries.update(at, |slot| {
             let same = slot.value.is_none() && slot.floor == floor && slot.strip == strip;
             slot.value = None;
             slot.floor = floor;
             slot.strip = strip;
             !same
-        })
+        }) == Some(true)
     }
 
     /// Every entry whose name `prefix` opens taken out, but one a later framed reset of the same
@@ -292,7 +333,7 @@ impl Slots {
         let mut taken = 0;
         let mut stood = 0;
         let mut at = from;
-        while let Some(slot) = self.entries.get_mut(at) {
+        while let Some(slot) = self.entries.get(at) {
             if !slot.name.starts_with(prefix) {
                 break;
             }
@@ -315,7 +356,8 @@ impl Slots {
                 stood += 1;
                 at += 1;
             } else if floored {
-                if slot.value.take().is_some() {
+                if slot.value.is_some() {
+                    self.entries.update(at, |slot| slot.value = None);
                     taken += 1;
                 }
                 at += 1;
@@ -351,11 +393,13 @@ impl Slots {
             strip,
         };
         match self.search(&slot.name) {
-            Ok(at) => self.entries.get_mut(at).is_some_and(|held| {
-                let same = *held == slot;
-                *held = slot;
-                !same
-            }),
+            Ok(at) => {
+                self.entries.update(at, |held| {
+                    let same = *held == slot;
+                    *held = slot;
+                    !same
+                }) == Some(true)
+            }
             Err(at) => {
                 self.entries.insert(at, slot);
                 true
@@ -367,9 +411,7 @@ impl Slots {
     pub fn restore(&mut self, name: &[u8], slot: Option<Slot>) {
         match (self.search(name), slot) {
             (Ok(at), Some(slot)) => {
-                if let Some(held) = self.entries.get_mut(at) {
-                    *held = slot;
-                }
+                self.entries.update(at, |held| *held = slot);
             }
             (Ok(at), None) => drop(self.entries.remove(at)),
             (Err(at), Some(slot)) => self.entries.insert(at, slot),
@@ -381,23 +423,7 @@ impl Slots {
         out.count(self.entries.len());
         let mut prev: &[u8] = &[];
         for slot in &self.entries {
-            let shared = prev
-                .iter()
-                .zip(slot.name.iter())
-                .take_while(|(a, b)| a == b)
-                .count();
-            out.u32(u32::try_from(shared).unwrap_or(u32::MAX));
-            out.bytes(slot.name.get(shared..).unwrap_or_default());
-            let tag = if slot.value.is_some() { VALUED } else { 0 }
-                | if slot.floor.is_some() { FLOORED } else { 0 }
-                | if slot.strip { STRIPPED } else { 0 };
-            out.u32(tag);
-            if let Some(value) = &slot.value {
-                value.write(out);
-            }
-            if let Some(floor) = &slot.floor {
-                floor.write(out);
-            }
+            slot.write(out, prev);
             prev = &*slot.name;
         }
     }
@@ -457,7 +483,7 @@ impl Slots {
                 strip: tag & STRIPPED != 0,
             });
         }
-        Ok(Self { number, entries })
+        Ok(Self::new(number, entries))
     }
 
     pub fn decode(bytes: &[u8], number: Inc) -> Result<Self, Refusal> {
