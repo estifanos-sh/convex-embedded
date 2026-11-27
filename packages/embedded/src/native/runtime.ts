@@ -9,7 +9,7 @@ import { CURRENT_STORAGE_BINDING_CONTRACT_ID } from "../storage/contract";
 import { Host } from "../storage/host";
 import { NativeStore } from "../storage/native";
 import type { Placed } from "../storage/types";
-import type { Spec } from "../../specs/NativeConvexEmbedded";
+import type { Spec } from "../../../platforms/react-native/specs/NativeConvexEmbedded";
 import { MobileBlobs } from "./blobs";
 import { CURRENT_HOST_BRIDGE_CONTRACT_ID, CURRENT_WIRE_CONTRACT_ID } from "./contract";
 import { JsiDecoder } from "./decoder";
@@ -34,7 +34,7 @@ export class MobileRuntime {
         "EMBEDDED_RUNTIME",
         [
           "Convex Embedded native storage is not linked into this application.",
-          "After installing @estifanos-sh/convex-embedded, rebuild the native application so React Native autolinking can include it.",
+          "Add @estifanos-sh/convex-embedded-react-native, at the version of @estifanos-sh/convex-embedded, to the application's own dependencies (autolinking links only direct dependencies), then rebuild the native application.",
         ].join(" "),
       );
     }

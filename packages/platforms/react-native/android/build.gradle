@@ -32,7 +32,7 @@ android {
       jniLibs.srcDirs = ["../native/android"]
       // `node tools/build.ts icu` writes the ICU data, which the core places from the APK's
       // assets, compressed or not, into the app's files once.
-      assets.srcDirs = ["../dist/icu"]
+      assets.srcDirs = ["../icu"]
     }
   }
 

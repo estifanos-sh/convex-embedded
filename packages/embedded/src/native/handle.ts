@@ -7,7 +7,7 @@ import { writeInput, type CoreInput, type Transport } from "../storage/call";
 import type { Host } from "../storage/host";
 import { Peer } from "../storage/peer";
 import { Performer } from "../storage/performer";
-import type { Spec } from "../../specs/NativeConvexEmbedded";
+import type { Spec } from "../../../platforms/react-native/specs/NativeConvexEmbedded";
 import type { Drained } from "../../../../docs/spec/storage/close.md";
 import type { Edges } from "../../../../docs/spec/storage/durability.md";
 

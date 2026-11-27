@@ -80,9 +80,6 @@
     "dist/node.mjs",
     "dist/node/application.mjs",
     "dist/node/worker.mjs",
-    "dist/native/*/convex-embedded.node",
-    "dist/native/*/pack",
-    "dist/native/*/pack.exe",
     "dist/metro.cjs",
     "dist/metro.d.cts",
     "dist/metro.d.mts",
@@ -107,27 +104,6 @@
     "dist/vite.mjs",
     "dist/wasm/icu.wasm",
     "dist/wasm/index.wasm",
-    "native/android/arm64-v8a/libconvex_embedded_host.so",
-    "native/android/armeabi-v7a/libconvex_embedded_host.so",
-    "native/android/x86/libconvex_embedded_host.so",
-    "native/android/x86_64/libconvex_embedded_host.so",
-    "native/android/include/convex_embedded_host.h",
-    "native/apple/ConvexEmbedded.xcframework/Info.plist",
-    "native/apple/ConvexEmbedded.xcframework/ios-arm64/Headers/convex_embedded_host.h",
-    "native/apple/ConvexEmbedded.xcframework/ios-arm64/Headers/module.modulemap",
-    "native/apple/ConvexEmbedded.xcframework/ios-arm64/libconvex_embedded_host.a",
-    "native/apple/ConvexEmbedded.xcframework/ios-arm64-simulator/Headers/convex_embedded_host.h",
-    "native/apple/ConvexEmbedded.xcframework/ios-arm64-simulator/Headers/module.modulemap",
-    "native/apple/ConvexEmbedded.xcframework/ios-arm64-simulator/libconvex_embedded_host.a",
-    "android/build.gradle",
-    "android/consumer-rules.pro",
-    "android/CMakeLists.txt",
-    "android/src/main",
-    "cpp",
-    "ios",
-    "specs",
-    "react-native.config.js",
-    "ConvexEmbeddedNative.podspec",
     "README.md",
     "LICENSE"
   ],
@@ -257,12 +233,6 @@
     },
     "./package.json": "./package.json"
   },
-  "publishConfig": {
-    "executableFiles": [
-      "./dist/native/darwin-arm64/pack",
-      "./dist/native/linux-x64-gnu/pack"
-    ]
-  },
   "scripts": {
     "prepack": "node ../../tools/build.ts all"
   },
@@ -314,23 +284,12 @@
   "optionalDependencies": {
     "@codemirror/lang-json": "catalog:",
     "@codemirror/lint": "catalog:",
+    "@estifanos-sh/convex-embedded-darwin-arm64": "workspace:*",
+    "@estifanos-sh/convex-embedded-linux-x64-gnu": "workspace:*",
     "@tanstack/devtools": "catalog:",
     "codemirror": "catalog:"
   },
   "engines": {
     "node": ">=22.12.0"
-  },
-  "codegenConfig": {
-    "name": "ConvexEmbeddedSpecs",
-    "type": "modules",
-    "jsSrcsDir": "specs",
-    "android": {
-      "javaPackageName": "dev.convex.embedded.rn"
-    },
-    "ios": {
-      "modulesProvider": {
-        "NativeConvexEmbedded": "ConvexEmbeddedProvider"
-      }
-    }
   }
 }

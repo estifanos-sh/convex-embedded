@@ -13,7 +13,7 @@ device-only client, whose deployment calls fail `EMBEDDED_OFFLINE`.
 
 Neither the library nor the Gradle plugin is in the npm package: work from a checkout of the
 repository. Build the core once with `node tools/build.ts mobile android`, which writes the JNI
-libraries under `packages/embedded/native/android`, then include `packages/kotlin` in the app's
+libraries under `packages/platforms/react-native/native/android`, then include `packages/kotlin` in the app's
 `settings.gradle.kts` as a composite build and depend on it from the app module, as the notes
 demo does. The library declares no group or version, so the build substitutes it by name:
 

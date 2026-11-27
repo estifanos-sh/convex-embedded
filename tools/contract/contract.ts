@@ -28,7 +28,7 @@ const PENDING = `sha256:${"0".repeat(64)}`;
 /** Every file the contract writes beside the declaration's records, by what it holds. */
 export const FILES = {
   "call.rs": "crates/binding/src/call.rs",
-  "Performed.hpp": "packages/embedded/cpp/ConvexEmbeddedPerformed.hpp",
+  "Performed.hpp": "packages/platforms/react-native/cpp/ConvexEmbeddedPerformed.hpp",
   "call.ts": "packages/embedded/src/storage/call.ts",
   "sealed.ts": "packages/embedded/src/lib/sealed.ts",
   "wire.ts": "packages/embedded/src/contract/generated.ts",
@@ -53,8 +53,8 @@ export const FILES = {
   "Contract.swift": "packages/swift/Sources/ConvexMobile/Wire/Contract.swift",
   "ErrorCode.swift": "packages/swift/Sources/ConvexMobile/ErrorCode.swift",
   "ErrorCode.kt": "packages/kotlin/src/main/kotlin/dev/convex/android/EmbeddedErrorCode.kt",
-  "Slot.kt": "packages/embedded/android/src/main/java/dev/convex/embedded/rn/Slot.kt",
-  "Slot.swift": "packages/embedded/ios/Slot.swift",
+  "Slot.kt": "packages/platforms/react-native/android/src/main/java/dev/convex/embedded/rn/Slot.kt",
+  "Slot.swift": "packages/platforms/react-native/ios/Slot.swift",
 } as const;
 
 /** The libraries' secret slots, which React Native's module performs as its own copy of each. */

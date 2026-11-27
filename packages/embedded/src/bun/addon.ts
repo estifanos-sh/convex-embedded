@@ -4,7 +4,8 @@
  * `require` specifier: `bun build --compile` can only embed a file it resolves statically, and
  * `vp pack` transpiles this module rather than bundling it because every bundler in the chain
  * rewrites a bare `require` into a `createRequire` call that resolves at runtime. The literal `require` calls must survive to the published file,
- * `dist/bun/native.mjs`, whose `../native/<target>` is the package's own `dist/native/<target>`.
+ * `dist/bun/native.mjs`, each naming the addon in its platform package
+ * (`@estifanos-sh/convex-embedded-<target>`), an optional dependency installed at this package's version.
  *
  * Transpiled alone, this module reaches the typed error through the package's own `bun` entry, so a
  * caller's `instanceof EmbeddedError` holds for the class every other failure throws.
@@ -31,20 +32,30 @@ function requirePlatformAddon(): unknown {
     }
     return traced(require(explicit), explicit);
   }
-  if (process.platform === "darwin" && process.arch === "arm64") {
-    return traced(require("../native/darwin-arm64/convex-embedded.node"), "darwin-arm64");
-  }
-  if (process.platform === "win32" && process.arch === "x64") {
-    return traced(require("../native/win32-x64/convex-embedded.node"), "win32-x64");
-  }
-  if (process.platform === "linux" && process.arch === "arm64") {
-    return traced(require("../native/linux-arm64-gnu/convex-embedded.node"), "linux-arm64-gnu");
-  }
-  if (process.platform === "linux" && process.arch === "x64") {
-    return traced(require("../native/linux-x64-gnu/convex-embedded.node"), "linux-x64-gnu");
+  const target =
+    process.platform === "linux"
+      ? `linux-${process.arch}-gnu`
+      : `${process.platform}-${process.arch}`;
+  try {
+    if (target === "darwin-arm64")
+      return traced(
+        require("@estifanos-sh/convex-embedded-darwin-arm64/convex-embedded.node"),
+        target,
+      );
+    if (target === "linux-x64-gnu")
+      return traced(
+        require("@estifanos-sh/convex-embedded-linux-x64-gnu/convex-embedded.node"),
+        target,
+      );
+  } catch (error) {
+    throw new EmbeddedError(
+      "EMBEDDED_RUNTIME",
+      `The Bun addon for ${target} ships in @estifanos-sh/convex-embedded-${target}, an optional dependency of @estifanos-sh/convex-embedded installed at the same version: install it (an install that omits optional dependencies skips it), or set CONVEX_EMBEDDED_NATIVE to an absolute .node artifact path.`,
+      { cause: error },
+    );
   }
   throw new EmbeddedError(
     "EMBEDDED_RUNTIME",
-    `@estifanos-sh/convex-embedded carries no Bun addon for ${process.platform}-${process.arch}.`,
+    `@estifanos-sh/convex-embedded publishes no Bun addon for ${target}: set CONVEX_EMBEDDED_NATIVE to an absolute .node artifact path.`,
   );
 }

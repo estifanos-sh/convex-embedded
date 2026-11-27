@@ -1,4 +1,4 @@
-// React Native's side of the performer, `packages/embedded/cpp/ConvexEmbeddedPerformed.hpp`: the
+// React Native's side of the performer, `packages/platforms/react-native/cpp/ConvexEmbeddedPerformed.hpp`: the
 // types the effects `BINDING_DECLARATION.performer` names hold, a `Performer` with one function
 // per effect, `perform`, which reads the reply the host library hands a platform and calls it once
 // per effect in order, and one writer per completion, encoding it as the `CoreInput` `cem_give`

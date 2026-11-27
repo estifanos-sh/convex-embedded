@@ -28,7 +28,7 @@ import type { Holder } from "../../../../docs/spec/sync/auth/claims.yaml";
  * platform: the endpoint's (`crates/host/src/endpoint`). Every host reads effects and writes inputs in this one encoding; the host library's C ABI
  * hands a platform these effects apart from the rest of a turn (`crates/host/src/abi/c`), and React
  * Native's module reads them and writes their completions through the reader and writers generated
- * for it (`packages/embedded/cpp/ConvexEmbeddedPerformed.hpp`).
+ * for it (`packages/platforms/react-native/cpp/ConvexEmbeddedPerformed.hpp`).
  *
  * A watch answers as {@link Online} states, and the scope's workers are judged as {@link Judge} states.
  * The replication session takes its tokens from the provider {@link Holder} names.

@@ -2,7 +2,7 @@ import { ConvexEmbeddedClient } from "@estifanos-sh/convex-embedded/native";
 import { makeFunctionReference } from "convex/server";
 import type { GenericId } from "convex/values";
 
-import native from "../../specs/NativeConvexEmbedded";
+import native from "../../../platforms/react-native/specs/NativeConvexEmbedded";
 import { number, record, text } from "../../src/lib/record";
 import { LinearApp } from "../linear/app";
 import type { Batch, Dataset } from "../linear/data";

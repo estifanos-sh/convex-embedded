@@ -26,7 +26,7 @@ import type { Signed as SignedSealed } from "../../../../docs/spec/fields/sealed
 
 const run = promisify(execFile);
 
-/** The directory name a packaged native artifact of this process's platform sits under. */
+/** The target a platform package of this process's platform is named by. */
 function target(): string {
   const { arch, platform } = process;
   if (platform !== "linux") return `${platform}-${arch}`;
@@ -99,22 +99,28 @@ export interface Packed {
  * (`crates/runtime`, `pack`), which writes the installed pack: the `app` section (the functions and
  * the store's encoded schema), the `shim` section, and the manifest naming them and the `icu`
  * section (the package's ICU data, which the directory never holds) with the module graph and
- * schema hashes. The compiler ships with the package beside its Node addon
- * (`dist/native/<target>/pack`); `CONVEX_EMBEDDED_PACKER`, an
- * absolute path, names another build of it. The core runs every handler from the pack
+ * schema hashes. The compiler ships beside the Node addon in the platform package
+ * (`@estifanos-sh/convex-embedded-<target>/pack`); `CONVEX_EMBEDDED_PACKER`, an absolute path,
+ * names another build of it. The core runs every handler from the pack
  * ({@link Owned}).
  */
 export class Packer {
-  /** The pack compiler the package carries for this platform, or the one the operator named. */
+  /** The pack compiler this platform's package carries, or the one the operator named. */
   static binary(): string {
     const named = process.env.CONVEX_EMBEDDED_PACKER;
     if (named !== undefined && named !== "") return named;
+    const platform = `@estifanos-sh/convex-embedded-${target()}`;
     const name = process.platform === "win32" ? "pack.exe" : "pack";
-    const found = packaged("native", target(), name);
-    if (found !== undefined) return found;
-    throw new EmbeddedDefinitionError(
-      `No pack compiler this package carries runs on ${target()}: set CONVEX_EMBEDDED_PACKER to an absolute path to one, or run \`node tools/build.ts packer\` in a checkout to build it.`,
-    );
+    try {
+      return process
+        .getBuiltinModule("node:module")
+        .createRequire(import.meta.url)
+        .resolve(`${platform}/${name}`);
+    } catch {
+      throw new EmbeddedDefinitionError(
+        `The pack compiler for ${target()} ships in ${platform}, an optional dependency of @estifanos-sh/convex-embedded installed at the same version: install it (an install that omits optional dependencies skips it), set CONVEX_EMBEDDED_PACKER to an absolute path to one, or run \`node tools/build.ts packer\` in a checkout to build it.`,
+      );
+    }
   }
 
   /**

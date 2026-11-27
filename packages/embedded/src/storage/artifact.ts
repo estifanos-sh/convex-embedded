@@ -6,6 +6,8 @@ import type { NativeArtifactStore } from "./native";
 import type { NativeEndpoints } from "./peer";
 import type { Early } from "../../../../docs/spec/sync/driver.yaml";
 
+const PACKAGE = "@estifanos-sh/convex-embedded";
+
 export interface ArtifactModule {
   bindingContractId(): string;
   contractId(): string;
@@ -27,7 +29,7 @@ export interface ArtifactHost {
   arch: NodeJS.Architecture;
   /** An artifact the operator named, `CONVEX_EMBEDDED_NATIVE` by default. */
   explicit: string | undefined;
-  /** Created at the platform entry, so relative candidates resolve beside the published module. */
+  /** Created at the platform entry, so the platform package resolves from this package's installation. */
   require: NodeJS.Require;
   trace(line: string): void;
 }
@@ -110,14 +112,13 @@ export class Artifact {
     }
     const { platform, arch } = host;
     // glibc and musl share a platform and arch pair; the addon linked against the other libc
-    // fails to load, so a Linux host tries the gnu addon and then the musl one.
-    const targets =
-      platform === "linux" ? [`linux-${arch}-gnu`, `linux-${arch}-musl`] : [`${platform}-${arch}`];
+    // fails to load, so a Linux host tries the gnu addon's package and then the musl one's.
+    const packages = (
+      platform === "linux" ? [`linux-${arch}-gnu`, `linux-${arch}-musl`] : [`${platform}-${arch}`]
+    ).map((target) => `${PACKAGE}-${target}`);
     const failures: string[] = [];
-    for (const candidate of targets.flatMap((target) => [
-      `./native/${target}/convex-embedded.node`,
-      `../../dist/native/${target}/convex-embedded.node`,
-    ])) {
+    for (const name of packages) {
+      const candidate = `${name}/convex-embedded.node`;
       try {
         const path = host.require.resolve(candidate);
         const loaded = Artifact.decode(host.require(path), path);
@@ -132,7 +133,7 @@ export class Artifact {
       "EMBEDDED_RUNTIME",
       [
         "ConvexEmbeddedClient could not load the native storage artifact.",
-        `No addon this package carries loads for ${targets[0]}: set CONVEX_EMBEDDED_NATIVE to an absolute .node artifact path, or run \`node tools/build.ts native\` in a checkout to build one.`,
+        `${PACKAGE} carries its addon for ${platform}-${arch} in ${packages[0]}, an optional dependency installed at the same version: install it (an install that omits optional dependencies skips it), set CONVEX_EMBEDDED_NATIVE to an absolute .node artifact path, or run \`node tools/build.ts native\` in a checkout to build one.`,
         "Checked:",
         ...failures,
       ].join("\n"),

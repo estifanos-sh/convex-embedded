@@ -40,7 +40,7 @@ refuse each other rather than misread each other.
   the scope's workers)
   and `CoreAnswer` (how a call settles, among them committed, returned, threw, rejected, failed).
 - **`performer`**: the effects a native platform performs itself and the completions it posts
-  back, generated into `packages/embedded/cpp/ConvexEmbeddedPerformed.hpp`; the host splits each
+  back, generated into `packages/platforms/react-native/cpp/ConvexEmbeddedPerformed.hpp`; the host splits each
   turn's reply by it.
 - **`operations`**: the calls answered at once rather than through a turn: identity, receipts,
   id lookups, and file transfer chunks and appends. Operation numbers follow declaration order.

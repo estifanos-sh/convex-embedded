@@ -1,0 +1,31 @@
+{
+  "name": "@estifanos-sh/convex-embedded-darwin-arm64",
+  "version": "0.0.19",
+  "description": "The macOS arm64 Node and Bun addon and pack compiler of @estifanos-sh/convex-embedded.",
+  "homepage": "https://github.com/estifanos-sh/convex-embedded#readme",
+  "bugs": {
+    "url": "https://github.com/estifanos-sh/convex-embedded/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/estifanos-sh/convex-embedded.git",
+    "directory": "packages/platforms/darwin-arm64"
+  },
+  "files": [
+    "convex-embedded.node",
+    "pack",
+    "README.md",
+    "LICENSE"
+  ],
+  "os": [
+    "darwin"
+  ],
+  "cpu": [
+    "arm64"
+  ],
+  "publishConfig": {
+    "executableFiles": [
+      "./pack"
+    ]
+  }
+}

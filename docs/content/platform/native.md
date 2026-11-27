@@ -8,7 +8,15 @@ Architecture and a development or release build: a build that links native code,
 cannot link it (such as Expo Go) cannot load the module. Native Swift and Kotlin apps use the
 [iOS](/platform/ios) and [Android](/platform/android) clients instead.
 
-The package is a pure C++ TurboModule over the native core
+The native module is its own package, `@estifanos-sh/convex-embedded-react-native`, which the app
+adds beside the main package at the same version: autolinking links only an app's direct
+dependencies. The app still imports `@estifanos-sh/convex-embedded/native`.
+
+```sh
+npm install @estifanos-sh/convex-embedded @estifanos-sh/convex-embedded-react-native convex
+```
+
+The module is a pure C++ TurboModule over the native core
 ([React Native's guide](https://reactnative.dev/docs/the-new-architecture/pure-cxx-modules)). It
 needs no Expo module: autolinking adds it to the app on both platforms, and an Expo app links it
 the same way. The core, with the store, replication and the QuickJS runtime the handlers run in,

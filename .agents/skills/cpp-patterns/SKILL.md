@@ -1,13 +1,13 @@
 ---
 name: cpp-patterns
-description: Convex Embedded's C++ and Objective-C++ conventions from the React Native module -- every boundary (extern "C", JSI host function, C callback handed to Rust, Objective-C block) lets no exception cross it, the module's typed failure text as the error channel, ownership across the FFI as a smart pointer released once, no JNI in C++ (the library's Rust JNI reaches Java), lengths from outside checked before they narrow, no threads or timers beyond the host rules, comments per CLAUDE.md, the naming of packages/embedded/cpp, and ICU4C and QuickJS never hand-edited -- and where these override the generic cpp-coding-standards skill. Use whenever you write, edit or review C++ or Objective-C++ in packages/embedded/cpp, packages/embedded/ios or packages/embedded/android.
+description: Convex Embedded's C++ and Objective-C++ conventions from the React Native module -- every boundary (extern "C", JSI host function, C callback handed to Rust, Objective-C block) lets no exception cross it, the module's typed failure text as the error channel, ownership across the FFI as a smart pointer released once, no JNI in C++ (the library's Rust JNI reaches Java), lengths from outside checked before they narrow, no threads or timers beyond the host rules, comments per CLAUDE.md, the naming of packages/platforms/react-native/cpp, and ICU4C and QuickJS never hand-edited -- and where these override the generic cpp-coding-standards skill. Use whenever you write, edit or review C++ or Objective-C++ in packages/platforms/react-native/cpp, packages/platforms/react-native/ios or packages/platforms/react-native/android.
 ---
 
 # C++ patterns
 
-The hand-written C++ is the React Native module (`packages/embedded/cpp`, `ios`,
+The hand-written C++ is the React Native module (`packages/platforms/react-native/cpp`, `ios`,
 `android/src/main/cpp`): the pure C++ TurboModule over the host library's C ABI, with exceptions and
-C++20 (`packages/embedded/android/CMakeLists.txt`). ICU4C is called from Rust through its C API
+C++20 (`packages/platforms/react-native/android/CMakeLists.txt`). ICU4C is called from Rust through its C API
 (`crates/icu`), with no C++ of ours beside it. The module is a thin end: the core is Rust and sans-IO
 (AGENTS.md, Principle 3), so C++ performs what a platform must and holds no policy. No C++ calls
 JNI: Android's platform reaches the Kotlin platform through the library's `cem_android_*`, whose
@@ -50,7 +50,7 @@ try {
 A callback the library invokes is `noexcept`. Where its body can throw (the JSI calls in the row
 sink's callbacks, a `std::function` the platform supplied), it catches, keeps the `std::exception_ptr`
 and ignores the rest of the walk, and the caller rethrows once control is back in C++
-(`Builder::guard` in `packages/embedded/cpp/ConvexEmbeddedRows.cpp`).
+(`Builder::guard` in `packages/platforms/react-native/cpp/ConvexEmbeddedRows.cpp`).
 
 ## 2. Ownership across the FFI
 
@@ -83,11 +83,11 @@ once, when the platform reports the end.
 CLAUDE.md governs: no narration, no comment that restates the next line or explains a change. A
 comment names a constraint, an invariant or a reason (`Frames move as the stack grows, so a frame never
 points into another`). The `///` and `/** */` lines in these files say what a function answers or what
-the caller must hold, in the file's own style (`///` in `packages/embedded/cpp`); match the density of the neighbouring code.
+the caller must hold, in the file's own style (`///` in `packages/platforms/react-native/cpp`); match the density of the neighbouring code.
 
 ## 6. Naming and shape of the existing C++
 
-- `packages/embedded/cpp`, `ios`, `android/src/main/cpp`: Google style, two-space indent,
+- `packages/platforms/react-native/cpp`, `ios`, `android/src/main/cpp`: Google style, two-space indent,
   `namespace convex_embedded` (the TurboModule in `facebook::react`), `lowerCamel` functions and
   members, trailing underscore on a data member, `ConvexEmbedded*` file names, `///` comments. The
   platform is a class (`Platform`) with a `static open`, never a free factory; each host implements it

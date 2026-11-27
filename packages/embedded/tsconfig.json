@@ -27,6 +27,6 @@
     "verbatimModuleSyntax": true,
     "skipLibCheck": true
   },
-  "include": ["src", "specs", "bench"],
+  "include": ["src", "../platforms/react-native/specs", "bench"],
   "exclude": ["bench/native"]
 }

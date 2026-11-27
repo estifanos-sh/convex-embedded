@@ -9,6 +9,7 @@
   },
   "dependencies": {
     "@estifanos-sh/convex-embedded": "workspace:*",
+    "@estifanos-sh/convex-embedded-react-native": "workspace:*",
     "convex": "catalog:",
     "expo": "catalog:",
     "expo-dev-client": "catalog:",

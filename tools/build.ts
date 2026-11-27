@@ -36,6 +36,10 @@ type Settings = Record<string, unknown>;
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const PACKAGE = join(ROOT, "packages/embedded");
+// The packages published in lockstep with `PACKAGE`: a Node platform's addon and pack compiler each,
+// and React Native's module.
+const PLATFORMS = join(ROOT, "packages/platforms");
+const REACT_NATIVE = join(PLATFORMS, "react-native");
 if (existsSync(join(ROOT, ".env.local"))) process.loadEnvFile(join(ROOT, ".env.local"));
 const TARGET = process.env.CARGO_TARGET_DIR
   ? join(ROOT, process.env.CARGO_TARGET_DIR)
@@ -287,7 +291,7 @@ const native = (heap: boolean): string => {
   const library = { darwin: "libnode.dylib", win32: "node.dll" }[process.platform as string];
   const destination = heap
     ? join(TARGET, "heap/native/convex-embedded.node")
-    : join(PACKAGE, "dist/native", addonTarget(), "convex-embedded.node");
+    : join(PLATFORMS, addonTarget(), "convex-embedded.node");
   place(join(target, name, library ?? "libnode.so"), destination);
   // A copy is loaded, so the addon itself stays unlocked (Windows locks a loaded one).
   const probe = join(TARGET, `convex-embedded-native-probe-${process.pid}-${randomUUID()}.node`);
@@ -625,10 +629,14 @@ const compiler = (): string => {
   return join(TARGET, "runtime", RUNTIME_PROFILE, EXECUTABLE);
 };
 
-/** The ICU data file a device installs (`crates/pack`, `Dat`), into `dist/icu`. */
+/**
+ * The ICU data file a device installs (`crates/pack`, `Dat`), into `dist/icu`, and into React
+ * Native's package, whose podspec can name only a resource under its own directory.
+ */
 const icuData = (): string => {
   const destination = join(PACKAGE, "dist/icu/icu.dat");
   place(Dataset.file(ROOT), destination);
+  place(Dataset.file(ROOT), join(REACT_NATIVE, "icu/icu.dat"));
   return destination;
 };
 
@@ -640,18 +648,19 @@ const icuData = (): string => {
 const executable = (file: string): string => {
   chmodSync(file, 0o755);
   if ((statSync(file).mode & 0o111) !== 0o111) fail(`${file} is not executable`);
-  const manifest = JSON.parse(readFileSync(join(PACKAGE, "package.json"), "utf8")) as {
+  const root = dirname(file);
+  const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as {
     publishConfig?: { executableFiles?: string[] };
   };
-  const shipped = relative(PACKAGE, file);
+  const shipped = relative(root, file);
   if (!manifest.publishConfig?.executableFiles?.some((entry) => join(entry) === shipped))
     fail(`package.json's publishConfig.executableFiles does not name ${shipped}`);
   return file;
 };
 
-/** The pack compiler placed beside the Node addon, where the bundler resolves it from the package. */
+/** The pack compiler placed beside the Node addon in its platform package, where the bundler resolves it. */
 const packer = (): string => {
-  const destination = join(PACKAGE, "dist/native", addonTarget(), EXECUTABLE);
+  const destination = join(PLATFORMS, addonTarget(), EXECUTABLE);
   place(compiler(), destination);
   return executable(destination);
 };
@@ -697,7 +706,7 @@ const linux = (): string => {
     "tools/build.ts",
     "packer",
   ]);
-  const destination = join(PACKAGE, "dist/native", LINUX, "pack");
+  const destination = join(PLATFORMS, LINUX, "pack");
   present(destination);
   // ELF's magic, then e_machine 62 (x86-64) at byte 18.
   const header = readFileSync(destination).subarray(0, 20);
@@ -844,7 +853,7 @@ const MODULE_SYMBOLS = [
 const DIAGNOSTIC_SYMBOLS = ["cem_android_memory", "cem_android_hold"];
 // Android 15 devices use 16 KiB pages; every LOAD segment must be aligned to them.
 const PAGE_ALIGNMENT = 0x4000;
-const NATIVE = join(PACKAGE, "native");
+const NATIVE = join(REACT_NATIVE, "native");
 const HEADER = join(ROOT, "crates/host/include/convex_embedded_host.h");
 const MODULE_MAP = join(ROOT, "crates/host/include/module.modulemap");
 
@@ -1534,35 +1543,59 @@ const built = (artifact: string): void => {
   console.log(artifact);
 };
 
+/**
+ * Every package published beside `PACKAGE` at its version, each carrying its license: they
+ * publish in lockstep, and the main package names its platform packages at that exact version.
+ */
+const lockstep = (): string => {
+  const field = /^ {2}"version": "([^"]+)",$/m;
+  const version =
+    field.exec(readFileSync(join(PACKAGE, "package.json"), "utf8"))?.[1] ??
+    fail("packages/embedded/package.json names no version");
+  for (const name of readdirSync(PLATFORMS)) {
+    const at = join(PLATFORMS, name, "package.json");
+    if (!existsSync(at)) continue;
+    const text = readFileSync(at, "utf8");
+    if (!field.test(text)) fail(`${at} names no version`);
+    writeFileSync(at, text.replace(field, `  "version": "${version}",`));
+    copyFileSync(join(PACKAGE, "LICENSE"), join(PLATFORMS, name, "LICENSE"));
+  }
+  return PLATFORMS;
+};
+
 const USAGE = `usage: node tools/build.ts <artifact>
   wasm [--names|--heap]  the browser module into dist/wasm (--names, --heap: target/names, target/heap; never packed)
-  native [--heap]        the Node addon into dist/native/<target> (--heap: target/heap/native)
+  native [--heap]        the Node addon into packages/platforms/<target> (--heap: target/heap/native)
   hosts                  type-check the Swift and Kotlin libraries (swiftc, gradle compileDebugKotlin)
   mobile <ios|android|eas|verify|verify:ios|verify:android> [--prepare] [--dry-run]
          [--release <version> <dir>]
                          (--release, with ios: the released Swift package into <dir>/package and
                          its zipped XCFramework beside it, named by URL and checksum)
-  packer                 the pack compiler into dist/native/<target>, beside the Node addon
+  packer                 the pack compiler into packages/platforms/<target>, beside the Node addon
   linux                  the packer step in an amd64 Docker container: the pack compiler into
-                         dist/native/linux-x64-gnu
-  icu                    the ICU data file every host installs, into dist/icu
+                         packages/platforms/linux-x64-gnu
+  icu                    the ICU data file every host installs, into dist/icu and the React
+                         Native package
+  version                every packages/platforms package at the main package's version, with
+                         its license
   runtime [--gate] [--core] [--smoke] [--rows a,b]
                          QuickJS-ng's pack compiler and the gate runner into target/runtime, and the
                          compatibility gate's rows (--gate: fail while a row blocks lane Q;
                          --rows: only the rows whose names start with these prefixes;
                          --core: run each row in the product's core through the Node host, over
-                         dist/native and dist/icu, comparing values and failures; --smoke: only
+                         the platform package and dist/icu, comparing values and failures; --smoke: only
                          open the gate pack in the engine and run its first query and mutation)
   clippy                 clippy over the crates the browser module compiles, for wasm32-wasip1
   sources                fetch the external source trees into target/sources (wasi-sdk, ICU4C, QuickJS-ng)
-  all                    everything npm pack ships, and the root README.md beside it`;
+  all                    everything npm pack ships in the four packages, and the root README.md
+                         beside the main package's`;
 
 const [artifact, ...rest] = process.argv.slice(2);
 const flag = (name: string): boolean => rest.includes(name);
 try {
   if (artifact === "wasm" || artifact === "clippy" || artifact === "all" || artifact === "sources")
     for (const { name } of SOURCES) await source(name);
-  else if (artifact !== undefined && artifact !== "hosts")
+  else if (artifact !== undefined && artifact !== "hosts" && artifact !== "version")
     for (const name of ["icu4c", "quickjs-ng"]) await source(name);
   if (artifact === "sources") console.log(`target/sources`);
   else if (artifact === "wasm") {
@@ -1574,6 +1607,7 @@ try {
   else if (artifact === "packer") built(packer());
   else if (artifact === "linux") built(linux());
   else if (artifact === "icu") built(icuData());
+  else if (artifact === "version") built(lockstep());
   else if (artifact === "runtime") {
     const at = rest.indexOf("--rows");
     const only = at >= 0 ? (rest[at + 1] ?? "").split(",").filter((prefix) => prefix !== "") : [];
@@ -1591,6 +1625,7 @@ try {
     // The tree's one README is the root's; the tarball carries a gitignored copy.
     // pnpm 11 stats every packed file after `postpack`, so a `postpack` that removes the copy fails the pack.
     copyFileSync(join(ROOT, "README.md"), join(PACKAGE, "README.md"));
+    built(lockstep());
     run(VP, ["pack"], { cwd: PACKAGE });
     built(await wasm(false, false));
     built(native(false));

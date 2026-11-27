@@ -213,6 +213,9 @@ importers:
       '@estifanos-sh/convex-embedded':
         specifier: workspace:*
         version: link:../../../packages/embedded
+      '@estifanos-sh/convex-embedded-react-native':
+        specifier: workspace:*
+        version: link:../../../packages/platforms/react-native
       convex:
         specifier: 'catalog:'
         version: 1.51.0(react@19.3.0)
@@ -397,12 +400,31 @@ importers:
       '@codemirror/lint':
         specifier: 'catalog:'
         version: 6.9.8
+      '@estifanos-sh/convex-embedded-darwin-arm64':
+        specifier: workspace:*
+        version: link:../platforms/darwin-arm64
+      '@estifanos-sh/convex-embedded-linux-x64-gnu':
+        specifier: workspace:*
+        version: link:../platforms/linux-x64-gnu
       '@tanstack/devtools':
         specifier: 'catalog:'
         version: 0.17.0(csstype@3.2.4)
       codemirror:
         specifier: 'catalog:'
         version: 6.0.2
+
+  packages/platforms/darwin-arm64: {}
+
+  packages/platforms/linux-x64-gnu: {}
+
+  packages/platforms/react-native:
+    devDependencies:
+      '@estifanos-sh/convex-embedded':
+        specifier: workspace:*
+        version: link:../../embedded
+      react-native:
+        specifier: ^0.88.1
+        version: 0.88.1(@babel/core@7.29.13)(@react-native/metro-config@0.88.1(@babel/core@7.29.13))(@types/react@19.3.1)(react@19.3.0)
 
   tools/spec:
     dependencies:

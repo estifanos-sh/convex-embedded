@@ -68,16 +68,21 @@ which the binary's own files are not, so the first run places them under the sys
 directory (`convex-embedded/<pack digest>/`), each file whole or not at all, and a later run of the
 same build finds them there. A build without `compile` embeds nothing.
 
-The package carries its native addons inside itself, under `dist/native/<target>`, and the worker
-loads the one for the current operating system and architecture. macOS on Apple silicon is the only
-shipped addon, so the Node and Bun clients run there alone; Linux x64 carries the pack compiler, so
-a Linux machine (CI) can build an application but not run its client. There are no per-platform
-packages. Set `CONVEX_EMBEDDED_NATIVE` to an absolute `.node` path to use a source-built addon;
-`CONVEX_EMBEDDED_NATIVE_TRACE=1` prints how the addon was resolved.
+Each platform's native addon and pack compiler ship in a package of their own,
+`@estifanos-sh/convex-embedded-<target>`, which the main package names as an optional dependency at
+its exact version, so an install fetches only the one for its operating system and architecture
+(`os`, `cpu` and `libc`) and the install command stays the one above. The worker loads the addon
+from that package; an install that omits optional dependencies (`--omit=optional`,
+`--no-optional`) has none and the client refuses with `EMBEDDED_RUNTIME`, naming the package to
+add. `@estifanos-sh/convex-embedded-darwin-arm64` carries both, so the Node and Bun clients run on
+macOS on Apple silicon alone; `@estifanos-sh/convex-embedded-linux-x64-gnu` carries the pack
+compiler, so a Linux machine (CI) can build an application. Set `CONVEX_EMBEDDED_NATIVE` to an
+absolute `.node` path to use a source-built addon; `CONVEX_EMBEDDED_NATIVE_TRACE=1` prints how the
+addon was resolved.
 
-The bundler compiles an application's handlers into a bytecode pack with the pack compiler the
-package carries beside the addon (`dist/native/<target>/pack`) and the device shim it ships under
-`dist/runtime`; nothing is installed apart from the package. Set `CONVEX_EMBEDDED_PACKER` to an
+The bundler compiles an application's handlers into a bytecode pack with the pack compiler beside
+the addon (`@estifanos-sh/convex-embedded-<target>/pack`) and the device shim the main package ships
+under `dist/runtime`. Set `CONVEX_EMBEDDED_PACKER` to an
 absolute path to use a source-built compiler.
 
 Node and Bun do not use the browser's WebAssembly module, Metro, or cross-origin isolation.

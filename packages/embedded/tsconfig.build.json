@@ -1,5 +1,0 @@
-{
-  "extends": "./tsconfig.json",
-  "include": ["src", "specs"],
-  "exclude": ["src/**/*.check.ts"]
-}

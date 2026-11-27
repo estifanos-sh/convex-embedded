@@ -5,7 +5,7 @@ import { embeddedIdentity } from "virtual:convex-embedded/identity";
 
 import { ProcessClient } from "../client/process";
 import { EmbeddedInvalidArgumentError } from "../lib/error";
-import native from "../../specs/NativeConvexEmbedded";
+import native from "../../../platforms/react-native/specs/NativeConvexEmbedded";
 import { MobileCrypto } from "./crypto";
 import { MobileRuntime } from "./runtime";
 

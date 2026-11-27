@@ -198,7 +198,7 @@ export default defineConfig({
             "crates/**/*.rs",
             "packages/embedded/tsconfig.json",
             "packages/embedded/src/**",
-            "packages/embedded/specs/**",
+            "packages/platforms/react-native/specs/**",
             "packages/embedded/bench/**",
           ],
         },

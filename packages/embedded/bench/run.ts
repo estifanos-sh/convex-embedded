@@ -296,7 +296,7 @@ const nodeBuild = async (): Promise<string> => {
   await workspace.must(workspace.vp, ["build", "--config", "bench/node.config.ts"], {
     cwd: workspace.package,
   });
-  return join(workspace.package, "dist/native", addonTarget(), "convex-embedded.node");
+  return join(workspace.package, "../platforms", addonTarget(), "convex-embedded.node");
 };
 const nodeRunners = (): string => join(workspace.package, "node_modules/.cache/linear-node-build");
 
@@ -1383,7 +1383,7 @@ const main = async (): Promise<void> => {
     const passed = await new NearbyCheck(
       join(workspace.target, "trace/bench-peer"),
       join(workspace.package, "node_modules/.cache/nearby-node-build/nearby.mjs"),
-      join(workspace.package, "dist/native", addonTarget(), "convex-embedded.node"),
+      join(workspace.package, "../platforms", addonTarget(), "convex-embedded.node"),
       join(workspace.package, "node_modules/.cache/relayed-build"),
       join(workspace.package, "dist/wasm"),
       join(workspace.target, "heap/wasm"),

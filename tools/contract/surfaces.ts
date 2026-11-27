@@ -12,7 +12,7 @@ import { execFileSync, type ExecFileSyncOptions } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 
 import { SOURCES } from "../sources.ts";
 import { compare, sortByOrder } from "./digests.ts";
@@ -71,7 +71,11 @@ const DECLARATIONS: Record<string, string[]> = {
     "src/storage/loop.ts",
     "src/storage/artifact.ts",
   ],
-  host: ["specs/NativeConvexEmbedded.ts", "src/native/runtime.ts", "src/native/handle.ts"],
+  host: [
+    "../platforms/react-native/specs/NativeConvexEmbedded.ts",
+    "src/native/runtime.ts",
+    "src/native/handle.ts",
+  ],
   browser: [
     "src/browser/coordinator/protocol.ts",
     "src/worker/protocol.ts",
@@ -212,17 +216,21 @@ const crates = (cargo: ExecFileSyncOptions): Record<string, unknown> => {
 };
 
 const declarations = (root: string): Record<string, Record<string, string>> => {
-  const pkg = join(root, "packages/embedded");
+  // The host surface reaches React Native's spec in its own package, so declarations emit from
+  // `packages` and every file is named from the main package as before.
+  const packages = join(root, "packages");
+  const pkg = join(packages, "embedded");
   const typescript: Record<string, Record<string, string>> = {};
-  for (const [name, roots] of Object.entries(DECLARATIONS)) {
-    if (roots.length === 0) {
+  for (const [name, declared] of Object.entries(DECLARATIONS)) {
+    if (declared.length === 0) {
       typescript[name] = {};
       continue;
     }
+    const roots = declared.map((path) => relative(packages, join(pkg, path)));
     const out = mkdtempSync(join(tmpdir(), "embedded-contract-"));
     try {
       execFileSync(bin(root, "tsrs"), [...TSC, "--rootDir", ".", "--outDir", out, ...roots], {
-        cwd: pkg,
+        cwd: packages,
         stdio: "inherit",
       });
       const reached: Record<string, string> = JSON.parse(
@@ -230,6 +238,7 @@ const declarations = (root: string): Record<string, Record<string, string>> => {
       );
       typescript[name] = Object.fromEntries(
         Object.entries(reached)
+          .map(([path, text]) => [relative(pkg, join(packages, path)).split("\\").join("/"), text])
           .filter(([path]) => !GENERATED.test(path))
           .toSorted(([a], [b]) => compare(a, b)),
       );

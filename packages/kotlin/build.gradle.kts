@@ -27,7 +27,7 @@ android {
     sourceSets {
         getByName("main") {
             // `node tools/build.ts mobile android` writes `libconvex_embedded_host.so` per ABI.
-            jniLibs.directories.add("../embedded/native/android")
+            jniLibs.directories.add("../platforms/react-native/native/android")
         }
     }
 

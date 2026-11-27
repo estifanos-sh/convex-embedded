@@ -7,7 +7,7 @@
   },
   "include": [
     "packages/embedded/src",
-    "packages/embedded/specs",
+    "packages/platforms/react-native/specs",
     "packages/embedded/bench",
     "crates/**/*.rs",
     "docs/spec/**/*.md",

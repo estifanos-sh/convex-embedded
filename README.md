@@ -14,7 +14,15 @@ worker thread, in React Native, and in the Swift and Kotlin clients for iOS and 
 npm install @estifanos-sh/convex-embedded convex
 ```
 
-`convex` 1.49 or newer and Node 22.12 or newer are required. The package has no root import: a
+A React Native app also adds the native module, at the same version:
+
+```sh
+npm install @estifanos-sh/convex-embedded-react-native
+```
+
+`convex` 1.49 or newer and Node 22.12 or newer are required. The Node and Bun addon and the pack
+compiler come in a platform package the install picks for its machine
+(`@estifanos-sh/convex-embedded-darwin-arm64`, `@estifanos-sh/convex-embedded-linux-x64-gnu`). The package has no root import: a
 client comes from its platform entrypoint (`/browser`, `/node`, `/bun`, `/native`), the build
 adapter from `/vite`, `/metro` or `/unplugin`.
 

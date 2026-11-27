@@ -96,7 +96,7 @@
     "**/dist/component/schema.js",
     "**/dist/component/convex.config.mjs",
     "**/dist/component/convex.config.js",
-    "**/dist/native/**/convex-embedded.node",
+    "@estifanos-sh/convex-embedded-*/convex-embedded.node",
     "**/dist/node.mjs",
     "@estifanos-sh/convex-embedded/internal/local",
     "**/bench/.out/**"

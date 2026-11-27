@@ -1,0 +1,5 @@
+{
+  "extends": "./embedded/tsconfig.json",
+  "include": ["embedded/src", "platforms/react-native/specs"],
+  "exclude": ["embedded/src/**/*.check.ts"]
+}

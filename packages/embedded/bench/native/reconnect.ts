@@ -2,7 +2,7 @@ import { ConvexClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 import type { GenericId, Value } from "convex/values";
 
-import diagnostics, { type Spec } from "../../specs/NativeConvexEmbedded";
+import diagnostics, { type Spec } from "../../../platforms/react-native/specs/NativeConvexEmbedded";
 import { ConvexEmbeddedClient } from "../../src/native/client";
 import { handle } from "../../src/client/handle";
 

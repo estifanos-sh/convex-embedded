@@ -2,7 +2,7 @@ import { makeFunctionReference } from "convex/server";
 import { embeddedSchema, pack } from "virtual:convex-embedded";
 import { embeddedIdentity } from "virtual:convex-embedded/identity";
 
-import native from "../../specs/NativeConvexEmbedded";
+import native from "../../../platforms/react-native/specs/NativeConvexEmbedded";
 import { MobileCrypto } from "../../src/native/crypto";
 import { MobileRuntime } from "../../src/native/runtime";
 import { tables } from "../../src/client/tables";

@@ -6,7 +6,7 @@ import { Decoded } from "../client/decoded";
 import type { Decoder } from "../storage/decoder";
 import type { RowShape } from "../storage/row-shape";
 import { Rows } from "../storage/rows";
-import type { Spec } from "../../specs/NativeConvexEmbedded";
+import type { Spec } from "../../../platforms/react-native/specs/NativeConvexEmbedded";
 
 /**
  * The rows and values decoded by the library and built into Hermes over JSI. Hermes makes each

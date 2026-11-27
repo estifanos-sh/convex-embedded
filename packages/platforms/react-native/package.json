@@ -1,0 +1,68 @@
+{
+  "name": "@estifanos-sh/convex-embedded-react-native",
+  "version": "0.0.19",
+  "description": "The React Native module of @estifanos-sh/convex-embedded: its iOS and Android libraries, the TurboModule and the podspec autolinking finds.",
+  "keywords": [
+    "convex",
+    "local-first",
+    "offline",
+    "react-native"
+  ],
+  "homepage": "https://github.com/estifanos-sh/convex-embedded#readme",
+  "bugs": {
+    "url": "https://github.com/estifanos-sh/convex-embedded/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/estifanos-sh/convex-embedded.git",
+    "directory": "packages/platforms/react-native"
+  },
+  "files": [
+    "native/android/arm64-v8a/libconvex_embedded_host.so",
+    "native/android/armeabi-v7a/libconvex_embedded_host.so",
+    "native/android/x86/libconvex_embedded_host.so",
+    "native/android/x86_64/libconvex_embedded_host.so",
+    "native/android/include/convex_embedded_host.h",
+    "native/apple/ConvexEmbedded.xcframework/Info.plist",
+    "native/apple/ConvexEmbedded.xcframework/ios-arm64/Headers/convex_embedded_host.h",
+    "native/apple/ConvexEmbedded.xcframework/ios-arm64/Headers/module.modulemap",
+    "native/apple/ConvexEmbedded.xcframework/ios-arm64/libconvex_embedded_host.a",
+    "native/apple/ConvexEmbedded.xcframework/ios-arm64-simulator/Headers/convex_embedded_host.h",
+    "native/apple/ConvexEmbedded.xcframework/ios-arm64-simulator/Headers/module.modulemap",
+    "native/apple/ConvexEmbedded.xcframework/ios-arm64-simulator/libconvex_embedded_host.a",
+    "icu/icu.dat",
+    "android/build.gradle",
+    "android/consumer-rules.pro",
+    "android/CMakeLists.txt",
+    "android/src/main",
+    "cpp",
+    "ios",
+    "specs",
+    "react-native.config.js",
+    "ConvexEmbeddedNative.podspec",
+    "README.md",
+    "LICENSE"
+  ],
+  "type": "module",
+  "devDependencies": {
+    "@estifanos-sh/convex-embedded": "workspace:*",
+    "react-native": "^0.88.1"
+  },
+  "peerDependencies": {
+    "@estifanos-sh/convex-embedded": "workspace:*",
+    "react-native": ">=0.81.0"
+  },
+  "codegenConfig": {
+    "name": "ConvexEmbeddedSpecs",
+    "type": "modules",
+    "jsSrcsDir": "specs",
+    "android": {
+      "javaPackageName": "dev.convex.embedded.rn"
+    },
+    "ios": {
+      "modulesProvider": {
+        "NativeConvexEmbedded": "ConvexEmbeddedProvider"
+      }
+    }
+  }
+}

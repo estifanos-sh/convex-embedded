@@ -3,7 +3,7 @@
 import PackageDescription
 
 // In a checkout `ConvexEmbedded.xcframework` links to the one `node tools/build.ts mobile ios`
-// writes under `packages/embedded/native/apple`; the released package, which
+// writes under `packages/platforms/react-native/native/apple`; the released package, which
 // `node tools/build.ts mobile ios --release <version> <dir>` writes, names it zipped by its URL
 // and checksum.
 //

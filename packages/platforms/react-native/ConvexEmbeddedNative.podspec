@@ -29,7 +29,7 @@ Pod::Spec.new do |s|
   s.private_header_files = "cpp/**/*.{h,hpp}", "ios/**/*.h"
   # Convex's ICU data (`node tools/build.ts icu`), which the core places from the application
   # bundle into the app's support files once.
-  s.resources = "dist/icu/icu.dat"
+  s.resources = "icu/icu.dat"
   s.vendored_frameworks = "native/apple/ConvexEmbedded.xcframework"
   # The xcframework's only simulator slice is arm64, so a simulator build that also builds
   # x86_64 (a Release build builds every architecture) has no module to compile against.
