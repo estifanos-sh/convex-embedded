@@ -90,7 +90,8 @@ impl Containers {
     /// which its rank takes from now on. The chain digests the frame, whose rows spell the edits
     /// the record's write authored and folded, so the write folded it at a zero chain: a framed
     /// record folds again from the head, in rank order with the records that read what it read,
-    /// and the floors it left rank at the chain.
+    /// and the floors it left rank at the chain. A text's fold and its marks' keep no floor and
+    /// read no rank, so a record that edits only those folds alike at any chain and stands.
     pub fn chained(&mut self, counter: i64, chain: [u8; CHAIN]) -> Result<(), StorageError> {
         let Some(record) = self.records.get_mut(&counter) else {
             return Ok(());
@@ -104,13 +105,24 @@ impl Containers {
         if self
             .records
             .get(&counter)
-            .and_then(|record| self.framing(record))
-            .is_some()
+            .is_some_and(|record| self.framing(record).is_some() && self.floored(record))
         {
             self.folds.items.tighten.insert(dot);
             self.fresh()?;
         }
         Ok(())
+    }
+
+    /// Whether `record` edits a container whose fold reads a framed op's rank against a floor: a
+    /// keyed container's names, a list's or a tree's items (docs/spec/fields/merge.yaml, Last).
+    fn floored(&self, record: &Draft) -> bool {
+        record.edits.iter().any(|edited| {
+            self.addresses
+                .iter()
+                .position(|held| *held == edited.address)
+                .and_then(|at| self.contents.get(at))
+                .is_some_and(|content| !matches!(content, Content::Text | Content::Marks))
+        })
     }
 
     /// The own record `counter`'s rows as a frame of member `me` carries them.

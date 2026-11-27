@@ -416,7 +416,9 @@ Chain:
     the chain it holds through it, and ranks its own record at the chain its first send gives it.
     That chain digests the frame, whose rows spell the edits the record's write folded, so the
     write folds it at a zero chain and the first send folds it again from the head, with the
-    records that read what it read, so the floors it left rank at the chain.
+    records that read what it read, so the floors it left rank at the chain. A text's and its
+    marks' folds keep no floor and read no rank, so a record that edits only those stands as its
+    write folded it: a send folds again only what a floor of the record can meet.
   from: [Link, errors/codes.PeerRefused, principles.Authorization]
   source:
     - name: Kleppmann, Making CRDTs Byzantine Fault Tolerant (2022)
