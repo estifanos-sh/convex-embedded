@@ -488,13 +488,14 @@ impl Meter {
     }
 
     /// Holds the run to its record's replay from here on, starting with what the push spends and
-    /// holds back for the record past its handler (docs/spec/runtime/limits/transactions.yaml,
-    /// Replay): the load of the record's own call; the replay's settle, a component call starting
-    /// with a call's load free, which pays, as the call's first component call may, the component's
-    /// start, and the first push's stamp only while the device's pushes name no epoch; what settling
-    /// the record refused reads, the component loaded by then; the stamp's writes with it, and a
-    /// new replica's ancestry only while no record of it was answered; then the binding of `args`.
-    /// No call's load is held to the end: each call checks it as it starts ([`Self::called`]).
+    /// holds back for the record past its handler, each term the deployment's own
+    /// (docs/spec/runtime/limits/transactions.yaml, Replay): the call's admit, its first component
+    /// call, before any handler, which loads the component and reads the replica's admission, and
+    /// stamps the state only while the device's pushes name no epoch; the load of the record's own
+    /// call; the replay's settle and what settling the record refused reads, calls of the module the
+    /// admit loaded, so neither holds a call's load; the stamp's writes, and a new replica's
+    /// ancestry only while no record of it was answered; then the binding of `args`. No call's load
+    /// is held to the end: each call checks it as it starts ([`Self::called`]).
     pub(crate) fn replays(&mut self, args: &Value, held: Held) -> Result<(), StorageError> {
         self.replay = Some(Replay::default());
         self.runs = vec![FxHashSet::default()];
@@ -511,12 +512,10 @@ impl Meter {
             ),
             (
                 Metric::DatabaseQueries,
-                Limits::LOAD_INDEX_RANGES
-                    + Limits::CALL_INDEX_RANGES.max(
-                        Limits::START_INDEX_RANGES
-                            + stamped * Limits::STAMP_INDEX_RANGES
-                            + Limits::REPLAY_INDEX_RANGES,
-                    )
+                Limits::START_INDEX_RANGES
+                    + stamped * Limits::STAMP_INDEX_RANGES
+                    + Limits::LOAD_INDEX_RANGES
+                    + Limits::REPLAY_INDEX_RANGES
                     + Limits::SETTLE_INDEX_RANGES,
             ),
             (
@@ -618,6 +617,15 @@ impl Meter {
     /// holds a call's load free, beside what the replay is predicted to spend.
     fn guarded(&self) -> Result<(), StorageError> {
         self.reserve(&[(Metric::DatabaseQueries, Limits::CALL_INDEX_RANGES as u64)])
+    }
+
+    /// The module `name` (`module:function`, a component's too) is in, which a transaction
+    /// loads once, as the deployment's guard keys its calls (`component/meter.ts`, `guard`).
+    fn module(name: &str) -> &str {
+        match name.rsplit_once(':') {
+            Some((module, _)) => module,
+            None => name,
+        }
     }
 
     /// The index ranges loading `name`'s modules reads: its load the first time, none after.
@@ -972,11 +980,12 @@ impl Meter {
         if replaying && !component {
             self.seat()?;
         }
-        let first = self.runs.last().is_none_or(|run| !run.contains(name));
+        let module = Self::module(name);
+        let first = self.runs.last().is_none_or(|run| !run.contains(module));
         if first {
             self.guarded()?;
             if let Some(run) = self.runs.last_mut() {
-                run.insert(name.to_owned());
+                run.insert(module.to_owned());
             }
         }
         let load = Self::load(&mut self.loaded, name);

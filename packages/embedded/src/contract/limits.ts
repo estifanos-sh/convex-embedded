@@ -71,23 +71,22 @@ export const LIMITS_DECLARATION = {
   searchResults: 1024,
   searchFilters: 8,
   /**
-   * What a push holds back for each record it runs (`component/meter.ts`, `SETTLE`, `FIRST`):
-   * `settle*`, what settling a refused record reads after its run, its one component call: a new
-   * replica's ranges (3) past what a call's first component call pays once (`start*`), the rows a
-   * cloud deployment read for a replica it holds (7) and the ancestry a new replica's filing reads
-   * (2), each a component row (`componentRowBytes`), the call's load free as it starts held by
-   * what a record holds back besides, `start*` for a call's first record and the warning line for
-   * a later one (2026-11-26); `staleIndexRanges`, what a stale read of the rows a refused record's fields name
+   * What a push holds back for each record it runs (`component/meter.ts`, `SETTLE`):
+   * `settle*`, what settling a refused record reads after its run, its one component call, of the
+   * module the call's admit loaded, so it starts free: the secret, the replica's admission row and
+   * the record's receipt, each a component row (`componentRowBytes`), read by reasoning from
+   * `component/sequenced/replicas.ts` `open` (2026-11-26, not yet counted on a deployment);
+   * `staleIndexRanges`, what a stale read of the rows a refused record's fields name
    * costs the push (3 on a cloud deployment, 2026-11-25), each row read again besides as large as a
    * document may be; `callIndexRanges`, what the transaction holds free as a run's first nested
-   * call of a function starts: the most a record's first two calls' modules read together on a
+   * call of a module starts: the most a record's first two calls' modules read together on a
    * cloud deployment, its transport's 12 index ranges and the component's 5, a call of a module
    * already loaded in the transaction reading none (2026-11-25), so it holds any one call's load;
    * checked as the call starts, never held to the end. A device's run of a record it will push,
    * and of a page, checks the same.
    */
-  settleDocumentsRead: 9,
-  settleBytesRead: 2304,
+  settleDocumentsRead: 3,
+  settleBytesRead: 768,
   settleIndexRanges: 3,
   staleIndexRanges: 3,
   callIndexRanges: 17,
@@ -111,13 +110,17 @@ export const LIMITS_DECLARATION = {
    * count (`server/call.ts`, `server/mutation.ts` `replay`), which a device's meter adds to its run
    * of a record it will push, so a run the replay would carry past a Convex limit is refused on the
    * device first; each counted on a cloud deployment with `getTransactionMetrics` (2026-11-26):
-   * `start*`, what the call's first component call, a record's settle, pays once: the component's
-   * load (15) and the replica's admission (3); `stamp*`, what it pays besides on the deployment's
+   * `start*`, what the call's admit, its first component call, pays once before any record runs:
+   * the component's load (15) and the replica's admission (3), counted on a cloud deployment
+   * (2026-11-26), and the bind of a new replica that a settle read before (3, by reading);
+   * `stamp*`, what it pays besides on the deployment's
    * first push, which names no epoch since none was stamped before it: the stamp's read of each
    * table a reset clears (29), and the 3 rows it writes, its secret, epoch and contract; `replay*`,
-   * once a record: its settle after the handler, a component call under the call's load free as it
-   * starts, past `start*` its module's load and a new replica's ranges (5), the rows it reads as a
-   * refusal's does (`settle*`), the 2 it writes, its receipt and the replica's admission row with
+   * once a record: the admit's rows (the state's epochs and contract, the secret, the admission row
+   * and the ancestry its bind reads, 6) and its settle after the handler, a component call of the
+   * module the admit loaded, so it starts free and loads nothing: the secret and the admission row
+   * it reads again (3 ranges with the record's receipt; 2 documents, and a new replica's ancestry
+   * filing 2), the 2 it writes, its receipt and the replica's admission row with
    * its acknowledgement, and a new replica's ancestry besides, one row while no record of the
    * replica was answered, within the bytes, and the one job it schedules to retire the receipts
    * that acknowledgement passed (`stepArgumentBytes`); `insertBytesWritten`, the two rows each
@@ -152,13 +155,13 @@ export const LIMITS_DECLARATION = {
    * a field's reap, a pass's run), a `fieldRef` or a marker's id at most. `uploadBytesRead`: the upload row read for each file a record's run stores, which the
    * replay answers that file by (`component/uploads.ts`).
    */
-  startIndexRanges: 18,
+  startIndexRanges: 21,
   stampIndexRanges: 29,
   stampDocumentsWritten: 3,
   stampBytesWritten: 1024,
-  replayDocumentsRead: 9,
-  replayBytesRead: 2304,
-  replayIndexRanges: 5,
+  replayDocumentsRead: 10,
+  replayBytesRead: 2560,
+  replayIndexRanges: 3,
   replayDocumentsWritten: 2,
   replayBytesWritten: 4096,
   insertBytesWritten: 512,

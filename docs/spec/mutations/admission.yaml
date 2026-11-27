@@ -87,8 +87,9 @@ Resend:
 Asked:
   rule: >-
     A push may ask, before its records, the answers of the counters it heard a carrier's push
-    admitted, each named by its counter and its seed and no body, in counter order: one component
-    call answers them all from their receipts, under the replica's Bound as its records run, each
+    admitted, each named by its counter and its seed and no body, in counter order: the call's admit,
+    its one component call before its records (runtime/limits/transactions.yaml, Replay), answers
+    them all from their receipts, under the replica's Bound as its records run, each
     as Resend answers it, a seed its receipt does not hold answered `reclaimed`, a counter past the
     replica's `readyThrough` `out-of-order`; its receipt holds the seed for this. So an author pays
     for what custody pushed for it the bytes of a counter and a seed, never the record again. The

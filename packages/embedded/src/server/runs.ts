@@ -80,7 +80,10 @@ export class Runs {
   }: RunRequest): Promise<Ran> {
     const room = common.room;
     const opened: Opened = { count: 1, ...(lone === true || room === undefined ? {} : { room }) };
-    const guarded = Meter.guard(this.ctx, opened);
+    const first =
+      records[0] === undefined ? undefined : this.replaying.get(records[0].functionName);
+    const admitted = first === undefined ? [] : [first.installation.component.fields.admit];
+    const guarded = Meter.guard(this.ctx, opened, admitted);
     const meter = new Meter(this.ctx);
     const answers: Replayed[] = [];
     const pending: Pending[] = [];
@@ -97,8 +100,6 @@ export class Runs {
     };
     let ended: Ran["ended"];
     let refused: Ran["refused"];
-    const first =
-      records[0] === undefined ? undefined : this.replaying.get(records[0].functionName);
     const handed = new Map(tails.map(({ field, tail }) => [field, new Handed(tail)]));
     const read = new Map(rows.map((held) => [Runs.#key(held), held]));
     const hand = (logged: readonly { field: string; tail: Tailed }[]): void => {
@@ -182,7 +183,7 @@ export class Runs {
         marks.add("validate", validating);
         const replaying = marks.now();
         const replayed = await target.replay(
-          Transport.ctx(Meter.guard(this.ctx, opened), "public", record.functionName),
+          Transport.ctx(Meter.guard(this.ctx, opened, admitted), "public", record.functionName),
           record.functionName,
           record.args,
           {

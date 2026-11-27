@@ -47,6 +47,7 @@ import type { Carried } from "../../../../docs/spec/sync/push.yaml";
 import type { Partitioned } from "../../../../docs/spec/mutations/admission.yaml";
 import type {
   Line,
+  Replay,
   Room,
   Started,
   System,
@@ -155,7 +156,14 @@ export class Call {
         answers: request.records.map(() => Call.#unbound()),
         room: await Call.#room(this.#meter, {}, undefined, {}, 0, { bytes: 0, largest: 0 }),
       };
-    await this.#asked();
+    if (!(await this.#admit()))
+      return {
+        answers: [
+          ...(request.asked ?? []).map(() => Call.#unbound()),
+          ...request.records.map(() => Call.#unbound()),
+        ],
+        room: await Call.#room(this.#meter, {}, undefined, {}, 0, { bytes: 0, largest: 0 }),
+      };
     if (
       request.held !== undefined &&
       request.held.writer !== Hex.encode(new Uint8Array(this.#writer))
@@ -193,17 +201,24 @@ export class Call {
     return await this.#finish();
   }
 
-  /** The answers the replica asked for again, while the call's result has room for them. */
-  async #asked(): Promise<void> {
+  /**
+   * The call's admit, its first component call ({@link Replay}): whether the replica is bound, and
+   * the answers it asked for again, while the call's result has room for them.
+   */
+  async #admit(): Promise<boolean> {
     const { request } = this;
-    if (request.asked === undefined || request.asked.length === 0) return;
-    for (const told of await this.#guarded.runMutation(this.installation.component.receipts.asked, {
-      replicaId: request.replicaId,
-      ...(this.#identity === undefined ? {} : { identity: this.#identity }),
-      root: request.replicaRoot,
-      epoch: request.epoch,
-      records: request.asked,
-    })) {
+    const { bound, answers } = await this.#guarded.runMutation(
+      this.installation.component.fields.admit,
+      {
+        replicaId: request.replicaId,
+        ...(this.#identity === undefined ? {} : { identity: this.#identity }),
+        root: request.replicaRoot,
+        epoch: request.epoch,
+        records: request.asked ?? [],
+      },
+    );
+    if (!bound) return false;
+    for (const told of answers) {
       if (
         this.#answers.length > 0 &&
         this.#result.bytes + this.#result.largest > LIMITS.functionResultBytes
@@ -216,6 +231,7 @@ export class Call {
         this.#reclaimed = Math.max(this.#reclaimed ?? told.readyThrough, told.readyThrough);
       else this.#through = Math.max(this.#through, told.readyThrough);
     }
+    return true;
   }
 
   /**
@@ -249,7 +265,7 @@ export class Call {
     const rows = this.#rows(pushed);
     this.#hold = Meter.max(this.#hold, rows);
     const reserve = Meter.plus(
-      Meter.plus(at === 0 ? Meter.first(request.epoch === null) : Call.#LATER, this.#folds),
+      Meter.plus(at === 0 ? Meter.SETTLE : Call.#LATER, this.#folds),
       Meter.plus(rows, Call.#stands(pushed)),
     );
     const { args, ...rest } = pushed;
@@ -675,7 +691,7 @@ export class Call {
     const raw = recordOf(pushed.args) ?? {};
     const args = lookup ? await this.#lineages.bind(raw) : raw;
     const { admitted, ...refused } = await this.#guarded.runMutation(
-      this.installation.component.receipts.refuse,
+      this.installation.component.fields.refuse,
       {
         writer: this.#writer,
         ...(this.#identity === undefined ? {} : { identity: this.#identity }),

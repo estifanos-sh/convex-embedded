@@ -782,10 +782,12 @@ class Settled {
 /** {@link Started}: whether a push starts a record naming `fields` text fields of hosted rows, as its first. */
 class Start {
   static of(this: void, fields: number): boolean {
-    const need = [Meter.first(true), Meter.born(fields, 0, 0), Meter.record(0)].reduce(
-      (sum, usage) => sum + (usage.databaseQueries ?? 0),
-      0,
-    );
+    const need = [
+      { databaseQueries: LIMITS.startIndexRanges + LIMITS.stampIndexRanges },
+      Meter.SETTLE,
+      Meter.born(fields, 0, 0),
+      Meter.record(0),
+    ].reduce((sum, usage) => sum + (usage.databaseQueries ?? 0), 0);
     return need <= LIMITS.indexRanges;
   }
 }

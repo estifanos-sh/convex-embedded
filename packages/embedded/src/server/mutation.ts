@@ -176,7 +176,14 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Defini
         count: "replay" in transport ? 1 : 0,
         ...(room === undefined ? {} : { room }),
       };
-      const guarded = Transport.ctx(Meter.guard(ctx, opened), replayable ? "public" : "internal");
+      const guarded = Transport.ctx(
+        Meter.guard(
+          ctx,
+          opened,
+          "replay" in transport ? [installation.component.fields.admit] : [],
+        ),
+        replayable ? "public" : "internal",
+      );
       if ("join" in transport) return await run.joined(guarded, authored, transport.join, opened);
       const { name } = await guarded.meta.getFunctionMetadata();
       // A device calls only public functions, so its record names no internal one.

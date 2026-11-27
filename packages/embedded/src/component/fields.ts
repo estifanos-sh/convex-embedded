@@ -19,14 +19,19 @@ import { internal } from "./_generated/api";
 import { Pass } from "./pass";
 import { Stamp } from "./stamp";
 import {
+  admittedValidator,
   answerValidator,
   cursorValidator,
+  epochValidator,
+  errorValidator,
+  heldAnswerValidator,
   tailedValidator,
   type Committed,
 } from "./sequenced/answers";
+import { envelopeValidator } from "./sequenced/claim";
 import { Bytes } from "./sequenced/bytes";
 import { Capabilities } from "./sequenced/capabilities";
-import { Collect } from "./sequenced/collect";
+import { Collect, droppedValidator } from "./sequenced/collect";
 import { Rows } from "./sequenced/dropped";
 import { type Cut, Cuts, cutValidator } from "./sequenced/cut";
 import { Field, STATE_SCALARS } from "./sequenced/field";
@@ -87,6 +92,8 @@ import type { Capability } from "../../../../docs/spec/fields/disclosure.yaml";
 import type { Tail as TailLaw } from "../../../../docs/spec/fields/feeds.yaml";
 import type { Carried, Unhosted } from "../../../../docs/spec/fields/lineage.yaml";
 import type { Admitted, Calls, Runs } from "../../../../docs/spec/mutations/replay.yaml";
+import type { Admission, Asked } from "../../../../docs/spec/mutations/admission.yaml";
+import type { Replay, Room } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 
 const NOTHING = hashValue(Domain.PLAIN, null);
 
@@ -663,6 +670,55 @@ const logged = async (
     born: [...writing.born],
   };
 };
+
+/**
+ * {@link Admission}, {@link Asked}, {@link Replay}: a push call's first component call, before any
+ * record's handler runs: the state's epoch and stamp, the secret, the replica's admission row and
+ * its bind, read once, and the answers the call asked for again. Every settle of the call after it
+ * ({@link push}, {@link refuse}) stands on what it checked in the same transaction.
+ */
+export const admit = mutation({
+  args: {
+    replicaId: v.string(),
+    identity: v.optional(v.string()),
+    root: v.string(),
+    epoch: epochValidator,
+    records: v.array(v.object({ counter: v.number(), seed: v.string() })),
+  },
+  returns: v.object({ bound: v.boolean(), answers: v.array(answerValidator) }),
+  handler: async (ctx, args) => await Replicas.admit(ctx, args),
+});
+
+/** {@link Admitted}, {@link Collected}, {@link Room} */
+export const refuse = mutation({
+  args: {
+    writer: v.bytes(),
+    identity: v.optional(v.string()),
+    root: v.string(),
+    envelope: envelopeValidator,
+    clock: v.number(),
+    minted: v.number(),
+    chain: v.optional(v.bytes()),
+    rows: v.array(v.bytes()),
+    acked: v.number(),
+    error: errorValidator,
+    epoch: epochValidator,
+    gone: v.array(droppedValidator),
+    held: v.optional(v.array(heldAnswerValidator)),
+  },
+  returns: admittedValidator,
+  handler: async (ctx, { gone, held, ...args }) => {
+    await new Collect(ctx).start(new Pass(ctx), gone);
+    const admissions = new Admissions(ctx);
+    const replicas = await admissions.next(args);
+    const answered = replicas.answer();
+    if (answered !== undefined) return { ...answered, admitted: false };
+    const outcome = args.error.code === "EMBEDDED_REJECTED" ? "rejected" : "limitExceeded";
+    const settled = await replicas.settle(outcome, undefined, args.error, [], held);
+    await admissions.close();
+    return { ...settled, admitted: true };
+  },
+});
 
 /** {@link Admitted}, {@link Fence}, {@link Delta}, {@link Runs} */
 export const push = mutation({
