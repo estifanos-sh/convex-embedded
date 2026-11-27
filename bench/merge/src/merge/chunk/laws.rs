@@ -710,10 +710,19 @@ fn landed(long: usize, n: usize) -> Out<(u64, u64)> {
     ))
 }
 
+/// What a keystroke into a text costs: allocations, bytes and elements weighed, and the
+/// allocations of each step of `Chars::insert`, `[entries, allocations, bytes]` over the 20.
+struct KeystrokeCosts {
+    costs: [u64; 3],
+    phases: Vec<(&'static str, [u64; 3])>,
+    /// The allocations of all the keystrokes together.
+    blocks: u64,
+}
+
 /// A text `long` chars long the device installed from the deployment's chunks under the bound,
 /// or, `seeded`, holds as its seed: the mean allocations, bytes and elements weighed
 /// (`pages::weighed`) of 20 keystrokes at random places.
-fn keystrokes(long: usize, seeded: bool) -> Out<[u64; 3]> {
+fn keystrokes(long: usize, seeded: bool) -> Out<KeystrokeCosts> {
     let seed = ".".repeat(long);
     let mut field = Chars::seed(&seed).map_err(held)?;
     if !seeded {
@@ -729,6 +738,8 @@ fn keystrokes(long: usize, seeded: bool) -> Out<[u64; 3]> {
     let mut random = Random::new(37);
     let (mut blocks, mut bytes) = (0, 0);
     let weighed = sequence::chunk::pages::weighed();
+    bench_trace::phased();
+    bench_trace::phases::clear();
     for _ in 0..20 {
         let at = wide(random.below(long));
         let (usage, typed) = HEAP.measure(|| field.insert(at, "x"));
@@ -736,11 +747,16 @@ fn keystrokes(long: usize, seeded: bool) -> Out<[u64; 3]> {
         blocks += usage.blocks;
         bytes += usage.allocated;
     }
-    Ok([
-        blocks.div_ceil(20),
-        bytes.div_ceil(20),
-        (sequence::chunk::pages::weighed() - weighed).div_ceil(20),
-    ])
+    let phases = bench_trace::phases::take();
+    Ok(KeystrokeCosts {
+        costs: [
+            blocks.div_ceil(20),
+            bytes.div_ceil(20),
+            (sequence::chunk::pages::weighed() - weighed).div_ceil(20),
+        ],
+        phases,
+        blocks,
+    })
 }
 
 /// A text `long` chars long the deployment holds in chunks under the bound: the mean elements
@@ -783,6 +799,34 @@ fn keystroke_lines() -> Out<Vec<String>> {
     };
     for (name, seeded) in [("keystroke", false), ("seeded keystroke", true)] {
         let (small, large) = (keystrokes(100_000, seeded)?, keystrokes(1_000_000, seeded)?);
+        for (size, split) in [(100_000, &small.phases), (1_000_000, &large.phases)] {
+            for (phase, [entries, blocks, held]) in split {
+                println!(
+                    "{name} into {size} chars: {phase}: {} entries, {} allocations, {} bytes allocated a keystroke",
+                    entries.div_ceil(20),
+                    blocks.div_ceil(20),
+                    held.div_ceil(20),
+                );
+            }
+        }
+        let named = |costs: &KeystrokeCosts| costs.phases.iter().map(|(_, counts)| counts[1]).sum();
+        let (named_small, named_large): (u64, u64) = (named(&small), named(&large));
+        out.push(gate(
+            "20",
+            &format!("{name} steps named"),
+            "allocations",
+            sizes,
+            (named_small.div_ceil(20), named_large.div_ceil(20)),
+            &format!(
+                "named within 2 of the 20 keystrokes' {} and {}: {named_small} and {named_large}",
+                small.blocks, large.blocks
+            ),
+            small.blocks.saturating_sub(named_small) <= 2
+                && large.blocks.saturating_sub(named_large) <= 2
+                && named_small <= small.blocks
+                && named_large <= large.blocks,
+        ));
+        let (small, large) = (small.costs, large.costs);
         out.extend(flat(
             "20",
             name,

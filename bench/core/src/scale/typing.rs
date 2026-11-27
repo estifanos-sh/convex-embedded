@@ -38,6 +38,8 @@ use binding::{CallKind, CoreAnswer, CoreEffect, CoreInput};
 use value::{Object, Value};
 
 use super::device::{Driven, request};
+use bench_trace::phases;
+
 use crate::HEAP;
 
 const RUN: &str = "typing";
@@ -65,6 +67,9 @@ struct Typed {
     spared: (u64, u64),
     /// The reads, writes and scans of the keystrokes, by the keyspace each lies in.
     keyspaces: std::collections::BTreeMap<String, [u64; 3]>,
+    /// The commit's allocations by phase of the store, `[entries, allocations, bytes]` each, over
+    /// the keystrokes.
+    phases: phases::Totals,
 }
 
 /// The value the last answer handed `watch` holds.
@@ -270,6 +275,10 @@ enum Venue {
 
 /// `count` rows, every page of their list watched unless `venue` is [`Venue::Unwatched`], then
 /// `keystrokes` keystrokes into the first after one that warms its page.
+#[expect(
+    clippy::too_many_lines,
+    reason = "a harness: one run from open to its counts"
+)]
 fn typed(
     pack: &str,
     dir: &Path,
@@ -349,6 +358,7 @@ fn typed(
     driven.published = Some(Vec::new());
     let operations = driven.core.store_operations();
     let runs = driven.core.watch_runs();
+    phases::clear();
     let started = Instant::now();
     let (usage, typed) = HEAP.measure(|| {
         for _ in 0..keystrokes {
@@ -357,12 +367,14 @@ fn typed(
         Ok::<(), String>(())
     });
     let micros = started.elapsed().as_micros();
+    let phases = phases::take();
     typed?;
     let published = driven.published.take().unwrap_or_default();
     let operations = driven.core.store_operations() - operations;
     let runs = driven.core.watch_runs() - runs;
     let keyspaces = keystroked(&mut driven, &mut keystroke, keystrokes)?;
     Ok(Typed {
+        phases,
         keyspaces,
         blocks: usage.blocks,
         bytes: usage.allocated,
@@ -435,6 +447,44 @@ fn rendered(pack: &str, dir: &Path, watches: &[&str], keystrokes: u32) -> Result
     Ok(driven.core.field_renders() - renders)
 }
 
+/// The phases of the store's commit, in the order a commit enters them, the outbox's append
+/// among them; every other phase is the handler's, the rerun's or the publish's.
+const COMMIT: [&str; 15] = [
+    "commit",
+    "held",
+    "fields",
+    "fields_identity",
+    "rows",
+    "dirty",
+    "named",
+    "origin",
+    "images",
+    "hold",
+    "outbox stage",
+    "outbox piece buffer growth",
+    "outbox lay",
+    "outbox flush",
+    "outbox index",
+];
+
+/// The allocations of the phases `of` names, summed, per keystroke.
+fn phased(typed: &Typed, keystrokes: u32, of: &dyn Fn(&str) -> bool) -> u64 {
+    per(
+        typed
+            .phases
+            .iter()
+            .filter(|(phase, _)| of(phase))
+            .map(|(_, counts)| counts[1])
+            .sum(),
+        keystrokes,
+    )
+}
+
+/// The allocations of the store's commit, per keystroke.
+fn committed(typed: &Typed, keystrokes: u32) -> u64 {
+    phased(typed, keystrokes, &|phase| COMMIT.contains(&phase))
+}
+
 fn per(total: u64, keystrokes: u32) -> u64 {
     total / u64::from(keystrokes)
 }
@@ -448,6 +498,20 @@ fn report(label: &str, size: u32, typed: &Typed, keystrokes: u32) {
             per(*scans, keystrokes),
         );
     }
+    for (phase, [entries, blocks, bytes]) in &typed.phases {
+        println!(
+            "typing {size} rows, {label}: phase {phase}: {} entries, {} allocations, {} bytes per keystroke",
+            per(*entries, keystrokes),
+            per(*blocks, keystrokes),
+            per(*bytes, keystrokes),
+        );
+    }
+    println!(
+        "typing {size} rows, {label}: of {} allocations a keystroke, the store's commit {}, the other phases (handler, page reads, publish) {}, the rest in no phase",
+        per(typed.blocks, keystrokes),
+        committed(typed, keystrokes),
+        phased(typed, keystrokes, &|phase| !COMMIT.contains(&phase)),
+    );
     println!(
         "typing {size} rows, {label}: {} allocations, {} bytes, {} store operations, {} watch runs, {} publications of {} bytes, {} us per keystroke",
         per(typed.blocks, keystrokes),
@@ -523,30 +587,48 @@ fn scanned(rows: u32) -> Result<u64, String> {
 /// What `keystrokes` keystrokes into a row whose body is `size` bytes cost the outbox's appends,
 /// typed into its title when `title`: bytes read back, allocations, bytes allocated and bytes
 /// written, per keystroke.
-fn appended(size: usize, title: bool) -> Result<[u64; 4], String> {
+fn appended(size: usize, title: bool) -> Result<([u64; 4], phases::Totals), String> {
     let keystrokes = 20;
     let mut usage = None;
+    let mut split = Vec::new();
     let typed = storage::typed(size, keystrokes, title, &mut |appends| {
+        phases::clear();
         let (used, appended) = HEAP.measure(appends);
+        split = phases::take();
         usage = Some(used);
         appended
     })
     .map_err(|error| error.to_string())?;
     let usage = usage.ok_or("the probe measured nothing")?;
     let per = |total: u64| total / keystrokes as u64;
-    Ok([
-        per(typed.fetched),
-        per(usage.blocks),
-        per(usage.allocated),
-        per(typed.written),
-    ])
+    let split = split
+        .into_iter()
+        .map(|(label, counts)| (label, counts.map(per)))
+        .collect();
+    Ok((
+        [
+            per(typed.fetched),
+            per(usage.blocks),
+            per(usage.allocated),
+            per(typed.written),
+        ],
+        split,
+    ))
 }
 
 fn outboxed() -> Result<bool, String> {
     let n = 16 * 1024;
     let mut pass = true;
     for (title, shape) in [(false, "into a body"), (true, "into a title beside a body")] {
-        let (small, large) = (appended(n, title)?, appended(10 * n, title)?);
+        let ((small, small_phases), (large, large_phases)) =
+            (appended(n, title)?, appended(10 * n, title)?);
+        for (size, split) in [(n, &small_phases), (10 * n, &large_phases)] {
+            for (phase, [entries, blocks, bytes]) in split {
+                println!(
+                    "typing outbox {shape}, {size} bytes: phase {phase}: {entries} entries, {blocks} allocations, {bytes} bytes allocated per keystroke"
+                );
+            }
+        }
         println!(
             "typing outbox {shape}, {n} and {} bytes: {} and {} bytes read, {} and {} allocations, {} and {} bytes allocated, {} and {} bytes written per keystroke",
             10 * n,
@@ -576,6 +658,24 @@ fn outboxed() -> Result<bool, String> {
             small[1],
             large[1],
         );
+        if !title {
+            let held = small[2] <= 8 * n / 5 && large[2] <= 8 * n * 10 / 5;
+            println!(
+                "{}",
+                super::gate(
+                    "S9",
+                    &format!(
+                        "outbox bytes allocated per keystroke {shape} (floor 1x the body, 1.6x)"
+                    ),
+                    "bytes",
+                    (n, 10 * n),
+                    (small[2], large[2]),
+                    "<= 1.6x body",
+                    held,
+                )
+            );
+            pass &= held;
+        }
         let bytes = if title { super::flat } else { super::linear };
         pass &= bytes(
             "Typing",
@@ -637,11 +737,23 @@ fn renders(pack: &str, dir: &Path) -> Result<bool, String> {
     Ok(held)
 }
 
-/// The keystroke's operations, writes and watch runs at `n` and `10n` rows against 1.6x their floors
-/// (`arch/research-1126/floors.md`, B3 and S3). A keystroke patches a row its device already
-/// holds, so its writes' floor is a patch's 4 (the row, its dirty head, the queue's header and
-/// the field counter), not an insert's 6 (`arch/costs-1126/store.md`, S3).
-fn floors(name: &str, n: u32, keystrokes: u32, small: &Typed, large: &Typed) -> bool {
+/// The keystroke's writes and watch runs at `n` and `10n` rows against 1.6x their floors
+/// (`arch/research-1126/floors.md`, B3 and S3), and the operations of a watched page's rerun
+/// beyond the commit's: the rerun reads every row its page returns under Convex's semantics
+/// (docs/spec/queries/pagination.yaml, Reached), one index scan with the key past the pinned end,
+/// the page's 64 bodies and a result digest, a floor of 66 and 1.6x of the page and its two
+/// extra reads, and the commit's operations are held to 1.6x of its floor of 10. A keystroke
+/// patches a row its device already holds, so its writes' floor is a patch's 4 (the row, its
+/// dirty head, the queue's header and the field counter), not an insert's 6
+/// (`arch/costs-1126/store.md`, S3).
+fn floors(
+    name: &str,
+    n: u32,
+    keystrokes: u32,
+    unwatched: &[Typed],
+    small: &Typed,
+    large: &Typed,
+) -> bool {
     let writes = |typed: &Typed| {
         typed
             .keyspaces
@@ -652,14 +764,6 @@ fn floors(name: &str, n: u32, keystrokes: u32, small: &Typed, large: &Typed) -> 
     let mut pass = true;
     for (item, what, unit, ceiling, at, at_m) in [
         (
-            "B3",
-            "store operations",
-            "operations",
-            22,
-            small.operations,
-            large.operations,
-        ),
-        (
             "S3",
             "store writes",
             "writes",
@@ -668,6 +772,14 @@ fn floors(name: &str, n: u32, keystrokes: u32, small: &Typed, large: &Typed) -> 
             writes(large),
         ),
         ("B3", "watch runs", "runs", 1, small.runs, large.runs),
+        (
+            "B3",
+            "allocations",
+            "allocations",
+            1040,
+            small.blocks,
+            large.blocks,
+        ),
     ] {
         pass &= super::within(
             item,
@@ -679,11 +791,32 @@ fn floors(name: &str, n: u32, keystrokes: u32, small: &Typed, large: &Typed) -> 
             per(at_m, keystrokes),
         );
     }
+    if let [bare, bare_large] = unwatched {
+        let extra = |watched: &Typed, bare: &Typed| {
+            per(watched.operations, keystrokes).saturating_sub(per(bare.operations, keystrokes))
+        };
+        pass &= super::within(
+            "B3",
+            &format!(
+                "store operations a watched page's rerun adds per keystroke {name} (floor 66, 1.6x)"
+            ),
+            "operations",
+            u64::from(n),
+            105,
+            extra(small, bare),
+            extra(large, bare_large),
+        );
+    }
     pass
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "a harness: one run from open to its counts"
+)]
 fn gates(pack: &str, dir: &Path) -> Result<bool, String> {
     seeded(pack, dir)?;
+    bench_trace::phased();
     let ids = 10_000;
     let (few, many) = (keyed(ids)?, keyed(10 * ids)?);
     let mut pass = super::none(
@@ -715,6 +848,7 @@ fn gates(pack: &str, dir: &Path) -> Result<bool, String> {
     );
     pass &= renders(pack, dir)?;
     let (n, keystrokes) = (200, 20);
+    let mut unwatched = Vec::new();
     for size in [n, 10 * n] {
         let typed = typed(
             pack,
@@ -724,6 +858,27 @@ fn gates(pack: &str, dir: &Path) -> Result<bool, String> {
             keystrokes,
         )?;
         report("no page watched", size, &typed, keystrokes);
+        unwatched.push(typed);
+    }
+    if let [small, large] = &unwatched[..] {
+        pass &= super::within(
+            "B3",
+            "store operations of the commit per keystroke, no page watched (floor 10, 1.6x)",
+            "operations",
+            u64::from(n),
+            16,
+            per(small.operations, keystrokes),
+            per(large.operations, keystrokes),
+        );
+        pass &= super::within(
+            "S4",
+            "store commit allocations per keystroke, no page watched (floor 15, 1.6x)",
+            "allocations",
+            u64::from(n),
+            24,
+            committed(small, keystrokes),
+            committed(large, keystrokes),
+        );
     }
     let (few, many) = (
         typed(pack, &dir.join("few"), n, Venue::Online, keystrokes)?,
@@ -754,7 +909,7 @@ fn gates(pack: &str, dir: &Path) -> Result<bool, String> {
         let large = typed(pack, &dir.join("10n"), 10 * n, venue, keystrokes)?;
         report(label, n, &small, keystrokes);
         report(label, 10 * n, &large, keystrokes);
-        pass &= floors(name, n, keystrokes, &small, &large);
+        pass &= floors(name, n, keystrokes, &unwatched, &small, &large);
         for (what, unit, small, large) in [
             ("watch runs", "runs", small.runs, large.runs),
             ("allocations", "allocations", small.blocks, large.blocks),

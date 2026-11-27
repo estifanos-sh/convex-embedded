@@ -65,6 +65,7 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
 
+use remote::driver::Part;
 use remote::page::Span;
 use remote::sync::{
     FunctionResult, LogLinesMessage, ServerMessage, StateModification, StateVersion, SyncClient,
@@ -2409,13 +2410,19 @@ fn dispatches(dir: &Path) -> Result<bool, String> {
     Ok(held)
 }
 
-/// The gates of followed fields: a frame's cost beside what the replica holds otherwise.
-fn followed(dir: &Path) -> Result<bool, String> {
-    let n = 100;
-    let mut held = watched(dir)?;
-    held &= residents(dir)?;
+/// The gates of the turn that settles one push while `n` other fields are followed, and its
+/// allocations by phase.
+fn drained(dir: &Path, n: usize) -> Result<bool, String> {
+    let mut held = true;
     let at = |count: u64| as_i64(usize::try_from(count).unwrap_or(usize::MAX));
-    let (small, large) = (settled(dir, n)?, settled(dir, 10 * n)?);
+    let ((small, small_phases), (large, large_phases)) = (settled(dir, n)?, settled(dir, 10 * n)?);
+    for (size, phases) in [(n, &small_phases), (10 * n, &large_phases)] {
+        for (phase, [entries, blocks, bytes]) in phases {
+            println!(
+                "drain-fields {size} fields: phase {phase}: {entries} entries, {blocks} allocations, {bytes} bytes allocated"
+            );
+        }
+    }
     held &= report(
         "drain-fields: a settled push",
         "allocations",
@@ -2425,6 +2432,30 @@ fn followed(dir: &Path) -> Result<bool, String> {
         "<= 2x",
         large <= 2 * small.max(1),
     );
+    let held_total = small <= 48 && large <= 48;
+    println!(
+        "{}",
+        super::gate(
+            "S8",
+            "drain-fields: a settled push (floor 30, 1.6x)",
+            "allocations",
+            (n as u64, 10 * n as u64),
+            (small, large),
+            "<= 48",
+            held_total,
+        )
+    );
+    held &= held_total;
+    Ok(held)
+}
+
+/// The gates of followed fields: a frame's cost beside what the replica holds otherwise.
+fn followed(dir: &Path) -> Result<bool, String> {
+    let n = 100;
+    let mut held = watched(dir)?;
+    held &= residents(dir)?;
+    let at = |count: u64| as_i64(usize::try_from(count).unwrap_or(usize::MAX));
+    held &= drained(dir, n)?;
     let (small, large) = (rejecting(dir, 16 << 10)?, rejecting(dir, 160 << 10)?);
     held &= report(
         "push: a rejected answer's data",
@@ -2578,12 +2609,16 @@ pub fn granted(store: &EmbeddedStore, n: usize) -> Result<(), storage::StorageEr
     store.fields().grant_all(&grants)
 }
 
-fn settled(dir: &Path, n: usize) -> Result<u64, String> {
+/// The allocations of the turn that settles one push, and the allocations of its phases: the
+/// driver's dispatch of the answer, its settlement, and the store's.
+fn settled(dir: &Path, n: usize) -> Result<(u64, bench_trace::phases::Totals), String> {
+    bench_trace::phased();
     let (store, entropy) = crowded(dir, &format!("drain-{n}"), 1)?;
     granted(&store, n).map_err(|error| error.to_string())?;
     let (mut driver, socket, flight) = linked(store, entropy)?;
     let request = requested(&flight).ok_or("the driver sent no push")?;
     let text = response(request, NONE);
+    bench_trace::phases::clear();
     let (usage, ()) = HEAP.measure(|| {
         driver.input(
             value::Time::ZERO,
@@ -2593,8 +2628,9 @@ fn settled(dir: &Path, n: usize) -> Result<u64, String> {
             },
         );
     });
+    let phases = bench_trace::phases::take();
     accepted(&mut driver)?;
-    Ok(usage.blocks)
+    Ok((usage.blocks, phases))
 }
 
 fn rejecting(dir: &Path, data: usize) -> Result<u64, String> {
@@ -2953,7 +2989,7 @@ fn authenticated(dir: &Path, n: usize) -> Result<bool, String> {
     Ok(held)
 }
 
-fn resident(dir: &Path, n: usize) -> Result<i64, String> {
+fn resident(dir: &Path, n: usize) -> Result<(i64, [i64; 6]), String> {
     let (store, entropy) = store(dir, &format!("resident-{n}"))?;
     prepare(&store, &schema()).map_err(|error| error.to_string())?;
     let before = HEAP.thread().live;
@@ -2961,13 +2997,35 @@ fn resident(dir: &Path, n: usize) -> Result<i64, String> {
     deployment.drain()?;
     deployment.moved()?;
     let live = HEAP.thread().live - before;
-    Ok(live / as_i64(n))
+    let per = as_i64(n);
+    let parts = [
+        Part::Rows,
+        Part::Feeds,
+        Part::Client,
+        Part::Scope,
+        Part::Writes,
+        Part::Paged,
+    ]
+    .map(|part| {
+        let kept = HEAP.thread().live;
+        deployment.driver.shed(part);
+        (kept - HEAP.thread().live) / per
+    });
+    Ok((live / per, parts))
 }
 
 fn residents(dir: &Path) -> Result<bool, String> {
     let n = 50;
-    let (small, large) = (resident(dir, n)?, resident(dir, 10 * n)?);
-    Ok(report(
+    let ((small, few), (large, many)) = (resident(dir, n)?, resident(dir, 10 * n)?);
+    for (held, total, parts) in [(n, small, few), (10 * n, large, many)] {
+        let [rows, feeds, client, scope, writes, paged] = parts;
+        println!(
+            "H4 at {held}: {total} B an entry: rows lane {rows} B, feeds {feeds} B, sync client {client} B, scope {scope} B, write queue {writes} B, paged {paged} B, the rest (the store's page records and the deployment's rows) {} B",
+            total - parts.iter().sum::<i64>()
+        );
+    }
+    let rest = |total: i64, parts: [i64; 6]| total - parts.iter().sum::<i64>();
+    let mut held = report(
         "held subscriptions: resident",
         "live bytes an entry",
         n,
@@ -2975,7 +3033,26 @@ fn residents(dir: &Path) -> Result<bool, String> {
         large,
         "<= 2x",
         large <= 2 * small.max(1),
-    ))
+    );
+    held &= report(
+        "held subscription resident (P3 floor 1.2 KB, 1.6x)",
+        "live bytes an entry",
+        n,
+        small,
+        large,
+        "<= 1920",
+        small <= 1920 && large <= 1920,
+    );
+    held &= report(
+        "held subscription resident outside the driver's parts",
+        "live bytes an entry",
+        n,
+        rest(small, few),
+        rest(large, many),
+        "<= 2x",
+        rest(large, many) <= 2 * rest(small, few).max(1),
+    );
+    Ok(held)
 }
 
 fn held(dir: &Path) -> Result<bool, String> {

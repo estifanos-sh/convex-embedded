@@ -347,6 +347,8 @@ impl Outbox {
     /// its query. A watch of the core's own settles its call with its first answer instead
     /// (docs/spec/queries/watches.yaml, Shared).
     pub(crate) fn publish(&mut self, watch: u32, at: i64, answer: Option<CoreAnswer>) {
+        #[cfg(feature = "counters")]
+        let _phase = storage::Phase::enter("publish");
         let answer = if let Some(answer) = answer {
             let Some(Waiting::Publish { answer, .. }) =
                 self.sealer.deliver(Waiting::Publish { watch, at, answer })

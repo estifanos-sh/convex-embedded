@@ -39,7 +39,7 @@ use super::world::{Out, writer};
 
 /// The fold counters a landing's `cost` carries, as the oracle's race names them; a placement's
 /// carries the last three.
-const FOLDS: [&str; 12] = [
+const FOLDS: [&str; 13] = [
     "changed",
     "resets",
     "walked",
@@ -52,13 +52,15 @@ const FOLDS: [&str; 12] = [
     "records",
     "rebuilt",
     "tightened",
+    "named",
 ];
 
 /// The fold counters a placement's `cost` carries, by the names the race reads them under.
-const PLACED: [(&str, &str); 3] = [
+const PLACED: [(&str, &str); 4] = [
     ("records", "placedRecords"),
     ("rebuilt", "placedRebuilt"),
     ("tightened", "placedTightened"),
+    ("named", "placedNamed"),
 ];
 
 /// One field's session: its kind, whether its items move, each member and its writer, the
@@ -300,7 +302,10 @@ impl Session {
         Ok(())
     }
 
-    fn write(&mut self, me: usize, ops: &[Json]) -> Out<()> {
+    /// Writes `ops` as member `me`; answers the allocations and bytes the field's own write took,
+    /// the floor a peer's placement of the same write is held to (arch/research-1126/floors.md, H1
+    /// and H2).
+    fn write(&mut self, me: usize, ops: &[Json]) -> Out<(u64, u64)> {
         let writer = self.writer(me)?;
         let view = {
             let member = self.members.get_mut(me).ok_or("a member")?;
@@ -311,9 +316,12 @@ impl Session {
         let stamp = member.stamp + 1;
         member.field.frame_as(PRINCIPAL, Some(writer), stamp);
         let version = member.field.sequence();
-        let counter = member
-            .field
-            .write(&written, version, 0, Mutation::default())
+        let (usage, counter) = bench_trace::HEAP.measure(|| {
+            member
+                .field
+                .write(&written, version, 0, Mutation::default())
+        });
+        let counter = counter
             .map_err(held)?
             .ok_or("a write that wrote no record")?;
         member.stamp = stamp;
@@ -333,7 +341,7 @@ impl Session {
             rows,
             seen,
         });
-        Ok(())
+        Ok((usage.blocks, usage.allocated))
     }
 
     fn deliver(&mut self, me: usize, author: usize) -> Out<()> {
@@ -432,8 +440,10 @@ impl Session {
         let (refusing, folding): (Vec<Pushed>, Vec<Pushed>) = batch
             .into_iter()
             .partition(|pushed| refuse.contains(&(pushed.author, pushed.seq)));
+        let indexed = self.indexed.len();
         self.indexed
             .extend(folding.iter().map(|pushed| pushed.author));
+        let named = (self.indexed.len() - indexed) as u64;
         let folding: Vec<&Pushed> = folding.iter().collect();
         let refusing: Vec<&Pushed> = refusing.iter().collect();
         let released = land(
@@ -456,6 +466,7 @@ impl Session {
             ("diverged", released.diverged),
             ("entriesApart", released.entries_apart),
             ("decoded", released.decoded),
+            ("namings", named),
         ] {
             cost.insert(name.to_owned(), json!(count));
         }
@@ -480,6 +491,7 @@ impl Session {
                 folds.records,
                 folds.rebuilt,
                 folds.tightened,
+                folds.named,
             ]) {
                 *sum += each;
             }
@@ -556,8 +568,12 @@ fn take(
     let (changed, cost, parts): (Vec<usize>, _, _) = match op[0].as_str() {
         Some("write") => {
             let me = at(2)?;
-            session.write(me, op[3].as_array().ok_or("a write's ops")?)?;
-            (vec![me], None, false)
+            let (blocks, bytes) = session.write(me, op[3].as_array().ok_or("a write's ops")?)?;
+            let mut cost = Map::new();
+            cost.insert("localWrites".to_owned(), json!(1));
+            cost.insert("localBytes".to_owned(), json!(bytes));
+            cost.insert("localBlocks".to_owned(), json!(blocks));
+            (vec![me], Some(Json::Object(cost)), false)
         }
         Some("deliver") => {
             let me = at(2)?;
@@ -568,6 +584,7 @@ fn take(
             cost.insert("placements".to_owned(), json!(1));
             cost.insert("placedBytes".to_owned(), json!(usage.allocated));
             cost.insert("placedBlocks".to_owned(), json!(usage.blocks));
+            cost.insert("placedLive".to_owned(), json!(usage.live));
             for ((name, after), before) in FOLDS.iter().zip(session.folds()?).zip(before) {
                 if let Some((_, placed)) = PLACED.iter().find(|(each, _)| each == name) {
                     cost.insert((*placed).to_owned(), json!(after - before));

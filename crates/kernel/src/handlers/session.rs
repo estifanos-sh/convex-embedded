@@ -582,6 +582,8 @@ impl<'a, 'e> Session<'a, 'e> {
     /// it in, which a hosted id does not spell, and what `hand` says of it. A mutation's row is
     /// written as the store read it, never built.
     fn got(&mut self, argument: &Value) -> Result<Vec<u8>, Fault> {
+        #[cfg(feature = "counters")]
+        let _phase = storage::Phase::enter("get");
         let mut handed = Buffer::default();
         let (row, table) = match self.locate(argument)? {
             Located::Row(def, local) => match self.row_of(&def, &local)? {
@@ -595,6 +597,8 @@ impl<'a, 'e> Session<'a, 'e> {
             },
             Located::Answered(row) => (Cow::Owned(row), None),
         };
+        #[cfg(feature = "counters")]
+        let _answer = storage::Phase::enter("get answer");
         let write = |out: &mut Writer| {
             out.byte(Tag::OBJECT);
             out.count(3);
@@ -744,6 +748,8 @@ impl<'a, 'e> Session<'a, 'e> {
     /// it. A mutation reads through what it staged, with every collaborative field built; a query
     /// reads the stored row's bytes, building no document.
     fn row_of(&mut self, def: &Arc<TableDef>, id: &str) -> Result<Option<Vec<u8>>, Fault> {
+        #[cfg(feature = "counters")]
+        let _phase = storage::Phase::enter("get row_of");
         if self.state.mutation {
             return self.written(def, id);
         }

@@ -243,22 +243,42 @@ impl Chars {
     /// Inserts `text` before the shown char at `at`: a record whose chars are local, anchored at
     /// the cell before them, that no pushed mutation carries.
     pub fn insert(&mut self, at: u64, text: &str) -> Result<i64, StorageError> {
+        #[cfg(feature = "counters")]
+        let started = crate::Phase::enter("insert record");
         let mut record = self.commit(0, Mutation::default());
         let counter = record.counter;
+        #[cfg(feature = "counters")]
+        drop(started);
         self.put(&mut record, at, text)?;
+        #[cfg(feature = "counters")]
+        let _records = crate::Phase::enter("insert records map");
         self.records.insert(counter, record);
         Ok(counter)
     }
 
     fn put(&mut self, record: &mut Record, at: u64, text: &str) -> Result<(), StorageError> {
+        #[cfg(feature = "counters")]
+        let locating = crate::Phase::enter("insert locate");
         let after = at.checked_sub(1).and_then(|left| self.view.shown(left));
         let items = match after {
             None => 0,
             Some(left) => self.view.locate(left)? + 1,
         };
         let index = record.chars();
+        #[cfg(feature = "counters")]
+        drop(locating);
+        #[cfg(feature = "counters")]
+        let placing = crate::Phase::enter("insert pieces");
         let handle = self.view.place_local(items, record.counter, index, text);
+        #[cfg(feature = "counters")]
+        drop(placing);
+        #[cfg(feature = "counters")]
+        let owning = crate::Phase::enter("insert owners");
         self.unsaved.owns(handle, record.counter);
+        #[cfg(feature = "counters")]
+        drop(owning);
+        #[cfg(feature = "counters")]
+        let _inserts = crate::Phase::enter("insert Vec");
         record.inserts.push(Insert {
             after,
             index,

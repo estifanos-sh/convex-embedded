@@ -60,13 +60,21 @@ impl Txn<'_> {
         }
         record.commit_seq = result.commit_seq;
         let mutation_id = mutation_id.as_str();
+        #[cfg(feature = "counters")]
+        let _origin = crate::Phase::enter("origin");
         if !self
             .driver
             .outbox_read(&mut |outbox| outbox.carrying(mutation_id))
         {
+            #[cfg(feature = "counters")]
+            let _images = crate::Phase::enter("images");
             self.driver.outbox_stage(self.carried(&record, mutation)?)?;
         }
+        #[cfg(feature = "counters")]
+        let hold = crate::Phase::enter("hold");
         self.queued_hold(&mut record)?;
+        #[cfg(feature = "counters")]
+        drop(hold);
         record.mutation_id.clear();
         let encoded = push_encode(&record);
         drop(record);

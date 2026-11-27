@@ -54,7 +54,7 @@ pub(super) const PRINCIPAL: [u8; sequence::chunk::rank::PRINCIPAL] =
 /// release, a quadratic one grows tenfold.
 const GROWTH: f64 = 1.5;
 
-const KINDS: [&str; 5] = ["set", "count", "map", "list", "tree"];
+const KINDS: [&str; 6] = ["set", "count", "map", "list", "tree", "text"];
 
 #[expect(
     clippy::needless_pass_by_value,
@@ -70,8 +70,20 @@ pub(super) fn kind_of(name: &str) -> Kind {
         "tree" => Kind::Tree(Box::new(Kind::Map(Vec::new()))),
         "map" => Kind::Map(Vec::new()),
         "set" => Kind::Set,
+        "text" => Kind::Text,
         _ => Kind::Count,
     }
+}
+
+/// A member's field of the kind `name`: a text's is the containers a peer's keystroke frame
+/// places into, which the deployment's chunks fold, not the device's own keyed chars.
+fn opened(name: &str, kind: &Kind) -> Out<Field> {
+    if name == "text" {
+        return Ok(Field::Kinds(Box::new(
+            Containers::empty(kind.clone()).map_err(held)?,
+        )));
+    }
+    Field::seed(kind, None).map_err(held)
 }
 
 /// One record on its way: the stamp it went with, the field's counter, its rows as the frame
@@ -199,6 +211,21 @@ fn items(name: &str, view: &Value) -> Vec<u32> {
 fn author(name: &str, field: &mut Field, random: &mut Random, unique: u32) -> Out<Option<i64>> {
     let view = shaped(name, &field.read().map_err(held)?);
     let written = match (name, view) {
+        ("text", Value::String(text)) => {
+            let mut chars: Vec<char> = text.chars().collect();
+            if !chars.is_empty() && random.below(5) == 0 {
+                chars.remove(random.below(chars.len()));
+            } else {
+                let typed = char::from_u32(0x1_0000 + unique).ok_or("a char")?;
+                chars.insert(random.below(chars.len() + 1), typed);
+            }
+            Value::String(chars.into_iter().collect())
+        }
+        ("text", _) => Value::String(
+            char::from_u32(0x1_0000 + unique)
+                .ok_or("a char")?
+                .to_string(),
+        ),
         ("count", Value::Float64(sum)) => {
             let delta = i64::try_from(random.below(5) + 1).unwrap_or(1);
             Value::Float64(sum + delta as f64)
@@ -595,7 +622,7 @@ fn row(name: &str, members: usize, records: usize, start: u32) -> Out<Json> {
     let kind = kind_of(name);
     let mut peers = Vec::with_capacity(members);
     for me in 0..members {
-        let mut field = Field::seed(&kind, None).map_err(held)?;
+        let mut field = opened(name, &kind)?;
         field.name(Some(u32::try_from(me).map_err(|_| "member")?));
         peers.push(Member {
             field,
@@ -1355,6 +1382,12 @@ pub(super) fn run(
                             }
                         }
                     }
+                }
+                if name == "text" && line["placeBytes/placement"].as_f64() > Some(1040.0) {
+                    wrong.push(format!(
+                        "H3: a peer's keystroke frame allocates {} bytes a placement, over 1.6 x 650",
+                        line["placeBytes/placement"]
+                    ));
                 }
                 if !wrong.is_empty() {
                     red.push(format!(

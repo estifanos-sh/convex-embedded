@@ -624,6 +624,8 @@ impl Session<'_, '_> {
 
     /// Reads the next chunk of a stream into its buffer.
     fn fetch(&mut self, stream: &mut Stream) -> Result<(), Fault> {
+        #[cfg(feature = "counters")]
+        let _phase = storage::Phase::enter("page fetch");
         if stream.system {
             return self.fetch_system(stream);
         }
@@ -633,7 +635,11 @@ impl Session<'_, '_> {
         let limit = stream.limit.unwrap_or(usize::MAX);
         let take = stream.hint.min(limit - stream.emitted).max(1);
         let plan = self.plan_of(stream, take)?;
+        #[cfg(feature = "counters")]
+        let read_phase = storage::Phase::enter("page plan read");
         let read = self.env.store.doc().plan().read(&plan);
+        #[cfg(feature = "counters")]
+        drop(read_phase);
         let mut answer = read.map_err(|error| self.unread(&stream.def, error))?;
         self.state
             .meter
@@ -675,6 +681,8 @@ impl Session<'_, '_> {
 
     /// `rows` of `def` as its handler receives them, each stored one tracked as read.
     fn read_rows(&mut self, def: &TableDef, rows: storage::Objects) -> Result<Buffer, Fault> {
+        #[cfg(feature = "counters")]
+        let _phase = storage::Phase::enter("page rows");
         for document in rows.iter().filter(|document| document.stored) {
             let id = document.id().map_err(|refusal| page_fault(&refusal))?;
             self.state.tracker.doc(&def.name, &id);
@@ -894,6 +902,8 @@ impl Session<'_, '_> {
         reason = "one pass from cursor to answer, its steps in Convex's order"
     )]
     pub(super) fn page(&mut self, argument: &Value) -> Result<Vec<u8>, Fault> {
+        #[cfg(feature = "counters")]
+        let _phase = storage::Phase::enter("page");
         if self.state.spent() {
             return Err(invalid(
                 "This query function ran multiple paginated queries. Convex only supports a single paginated query in each query function.",
@@ -1039,6 +1049,8 @@ impl Session<'_, '_> {
         let read = if stream.limit == Some(0) {
             None
         } else {
+            #[cfg(feature = "counters")]
+            let _read = storage::Phase::enter("page plan read");
             let read = self.env.store.doc().plan().read(&plan);
             Some(read.map_err(|error| self.unread(&stream.def, error))?)
         };
@@ -1118,6 +1130,8 @@ impl Session<'_, '_> {
         );
         paged(self, &continue_cursor, done, Some(window));
         let split = entries(middle).map(|position| Cursor::at(&scope, position).encode());
+        #[cfg(feature = "counters")]
+        let _answer = storage::Phase::enter("page answer");
         Ok(page_answer(
             &rows,
             done,
@@ -1136,6 +1150,8 @@ impl Session<'_, '_> {
         next: Option<Vec<ColValue>>,
         fields: &[String],
     ) -> Result<Vec<ColValue>, Fault> {
+        #[cfg(feature = "counters")]
+        let _phase = storage::Phase::enter("page standing");
         // docs/spec/sync/pages.yaml, Stand
         let next = next.filter(|_| !cursor.past.is_empty());
         for hosted in cursor.past.iter().rev() {
@@ -1525,6 +1541,8 @@ impl Session<'_, '_> {
     }
 
     pub(super) fn system_get(&mut self, table: Option<&str>, id: &str) -> Result<Vec<u8>, Fault> {
+        #[cfg(feature = "counters")]
+        let _phase = storage::Phase::enter("system get");
         let named_id = value::RowId::decode(id);
         let named = table.or_else(|| named_id.and_then(value::RowId::table));
         if let Some(table) = named

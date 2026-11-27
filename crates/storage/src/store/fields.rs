@@ -338,6 +338,8 @@ impl Txn<'_> {
     }
 
     fn fields_identity(&self) -> String {
+        #[cfg(feature = "counters")]
+        let _identity = crate::Phase::enter("fields_identity");
         self.identity_key.read().as_ref().to_owned()
     }
 

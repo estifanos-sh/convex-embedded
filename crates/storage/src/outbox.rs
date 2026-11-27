@@ -1516,6 +1516,11 @@ impl<'f> Pieces<'f> {
         while !bytes.is_empty() {
             let (take, rest) = bytes.split_at((PIECE - self.buffer.len()).min(bytes.len()));
             let from = self.buffer.len();
+            #[cfg(feature = "counters")]
+            {
+                let _growth = crate::Phase::enter("outbox piece buffer growth");
+                self.buffer.reserve(take.len());
+            }
             self.buffer.extend_from_slice(take);
             work(&mut self.buffer[from..]);
             bytes = rest;
@@ -3044,6 +3049,8 @@ impl Outbox {
             return Ok(self.end);
         }
         let naming = self.naming.clone();
+        #[cfg(feature = "counters")]
+        let stage = crate::Phase::enter("outbox stage");
         let mut staged = Self::staging(frames)?;
         if let Some(batch) = &batch {
             if self.index.store != Some(batch.store) {
@@ -3063,6 +3070,8 @@ impl Outbox {
             staged.piece(Piece::Owned(packed));
             staged.taken.push(Taken::Batch(batch.sequence));
         }
+        #[cfg(feature = "counters")]
+        drop(stage);
         let file = Arc::clone(&self.files[self.current]);
         let mut writer = Writer::new(
             file.as_ref(),
@@ -3077,13 +3086,24 @@ impl Outbox {
             None => None,
         };
         let first = writer.end();
-        let laid = match staged
-            .lay(&mut writer)
-            .and_then(|laid| writer.flush().map(|()| laid))
-        {
+        #[cfg(feature = "counters")]
+        let lay = crate::Phase::enter("outbox lay");
+        let laid = match staged.lay(&mut writer) {
             Ok(laid) => laid,
             Err(error) => return Err(self.withdraw(writer.end(), error)),
         };
+        #[cfg(feature = "counters")]
+        drop(lay);
+        #[cfg(feature = "counters")]
+        let flush = crate::Phase::enter("outbox flush");
+        let laid = match writer.flush().map(|()| laid) {
+            Ok(laid) => laid,
+            Err(error) => return Err(self.withdraw(writer.end(), error)),
+        };
+        #[cfg(feature = "counters")]
+        drop(flush);
+        #[cfg(feature = "counters")]
+        let _index = crate::Phase::enter("outbox index");
         let end = writer.end();
         self.written = true;
         if let (Some(kept), Some(spot)) = (&naming, named) {

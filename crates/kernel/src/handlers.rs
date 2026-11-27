@@ -1078,6 +1078,8 @@ impl Handlers {
             },
             bounded: session.state.meter.limited(),
         };
+        #[cfg(feature = "counters")]
+        let _run = storage::Phase::enter("handler run");
         engine
             .run(&mut session, run)
             .map_err(|error| fault("EMBEDDED_INVARIANT", &error.to_string()))?;
@@ -1095,6 +1097,8 @@ impl Handlers {
         let unreached =
             store.fields().met() != met && matches!(state.finished, Some(Finished::Returned(_)));
         let reads = reads_of(&mut state, unreached);
+        #[cfg(feature = "counters")]
+        let _result = storage::Phase::enter("result check");
         let (done, value) = match state.finished.take() {
             Some(Finished::Returned(bytes)) => {
                 self.returned(store, name, bytes, false, state.meter.limited())

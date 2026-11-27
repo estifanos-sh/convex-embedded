@@ -21,6 +21,17 @@ pub const KEY: [u8; 32] = [5; 32];
 #[global_allocator]
 pub static HEAP: heap::Heap = heap::Heap::new();
 
+pub use heap::phases;
+
+/// Counts the work inside each named phase of the store, read with [`phases::take`]; the first use
+/// of its thread's tables allocates, which the caller's measures never see.
+pub fn phased() {
+    storage::PHASES.get_or_init(|| (heap::phases::enter, heap::phases::leave));
+    phases::enter("warmed");
+    phases::leave();
+    phases::clear();
+}
+
 use std::fmt::Display;
 use std::path::PathBuf;
 use std::process::ExitCode;

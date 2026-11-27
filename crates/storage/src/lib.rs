@@ -67,6 +67,34 @@ pub static COMPARED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64
 /// Every file operation the store's files took, by class, which the bench reads.
 #[cfg(feature = "counters")]
 pub static FILES: lsm::counted::Counts = lsm::counted::Counts::new();
+/// The two hooks the bench installs to count the work inside a named phase of the store: entering
+/// it and leaving it.
+#[cfg(feature = "counters")]
+pub static PHASES: std::sync::OnceLock<Hooks> = std::sync::OnceLock::new();
+/// A phase's hooks: what enters it and what leaves it.
+#[cfg(feature = "counters")]
+pub type Hooks = (fn(&'static str), fn());
+/// A named phase of the store's work, entered when built and left when dropped, for the bench alone.
+#[cfg(feature = "counters")]
+#[must_use]
+pub struct Phase;
+#[cfg(feature = "counters")]
+impl Phase {
+    pub fn enter(label: &'static str) -> Self {
+        if let Some((enter, _)) = PHASES.get() {
+            enter(label);
+        }
+        Self
+    }
+}
+#[cfg(feature = "counters")]
+impl Drop for Phase {
+    fn drop(&mut self) {
+        if let Some((_, leave)) = PHASES.get() {
+            leave();
+        }
+    }
+}
 /// The point reads and the writes `work` made, by the keyspace or table each key lies in, for the
 /// bench alone: `[reads, writes]` a label.
 #[cfg(feature = "counters")]

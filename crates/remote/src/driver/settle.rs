@@ -40,6 +40,8 @@ impl Settlement<'_> {
     /// held its answer settles as reclaimed: its outcome is not known here, and the rows the
     /// next pull carries are the deployment's.
     pub(super) fn write(&self, session: &Session) -> RemoteResult<RemoteTick> {
+        #[cfg(feature = "counters")]
+        let _settle = storage::Phase::enter("settle");
         let code = match self.answer.outcome {
             Outcome::Merge | Outcome::Head | Outcome::None => None,
             Outcome::Rejected(code) => Some(code),
@@ -83,6 +85,8 @@ impl Settlement<'_> {
                 }
             };
             uploads(queued, answer, code.is_none())?;
+            #[cfg(feature = "counters")]
+            let _store = storage::Phase::enter("store settle");
             Ok(store
                 .remote()
                 .settlement()

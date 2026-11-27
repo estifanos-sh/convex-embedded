@@ -546,11 +546,17 @@ impl Txn<'_> {
         Ok(())
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the commit's one pass, with the bench's phase guards beside it"
+    )]
     pub(super) fn commit_batch(
         &self,
         batch: WriteBatch,
         mut options: CommitOptions,
     ) -> Result<CommitResult, StorageError> {
+        #[cfg(feature = "counters")]
+        let _commit = crate::Phase::enter("commit");
         let requires_commit_ts = options.commit_ts
             || options.mutation_result_commit_ts
             || options
@@ -567,6 +573,8 @@ impl Txn<'_> {
             None
         };
         let writes = std::mem::take(&mut batch.field_writes);
+        #[cfg(feature = "counters")]
+        let held_phase = crate::Phase::enter("held");
         let (held, writes) = self.held_split(writes)?;
         let stamp = match options.push.as_ref().and_then(|push| push.framed.as_ref()) {
             Some(_) => self.session_stamp()?,
@@ -589,6 +597,10 @@ impl Txn<'_> {
                 self.held_commit(&mut batch, held, None, (None, 0), &value::Value::Null, &[])?
             }
         };
+        #[cfg(feature = "counters")]
+        drop(held_phase);
+        #[cfg(feature = "counters")]
+        let fields_phase = crate::Phase::enter("fields");
         let fresh = batch.fresh_ids.clone();
         let absent = self.fields_absent_before(&writes)?;
         let before = self.fields_held_before(&writes)?;
@@ -607,8 +619,12 @@ impl Txn<'_> {
                 None
             }
         };
+        #[cfg(feature = "counters")]
+        drop(fields_phase);
         let mut result = self.commit(batch, &options)?;
         if let (Some(mut push), Some(authored)) = (options.push.take(), authored) {
+            #[cfg(feature = "counters")]
+            let _named = crate::Phase::enter("named");
             let mut named: FxHashMap<(&str, &str), Vec<String>> = FxHashMap::default();
             for (table, row, field) in &authored.named {
                 named
@@ -698,6 +714,8 @@ impl Txn<'_> {
         mut batch: WriteBatch,
         options: &CommitOptions,
     ) -> Result<CommitResult, StorageError> {
+        #[cfg(feature = "counters")]
+        let _rows = crate::Phase::enter("rows");
         let batch = &mut batch;
         self.store().validate_batch_placement(batch, options)?;
         self.refs_note(batch)?;
@@ -758,6 +776,8 @@ impl Txn<'_> {
             })
             .collect();
         let result = self.write_commit(changed_tables, written, changes, options)?;
+        #[cfg(feature = "counters")]
+        let _dirty = crate::Phase::enter("dirty");
         if options.is_local() {
             self.write_dirty_heads_for_batch(result.commit_seq, batch, &rows)?;
         }

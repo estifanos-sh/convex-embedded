@@ -762,6 +762,8 @@ impl PushLane {
     /// not write leaves its answer at the front for the next turn, so a record the deployment
     /// answered is never sent again for want of a local write.
     pub(crate) fn settle(&mut self, session: &mut Session) -> RemoteResult<RemoteTick> {
+        #[cfg(feature = "counters")]
+        let _dispatch = storage::Phase::enter("dispatch");
         let mut tick = RemoteTick::default();
         if !self.receive(session, &mut tick)? {
             return Ok(tick);

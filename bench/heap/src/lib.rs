@@ -213,3 +213,89 @@ unsafe impl GlobalAlloc for Heap {
         unsafe { System.realloc(ptr, layout, new_size) }
     }
 }
+
+/// Heap work by named phase: a product crate built with its `counters` feature enters a phase
+/// around the code it names, and the work done inside it and not inside a phase nested in it is
+/// the phase's own.
+pub mod phases {
+    use std::cell::RefCell;
+
+    use super::THREAD;
+
+    struct Open {
+        label: &'static str,
+        start: (u64, u64),
+        inner: (u64, u64),
+    }
+
+    /// One phase's totals: `[entries, allocations, bytes]`.
+    pub type Totals = Vec<(&'static str, [u64; 3])>;
+
+    const ROOM: usize = 64;
+
+    thread_local! {
+        static OPEN: RefCell<Vec<Open>> = RefCell::new(Vec::with_capacity(ROOM));
+        static TOTALS: RefCell<Totals> = RefCell::new(Vec::with_capacity(ROOM));
+    }
+
+    fn now() -> (u64, u64) {
+        THREAD
+            .try_with(|tally| {
+                let tally = tally.get();
+                (tally.blocks, tally.allocated)
+            })
+            .unwrap_or_default()
+    }
+
+    pub fn enter(label: &'static str) {
+        OPEN.with(|open| {
+            let mut open = open.borrow_mut();
+            open.push(Open {
+                label,
+                start: (0, 0),
+                inner: (0, 0),
+            });
+            let at = open.len() - 1;
+            open[at].start = now();
+        });
+    }
+
+    pub fn leave() {
+        let end = now();
+        OPEN.with(|open| {
+            let mut open = open.borrow_mut();
+            let Some(done) = open.pop() else {
+                return;
+            };
+            let whole = (end.0 - done.start.0, end.1 - done.start.1);
+            if let Some(parent) = open.last_mut() {
+                parent.inner = (parent.inner.0 + whole.0, parent.inner.1 + whole.1);
+            }
+            let own = [1, whole.0 - done.inner.0, whole.1 - done.inner.1];
+            TOTALS.with(|totals| {
+                let mut totals = totals.borrow_mut();
+                match totals.iter_mut().find(|(label, _)| *label == done.label) {
+                    Some((_, held)) => (0..3).for_each(|at| held[at] += own[at]),
+                    None => totals.push((done.label, own)),
+                }
+            });
+        });
+    }
+
+    /// The totals since the last `take`, in the order phases were first entered.
+    #[must_use]
+    pub fn take() -> Totals {
+        TOTALS.with(|totals| std::mem::take(&mut *totals.borrow_mut()))
+    }
+
+    /// Forgets the totals so far.
+    pub fn clear() {
+        TOTALS.with(|totals| totals.borrow_mut().clear());
+    }
+
+    /// The totals so far, kept.
+    #[must_use]
+    pub fn peek() -> Totals {
+        TOTALS.with(|totals| totals.borrow().clone())
+    }
+}

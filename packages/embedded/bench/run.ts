@@ -969,6 +969,10 @@ const heldCosts = [
   ["tightened/placement", "placedTightened", "placements", 1],
   ["bytes allocated/placement", "placedBytes", "placements", 1],
   ["blocks allocated/placement", "placedBlocks", "placements", 1],
+  ["named refolds/placement", "placedNamed", "placements", 1],
+  ["named refolds/landed", "named", "landings", 1],
+  ["bytes allocated/local write", "localBytes", "localWrites", 1],
+  ["blocks allocated/local write", "localBlocks", "localWrites", 1],
 ] as const;
 
 /** The deployment's chunk bound, `BOUND.bytes` in `packages/embedded/src/component/chunked/container.ts`:
@@ -985,6 +989,8 @@ const chunkBytes = 4096;
 const heldCeilings = [
   ["H2 bytes allocated/placement", "placedBytes", "placements", 1, 1120],
   ["H1 blocks allocated/placement", "placedBlocks", "placements", 1, 16],
+  ["H9 heap live/placement", "placedLive", "placements", 1, 1120],
+  ["H6 named refolds/naming (floor 0)", "named", "namings", 1, 0],
   ["walked/chunk", "walked", "chunks", 2, chunkBytes],
   ["decoded bytes/landed", "decoded", "landings", 1, 2 * chunkBytes],
 ] as const;
@@ -1033,7 +1039,31 @@ const costGates = (
       const unit = records === "placements" ? "per placement" : "per record";
       return { ...gate, gate: name, unit, at, atM, bound: `<= ${ceiling}`, pass };
     });
-    return [...costs, ...ceilings, ...wrongs];
+    const local = (["placedBytes", "placedBlocks"] as const).map((counter, at) => {
+      const own = ["localBytes", "localBlocks"][at] ?? "";
+      const [name, floor] = [at === 0 ? "bytes" : "blocks", 1.6];
+      const ratio = (cost: Cost): number =>
+        Math.round(
+          (per(cost, counter, "placements", 1) / Math.max(1, per(cost, own, "localWrites", 1))) *
+            100,
+        ) / 100;
+      const [x, xM] = [ratio(a), ratio(b)];
+      const pass = x <= floor && xM <= floor;
+      if (!pass)
+        red.push(
+          `held trace ${field} H1 ${name}/placement over the same write made locally: ${xM} at ${10 * n}, ${x} at ${n}`,
+        );
+      return {
+        ...gate,
+        gate: `H1 ${name}/placement over the local write`,
+        unit: "ratio",
+        at: x,
+        atM: xM,
+        bound: `<= ${floor}x`,
+        pass,
+      };
+    });
+    return [...costs, ...ceilings, ...local, ...wrongs];
   });
 
 /** Each outbox cost the port's lines carry, per call appended or per reopen: its counter over

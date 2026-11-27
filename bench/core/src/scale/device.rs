@@ -469,10 +469,37 @@ fn measured(
     name: &str,
     args: &Value,
 ) -> Result<(u64, u64), String> {
+    split(driven, kind, name, args).map(|(blocks, bytes, _)| (blocks, bytes))
+}
+
+/// [`measured`], and the allocations of the measured call by phase of the core, `[entries,
+/// allocations, bytes]` each.
+fn split(
+    driven: &mut Driven,
+    kind: CallKind,
+    name: &str,
+    args: &Value,
+) -> Result<(u64, u64, bench_trace::phases::Totals), String> {
     driven.call(kind, name, args)?;
+    bench_trace::phases::clear();
     let (usage, called) = HEAP.measure(|| driven.call(kind, name, args));
+    let phases = bench_trace::phases::take();
     called?;
-    Ok((usage.blocks, usage.allocated))
+    Ok((usage.blocks, usage.allocated, phases))
+}
+
+/// The allocations of a query that returns `null`, which every call over a core costs.
+fn empty_call(pack: &str, dir: &Path) -> Result<u64, String> {
+    let mut driven = Driven::open(pack, &dir.join("empty-call"))?;
+    let mut args = Object::new();
+    args.insert("nonce", Value::Float64(0.0));
+    measured(
+        &mut driven,
+        CallKind::Query,
+        "controls:empty",
+        &Value::Object(args),
+    )
+    .map(|(blocks, _)| blocks)
 }
 
 /// A core holding `n` pending scheduled jobs, and the id of the last.
@@ -606,13 +633,18 @@ fn page_read(pack: &str, dir: &Path, n: usize) -> Result<u64, String> {
         .ok_or_else(|| "insertIssues returned no id".to_owned())?;
     let mut args = Object::new();
     args.insert("id", issue);
-    measured(
+    let (_, bytes, phases) = split(
         &mut driven,
         CallKind::Query,
         "local/linear:get",
         &Value::Object(args),
-    )
-    .map(|(_, bytes)| bytes)
+    )?;
+    for (phase, [entries, blocks, held]) in &phases {
+        println!(
+            "page read {n} bytes: phase {phase}: {entries} entries, {blocks} allocations, {held} bytes allocated per point read"
+        );
+    }
+    Ok(bytes)
 }
 
 pub(super) fn id(note: Value) -> Value {
@@ -1294,6 +1326,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         eprintln!("usage: bench-core scale device <pack> [dir]");
         return ExitCode::FAILURE;
     };
+    bench_trace::phased();
     let dir = args.get(1).map_or_else(
         || std::env::temp_dir().join("device-scale"),
         std::path::PathBuf::from,
@@ -1321,6 +1354,17 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             u64::from(jobs),
             small,
             large,
+        );
+        let control = empty_call(pack, &dir)?;
+        println!("system get control, a query returning null: {control} allocations");
+        pass &= super::within(
+            "S15",
+            "system get less a query call's own allocations (floor 10, 1.6x)",
+            "allocations per point read",
+            u64::from(jobs),
+            16,
+            small.saturating_sub(control),
+            large.saturating_sub(control),
         );
         let (small, large) = (
             system_take(pack, &dir, jobs)?,
@@ -1427,6 +1471,20 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             small,
             large,
         );
+        let held = small <= 8 * 20_000 && large <= 8 * 200_000;
+        println!(
+            "{}",
+            super::gate(
+                "S14",
+                "point read bytes allocated (floor 5 copies of the row, 1.6x)",
+                "bytes allocated per point read",
+                (20_000, 200_000),
+                (small, large),
+                "<= 8x row",
+                held,
+            )
+        );
+        pass &= held;
         Ok(pass
             & retained_laws(pack, &dir)?
             & super::rewritten::run(pack, &dir)?
@@ -1461,6 +1519,8 @@ struct Fanned {
     bytes: u64,
     edits: u64,
     blocks: u64,
+    /// The allocations of the publish phase alone: the diff of the answer and its addressing.
+    published: u64,
 }
 
 impl Fanned {
@@ -1500,6 +1560,7 @@ fn carried(edits: &[WatchEdit], puts: &[u8]) -> u64 {
 /// Runs the core with `inputs` until it idles, counting what it published.
 fn fanned(driven: &mut Driven, mut inputs: Vec<CoreInput>) -> Result<Fanned, String> {
     let mut fanned = Fanned::default();
+    bench_trace::phases::clear();
     let (usage, ran) = HEAP.measure(|| {
         for _ in 0..10_000 {
             driven.step += 1;
@@ -1525,6 +1586,11 @@ fn fanned(driven: &mut Driven, mut inputs: Vec<CoreInput>) -> Result<Fanned, Str
     });
     ran?;
     fanned.blocks = usage.blocks;
+    fanned.published = bench_trace::phases::take()
+        .iter()
+        .filter(|(phase, _)| *phase == "publish")
+        .map(|(_, counts)| counts[1])
+        .sum();
     Ok(fanned)
 }
 
@@ -1712,6 +1778,21 @@ fn fan_laws(pack: &str, dir: &Path) -> Result<bool, String> {
         u64::from(n),
         small.publishes,
         large.publishes,
+    );
+    println!(
+        "watch fan commit {n} and {} subscribers: {} and {} allocations the mutation, commit, rerun and publish together",
+        10 * n,
+        small.blocks,
+        large.blocks,
+    );
+    pass &= super::within(
+        "B2",
+        "watch fan publish phase allocations (floor 20, 1.6x)",
+        "allocations per commit, the publish alone",
+        u64::from(n),
+        32,
+        small.published,
+        large.published,
     );
     pass &= super::flat(
         "W1",

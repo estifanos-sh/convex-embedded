@@ -154,6 +154,18 @@ fn remote_subscription_key(subscription: &RemoteSubscription) -> String {
     value::Hex::encode(&hash.finish())
 }
 
+/// The parts of the driver the bench frees one at a time to count what each holds.
+#[cfg(feature = "counters")]
+#[derive(Debug, Clone, Copy)]
+pub enum Part {
+    Rows,
+    Feeds,
+    Client,
+    Scope,
+    Writes,
+    Paged,
+}
+
 /// A host's call to the driver, answered by `Effect::Answer` under the call's id.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Command {
@@ -714,6 +726,19 @@ impl RemoteDriver {
     pub fn inflight(&self) -> (usize, usize, Option<f64>) {
         let base = &self.session.base;
         (base.inflight(), base.actions(), base.oldest())
+    }
+
+    /// Frees `part`, which the bench counts the bytes of.
+    #[cfg(feature = "counters")]
+    pub fn shed(&mut self, part: Part) {
+        match part {
+            Part::Rows => self.rows = RowsLane::default(),
+            Part::Feeds => self.pulls.feeds = feeds::Feeds::default(),
+            Part::Client => self.session.base = crate::sync::SyncClient::new(),
+            Part::Scope => self.pulls.scope = scope::Scope::default(),
+            Part::Writes => self.pulls.writes = subscription::WriteQueue::default(),
+            Part::Paged => self.pulls.paged = held::Paged::default(),
+        }
     }
 
     /// The core's stale-completion count, carried across drivers as operation ids are.

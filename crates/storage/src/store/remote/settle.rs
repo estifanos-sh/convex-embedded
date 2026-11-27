@@ -15,6 +15,8 @@ impl Txn<'_> {
         &self,
         settlement: &RemoteSettlementWrite,
     ) -> Result<RemoteSettlementWriteResult, StorageError> {
+        #[cfg(feature = "counters")]
+        let read = crate::Phase::enter("store settle read");
         let commit_seq = self.remote_push_commit_seq(settlement)?;
         if let Some(ts) = settlement.observed {
             self.commit_ts_observe(ts)?;
@@ -25,6 +27,10 @@ impl Txn<'_> {
             _ => Vec::new(),
         };
         let settling = super::super::revision::Settling::new(queued.as_ref(), left);
+        #[cfg(feature = "counters")]
+        drop(read);
+        #[cfg(feature = "counters")]
+        let apply = crate::Phase::enter("store settle apply");
         let mut projection = match &settlement.outcome {
             RemoteSettlementOutcome::Applied {
                 ids,
@@ -51,6 +57,10 @@ impl Txn<'_> {
                 projections,
             } => self.remote_push_reject(settlement, schedules, targets, projections, &settling)?,
         };
+        #[cfg(feature = "counters")]
+        drop(apply);
+        #[cfg(feature = "counters")]
+        let _revisions = crate::Phase::enter("store settle after apply");
         projection.committed.extend(self.rev_settle(
             commit_seq,
             queued.as_ref(),
