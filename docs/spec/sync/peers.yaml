@@ -693,7 +693,10 @@ Keyrings:
     the end that holds them, never merged and never replacing the log, so a value sealed under the
     other side's generation is refused `EMBEDDED_SEALED` `forged` and none of its log is kept or
     sent on. A keyring only the far end holds is not sent: a device learns a keyring's root from
-    the deployment's answer of the audience row, a stated limit.
+    the deployment's answer of the audience row, a stated limit. So an end that holds no keyring
+    relays none of its records, and a member whose every path to an author crosses one, the
+    author's frames reaching it, waits for the author's sender record by the deployment, a
+    stated limit too.
   from:
     [
       Effects,

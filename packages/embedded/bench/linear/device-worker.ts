@@ -33,6 +33,7 @@ const MESSAGES = [
   "hello",
   "frame",
   "verdict",
+  "lane",
   "note",
   "carried",
   "admitted",
@@ -40,7 +41,24 @@ const MESSAGES = [
   "leave",
   "left",
   "holds",
+  "undecided",
+  "tips",
+  "keys",
 ];
+
+/** A key's first three bytes, which name a device in the link trace. */
+function short(key: unknown): string {
+  return key instanceof Uint8Array
+    ? Array.from(key.subarray(0, 3), (b) => b.toString(16).padStart(2, "0")).join("")
+    : "-";
+}
+
+/** The keys a `browse` names, each 32 bytes in turn, by their short names. */
+function keys(bytes: Uint8Array): string {
+  const names: string[] = [];
+  for (let at = 0; at < bytes.length; at += 32) names.push(short(bytes.subarray(at, at + 32)));
+  return names.join(",");
+}
 
 /** The link messages `bytes` holds whole, each named by its tag, for the link trace. */
 function named(bytes: Uint8Array): string {
@@ -312,9 +330,15 @@ class DeviceHost implements ThreadHost {
             peered.receivedBytes += bytes.length;
           }
           const at = record(heard)?.link;
-          if (kind !== "found" && kind !== "browsed")
+          const key = record(heard)?.key;
+          const addresses = record(heard)?.addresses;
+          if (kind === "found")
             peered.trace.push(
-              `${String(kind)} ${String(at)}${kind === "received" && bytes instanceof Uint8Array ? ` ${bytes.length} ${named(bytes)}` : ""}${kind === "opened" ? ` dialed=${String(record(heard)?.dialed)}` : ""}${kind === "ended" ? ` ${String(record(heard)?.ended)}` : ""}`,
+              `found ${short(key)} ${addresses instanceof Uint8Array ? addresses.length : 0}`,
+            );
+          else if (kind !== "browsed")
+            peered.trace.push(
+              `${String(kind)} ${String(at)}${kind === "received" && bytes instanceof Uint8Array ? ` ${bytes.length} ${named(bytes)}` : ""}${kind === "opened" ? ` dialed=${String(record(heard)?.dialed)} ${short(key)}` : ""}${kind === "ended" ? ` ${String(record(heard)?.ended)}` : ""}`,
             );
           if (kind === "opened") peered.opened += 1;
           if (kind === "ended") peered.ended += 1;
@@ -324,6 +348,7 @@ class DeviceHost implements ThreadHost {
         return {
           dial: (key, addresses, relayed) => {
             peered.dials += 1;
+            peered.trace.push(`dial ${short(key)} ${addresses.length} relayed=${String(relayed)}`);
             endpoint.dial(key, addresses, relayed);
           },
           send: (link, bytes) => {
@@ -337,7 +362,10 @@ class DeviceHost implements ThreadHost {
             endpoint.closeLink(link);
           },
           refuse: (link, reason) => endpoint.refuse(link, reason),
-          browse: (add, drop) => endpoint.browse(add, drop),
+          browse: (add, drop) => {
+            peered.trace.push(`browse +${keys(add)} -${keys(drop)}`);
+            endpoint.browse(add, drop);
+          },
           close: () => endpoint.close(),
         };
       },

@@ -60,7 +60,9 @@ function code(error: unknown): string {
  * vault by the hosted id A reads back once its create settled, as a plain Convex app would use
  * the id a settled mutation returned; A's minted id never leaves A.
  *
- * 1. `link`: every session reports a link.
+ * 1. `link`: every session links both other devices. C holds no keyring, and key records cross
+ *    only a link whose two ends hold it ({@link Keyrings}), so a cut before A and B link would
+ *    leave a path through C alone, carrying A's frame and never its sender record.
  * 2. `peer`: every device's socket to the deployment is cut; A writes `operations` rows whose pay
  *    is `e.sealed`, its first sealed write, so its sender record exists on A alone. Each row is
  *    awaited until B's own run of `vaults:list` answers its plaintext: B can hold it only through
@@ -159,9 +161,11 @@ export class SealedPeerCheck {
     const linked = (session: Session): Promise<SessionState> =>
       new Promise((resolve) => {
         const now = session.state();
-        if (now.kind === "open" && now.links > 0) return resolve(now);
+        const meshed = (state: SessionState): boolean =>
+          state.kind === "open" && state.links === devices.length - 1;
+        if (meshed(now)) return resolve(now);
         const stop = session.subscribeToState((state) => {
-          if (state.kind !== "open" || state.links === 0) return;
+          if (!meshed(state)) return;
           stop();
           resolve(state);
         });

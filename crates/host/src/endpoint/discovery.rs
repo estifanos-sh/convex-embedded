@@ -28,7 +28,6 @@ use super::advertised::{SERVICE, Seen, key, record, usable};
 use super::net::ip;
 
 /// `dns_sd.h`'s flags and protocols.
-const MORE_COMING: u32 = 0x1;
 const ADD: u32 = 0x2;
 const SHARE_CONNECTION: u32 = 0x4000;
 const IPV4: u32 = 0x1;
@@ -328,9 +327,11 @@ impl Shared {
                 _ => {}
             }
         }
-        if flags & MORE_COMING == 0 {
-            self.dirty.insert(key);
-        }
+        // dns_sd.h, DNSServiceCreateConnection, "Collective kDNSServiceFlagsMoreComing flag": on a
+        // shared connection it names a result of any operation next, so one key's last address
+        // can carry it ahead of another key's reply. Every answer marks its key; the turn
+        // reports once the socket is drained.
+        self.dirty.insert(key);
     }
 
     /// Reports each key whose addresses changed: every address its instances hold, sorted.
