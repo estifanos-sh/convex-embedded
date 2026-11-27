@@ -286,15 +286,9 @@ impl Buffer {
         self.ends.push(self.bytes.len());
     }
 
-    /// The last row's bytes.
-    pub(crate) fn last(&self) -> Option<&[u8]> {
-        let end = *self.ends.last()?;
-        let start = self
-            .ends
-            .len()
-            .checked_sub(2)
-            .map_or_default(|at| self.ends[at]);
-        self.bytes.get(start..end)
+    /// The rows' bytes, end to end: a lone row's encoding.
+    pub(crate) fn bytes(self) -> Vec<u8> {
+        self.bytes
     }
 
     /// Drops the first `rows` rows.

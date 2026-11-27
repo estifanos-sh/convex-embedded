@@ -224,6 +224,8 @@ impl Core {
     }
 
     pub(super) fn maintain(&self) -> Result<Step, StorageError> {
+        #[cfg(feature = "counters")]
+        let _phase = storage::Phase::enter("store maintenance");
         let mut stepped = Ok(false);
         self.store.job(&mut |store| {
             let maintenance = store.maintenance();

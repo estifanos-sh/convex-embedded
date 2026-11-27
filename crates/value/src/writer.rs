@@ -47,6 +47,14 @@ impl<'a> Writer<'a> {
         }
     }
 
+    /// Room for at least `additional` more bytes: the buffer doubles only when that is more, so
+    /// a payload larger than what the writer holds is allocated once, at its size.
+    pub fn reserve(&mut self, additional: usize) {
+        if self.measured.is_none() {
+            self.bytes.reserve(additional);
+        }
+    }
+
     /// A writer that holds nothing and counts what it is given.
     #[must_use]
     pub fn measure() -> Self {

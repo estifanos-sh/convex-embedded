@@ -331,7 +331,11 @@ impl Watches {
                     }),
                     _ => None,
                 };
+                #[cfg(feature = "counters")]
+                let evaluating = storage::Phase::enter("watch evaluated");
                 let mut shown = self.evaluated(watch, Some((done, value, &reads)), lens);
+                #[cfg(feature = "counters")]
+                drop(evaluating);
                 let mut set = reads.set;
                 if let Err(error) = self.bound(watch, &reads.pages, &mut set, replayed) {
                     shown = hosted::Shown::Error(binding::CoreAnswer::Failed {

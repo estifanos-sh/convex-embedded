@@ -7,7 +7,7 @@ use std::fmt::Write as _;
 use std::sync::Arc;
 
 use binding::Failure;
-use runtime::{Answer, Effect, Outcome, Port, Rejected, RunId, Thrown};
+use runtime::{Answer, Answered, Effect, Outcome, Port, Rejected, RunId, Thrown};
 use storage::{
     Built, EmbeddedStore, Filing, JobCompletion, Page, RunWrite, ScheduledFunctionKind,
     ScheduledJob, StorageError, TableDef, TablePlacement,
@@ -50,6 +50,7 @@ pub(crate) struct Session<'a, 'e> {
     pub(crate) state: &'a mut State,
     pub(crate) requests: Vec<Requested>,
     answer: Vec<u8>,
+    row: Vec<u8>,
     failure: Option<Fault>,
 }
 
@@ -111,6 +112,8 @@ pub(crate) fn page_fault(refusal: &value::Refusal) -> Fault {
 enum Reply {
     Value(Value),
     Encoded(Vec<u8>),
+    /// An object's encoding and the row the engine sets on it as its `row`.
+    Row(Vec<u8>, Vec<u8>),
 }
 
 /// A write's document as it arrived: each top-level field's name and its value's bytes, nothing
@@ -257,6 +260,7 @@ impl<'a, 'e> Session<'a, 'e> {
             state,
             requests: Vec::new(),
             answer: Vec::new(),
+            row: Vec::new(),
             failure: None,
         }
     }
@@ -427,7 +431,11 @@ impl<'a, 'e> Session<'a, 'e> {
             argument
         };
         match op {
-            op::GET => return self.got(argument).map(Reply::Encoded),
+            op::GET => {
+                return self
+                    .got(argument)
+                    .map(|(answer, row)| Reply::Row(answer, row));
+            }
             op::NEXT => return self.next(argument).map(Reply::Encoded),
             op::PAGE => return self.page(argument).map(Reply::Encoded),
             _ => {}
@@ -529,11 +537,25 @@ impl<'a, 'e> Session<'a, 'e> {
         match self.op(op, &argument, document) {
             Ok(Reply::Value(value)) => {
                 self.answer = value.encode();
-                Ok(&self.answer)
+                Ok(Answered {
+                    value: &self.answer,
+                    row: None,
+                })
             }
             Ok(Reply::Encoded(answer)) => {
                 self.answer = answer;
-                Ok(&self.answer)
+                Ok(Answered {
+                    value: &self.answer,
+                    row: None,
+                })
+            }
+            Ok(Reply::Row(answer, row)) => {
+                self.answer = answer;
+                self.row = row;
+                Ok(Answered {
+                    value: &self.answer,
+                    row: Some(&self.row),
+                })
             }
             Err(failure) => Err(rejected(self.failure.insert(failure))),
         }
@@ -578,10 +600,10 @@ impl<'a, 'e> Session<'a, 'e> {
         }
     }
 
-    /// `db.get`'s answer, encoded: `{ row, table, unbuilt }`, the row, the table the core found
-    /// it in, which a hosted id does not spell, and what `hand` says of it. A mutation's row is
-    /// written as the store read it, never built.
-    fn got(&mut self, argument: &Value) -> Result<Vec<u8>, Fault> {
+    /// `db.get`'s answer, encoded: `{ table, unbuilt }`, the table the core found the row in,
+    /// which a hosted id does not spell, and what `hand` says of it, and the row the engine sets
+    /// on it as `row`, handed on as the store read it, never written again.
+    fn got(&mut self, argument: &Value) -> Result<(Vec<u8>, Vec<u8>), Fault> {
         #[cfg(feature = "counters")]
         let _phase = storage::Phase::enter("get");
         let mut handed = Buffer::default();
@@ -591,19 +613,17 @@ impl<'a, 'e> Session<'a, 'e> {
                     let end = row.len();
                     handed.replace(row, vec![end]);
                     Self::hand(&def, &mut handed)?;
-                    (Cow::Borrowed(handed.last().unwrap_or_default()), Some(def))
+                    (None, Some(def))
                 }
-                None => (Cow::Borrowed(&[Tag::NULL][..]), Some(def)),
+                None => (Some(vec![Tag::NULL]), Some(def)),
             },
-            Located::Answered(row) => (Cow::Owned(row), None),
+            Located::Answered(row) => (Some(row), None),
         };
         #[cfg(feature = "counters")]
         let _answer = storage::Phase::enter("get answer");
         let write = |out: &mut Writer| {
             out.byte(Tag::OBJECT);
-            out.count(3);
-            out.str("row");
-            out.raw(&row);
+            out.count(2);
             out.str("table");
             match &table {
                 Some(def) => {
@@ -619,7 +639,7 @@ impl<'a, 'e> Session<'a, 'e> {
         write(&mut measured);
         let mut out = Writer::with_capacity(measured.size());
         write(&mut out);
-        Ok(out.finish())
+        Ok((out.finish(), row.unwrap_or_else(|| handed.bytes())))
     }
 
     /// The row `db.get` names, or what it answers without one.
@@ -1859,6 +1879,8 @@ impl Port for Session<'_, '_> {
     }
 
     fn finish(&mut self, _run: RunId, outcome: Outcome<'_>) {
+        #[cfg(feature = "counters")]
+        let _phase = storage::Phase::enter("finish");
         self.state.finished = Some(match outcome {
             Outcome::Returned(bytes) => Finished::Returned(bytes.to_vec()),
             Outcome::Threw(thrown) => Finished::Threw(Box::new(thrown_failure(&thrown))),

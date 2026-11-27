@@ -78,7 +78,14 @@ pub enum Outcome<'a> {
 }
 
 /// What a port call answers: a value's encoding, or the `Error` the handler's call throws.
-pub type Answer<'a> = Result<&'a [u8], Rejected<'a>>;
+pub type Answer<'a> = Result<Answered<'a>, Rejected<'a>>;
+
+/// A port call's value: an encoding, and a row's encoding the engine sets on that object as its
+/// `row`, so the core hands a row on as the store read it, never written again into the value's.
+pub struct Answered<'a> {
+    pub value: &'a [u8],
+    pub row: Option<&'a [u8]>,
+}
 
 /// The core's half of the handler port, which the engine calls while a handler runs: `read`
 /// answers synchronously from the run's version, `write` stages, `effect` hands the core work

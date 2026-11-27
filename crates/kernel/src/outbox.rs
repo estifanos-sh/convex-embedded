@@ -92,7 +92,7 @@ impl Outbox {
     /// behind whatever waits.
     fn hand(&mut self, effect: &CoreEffect, client: Option<Client>, answers: bool) {
         if self.over {
-            effect.encode(&mut self.released);
+            sized(effect, &mut self.released);
             return;
         }
         let waits = match client {
@@ -104,13 +104,13 @@ impl Outbox {
             None => !self.waiting.is_empty(),
         };
         if waits {
-            effect.encode(self.waiting.entry(client).or_default());
+            sized(effect, self.waiting.entry(client).or_default());
             return;
         }
         if let Some(at) = client.and_then(|client| self.stamps.get(&client).copied()) {
             self.lead(at);
         }
-        effect.encode(&mut self.released);
+        sized(effect, &mut self.released);
     }
 
     /// Names `at` as the landing of what is released after it, unless the last `landed` did.
@@ -187,7 +187,9 @@ impl Outbox {
         if let Some(landed) = landed {
             self.lead(landed);
         }
-        self.released.raw(&waiting.finish());
+        let waited = waiting.finish();
+        self.released.reserve(waited.len());
+        self.released.raw(&waited);
         let found: Vec<u32> = self
             .found
             .iter()
@@ -198,7 +200,7 @@ impl Outbox {
             if let Some((call, answer)) = self.found.remove(&watch) {
                 self.firsts.remove(&watch);
                 self.answered.push(watch);
-                self.settle(call, answer);
+                self.delivered(call, answer);
             }
         }
     }
@@ -206,6 +208,21 @@ impl Outbox {
     /// Answers the host's call `call`. The core's own replay of an input is answered to no host:
     /// a refusal of one is traced.
     pub fn settle(&mut self, call: u32, answer: CoreAnswer) {
+        if call == REPLAYED {
+            self.delivered(call, answer);
+            return;
+        }
+        let Some(Waiting::Settle { answer, .. }) =
+            self.sealer.deliver(Waiting::Settle { call, answer })
+        else {
+            return;
+        };
+        self.delivered(call, answer);
+    }
+
+    /// Answers the host's call `call` with what the sealer already delivered: a found answer was
+    /// opened as its watch published it.
+    fn delivered(&mut self, call: u32, answer: CoreAnswer) {
         if call == REPLAYED {
             if let CoreAnswer::Failed { failure } | CoreAnswer::Threw { failure } = answer {
                 CoreEffect::Trace {
@@ -216,11 +233,6 @@ impl Outbox {
             }
             return;
         }
-        let Some(Waiting::Settle { answer, .. }) =
-            self.sealer.deliver(Waiting::Settle { call, answer })
-        else {
-            return;
-        };
         if self.tracked.remove(&call) {
             self.ended.push(call);
         }
@@ -282,7 +294,7 @@ impl Outbox {
     }
 
     pub fn effect(&mut self, effect: &CoreEffect) {
-        effect.encode(&mut self.released);
+        sized(effect, &mut self.released);
     }
 
     /// The watch owes an answer for the changes from `at` on.
@@ -350,9 +362,12 @@ impl Outbox {
         #[cfg(feature = "counters")]
         let _phase = storage::Phase::enter("publish");
         let answer = if let Some(answer) = answer {
-            let Some(Waiting::Publish { answer, .. }) =
-                self.sealer.deliver(Waiting::Publish { watch, at, answer })
-            else {
+            #[cfg(feature = "counters")]
+            let delivering = storage::Phase::enter("publish sealer deliver");
+            let delivered = self.sealer.deliver(Waiting::Publish { watch, at, answer });
+            #[cfg(feature = "counters")]
+            drop(delivering);
+            let Some(Waiting::Publish { answer, .. }) = delivered else {
                 return;
             };
             Some(answer)
@@ -626,4 +641,13 @@ impl Outbox {
     pub fn release(&mut self) -> Vec<u8> {
         std::mem::take(&mut self.released).finish()
     }
+}
+
+/// `effect` encoded onto `out`, its room reserved first: an answer larger than what `out` holds is
+/// allocated once at its size, never doubled into.
+fn sized(effect: &CoreEffect, out: &mut Writer<'static>) {
+    let mut measured = Writer::measure();
+    effect.encode(&mut measured);
+    out.reserve(measured.size());
+    effect.encode(out);
 }

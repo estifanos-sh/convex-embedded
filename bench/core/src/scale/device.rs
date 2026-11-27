@@ -285,7 +285,10 @@ impl Driven {
         for _ in 0..10_000 {
             self.step += 1;
             let reply = self.core.run(now(self.step), std::mem::take(&mut inputs));
-            if !self.read(&reply)? {
+            bench_trace::phases::enter("harness read");
+            let busy = self.read(&reply);
+            bench_trace::phases::leave();
+            if !busy? {
                 return Ok(());
             }
         }
@@ -406,9 +409,14 @@ impl Driven {
             return Ok(None);
         };
         match answer {
-            CoreAnswer::Returned { value } => Value::decode(&value)
-                .map(Some)
-                .map_err(|_| format!("{name} returned bytes that are not a value")),
+            CoreAnswer::Returned { value } => {
+                bench_trace::phases::enter("harness decode");
+                let decoded = Value::decode(&value);
+                bench_trace::phases::leave();
+                decoded
+                    .map(Some)
+                    .map_err(|_| format!("{name} returned bytes that are not a value"))
+            }
             CoreAnswer::Threw { failure } | CoreAnswer::Failed { failure } => {
                 Err(format!("{name} failed: {}", failure.message))
             }
@@ -644,6 +652,11 @@ fn page_read(pack: &str, dir: &Path, n: usize) -> Result<u64, String> {
             "page read {n} bytes: phase {phase}: {entries} entries, {blocks} allocations, {held} bytes allocated per point read"
         );
     }
+    let attributed: u64 = phases.iter().map(|(_, [_, _, held])| held).sum();
+    println!(
+        "page read {n} bytes: in no phase: {} bytes allocated per point read",
+        bytes.saturating_sub(attributed)
+    );
     Ok(bytes)
 }
 
@@ -704,7 +717,8 @@ fn actions(pack: &str, dir: &Path, n: u32) -> Result<u64, String> {
 }
 
 /// The allocations a commit of a row no hosted call names takes beyond one with nothing waiting,
-/// while `n` hosted mutations queue for a session and `n` hosted queries wait to be sent on one.
+/// while `n` hosted mutations queue for a session and `n` hosted queries wait to be sent on one;
+/// each commit's allocations printed by phase.
 fn queued(pack: &str, dir: &Path, n: u32) -> Result<u64, String> {
     let mut driven = Driven::open(pack, &dir.join(format!("queued-{n}")))?;
     driven.drive(vec![CoreInput::Connected {
@@ -729,7 +743,17 @@ fn queued(pack: &str, dir: &Path, n: u32) -> Result<u64, String> {
         .map(|_| driven.note())
         .collect::<Result<Vec<_>, _>>()?;
     commit(&mut driven)?;
-    let bare = commit(&mut driven)?;
+    let owned = |driven: &mut Driven, which: &str| -> Result<u64, String> {
+        bench_trace::phases::clear();
+        let blocks = commit(driven)?;
+        for (phase, [entries, blocks, held]) in &bench_trace::phases::take() {
+            println!(
+                "queued hosted calls {n}: phase {phase}: {entries} entries, {blocks} allocations, {held} bytes in the {which} commit"
+            );
+        }
+        Ok(blocks)
+    };
+    let bare = owned(&mut driven, "bare")?;
     let mut inputs = Vec::new();
     for (watch, note) in (1..=n).zip(notes) {
         inputs.push(CoreInput::Watch {
@@ -746,7 +770,8 @@ fn queued(pack: &str, dir: &Path, n: u32) -> Result<u64, String> {
     }
     driven.drive(inputs)?;
     driven.turn(Vec::new())?;
-    Ok(commit(&mut driven)?.saturating_sub(bare))
+    let measured = owned(&mut driven, "measured")?;
+    Ok(measured.saturating_sub(bare))
 }
 
 /// The hosted entries one turn of the running session's tick examines while `n` hosted queries

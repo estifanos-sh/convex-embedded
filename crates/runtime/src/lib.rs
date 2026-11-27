@@ -29,4 +29,4 @@ pub use engine::Engine;
 pub use error::ScriptError;
 pub use icu::DATA as ICU;
 pub use modules::{APP, ENGINE, SHIM, functions, validator};
-pub use port::{Answer, Effect, Kind, Now, Outcome, Port, Rejected, Run, RunId, Thrown};
+pub use port::{Answer, Answered, Effect, Kind, Now, Outcome, Port, Rejected, Run, RunId, Thrown};

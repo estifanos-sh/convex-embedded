@@ -543,7 +543,10 @@ impl Stub {
         match answered {
             Ok(value) => {
                 self.answer = value.encode();
-                Ok(&self.answer)
+                Ok(runtime::Answered {
+                    value: &self.answer,
+                    row: None,
+                })
             }
             Err(message) => {
                 self.failure = message;

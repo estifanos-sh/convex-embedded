@@ -9,7 +9,7 @@ use crate::ScriptError;
 use crate::budget;
 use crate::modules;
 use crate::native::{self, Natives, Text};
-use crate::port::{Effect, Kind, Now, Outcome, Port, Rejected, Run, RunId, Thrown};
+use crate::port::{Answered, Effect, Kind, Now, Outcome, Port, Rejected, Run, RunId, Thrown};
 use crate::sys::{self, JSContext, JSModuleDef, JSRuntime, JSValue};
 use crate::walk::{Builder, Encoder, Realm, Unencodable};
 
@@ -1689,7 +1689,7 @@ fn call(ctx: *mut JSContext, count: c_int, values: *mut JSValue, verb: Verb) -> 
     };
     let state = state(ctx);
     let (reject, value) = match answer {
-        Ok(bytes) => match state.builder.build(ctx, bytes, state.placeholder) {
+        Ok(answered) => match built(ctx, state, &answered) {
             Ok(value) => (false, value),
             Err(_) => (
                 true,
@@ -1729,6 +1729,40 @@ fn call(ctx: *mut JSContext, count: c_int, values: *mut JSValue, verb: Verb) -> 
         }
     });
     promise
+}
+
+/// The value `answered` encodes, its row set on it as `row`.
+fn built(
+    ctx: *mut JSContext,
+    state: &mut State,
+    answered: &Answered<'_>,
+) -> Result<JSValue, value::Refusal> {
+    let value = state
+        .builder
+        .build(ctx, answered.value, state.placeholder)?;
+    let Some(row) = answered.row else {
+        return Ok(value);
+    };
+    match state.builder.build(ctx, row, state.placeholder) {
+        Ok(row) => {
+            // SAFETY: `value` is the object this build created; the property takes `row`.
+            unsafe {
+                sys::JS_DefinePropertyValueStr(
+                    ctx,
+                    value,
+                    c"row".as_ptr(),
+                    row,
+                    sys::JS_PROP_CONFIGURABLE_WRITABLE_ENUMERABLE,
+                );
+            }
+            Ok(value)
+        }
+        Err(refusal) => {
+            // SAFETY: `value` is a value this build created and owns.
+            unsafe { sys::JS_FreeValue(ctx, value) };
+            Err(refusal)
+        }
+    }
 }
 
 unsafe extern "C" fn read(

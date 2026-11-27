@@ -257,7 +257,13 @@ impl Core {
             }
         }
         self.outbox.flush(&self.store);
+        #[cfg(feature = "counters")]
+        let released = storage::Phase::enter("reply release");
         let effects = self.outbox.release();
+        #[cfg(feature = "counters")]
+        drop(released);
+        #[cfg(feature = "counters")]
+        let _encode = storage::Phase::enter("reply encode");
         if effects.is_empty()
             && let Some(error) = self.failure.take()
         {
