@@ -34,6 +34,7 @@ fn scale(args: &[String]) -> ExitCode {
         }),
         Some("driver") => driver::run(),
         Some("counter") => counter::run(&args[1..]),
+        Some("wire") => driver::wire(),
         _ => {
             eprintln!(
                 "usage: bench-driver scale fielded | peered | fold | rich | driver | counter"

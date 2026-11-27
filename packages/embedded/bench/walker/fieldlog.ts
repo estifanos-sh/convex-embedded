@@ -308,14 +308,9 @@ export class Author {
           row: encoded.slice().buffer,
         },
       ],
-      logicalFingerprint: String(counter),
+      logicalFingerprint: new BigUint64Array([BigInt(counter)]).buffer,
       mutationTime: this.#mutationTime,
       randomSeed: `seed-${counter}`,
-      inserts: [],
-      schedules: [],
-      uploads: [],
-      files: [],
-      revisionCheckpoints: [],
     };
   }
 
@@ -853,15 +848,9 @@ export class FieldLog {
             counter: 0,
             clock: 1,
             minted: 0,
-            fields: [],
-            logicalFingerprint: "0",
+            logicalFingerprint: new ArrayBuffer(8),
             mutationTime: 1,
             randomSeed: "seed",
-            inserts: [],
-            schedules: [],
-            uploads: [],
-            files: [],
-            revisionCheckpoints: [],
           },
         ]);
         this.check(answer?.outcome === "none", `a plain record answered ${answer?.outcome}`);

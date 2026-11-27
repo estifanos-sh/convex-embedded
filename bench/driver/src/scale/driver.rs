@@ -613,6 +613,64 @@ fn carried(dir: &Path, n: usize, args: usize, row: usize) -> Result<u64, String>
     Ok(usage.allocated)
 }
 
+/// The bytes of the push frame the connecting turn sends while `n` small pushed mutations are
+/// queued, each with a 16-byte argument and inserting its own row with its merge field written,
+/// and the records it carries.
+fn wired(dir: &Path, n: usize) -> Result<(usize, usize), String> {
+    let (store, mut entropy) = store(dir, &format!("wired-{n}"))?;
+    queued(&store, n, 16, 16)?;
+    let mut driver = open(
+        store,
+        value::Entropy::new(entropy.read()),
+        Operations::default(),
+    )?;
+    let socket = reconnecting(&mut driver)?;
+    driver.input(
+        value::Time::ZERO,
+        Input::Connected {
+            socket,
+            result: Ok(()),
+        },
+    );
+    driver
+        .effects()
+        .iter()
+        .find_map(|effect| {
+            let Effect::Send { frame, .. } = effect else {
+                return None;
+            };
+            let parsed: serde_json::Value = serde_json::from_str(frame).ok()?;
+            let records = parsed["args"][0]["request"]["records"].as_array()?;
+            if n == 1 {
+                println!("driver: wire: {frame}");
+            }
+            Some((frame.len(), records.len()))
+        })
+        .ok_or_else(|| "the connecting turn sent no push".to_owned())
+}
+
+/// `bench-driver scale wire`: a push record's bytes on the wire, its frame at 1 and 11 records
+/// less the request around them.
+pub fn wire() -> ExitCode {
+    let dir = std::env::temp_dir().join(format!("remote-wire-{}", std::process::id()));
+    let ran = wired(&dir, 1).and_then(|one| Ok((one, wired(&dir, 11)?)));
+    std::fs::remove_dir_all(&dir).ok();
+    match ran {
+        Ok(((one, one_records), (many, many_records))) => {
+            let record = (many - one) / (many_records - one_records).max(1);
+            println!(
+                "driver: wire: {one} B frame for {one_records} record, {many} B for {many_records}: {record} B a record, {} B the request around them",
+                one.saturating_sub(record)
+            );
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            println!("driver: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 /// A sync timestamp as the endpoint spells it: its eight little-endian bytes in base64.
 pub fn timestamp(ts: u64) -> String {
     base64(&ts.to_le_bytes())

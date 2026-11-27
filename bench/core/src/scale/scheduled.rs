@@ -217,7 +217,10 @@ impl Played {
 
     fn answer(&mut self, record: &serde_json::Value) -> String {
         let args = record["args"].clone();
-        let schedules = record["schedules"].as_array().map_or_default(Vec::len);
+        let schedules = record["schedules"]
+            .as_u64()
+            .and_then(|count| usize::try_from(count).ok())
+            .unwrap_or(0);
         let refused = args["run"] == "refused";
         let jobs: Vec<String> = if refused {
             Vec::new()

@@ -1,5 +1,6 @@
 import { type Infer, v } from "convex/values";
 
+import { Hex } from "../lib/digest";
 import { answerValidator, epochValidator, errorValidator } from "../component/sequenced/answers";
 import type { Envelope } from "../component/sequenced/claim";
 import { readValidator } from "../component/meter";
@@ -13,7 +14,7 @@ import { pairValidator, versionValidator } from "../component/chunked/version";
 import type { Replayed as Files } from "../../../../docs/spec/files/storage.yaml";
 import type { Carried as CarriedLaw, Claim } from "../../../../docs/spec/mutations/admission.yaml";
 import type { Run, Runs } from "../../../../docs/spec/mutations/replay.yaml";
-import type { Carried, Forward as ForwardLaw } from "../../../../docs/spec/sync/push.yaml";
+import type { Carried, Forward as ForwardLaw, Sent } from "../../../../docs/spec/sync/push.yaml";
 import type { Holding, Lowered, Unlanded, Written } from "../../../../docs/spec/fields/log.yaml";
 import type { Principal } from "../../../../docs/spec/sync/auth/partitions.yaml";
 import type { Framed, Seated as SeatedLaw } from "../../../../docs/spec/mutations/nested.yaml";
@@ -144,12 +145,45 @@ export const pushedValidator = v.object({
 export type Pushed = Infer<typeof pushedValidator>;
 
 /**
+ * A record as its device sends it ({@link Sent}): a list it holds nothing in is absent, an insert's
+ * ordinal is its place, its schedules and uploads are counts, and its logical fingerprint is the
+ * fingerprint's first eight bytes.
+ */
+export const sentValidator = v.object({
+  ...pushedValidator.omit("inserts", "schedules", "uploads").fields,
+  fields: v.optional(pushedValidator.fields.fields),
+  logicalFingerprint: v.bytes(),
+  inserts: v.optional(v.array(v.object({ table: v.string(), localId: v.optional(v.string()) }))),
+  schedules: v.optional(v.number()),
+  uploads: v.optional(v.number()),
+  files: v.optional(pushedValidator.fields.files),
+  revisionCheckpoints: v.optional(pushedValidator.fields.revisionCheckpoints),
+});
+export type SentRecord = Infer<typeof sentValidator>;
+
+/** {@link Sent}: the record `sent` spells, every list it left absent empty. */
+export function decodeSent(sent: SentRecord): Pushed {
+  const ordinals = (count: number | undefined) =>
+    Array.from({ length: count ?? 0 }, (_, ordinal) => ({ ordinal }));
+  return {
+    ...sent,
+    fields: sent.fields ?? [],
+    logicalFingerprint: Hex.encode(sent.logicalFingerprint),
+    inserts: (sent.inserts ?? []).map((insert, ordinal) => ({ ordinal, ...insert })),
+    schedules: ordinals(sent.schedules),
+    uploads: ordinals(sent.uploads),
+    files: sent.files ?? [],
+    revisionCheckpoints: sent.revisionCheckpoints ?? [],
+  };
+}
+
+/**
  * A device's batch: its replica and the root that replica was first minted as, which a reclaim's
  * fresh replica keeps and every id prefix it inserts under belongs to, the newest counter whose
  * answer it holds, and its records; a device pushing another replica of its own principal's
  * records marks its batch `carried` ({@link CarriedLaw}).
  */
-export const batchValidator = v.object({
+const batchValidator = v.object({
   kind: v.literal("batch"),
   deployment: v.string(),
   epoch: epochValidator,
@@ -167,6 +201,13 @@ export const batchValidator = v.object({
   asked: v.optional(v.array(v.object({ counter: v.number(), seed: v.string() }))),
 });
 export type Batch = Infer<typeof batchValidator>;
+
+/** A batch as its device sends it, each record a {@link sentValidator}. */
+export const sentBatchValidator = v.object({
+  ...batchValidator.fields,
+  records: v.array(sentValidator),
+});
+export type SentBatch = Infer<typeof sentBatchValidator>;
 
 /** A record's answer: its settlement or refusal, and the rows it wrote as the deployment holds them. */
 export const recordAnswerValidator = v.object({

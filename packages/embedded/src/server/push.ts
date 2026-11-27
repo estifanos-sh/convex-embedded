@@ -20,8 +20,10 @@ import {
   batchAnswerValidator,
   type Forwarded,
   forwardedValidator,
-  batchValidator,
+  decodeSent,
   runtimeRequestValidator,
+  type SentBatch,
+  sentBatchValidator,
 } from "./batch";
 import type { Installation } from "./installation";
 import { assertReplicated } from "./query";
@@ -37,7 +39,7 @@ import type { Members } from "../../../../docs/spec/sync/peers.yaml";
 
 /** {@link Seeded}, {@link Begin}, {@link Forward} */
 const pushRequestValidator = v.union(
-  batchValidator,
+  sentBatchValidator,
   v.object({
     kind: v.literal("upload"),
     replicaId: v.string(),
@@ -148,7 +150,8 @@ export class Push {
   }
 
   /** {@link CarriedLaw} */
-  private async batch(ctx: Ctx, request: Batch): Promise<BatchAnswer> {
+  private async batch(ctx: Ctx, sent: SentBatch): Promise<BatchAnswer> {
+    const request: Batch = { ...sent, records: sent.records.map(decodeSent) };
     if (
       ReplicaId.decode(request.replicaId) === undefined ||
       ReplicaId.decode(request.replicaRoot) === undefined

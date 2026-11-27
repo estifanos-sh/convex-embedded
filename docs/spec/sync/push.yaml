@@ -60,6 +60,14 @@ Waiting:
     records, so the feed and the push never wait on each other.
   from: [Serial, principles.Events]
 
+Sent:
+  rule: >-
+    A record goes as what the deployment cannot derive: a list it holds nothing in is absent, an
+    insert's ordinal is its place, its schedules and uploads are counts, and its logical
+    fingerprint is the fingerprint's first eight bytes, which its claim names
+    (mutations/admission.yaml, Claim).
+  from: [Batch, principles.Cost]
+
 Stub:
   rule: >-
     A record alone past the argument bound goes as a stub (counter, clock, mutation, size), refused

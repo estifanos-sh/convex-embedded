@@ -95,14 +95,9 @@ export class ForgedCheck {
         clock: 0,
         minted: 0,
         fields: fields ?? [],
-        logicalFingerprint: "forged",
+        logicalFingerprint: new ArrayBuffer(8),
         mutationTime: Date.now(),
         randomSeed: `${run}-${counter}`,
-        inserts: [],
-        schedules: [],
-        uploads: [],
-        files: [],
-        revisionCheckpoints: [],
       }));
       const answered = (await client.mutation(push, {
         request: {

@@ -57,7 +57,9 @@ impl RuntimeWireIdentity {
 #[derive(Debug, Clone, PartialEq)]
 pub struct PushEnvelope {
     pub mutation_id: String,
-    pub logical_fingerprint: String,
+    /// The first eight bytes of the push's logical fingerprint, which its claim names
+    /// (docs/spec/sync/push.yaml, Sent).
+    pub logical_fingerprint: [u8; 8],
     pub commit_seq: i64,
     pub runtime: RuntimeWireIdentity,
     pub function: String,
@@ -130,11 +132,12 @@ impl PushEnvelope {
                 })
             })
             .collect::<RemoteResult<Vec<_>>>()?;
-        if push.logical_fingerprint.is_empty() {
-            return Err(RemoteError::protocol(
-                "push envelope names no logical fingerprint",
-            ));
-        }
+        let logical_fingerprint = push
+            .logical_fingerprint
+            .get(..16)
+            .and_then(|digits| u64::from_str_radix(digits, 16).ok())
+            .ok_or_else(|| RemoteError::protocol("push envelope names no logical fingerprint"))?
+            .to_be_bytes();
         let uploads = usize::try_from(push.uploads)
             .map_err(|_| RemoteError::protocol("push names more uploads than it can hold"))?;
         Ok(Self {
@@ -174,7 +177,7 @@ impl PushEnvelope {
                 .collect(),
             chain: None,
             mutation_id: push.mutation_id,
-            logical_fingerprint: push.logical_fingerprint,
+            logical_fingerprint,
             commit_seq: push.commit_seq,
             runtime: RuntimeWireIdentity {
                 schema_hash: push.runtime.schema_hash,
@@ -192,8 +195,9 @@ impl PushEnvelope {
     }
 
     /// The record's entry in a batch: the mutation its device ran, its dot and the row each field
-    /// it wrote logs, and what its claim names. The answer carries only the rows the deployment's
-    /// run wrote, so the entry names none.
+    /// it wrote logs, and what its claim names, each list it holds nothing in absent
+    /// (docs/spec/sync/push.yaml, Sent). The answer carries only the rows the deployment's run
+    /// wrote, so the entry names none.
     pub(crate) fn pushed(&self) -> Json<'_> {
         let mut entry = vec![("args", Json::Value(&self.args))];
         if let Some(chain) = self.chain {
@@ -202,64 +206,70 @@ impl PushEnvelope {
         entry.extend([
             ("clock", Json::Owned(count(self.clock))),
             ("counter", Json::Owned(count(self.counter))),
+        ]);
+        listed(
+            &mut entry,
+            "fields",
+            self.fields.iter().map(FieldRow::json).collect(),
+        );
+        listed(
+            &mut entry,
+            "files",
+            self.files
+                .iter()
+                .map(|file| {
+                    Json::Object(vec![
+                        ("frame", framed(&file.frame)),
+                        ("ordinal", Json::Owned(count(u64::from(file.ordinal)))),
+                        ("storageId", Json::Text(&file.storage_id)),
+                    ])
+                })
+                .collect(),
+        );
+        entry.push(("functionName", Json::Text(&self.function)));
+        listed(
+            &mut entry,
+            "held",
+            self.held.iter().map(HeldEntry::json).collect(),
+        );
+        listed(
+            &mut entry,
+            "idPaths",
+            self.id_paths.iter().map(|path| Json::Text(path)).collect(),
+        );
+        listed(
+            &mut entry,
+            "inserts",
+            self.inserts.iter().map(InsertRef::json).collect(),
+        );
+        self.named(&mut entry);
+        listed(
+            &mut entry,
+            "revisionCheckpoints",
+            self.revision_checkpoints
+                .iter()
+                .map(RevisionCheckpoint::json)
+                .collect(),
+        );
+        counted(&mut entry, "schedules", self.local_schedule_ids.len());
+        counted(&mut entry, "uploads", self.uploads);
+        Json::Object(entry)
+    }
+
+    /// The fingerprint, dot and time an entry names between its inserts and its checkpoints.
+    fn named<'a>(&'a self, entry: &mut Vec<(&'static str, Json<'a>)>) {
+        entry.extend([
             (
-                "fields",
-                Json::List(self.fields.iter().map(FieldRow::json).collect()),
+                "logicalFingerprint",
+                Json::Owned(Value::Bytes(self.logical_fingerprint.to_vec())),
             ),
-            (
-                "files",
-                Json::List(
-                    self.files
-                        .iter()
-                        .map(|file| {
-                            Json::Object(vec![
-                                ("frame", framed(&file.frame)),
-                                ("ordinal", Json::Owned(count(u64::from(file.ordinal)))),
-                                ("storageId", Json::Text(&file.storage_id)),
-                            ])
-                        })
-                        .collect(),
-                ),
-            ),
-            ("functionName", Json::Text(&self.function)),
-            (
-                "held",
-                Json::List(self.held.iter().map(HeldEntry::json).collect()),
-            ),
-            (
-                "idPaths",
-                Json::List(self.id_paths.iter().map(|path| Json::Text(path)).collect()),
-            ),
-            (
-                "inserts",
-                Json::List(
-                    self.inserts
-                        .iter()
-                        .enumerate()
-                        .map(|(at, insert)| insert.json(at))
-                        .collect(),
-                ),
-            ),
-            ("logicalFingerprint", Json::Text(&self.logical_fingerprint)),
             ("minted", Json::Owned(count(self.minted))),
             (
                 "mutationTime",
                 Json::Owned(Value::Float64(self.mutation_time_hlc)),
             ),
             ("randomSeed", Json::Text(&self.mutation_id)),
-            (
-                "revisionCheckpoints",
-                Json::List(
-                    self.revision_checkpoints
-                        .iter()
-                        .map(RevisionCheckpoint::json)
-                        .collect(),
-                ),
-            ),
-            ("schedules", ordinals(self.local_schedule_ids.len())),
-            ("uploads", ordinals(self.uploads)),
         ]);
-        Json::Object(entry)
     }
 
     /// docs/spec/mutations/admission.yaml, Asked: the record by its counter and seed, whose
@@ -298,24 +308,25 @@ impl PushEnvelope {
         entry.extend([
             ("clock", Json::Owned(count(self.clock))),
             ("counter", Json::Owned(count(self.counter))),
-            ("fields", Json::List(Vec::new())),
-            ("files", Json::List(Vec::new())),
             ("functionName", Json::Text(&self.function)),
-            ("idPaths", Json::List(Vec::new())),
-            ("inserts", Json::List(Vec::new())),
-            ("logicalFingerprint", Json::Text(&self.logical_fingerprint)),
-            ("minted", Json::Owned(count(self.minted))),
-            (
-                "mutationTime",
-                Json::Owned(Value::Float64(self.mutation_time_hlc)),
-            ),
-            ("randomSeed", Json::Text(&self.mutation_id)),
-            ("revisionCheckpoints", Json::List(Vec::new())),
-            ("schedules", Json::List(Vec::new())),
-            ("uploads", Json::List(Vec::new())),
         ]);
+        self.named(&mut entry);
         entry.push(why);
         Json::Object(entry)
+    }
+}
+
+/// `items` as the entry's `key`, absent when it holds none (docs/spec/sync/push.yaml, Sent).
+fn listed<'a>(entry: &mut Vec<(&'static str, Json<'a>)>, key: &'static str, items: Vec<Json<'a>>) {
+    if !items.is_empty() {
+        entry.push((key, Json::List(items)));
+    }
+}
+
+/// `count` as the entry's `key`, absent when it is none (docs/spec/sync/push.yaml, Sent).
+fn counted(entry: &mut Vec<(&'static str, Json<'_>)>, key: &'static str, count: usize) {
+    if count > 0 {
+        entry.push((key, Json::Owned(ordinal(count))));
     }
 }
 
@@ -506,15 +517,6 @@ impl HeldCall {
     }
 }
 
-/// One ordinal a scheduled function or upload URL its run made.
-fn ordinals<'a>(count: usize) -> Json<'a> {
-    Json::List(
-        (0..count)
-            .map(|at| Json::Object(vec![("ordinal", Json::Owned(ordinal(at)))]))
-            .collect(),
-    )
-}
-
 /// Why the deployment refused a capability (`CAPABILITY_CODES`), each `EMBEDDED_INVALID_ARGUMENT`.
 pub(crate) const CAPABILITY_REFUSALS: [&str; 2] = ["capabilityMissing", "capabilityForeign"];
 
@@ -644,10 +646,9 @@ pub struct InsertRef {
 }
 
 impl InsertRef {
-    fn json(&self, at: usize) -> Json<'_> {
+    fn json(&self) -> Json<'_> {
         Json::Object(vec![
             ("localId", Json::Text(&self.local_id)),
-            ("ordinal", Json::Owned(ordinal(at))),
             ("table", Json::Text(&self.table)),
         ])
     }
