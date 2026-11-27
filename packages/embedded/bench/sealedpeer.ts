@@ -20,6 +20,7 @@ const create = makeFunctionReference<"mutation">("vaults:create");
 const write = makeFunctionReference<"mutation">("vaults:write");
 const list = makeFunctionReference<"query">("vaults:list");
 const vaultOf = makeFunctionReference<"query">("vaults:vault");
+const named = makeFunctionReference<"query">("vaults:named");
 
 type Tokens = { access: string; refresh: string };
 type Secret = { n: number; pay: unknown };
@@ -55,7 +56,9 @@ function code(error: unknown): string {
  * The `sealedpeer` product check ({@link Sealed}, {@link Keyrings}): three devices of one Convex
  * Auth user, each with a {@link Session} open. A creates a vault and B, joined to the account by
  * A's link code, writes its first row sealed online, so both hold the vault's keyring; C signs in
- * and is never unlocked, so it is a session member outside the audience.
+ * and is never unlocked, so it is a session member outside the audience. Every device names the
+ * vault by the hosted id A reads back once its create settled, as a plain Convex app would use
+ * the id a settled mutation returned; A's minted id never leaves A.
  *
  * 1. `link`: every session reports a link.
  * 2. `peer`: every device's socket to the deployment is cut; A writes `operations` rows whose pay
@@ -134,7 +137,12 @@ export class SealedPeerCheck {
     if (outside.kind === "unlocked") failures.push("keys: c, never unlocked, reads unlocked");
 
     stage = "seed";
-    const vault = text(await bounded(`${stage}: create`, a.mutation(create, { run })));
+    await bounded(`${stage}: create`, a.mutation(create, { run }));
+    await bounded(`${stage}: create settles`, a.idle());
+    const filed = text(await hosted.query(named, { run }));
+    const read = text(await bounded(`${stage}: a reads the vault`, a.query(named, { run })));
+    if (read !== filed) failures.push(`seed: a reads the vault ${read}, the deployment ${filed}`);
+    const vault = filed;
     if (vault === undefined) throw new Error(`sealedpeer: ${failures.join("; ")}`);
     for (const device of devices)
       await bounded(
@@ -205,11 +213,23 @@ export class SealedPeerCheck {
     if (deployed.length !== operations + 1)
       failures.push(`land: the deployment holds ${deployed.length} of ${operations + 1} rows`);
     if (plain !== 0) failures.push(`land: ${plain} of the deployment's rows are not envelopes`);
-    const opened = secrets(await b.query(list, { vault })).filter(
-      (row) => owner(row)?.startsWith(run) === true,
-    ).length;
-    if (opened !== operations + 1)
-      failures.push(`land: b opens ${opened} of ${operations + 1} rows`);
+    const opens = (rows: unknown): Secret[] =>
+      secrets(rows).filter((row) => owner(row)?.startsWith(run) === true);
+    const listed = secrets(await b.query(list, { vault }));
+    const opened = opens(listed).length;
+    const missing = deployed.map((row) => row.n).filter((n) => !listed.some((row) => row.n === n));
+    const unopened = listed.filter((row) => opens([row]).length === 0).map((row) => row.n);
+    let converged = opened === operations + 1;
+    if (!converged) {
+      failures.push(
+        `land: b opens ${opened} of ${operations + 1} rows (lists ${listed.length}, lacks n ${missing.join(",")}, unopened n ${unopened.join(",")})`,
+      );
+      converged =
+        (await bounded(
+          `${stage}: b opens every row later`,
+          b.until<unknown>(list, { vault }, (rows) => opens(rows).length === operations + 1),
+        )) !== undefined;
+    }
     const peered = await Promise.all(devices.map((device) => device.peered()));
 
     for (const session of sessions) await session.close();
@@ -228,6 +248,9 @@ export class SealedPeerCheck {
       deployed: deployed.length,
       plain,
       opened,
+      missing,
+      unopened,
+      converged,
       peered,
       check: { pass: failures.length === 0, failures },
     };

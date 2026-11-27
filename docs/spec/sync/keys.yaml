@@ -560,7 +560,9 @@ Staged:
     whatever it files: a verifier rebuilds the whole list from the generation before it, the
     members the log names and those rows, then checks the same members commitment, so an omitted,
     altered or reordered row fails it, and each device reads, per re-key, its own wrap and the
-    recipients that changed. A `Key` whose recipients a device has not read whole waits for the
+    recipients that changed, but for a `Key` its own device signed, held with the recipients it
+    filed whether a read of the log answers before the append's answer or after, so their order
+    never changes what verifies. A `Key` whose recipients a device has not read whole waits for the
     read's last page, never refused for what is unread (Split), and seals nothing under the
     generation before it (fields/sealed.yaml, Pending); a deployment that serves recipients other
     than those filed makes an honest `Key` split evidence, as it can withhold one.

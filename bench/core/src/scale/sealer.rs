@@ -2167,12 +2167,22 @@ fn restarts(lines: &mut Vec<String>) -> Result<bool, String> {
         "= 1, the append answered in its round and a round late",
         sealed == 1 && sealed_late == 1,
     ));
+    lines.push(super::gate(
+        "sealer: a creator seals to its own new audience once its log is read before its root's append is answered",
+        "sealed",
+        "values",
+        (2, 2),
+        (sealed_later, sealed_later),
+        "= 1, the append answered two rounds late",
+        sealed_later == 1,
+    ));
     lines.push(format!(
         "sealer: a creator's online seal to its own new audience, its account rooted in the same session: sealed {sealed} with the append answered in its round, {sealed_late} a round late, {sealed_later} two rounds late, after its log was read"
     ));
     let held = roots == 1
         && sealed == 1
         && sealed_late == 1
+        && sealed_later == 1
         && reread
         && crashed.owed == 1
         && crashed.removes == 1

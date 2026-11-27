@@ -5216,11 +5216,18 @@ impl Keys {
             if at != ring.length() {
                 continue;
             }
-            // This device's own entry carries the recipients it filed; another's are read apart.
+            // This device's own entry carries the recipients it filed, whether its append is
+            // answered before this read or after; another's are read apart.
             let own = ring
                 .proposed
                 .iter()
                 .flat_map(|proposed| &proposed.entries)
+                .chain(
+                    self.rootings
+                        .values()
+                        .filter(|rooting| rooting.root == root)
+                        .flat_map(|rooting| &rooting.entries),
+                )
                 .find(|own| own.bytes == bytes)
                 .cloned();
             let whole = own.is_some();
