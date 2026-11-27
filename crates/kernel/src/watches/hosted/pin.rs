@@ -1,7 +1,7 @@
 //! A hosted watch's end and pins.
 
 use super::super::Watches;
-use super::super::retained::{Reading, Retained};
+use super::super::retained::{Cache, Reading, Retained, Spliced};
 use super::super::scope::Watch;
 use crate::handlers::cursor::{self, Cursor};
 use crate::handlers::registry::{self};
@@ -17,7 +17,7 @@ use super::{
 };
 
 impl Watches {
-    /// The retained result `kept` read back as the value `watch` answers, its cursor at the
+    /// The retained result `kept` read back as the answer `watch` is given, its cursor at the
     /// device's end; `None` while the store cannot read it whole yet.
     pub(super) fn copy(
         &mut self,
@@ -26,7 +26,7 @@ impl Watches {
         kept: &mut Kept,
         run: Option<&Value>,
         lens: &Lens<'_>,
-    ) -> Result<Option<Value>, StorageError> {
+    ) -> Result<Option<Cache>, StorageError> {
         let store = Arc::clone(&self.store);
         let reading = match &mut kept.reading {
             Some(reading) => reading,
@@ -52,10 +52,11 @@ impl Watches {
         match reconstructed {
             // A field the result names is held at another seq: the copy is read once it reaches it.
             Ok(None) => Ok(None),
-            Ok(Some(value)) => {
+            Ok(Some(mut spliced)) => {
                 entry.view.unresolved = None;
                 entry.view.copied = retained.copied;
-                Ok(self.end(watch, reads, value, kept.turn.is_some(), past))
+                let ended = self.end(watch, reads, &mut spliced, kept.turn.is_some(), past);
+                Ok(ended.map(|()| spliced.cache()))
             }
             // The deployment's copy cannot be read back over what the store holds: the device's
             // own run is no stand-in for it, so a connected watch loads until a copy it can read
@@ -86,17 +87,14 @@ impl Watches {
         &self,
         watch: Watch,
         reads: &Reads,
-        value: Value,
+        fields: &mut Spliced<'_>,
         taken: bool,
         past: Vec<String>,
-    ) -> Option<Value> {
+    ) -> Option<()> {
         let [read] = reads.pages.as_slice() else {
-            return reads.pages.is_empty().then_some(value);
+            return reads.pages.is_empty().then_some(());
         };
-        let Value::Object(mut fields) = value else {
-            return None;
-        };
-        if !matches!(fields.get("continueCursor"), Some(Value::String(_))) {
+        if !matches!(fields.field("continueCursor"), Some(Value::String(_))) {
             return None;
         }
         // A copy whose end row was deleted or moved is still its page
@@ -117,26 +115,26 @@ impl Watches {
             .then_some(end)
         });
         // docs/spec/queries/pagination.yaml, Cursors
-        if let Some(Value::String(split)) = fields.get("splitCursor") {
-            let inside = asked.is_none_or(|end| ends_at(&fields, read, end));
+        if let Some(Value::String(split)) = fields.field("splitCursor") {
+            let inside = asked.is_none_or(|end| ends_at(fields, read, end));
             let split = ended_at(split, read, None).filter(|_| inside);
             if split.is_none()
-                && fields.get("pageStatus").and_then(Value::as_str) == Some("SplitRequired")
+                && fields.field("pageStatus").and_then(Value::as_str) == Some("SplitRequired")
             {
                 return None;
             }
             let split = split.map_or(Value::Null, |at| Value::String(at.encode()));
-            fields.insert("splitCursor", split);
+            fields.set("splitCursor", split);
         }
         if let Some(end) = asked {
-            fields.insert("isDone", Value::Boolean(end.is_end()));
-            fields.insert(
+            fields.set("isDone", Value::Boolean(end.is_end()));
+            fields.set(
                 "continueCursor",
                 Value::String(read.continue_cursor.clone()),
             );
-            return Some(Value::Object(fields));
+            return Some(());
         }
-        if fields.get("isDone") != Some(&Value::Boolean(false)) {
+        if fields.field("isDone") != Some(&Value::Boolean(false)) {
             let continued = if !read.pinned {
                 cursor::Answer::provisional(&read.scope, &read.key)
             } else if Cursor::decode(&read.continue_cursor).is_some_and(|end| end.is_end()) {
@@ -144,33 +142,33 @@ impl Watches {
             } else {
                 return None;
             };
-            fields.insert("continueCursor", Value::String(continued));
-            return Some(Value::Object(fields));
+            fields.set("continueCursor", Value::String(continued));
+            return Some(());
         }
         // docs/spec/queries/pagination.yaml, Taken
         let run = if taken {
-            last(&fields, read)
+            fields.last().and_then(|row| last(&row, read))
         } else {
             ran(read)
         };
         let mut at = fields
-            .get("continueCursor")
+            .field("continueCursor")
             .and_then(Value::as_str)
             .and_then(|ended| ended_at(ended, read, run))?;
         if !read.pinned {
             at.past = past;
-            fields.insert("continueCursor", Value::String(at.encode()));
-            return Some(Value::Object(fields));
+            fields.set("continueCursor", Value::String(at.encode()));
+            return Some(());
         }
         let pinned = Cursor::decode(&read.continue_cursor)?;
         if !same(&at, &pinned, "_creationTime") {
             return None;
         }
-        fields.insert(
+        fields.set(
             "continueCursor",
             Value::String(read.continue_cursor.clone()),
         );
-        Some(Value::Object(fields))
+        Some(())
     }
 
     /// Keeps the ends of the paginated reads the answered run made, as Convex's journal holds
@@ -181,13 +179,10 @@ impl Watches {
     /// watch's hosted subscription again, so the deployment's page ends where the device's does.
     pub(super) fn pin(&mut self, watch: Watch, reads: &Reads, served: &Served) {
         // docs/spec/queries/pagination.yaml, Reloaded
-        let emptied = served.cache.as_ref().is_some_and(|value| {
-            value.get("isDone") == Some(&Value::Boolean(false))
-                && value
-                    .get("page")
-                    .and_then(Value::as_array)
-                    .is_some_and(<[Value]>::is_empty)
-        });
+        let emptied = served
+            .cache
+            .as_ref()
+            .is_some_and(|cache| cache.open && cache.empty);
         let unpinned: BTreeSet<&String> = match self.watched.get(&watch) {
             Some(entry) if emptied => reads
                 .pages
@@ -207,13 +202,10 @@ impl Watches {
         let Some(entry) = self.watched.get_mut(&watch) else {
             return;
         };
-        let answered = served.cache.as_ref().and_then(|value| {
-            let continued = value.get("continueCursor").and_then(Value::as_str)?;
-            Some((
-                value.get("isDone") != Some(&Value::Boolean(false)),
-                continued.to_owned(),
-            ))
-        });
+        let answered = served
+            .cache
+            .as_ref()
+            .and_then(|cache| Some((!cache.open, cache.continued.clone()?)));
         let mut ends = BTreeMap::new();
         for read in &reads.pages {
             if unpinned.contains(&read.key) {

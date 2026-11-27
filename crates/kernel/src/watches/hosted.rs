@@ -18,7 +18,7 @@ use crate::outbox::Outbox;
 
 use super::Watches;
 use super::heard::{Filed, Heard, Inbox};
-use super::retained::{Edits, Reading};
+use super::retained::{Cache, Edits, Reading, Spliced};
 use super::scope::{Held, Scope, Watch};
 
 mod form;
@@ -353,7 +353,7 @@ struct Moving {
 /// result read back, whether the answer is complete, whether it read the copy, and whether an
 /// incomplete answer may pin (docs/spec/queries/pagination.yaml, Complete).
 struct Served {
-    cache: Option<Value>,
+    cache: Option<Cache>,
     complete: bool,
     local: bool,
     pins: bool,
@@ -391,7 +391,7 @@ pub(super) enum Shown {
 /// What a run that threw answers by: the deployment's copy, read back, or whether its error
 /// answers.
 enum Landed {
-    Copy(Value),
+    Copy(Cache),
     Run(bool),
 }
 
@@ -680,12 +680,12 @@ fn row_of(item: &Value, carries: bool) -> Option<&str> {
 }
 
 /// Whether the copy `fields` ends at the pinned `end`, so its split falls inside the page.
-fn ends_at(fields: &Object, read: &Paged, end: &Cursor) -> bool {
+fn ends_at(fields: &Spliced<'_>, read: &Paged, end: &Cursor) -> bool {
     if end.is_end() {
-        return fields.get("isDone") == Some(&Value::Boolean(true));
+        return fields.field("isDone") == Some(&Value::Boolean(true));
     }
     fields
-        .get("continueCursor")
+        .field("continueCursor")
         .and_then(Value::as_str)
         .and_then(|ended| ended_at(ended, read, ran(read)))
         .is_some_and(|at| same(&at, end, "_creationTime"))
@@ -696,9 +696,9 @@ fn ran(read: &Paged) -> Option<cursor::Position> {
     Cursor::decode(&read.continue_cursor)?.position
 }
 
-/// Where the last row of the page `fields` answers stands in the order `read` walks.
-fn last(fields: &Object, read: &Paged) -> Option<cursor::Position> {
-    let Some(Value::Object(row)) = fields.get("page")?.as_array()?.last() else {
+/// Where the last row of a page, `row`, stands in the order `read` walks.
+fn last(row: &Value, read: &Paged) -> Option<cursor::Position> {
+    let Value::Object(row) = row else {
         return None;
     };
     Some(

@@ -2,7 +2,9 @@
 //! whether it answers a watch over the run's own value, and the value it answers, each row and id
 //! it names translated to the device's.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Bound;
 use std::sync::Arc;
 
 use rustc_hash::FxHashMap;
@@ -11,7 +13,7 @@ use storage::walk::Walk;
 use storage::{
     EmbeddedStore, Filing, IdMappingContent, ResultEntry, RowKey, StorageError, TablePlacement,
 };
-use value::{Object, Value};
+use value::{Object, Tag, Value, Writer};
 
 use crate::handlers::rows;
 use crate::handlers::tracker::{Copied, ReadDocs};
@@ -468,19 +470,21 @@ impl<'a> Retained<'a> {
     }
 
     /// The hosted result with every row and id it references translated to the device's, and
-    /// every collaborative value it names read at the seq it names: `None` while the store holds
-    /// one of those fields at another seq.
-    pub(super) fn reconstruct(
+    /// every collaborative value it names read at the seq it names, as what is written over its
+    /// skeleton: `None` while the store holds one of those fields at another seq.
+    pub(super) fn reconstruct<'s>(
         &mut self,
         returns: Option<&Walk>,
-        run: Option<&Value>,
-    ) -> Result<Option<Value>, StorageError> {
-        let mut root = self.entry.skeleton.clone();
+        run: Option<&'s Value>,
+    ) -> Result<Option<Spliced<'s>>, StorageError>
+    where
+        'a: 's,
+    {
+        let entry: &'a ResultEntry = self.entry;
         let mut by_read: BTreeMap<(&str, &[String]), Vec<String>> = BTreeMap::new();
         let mut occurrences: BTreeMap<(&str, &[String], String), usize> = BTreeMap::new();
-        let mut locals = Vec::with_capacity(self.entry.rows.len());
-        let mut gone: BTreeMap<&str, BTreeSet<usize>> = BTreeMap::new();
-        for row in &self.entry.rows {
+        let mut locals = Vec::with_capacity(entry.rows.len());
+        for row in &entry.rows {
             let Some(local) = self.local(&row.table, &row.row_id)? else {
                 return Err(invariant(&format!(
                     "retained result references unmapped row {}/{}: storage invariant",
@@ -522,16 +526,18 @@ impl<'a> Retained<'a> {
                 }
             }
         }
-        for (row, local) in self.entry.rows.iter().zip(locals) {
+        let mut spliced = Spliced::new(&entry.skeleton);
+        for (row, local) in entry.rows.iter().zip(locals) {
             if local.deleted {
-                if let Some((parent, place)) = element(&mut root, &row.path) {
-                    gone.entry(parent).or_default().insert(place);
+                if let Some((parent, place)) = element(&entry.skeleton, &row.path) {
+                    spliced.gone.entry(parent).or_default().insert(place);
                     continue;
                 }
                 // docs/spec/queries/watches.yaml, Overlay
-                if !run.is_some_and(|run| place(&mut root, run, &row.path)) {
+                let Some(splice) = run.and_then(|run| placed(run, &row.path)) else {
                     return Ok(None);
-                }
+                };
+                spliced.splices.insert(&row.path, splice);
                 continue;
             }
             let at = (row.table.as_str(), row.keys.as_slice(), local.id);
@@ -559,40 +565,96 @@ impl<'a> Retained<'a> {
                         ))
                     })?,
             };
-            put(&mut root, &row.path, Some(projected(document, &row.keys)));
+            let document = Splice::Value(projected(document, &row.keys));
+            spliced.splices.insert(&row.path, document);
         }
-        for (parent, places) in gone.iter().rev() {
-            if let Some(Value::Array(items)) = root.pointer_mut(parent) {
-                let mut at = 0;
-                items.retain(|_| {
-                    at += 1;
-                    !places.contains(&(at - 1))
-                });
-            }
-        }
-        self.localize(&mut root, returns)?;
-        Ok(Some(root))
+        let walks: Vec<&Walk> = returns.into_iter().collect();
+        let mut pointer = String::new();
+        self.localize(&mut spliced, &entry.skeleton, (&walks, None), &mut pointer)?;
+        Ok(Some(spliced))
     }
 
     /// Each hosted id is localized through the one table that names it: the `v.id` its validator
-    /// path declares, else the table its table number names. A row this device inserted under the
-    /// id it minted is named by that id; every other id is the one its row is filed under.
-    fn localize(&mut self, root: &mut Value, returns: Option<&Walk>) -> Result<(), StorageError> {
-        if let Some(walk) = returns {
-            let mut bind = |tables: &[String], id: &str| -> Result<Option<String>, StorageError> {
-                let typed: Vec<&String> = tables
-                    .iter()
-                    .filter(|table| replicated(self.store, table))
-                    .collect();
-                let typed = match typed.as_slice() {
-                    [table] => Some((*table).clone()),
-                    _ => None,
-                };
-                self.bound(id, typed.as_deref())
-            };
-            walk.rewrite(root, &mut bind)?;
+    /// path declares (`walks`, the shapes at `pointer`), else the table its table number names. A
+    /// row this device inserted under the id it minted is named by that id; every other id is the
+    /// one its row is filed under. A row spliced in is localized in place; a string of the
+    /// skeleton, `value` at `pointer` under the field `name`, is written as the id it binds to.
+    fn localize(
+        &mut self,
+        spliced: &mut Spliced<'_>,
+        value: &Value,
+        (walks, name): (&[&Walk], Option<&str>),
+        pointer: &mut String,
+    ) -> Result<(), StorageError> {
+        if let Some(splice) = spliced.splices.get_mut(pointer.as_str()) {
+            if let Splice::Value(value) = splice {
+                for walk in walks {
+                    walk.rewrite(value, &mut |tables, id| self.typed(tables, id))?;
+                }
+                self.localize_ids(value)?;
+            }
+            return Ok(());
         }
-        self.localize_ids(root)
+        match value {
+            Value::String(id) => {
+                let mut bound: Option<String> = None;
+                for walk in walks.iter().filter(|walk| !walk.tables().is_empty()) {
+                    let at = bound.as_deref().unwrap_or(id);
+                    if let Some(next) = self.typed(walk.tables(), at)? {
+                        bound = Some(next);
+                    }
+                }
+                if name == Some("_id")
+                    && let Some(next) = self.bound(bound.as_deref().unwrap_or(id), None)?
+                {
+                    bound = Some(next);
+                }
+                if let Some(bound) = bound.filter(|bound| bound != id) {
+                    spliced.bound.insert(pointer.clone(), bound);
+                }
+            }
+            Value::Array(items) => {
+                let mut inner = Vec::new();
+                for walk in walks {
+                    walk.inside(None, &mut inner);
+                }
+                for (at, item) in items.iter().enumerate() {
+                    if spliced.removed(pointer, at) {
+                        continue;
+                    }
+                    let end = pointer.len();
+                    indexed(pointer, at);
+                    self.localize(spliced, item, (&inner, None), pointer)?;
+                    pointer.truncate(end);
+                }
+            }
+            Value::Object(fields) => {
+                for (key, field) in fields.iter() {
+                    let mut inner = Vec::new();
+                    for walk in walks {
+                        walk.inside(Some(key), &mut inner);
+                    }
+                    let end = pointer.len();
+                    keyed(pointer, key);
+                    self.localize(spliced, field, (&inner, Some(key)), pointer)?;
+                    pointer.truncate(end);
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// The local id hosted `id` at a position typed as one of `tables` is written as.
+    fn typed(&mut self, tables: &[String], id: &str) -> Result<Option<String>, StorageError> {
+        let typed = {
+            let mut replicated = tables.iter().filter(|table| replicated(self.store, table));
+            match (replicated.next(), replicated.next()) {
+                (Some(table), None) => Some(table.as_str()),
+                _ => None,
+            }
+        };
+        self.bound(id, typed)
     }
 
     /// Every `_id` a returned object carries that the returns validator did not type.
@@ -758,56 +820,294 @@ fn uncovered(value: &Value, pointer: &mut String, covered: &BTreeSet<&str>) -> b
     }
 }
 
-fn element<'a>(root: &mut Value, pointer: &'a str) -> Option<(&'a str, usize)> {
+fn element<'a>(root: &Value, pointer: &'a str) -> Option<(&'a str, usize)> {
     let (parent, last) = pointer.rsplit_once('/')?;
-    matches!(root.pointer_mut(parent), Some(Value::Array(_)))
+    matches!(root.pointer(parent), Some(Value::Array(_)))
         .then(|| Some((parent, last.parse().ok()?)))?
 }
 
-/// False past anything but an object: a list's places are the copy's alone.
-fn place(root: &mut Value, run: &Value, pointer: &str) -> bool {
+/// What the run writes at `pointer`: its value there, or no field where it has none; `None` past
+/// anything but an object: a list's places are the copy's alone.
+fn placed(run: &Value, pointer: &str) -> Option<Splice> {
     let Some((_, path)) = pointer.split_once('/') else {
-        *root = run.clone();
-        return true;
+        return Some(Splice::Value(run.clone()));
     };
     let mut at = Some(run);
     for key in path.split('/') {
         let Some(Value::Object(fields)) = at else {
-            return false;
+            return None;
         };
         at = fields.get(&key.replace("~1", "/").replace("~0", "~"));
     }
-    put(root, pointer, at.cloned());
-    true
+    Some(at.cloned().map_or(Splice::Absent, Splice::Value))
 }
 
-/// Writes `value` at the RFC 6901 `pointer` of `root`, or takes the key away for `None`.
-fn put(root: &mut Value, pointer: &str, value: Option<Value>) {
-    let Some((parent, last)) = pointer.rsplit_once('/') else {
-        if let Some(value) = value {
-            *root = value;
+/// `at` as an RFC 6901 pointer's next token, written without a string of its own.
+fn indexed(pointer: &mut String, at: usize) {
+    pointer.push('/');
+    let start = pointer.len();
+    let mut rest = at;
+    loop {
+        let digit = u32::try_from(rest % 10).unwrap_or_default();
+        pointer.insert(start, char::from_digit(digit, 10).unwrap_or('0'));
+        rest /= 10;
+        if rest == 0 {
+            break;
         }
-        return;
-    };
-    let last = last.replace("~1", "/").replace("~0", "~");
-    match root.pointer_mut(parent) {
-        Some(Value::Object(fields)) => match value {
-            Some(value) => {
-                fields.insert(Arc::<str>::from(last.as_str()), value);
-            }
-            None => {
-                fields.remove(&last);
-            }
-        },
-        Some(Value::Array(items)) => {
-            if let (Some(slot), Some(value)) = (
-                last.parse::<usize>().ok().and_then(|at| items.get_mut(at)),
-                value,
-            ) {
-                *slot = value;
+    }
+}
+
+/// `name` as an RFC 6901 pointer's next token.
+fn keyed(pointer: &mut String, name: &str) {
+    pointer.push('/');
+    if name.contains(['~', '/']) {
+        pointer.push_str(&name.replace('~', "~0").replace('/', "~1"));
+    } else {
+        pointer.push_str(name);
+    }
+}
+
+/// What a place of a retained result's skeleton is written as.
+enum Splice {
+    Value(Value),
+    /// docs/spec/queries/watches.yaml, Overlay: an object's field the run does not return. An
+    /// array's item stays the skeleton's.
+    Absent,
+}
+
+/// A retained result read back as its skeleton and what is written over it: each row at its
+/// place, the items of rows the device deleted taken out, each id the skeleton spells as the
+/// device's, and the root fields the answer's end names. The answer is written once, at its
+/// size, straight from the skeleton and the rows, never first a copy of either.
+pub(super) struct Spliced<'s> {
+    skeleton: &'s Value,
+    /// By pointer; no place lies inside another.
+    splices: BTreeMap<&'s str, Splice>,
+    /// The items taken out, by the pointer of their array.
+    gone: BTreeMap<&'s str, BTreeSet<usize>>,
+    /// The device's id each string of the skeleton is written as, by its pointer.
+    bound: BTreeMap<String, String>,
+    ends: BTreeMap<&'static str, Value>,
+}
+
+/// A retained result's answer as its encoding, and what its pins read of it.
+pub(super) struct Cache {
+    pub(super) bytes: Vec<u8>,
+    /// `isDone` is `false`.
+    pub(super) open: bool,
+    /// Its `page` is an array of no items.
+    pub(super) empty: bool,
+    pub(super) continued: Option<String>,
+}
+
+impl<'s> Spliced<'s> {
+    fn new(skeleton: &'s Value) -> Self {
+        Self {
+            skeleton,
+            splices: BTreeMap::new(),
+            gone: BTreeMap::new(),
+            bound: BTreeMap::new(),
+            ends: BTreeMap::new(),
+        }
+    }
+
+    fn removed(&self, pointer: &str, at: usize) -> bool {
+        self.gone
+            .get(pointer)
+            .is_some_and(|gone| gone.contains(&at))
+    }
+
+    /// Whether the root is a row or the run's value, which nothing is written over.
+    fn whole(&self) -> bool {
+        self.splices.contains_key("")
+    }
+
+    fn root(&self) -> Option<&Value> {
+        match self.splices.get("") {
+            Some(Splice::Value(value)) => Some(value),
+            Some(Splice::Absent) => None,
+            None => Some(self.skeleton),
+        }
+    }
+
+    /// The root field `name` as the answer writes it.
+    pub(super) fn field(&self, name: &str) -> Option<&Value> {
+        if let Some(value) = self.ends.get(name) {
+            return Some(value);
+        }
+        let value = self.root()?.as_object()?.get(name)?;
+        if self.whole() {
+            return Some(value);
+        }
+        let mut pointer = String::new();
+        keyed(&mut pointer, name);
+        match self.splices.get(pointer.as_str()) {
+            Some(Splice::Value(value)) => Some(value),
+            Some(Splice::Absent) => None,
+            None => Some(value),
+        }
+    }
+
+    /// Writes the root field `name` as `value`.
+    pub(super) fn set(&mut self, name: &'static str, value: Value) {
+        self.ends.insert(name, value);
+    }
+
+    /// The items of the root's `page` the answer writes, by their places.
+    fn items(&self) -> Option<impl DoubleEndedIterator<Item = usize>> {
+        let count = self.field("page")?.as_array()?.len();
+        let whole = self.whole();
+        Some((0..count).filter(move |at| whole || !self.removed("/page", *at)))
+    }
+
+    /// The last item of the root's `page` as the answer writes it.
+    pub(super) fn last(&self) -> Option<Cow<'_, Value>> {
+        let at = self.items()?.next_back()?;
+        let item = self.field("page")?.as_array()?.get(at)?;
+        if self.whole() {
+            return Some(Cow::Borrowed(item));
+        }
+        let mut pointer = String::from("/page");
+        indexed(&mut pointer, at);
+        if let Some(Splice::Value(value)) = self.splices.get(pointer.as_str()) {
+            return Some(Cow::Borrowed(value));
+        }
+        let start = pointer.len();
+        let bound: Vec<(&str, &str)> = self
+            .bound
+            .range::<str, _>((Bound::Included(pointer.as_str()), Bound::Unbounded))
+            .take_while(|(at, _)| {
+                at.starts_with(pointer.as_str())
+                    && at
+                        .get(start..)
+                        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+            })
+            .map(|(at, id)| (at.get(start..).unwrap_or_default(), id.as_str()))
+            .collect();
+        if bound.is_empty() {
+            return Some(Cow::Borrowed(item));
+        }
+        let mut item = item.clone();
+        for (at, id) in bound {
+            if let Some(slot) = item.pointer_mut(at) {
+                *slot = Value::String(id.to_owned());
             }
         }
-        _ => {}
+        Some(Cow::Owned(item))
+    }
+
+    /// The answer's encoding, written once at its size.
+    pub(super) fn cache(&self) -> Cache {
+        let mut size = Writer::measure();
+        self.place(&mut size, self.skeleton, &mut String::new());
+        let mut out = Writer::with_capacity(size.size());
+        self.place(&mut out, self.skeleton, &mut String::new());
+        Cache {
+            bytes: out.finish(),
+            open: self.field("isDone") == Some(&Value::Boolean(false)),
+            empty: self.items().is_some_and(|mut items| items.next().is_none()),
+            continued: self
+                .field("continueCursor")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+        }
+    }
+
+    /// Writes the place at `pointer`, where the skeleton holds `value`.
+    fn place(&self, out: &mut Writer, value: &Value, pointer: &mut String) {
+        if let Some(Splice::Value(spliced)) = self.splices.get(pointer.as_str()) {
+            match spliced {
+                Value::Object(fields) if pointer.is_empty() => self.object(out, fields, None),
+                _ => spliced.write(out),
+            }
+            return;
+        }
+        match value {
+            Value::String(_) => match self.bound.get(pointer.as_str()) {
+                Some(bound) => text(out, bound),
+                None => value.write(out),
+            },
+            Value::Array(items) => {
+                let gone = self.gone.get(pointer.as_str());
+                let kept = |at: &usize| gone.is_none_or(|gone| !gone.contains(at));
+                out.byte(Tag::ARRAY);
+                out.count((0..items.len()).filter(kept).count());
+                for (at, item) in items.iter().enumerate().filter(|(at, _)| kept(at)) {
+                    let end = pointer.len();
+                    indexed(pointer, at);
+                    self.place(out, item, pointer);
+                    pointer.truncate(end);
+                }
+            }
+            Value::Object(fields) => self.object(out, fields, Some(pointer)),
+            _ => value.write(out),
+        }
+    }
+
+    /// Writes `fields`, at `pointer` in the skeleton or else spliced in whole, with the end's
+    /// fields over the root's.
+    fn object(&self, out: &mut Writer, fields: &Object, mut pointer: Option<&mut String>) {
+        let root = pointer.as_deref().is_none_or(String::is_empty);
+        let ends = root.then_some(&self.ends);
+        let mut count = ends.map_or_default(BTreeMap::len);
+        for (name, _) in fields.iter() {
+            if !ends.is_some_and(|ends| ends.contains_key(name))
+                && !self.absent(pointer.as_deref_mut(), name)
+            {
+                count += 1;
+            }
+        }
+        out.byte(Tag::OBJECT);
+        out.count(count);
+        let mut ends = ends.into_iter().flatten().peekable();
+        for (name, field) in fields.iter() {
+            while let Some((end, value)) = ends.next_if(|(end, _)| **end < name) {
+                out.str(end);
+                value.write(out);
+            }
+            if let Some((end, value)) = ends.next_if(|(end, _)| **end == name) {
+                out.str(end);
+                value.write(out);
+                continue;
+            }
+            let Some(pointer) = pointer.as_deref_mut() else {
+                out.str(name);
+                field.write(out);
+                continue;
+            };
+            let end = pointer.len();
+            keyed(pointer, name);
+            if !matches!(self.splices.get(pointer.as_str()), Some(Splice::Absent)) {
+                out.str(name);
+                self.place(out, field, pointer);
+            }
+            pointer.truncate(end);
+        }
+        for (end, value) in ends {
+            out.str(end);
+            value.write(out);
+        }
+    }
+
+    fn absent(&self, pointer: Option<&mut String>, name: &str) -> bool {
+        let Some(pointer) = pointer else {
+            return false;
+        };
+        let end = pointer.len();
+        keyed(pointer, name);
+        let absent = matches!(self.splices.get(pointer.as_str()), Some(Splice::Absent));
+        pointer.truncate(end);
+        absent
+    }
+}
+
+/// `text` as [`Value::String`] encodes it.
+fn text(out: &mut Writer, text: &str) {
+    if let Some(id) = value::Minted::decode(text) {
+        id.write(out);
+    } else {
+        out.byte(Tag::STRING);
+        out.str(text);
     }
 }
 

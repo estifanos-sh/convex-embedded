@@ -133,7 +133,7 @@ impl Watches {
             return Shown::Loading;
         }
         match served.cache {
-            Some(value) => Shown::Value(value.encode()),
+            Some(cache) => Shown::Value(cache.bytes),
             None => Shown::Value(bytes),
         }
     }
@@ -351,8 +351,8 @@ impl Watches {
                 return Err(StorageError::Pending(kept.entry.key.clone()));
             }
             None => Served::run(false),
-            Some(value) => Served {
-                cache: Some(value),
+            Some(cache) => Served {
+                cache: Some(cache),
                 complete: true,
                 local: false,
                 pins: true,

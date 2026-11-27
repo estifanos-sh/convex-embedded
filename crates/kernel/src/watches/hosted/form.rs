@@ -303,12 +303,12 @@ impl Watches {
                     outcome = self.landed(watch, reads, scoped, lens);
                 });
                 match job.and(outcome) {
-                    Ok(Ok(Landed::Copy(value))) => self.shown(
+                    Ok(Ok(Landed::Copy(cache))) => self.shown(
                         watch,
                         Vec::new(),
                         reads,
                         Served {
-                            cache: Some(value),
+                            cache: Some(cache),
                             complete: true,
                             local: false,
                             pins: true,

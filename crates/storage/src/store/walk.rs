@@ -83,6 +83,29 @@ impl Walk {
         Some(shape)
     }
 
+    /// The tables an id at this position may name; empty where no id sits here.
+    #[must_use]
+    pub fn tables(&self) -> &[String] {
+        &self.tables
+    }
+
+    /// The shapes a value inside one of this shape takes, in the order [`Self::rewrite`] applies
+    /// them: under an object's field `name`, the field it declares, then its record's values;
+    /// under `None`, an array's items.
+    pub fn inside<'s>(&'s self, name: Option<&str>, out: &mut Vec<&'s Self>) {
+        match name {
+            Some(name) => {
+                out.extend(
+                    self.fields
+                        .iter()
+                        .find_map(|(held, child)| (held == name).then_some(child)),
+                );
+                out.extend(self.values.as_deref());
+            }
+            None => out.extend(self.items.as_deref()),
+        }
+    }
+
     fn empty(&self) -> bool {
         self.tables.is_empty()
             && self.fields.is_empty()
