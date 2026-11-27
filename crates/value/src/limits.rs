@@ -36,12 +36,12 @@ impl Limits {
     pub const PAGE_DOCUMENTS_READ: usize = 4;
     pub const PAGE_BYTES_READ: usize = 1_024;
     pub const PAGE_INDEX_RANGES: usize = 25;
-    pub const START_INDEX_RANGES: usize = 21;
+    pub const START_INDEX_RANGES: usize = 20;
     pub const STAMP_INDEX_RANGES: usize = 29;
-    pub const STAMP_DOCUMENTS_WRITTEN: usize = 3;
+    pub const STAMP_DOCUMENTS_WRITTEN: usize = 2;
     pub const STAMP_BYTES_WRITTEN: usize = 1_024;
-    pub const REPLAY_DOCUMENTS_READ: usize = 10;
-    pub const REPLAY_BYTES_READ: usize = 2_560;
+    pub const REPLAY_DOCUMENTS_READ: usize = 7;
+    pub const REPLAY_BYTES_READ: usize = 1_792;
     pub const REPLAY_INDEX_RANGES: usize = 3;
     pub const REPLAY_DOCUMENTS_WRITTEN: usize = 2;
     pub const REPLAY_BYTES_WRITTEN: usize = 4_096;

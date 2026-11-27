@@ -36,12 +36,12 @@ internal object Limits {
   const val pageDocumentsRead: Long = 4L
   const val pageBytesRead: Long = 1024L
   const val pageIndexRanges: Long = 25L
-  const val startIndexRanges: Long = 21L
+  const val startIndexRanges: Long = 20L
   const val stampIndexRanges: Long = 29L
-  const val stampDocumentsWritten: Long = 3L
+  const val stampDocumentsWritten: Long = 2L
   const val stampBytesWritten: Long = 1024L
-  const val replayDocumentsRead: Long = 10L
-  const val replayBytesRead: Long = 2560L
+  const val replayDocumentsRead: Long = 7L
+  const val replayBytesRead: Long = 1792L
   const val replayIndexRanges: Long = 3L
   const val replayDocumentsWritten: Long = 2L
   const val replayBytesWritten: Long = 4096L

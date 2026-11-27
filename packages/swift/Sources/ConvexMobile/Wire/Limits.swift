@@ -33,12 +33,12 @@ extension Wire {
     static let pageDocumentsRead: Int = 4
     static let pageBytesRead: Int = 1024
     static let pageIndexRanges: Int = 25
-    static let startIndexRanges: Int = 21
+    static let startIndexRanges: Int = 20
     static let stampIndexRanges: Int = 29
-    static let stampDocumentsWritten: Int = 3
+    static let stampDocumentsWritten: Int = 2
     static let stampBytesWritten: Int = 1024
-    static let replayDocumentsRead: Int = 10
-    static let replayBytesRead: Int = 2560
+    static let replayDocumentsRead: Int = 7
+    static let replayBytesRead: Int = 1792
     static let replayIndexRanges: Int = 3
     static let replayDocumentsWritten: Int = 2
     static let replayBytesWritten: Int = 4096
