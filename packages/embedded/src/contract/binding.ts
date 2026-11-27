@@ -180,7 +180,7 @@ export const BINDING_DECLARATION = {
     // A membership table's `e.readers` field: the field naming its audience row and that row's
     // table (docs/spec/sync/keys.yaml, Added).
     ReadersDef: {
-      fields: { field: "str", audience: "str", table: "str", verified: "flag" },
+      fields: { field: "str", audience: "str", table: "str", verified: "flag", sealer: "flag" },
     },
     TableDef: {
       fields: {

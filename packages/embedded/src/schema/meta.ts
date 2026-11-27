@@ -108,10 +108,14 @@ export const fieldMeta = new Annotated<EmbeddedFieldMeta>("convex-embedded:field
 /** An `e.sealed` field: the validator its plaintext meets and the field naming its audience row. */
 export const sealedMeta = new Annotated<Sealing>("convex-embedded:sealed");
 
-/** An `e.readers` field: the field naming the audience row it makes its principal a member of. */
+/**
+ * An `e.readers` field: the field naming the audience row it makes its principal a member of; or,
+ * `sealer`, an `e.sealers` field, which makes its principal a sealer of it.
+ */
 export interface Readers {
   readonly audience: string;
   readonly verified: boolean;
+  readonly sealer: boolean;
 }
 
 export const readersMeta = new Annotated<Readers>("convex-embedded:readers");

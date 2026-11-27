@@ -60,12 +60,16 @@ export interface SealedFieldDef {
   validator: string;
 }
 
-/** A membership table's `e.readers` field, its audience field and that field's table. */
+/**
+ * A membership table's `e.readers` or `e.sealers` field, its audience field and that field's
+ * table; `sealer` for `e.sealers`.
+ */
 export interface ReadersDef {
   field: string;
   audience: string;
   table: string;
   verified: boolean;
+  sealer: boolean;
 }
 
 export interface TableDef {

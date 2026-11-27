@@ -115,7 +115,9 @@ Frozen:
     reads each version, and no contract rotation makes one unreadable; beside storage/outbox.md's Frozen, the second of
     Principle 9's two exceptions. The keyring entry's layout changed once before any store held
     one, its body taking the anchor between its signer and its op (sync/keys.yaml, Anchored), and
-    is frozen again from there.
+    again before release, its member `Kind` gaining `sealer` after `account` (sync/keys.yaml,
+    Sealer), an addition that leaves every earlier entry's bytes as they were; it is frozen again
+    from there.
   from: [principles.NoCompat, principles.NoLoss]
 
 Audience:

@@ -32,12 +32,18 @@ import type {
   Whole,
 } from "../../../../docs/spec/fields/log.yaml";
 import type { Unwritten } from "../../../../docs/spec/fields/kinds.yaml";
-import type { Appended, Retained, Staged, Succeeded } from "../../../../docs/spec/sync/keys.yaml";
+import type {
+  Appended,
+  Retained,
+  Sealer,
+  Staged,
+  Succeeded,
+} from "../../../../docs/spec/sync/keys.yaml";
 import type { Members, Signed } from "../../../../docs/spec/sync/peers.yaml";
 import { recipientValidator } from "./keyring";
 import { stagingStateValidator } from "./staged";
 
-/** {@link Protocol}, {@link Cursor}, {@link Root}, {@link Paged}, {@link Keyed}, {@link Whole}, {@link Rendered}, {@link Shown}, {@link Unwritten}, {@link Control}, {@link Fence}, {@link Counter}, {@link Clock}, {@link Bound}, {@link Resend}, {@link Carried}, {@link Appended}, {@link Retained}, {@link Staged}, {@link Succeeded}, {@link Members}, {@link Signed}, {@link Retired} */
+/** {@link Protocol}, {@link Cursor}, {@link Root}, {@link Paged}, {@link Keyed}, {@link Whole}, {@link Rendered}, {@link Shown}, {@link Unwritten}, {@link Control}, {@link Fence}, {@link Counter}, {@link Clock}, {@link Bound}, {@link Resend}, {@link Carried}, {@link Appended}, {@link Retained}, {@link Sealer}, {@link Staged}, {@link Succeeded}, {@link Members}, {@link Signed}, {@link Retired} */
 export default defineSchema({
   fieldLog: defineTable({
     field: v.string(),
@@ -456,8 +462,8 @@ export default defineSchema({
     .index("by_table_and_row_and_successor", ["table", "row", "successor"]),
   /**
    * A keyring's entries in log order, each its frozen bytes beside what the deployment read of
-   * them: the member a `Root`, `Add` or `Remove` names, whether it `removed` it, and a `Key`'s
-   * generation id ({@link Retained}). A `Remove` staged ahead of its `Key` is `staged` under its
+   * them: the member a `Root`, `Add` or `Remove` names, whether it `removed` it or seats it a
+   * `sealer` ({@link Sealer}), and a `Key`'s generation id ({@link Retained}). A `Remove` staged ahead of its `Key` is `staged` under its
    * generation's id in a `run` of its staging, and is the log's only once that generation's `Key`
    * names the same `run` ({@link Staged}).
    */
@@ -467,6 +473,7 @@ export default defineSchema({
     bytes: v.bytes(),
     member: v.optional(v.string()),
     removed: v.optional(v.literal(true)),
+    sealer: v.optional(v.literal(true)),
     key: v.optional(v.string()),
     staged: v.optional(v.string()),
     run: v.optional(v.number()),
@@ -480,7 +487,8 @@ export default defineSchema({
    * and the account it signs for, how many members' wraps it filed, and whether it is still
    * `live`, `keyed` by its `Key`, `superseded` by the next, `reaped` by another's `Key`, or
    * `tainted` by the `Remove` of a member it wrapped; and its `run` of staged `Remove`s, `count`
-   * of them chained from the head `base` at the length `from` to the digest `tip`.
+   * of them chained from the head `base` at the length `from` to the digest `tip`, `sealers` of
+   * them a sealer's, which no member count holds ({@link Sealer}).
    */
   stagings: defineTable({
     keyring: v.id("keyrings"),
@@ -493,6 +501,7 @@ export default defineSchema({
     base: v.string(),
     from: v.number(),
     count: v.number(),
+    sealers: v.optional(v.number()),
     tip: v.string(),
   })
     .index("by_keyring_and_key", ["keyring", "key"])

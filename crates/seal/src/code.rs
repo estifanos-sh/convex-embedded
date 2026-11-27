@@ -51,7 +51,7 @@ impl Code {
         let label = match kind {
             Kind::Link => LINK,
             Kind::Recovery => RECOVERY,
-            Kind::Device | Kind::Account => {
+            Kind::Device | Kind::Account | Kind::Sealer => {
                 return Err(SealError::malformed("a code of a kind no code derives"));
             }
         };

@@ -93,6 +93,8 @@ pub(crate) enum Waiting {
 pub(crate) struct Sealer {
     fields: BTreeMap<String, Vec<Field>>,
     readers: BTreeMap<String, Readers>,
+    /// The membership tables of `e.sealers` fields (docs/spec/sync/keys.yaml, Sealer).
+    sealers: BTreeSet<String>,
     /// The deployment table number of each table with sealed fields the store holds, read once
     /// per answer opened: a page or settlement may change a number between answers.
     numbers: Option<BTreeMap<u32, String>>,
@@ -198,6 +200,7 @@ impl Sealer {
     pub(crate) fn new(schema: Option<&binding::Schema>) -> Self {
         let mut fields: BTreeMap<String, Vec<Field>> = BTreeMap::new();
         let mut readers = BTreeMap::new();
+        let mut sealers = BTreeSet::new();
         for table in schema.map_or(&[][..], |schema| schema.tables.as_slice()) {
             for sealed in table.sealed_fields.iter().flatten() {
                 let Ok(json) = Value::parse(&sealed.validator) else {
@@ -214,6 +217,9 @@ impl Sealer {
                 });
             }
             if let Some(held) = &table.readers {
+                if held.sealer {
+                    sealers.insert(table.name.clone());
+                }
                 readers.insert(
                     table.name.clone(),
                     Readers {
@@ -228,6 +234,7 @@ impl Sealer {
         Self {
             fields,
             readers,
+            sealers,
             ..Self::default()
         }
     }
@@ -291,6 +298,7 @@ impl Sealer {
         self.keys = Keys::load(partition, user, seed, held).ok();
         if let Some(keys) = self.keys.as_mut() {
             keys.label(&self.label);
+            keys.sealers.clone_from(&self.sealers);
             for ((table, id), (audience, user)) in &self.members {
                 if let Some(readers) = self.readers.get(table) {
                     let row =

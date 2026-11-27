@@ -5,7 +5,7 @@ import { Domain } from "../lib/domain";
 import { EmbeddedError, hostedError } from "../lib/error";
 import { Reader } from "../lib/reader";
 import { Joined } from "./joined";
-import { Named } from "./named";
+import { Named, type Seat } from "./named";
 import { Reaper } from "./reaper";
 import { type Signed, Staged } from "./staged";
 import {
@@ -24,6 +24,7 @@ import type {
   Keyring as Log,
   Paged,
   Retained,
+  Sealer,
   Staged as Staging,
   Strict,
   Succeeded,
@@ -141,9 +142,14 @@ export class Keyrings {
         throw refused("an entry whose signature does not verify");
     const first = entries[0];
     const rooting = first?.entry.body.op.op === "root";
-    const head = rooting
-      ? await this.#root(ctx, call, first.entry, first.digest)
-      : await this.#member(call.principal, call.root);
+    const { head, seat } = rooting
+      ? { head: await this.#root(ctx, call, first.entry, first.digest), seat: "member" as const }
+      : await this.#admitted(call.principal, call.root);
+    if (
+      seat === "sealer" &&
+      (entries.length > 0 || call.wraps.length > 0 || call.stage !== undefined)
+    )
+      throw refused(`keyring ${head.root} takes only sender records from its sealer`);
     if (rooting && head.root !== first.digest)
       return { root: head.root, head: head.head, length: head.length };
     if (head.reaped === true)
@@ -162,14 +168,15 @@ export class Keyrings {
         : undefined;
     if (run !== undefined) {
       length += run.count;
-      members -= run.count;
+      members -= run.count - (run.sealers ?? 0);
       tip = run.tip;
     }
     // Decided against the log as this call leaves it: a staged run's `Remove`s are already counted.
     if (
       first?.entry.body.op.op === "add" &&
       (audience
-        ? await named.holds(Hex.encode(first.entry.body.op.member.key))
+        ? (await named.seat(Hex.encode(first.entry.body.op.member.key))) ===
+          Keyrings.#seated(first.entry.body.op.member)
         : await this.#added(head, first.entry.body.op.member.key))
     )
       return { root: head.root, head: head.head, length: head.length };
@@ -189,11 +196,11 @@ export class Keyrings {
       wrapped: new Set(),
     };
     const release = async (member: string, held: string | undefined) => {
-      if (await named.remove(member)) {
+      if ((await named.remove(member)) === "member") {
         members -= 1;
         await staged.removed(member);
+        if (held !== undefined) unwrapped.push({ key: held, member });
       }
-      if (held !== undefined) unwrapped.push({ key: held, member });
       known.members.set(member, false);
     };
     for (const { entry, bytes, digest } of entries) {
@@ -205,6 +212,8 @@ export class Keyrings {
         throw refused(`a \`${op.op}\` entry in an audience, which only an account's log holds`);
       if (op.op === "succeeds" && length !== 1)
         throw refused("a `Succeeds` entry that is not its keyring's second");
+      if ((op.op === "add" || op.op === "remove") && op.member.kind === "sealer" && !audience)
+        throw refused("a sealer in an account's log, which only an audience seats");
       const member =
         op.op === "root" || op.op === "add" || op.op === "remove"
           ? op.member.key
@@ -227,8 +236,17 @@ export class Keyrings {
       if (anchor !== undefined && !(await this.#anchors(signs, anchor, known)))
         throw refused(`an entry anchored where account ${signs.root} holds no such entry`);
       const hex = member === undefined ? undefined : Hex.encode(member);
-      let fields: { member?: string; removed?: true } = {};
-      if (hex !== undefined && audience && (op.op === "root" || op.op === "add")) {
+      let fields: { member?: string; removed?: true; sealer?: true } = {};
+      if (hex !== undefined && audience && op.op === "add" && op.member.kind === "sealer") {
+        if (key === undefined || op.recipient === undefined)
+          throw refused(`a sealer's \`Add\` before the first \`Key\` of keyring ${head.root}`);
+        if ((await named.seat(hex)) !== undefined)
+          throw refused(`an \`Add\` of sealer ${hex}, which keyring ${head.root} names`);
+        await named.add(hex, "sealer");
+        fields = { member: hex, sealer: true };
+      } else if (hex !== undefined && audience && (op.op === "root" || op.op === "add")) {
+        if ((await named.seat(hex)) === "sealer")
+          throw refused(`an \`Add\` of ${hex}, which keyring ${head.root} names a sealer`);
         fields = { member: hex };
         if (!deferred.delete(hex) && (await named.add(hex))) members += 1;
         known.members.set(hex, true);
@@ -531,7 +549,7 @@ export class Keyrings {
       return roots;
     }
     const head = await this.#newest(this.ctx, name.table, name.row);
-    return head !== null && (await this.#joined(principal, head)) ? [head.root] : [];
+    return head !== null && (await this.#seat(principal, head)) !== undefined ? [head.root] : [];
   }
 
   /**
@@ -607,13 +625,24 @@ export class Keyrings {
     return head;
   }
 
-  /** A keyring the caller may append to and read: its own account's, or one naming it a member. */
+  /** The keyring `#admitted` lets the caller read, whichever seat it holds there. */
   async #member(principal: string, root: string | undefined): Promise<Head> {
+    return (await this.#admitted(principal, root)).head;
+  }
+
+  /**
+   * A keyring the caller may read and file sender records in: its own account's, or one naming it
+   * a member or a sealer ({@link Sealer}), and the seat it holds there.
+   */
+  async #admitted(
+    principal: string,
+    root: string | undefined,
+  ): Promise<{ head: Head; seat: Seat }> {
     const head = root === undefined ? null : await this.#head(root);
     if (head === null) throw refused(`no keyring ${root ?? "named"}`);
-    if (!(await this.#joined(principal, head)))
-      throw refused(`keyring ${head.root} does not name the caller a member`);
-    return head;
+    const seat = await this.#seat(principal, head);
+    if (seat === undefined) throw refused(`keyring ${head.root} does not name the caller a member`);
+    return { head, seat };
   }
 
   /**
@@ -641,15 +670,27 @@ export class Keyrings {
     return head;
   }
 
-  /** Whether `head` admits the caller: its account's user, or one of its account roots joined. */
+  /** Whether `head` names the caller a member: its account's user, or one of its account roots. */
   async #joined(principal: string, head: Head): Promise<boolean> {
-    if (head.user !== undefined) return head.user === principal;
+    return (await this.#seat(principal, head)) === "member";
+  }
+
+  /**
+   * The seat `head` gives the caller: a member as its account's user or by one of its account
+   * roots joined, else a sealer by one of them seated so ({@link Sealer}).
+   */
+  async #seat(principal: string, head: Head): Promise<Seat | undefined> {
+    if (head.user !== undefined) return head.user === principal ? "member" : undefined;
     const named = new Named(this.ctx, head._id, false);
+    let seat: Seat | undefined;
     for await (const account of this.ctx.db
       .query("keyrings")
-      .withIndex("by_user", (q) => q.eq("user", principal)))
-      if (await named.holds(account.root)) return true;
-    return false;
+      .withIndex("by_user", (q) => q.eq("user", principal))) {
+      const held = await named.seat(account.root);
+      if (held === "member") return held;
+      seat ??= held;
+    }
+    return seat;
   }
 
   /**
@@ -817,6 +858,11 @@ export class Keyrings {
     // the record it already filed (docs/spec/sync/keys.yaml, Appended).
     if (Hex.encode(held.bytes) !== Hex.encode(sender.bytes))
       throw refused(`a second sender record ${sender.sender}`);
+  }
+
+  /** The seat an `Add` of `member` gives it in an audience ({@link Sealer}). */
+  static #seated(this: void, member: Member): Seat {
+    return member.kind === "sealer" ? "sealer" : "member";
   }
 
   /**

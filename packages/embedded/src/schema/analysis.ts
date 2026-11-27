@@ -143,12 +143,14 @@ function decodeReaders(value: unknown): ReadersDef | undefined {
   const audience = text(readers?.audience);
   const table = text(readers?.table);
   const verified = readers?.verified;
+  const sealer = readers?.sealer;
   return field === undefined ||
     audience === undefined ||
     table === undefined ||
-    typeof verified !== "boolean"
+    typeof verified !== "boolean" ||
+    typeof sealer !== "boolean"
     ? undefined
-    : { field, audience, table, verified };
+    : { field, audience, table, verified, sealer };
 }
 
 function decodeColumn(value: unknown): ColumnDef | undefined {

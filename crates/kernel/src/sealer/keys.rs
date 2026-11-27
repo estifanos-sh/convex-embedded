@@ -231,7 +231,9 @@ impl Ring {
             Op::Key { id, .. } => {
                 self.filed.push((*id, recipients_of(&stored.recipients)));
             }
-            Op::Root { member, .. } | Op::Add { member, .. } if member.kind == Kind::Account => {
+            Op::Root { member, .. } | Op::Add { member, .. }
+                if matches!(member.kind, Kind::Account | Kind::Sealer) =>
+            {
                 self.named.insert(member.key);
             }
             _ => {}
@@ -689,6 +691,8 @@ pub(crate) struct Keys {
     pub(crate) moves: u64,
     /// Counted work at open (docs/spec/sync/keys.yaml, Held).
     pub(crate) counted: Counted,
+    /// The membership tables whose rows add sealers, not readers (docs/spec/sync/keys.yaml, Sealer).
+    pub(crate) sealers: BTreeSet<String>,
 }
 
 /// The work an open and each value cost, which `bench-store scale seal` reads.
@@ -721,6 +725,7 @@ const fn kind_byte(kind: Kind) -> u8 {
         Kind::Link => 1,
         Kind::Recovery => 2,
         Kind::Account => 3,
+        Kind::Sealer => 4,
     }
 }
 
@@ -730,6 +735,7 @@ const fn kind_of(byte: u8) -> Option<Kind> {
         1 => Kind::Link,
         2 => Kind::Recovery,
         3 => Kind::Account,
+        4 => Kind::Sealer,
         _ => return None,
     })
 }
@@ -740,6 +746,7 @@ const fn kind_name(kind: Kind) -> &'static str {
         Kind::Link => "link",
         Kind::Recovery => "recovery",
         Kind::Account => "account",
+        Kind::Sealer => "sealer",
     }
 }
 
@@ -749,6 +756,7 @@ fn kind_named(name: &str) -> Option<Kind> {
         "link" => Kind::Link,
         "recovery" => Kind::Recovery,
         "account" => Kind::Account,
+        "sealer" => Kind::Sealer,
         _ => return None,
     })
 }
@@ -884,6 +892,7 @@ impl Keys {
             heard: 0,
             moves: 0,
             counted: Counted::default(),
+            sealers: BTreeSet::new(),
         }
     }
 
@@ -1761,6 +1770,16 @@ impl Keys {
         if self.behind.contains(&name) {
             self.wanted.insert(name.clone());
         }
+        if let Some(account) = account
+            && self
+                .audiences
+                .get(&name)
+                .and_then(|held| held.ring.log.as_ref())
+                .and_then(|log| log.sealer(&account))
+                .is_some()
+        {
+            return self.sealing_as_sealer(entropy, &name, account, place, asking);
+        }
         self.sealable(&name, account, resolve, asking)?;
         let Some(held) = self.audiences.get(&name) else {
             return Err(Unopened::Pending("verified keyring"));
@@ -1801,6 +1820,118 @@ impl Keys {
             .checked_add(newest)
             .ok_or(Unopened::Pending("generation within an ordinal"))?;
         Ok((bound, at, sender))
+    }
+
+    /// docs/spec/sync/keys.yaml, Sealer: what a sealer seals a record under: the audience's newest
+    /// generation's public half alone, a sender key drawn for this record and signed, so the device
+    /// holds no key of any record it sealed before; only while a member account its own account
+    /// log pins added it, and no removal waits on a re-key.
+    fn sealing_as_sealer(
+        &mut self,
+        entropy: &mut Entropy,
+        name: &(String, String),
+        account: Digest,
+        place: (&str, &str),
+        asking: bool,
+    ) -> Result<(Bound, u32, Key), Unopened> {
+        let wait = |what| {
+            if asking {
+                Unopened::Loading
+            } else {
+                Unopened::Pending(what)
+            }
+        };
+        let named = Name::Audience {
+            table: name.0.clone(),
+            row: name.1.clone(),
+        };
+        let held = self
+            .audiences
+            .get(name)
+            .ok_or(Unopened::Pending("verified keyring"))?;
+        let log = held
+            .ring
+            .log
+            .as_ref()
+            .ok_or(Unopened::Pending("verified keyring"))?;
+        if held.failed || held.ring.split || !log.names(&named) {
+            return Err(Unopened::Pending("verified keyring"));
+        }
+        if !held.ring.reading.is_empty() || log.removing() {
+            return Err(wait("generation past its pending removal"));
+        }
+        let pinned = log.sealer(&account).is_some_and(|by| {
+            self.holdings
+                .accounts
+                .get(&account)
+                .is_some_and(|own| own.pinned(by))
+        });
+        if !pinned {
+            return Err(Unopened::Pending(
+                "keyring a member this device pinned added it to",
+            ));
+        }
+        let (Some(newest), Some((id, public))) = (log.newest(), log.key()) else {
+            return Err(wait("verified keyring"));
+        };
+        let (id, public) = (*id, *public);
+        let root = held
+            .ring
+            .root()
+            .ok_or(Unopened::Pending("verified keyring"))?;
+        let at = held
+            .base
+            .checked_add(newest)
+            .ok_or(Unopened::Pending("generation within an ordinal"))?;
+        let key = Key::fresh(entropy).map_err(|_| Unopened::Pending("sender key"))?;
+        let writer: [u8; 16] = entropy.bytes();
+        let record = Sender::signed(&self.device, entropy, &root, (&id, &public), &writer, &key)
+            .map_err(|_| Unopened::Pending("sender record"))?;
+        self.counted.wrapped += 1;
+        self.file_sender(name, newest, (root, id), &key, &record);
+        let bound = Bound::new(&root, place.0, place.1)
+            .map_err(|_| Unopened::Pending("sealed value within a document's bound"))?;
+        Ok((bound, at, key))
+    }
+
+    /// Files this device's sender record `record` of `key` under the generation `at`, `generation`
+    /// its keyring's root and id: held, kept and appended (docs/spec/sync/keys.yaml, Ordered).
+    fn file_sender(
+        &mut self,
+        name: &(String, String),
+        at: u32,
+        generation: (Digest, [u8; KEY_ID]),
+        key: &Key,
+        record: &Sender,
+    ) {
+        let (root, generation_id) = generation;
+        let bytes = encoded(record, Sender::encode);
+        if let Some(audience) = self.audiences.get_mut(name) {
+            audience
+                .records
+                .entry(at)
+                .or_default()
+                .insert(*key.id(), bytes.clone());
+        }
+        if let Some(handle) = key.id().first_chunk::<HANDLE>() {
+            self.handles
+                .entry(*handle)
+                .or_default()
+                .insert(name.clone());
+        }
+        let unsent = KeyringUnsent {
+            root,
+            key: generation_id,
+            sender: Hex::encode(key.id()),
+        };
+        self.unkept.senders.push(KeyringSender {
+            root,
+            key: generation_id,
+            sender: unsent.sender.clone(),
+            bytes: bytes.clone(),
+        });
+        self.send(&unsent, bytes);
+        self.unkept.unsent.push(unsent);
     }
 
     /// The audience whose sender key of the generation `at` this device drew under `handle`: its
@@ -2292,33 +2423,8 @@ impl Keys {
         )
         .map_err(|_| "sender record")?;
         self.counted.wrapped += 1;
-        let bytes = encoded(&record, Sender::encode);
-        let sender = Hex::encode(key.id());
-        audience
-            .records
-            .entry(at)
-            .or_default()
-            .insert(*key.id(), bytes.clone());
         audience.own = Some((at, key.clone()));
-        if let Some(handle) = key.id().first_chunk::<HANDLE>() {
-            self.handles
-                .entry(*handle)
-                .or_default()
-                .insert(name.clone());
-        }
-        let unsent = KeyringUnsent {
-            root,
-            key: generation_id,
-            sender,
-        };
-        self.unkept.senders.push(KeyringSender {
-            root,
-            key: generation_id,
-            sender: unsent.sender.clone(),
-            bytes: bytes.clone(),
-        });
-        self.send(&unsent, bytes);
-        self.unkept.unsent.push(unsent);
+        self.file_sender(name, at, (root, generation_id), &key, &record);
         Ok(key)
     }
 
@@ -3216,7 +3322,9 @@ impl Keys {
                 self.pay(each);
                 continue;
             }
-            let Some(member) = self.member(&each.user, each.verified) else {
+            // docs/spec/sync/keys.yaml, Sealer: a sealer is added only once this account pinned it.
+            let sealer = self.sealers.contains(&each.members);
+            let Some(member) = self.member(&each.user, each.verified || sealer) else {
                 continue;
             };
             let resolve = |table: &str, row: &str| super::hosted(store, table, row);
@@ -3259,7 +3367,11 @@ impl Keys {
                     // member removed after it.
                     let since = log.admitted(&member.0).is_some_and(|(_, at)| at >= each.at)
                         || log.removed(&member.0).is_some_and(|at| at >= each.at);
-                    let joined = current(&member.0) || since;
+                    let joined = if sealer {
+                        log.sealer(&member.0).is_some() || since
+                    } else {
+                        current(&member.0) || since
+                    };
                     let waiting = audience.opened.is_empty() && current(&account) && !joined;
                     if joined || audience.opened.is_empty() {
                         if !waiting {
@@ -3272,7 +3384,7 @@ impl Keys {
                     };
                     let id = *id;
                     moved |= self
-                        .join(entropy, &name, member, &id, Some(each))
+                        .join(entropy, &name, (member, sealer), &id, Some(each))
                         .unwrap_or(false);
                 }
                 _ => {}
@@ -3326,12 +3438,13 @@ impl Keys {
     }
 
     /// docs/spec/sync/keys.yaml, Added: an `Add` of `member` and one wrap of the newest generation
-    /// to its account's newest public half, whatever the audience's size.
+    /// to its account's newest public half, whatever the audience's size; a sealer's `Add` names
+    /// that public half and is wrapped nothing (Sealer).
     fn join(
         &mut self,
         entropy: &mut Entropy,
         name: &(String, String),
-        member: (Digest, [u8; 32]),
+        (member, sealer): ((Digest, [u8; 32]), bool),
         id: &[u8; KEY_ID],
         owed: Option<Owed>,
     ) -> Result<bool, seal::SealError> {
@@ -3371,15 +3484,19 @@ impl Keys {
         if !self.admits(log, &own.root, &anchor) {
             return Ok(false);
         }
-        let wrap = seal::wrap(entropy, &root, &member.1, key)?;
-        self.counted.wrapped += 1;
+        let wrap = if sealer {
+            None
+        } else {
+            self.counted.wrapped += 1;
+            Some(seal::wrap(entropy, &root, &member.1, key)?)
+        };
         let mut entries: Vec<Entry> = audience.ring.entries.last().cloned().into_iter().collect();
         let bytes = self.signed(
             &mut entries,
             Some(&anchor),
             vec![Op::Add {
                 member: Member {
-                    kind: Kind::Account,
+                    kind: if sealer { Kind::Sealer } else { Kind::Account },
                     key: member.0,
                 },
                 recipient: Some(member.1),
@@ -3392,13 +3509,10 @@ impl Keys {
                 recipients: Vec::new(),
             })
             .collect();
-        let wraps = vec![Self::wrap_row(
-            id,
-            Kind::Account,
-            &member.0,
-            &member.1,
-            &wrap,
-        )];
+        let wraps: Vec<_> = wrap
+            .iter()
+            .map(|wrap| Self::wrap_row(id, Kind::Account, &member.0, &member.1, wrap))
+            .collect();
         let tip = entries
             .last()
             .ok_or(seal::SealError::Malformed("an add"))?
@@ -3460,7 +3574,7 @@ impl Keys {
             .iter()
             .copied()
             .filter(|root| {
-                log.rooted(named, root).is_ok()
+                (log.rooted(named, root).is_ok() || log.sealer(root).is_some())
                     && self
                         .holdings
                         .accounts
@@ -3651,7 +3765,11 @@ impl Keys {
         let mut ops: Vec<Op> = removed
             .iter()
             .map(|key| Member {
-                kind: Kind::Account,
+                kind: if log.sealer(key).is_some() {
+                    Kind::Sealer
+                } else {
+                    Kind::Account
+                },
                 key: *key,
             })
             .chain(undone)
@@ -5892,7 +6010,40 @@ impl Bench {
             .map(|(id, _)| *id)
             .ok_or("an audience held")?;
         self.keys
-            .join(&mut self.entropy, &name, member, &id, None)
+            .join(&mut self.entropy, &name, (member, false), &id, None)
+            .map_err(|error| error.to_string())?;
+        Ok(())
+    }
+
+    /// Enrols `user`, whose account log the keys hold, as a sealer of the audience row `row` of
+    /// `table`: its `Add` signed, wrapped nothing, and only once this account's log pins it
+    /// (docs/spec/sync/keys.yaml, Sealer).
+    ///
+    /// # Errors
+    /// An audience the keys do not hold, or a sealer this account never pinned.
+    pub fn enrol(
+        &mut self,
+        audience: (&str, &str),
+        user: &str,
+        root: [u8; 32],
+    ) -> Result<(), String> {
+        let name = (audience.0.to_owned(), audience.1.to_owned());
+        self.keys.users.insert(user.to_owned(), Some(vec![root]));
+        self.keys.pin();
+        let member = self
+            .keys
+            .member(user, true)
+            .ok_or("a sealer account this account pinned")?;
+        let id = self
+            .keys
+            .audiences
+            .get(&name)
+            .and_then(|held| held.ring.log.as_ref())
+            .and_then(Log::key)
+            .map(|(id, _)| *id)
+            .ok_or("an audience held")?;
+        self.keys
+            .join(&mut self.entropy, &name, (member, true), &id, None)
             .map_err(|error| error.to_string())?;
         Ok(())
     }

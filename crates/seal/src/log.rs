@@ -230,6 +230,10 @@ pub struct Log {
     removers: BTreeMap<[u8; 32], ([u8; 32], Digest)>,
     /// Each member an audience removed, last: the `Remove`'s place.
     removals: BTreeMap<Digest, u64>,
+    /// An audience's sealers: each sealer account's spans of generations it seals under, by the
+    /// account and the first generation of each, at the account generation its `Add` names
+    /// (docs/spec/sync/keys.yaml, Sealer).
+    sealers: BTreeMap<(Digest, usize), Span>,
     /// The members an audience removed past its newest `Key` and not added since, whom no
     /// generation is re-keyed past yet (docs/spec/sync/keys.yaml, Generation).
     removing: BTreeSet<Digest>,
@@ -330,6 +334,7 @@ impl Log {
             adders: BTreeMap::new(),
             removers: BTreeMap::new(),
             removals: BTreeMap::new(),
+            sealers: BTreeMap::new(),
             removing: BTreeSet::new(),
             succeeds: None,
             coded: None,
@@ -613,6 +618,10 @@ impl Log {
     /// An audience's entry: signed by a device its newest generation admits for an account still a
     /// member, at an anchor that account's log admits (docs/spec/sync/keys.yaml, Generation,
     /// Anchored); entries before its first `Key` are admitted under that key's generation.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one arm per op an audience's log holds"
+    )]
     fn audience(&mut self, entry: &Entry, held: &dyn Held) -> Result<(), SealError> {
         let signer = entry.body.signer;
         let anchor = entry
@@ -645,6 +654,40 @@ impl Log {
                 if let Some((newest, (recipient, _))) = newest.zip(at) {
                     self.wrap_to(newest, member.key, *recipient);
                 }
+            }
+            // docs/spec/sync/keys.yaml, Sealer: a sealer is added past the first `Key`, at the
+            // account generation its `Add` names, by a device of a member account, and wrapped
+            // nothing.
+            Op::Add {
+                member,
+                recipient: Some(recipient),
+            } if member.kind == Kind::Sealer => {
+                let (Some(newest), Some(by)) = (newest, account) else {
+                    return Err(SealError::unadmitted("a sealer before the first key"));
+                };
+                wrapped(held, &member.key, recipient)?;
+                self.add(member)?;
+                self.admissions.insert(member.key, (by, self.length));
+                self.sealers.insert(
+                    (member.key, newest),
+                    Span {
+                        until: usize::MAX,
+                        recipient: *recipient,
+                    },
+                );
+            }
+            Op::Remove { member } if member.kind == Kind::Sealer => {
+                self.remove(member)?;
+                let until = self.generations.len();
+                if let Some((_, span)) = self
+                    .sealers
+                    .range_mut((member.key, 0)..=(member.key, usize::MAX))
+                    .next_back()
+                {
+                    span.until = until;
+                }
+                self.removals.insert(member.key, self.length);
+                self.removing.insert(member.key);
             }
             Op::Remove { member } if member.kind == Kind::Account => {
                 self.remove(member)?;
@@ -935,6 +978,30 @@ impl Log {
         })
     }
 
+    /// The sealer account the device `signer` seals for under the generation `at`: one whose span
+    /// covers `at`, `signer` a device of the account generation its `Add` names
+    /// (docs/spec/sync/keys.yaml, Sealer).
+    fn sealer_at(&self, held: &dyn Held, at: usize, signer: &[u8; 32]) -> Option<Digest> {
+        held.holders(signer).into_iter().rev().find(|account| {
+            self.sealers
+                .range((*account, 0)..=(*account, at))
+                .next_back()
+                .filter(|(_, span)| at < span.until)
+                .and_then(|(_, span)| wrapped_at(held, account, &span.recipient))
+                .is_some_and(|(log, keyed)| log.signs(keyed, signer))
+        })
+    }
+
+    /// The member account whose device added `account` as this audience's sealer, while it is one
+    /// (docs/spec/sync/keys.yaml, Sealer).
+    #[must_use]
+    pub fn sealer(&self, account: &Digest) -> Option<&Digest> {
+        if self.members.get(account) != Some(&Kind::Sealer) {
+            return None;
+        }
+        self.admissions.get(account).map(|(by, _)| by)
+    }
+
     /// Refuses a `Key` naming an id or a public half an earlier generation named, or a public
     /// half no wrap reaches (docs/spec/sync/keys.yaml, Strict).
     fn fresh(&self, id: &[u8; KEY_ID], recipient: &[u8; 32]) -> Result<(), SealError> {
@@ -957,7 +1024,7 @@ impl Log {
     }
 
     fn add(&mut self, member: &Member) -> Result<(), SealError> {
-        if member.kind != Kind::Account && !strong(&member.key) {
+        if !matches!(member.kind, Kind::Account | Kind::Sealer) && !strong(&member.key) {
             return Err(SealError::unadmitted("a weak member"));
         }
         if self.members.contains_key(&member.key) {
@@ -1242,7 +1309,9 @@ impl Log {
             &sender_message(&self.root, key.id(), id, &record.writer, &record.wrap)?,
             &record.signature,
         )?;
-        if self.signer_at(held, at, &record.signer).is_none() {
+        if self.signer_at(held, at, &record.signer).is_none()
+            && self.sealer_at(held, at, &record.signer).is_none()
+        {
             return Err(SealError::forged("a sender record's signer"));
         }
         unwrap(holder, &self.root, id, &record.wrap)

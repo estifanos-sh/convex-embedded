@@ -2,7 +2,7 @@
 import { Reader } from "./reader";
 import { Writer } from "./writer";
 
-export type Kind = "device" | "link" | "recovery" | "account";
+export type Kind = "device" | "link" | "recovery" | "account" | "sealer";
 export interface Member {
   kind: Kind;
   key: Uint8Array;
@@ -72,18 +72,23 @@ export function writeKind(out: Writer, value: Kind): void {
     case "account":
       out.u32(3);
       return;
+    case "sealer":
+      out.u32(4);
+      return;
   }
 }
 export function readKind(input: Reader): Kind {
-  switch (input.tag(4)) {
+  switch (input.tag(5)) {
     case 0:
       return "device";
     case 1:
       return "link";
     case 2:
       return "recovery";
-    default:
+    case 3:
       return "account";
+    default:
+      return "sealer";
   }
 }
 export function writeMember(out: Writer, value: Member): void {

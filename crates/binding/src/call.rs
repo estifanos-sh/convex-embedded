@@ -859,6 +859,7 @@ pub struct ReadersDef {
     pub audience: String,
     pub table: String,
     pub verified: bool,
+    pub sealer: bool,
 }
 
 impl ReadersDef {
@@ -868,6 +869,7 @@ impl ReadersDef {
             audience: input.str()?,
             table: input.str()?,
             verified: input.bool()?,
+            sealer: input.bool()?,
         })
     }
 }

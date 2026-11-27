@@ -21,7 +21,7 @@ import type { Keyring } from "../../../../docs/spec/sync/keys.yaml";
 export const SEAL_DECLARATION = {
   root: "Entry",
   types: {
-    Kind: { values: ["device", "link", "recovery", "account"] },
+    Kind: { values: ["device", "link", "recovery", "account", "sealer"] },
     Member: { fields: { kind: "Kind", key: "b32" } },
     Name: {
       tag: "kind",

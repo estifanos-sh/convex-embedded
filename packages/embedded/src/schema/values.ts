@@ -297,7 +297,29 @@ function sealed(validator: GenericValidator, audience: string): GenericValidator
  */
 function readers(audience: string, options?: { verified?: boolean }): VString {
   if (audience.length === 0) throw new EmbeddedDefinitionError("e.readers names no audience field");
-  return marked(v.string(), readersMeta, { audience, verified: options?.verified === true });
+  return marked(v.string(), readersMeta, {
+    audience,
+    verified: options?.verified === true,
+    sealer: false,
+  });
+}
+
+/**
+ * The principal field of a sealers table: each row makes the user it names, a kiosk's own account,
+ * a sealer of the audience row its `audience` field names, which seals that row's sealed fields and
+ * reads none of them. A member's device turns its own run's insert of a row into the audience
+ * keyring's `Add` of the sealer only once its account pinned the sealer's fingerprint, and the
+ * sealer seals only while its account pinned the member that added it.
+ *
+ * @param audience The sealers table's field holding the audience row's id.
+ * @example
+ * ```ts
+ * sealers: replicatedTable({ org: v.id("orgs"), kiosk: e.sealers("org") }).index("by_org", ["org"]),
+ * ```
+ */
+function sealers(audience: string): VString {
+  if (audience.length === 0) throw new EmbeddedDefinitionError("e.sealers names no audience field");
+  return marked(v.string(), readersMeta, { audience, verified: true, sealer: true });
 }
 
 /**
@@ -317,4 +339,15 @@ function readers(audience: string, options?: { verified?: boolean }): VString {
  * });
  * ```
  */
-export const e = Object.freeze({ count, list, object, readers, rich, sealed, set, text, tree });
+export const e = Object.freeze({
+  count,
+  list,
+  object,
+  readers,
+  rich,
+  sealed,
+  sealers,
+  set,
+  text,
+  tree,
+});

@@ -8,8 +8,8 @@ Keyring:
     (Anchored),
     over the ops `Root{name, member}`, `Add{member, recipient}`, `Remove`, `Key{id, recipient, members, prev}`,
     `Pin{root}`, `Reset{keep}`, `Named{row}`, `Linked{key, nonce, sealed}`, `Labeled{nonce, sealed}`
-    and `Succeeds{root, length, tip}`, each member tagged `device`, `link`, `recovery`
-    or `account`; a `Key` names a new X25519 generation by an id committing to its secret,
+    and `Succeeds{root, length, tip}`, each member tagged `device`, `link`, `recovery`,
+    `account` or `sealer` (Sealer); a `Key` names a new X25519 generation by an id committing to its secret,
     its public half, a commitment to the (member, recipient) pairs it is wrapped to and, past the
     first, the previous generation's secret sealed under it, so one wrap of the newest opens the
     whole history. An account's entries are signed by its devices, by its link member once, for the
@@ -165,6 +165,38 @@ Recipient:
     waited for while that log is not yet read to the length the deployment answered, and refused
     once it is (Anchored).
   from: [Keyring]
+
+Sealer:
+  rule: >-
+    A sealer is an account that seals to an audience and reads none of it: a membership table whose
+    one field is `e.sealers(audienceField)`, of `e.readers`' shape, names it, and no readers table
+    does. A sealers row's insert by a member's device appends to the audience's keyring an `Add` of
+    the sealer tagged `sealer`, naming the newest generation of the sealer's account as its
+    `recipient`, signed by that device and wrapped nothing; the audience's `Key` never commits to or
+    wraps a sealer, and a sealer's `Add` before the first `Key` is refused. Zero hops both ways, no
+    trust on first use: a member's device owes that `Add` only for an account its own account log
+    `Pin`s (`keys.unlock` with the sealer's fingerprint), as `verified: true` asks of a reader; and
+    the sealer's device seals to the audience only while its own account log `Pin`s the member
+    account whose device signed its `Add`, nothing transitive. A sender record is admitted for a
+    sealer as for a member (Sender): its signer a device of the account generation the sealer's
+    `Add` names, under a generation from the newest at that `Add` up to, and not past, the newest
+    at its `Remove`. Each value a sealer seals draws its own sender key and signs its own record
+    under the audience's newest public half, so its device holds no key of any value it sealed
+    before, and opens none of the audience's values, its own included, holding no wrap. A sealers
+    row's delete appends the sealer's `Remove`, then a fresh generation, which the log owes before
+    the next seal (Generation), so its records under that generation and later are refused and
+    those before keep opening. The deployment seats a sealer apart from the members, where it
+    already checks them: a sealer's `Add` before the first `Key`, without a recipient, of an
+    account the log names, or in an account's log is refused, and an account `Add` of a seated
+    sealer; a sealer counts toward no member count a `Key`'s staging is held to and is filed no
+    wrap; its user reads the log and files sender records in it, and appends no entry, wrap or
+    staging. A sealer's Convex Auth session ending is a sign-in, never a new enrolment: the keys
+    are its user's.
+  from: [Keyring, Sender, Generation, Trusted, Added, principles.Authorization]
+  source:
+    - name: Signal, Sender Keys (Sesame)
+      what: a sender key wrapped to the group's public key, here one drawn for each sealed value
+      url: https://signal.org/docs/specifications/sesame/
 
 Strict:
   rule: >-

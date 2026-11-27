@@ -143,6 +143,7 @@ export interface ReadersDef {
   audience: string;
   table: string;
   verified?: boolean;
+  sealer?: boolean;
 }
 export interface TableDef {
   name: string;
@@ -963,6 +964,7 @@ function writeReadersDef(out: Writer, value: ReadersDef): void {
   out.str(value.audience);
   out.str(value.table);
   out.bool(value.verified === true);
+  out.bool(value.sealer === true);
 }
 function writeTableDef(out: Writer, value: TableDef): void {
   out.str(value.name);

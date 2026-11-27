@@ -7,7 +7,7 @@ import { type Entry, readWrap } from "../lib/sealed";
 import type { wrapValidator } from "./keyring";
 import type { Named } from "./named";
 import type { Doc, MutationCtx } from "./server";
-import type { Paged, Staged as Rule } from "../../../../docs/spec/sync/keys.yaml";
+import type { Paged, Sealer, Staged as Rule } from "../../../../docs/spec/sync/keys.yaml";
 
 export const stagingStateValidator = v.union(
   v.literal("live"),
@@ -118,8 +118,8 @@ export class Staged {
 
   /**
    * Files `removes` in `head`'s run: one on the log's head starts the next run, the rows of the
-   * one before left to the reap pass; each names a member the log names past the run, whom the
-   * staging wraps nothing.
+   * one before left to the reap pass; each names a member or sealer the log names past the run,
+   * whom the staging wraps nothing, a sealer's counted apart ({@link Sealer}).
    */
   async #run(head: Staging, removes: Signed[]): Promise<void> {
     const first = removes[0];
@@ -130,6 +130,7 @@ export class Staged {
       head.base = this.keyring.head;
       head.from = this.keyring.length;
       head.count = 0;
+      head.sealers = 0;
       head.tip = this.keyring.head;
     } else if (head.base !== this.keyring.head)
       throw refused(`a staged run of ${this.#root} the log has moved past`);
@@ -140,8 +141,10 @@ export class Staged {
       const { op } = entry.body;
       if (op.op !== "remove") throw refused(`a staged \`${op.op}\`, which only a call appends`);
       const member = Hex.encode(op.member.key);
-      if (!(await this.named.remove(member)))
+      const seat = await this.named.remove(member);
+      if (seat === undefined)
         throw refused(`a staged \`Remove\` of ${member}, which ${this.#root} does not name`);
+      if (seat === "sealer") head.sealers = (head.sealers ?? 0) + 1;
       if (await this.#wrapped(head.key, member))
         throw refused(`a staged \`Remove\` of ${member}, whom its staging wraps`);
       await this.ctx.db.insert("entries", {
@@ -156,8 +159,8 @@ export class Staged {
       head.count += 1;
       head.tip = digest;
     }
-    const { run, base, from, count, tip } = head;
-    await this.ctx.db.patch("stagings", head._id, { run, base, from, count, tip });
+    const { run, base, from, count, sealers, tip } = head;
+    await this.ctx.db.patch("stagings", head._id, { run, base, from, count, sealers, tip });
   }
 
   async #wrapped(key: string, member: string): Promise<boolean> {

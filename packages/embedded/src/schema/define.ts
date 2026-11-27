@@ -363,7 +363,15 @@ function place(
       const audience = fields[meta?.audience ?? ""];
       return meta === undefined || audience?.kind !== "id"
         ? []
-        : [{ field, audience: meta.audience, table: audience.tableName, verified: meta.verified }];
+        : [
+            {
+              field,
+              audience: meta.audience,
+              table: audience.tableName,
+              verified: meta.verified,
+              sealer: meta.sealer,
+            },
+          ];
     });
     const kept = storeTable(name, placement, exported, indexes.remote, merge);
     stored.push({
