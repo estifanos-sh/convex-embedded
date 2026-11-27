@@ -44,11 +44,11 @@ impl Watches {
                 .filter(|after| **after != moved && self.stands(**after)),
         );
         for behind in behind {
-            #[cfg(feature = "bench")]
+            #[cfg(feature = "counters")]
             {
                 self.hosts.bounded += 1;
             }
-            #[cfg(feature = "bench")]
+            #[cfg(feature = "counters")]
             self.because(behind, super::super::Queued::Bounded);
             self.again(behind);
         }

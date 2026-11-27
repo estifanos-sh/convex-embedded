@@ -133,7 +133,7 @@ pub(crate) struct Readers {
     unnamed: ByRow<Filers>,
     /// docs/spec/queries/watches.yaml, Copied
     shown: ByTable<ByRow<ByField>>,
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     shown_refiled: u64,
 }
 
@@ -268,7 +268,7 @@ impl Readers {
         }
         if copy && old.shown != new.shown {
             let (gone, came) = differ_shown(&old.shown, &new.shown);
-            #[cfg(feature = "bench")]
+            #[cfg(feature = "counters")]
             {
                 self.shown_refiled += (gone.len() + came.len()) as u64;
             }
@@ -277,7 +277,7 @@ impl Readers {
         }
     }
 
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     pub(crate) const fn shown_refiled(&self) -> u64 {
         self.shown_refiled
     }

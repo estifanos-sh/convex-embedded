@@ -18,7 +18,7 @@ mod block;
 mod cache;
 mod checksum;
 mod cipher;
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 pub mod counted;
 mod engine;
 mod error;
@@ -39,14 +39,14 @@ mod pool;
 mod range;
 mod ranged;
 mod segment;
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 mod spool;
 mod version;
 
 pub use block::{pack, unpack};
 pub use checksum::Running;
 pub use checksum::of as checksum;
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 pub use cipher::bench as bench_key;
 pub use cipher::{Cipher, Data, Key, Kind, NONCE, Stream, TAG};
 pub use engine::{

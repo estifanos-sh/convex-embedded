@@ -46,7 +46,7 @@ pub struct Claims {
     hosted: usize,
     /// Something the holder is judged from moved since `moved` was last asked.
     moved: bool,
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     visits: u64,
 }
 
@@ -79,7 +79,7 @@ impl Claims {
         }
         if let Some(rank) = claimant.rank() {
             self.ranked.remove(&rank);
-            #[cfg(feature = "bench")]
+            #[cfg(feature = "counters")]
             {
                 self.visits += 1;
             }
@@ -91,7 +91,7 @@ impl Claims {
         });
         if let Some(rank) = claimant.rank() {
             self.ranked.insert(rank, provider);
-            #[cfg(feature = "bench")]
+            #[cfg(feature = "counters")]
             {
                 self.visits += 1;
             }
@@ -115,14 +115,14 @@ impl Claims {
         }
         if let Some(rank) = before {
             self.ranked.remove(&rank);
-            #[cfg(feature = "bench")]
+            #[cfg(feature = "counters")]
             {
                 self.visits += 1;
             }
         }
         if let Some(rank) = after {
             self.ranked.insert(rank, provider);
-            #[cfg(feature = "bench")]
+            #[cfg(feature = "counters")]
             {
                 self.visits += 1;
             }
@@ -146,7 +146,7 @@ impl Claims {
         }
         if let Some(rank) = gone.rank() {
             self.ranked.remove(&rank);
-            #[cfg(feature = "bench")]
+            #[cfg(feature = "counters")]
             {
                 self.visits += 1;
             }
@@ -162,7 +162,7 @@ impl Claims {
     /// The provider the session takes its tokens from: of the replicating clients that set a
     /// source, the highest ranked, the latest of a rank; none while no such client is left.
     pub fn holder(&mut self) -> Option<u32> {
-        #[cfg(feature = "bench")]
+        #[cfg(feature = "counters")]
         {
             self.visits += 1;
         }
@@ -170,7 +170,7 @@ impl Claims {
     }
 
     /// The claims examined so far, which the scale gates count.
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     #[must_use]
     pub const fn visits(&self) -> u64 {
         self.visits

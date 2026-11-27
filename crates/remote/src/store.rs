@@ -19,7 +19,7 @@ pub(crate) struct Store {
     /// The root of the partition it was read in, which every rotation and clear of that
     /// partition keeps.
     root: RefCell<Option<(String, [u8; 16])>>,
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     refusing: Cell<bool>,
 }
 
@@ -37,7 +37,7 @@ fn left() -> StorageError {
     StorageError::Closed
 }
 
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 #[cold]
 #[optimize(size)]
 #[inline(never)]
@@ -52,7 +52,7 @@ impl Store {
             jobs: Cell::new(0),
             partition: RefCell::new(None),
             root: RefCell::new(None),
-            #[cfg(feature = "bench")]
+            #[cfg(feature = "counters")]
             refusing: Cell::new(false),
         }
     }
@@ -190,12 +190,12 @@ impl Store {
     }
 
     /// The next identity adoption fails as a store another owner holds busy does.
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     pub(crate) fn refuse(&self) {
         self.refusing.set(true);
     }
 
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     pub(crate) fn refused(&self) -> RemoteResult<()> {
         if self.refusing.take() {
             return Err(busy().into());

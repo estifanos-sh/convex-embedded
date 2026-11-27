@@ -8,7 +8,7 @@ use value::Time;
 use super::{ClientState, Core, Phase, scheduled};
 
 impl Core {
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     #[must_use]
     pub fn stall(&self) -> Option<String> {
         match &self.client {
@@ -37,30 +37,30 @@ impl Core {
 
     /// Ends the store instance under the core as a panicking store job does, which the reopen
     /// gates drive the core's reopen with.
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     pub fn crash(&self) {
         drop(self.store.panicked(&"the reopen gate ended the instance"));
     }
 
     /// Ends the store instance under the core as the engine's finding its bytes corrupt does.
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     pub fn corrupted(&self) {
         self.store.corrupted();
     }
 
     /// Ends the store instance under the core as a failed durable sync does.
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     pub fn unsynced(&self) {
         self.store.unsynced();
     }
 
     /// Ends the store instance as `corrupted` does once `commits` more mutations have committed.
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     pub const fn corrupt_after(&mut self, commits: u32) {
         self.corrupting = Some(commits);
     }
 
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     pub(super) fn committed(&mut self) {
         if let Some(left) = &mut self.corrupting {
             *left = left.saturating_sub(1);

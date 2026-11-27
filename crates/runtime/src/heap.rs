@@ -1,5 +1,5 @@
 //! QuickJS's allocations through Rust's global allocator, for a measured build: the counting
-//! allocator (`crates/heap`) then counts the engine's blocks with the rest of the process's. Each
+//! allocator (`bench/heap`) then counts the engine's blocks with the rest of the process's. Each
 //! block carries its size in a header, which `free` and `realloc` need and QuickJS never passes;
 //! every block is aligned to the header, so the size is read and written aligned.
 #![expect(

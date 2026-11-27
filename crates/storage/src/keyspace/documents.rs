@@ -695,7 +695,7 @@ fn generation_key(generation: i64) -> Key {
 /// The bench's probe of a row's key path: `n` deployment ids each spelled into `out`, read back,
 /// and built into the key of one of its row's fields, as a read or write of a row does. Answers
 /// how many read back as the id they were spelled from.
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 pub fn keyed(n: u32, out: &mut String) -> u32 {
     let mut kept = 0;
     for at in 0..n {
@@ -860,7 +860,7 @@ impl<'t> Keys<'t> {
 
 impl Documents<'_, '_> {
     /// The name of the documents keyspace `tag` names, for a tally of the store's entries.
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     pub(crate) fn space(tag: u8) -> String {
         match tag {
             ROWS => "Documents rows",

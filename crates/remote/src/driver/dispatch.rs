@@ -481,22 +481,22 @@ pub(crate) struct PushLane {
 }
 
 impl PushLane {
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     pub(crate) fn reads(&self) -> usize {
         self.watch.count()
     }
 
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     pub(crate) fn transitions(&self) -> u64 {
         self.watch.transitions
     }
 
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     pub(crate) fn walked(&self) -> u64 {
         self.held.as_ref().map_or_default(|held| held.counts.walked)
     }
 
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     pub(crate) fn stall(&self) -> String {
         let call = self.call.as_ref().map_or_else(
             || "none".to_owned(),

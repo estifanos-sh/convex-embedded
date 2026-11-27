@@ -17,7 +17,7 @@ mod keys;
 mod meter;
 
 /// `meter_predicted` in `lib.rs`.
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 pub(crate) fn meter_predicted() -> Result<crate::Predicted, storage::StorageError> {
     meter::Meter::predicted()
 }
@@ -725,7 +725,7 @@ impl Handlers {
     }
 
     /// The sleeping entries the engine has examined, for the scale gates.
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     pub(crate) fn visits(&self) -> u64 {
         self.sleeping.visits()
     }

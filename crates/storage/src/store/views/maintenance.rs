@@ -16,7 +16,7 @@ pub struct MaintenanceStep {
 impl Maintenance<'_> {
     /// Every entry the store holds, by keyspace or table: how many, and their keys' and values'
     /// bytes, for a report of where a store's bytes go. It reads the whole store.
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     pub fn tally(&self) -> Result<Vec<(String, u64, u64, u64)>, StorageError> {
         let entries = self
             .store
@@ -37,7 +37,7 @@ impl Maintenance<'_> {
 
     /// Entries the engine's scans stepped onto so far, deletions included: what a queue read from
     /// its prefix rather than its front would multiply, counted for the store's gates.
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     pub fn steps(&self) -> u64 {
         self.store.driver.steps()
     }
@@ -45,7 +45,7 @@ impl Maintenance<'_> {
     /// A transaction that notes a creation time and a commit sequence, a second begin refused
     /// beside it, and the transaction's commit: whether the begin was refused, and the creation
     /// time and commit sequence the commit left in the store's marks.
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     pub fn refused_begin(&self) -> Result<(bool, Option<f64>, Option<i64>), StorageError> {
         self.store.read(|txn| {
             txn.transaction_begin()?;
@@ -62,14 +62,14 @@ impl Maintenance<'_> {
     }
 
     /// The key buffers the store keeps between operations, and the bytes they hold.
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     pub fn spared(&self) -> (u64, u64) {
         self.store.driver.spared()
     }
 
     /// What the store holds at rest, by the keyspace or table each key lies in: `[entries, key
     /// bytes, value bytes]`.
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     pub fn held(&self) -> Result<std::collections::BTreeMap<String, [u64; 3]>, StorageError> {
         let driver = &self.store.driver;
         let rows = driver
@@ -95,7 +95,7 @@ impl Maintenance<'_> {
 
     /// The commits the engine attempted since it opened, counted for the gates that hold a path
     /// to the commits it makes.
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     pub fn commits(&self) -> Result<u64, StorageError> {
         self.store.driver.commits()
     }

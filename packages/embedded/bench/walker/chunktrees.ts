@@ -1,5 +1,5 @@
 /**
- * The TypeScript half of the trees' parity (`crates/bench-merge/src/merge/chunk/trees.rs` is the Rust
+ * The TypeScript half of the trees' parity (`bench/merge/src/merge/chunk/trees.rs` is the Rust
  * half, the same harness): a deployment folding rows of tree ops into a router of key chunks under
  * an id index whose entries hold each node's parent, and devices that
  * author every change as a whole-tree write diffed against their view: the same fold, run over the

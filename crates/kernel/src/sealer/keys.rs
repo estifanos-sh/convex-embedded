@@ -5623,13 +5623,13 @@ fn walk(log: &Log, id: &[u8; KEY_ID], walked: &mut u64) -> Option<u32> {
 }
 
 /// `keys.state` as `(unlocked, link, recovery, fingerprint)`.
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 type Stated = (bool, Option<String>, Option<String>, String);
 
 /// docs/spec/sync/keys.yaml, Held: the keys as `bench-core scale sealer` drives them, with no store and
 /// no deployment: loaded from what a store holds, a log extended by the entries an answer adds, a
 /// member added, and each value sealed and opened, every one counted.
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 pub struct Bench {
     keys: Keys,
     entropy: Entropy,
@@ -5637,7 +5637,7 @@ pub struct Bench {
     pushed: u64,
 }
 
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 impl Bench {
     /// The keys `held` holds for `user` on the device whose seed is `seed`, as a reopen loads them.
     ///

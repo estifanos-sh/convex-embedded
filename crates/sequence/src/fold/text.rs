@@ -259,7 +259,7 @@ impl Text {
         Ok(())
     }
 
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     pub(super) fn encode_plain(
         &self,
         rows: &Rows,
@@ -384,7 +384,7 @@ impl Text {
         true
     }
 
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     pub(super) fn decode_plain(
         _: &mut Rows,
         reader: &mut Reader<'_>,
@@ -538,7 +538,7 @@ impl Text {
         Ok(())
     }
 
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     fn marks_plain(
         &mut self,
         reader: &mut Reader<'_>,
@@ -1466,7 +1466,7 @@ impl Text {
     }
 }
 
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 impl Text {
     pub(super) fn marks(&self) -> usize {
         self.marks.len()

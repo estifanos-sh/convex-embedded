@@ -16,7 +16,7 @@ mod touched;
 mod view;
 
 pub use field::Fold;
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 pub use positions::Placed;
 pub use row::{Base, Bases, Form, Frontier, Op, Reading, Row, Side};
 pub use rows::PENDING;

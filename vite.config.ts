@@ -204,7 +204,7 @@ export default defineConfig({
         },
       },
       rustfmt: { command: "cargo fmt --check" },
-      // Stock iroh, iroh-relay and their tokio are `crates/bench-peer`'s alone (`bench-peer
+      // Stock iroh, iroh-relay and their tokio are `bench/peer`'s alone (`bench-peer
       // endpoint`); no shipped crate, and no other bench crate, may depend on them.
       engines: {
         dependsOn: ["sources"],

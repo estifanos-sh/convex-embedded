@@ -172,7 +172,7 @@ pub struct RunChange {
 /// A run's commit.
 #[derive(Debug, Clone, Default)]
 pub struct RunFinished {
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     pub commit_seq: i64,
     pub commit_ts: Option<i64>,
     pub changes: Vec<RunChange>,

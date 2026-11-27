@@ -98,7 +98,7 @@ pub struct RemoteSubscription {
 }
 
 impl RemoteSubscription {
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     #[must_use]
     pub fn key(&self) -> String {
         remote_subscription_key(self)
@@ -530,7 +530,7 @@ impl RemoteDriver {
     }
 
     /// The resolves the pull lane sent and the rows they named (docs/spec/sync/pages.yaml, Echo).
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     #[must_use]
     pub const fn resolves(&self) -> (u64, u64) {
         self.pulls.resolves()
@@ -553,61 +553,61 @@ impl RemoteDriver {
     }
 
     /// As a page write a lost commit left unapplied is read again.
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     pub fn discard(&mut self, page_id: &str) -> RemoteResult<()> {
         self.rows
             .discard(&mut self.session, &mut self.pulls, page_id)
     }
 
     /// The driver's next identity adoption fails transiently.
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     pub fn refuse_write(&self) {
         self.session.store.refuse();
     }
 
     /// Held records the driver's mints read to size their calls.
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     #[must_use]
     pub fn walked(&self) -> u64 {
         self.pushes.walked()
     }
 
     /// The reads the held fields hold open.
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     #[must_use]
     pub fn reads(&self) -> usize {
         self.pushes.reads()
     }
 
     /// The transitions the held fields took up.
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     #[must_use]
     pub fn transitions(&self) -> u64 {
         self.pushes.transitions()
     }
 
     /// The held fields' pairs the page answers named.
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     #[must_use]
     pub const fn paged(&self) -> u64 {
         self.pulls.paged.taken
     }
 
     /// Operations outstanding in the driver's table.
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     #[must_use]
     pub fn outstanding(&self) -> usize {
         self.session.ops.len()
     }
 
     /// The in-flight lookups the session's client has made, which the scale gates count.
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     #[must_use]
     pub const fn looks(&self) -> u64 {
         self.session.base.looks()
     }
 
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     #[must_use]
     pub fn stall(&self) -> String {
         let store = &self.session.store;
@@ -717,7 +717,7 @@ impl RemoteDriver {
     }
 
     /// The core's stale-completion count, carried across drivers as operation ids are.
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     #[must_use]
     pub fn stale(&self) -> usize {
         self.session.ops.stale

@@ -17,7 +17,7 @@ use storage::{EmbeddedStore, KeyringDeleted, KeyringMember, KeyringsHeld};
 use value::{Limits, RowId, Validator, Value};
 
 pub(crate) use files::{Opening, Unread};
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 pub use keys::Bench;
 use keys::{Keys, Unopened};
 pub(crate) use keys::{Listed, Moved, Read, Status, Wanted};

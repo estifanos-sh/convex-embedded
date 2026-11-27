@@ -110,7 +110,7 @@ sequential editing traces (`automerge-paper`, MIT, from automerge-perf; `seph-bl
 `sveltecomponent`, CC BY 4.0), fetched once at a pinned commit of `josephg/editing-traces`, verified
 by sha256 and kept decompressed in `target/bench/traces` (`--traces` names some), are replayed
 one transaction per patch through the device's held text (`storage::held::Chars` driven by
-`crates/bench-merge`, each patch a local record keyed and folded into the head as a device folds one it
+`bench/merge`, each patch a local record keyed and folded into the head as a device folds one it
 is its own folder for, its update the row its push would carry). Eg-walker's concurrent traces (`C1`, `C2`, `A1`, `A2` from
 `josephg/egwalker-paper`) are not raced, since their transactions stand on branches no record the
 deployment sequences stands on. `walker parts` types a
@@ -124,7 +124,7 @@ seed may take more parts than one past the page keys it meets, and pages must sp
 (docs/spec/fields/log.yaml, Sown, Paged and Root, `bench/walker/parts.ts`).
 The merge race also holds the keyed register's two ports to its Lean model: `lake exe oracle
 register check` (`lean/Main.lean`, `lean/Oracle/Register.lean`), `bench-merge merge chunk oracle`
-(`crates/bench-merge/src/merge/chunk/oracle.rs`) and `walker chunk oracle` (`bench/walker/chunkoracle.ts`)
+(`bench/merge/src/merge/chunk/oracle.rs`) and `walker chunk oracle` (`bench/walker/chunkoracle.ts`)
 fold every sequence of `lean/fixtures` and of a trace the oracle draws (`oracle register gen 1
 100`, its `nested` sequences first) the ports cover, line for line; each port's `plain` control,
 every record unframed, must part from the oracle on some line (docs/spec/fields/conflicts.yaml,
@@ -144,7 +144,7 @@ placing the others' frames in a causal order the seed draws, landing rounds ever
 field with a member now and then left out, and at the end member 1's records no other member saw
 refused; its line per op is the views the op changed: a list's, set's or tree's standing items as
 `[item, parent]`, a count's sum, a map's keys. Its port, `bench-merge merge chunk held trace`
-(`crates/bench-merge/src/merge/chunk/heldtrace.rs`), drives the real held containers through
+(`bench/merge/src/merge/chunk/heldtrace.rs`), drives the real held containers through
 `chunk held session`'s members and landing; its `plain` control pushes every own record without
 asking whether it waits, and parts where an item hung under a placed one lands before it
 (docs/spec/sync/peers.yaml, Placed, Released and Waited). Each landing's line also carries its
@@ -169,7 +169,7 @@ torn now and then), rot of the last frame but one, and a full disk until space r
 per op is a call's or an answer's `ok` or `refused`, and after each reopen the calls the queue
 holds in commit order and whether the open emptied the store (docs/spec/storage/outbox.md, Cut,
 Tail, Rot, Withdrawn, Kept, Restored, Invariant). Its port, `bench-store trace`
-(`crates/bench-store/src/trace.rs`), replays the trace on the real store on disk, each cut writing
+(`bench/store/src/trace.rs`), replays the trace on the real store on disk, each cut writing
 back the files as they stood at its point, rot flipping a byte of the frame in the current file of
 calls, a full disk refusing every write (`lsm::counted::Counts::fill`); its `plain` control skips
 the replay of the calls an emptied open carried, and parts first at a rot. Each line carries its
@@ -334,7 +334,7 @@ settle and the backend's runs over each launch are reported, docs/spec/sync/page
 its third page is on the wire inserts a row past the list's end, or removes one of its first page:
 every page still loads, 40 rows each, to the deployment's end, and the write lands,
 docs/spec/queries/pagination.yaml, Unpinned, `bench/written.ts`), `kinds`
-(`crates/bench-merge/src/merge/apps.rs`'s edit mix on a row of every kind), `drain-kinds` (`kinds` with
+(`bench/merge/src/merge/apps.rs`'s edit mix on a row of every kind), `drain-kinds` (`kinds` with
 `drain`'s returning device, whose pushes pass one read-ahead segment and fold the records of every
 kind at its boundary), `files` (one device
 stores files offline and names each in a row, comes back, then stores a large file and names it at
@@ -525,23 +525,23 @@ The core's unrelated-write gates (`--race scale`), each counted at 20 and 200 wa
 `scale watched` Q2, a job scheduled beside 20, then 200, watches of other jobs reruns none; R3, a file
 stored beside watches of other files' URLs reruns none; R4, a write to a table beside watches of a
 minted id whose row has not landed reruns none (docs/spec/storage/ids.md, Unlanded); R5, an idle turn
-looks up in flight no more than it did with none (`crates/bench-core/src/scale/watched.rs`); and `scale masked`
+looks up in flight no more than it did with none (`bench/core/src/scale/watched.rs`); and `scale masked`
 R7, the watches a release tick of kept rows examines beside 10, then 100, idle watches
 (docs/spec/queries/watches.yaml, OwnWrites).
 
 The core's wrong-answer gates (`--race scale`), each held to none at n and 10n rows, run a local
 table through the kernel's own plans: `scale found` C1, every range of `by_creation_time` on
 `_creationTime` (`gt`, `gte`, `lt`, `lte`, `eq`, each way and paged) read against the creation times
-sorted, 100, then 1,000, rows (docs/spec/principles.yaml, Convex, `crates/bench-core/src/scale/found.rs`);
+sorted, 100, then 1,000, rows (docs/spec/principles.yaml, Convex, `bench/core/src/scale/found.rs`);
 `scale found` C2, a mutation patching every second stored row in descending id order and searching reads each row as it left it,
 16, then 160, rows (docs/spec/search/consistency.yaml,
 Staged); `scale search` C3, a mutation inserting rows into a table with no committed row ranks
 each of them in a search of their term, 16, then 160, rows (docs/spec/search/consistency.yaml,
-Staged, `crates/bench-store/src/scale/search.rs`).
+Staged, `bench/store/src/scale/search.rs`).
 
 The engine's cost laws (`--race scale`) count one operation of the engine the product runs at n and
 10n, in the allocator's blocks and bytes and the engine's own work, each a `gate` line red past its
-bound (flat is at most 2x). `chunk laws` (`bench-merge merge chunk laws`, `crates/bench-merge/src/merge/chunk/laws.rs`)
+bound (flat is at most 2x). `chunk laws` (`bench-merge merge chunk laws`, `bench/merge/src/merge/chunk/laws.rs`)
 holds the chunk core, which plain kinds run on the device (`storage::held`) and the deployment: the
 write law's diff of a one-field write against a map of n fields (Q7), one more member against a set
 of n (Q8) and one more value at a list's end (Q17), flat; a node placed in a tree of n past its diff
@@ -557,7 +557,7 @@ insert, flat (S1, S3); and a value of n and 10n bytes written by a set add, a ma
 insert and a tree node, its bytes and peak within a fixed number of copies of the encoding's growth
 in equal allocations: 2 for a set add (the record's member and the slot's name, which spells the
 member), a map assign (the pending record, the write kept until it lands, and the held slot) and a
-list insert, 3 for a tree node (Q10). `fold laws` (`bench-merge merge fold laws`, `crates/bench-merge/src/merge/fold/laws.rs`)
+list insert, 3 for a tree node (Q10). `fold laws` (`bench-merge merge fold laws`, `bench/merge/src/merge/fold/laws.rs`)
 holds the old fold (`sequence::fold`), which rich text and lists and trees of objects run: a
 keystroke beside n mark keys (12) and the write law's compile of a keystroke into a rich text of n
 (13), flat; one item's change in a list of n maps, placed and settled, flat (19); a keystroke after
@@ -568,7 +568,7 @@ after n records each deleting a scalar and marking two under a key of their own,
 list, flat (Q6); a seeded text of n marked by records whose frontier names its writer one counter
 short, flat (Q11); n marks under one key, each over a scalar of its own with a value of its own and
 each record purged, within n log n (Q12); and a purge that covers none of n held marks, flat (Q13)
-(docs/spec/principles.yaml, Cost). The held field's gates (`bench-merge merge chunk held`, `crates/bench-merge/src/merge/chunk/held.rs`) count `storage::held` at n and 10n, each a row `--race merge` runs and reads by its exit code: a held text of 10k and 100k chars (bare `held`), each kind's refold bytes a write (`held kinds`), its runs (`held runs`), and a session's landings: refolds a late status, a release, two names colliding and a hot name's readers (`held late`, `release`, `collide`, `hot`). `merge reach <n>` (`crates/bench-merge/src/merge/reach.rs`)
+(docs/spec/principles.yaml, Cost). The held field's gates (`bench-merge merge chunk held`, `bench/merge/src/merge/chunk/held.rs`) count `storage::held` at n and 10n, each a row `--race merge` runs and reads by its exit code: a held text of 10k and 100k chars (bare `held`), each kind's refold bytes a write (`held kinds`), its runs (`held runs`), and a session's landings: refolds a late status, a release, two names colliding and a hot name's readers (`held late`, `release`, `collide`, `hot`). `merge reach <n>` (`bench/merge/src/merge/reach.rs`)
 adds the `replace` phase: a pending record of n items reseated with one more op, a delete in another
 writer's text, its bytes and blocks an op within 3x from n to 10n.
 

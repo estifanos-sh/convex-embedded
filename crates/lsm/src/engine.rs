@@ -84,7 +84,7 @@ pub struct Batch {
     ops: Vec<Op>,
 }
 
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 impl Batch {
     #[must_use]
     pub fn new() -> Self {
@@ -296,14 +296,14 @@ impl Engine {
 
     /// Opens the store named `name`: its newest manifest, the segments it names, and the valid
     /// prefix of its journal, under the bench's one key.
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     pub fn open(io: Arc<dyn Io>, name: &str) -> Result<Self, Error> {
         Self::spooled(io, name, Options::default())
     }
 
     /// Opens the store named `name` to run by `options` under the bench's one key, its commits in
     /// a [`crate::spool::Spool`], a file of `io`'s beside those `options.reserved` keeps.
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     pub fn spooled(io: Arc<dyn Io>, name: &str, options: Options) -> Result<Self, Error> {
         let journal: Arc<dyn Journal> = Arc::new(crate::spool::Spool::open(
             io.as_ref(),
@@ -631,7 +631,7 @@ impl Engine {
         }
     }
 
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     pub fn logs(&self) -> Result<[u64; 2], Error> {
         let state = self.state()?;
         let frozen = state
@@ -725,7 +725,7 @@ impl Transaction {
 
     pub fn read(&self, key: &[u8]) -> Result<Option<Vec<u8>>, Error> {
         self.engine.operations.fetch_add(1, Ordering::Relaxed);
-        #[cfg(feature = "bench")]
+        #[cfg(feature = "counters")]
         crate::counted::TOUCHED.touch(crate::counted::Touch::Read, key);
         match self.overlay.points.get(key) {
             Some(value) => Ok(value.as_deref().map(<[u8]>::to_vec)),
@@ -736,7 +736,7 @@ impl Transaction {
 
     /// Hands the live value of `key` to `visit`, borrowed from the transaction, the memtable or
     /// a cached block; answers whether there was one.
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     pub fn read_with(&self, key: &[u8], visit: &mut dyn FnMut(&[u8])) -> Result<bool, Error> {
         self.read_as(key, Admit::Cache, visit)
     }
@@ -749,7 +749,7 @@ impl Transaction {
         visit: &mut dyn FnMut(&[u8]),
     ) -> Result<bool, Error> {
         self.engine.operations.fetch_add(1, Ordering::Relaxed);
-        #[cfg(feature = "bench")]
+        #[cfg(feature = "counters")]
         crate::counted::TOUCHED.touch(crate::counted::Touch::Read, key);
         match self.overlay.points.get(key) {
             Some(Some(value)) => {
@@ -772,7 +772,7 @@ impl Transaction {
         self.engine
             .operations
             .fetch_add(keys.len() as u64, Ordering::Relaxed);
-        #[cfg(feature = "bench")]
+        #[cfg(feature = "counters")]
         for key in keys {
             crate::counted::TOUCHED.touch(crate::counted::Touch::Read, key);
         }
@@ -819,7 +819,7 @@ impl Transaction {
         visit: &mut Visit<'_>,
     ) -> Result<(), Error> {
         self.engine.operations.fetch_add(1, Ordering::Relaxed);
-        #[cfg(feature = "bench")]
+        #[cfg(feature = "counters")]
         crate::counted::TOUCHED.touch(
             crate::counted::Touch::Scan,
             match lower {
@@ -841,7 +841,7 @@ impl Transaction {
 
     pub fn write(&mut self, key: impl Into<Vec<u8>>, value: impl Into<Vec<u8>>) {
         let key = key.into();
-        #[cfg(feature = "bench")]
+        #[cfg(feature = "counters")]
         crate::counted::TOUCHED.touch(crate::counted::Touch::Write, &key);
         self.overlay
             .write(key.into_boxed_slice(), value.into().into_boxed_slice());
@@ -849,7 +849,7 @@ impl Transaction {
 
     pub fn delete(&mut self, key: impl Into<Vec<u8>>) {
         let key = key.into();
-        #[cfg(feature = "bench")]
+        #[cfg(feature = "counters")]
         crate::counted::TOUCHED.touch(crate::counted::Touch::Write, &key);
         self.overlay.delete(key.into_boxed_slice());
     }

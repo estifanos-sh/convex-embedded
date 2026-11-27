@@ -190,7 +190,7 @@ impl Txn<'_> {
                 );
                 continue;
             };
-            #[cfg(feature = "bench")]
+            #[cfg(feature = "counters")]
             self.store()
                 .woken
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);

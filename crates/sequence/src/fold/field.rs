@@ -197,7 +197,7 @@ impl Fold {
     }
 
     /// Round 3's seed (live text and value marks alone), the merge race's control arm.
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     pub fn encode_plain(&self) -> Result<Vec<u8>, Error> {
         self.spell(|text, (rows, holds), out, ids| {
             text.encode_plain(rows, holds, out, ids);
@@ -205,7 +205,7 @@ impl Fold {
         })
     }
 
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     pub fn decode_plain(kind: Kind, level: usize, bytes: &[u8]) -> Result<Self, Error> {
         Self::load(kind, level, bytes, Text::decode_plain)
     }

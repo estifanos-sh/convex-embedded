@@ -68,16 +68,16 @@ pub(crate) struct Watches {
     sealing: BTreeSet<String>,
     /// The runs taken so far, which the scale gates count.
     runs: u64,
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     kept_visits: u64,
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     why: BTreeMap<Watch, Queued>,
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     causes: Vec<(Watch, Queued)>,
 }
 
 /// What queued a run, which the scale gates count.
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Queued {
     Opened,
@@ -108,11 +108,11 @@ impl Watches {
             hosts: Hosts::default(),
             sealing: BTreeSet::new(),
             runs: 0,
-            #[cfg(feature = "bench")]
+            #[cfg(feature = "counters")]
             kept_visits: 0,
-            #[cfg(feature = "bench")]
+            #[cfg(feature = "counters")]
             why: BTreeMap::new(),
-            #[cfg(feature = "bench")]
+            #[cfg(feature = "counters")]
             causes: Vec::new(),
         }
     }
@@ -149,7 +149,7 @@ impl Watches {
         );
         self.trail(watch);
         self.rescope(watch, false);
-        #[cfg(feature = "bench")]
+        #[cfg(feature = "counters")]
         self.because(watch, Queued::Opened);
         self.again(watch);
     }
@@ -223,17 +223,17 @@ impl Watches {
         self.queued.extend(self.watched.keys().copied());
     }
 
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     pub(crate) const fn runs(&self) -> u64 {
         self.runs
     }
 
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     pub(crate) const fn kept_visits(&self) -> u64 {
         self.kept_visits
     }
 
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     pub(crate) fn held(&self) -> u64 {
         self.watched
             .values()
@@ -241,19 +241,19 @@ impl Watches {
             .sum()
     }
 
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     pub(crate) const fn shown_refiled(&self) -> u64 {
         self.readers.shown_refiled()
     }
 
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     pub(crate) fn because(&mut self, watch: Watch, cause: Queued) {
         if self.watched.contains_key(&watch) && !self.queued.contains(&watch) {
             self.why.entry(watch).or_insert(cause);
         }
     }
 
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     pub(crate) fn causes(&self) -> &[(Watch, Queued)] {
         &self.causes
     }
@@ -268,13 +268,13 @@ impl Watches {
     pub(crate) fn next(&mut self) -> Option<Due> {
         let watch = self.queued.pop_first()?;
         let pins = self.pins(watch)?;
-        #[cfg(feature = "bench")]
+        #[cfg(feature = "counters")]
         self.closing(&pins);
         let entry = self.watched.get_mut(&watch)?;
         entry.run = entry.run.wrapping_add(1);
         entry.kept = None;
         self.runs += 1;
-        #[cfg(feature = "bench")]
+        #[cfg(feature = "counters")]
         {
             let cause = self.why.remove(&watch).unwrap_or(Queued::Other);
             self.causes.push((watch, cause));
@@ -523,7 +523,7 @@ impl Watches {
             .flatten()
             .copied()
             .collect();
-        #[cfg(feature = "bench")]
+        #[cfg(feature = "counters")]
         {
             self.kept_visits += ranging.len() as u64;
         }
@@ -557,7 +557,7 @@ impl Watches {
         let at = self.version;
         for watch in hit {
             outbox.owe(watch, at);
-            #[cfg(feature = "bench")]
+            #[cfg(feature = "counters")]
             self.because(watch, Queued::Owed);
             self.again(watch);
         }

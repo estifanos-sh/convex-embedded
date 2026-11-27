@@ -14,14 +14,14 @@ bench-store = { workspace = true, features = ["device"] }
 bench-trace = { workspace = true }
 binding = { workspace = true }
 host = { workspace = true, features = ["abi-c"] }
-kernel = { workspace = true, features = ["bench"] }
+kernel = { workspace = true, features = ["counters"] }
 pack = { workspace = true }
-remote = { workspace = true, features = ["bench"] }
-runtime = { workspace = true, features = ["bench"] }
+remote = { workspace = true, features = ["counters"] }
+runtime = { workspace = true, features = ["counters"] }
 seal = { workspace = true }
 serde_json = { workspace = true }
-storage = { workspace = true, features = ["bench"] }
-value = { workspace = true, features = ["bench"] }
+storage = { workspace = true, features = ["counters"] }
+value = { workspace = true, features = ["counters"] }
 
 [lints]
 workspace = true

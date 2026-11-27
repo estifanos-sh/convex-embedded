@@ -2990,7 +2990,7 @@ impl RowsLane {
         }
     }
 
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     pub(crate) fn stall(&self, session: &Session) -> String {
         self.pages
             .iter()

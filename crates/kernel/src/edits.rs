@@ -64,7 +64,7 @@ pub(crate) fn between(
 
 /// [`between`] as the scale gates count it: how many edits, and the bytes of `next` it walked
 /// past the compares of the bytes around what changed.
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 pub(crate) fn walked(previous: &[u8], next: &[u8]) -> Option<(usize, usize)> {
     let (out, walked) = edit(previous, &mut Shape::of(previous)?, next)?;
     Some((out.made.len(), walked))

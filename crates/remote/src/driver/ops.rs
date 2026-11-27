@@ -577,7 +577,7 @@ impl Operations {
     }
 
     /// Entries outstanding, of every kind.
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     pub(crate) fn len(&self) -> usize {
         self.host.len()
             + self.queries.len()

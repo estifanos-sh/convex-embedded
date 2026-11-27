@@ -39,7 +39,7 @@ first").
    the spread. Two separate runs, minutes apart, are two different machines.
 2. **Count work; do not time it on a loaded machine.** Other lanes build beside you. Where a
    counter exists, it is the evidence and wall time the footnote:
-   - allocations, live and peak bytes: the counting allocator (`crates/heap`, a `--heap` build;
+   - allocations, live and peak bytes: the counting allocator (`bench/heap`, a `--heap` build;
      `node tools/build.ts wasm --heap` or `native --heap`);
    - documents read and written, calls, conflicts, limits approached: the bench's backend venue
      (`node packages/embedded/bench/run.ts --race product --host node --venue backend`), which reads the

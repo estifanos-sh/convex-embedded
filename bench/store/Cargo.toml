@@ -12,17 +12,17 @@ publish.workspace = true
 doctest = false
 
 [features]
-# What the core's gates (`crates/bench-core`) read of the store harness.
+# What the core's gates (`bench/core`) read of the store harness.
 device = []
 
 [dependencies]
 bench-trace = { workspace = true }
-lsm = { workspace = true, features = ["bench"] }
+lsm = { workspace = true, features = ["counters"] }
 seal = { workspace = true }
-sequence = { workspace = true, features = ["bench"] }
+sequence = { workspace = true, features = ["counters"] }
 serde_json = { workspace = true }
-storage = { workspace = true, features = ["bench"] }
-value = { workspace = true, features = ["bench"] }
+storage = { workspace = true, features = ["counters"] }
+value = { workspace = true, features = ["counters"] }
 
 [lints]
 workspace = true

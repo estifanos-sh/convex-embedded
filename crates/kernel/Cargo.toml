@@ -12,8 +12,8 @@ publish.workspace = true
 doctest = false
 
 [features]
-# The entry points and counters only the bench crates (`crates/bench*`) drive (`Core::crash`); never shipped.
-bench = ["remote/bench", "runtime/bench", "storage/bench"]
+# The bench's counters; never in a shipped build, `tools/build.ts` refuses it.
+counters = ["remote/counters", "runtime/counters", "storage/counters"]
 heap = ["runtime/heap"]
 
 [dependencies]

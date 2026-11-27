@@ -18,7 +18,7 @@ the end the rest land, the deployment refusing member 1's records no other membe
 op: the views of the members the op changed (the writer, the placing member, or every member
 after a landing, the view the late status window leaves), a list's, set's or tree's the standing
 items as `[item, parent]` sorted by item, a count's its sum, a map's its keys' values.
-`crates/bench-merge/src/merge/chunk/heldtrace.rs` prints the same lines over the real held
+`bench/merge/src/merge/chunk/heldtrace.rs` prints the same lines over the real held
 containers.
 
 The trace: `domain`, `seed`, `n`, `members`, `fields` (each a kind, then its mix unless `plain`)

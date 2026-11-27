@@ -70,7 +70,7 @@ const SEALED_HEADER: usize = HEADER + 16 + NONCE + TAG;
 pub(crate) const COPY: usize = 16 * 1024;
 /// Where a file of this format's frames begin.
 #[cfg_attr(
-    not(feature = "bench"),
+    not(feature = "counters"),
     expect(unreachable_pub, reason = "the bench alone reads it")
 )]
 pub const FRAMES: usize = COPY + SEALED_HEADER;
@@ -82,7 +82,7 @@ const AROUND: usize = HEAD + TAG;
 /// (docs/spec/storage/maintenance.md, Growth): one WebAssembly page, bounding what an open reads
 /// past the frames and the dead bytes a compaction waits for.
 #[cfg_attr(
-    not(feature = "bench"),
+    not(feature = "counters"),
     expect(unreachable_pub, reason = "the bench alone reads it")
 )]
 pub const RESERVE: usize = 64 * 1024;
@@ -971,7 +971,7 @@ fn zero(file: &dyn lsm::File, at: u64, length: u64) -> Result<(), lsm::Error> {
     Ok(())
 }
 
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 fn call_head(id: &str, identity: &str, path: &str, out: &mut String) {
     out.push_str("{\"call\":");
     json::write_text(id, out);
@@ -982,14 +982,14 @@ fn call_head(id: &str, identity: &str, path: &str, out: &mut String) {
     out.push_str(",\"args\":");
 }
 
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 fn call_inserts(inserts: &[(String, String)], out: &mut String) {
     out.push_str(",\"inserts\":");
     pairs(inserts, out);
     out.push_str(",\"images\":");
 }
 
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 fn base_payload(identity: &str, table: &str, row: &str, value: &Object, out: &mut String) {
     out.push_str("{\"base\":[");
     json::write_text(table, out);
@@ -1271,7 +1271,7 @@ enum Headed {
     Unread,
 }
 
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 impl Headed {
     fn header(self) -> Option<Header> {
         match self {
@@ -3117,17 +3117,17 @@ impl Outbox {
         self.naming.is_some()
     }
 
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     pub(crate) const fn naming_restored(&self) -> usize {
         self.named
     }
 
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     pub(crate) fn due(&self) -> bool {
         self.end > 0 && self.index.due(self.end)
     }
 
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     pub(crate) fn probe(&mut self, frames: &[Frame]) -> Result<u64, StorageError> {
         self.append(frames)
     }
@@ -4632,7 +4632,7 @@ fn renamed_id(id: &mut String, names: &FxHashMap<String, String>) -> bool {
 }
 
 /// A probe's arguments: an object of `fields`, each a string.
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 pub(crate) fn probe_args(fields: &[(&str, &str)]) -> Value {
     let mut args = Object::new();
     for (name, text) in fields {
@@ -4642,7 +4642,7 @@ pub(crate) fn probe_args(fields: &[(&str, &str)]) -> Value {
 }
 
 /// The four files of a probe's outbox named after `name`, held in `memory`, each wrapped by `wrap`.
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 fn probed(
     memory: &lsm::MemoryIo,
     name: &str,
@@ -4658,7 +4658,7 @@ fn probed(
 }
 
 /// The key every probe's outbox is sealed under, each open with its own salt.
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 pub(crate) fn keyed() -> Arc<Cipher> {
     Arc::new(Cipher::beside(&lsm::bench_key()))
 }
@@ -4668,7 +4668,7 @@ pub(crate) fn keyed() -> Arc<Cipher> {
 /// an open appends `d`, exactly as long as `b`, over `b`'s place; a second open reads the file.
 /// Answers how many of the stale calls that second open reads as live: each one a call the cut
 /// lost the frame before, read again after a later write.
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 pub fn torn(stale: usize) -> Result<usize, StorageError> {
     let memory = lsm::MemoryIo::new();
     let files = || probed(&memory, "torn", &|file| file);
@@ -4713,13 +4713,13 @@ pub fn torn(stale: usize) -> Result<usize, StorageError> {
 
 /// A file on a full disk once `full` is set: a write within what it holds lands, one growing it
 /// lands all but its last byte and fails, as a short write does.
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 struct Full {
     file: Arc<dyn lsm::File>,
     full: Arc<std::sync::atomic::AtomicBool>,
 }
 
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 impl lsm::File for Full {
     fn read(&self, at: u64, buffer: &mut [u8]) -> Result<usize, lsm::Error> {
         self.file.read(at, buffer)
@@ -4762,7 +4762,7 @@ impl lsm::File for Full {
 /// answers their commits `EMBEDDED_STORAGE`, or with `grow` two calls a write until one fails at
 /// its own write. Answers the appends that landed on the full disk and the failed calls a reopen
 /// reads live.
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 pub fn refused(tries: usize, grow: bool) -> Result<(usize, usize), StorageError> {
     let memory = lsm::MemoryIo::new();
     let full = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -4830,7 +4830,7 @@ pub fn refused(tries: usize, grow: bool) -> Result<(usize, usize), StorageError>
     Ok((landed, live))
 }
 
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 fn counted(
     memory: &lsm::MemoryIo,
     name: &str,
@@ -4844,7 +4844,7 @@ fn counted(
 /// What the growth probe counted: the writes that grew the current file, the truncates and the
 /// times a file was asked its size; and the frame bytes the round trips appended and the
 /// compactions they ran.
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 pub struct Grown {
     pub extends: u64,
     pub truncates: u64,
@@ -4855,7 +4855,7 @@ pub struct Grown {
 
 /// The growth probe: `n` round trips of a replicated write, each a call and then its `settled`,
 /// with a host's step after each writing the zeros it calls for.
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 pub fn grown(n: usize) -> Result<Grown, StorageError> {
     let memory = lsm::MemoryIo::new();
     let counts: &'static lsm::counted::Counts = Box::leak(Box::default());
@@ -4908,7 +4908,7 @@ pub fn grown(n: usize) -> Result<Grown, StorageError> {
 /// end, and the bytes written to the files of calls (frames and the zeros they write ahead,
 /// compactions' regions and reserves) and to the kept files (each compaction's rewrite of the
 /// rows renames reached), with the compactions run and the zeros its reserves wrote.
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 pub struct Rebound {
     pub held: u64,
     pub calls: u64,
@@ -4917,7 +4917,7 @@ pub struct Rebound {
     pub reserved: u64,
 }
 
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 pub fn rebound(n: usize) -> Result<Rebound, StorageError> {
     let memory = lsm::MemoryIo::new();
     let calls: &'static lsm::counted::Counts = Box::leak(Box::default());
@@ -4979,7 +4979,7 @@ pub fn rebound(n: usize) -> Result<Rebound, StorageError> {
     })
 }
 
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 pub fn unemptied(n: usize) -> Result<u64, StorageError> {
     let memory = lsm::MemoryIo::new();
     let files = || probed(&memory, "unemptied", &|file| file);
@@ -5011,7 +5011,7 @@ pub fn unemptied(n: usize) -> Result<u64, StorageError> {
     outbox.shelves[left].size().map_err(io)
 }
 
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 fn drafts(count: usize, each: usize, named: &str) -> Vec<(String, Object)> {
     let mut fields = Object::new();
     fields.insert("ref", Value::String(named.to_owned()));
@@ -5021,7 +5021,7 @@ fn drafts(count: usize, each: usize, named: &str) -> Vec<(String, Object)> {
         .collect()
 }
 
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 fn readable(outbox: &Outbox) -> (u64, u64, u64) {
     let (mut read, mut named) = (0, 0);
     let Some(mut items) = outbox.items("probe") else {
@@ -5039,7 +5039,7 @@ fn readable(outbox: &Outbox) -> (u64, u64, u64) {
     (read, named, items.damaged() as u64)
 }
 
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 fn churned(outbox: &mut Outbox, at: &mut usize, refused: &mut u64) {
     let id = format!("churn{at:08}");
     *at += 1;
@@ -5057,7 +5057,7 @@ fn churned(outbox: &mut Outbox, at: &mut usize, refused: &mut u64) {
 }
 
 /// docs/spec/storage/outbox.md, Compact
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 pub fn moved(n: usize) -> Result<u64, StorageError> {
     let memory = lsm::MemoryIo::new();
     let files = || probed(&memory, "moved", &|file| file);
@@ -5096,7 +5096,7 @@ pub fn moved(n: usize) -> Result<u64, StorageError> {
 }
 
 /// docs/spec/storage/outbox.md, Kept
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 pub fn unkept_moved(n: usize) -> Result<u64, StorageError> {
     let memory = lsm::MemoryIo::new();
     let mut outbox = Outbox::open(probed(&memory, "unmoved", &|file| file)?, keyed())?;
@@ -5121,7 +5121,7 @@ pub fn unkept_moved(n: usize) -> Result<u64, StorageError> {
     Ok((n as u64).saturating_sub(readable(&outbox).0))
 }
 
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 pub struct Rotted {
     pub refused: u64,
     pub read: u64,
@@ -5130,7 +5130,7 @@ pub struct Rotted {
 }
 
 /// docs/spec/storage/outbox.md, Damaged
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 pub fn rotted(n: usize, length: bool) -> Result<Rotted, StorageError> {
     let memory = lsm::MemoryIo::new();
     let files = || probed(&memory, "rotted", &|file| file);
@@ -5176,7 +5176,7 @@ pub fn rotted(n: usize, length: bool) -> Result<Rotted, StorageError> {
 }
 
 /// docs/spec/storage/outbox.md, Renames
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 pub fn rebased(n: usize) -> Result<u64, StorageError> {
     let memory = lsm::MemoryIo::new();
     let files = || probed(&memory, "rebased", &|file| file);
@@ -5241,11 +5241,11 @@ pub fn rebased(n: usize) -> Result<u64, StorageError> {
 }
 
 /// The typing probe's keystrokes, which its caller measures.
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 pub(crate) type Appends<'a> = &'a mut dyn FnMut() -> Result<(), StorageError>;
 
 /// What the typing probe's keystrokes cost the outbox, over all of them.
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 pub struct Typed {
     pub fetched: u64,
     pub written: u64,
@@ -5256,7 +5256,7 @@ pub struct Typed {
 /// title when `title`. `measure` runs the keystrokes' appends, every frame built before it and
 /// the memory file's pages allocated before it.
 /// Answers the bytes the appends read back and wrote.
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 pub fn typed(
     size: usize,
     keystrokes: usize,
@@ -5319,21 +5319,21 @@ pub fn typed(
     })
 }
 
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 struct Armed {
     file: Arc<dyn lsm::File>,
     index: usize,
     bits: Arc<std::sync::atomic::AtomicU8>,
 }
 
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 impl Armed {
     const fn failure() -> &'static str {
         "the probe's failure"
     }
 }
 
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 impl lsm::File for Armed {
     fn read(&self, at: u64, buffer: &mut [u8]) -> Result<usize, lsm::Error> {
         self.file.read(at, buffer)
@@ -5372,10 +5372,10 @@ impl lsm::File for Armed {
     }
 }
 
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 type Arming = Arc<std::sync::atomic::AtomicU8>;
 
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 fn armed(memory: &lsm::MemoryIo, name: &str) -> Result<(Outbox, Arming), StorageError> {
     let armed = Arc::new(std::sync::atomic::AtomicU8::new(0));
     let index = std::sync::atomic::AtomicUsize::new(0);
@@ -5392,7 +5392,7 @@ fn armed(memory: &lsm::MemoryIo, name: &str) -> Result<(Outbox, Arming), Storage
     Ok((outbox, armed))
 }
 
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 fn images(outbox: &Outbox) -> Result<Vec<Vec<u8>>, StorageError> {
     outbox
         .files
@@ -5405,7 +5405,7 @@ fn images(outbox: &Outbox) -> Result<Vec<Vec<u8>>, StorageError> {
         .collect()
 }
 
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 fn power_cut(outbox: &Outbox, images: &[Vec<u8>]) -> Result<(), StorageError> {
     for (file, bytes) in outbox.files.iter().zip(images) {
         file.truncate(0).map_err(io)?;
@@ -5414,7 +5414,7 @@ fn power_cut(outbox: &Outbox, images: &[Vec<u8>]) -> Result<(), StorageError> {
     Ok(())
 }
 
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 fn bound_to(identity: &str, from: &str, to: &str) -> Frame {
     Frame::Bound {
         identity: identity.to_owned(),
@@ -5422,7 +5422,7 @@ fn bound_to(identity: &str, from: &str, to: &str) -> Frame {
     }
 }
 
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 pub struct Unlaid {
     pub moved: u64,
     pub left: u64,
@@ -5430,7 +5430,7 @@ pub struct Unlaid {
     pub retried: u64,
 }
 
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 pub fn unlaid(n: usize) -> Result<Unlaid, StorageError> {
     let memory = lsm::MemoryIo::new();
     let (mut outbox, arming) = armed(&memory, "unlaid")?;
@@ -5475,7 +5475,7 @@ pub fn unlaid(n: usize) -> Result<Unlaid, StorageError> {
     })
 }
 
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 pub fn withdrawn_pinned(n: usize) -> Result<(u64, u64), StorageError> {
     let memory = lsm::MemoryIo::new();
     let (mut outbox, arming) = armed(&memory, "pinned")?;
@@ -5520,7 +5520,7 @@ pub fn withdrawn_pinned(n: usize) -> Result<(u64, u64), StorageError> {
     Ok((withdrawn, cut_read(&outbox)?))
 }
 
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 pub struct Extents {
     pub overlap: u64,
     pub unnamed: u64,
@@ -5528,7 +5528,7 @@ pub struct Extents {
     pub abandoned: u64,
 }
 
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 fn kept_chunks(
     outbox: &mut Outbox,
     id: &str,
@@ -5553,7 +5553,7 @@ fn kept_chunks(
     })
 }
 
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 fn flip(file: &dyn lsm::File, at: u64, mask: u8) -> Result<(), StorageError> {
     let mut byte = [0; 1];
     file.read(at, &mut byte).map_err(io)?;
@@ -5561,7 +5561,7 @@ fn flip(file: &dyn lsm::File, at: u64, mask: u8) -> Result<(), StorageError> {
     file.write(at, &byte).map_err(io)
 }
 
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 pub fn extents(n: usize) -> Result<Extents, StorageError> {
     let memory = lsm::MemoryIo::new();
     let (mut outbox, _) = armed(&memory, "extents")?;
@@ -5662,7 +5662,7 @@ pub fn extents(n: usize) -> Result<Extents, StorageError> {
     })
 }
 
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 pub fn rewritten(n: usize) -> Result<(u64, u64, u64), StorageError> {
     let wrong = |outbox: &Outbox,
                  newest: &dyn Fn(usize) -> &'static str|
@@ -5737,7 +5737,7 @@ pub fn rewritten(n: usize) -> Result<(u64, u64, u64), StorageError> {
     Ok((rewrite, moved, unread))
 }
 
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 pub fn resynced(n: usize) -> Result<(u64, u64, u64), StorageError> {
     let memory = lsm::MemoryIo::new();
     let (mut outbox, _) = armed(&memory, "resynced")?;
@@ -5800,7 +5800,7 @@ pub fn resynced(n: usize) -> Result<(u64, u64, u64), StorageError> {
 /// naming a device id a rename binds, every read of the kept file failing through 256 round trips,
 /// then reading again. Answers the appends refused, the kept rows unread, and those a reopen does
 /// not read through the rename.
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 pub fn unread_page(n: usize) -> Result<(u64, u64, u64), StorageError> {
     let memory = lsm::MemoryIo::new();
     let all = probed(&memory, "unread", &|file| file)?;
@@ -5829,11 +5829,11 @@ pub fn unread_page(n: usize) -> Result<(u64, u64, u64), StorageError> {
     ))
 }
 
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 const MARK: &str = "plainmarkxyzzy";
 
 /// A call that writes row `at` of `drafts`, its arguments and its row's value naming [`MARK`].
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 fn marked(at: usize) -> Frame {
     let mut value = Object::new();
     value.insert("secret", Value::String(format!("{MARK}{at}")));
@@ -5855,7 +5855,7 @@ fn marked(at: usize) -> Frame {
 }
 
 /// How many times [`MARK`] lies in `files`, as their bytes stand.
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 fn plain(files: &[&Arc<dyn lsm::File>]) -> Result<u64, StorageError> {
     let mut found = 0;
     for file in files {
@@ -5871,7 +5871,7 @@ fn plain(files: &[&Arc<dyn lsm::File>]) -> Result<u64, StorageError> {
 }
 
 /// The calls of `outbox` read back whole, each naming [`MARK`] in its arguments and its image.
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 fn replayed(outbox: &mut Outbox) -> Result<u64, StorageError> {
     let mut read = 0;
     for id in outbox.ids("probe")? {
@@ -5891,7 +5891,7 @@ fn replayed(outbox: &mut Outbox) -> Result<u64, StorageError> {
 
 /// docs/spec/storage/outbox.md, Key, Frame: an outbox of `n` calls, each writing its own row,
 /// and `n` kept rows, every one naming [`MARK`].
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 #[derive(Default)]
 pub struct Sealed {
     /// Times [`MARK`] lies in the four files once written and synced.
@@ -5917,7 +5917,7 @@ pub struct Sealed {
 }
 
 /// docs/spec/storage/outbox.md, Key, Frame
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 pub fn sealed(n: usize) -> Result<Sealed, StorageError> {
     use lsm::counted::AEAD;
     let memory = lsm::MemoryIo::new();
@@ -5974,7 +5974,7 @@ pub fn sealed(n: usize) -> Result<Sealed, StorageError> {
 }
 
 /// A frame of format 7: its payload's length, its checksum, then the payload.
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 fn summed(payload: &[u8], out: &mut Vec<u8>) -> Result<(), StorageError> {
     let length = u32::try_from(payload.len()).map_err(|_| oversized())?;
     out.extend_from_slice(&length.to_be_bytes());
@@ -5984,7 +5984,7 @@ fn summed(payload: &[u8], out: &mut Vec<u8>) -> Result<(), StorageError> {
 }
 
 /// A file of calls of format 7 at `epoch` holding no region: both header copies, zeros between.
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 fn summed_header(epoch: u64) -> Vec<u8> {
     let mut header = [0u8; HEADER];
     header[..8].copy_from_slice(MAGIC);
@@ -6002,7 +6002,7 @@ fn summed_header(epoch: u64) -> Vec<u8> {
 /// docs/spec/storage/outbox.md, Version: an outbox of format 7 in `files`, as a build before this
 /// one wrote it, its `calls` calls each on its own base and `rows` kept rows, every one naming
 /// [`MARK`]. Answers its file of calls and where each kept row's frame begins.
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 fn earlier(
     files: &[Arc<dyn lsm::File>; 4],
     calls: usize,
@@ -6048,7 +6048,7 @@ fn earlier(
 }
 
 /// An outbox of an earlier format opened and written again in this one.
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 fn open_earlier(files: [Arc<dyn lsm::File>; 4]) -> Result<Outbox, StorageError> {
     let mut outbox = Outbox::open(files, keyed())?;
     outbox.upgrade()?;
@@ -6056,7 +6056,7 @@ fn open_earlier(files: [Arc<dyn lsm::File>; 4]) -> Result<Outbox, StorageError> 
 }
 
 /// A file whose reads that reach `[from, to)` fail while `failing`, or at the `transient`th.
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 struct Unread {
     file: Arc<dyn lsm::File>,
     from: u64,
@@ -6067,7 +6067,7 @@ struct Unread {
     failed: std::sync::atomic::AtomicU64,
 }
 
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 impl Unread {
     fn new(file: &Arc<dyn lsm::File>, from: u64, to: u64) -> Arc<Self> {
         Arc::new(Self {
@@ -6110,7 +6110,7 @@ impl Unread {
     }
 }
 
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 impl lsm::File for Unread {
     fn read(&self, at: u64, buffer: &mut [u8]) -> Result<usize, lsm::Error> {
         let reaches = at < self.to && at + buffer.len() as u64 > self.from;
@@ -6149,7 +6149,7 @@ impl lsm::File for Unread {
 /// docs/spec/storage/outbox.md, Key: a format 7 outbox of `n` calls whose call `n / 2` a byte of
 /// rot reached after the open read it, written again in this one, then again once the byte is
 /// back. Answers the code the refused upgrade answered, and the calls the retry read back.
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 pub fn misread(n: usize) -> Result<(&'static str, u64), StorageError> {
     let memory = lsm::MemoryIo::new();
     let files = || probed(&memory, "misread", &|file| file);
@@ -6168,7 +6168,7 @@ pub fn misread(n: usize) -> Result<(&'static str, u64), StorageError> {
 /// docs/spec/storage/outbox.md, Renames and Damaged: `n` kept rows naming a device id a rename
 /// binds, the read of the kept file failing once while the compaction after it writes them again.
 /// Answers the appends refused, and the rows a reopen reads through the rename.
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 pub fn misbound(n: usize) -> Result<(u64, u64), StorageError> {
     let memory = lsm::MemoryIo::new();
     let all = probed(&memory, "misbound", &|file| file)?;
@@ -6206,7 +6206,7 @@ pub fn misbound(n: usize) -> Result<(u64, u64), StorageError> {
 /// `n` more of the first, in one keep, the length of the first run's row `n / 2` gone bad, then
 /// moved to the other kept file. Answers the rows of the first partition read before the move,
 /// and after it.
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 pub fn misjoined(n: usize) -> Result<(u64, u64), StorageError> {
     let memory = lsm::MemoryIo::new();
     let files = || probed(&memory, "misjoined", &|file| file);
@@ -6238,7 +6238,7 @@ pub fn misjoined(n: usize) -> Result<(u64, u64), StorageError> {
 
 /// docs/spec/storage/outbox.md, Version: `n` calls compacted into a region. Answers whether the
 /// header's region checksum confirms a guess of the region's payloads, taken as they open.
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 pub fn guessed(n: usize) -> Result<u64, StorageError> {
     let memory = lsm::MemoryIo::new();
     let mut outbox = Outbox::open(probed(&memory, "guessed", &|file| file)?, keyed())?;
@@ -6263,7 +6263,7 @@ pub fn guessed(n: usize) -> Result<u64, StorageError> {
 }
 
 /// Where the `index`th sealed frame of `file` begins.
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 fn sealed_at(file: &dyn lsm::File, index: usize) -> Result<u64, StorageError> {
     let mut at = 0;
     for _ in 0..index {
@@ -6275,7 +6275,7 @@ fn sealed_at(file: &dyn lsm::File, index: usize) -> Result<u64, StorageError> {
 }
 
 /// Churns `outbox` until a compaction ran: answers the appends refused on the way.
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 fn compacted_once(outbox: &mut Outbox) -> Result<u64, StorageError> {
     let (epoch, mut at, mut refused) = (outbox.epoch, 0, 0);
     while outbox.epoch == epoch {
@@ -6290,7 +6290,7 @@ fn compacted_once(outbox: &mut Outbox) -> Result<u64, StorageError> {
 /// docs/spec/storage/outbox.md, Renames and Damaged: M1 of review-wsealoutbox3. `n` kept rows
 /// naming a device id a rename binds, row `n / 2`'s length gone bad, then a compaction that
 /// writes them again. Answers the appends refused, and the rows a reopen reads through the rename.
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 pub fn rejoined(n: usize) -> Result<(u64, u64), StorageError> {
     let memory = lsm::MemoryIo::new();
     let files = || probed(&memory, "rejoined", &|file| file);
@@ -6315,7 +6315,7 @@ pub fn rejoined(n: usize) -> Result<(u64, u64), StorageError> {
 
 /// docs/spec/storage/outbox.md, Kept and Damaged: M2 of review-wsealoutbox3. `n` kept rows, row
 /// 1's length gone bad, row 0 restored, then `n` more kept. Answers the rows a reopen reads.
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 pub fn rekept(n: usize) -> Result<u64, StorageError> {
     let memory = lsm::MemoryIo::new();
     let files = || probed(&memory, "rekept", &|file| file);
@@ -6346,7 +6346,7 @@ pub fn rekept(n: usize) -> Result<u64, StorageError> {
 }
 
 /// docs/spec/storage/outbox.md, Current and Tail: M3 of review-wsealoutbox3.
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 #[derive(Default)]
 pub struct Unopened {
     /// Opens refused, of one.
@@ -6361,7 +6361,7 @@ pub struct Unopened {
 /// docs/spec/storage/outbox.md, Current and Tail: `n` calls in the current file of calls, a read
 /// of it failing at an open: in its region (`place` 0, the calls compacted there and still in the
 /// other file), past it (1, at call `n / 2`), or in its first header copy (2).
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 pub fn unopened(n: usize, place: u8) -> Result<Unopened, StorageError> {
     let memory = lsm::MemoryIo::new();
     let all = probed(&memory, "unopened", &|file| file)?;
@@ -6407,7 +6407,7 @@ pub fn unopened(n: usize, place: u8) -> Result<Unopened, StorageError> {
 
 /// What the store's open does with an outbox the probe opened: writes it again or names a file
 /// left, and rejoins what a left file read whole holds.
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 fn trust(outbox: &mut Outbox) -> Result<(), StorageError> {
     outbox.upgrade()?;
     outbox.rejoin()?;
@@ -6417,7 +6417,7 @@ fn trust(outbox: &mut Outbox) -> Result<(), StorageError> {
 
 /// docs/spec/storage/outbox.md, Left: what a probe of a file of calls a read of which fails finds,
 /// over an open while it fails, another, then two once it reads.
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 #[derive(Default)]
 pub struct Unjoined {
     /// Opens refused, of the four.
@@ -6439,7 +6439,7 @@ pub struct Unjoined {
 /// opens, then reading: past the region of the current file at call `n / 2` (`place` 0), or once
 /// a compaction laid `n` more into a newer file, in that file's region (1) or both its header
 /// copies (2).
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 pub fn unjoined(n: usize, place: u8) -> Result<Unjoined, StorageError> {
     let memory = lsm::MemoryIo::new();
     let all = probed(&memory, "unjoined", &|file| file)?;
@@ -6523,7 +6523,7 @@ pub fn unjoined(n: usize, place: u8) -> Result<Unjoined, StorageError> {
 
 /// docs/spec/storage/outbox.md, Compact: L5 of review-wsealoutbox3. `n` kept rows, all restored,
 /// the index naming none landed, then a fence. Answers the bytes the kept files hold after it.
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 pub fn unretired(n: usize) -> Result<u64, StorageError> {
     let memory = lsm::MemoryIo::new();
     let mut outbox = Outbox::open(probed(&memory, "unretired", &|file| file)?, keyed())?;
@@ -6546,7 +6546,7 @@ pub fn unretired(n: usize) -> Result<u64, StorageError> {
 
 /// docs/spec/storage/outbox.md, Damaged: L7 of review-wsealoutbox3. A format 7 outbox of `n` kept
 /// rows, the read of row `n / 2` failing through its upgrade. Answers the reads that failed.
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 pub fn missed(n: usize) -> Result<u64, StorageError> {
     let memory = lsm::MemoryIo::new();
     let all = probed(&memory, "missed", &|file| file)?;
@@ -6565,7 +6565,7 @@ pub fn missed(n: usize) -> Result<u64, StorageError> {
 /// docs/spec/storage/outbox.md, Key: I2 of review-wsealoutbox3. A format 7 outbox of `n` calls and
 /// `n` kept rows opened, then a tidy, a keep and a compaction before its upgrade. Answers those
 /// taken, and the calls and rows a reopen after the upgrade reads back.
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 pub fn unguarded(n: usize) -> Result<(u64, u64), StorageError> {
     let memory = lsm::MemoryIo::new();
     let files = || probed(&memory, "unguarded", &|file| file);
@@ -6584,10 +6584,10 @@ pub fn unguarded(n: usize) -> Result<(u64, u64), StorageError> {
 }
 
 /// A countdown of operations still to land before the one that fails; zero lands every one.
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 struct Faults;
 
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 impl Faults {
     fn spent(left: &std::sync::atomic::AtomicU64) -> bool {
         let now = left.load(std::sync::atomic::Ordering::Acquire);
@@ -6613,7 +6613,7 @@ impl Faults {
 /// undid, then one of `a`, `c` and `d` into the same file under the same epoch once `b` settled,
 /// a power cut keeping the first lay's frame where the second laid its second. Answers the
 /// settled calls a reopen reads live and the live calls it lacks.
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 pub fn mixed() -> Result<(u64, u64), StorageError> {
     let memory = lsm::MemoryIo::new();
     let files = || probed(&memory, "mixed", &|file| file);

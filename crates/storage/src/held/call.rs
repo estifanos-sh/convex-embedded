@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 use sequence::chunk::key::El;
 use sequence::chunk::key::{Author, Key, Run, Who};
 use sequence::chunk::mint::mint;
@@ -29,7 +29,7 @@ pub struct Sweep {
 
 /// The variants a control runs in place of the contract (wmint2.md, Controls); a bench build
 /// alone carries them.
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 #[derive(Clone, Copy, Debug, Default)]
 #[expect(
     clippy::struct_excessive_bools,
@@ -133,7 +133,7 @@ impl Chars {
         Ok(Some((Run::clone(run), off + i64::from(item))))
     }
 
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     fn visible(&self, gap: u64) -> (Option<u64>, Option<u64>) {
         let hidden = |index: u64| {
             self.view
@@ -151,7 +151,7 @@ impl Chars {
         (left, Some(right))
     }
 
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     fn rooted(
         &self,
         mut made: sequence::chunk::mint::Minted,
@@ -174,7 +174,7 @@ impl Chars {
         sweep: &mut Sweep,
     ) -> Result<(), StorageError> {
         let (below, above) = (gap.checked_sub(1), Some(gap));
-        #[cfg(feature = "bench")]
+        #[cfg(feature = "counters")]
         let (below, above) = if self.controls.visible {
             self.visible(gap)
         } else {
@@ -198,7 +198,7 @@ impl Chars {
             &self.view.router,
         )
         .map_err(crate::fields::engine)?;
-        #[cfg(feature = "bench")]
+        #[cfg(feature = "counters")]
         let made = self.rooted(made, left.is_none() && right.is_none());
         let mut k = 0;
         while let Some(&(_, handle)) = cells.get(k) {

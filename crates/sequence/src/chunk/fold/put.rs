@@ -303,7 +303,7 @@ impl Fold<'_> {
 
     /// The documents one op read: the router and every document in `docs`.
     pub(super) fn tally(&mut self, docs: Touched) {
-        #[cfg(feature = "bench")]
+        #[cfg(feature = "counters")]
         {
             self.documents += docs.len() + 1;
             for doc in docs.into_docs() {
@@ -318,7 +318,7 @@ impl Fold<'_> {
                 }
             }
         }
-        #[cfg(not(feature = "bench"))]
+        #[cfg(not(feature = "counters"))]
         let _ = (self, docs);
     }
 

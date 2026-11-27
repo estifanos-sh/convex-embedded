@@ -24,7 +24,7 @@ pub(crate) struct Tails {
     behind: BTreeSet<String>,
     shown: Vec<(Place, u64, bool)>,
     turn: usize,
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     seen: BTreeMap<String, (usize, usize, bool, i64)>,
 }
 
@@ -92,12 +92,12 @@ impl Tails {
         Ok(follows)
     }
 
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     pub(crate) fn named(&self, page: &str) -> usize {
         self.named.get(page).map_or_default(BTreeSet::len)
     }
 
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     pub(crate) fn seen(&self) -> String {
         self.seen
             .iter()
@@ -128,7 +128,7 @@ impl Tails {
             shown,
         } in tails
         {
-            #[cfg(feature = "bench")]
+            #[cfg(feature = "counters")]
             {
                 let seen = self.seen.entry(field.clone()).or_default();
                 *seen = (seen.0 + 1, tail.rows.len(), tail.more, up_to);

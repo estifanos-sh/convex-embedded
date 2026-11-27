@@ -33,12 +33,12 @@ pub use contract::{
     CURRENT_HOST_BRIDGE_CONTRACT_ID, CURRENT_STORAGE_BINDING_CONTRACT_ID, CURRENT_WIRE_CONTRACT_ID,
     WIRE_ENDPOINT_PULL, WIRE_ENDPOINT_PUSH, WIRE_REASON_CHARS, WIRE_RECORD_TAG,
 };
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 pub use driver::{Cuts, Filled, cuts, fenced, filled, withdrawn};
 pub use error::{StorageError, panic_message};
 pub use fields::{Asked, Cursor, Fed, Follow, Followed, Tail, TailRow, Unshown};
 pub use keyspace::book::{Addresses, Member};
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 pub use keyspace::documents::keyed;
 pub use keyspace::keyrings::{
     KeyringDeleted, KeyringEntry, KeyringMember, KeyringOwed, KeyringPin, KeyringProposed,
@@ -51,7 +51,7 @@ pub use keyspace::session::{Chain, Prior, Rank, Signature};
 pub use lsm::STEP;
 pub use objects::{Document, Objects};
 pub use outbox::{Carried, Restored};
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 pub use outbox::{
     FRAMES, Grown, RESERVE, Sealed, Typed, Unjoined, extents, grown, guessed, misbound, misjoined,
     misread, missed, mixed, moved, rebased, rebound, refused, rejoined, rekept, resynced,
@@ -59,17 +59,17 @@ pub use outbox::{
     unopened, unread_page, unretired, withdrawn_pinned,
 };
 /// docs/spec/storage/outbox.md, Restored
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 pub static AHEAD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 /// Comparisons a session frame's lookups of its inserts and unsets took, which the bench reads.
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 pub static COMPARED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 /// Every file operation the store's files took, by class, which the bench reads.
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 pub static FILES: lsm::counted::Counts = lsm::counted::Counts::new();
 /// The point reads and the writes `work` made, by the keyspace or table each key lies in, for the
 /// bench alone: `[reads, writes]` a label.
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 pub fn touched(
     work: &mut dyn FnMut() -> Result<(), StorageError>,
 ) -> Result<std::collections::BTreeMap<String, [u64; 2]>, StorageError> {
@@ -81,7 +81,7 @@ pub fn touched(
 }
 /// [`touched`] with the scans `work` made as a third count, `[reads, writes, scans]` a label, a
 /// scan lying in the keyspace of its lower bound.
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 pub fn operated(
     work: &mut dyn FnMut() -> Result<(), StorageError>,
 ) -> Result<std::collections::BTreeMap<String, [u64; 3]>, StorageError> {
@@ -101,7 +101,7 @@ pub fn operated(
     }
     Ok(out)
 }
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 pub use store::Samples;
 pub use store::views::deployment::Epoch;
 pub use store::views::fields::Fields;

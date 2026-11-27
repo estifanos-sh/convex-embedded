@@ -7,7 +7,7 @@ import type { Rollback } from "../../../../../docs/spec/mutations/nested.yaml";
 import type { Owned } from "../../../../../docs/spec/mutations/replay.yaml";
 
 /**
- * The `kinds` product check (`bench/checks.ts`): `crates/bench-merge/src/merge/apps.rs`'s edit mix, each
+ * The `kinds` product check (`bench/checks.ts`): `bench/merge/src/merge/apps.rs`'s edit mix, each
  * edit a replicated mutation that reads one field of the run's row, applies the mix's mutation to
  * it and writes it back, as an application's handler is a function of its base and arguments. Each
  * edit writes through a nested mutation, after one that writes and throws, which it catches: the

@@ -145,7 +145,7 @@ impl View {
                 .is_none_or(|kept| kept.entry.key != key)
     }
 
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     pub(super) fn held(&self) -> u64 {
         self.edits.heard().count() as u64
     }
@@ -293,11 +293,11 @@ pub(super) struct Hosts {
     /// The uploads the replication client last held: one that leaves maps or drops its file,
     /// which writes no row a turn reports.
     uploads: usize,
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     written: (u64, u64),
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     bounded: u64,
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     closed: u64,
 }
 

@@ -156,7 +156,7 @@ impl Cipher {
     pub fn nonce(&self) -> [u8; NONCE] {
         let count = self.drawn.fetch_add(1, Ordering::Relaxed);
         let nonce = Self::add(self.salt, count);
-        #[cfg(feature = "bench")]
+        #[cfg(feature = "counters")]
         crate::counted::AEAD.seal(&nonce);
         nonce
     }
@@ -216,7 +216,7 @@ impl Cipher {
     /// and answers false otherwise.
     #[must_use]
     pub fn open(&self, aad: &Data, nonce: &[u8; NONCE], data: &mut [u8], tag: &[u8]) -> bool {
-        #[cfg(feature = "bench")]
+        #[cfg(feature = "counters")]
         crate::counted::AEAD.open();
         let Stream {
             mut keys,
@@ -391,7 +391,7 @@ fn xor(data: &mut [u8], key: &[u8]) {
 }
 
 /// The bench's one key, under which every engine it opens is sealed, each open with its own salt.
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 #[must_use]
 pub fn bench() -> Key {
     static OPENS: AtomicU64 = AtomicU64::new(1);

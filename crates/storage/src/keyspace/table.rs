@@ -37,7 +37,7 @@ pub(crate) type Move<'m> = dyn FnMut(&[u8], Vec<u8>) -> Result<Vec<u8>, StorageE
 pub(crate) type Entries = Vec<(Vec<u8>, Vec<u8>)>;
 
 /// One entry as the layout samples read it: its label, key and value.
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 pub(crate) type Entry = (String, Vec<u8>, Vec<u8>);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -625,7 +625,7 @@ impl Keys<'_> {
     }
 
     /// Every entry the engine holds, labelled by keyspace, or by table under [`TABLES`].
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     pub(crate) fn entries(&mut self) -> Result<Vec<Entry>, StorageError> {
         let mut out = Vec::new();
         self.range(
@@ -644,7 +644,7 @@ impl Keys<'_> {
 }
 
 /// The keyspace `key` lies in, or its table under [`TABLES`].
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 pub(crate) fn label(key: &[u8]) -> Result<String, StorageError> {
     Ok(match key.first() {
         Some(&TABLES) => {

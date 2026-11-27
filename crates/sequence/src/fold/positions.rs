@@ -15,7 +15,7 @@ use super::rows::{FLOOR, NONE};
 
 pub(super) const ROOT: u32 = 0;
 
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Placed {
     pub id: Id,
@@ -698,7 +698,7 @@ impl Positions {
         self.put(node, own);
     }
 
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     fn placed_at(&self, node: u32) -> Placed {
         let (parent, side) = self.parent(node);
         Placed {
@@ -991,12 +991,12 @@ impl Positions {
             .map(|run| (run.first, run.len, run.shown))
     }
 
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     pub(super) fn slots(&self) -> (usize, usize) {
         (self.rows.len() - 1, self.live)
     }
 
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     pub(super) fn placed(&self) -> Vec<Placed> {
         self.order
             .spans()
@@ -1005,7 +1005,7 @@ impl Positions {
             .collect()
     }
 
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     pub(super) fn shed(&mut self, each: &mut dyn FnMut(&'static str)) {
         drop(std::mem::take(&mut self.rows));
         each("positions");
@@ -1022,7 +1022,7 @@ impl Positions {
         each("free");
     }
 
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     pub(super) fn ordered(&self) -> Vec<u32> {
         self.order
             .spans()

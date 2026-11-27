@@ -158,7 +158,7 @@ impl Session<'_> {
 
     /// The field-log rows of frames this member holds that wait on a row it lacks, and the
     /// rows a wait woke since the store opened.
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     #[expect(
         clippy::redundant_closure_for_method_calls,
         reason = "the method's receiver lifetimes are not general enough for a path"

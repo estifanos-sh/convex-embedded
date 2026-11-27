@@ -1,5 +1,5 @@
 /**
- * The TypeScript half of the ahead case (`crates/bench-merge/src/merge/chunk/ahead.rs` is the Rust
+ * The TypeScript half of the ahead case (`bench/merge/src/merge/chunk/ahead.rs` is the Rust
  * half): a session's return folded by hand in a text, a list and a tree, ahead deletes, drops and
  * moves before the rows that place what they name, a re-key between, then those rows
  * ({@link Ahead}). Every line must match the Rust core's.

@@ -1108,7 +1108,7 @@ impl Keys {
     }
 
     /// How many times what `_embedded/keys` reads moved.
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     pub(crate) const fn restatements(&self) -> u64 {
         self.restatements
     }

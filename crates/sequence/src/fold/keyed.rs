@@ -125,7 +125,7 @@ impl Register {
         });
     }
 
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     pub(super) fn entries(&self) -> &[Entry] {
         &self.0
     }
@@ -338,7 +338,7 @@ impl Count {
         self.collapsed |= self.entries.len() != held;
     }
 
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     pub(super) fn entries(&self) -> &[(u32, u32, i64)] {
         &self.entries
     }

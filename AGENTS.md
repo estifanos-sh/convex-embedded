@@ -47,13 +47,16 @@ A bare `cargo` build needs the C sources once: `node tools/build.ts sources`.
   (React Native host; C++ in `cpp/`, `ios/`, `android/`), `bundler` (unplugin, Vite, Metro),
   `server` (replicated builders), `component` (the Convex component; `component/sequenced` the
   sequencer), `keyrings`, `sequence` (the engine's TypeScript port), `schema`, `lib`, `contract`,
-  `devtools`. `bench/`: the bench and the compatibility gate.
+  `devtools`. `bench/` there: the bench and the compatibility gate.
 - `crates/`: `value` (codec, `Value`), `lsm` (storage engine), `storage` (the store), `seal`
   (end-to-end sealing), `sequence` (the engine's Rust port), `remote` (replication driver),
   `endpoint` (peer endpoint, sans-I/O), `binding`, `node` (Node/Bun addon, browser module), `host`
   (native host loop and the iOS/Android library; C ABI and JNI are feature-gated modules), `kernel`
-  (the core and its handlers), `icu`, `pack`, `runtime` (QuickJS-ng), `heap` (counting allocator,
-  never shipped), `bench-*` (one bench binary a domain over `bench-trace`), `derive`.
+  (the core and its handlers), `icu`, `pack`, `runtime` (QuickJS-ng): the 14 product crates, listed
+  in `docs/content/architecture/crates/index.md`. Their only bench feature is `counters`, which
+  `tools/build.ts` refuses in a shipped build.
+- `bench/` (never shipped): `core`, `driver`, `gate`, `merge`, `peer`, `store` (one bench binary a
+  domain over `trace`) and `heap` (counting allocator). `tools/derive`: the contract derivations.
 - `packages/kotlin`, `packages/swift`: the Android and iOS libraries over the core.
 - `demos/notes`: one notes app (`convex/`, `local/`, `lib/`, `web/`, `native/`, `swift/`,
   `android/`). `lean/`: the executable models and proofs the trace races check against.

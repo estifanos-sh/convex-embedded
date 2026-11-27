@@ -1,7 +1,7 @@
 //! The actions asleep: each an effect awaiting the wall-clock time it wakes at, held in wake
 //! order so an exchange costs the actions that wake and a logarithm of those asleep.
 
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 use std::cell::Cell;
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
@@ -36,7 +36,7 @@ impl Ord for Until {
 pub(super) struct Sleepers {
     by_time: BTreeSet<(Until, u64, u64)>,
     by_effect: FxHashMap<(u64, u64), Until>,
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     visits: Cell<u64>,
 }
 
@@ -50,7 +50,7 @@ impl Sleepers {
     }
 
     pub(super) fn remove(&mut self, run: u64, effect: u64) {
-        #[cfg(feature = "bench")]
+        #[cfg(feature = "counters")]
         self.visits.set(self.visits.get() + 1);
         if let Some(until) = self.by_effect.remove(&(run, effect)) {
             self.by_time.remove(&(until, run, effect));
@@ -59,7 +59,7 @@ impl Sleepers {
 
     /// The earliest wake time.
     pub(super) fn wake(&self) -> Option<f64> {
-        #[cfg(feature = "bench")]
+        #[cfg(feature = "counters")]
         self.visits.set(self.visits.get() + 1);
         self.by_time.first().map(|(until, _, _)| until.0)
     }
@@ -68,7 +68,7 @@ impl Sleepers {
     pub(super) fn take_due(&mut self, now: f64) -> Vec<(u64, u64)> {
         let mut due = Vec::new();
         loop {
-            #[cfg(feature = "bench")]
+            #[cfg(feature = "counters")]
             self.visits.set(self.visits.get() + 1);
             match self.by_time.first() {
                 Some((until, _, _)) if until.0 <= now => {}
@@ -82,7 +82,7 @@ impl Sleepers {
     }
 
     /// The sleeping entries examined since the engine opened.
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     pub(super) fn visits(&self) -> u64 {
         self.visits.get()
     }

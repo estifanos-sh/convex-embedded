@@ -169,6 +169,10 @@
       "label": "Crates",
       "items": [
         {
+          "title": "The crates",
+          "slug": "/architecture/crates"
+        },
+        {
           "title": "value",
           "slug": "/architecture/crates/value"
         },
@@ -222,7 +226,7 @@
         },
         {
           "title": "heap and bench",
-          "slug": "/architecture/crates/heap-and-bench"
+          "slug": "/architecture/bench/heap-and-bench"
         }
       ]
     }

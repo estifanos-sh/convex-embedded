@@ -10,13 +10,13 @@ use std::sync::Arc;
 use crate::dir::Dir;
 
 /// The counts an `Arc` allocation holds beside its value.
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 pub const ARC: usize = 2 * size_of::<usize>();
 
 /// The heap a `BTreeMap` of `count` entries allocates: each node has room for `2 * B - 1`
 /// entries beside its links, and a tree built by keys that only rise leaves its nodes about `B`
 /// full.
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 #[must_use]
 pub const fn btree<K, V>(count: usize) -> usize {
     const B: usize = 6;
@@ -32,7 +32,7 @@ pub trait Slab<T>: Clone + Default + Index<usize, Output = T> + IndexMut<usize> 
         self.len() == 0
     }
     /// The heap the slots hold beside what each owns.
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     fn heap(&self) -> usize;
     fn set(&mut self, index: usize, value: T);
     /// Append `value`; answers its index.
@@ -46,7 +46,7 @@ pub trait Slab<T>: Clone + Default + Index<usize, Output = T> + IndexMut<usize> 
 /// A tree's index: ordered keys to handles.
 pub trait Map<K, V>: Clone + Default {
     /// The heap the map holds.
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     fn heap(&self) -> usize;
     /// The entry with the greatest key at or below `key`.
     fn below(&self, key: &K) -> Option<(K, V)>;
@@ -117,7 +117,7 @@ impl<T: Clone> Slab<T> for Slots<T> {
     }
 
     /// Every element behind its count, and the chunks that list them.
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     fn heap(&self) -> usize {
         self.len * (ARC + size_of::<T>() + size_of::<Arc<T>>())
             + self.len.div_ceil(CHUNK) * (ARC + size_of::<Vec<Arc<T>>>())
@@ -233,7 +233,7 @@ impl<K: Ord + Copy, V: Copy> Sorted<K, V> {
 
 impl<K: Ord + Copy, V: Copy> Map<K, V> for Sorted<K, V> {
     /// Its entries, the chunks that hold them and the directory of the chunks.
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     fn heap(&self) -> usize {
         self.len * size_of::<(K, V)>()
             + self.chunks.len() * (ARC + size_of::<Vec<(K, V)>>())

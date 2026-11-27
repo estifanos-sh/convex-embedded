@@ -335,7 +335,7 @@ impl Rows {
         !meta.pending && meta.counter <= floor.get(&self.writers[meta.writer as usize])
     }
 
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     pub(super) fn shed(&mut self, each: &mut dyn FnMut(&'static str)) {
         drop(std::mem::take(&mut self.metas));
         each("metas");
@@ -350,7 +350,7 @@ impl Rows {
         each("rows");
     }
 
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     pub(super) fn slots(&self) -> (usize, usize) {
         (self.metas.len(), self.metas.len() - self.free.len())
     }
@@ -370,7 +370,7 @@ impl Rows {
         &self.writers[self.metas[row as usize].writer as usize]
     }
 
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     pub(super) fn name(&self, (writer, counter): Dot) -> (Writer, u64) {
         (self.writers[writer as usize], counter)
     }

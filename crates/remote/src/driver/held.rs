@@ -170,7 +170,7 @@ pub(crate) struct Watch {
 }
 
 impl Watch {
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     pub(crate) fn count(&self) -> usize {
         self.open.len()
     }

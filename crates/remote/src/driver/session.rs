@@ -980,7 +980,7 @@ impl Session {
             .runtime
             .contract_id
             .clone_from(&accepted.contract_id);
-        #[cfg(feature = "bench")]
+        #[cfg(feature = "counters")]
         self.store.refused()?;
         let key = accepted.identity_key.clone();
         let identity = accepted.identity.clone();

@@ -8,9 +8,9 @@ use crate::keyspace::names::Names;
 use crate::keyspace::{Keys, engine};
 use crate::outbox::{Frame, Outbox, RESERVE, Restored, Restoring};
 
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 mod cuts;
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 pub use cuts::{Cuts, cuts};
 
 #[cold]
@@ -105,7 +105,7 @@ pub(crate) struct Driver {
     /// The outbox, which is the engine's log too (docs/spec/storage/outbox.md, Batch).
     outbox: Arc<Guarded<Outbox>>,
     setup: AtomicU8,
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     unsynced: AtomicBool,
     fences: AtomicU64,
 }
@@ -303,13 +303,13 @@ impl Driver {
                 _ => Self::pool(path)?,
             }
         };
-        #[cfg(feature = "bench")]
+        #[cfg(feature = "counters")]
         let io: Arc<dyn lsm::Io> = Arc::new(lsm::counted::Counted::new(io, &crate::FILES));
         Ok(io)
     }
 
     cfg_select! {
-        feature = "bench" => {
+        feature = "counters" => {
             /// An outbox file, its operations counted under the bench.
             fn counted(file: Arc<dyn lsm::File>) -> Arc<dyn lsm::File> {
                 lsm::counted::Counted::file(file, lsm::counted::Class::Outbox, &crate::FILES)
@@ -408,7 +408,7 @@ impl Driver {
             due: AtomicU64::new(0),
             outbox,
             setup: AtomicU8::new(UNSET),
-            #[cfg(feature = "bench")]
+            #[cfg(feature = "counters")]
             unsynced: AtomicBool::new(false),
             fences: AtomicU64::new(0),
         })
@@ -426,19 +426,19 @@ impl Driver {
     }
 
     /// Entries the engine's scans stepped onto so far, deletions included.
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     pub(crate) fn steps(&self) -> u64 {
         self.engine.steps()
     }
 
     /// The commits the engine attempted since it opened.
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     pub(crate) fn commits(&self) -> Result<u64, StorageError> {
         self.engine.version().map_err(|error| self.failed(error))
     }
 
     /// The key buffers kept between operations, and the bytes they hold.
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     pub(crate) fn spared(&self) -> (u64, u64) {
         let spare = self.spare.lock();
         (
@@ -554,7 +554,7 @@ impl Driver {
         self.engine
             .flush(ordered)
             .map_err(|error| self.failed(error))?;
-        #[cfg(feature = "bench")]
+        #[cfg(feature = "counters")]
         self.unsynced.store(false, Ordering::Release);
         self.fences.fetch_add(1, Ordering::Release);
         Ok(())
@@ -775,7 +775,7 @@ impl Driver {
         }
         self.names.lock().commit();
         self.set_up(true);
-        #[cfg(feature = "bench")]
+        #[cfg(feature = "counters")]
         if wrote && !self.durable() {
             self.unsynced.store(true, Ordering::Release);
         }
@@ -912,7 +912,7 @@ impl Driver {
 
     /// Appends `frames` alone, made durable in a FULL store, and answers where they begin.
     fn outbox_write(&self, frames: &[Frame]) -> Result<u64, StorageError> {
-        #[cfg(feature = "bench")]
+        #[cfg(feature = "counters")]
         self.ahead();
         let mut outbox = self.outbox.lock();
         let naming = outbox.naming();
@@ -928,7 +928,7 @@ impl Driver {
             .map_err(|error| self.outbox_failed(outbox.retract(at).err().unwrap_or(error)))
     }
 
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     fn ahead(&self) {
         if self.unsynced.load(Ordering::Acquire) {
             let named = self.outbox.lock().naming_restored();
@@ -1047,7 +1047,7 @@ impl Driver {
 /// durability.md, Fence): the syncs (each a flush of the device's cache on Apple) and the orders
 /// its files took, every class together. With `ordered`, the caller ordered a file of its own
 /// first, as an arena's cleaning does.
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 pub fn fenced(ordered: bool) -> Result<(u64, u64), StorageError> {
     let path = ":memory:fenced";
     let driver = Driver::open(path, &lsm::bench_key())?;
@@ -1078,14 +1078,14 @@ pub fn fenced(ordered: bool) -> Result<(u64, u64), StorageError> {
 }
 
 /// Armed, every write fails, or with `growing` one past the file's size, landing all but a byte.
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 struct Failing {
     io: Arc<lsm::MemoryIo>,
     armed: Arc<AtomicBool>,
     growing: bool,
 }
 
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 impl lsm::Io for Failing {
     fn open(&self, name: &str) -> Result<Arc<dyn lsm::File>, lsm::Error> {
         Ok(Arc::new(FailingFile {
@@ -1108,14 +1108,14 @@ impl lsm::Io for Failing {
     }
 }
 
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 struct FailingFile {
     file: Arc<dyn lsm::File>,
     failing: Arc<AtomicBool>,
     growing: bool,
 }
 
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 impl lsm::File for FailingFile {
     fn read(&self, at: u64, buffer: &mut [u8]) -> Result<usize, lsm::Error> {
         self.file.read(at, buffer)
@@ -1158,7 +1158,7 @@ impl lsm::File for FailingFile {
 
 /// docs/spec/storage/outbox.md, Order and Withdrawn: the calls live at reopen after the frame
 /// carrying their settlement and its batch failed to write, and whether the instance ended.
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 pub fn withdrawn(calls: usize) -> Result<(usize, bool), StorageError> {
     let memory = Arc::new(lsm::MemoryIo::new());
     let names = crate::outbox::names("withdrawn");
@@ -1226,7 +1226,7 @@ pub fn withdrawn(calls: usize) -> Result<(usize, bool), StorageError> {
 
 /// `bytes` bytes no compression shrinks, drawn from `seed`, so the batch they ride in fills the
 /// disk by their length (docs/spec/storage/outbox.md, Batch: its operations as one LZ4 block).
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 fn noise(seed: &str, bytes: usize) -> Vec<u8> {
     let mut state = seed.bytes().fold(0x9E37_79B9_7F4A_7C15_u64, |state, byte| {
         (state ^ u64::from(byte)).wrapping_mul(0x0100_0000_01B3)
@@ -1241,7 +1241,7 @@ fn noise(seed: &str, bytes: usize) -> Vec<u8> {
         .collect()
 }
 
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 pub struct Filled {
     pub lost: usize,
     pub doubled: usize,
@@ -1254,7 +1254,7 @@ pub struct Filled {
 /// docs/spec/storage/outbox.md, Withdrawn and Order: 64 commits on a filling disk, or until the
 /// instance ends, reopened full and once space returns, each answer checked against the store and
 /// the outbox.
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 pub fn filled(calls: usize) -> Result<Filled, StorageError> {
     let memory = Arc::new(lsm::MemoryIo::new());
     let full = Arc::new(AtomicBool::new(false));

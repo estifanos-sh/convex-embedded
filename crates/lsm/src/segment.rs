@@ -303,7 +303,7 @@ impl Builder {
         let mut head = [0u8; 8];
         head[..4].copy_from_slice(&length(packed.len()).to_le_bytes());
         head[4..].copy_from_slice(&length(self.block.len()).to_le_bytes());
-        #[cfg(feature = "bench")]
+        #[cfg(feature = "counters")]
         crate::counted::AEAD.seal(&nonce);
         self.out.extend_from_slice(&head);
         let start = self.out.len();
@@ -365,7 +365,7 @@ impl Builder {
             self.close_block()?;
             self.flush()?;
             let nonce = Cipher::at(self.salt, TABLE);
-            #[cfg(feature = "bench")]
+            #[cfg(feature = "counters")]
             crate::counted::AEAD.seal(&nonce);
             let data = Self::table_data(&self.cipher, self.id, self.at);
             self.tail = Some(Tail {

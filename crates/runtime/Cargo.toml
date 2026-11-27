@@ -22,10 +22,10 @@ required-features = ["compile"]
 # The parser, which only the pack compiler links: a shipped engine reads bytecode alone.
 compile = []
 # QuickJS's own allocations through Rust's global allocator, so the counting allocator a measured
-# build installs (`crates/heap`) sees them; never packed.
+# build installs (`bench/heap`) sees them; never packed.
 heap = []
-# Counters only the bench crates (`crates/bench*`) read; never shipped.
-bench = []
+# The bench's counters; never in a shipped build, `tools/build.ts` refuses it.
+counters = []
 
 [dependencies]
 aes = { workspace = true }

@@ -5,13 +5,13 @@ use crate::held::fine::Reading;
 use crate::held::record::{Dot, Mutation};
 use crate::held::session;
 use crate::held::view::lost;
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 use rustc_hash::FxHashMap;
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 use sequence::chunk::fold::Content;
 use sequence::chunk::fold::{self, Doc as Read, Edited};
 use sequence::chunk::items::Index;
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 use sequence::chunk::items::{Ids, ItemId};
 use sequence::chunk::key::Who;
 use sequence::chunk::keyed::Directory;
@@ -242,7 +242,7 @@ impl Containers {
     /// The field's value as one fold of every pending record again over the head shows it, and how
     /// many index entries of the field's trees the view holds apart from that fold (a node's
     /// parent or its heights): what a gate holds the view to.
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     pub fn refolded(&self) -> Result<(Value, usize), StorageError> {
         let mut over = vec![Docs::default(); self.head.len()];
         self.fold_into(&[], &[], &mut over, &self.ranked(), &mut Traces::default())?;
@@ -271,20 +271,20 @@ impl Containers {
     }
 
     /// What [`Containers::write`] folds again before its diff, alone: what a gate counts apart.
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     pub fn freshen(&mut self) -> Result<(), StorageError> {
         self.fresh()
     }
 
     /// The base [`Containers::rebase`] folds, alone: what a gate counts apart from its fold.
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     pub fn based(&self, version: u64, client: u32) -> Result<(), StorageError> {
         self.base(version, client).map(drop)
     }
 
     /// The diff [`Containers::write`] folds, alone and minting nothing: what a gate counts apart
     /// from its fold.
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     pub fn diffed(
         &mut self,
         written: &Value,

@@ -6,7 +6,7 @@
 [graph]
 all-features = true
 # What ships: the Node and Bun addon, the browser module, and the iOS and Android libraries.
-# The bench crates (`crates/bench-*`) and the contract derivations (`crates/derive`)
+# The bench crates (`bench/*`) and the contract derivations (`tools/derive`)
 # never ship.
 exclude-dev = true
 exclude = [

@@ -4,10 +4,10 @@ use super::super::Work;
 use super::super::keyed::{Count, Map, Register, Set};
 use super::super::list::List;
 use super::super::row::{Form, Op, Row, Side};
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 use super::super::rows::Rows;
 use super::super::rows::{Scope, Seen};
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 use super::super::text::Holds;
 use super::super::text::Text;
 use crate::error::Error;
@@ -577,7 +577,7 @@ impl Fold {
     }
 
     /// docs/spec/fields/merge.yaml, Withheld
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     #[must_use]
     pub fn withheld(&self, writer: &Writer, counter: u64) -> bool {
         self.rows.known(writer).is_some_and(|slot| {
@@ -587,7 +587,7 @@ impl Fold {
         })
     }
 
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     #[must_use]
     pub fn shape(&mut self) -> Vec<u8> {
         let mut out = value::Writer::new();
@@ -612,7 +612,7 @@ impl Fold {
     }
 
     /// The marks the fold's texts hold.
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     #[must_use]
     pub fn marks(&self) -> usize {
         self.containers
@@ -624,7 +624,7 @@ impl Fold {
             .sum()
     }
 
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     #[must_use]
     pub fn audit(&self) -> bool {
         self.containers.values().all(|container| match container {
@@ -633,7 +633,7 @@ impl Fold {
         })
     }
 
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     #[must_use]
     pub fn slots(&self) -> [usize; 4] {
         let (rows, live) = self.rows.slots();
@@ -650,7 +650,7 @@ impl Fold {
         [nodes, held, rows, live]
     }
 
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     #[must_use]
     pub fn walk(&self, path: &[Step], parent: Option<&Id>) -> Vec<super::super::Placed> {
         match self.containers.get(path) {
@@ -660,7 +660,7 @@ impl Fold {
         }
     }
 
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     pub(super) fn piece(
         (rows, holds): (&Rows, &Holds<'_>),
         container: &Container,
@@ -701,7 +701,7 @@ impl Fold {
         out.finish()
     }
 
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     pub(super) fn entries(rows: &Rows, register: &Register, out: &mut value::Writer) {
         let mut entries: Vec<_> = register
             .entries()

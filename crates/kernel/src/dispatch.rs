@@ -438,7 +438,7 @@ impl Core {
                 let at = self.landed(&commit);
                 self.outbox
                     .settle_at(call, answer, at, On::Device(commit.pushed));
-                #[cfg(feature = "bench")]
+                #[cfg(feature = "counters")]
                 self.committed();
             }
             None => self.outbox.settle(call, answer),

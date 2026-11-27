@@ -1016,7 +1016,7 @@ impl Meter {
 
     /// What a fresh replay is predicted to spend and what a page's run reserves, for the scale
     /// gates.
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     pub(crate) fn predicted() -> Result<crate::Predicted, StorageError> {
         let mut replay = Self::new(true);
         replay.replays(&Value::Null)?;

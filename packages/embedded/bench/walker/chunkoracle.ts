@@ -1,6 +1,6 @@
 /**
  * The TypeScript half of the keyed register's parity with its Lean model
- * (`crates/bench-merge/src/merge/chunk/oracle.rs` is the Rust half, the same harness; `lean/Oracle/Register.lean`
+ * (`bench/merge/src/merge/chunk/oracle.rs` is the Rust half, the same harness; `lean/Oracle/Register.lean`
  * the oracle): each fixture sequence's records folded through the chunk core's keyed containers
  * in each commit order, in rank order over it, and in each device's arrival order, one line a
  * sequence. `plain` folds every record unframed and must differ from the oracle.

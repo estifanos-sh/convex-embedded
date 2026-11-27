@@ -141,10 +141,10 @@ pub(crate) struct Calls {
     /// How many calls have arrived: each call's place in their order.
     arrivals: u64,
     /// The calls judged against a gate or the partition, which the scale gates count.
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     visits: u64,
     /// The deferred calls the recalls examined, which the scale gates count.
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     recalls: u64,
 }
 
@@ -161,9 +161,9 @@ impl Calls {
             deferred: BTreeMap::new(),
             landed: false,
             arrivals: 0,
-            #[cfg(feature = "bench")]
+            #[cfg(feature = "counters")]
             visits: 0,
-            #[cfg(feature = "bench")]
+            #[cfg(feature = "counters")]
             recalls: 0,
         }
     }
@@ -311,7 +311,7 @@ impl Calls {
         let mut recalled: Vec<Waiting> = calls
             .iter()
             .filter_map(|call| {
-                #[cfg(feature = "bench")]
+                #[cfg(feature = "counters")]
                 {
                     self.recalls += 1;
                 }
@@ -425,23 +425,23 @@ impl Calls {
         }
     }
 
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     pub(crate) const fn visits(&self) -> u64 {
         self.visits
     }
 
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     pub(crate) const fn recalls(&self) -> u64 {
         self.recalls
     }
 
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     fn visit(&mut self) {
         self.visits += 1;
     }
 
     fn arrive(&mut self, waiting: Waiting, outbox: &mut Outbox) {
-        #[cfg(feature = "bench")]
+        #[cfg(feature = "counters")]
         self.visit();
         match self.verdict(&waiting.request.stand) {
             Verdict::Serve => self.ready.push(Ready {

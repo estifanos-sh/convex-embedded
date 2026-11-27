@@ -15,7 +15,7 @@ and it is refused corrupt and emptied); and a full disk for a few ops, until spa
 through `liveOnce`, which `liveOnce_eq` proves the model's `live`): a call's or an answer's
 `answered`, `ok` or `refused` (withdrawn whole, `docs/spec/storage/outbox.md, Withdrawn`), and
 after each reopen the calls it finds live in queue order and whether its store was emptied.
-`crates/bench-store/src/trace.rs` prints the same lines over the real store.
+`bench/store/src/trace.rs` prints the same lines over the real store.
 
 The trace: `domain`, `seed`, `n` and `ops`, each `["call", c]`, `["ack", c]`, `["sync"]`,
 `["cut", k, torn]`, `["rot"]`, `["full"]`, `["free"]` or `["reopen"]`.

@@ -102,7 +102,7 @@ pub struct SyncClient {
     parting: BTreeMap<QueryId, u32>,
     parted: Vec<(QueryId, FunctionResult, Timestamp)>,
     /// The in-flight lookups the scale gates count.
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     looks: std::cell::Cell<u64>,
 }
 
@@ -143,7 +143,7 @@ impl SyncClient {
             parting: BTreeMap::new(),
             parted: Vec::new(),
             heard: Vec::new(),
-            #[cfg(feature = "bench")]
+            #[cfg(feature = "counters")]
             looks: std::cell::Cell::new(0),
         }
     }
@@ -631,7 +631,7 @@ impl SyncClient {
     }
 
     fn held(&self, request: SessionRequestSeqNumber) -> Option<f64> {
-        #[cfg(feature = "bench")]
+        #[cfg(feature = "counters")]
         self.looks.set(self.looks.get() + 1);
         self.mutations
             .get(&request)
@@ -640,7 +640,7 @@ impl SyncClient {
     }
 
     /// The in-flight lookups so far, which the scale gates count.
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     #[must_use]
     pub const fn looks(&self) -> u64 {
         self.looks.get()

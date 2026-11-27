@@ -633,7 +633,7 @@ impl Bases {
     }
 
     /// `row` spelled against its writer's last logged row: docs/spec/fields/merge.yaml, Named.
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     #[must_use]
     pub fn spell(&self, row: &Row) -> Vec<u8> {
         let base = self
@@ -683,7 +683,7 @@ impl Bases {
 
     /// `row` logged as the deployment logs it (docs/spec/fields/log.yaml, Spelled): closed over its
     /// writer's last logged row and spelled against it, which it then stands for.
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     #[must_use]
     pub fn log(&mut self, row: &Row) -> Vec<u8> {
         let mut closed = row.clone();
@@ -703,7 +703,7 @@ impl Bases {
 
     /// A named row read against its writer's last logged row, or `None` where this reader holds
     /// another row of that writer than the one it stands on: docs/spec/fields/merge.yaml, Named.
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     pub fn read(&self, bytes: &[u8]) -> Result<Option<Row>, Refusal> {
         named(bytes, &|writer| self.get(writer).map(Base::held))
     }

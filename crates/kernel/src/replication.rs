@@ -52,7 +52,7 @@ pub(crate) struct Replication {
     status: Option<Status>,
     /// docs/spec/mutations/online.yaml, Offline
     missed: bool,
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     sessions: u64,
 }
 
@@ -83,7 +83,7 @@ impl Replication {
         self.pending = None;
     }
 
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     pub(crate) const fn sessions(&self) -> u64 {
         self.sessions
     }
@@ -315,7 +315,7 @@ impl Core {
                 }
                 self.client = ClientState::Active(client);
                 self.replication.attach = Attach::Reading;
-                #[cfg(feature = "bench")]
+                #[cfg(feature = "counters")]
                 {
                     self.replication.sessions += 1;
                 }

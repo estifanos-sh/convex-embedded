@@ -10,7 +10,7 @@ import Oracle.Draw
 and the fold of a member that holds every landed record in rank order; for each device, its
 placed state. A name's state is its value, the record whose put or count stands there (null for
 none and for a sum's), and its floor: the principal and the rank `[L, writer, frame, chain, op]`,
-the chain left out while `chained` is false. `crates/bench-merge/src/merge/chunk/oracle.rs` and
+the chain left out while `chained` is false. `bench/merge/src/merge/chunk/oracle.rs` and
 `packages/embedded/bench/walker/chunkoracle.ts` print the same folds over the two ports.
 
 Input, per sequence:

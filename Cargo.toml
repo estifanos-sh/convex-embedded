@@ -1,17 +1,16 @@
 [workspace]
 resolver = "3"
 members = [
-  "crates/bench-core",
-  "crates/bench-driver",
-  "crates/bench-gate",
-  "crates/bench-merge",
-  "crates/bench-peer",
-  "crates/bench-store",
-  "crates/bench-trace",
+  "bench/core",
+  "bench/driver",
+  "bench/gate",
+  "bench/heap",
+  "bench/merge",
+  "bench/peer",
+  "bench/store",
+  "bench/trace",
   "crates/binding",
-  "crates/derive",
   "crates/endpoint",
-  "crates/heap",
   "crates/host",
   "crates/icu",
   "crates/kernel",
@@ -24,6 +23,7 @@ members = [
   "crates/sequence",
   "crates/storage",
   "crates/value",
+  "tools/derive",
 ]
 
 # Every crate inherits these; nothing is published to crates.io (the npm package and the mobile
@@ -72,7 +72,7 @@ rc_buffer = "deny"
 mem_forget = "deny"
 large_include_file = "deny"
 # Errors are returned, never panicked (docs/engineering/shape.yaml, Types): a panic in a store job
-# ends its store. The bench crates (`crates/bench*`) waive the ones they use at their crate and
+# ends its store. The bench crates (`bench/*`) waive the ones they use at their crate and
 # module roots.
 unwrap_used = "deny"
 expect_used = "deny"
@@ -122,12 +122,12 @@ missing_panics_doc = "allow"
 # The one source of dependency versions (pnpm-workspace.yaml's catalog is the other half); a
 # crate names `workspace = true` and adds only its features.
 [workspace.dependencies]
-bench-driver = { path = "crates/bench-driver" }
-bench-store = { path = "crates/bench-store" }
-bench-trace = { path = "crates/bench-trace" }
+bench-driver = { path = "bench/driver" }
+bench-store = { path = "bench/store" }
+bench-trace = { path = "bench/trace" }
 binding = { path = "crates/binding" }
 endpoint = { path = "crates/endpoint" }
-heap = { path = "crates/heap" }
+heap = { path = "bench/heap" }
 # Renamed from its library, `convex_embedded_host`, the name the platforms link.
 host = { path = "crates/host", package = "host" }
 icu = { path = "crates/icu" }
@@ -249,7 +249,7 @@ aes-gcm-siv = { version = "0.12.1", default-features = false, features = ["aes",
 hpke = { version = "0.15.1", default-features = false, features = ["x25519", "chacha"] }
 zeroize = { version = "1.9", default-features = false }
 
-# Stock iroh and its relay, the endpoint gate's other side (`crates/bench-peer` alone);
+# Stock iroh and its relay, the endpoint gate's other side (`bench/peer` alone);
 # no shipped crate links them, or tokio (`deny.toml`, the `engines` task).
 iroh = { version = "=1.4.1", default-features = false, features = ["tls-ring"] }
 iroh-relay = { version = "=1.4.1", default-features = false, features = ["server", "test-utils"] }

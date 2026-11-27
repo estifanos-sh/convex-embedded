@@ -6,13 +6,13 @@ use super::super::rows::{NONE, Scope, Seen};
 use super::super::text::Text;
 use crate::error::Error;
 use crate::id::Id;
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 use crate::id::Writer;
 use crate::key::Key;
 use crate::op::Step;
 use value::{Limits, Value};
 
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 use super::ordinal;
 use super::{Container, Fold, Lifted, Render, Slot, holding};
 
@@ -127,7 +127,7 @@ impl Fold {
 
     /// Drops each structure in turn, `each` naming it once it is gone, so a caller reading its
     /// allocator between calls sees what each one held.
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     pub fn shed(&mut self, each: &mut dyn FnMut(&'static str)) {
         drop(std::mem::take(&mut self.held));
         drop(std::mem::take(&mut self.named));
@@ -189,7 +189,7 @@ impl Fold {
     }
 
     /// docs/spec/fields/merge.yaml, Pending
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     pub fn remove(&mut self, writer: &Writer, counter: u64) -> Result<(), Error> {
         let Some(slot) = self.rows.known(writer) else {
             return Ok(());
@@ -221,7 +221,7 @@ impl Fold {
     }
 
     /// docs/spec/runtime/limits/fields.yaml, Depth, unbounded, for a harness to measure.
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     pub fn rendered(&mut self, frontier: Option<&Frontier>) -> Result<Value, Error> {
         self.render(frontier, usize::MAX)
     }

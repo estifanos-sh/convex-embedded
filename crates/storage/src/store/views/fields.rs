@@ -203,7 +203,7 @@ impl Fields<'_> {
     }
 
     /// docs/spec/sync/reclaim.yaml, Spent: each spend the field holds, its writer and counter.
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     pub fn spent(&self, place: &FieldPlace) -> Result<Vec<(Writer, u64)>, StorageError> {
         self.store.read(|txn| txn.fields_spent(place))
     }
@@ -251,7 +251,7 @@ impl Fields<'_> {
     }
 
     /// The counter this partition's last record took and the clock its next one mints from.
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     #[expect(
         clippy::redundant_closure_for_method_calls,
         reason = "the method's path takes one Txn lifetime, the read a higher-ranked one"
@@ -262,7 +262,7 @@ impl Fields<'_> {
 
     /// Stands this partition's replica at `next` and `clock`
     /// (docs/spec/runtime/limits/fields.yaml, Counter).
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     pub fn seed(&self, next: u64, clock: u64) -> Result<(), StorageError> {
         self.store
             .read(|txn| txn.atomic(|| txn.fields_seed(next, clock)))
@@ -388,7 +388,7 @@ impl Fields<'_> {
         self.store.read(|txn| txn.fields_landing(push))
     }
 
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     #[expect(
         clippy::redundant_closure_for_method_calls,
         reason = "the method's path takes one Txn lifetime, the read a higher-ranked one"

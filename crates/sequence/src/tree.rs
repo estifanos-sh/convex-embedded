@@ -10,7 +10,7 @@
 //! its parent and its neighbours; each records whether it changed since its owner last wrote it
 //! out.
 
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::shared::{Layout, Map, Slab};
@@ -175,7 +175,7 @@ pub struct Tree<U: Unit> {
     /// Slots emptied since their owner last took them.
     freed: Vec<Slot>,
     left: Left,
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     steps: Steps,
     /// The runs the leaves hold.
     units: usize,
@@ -183,11 +183,11 @@ pub struct Tree<U: Unit> {
 
 /// The nodes and leaves descents step onto: a relaxed load and store, never a lock, so a tree is
 /// `Sync` and a field's containers can be shared by the clones its tables hand out.
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 #[derive(Debug, Default)]
 struct Steps(AtomicU64);
 
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 impl Clone for Steps {
     fn clone(&self) -> Self {
         Self(AtomicU64::new(self.0.load(Ordering::Relaxed)))
@@ -251,7 +251,7 @@ impl<U: Unit> Tree<U> {
             free_nodes: Vec::new(),
             freed: Vec::new(),
             left: Left::default(),
-            #[cfg(feature = "bench")]
+            #[cfg(feature = "counters")]
             steps: Steps::default(),
             units: 0,
         }
@@ -274,7 +274,7 @@ impl<U: Unit> Tree<U> {
 
     /// The heap the tree holds beside its own size and what its runs own: its slots, the runs'
     /// vectors, the nodes' child lists, its index and its free lists.
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     #[must_use]
     pub fn heap(&self) -> usize {
         let leaves = self.leaves.len() - self.free_leaves.len();
@@ -290,13 +290,13 @@ impl<U: Unit> Tree<U> {
     }
 
     /// Nodes and leaves descents and walks have stepped onto so far.
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     #[must_use]
     pub fn steps(&self) -> u64 {
         self.steps.0.load(Ordering::Relaxed)
     }
 
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     fn step(&self) {
         let steps = &self.steps.0;
         steps.store(steps.load(Ordering::Relaxed) + 1, Ordering::Relaxed);
@@ -393,7 +393,7 @@ impl<U: Unit> Tree<U> {
     pub fn leftmost(&self) -> Option<u32> {
         let mut node = self.root;
         loop {
-            #[cfg(feature = "bench")]
+            #[cfg(feature = "counters")]
             self.step();
             let held = &self.nodes[wide(node)];
             let child = *held.children.first()?;
@@ -461,7 +461,7 @@ impl<U: Unit> Tree<U> {
         let mut tag = self.tag;
         let mut before = U::Sum::ZERO;
         loop {
-            #[cfg(feature = "bench")]
+            #[cfg(feature = "counters")]
             self.step();
             let held = &self.nodes[wide(node)];
             let mut found = None;
@@ -483,7 +483,7 @@ impl<U: Unit> Tree<U> {
                 node = child;
                 continue;
             }
-            #[cfg(feature = "bench")]
+            #[cfg(feature = "counters")]
             self.step();
             for (span, unit) in self.leaves[wide(child)].units.iter().enumerate() {
                 let seen = tag.under(unit.sum());
@@ -511,7 +511,7 @@ impl<U: Unit> Tree<U> {
     /// the tags over its leaf: one walk up the parents.
     #[must_use]
     pub fn prefix(&self, at: At) -> (U::Sum, U::Tag) {
-        #[cfg(feature = "bench")]
+        #[cfg(feature = "counters")]
         self.step();
         let leaf = &self.leaves[wide(at.leaf)];
         let mut sum = U::Sum::ZERO;
@@ -522,7 +522,7 @@ impl<U: Unit> Tree<U> {
         let mut child = at.leaf;
         let mut node = leaf.parent;
         while node != NIL {
-            #[cfg(feature = "bench")]
+            #[cfg(feature = "counters")]
             self.step();
             let held = &self.nodes[wide(node)];
             let upto = index_of(&held.children, child);
@@ -1003,7 +1003,7 @@ impl<U: Unit> Tree<U> {
         hit: &dyn Fn(&U) -> bool,
         toward: Toward,
     ) -> Option<u64> {
-        #[cfg(feature = "bench")]
+        #[cfg(feature = "counters")]
         self.step();
         let last = matches!(toward, Toward::Last);
         match slot {
@@ -1351,7 +1351,7 @@ impl<U: Unit> Tree<U> {
         write: &mut Write<'_, U>,
         left: &mut Left,
     ) {
-        #[cfg(feature = "bench")]
+        #[cfg(feature = "counters")]
         self.step();
         let leaves = self.nodes[wide(node)].leaves;
         let mut at = 0u64;
@@ -1398,7 +1398,7 @@ impl<U: Unit> Tree<U> {
         write: &mut Write<'_, U>,
         left: &mut Left,
     ) {
-        #[cfg(feature = "bench")]
+        #[cfg(feature = "counters")]
         self.step();
         let low = self.place_of(leaf, from);
         let low = self.cut_in(low);

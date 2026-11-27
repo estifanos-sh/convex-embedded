@@ -17,7 +17,7 @@ pack = { workspace = true, optional = true }
 remote = { workspace = true }
 runtime = { workspace = true, optional = true }
 sequence = { workspace = true }
-storage = { workspace = true, features = ["bench"] }
+storage = { workspace = true, features = ["counters"] }
 value = { workspace = true }
 
 [lints]

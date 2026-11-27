@@ -104,7 +104,7 @@ impl<'f> Unsets<'f> {
 
     /// The fields image `at` sets, each with the value it sets, and those it removes.
     fn written(&self, at: usize, value: &'f Value) -> Vec<(&'f str, Option<&'f Value>)> {
-        #[cfg(feature = "bench")]
+        #[cfg(feature = "counters")]
         crate::COMPARED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let mut fields: Vec<(&str, Option<&Value>)> =
             value.as_object().map_or_else(Vec::new, |object| {
@@ -135,7 +135,7 @@ impl<'f> Inserts<'f> {
     }
 
     fn holds(&self, table: &str, row_id: &str) -> bool {
-        #[cfg(feature = "bench")]
+        #[cfg(feature = "counters")]
         crate::COMPARED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.0.contains(&(table, row_id))
     }
@@ -1462,7 +1462,7 @@ impl Txn<'_> {
         Ok(undecided)
     }
 
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     pub(super) fn session_waiting(&self) -> Result<(usize, u64), StorageError> {
         let identity = self.identity_key.read();
         let waiting = self

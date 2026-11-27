@@ -7,7 +7,7 @@ use crate::segment::Segment;
 use crate::version::Mem;
 use std::sync::{Arc, PoisonError};
 
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 use super::STEP;
 use super::{Clear, Engine, Frozen, Options, Progress, State, Target, Work};
 
@@ -325,7 +325,7 @@ impl Engine {
     /// folds the log to it and finishes the merges under way in bounded steps; the engine takes
     /// no commit after, and once closed lets go of its segments and cache and answers no read.
     /// A close of a closed engine does nothing.
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     pub fn close(&self) -> Result<(), Error> {
         let maintenance = self.maintenance();
         maintenance.close()?;

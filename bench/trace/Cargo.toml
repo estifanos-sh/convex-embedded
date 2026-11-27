@@ -15,8 +15,8 @@ doctest = false
 heap = { workspace = true }
 rustc-hash = { workspace = true }
 serde_json = { workspace = true }
-storage = { workspace = true, features = ["bench"] }
-value = { workspace = true, features = ["bench"] }
+storage = { workspace = true, features = ["counters"] }
+value = { workspace = true, features = ["counters"] }
 
 [lints]
 workspace = true

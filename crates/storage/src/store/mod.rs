@@ -44,7 +44,7 @@ mod ledger;
 mod mutation;
 mod origin;
 mod plan;
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 mod records;
 mod refs;
 mod remote;
@@ -62,7 +62,7 @@ pub(crate) mod views;
 pub mod walk;
 
 pub use migration::target::Target;
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 pub use records::Samples;
 pub use session::{Given, Placed, PlacedHeld};
 pub(crate) use txn::Txn;
@@ -170,7 +170,7 @@ pub struct EmbeddedStore {
     retried: AtomicU64,
     walked: AtomicU64,
     /// The frame rows a wait woke (docs/spec/sync/peers.yaml, Placed).
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     woken: AtomicU64,
     /// The file bytes this instance is streaming in, by stage handle.
     stages: Guarded<content::Stages>,

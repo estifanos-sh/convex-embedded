@@ -9,7 +9,7 @@
 //! element, a page or a partition point is one descent, `O(log pages)`, however long the chunk
 //! grows, and a write copies the nodes on its path.
 
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 use std::cell::Cell;
 use std::ops::Range;
 use std::rc::Rc;
@@ -32,7 +32,7 @@ pub trait Weighed {
     }
 }
 
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 thread_local! {
     /// The pages and nodes descents, scans and recounts have looked at on this thread, and the
     /// elements weighed. Bench counters only: shipped builds hold no state.
@@ -41,7 +41,7 @@ thread_local! {
 }
 
 /// The pages and nodes looked at on this thread so far.
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 #[must_use]
 pub fn steps() -> u64 {
     STEPS.with(Cell::get)
@@ -49,18 +49,18 @@ pub fn steps() -> u64 {
 
 /// The elements weighed on this thread so far: an edit weighs at most four, the two weights it
 /// changes before and after (amp-engine.md, fix 2).
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 #[must_use]
 pub fn weighed() -> u64 {
     WEIGHED.with(Cell::get)
 }
 
 #[cfg_attr(
-    not(feature = "bench"),
+    not(feature = "counters"),
     expect(unused_variables, reason = "counted only by the bench")
 )]
 fn step(n: usize) {
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     STEPS.with(|steps| steps.set(steps.get() + u64::try_from(n).unwrap_or(u64::MAX)));
 }
 
@@ -81,7 +81,7 @@ fn own<T: Clone>(items: &mut Rc<Vec<T>>, more: usize) -> &mut Vec<T> {
 
 /// `item`'s bytes after `prev`, counted.
 fn weight<T: Weighed>(item: &T, prev: Option<&T>) -> usize {
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     WEIGHED.with(|weighed| weighed.set(weighed.get() + 1));
     item.bytes(prev)
 }

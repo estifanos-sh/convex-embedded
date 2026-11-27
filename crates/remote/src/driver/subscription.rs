@@ -188,7 +188,7 @@ struct Resolve {
     /// lane's next resolve, so verdicts naming them cost one ask between them.
     peered: BTreeSet<(String, String)>,
     /// The resolves the lane sent and the rows they named, for the gates.
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     sent: (u64, u64),
 }
 
@@ -212,7 +212,7 @@ impl PullLane {
     }
 
     /// The resolves the lane sent and the rows they named.
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     pub(crate) const fn resolves(&self) -> (u64, u64) {
         self.resolve.sent
     }
@@ -441,7 +441,7 @@ impl PullLane {
             .value("rows", Value::Array(rows))
             .request();
         session.query(Waiter::Resolve, protocol::pull_function()?, args)?;
-        #[cfg(feature = "bench")]
+        #[cfg(feature = "counters")]
         {
             self.resolve.sent.0 += 1;
             self.resolve.sent.1 += u64::try_from(minted.len()).unwrap_or(u64::MAX);

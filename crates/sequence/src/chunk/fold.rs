@@ -283,24 +283,24 @@ pub enum Doc {
 /// an op allocates nothing to name them.
 #[derive(Default)]
 pub(crate) struct Touched {
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     docs: FxHashSet<Doc>,
 }
 
 impl Touched {
     pub(crate) fn insert(&mut self, doc: Doc) {
-        #[cfg(feature = "bench")]
+        #[cfg(feature = "counters")]
         self.docs.insert(doc);
-        #[cfg(not(feature = "bench"))]
+        #[cfg(not(feature = "counters"))]
         let _ = (self, doc);
     }
 
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     pub(crate) fn len(&self) -> usize {
         self.docs.len()
     }
 
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     pub(crate) fn into_docs(self) -> FxHashSet<Doc> {
         self.docs
     }

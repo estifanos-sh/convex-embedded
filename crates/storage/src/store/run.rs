@@ -1337,7 +1337,7 @@ impl Txn<'_> {
             }
         }
         Ok(RunFinished {
-            #[cfg(feature = "bench")]
+            #[cfg(feature = "counters")]
             commit_seq: commit.commit_seq,
             commit_ts: commit.commit_ts,
             changes: changed,

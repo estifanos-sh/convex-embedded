@@ -835,7 +835,7 @@ const foldParity = async (runner: string, prefix: string): Promise<number> => {
 };
 
 /**
- * The chunk core's gates and its two ports' parity (`crates/bench-merge/src/merge/chunk.rs`,
+ * The chunk core's gates and its two ports' parity (`bench/merge/src/merge/chunk.rs`,
  * `bench/walker/chunk.ts`): the adversarial search, the marks search, the hostile span, a mark's documents a check, typing's and build2's containers'
  * documents a check and a fold, the lists search and build2's lists'
  * documents an op in Rust (their chunk bytes a report), the trees' and the keyed values' searches
@@ -925,7 +925,7 @@ const chunkParity = async (runner: string, prefix: string): Promise<string[]> =>
   ];
 };
 
-/** The keyed register's ports: the Rust core (`crates/bench-merge/src/merge/chunk/oracle.rs`) and the
+/** The keyed register's ports: the Rust core (`bench/merge/src/merge/chunk/oracle.rs`) and the
  * TypeScript core (`bench/walker/chunkoracle.ts`). */
 const registerPorts = (runner: string, harness: string): Port[] => [
   { name: "rust", program: harness, args: ["merge", "chunk", "oracle"] },
@@ -933,13 +933,13 @@ const registerPorts = (runner: string, harness: string): Port[] => [
 ];
 
 /** The held domain's port: the Rust core's held containers
- * (`crates/bench-merge/src/merge/chunk/heldtrace.rs`). */
+ * (`bench/merge/src/merge/chunk/heldtrace.rs`). */
 const heldPorts = (harness: string): Port[] => [
   { name: "rust", program: harness, args: ["merge", "chunk", "held", "trace"] },
 ];
 
 /** The outbox domain's port: the real store replaying the trace with its faults
- * (`crates/bench-store/src/trace.rs`). */
+ * (`bench/store/src/trace.rs`). */
 const outboxPorts = (harness: string): Port[] => [
   { name: "rust", program: harness, args: ["trace"] },
 ];
@@ -1206,7 +1206,7 @@ const mergeRace = async (prefix: string): Promise<void> => {
 };
 
 /**
- * Every scale gate, each a measure of its domain's bench binary (`crates/bench-*`) run in turn: the
+ * Every scale gate, each a measure of its domain's bench binary (`bench/*`) run in turn: the
  * device store's, the engine's in Rust (kinds, and the cost laws of the chunk core and the
  * fold) and TypeScript (walker), the LSM's, the replication driver's, the core's over the bench
  * application's pack, and the carried snapshots' block unpacked by `lz4_flex`. One table; any red

@@ -1534,7 +1534,7 @@ impl List {
     }
 }
 
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 impl List {
     pub(super) fn audit(&self) -> bool {
         let mut places: FxHashMap<Id, Place> = FxHashMap::default();

@@ -88,10 +88,10 @@ pub(crate) struct State {
     outstanding: FxHashMap<u64, u32>,
     next_effect: u64,
     /// Effect entries examined by a lookup, which the scale gate counts.
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     visits: u64,
     /// Held runs a settle examined, which the scale gate counts.
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     examined: u64,
     pending: BTreeMap<u64, Held>,
     /// Held runs whose promise settled since the last settle: a held promise reports itself, so a
@@ -426,9 +426,9 @@ impl Engine {
             effects: FxHashMap::default(),
             outstanding: FxHashMap::default(),
             next_effect: 0,
-            #[cfg(feature = "bench")]
+            #[cfg(feature = "counters")]
             visits: 0,
-            #[cfg(feature = "bench")]
+            #[cfg(feature = "counters")]
             examined: 0,
             pending: BTreeMap::new(),
             ready: BTreeSet::new(),
@@ -687,7 +687,7 @@ impl Engine {
     ) -> Result<(), ScriptError> {
         let ctx = self.ctx();
         let state = state(ctx);
-        #[cfg(feature = "bench")]
+        #[cfg(feature = "counters")]
         {
             state.visits += 1;
         }
@@ -751,14 +751,14 @@ impl Engine {
     }
 
     /// Effect entries the engine's lookups have examined.
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     #[must_use]
     pub fn visits(&self) -> u64 {
         state(self.ctx()).visits
     }
 
     /// Held runs the engine's settles have examined.
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     #[must_use]
     pub fn examined(&self) -> u64 {
         state(self.ctx()).examined
@@ -938,7 +938,7 @@ impl Engine {
         let engine = state(ctx);
         engine.ready.insert(again);
         let candidates = std::mem::take(&mut engine.ready);
-        #[cfg(feature = "bench")]
+        #[cfg(feature = "counters")]
         {
             engine.examined += candidates.len() as u64;
         }

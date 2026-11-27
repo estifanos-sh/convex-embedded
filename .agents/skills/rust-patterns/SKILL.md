@@ -15,7 +15,7 @@ code.
 `Cargo.toml`, `clippy.toml`; a warning fails through `build.warnings` in `.cargo/config.toml`),
 `vp run shape` (the `.ast-grep/rules` Rust rules) or `cargo fmt --check` fails on it. The per-edit hook runs rustfmt and the ast-grep rules on the file
 you save, so those are reported as you write; clippy needs the crate graph and runs only in the
-checks. A harness (`crates/bench*`, `crates/derive`) waives a lint it needs at its crate or module root with
+checks. A harness (`bench/*`, `tools/derive`) waives a lint it needs at its crate or module root with
 `#![expect(lint, reason = "...")]`; shipped code waives one only at the item, with its reason.
 
 ## Where this overrides `rust-best-practices`
@@ -178,7 +178,7 @@ first-class cost.
   `path_buf_push_overwrite`.
 - Stream, do not collect: an intermediate `Vec` of a whole table or field is a bug when an iterator
   or a bounded chunk serves.
-- One counting allocator, `crates/heap`, linked only into measured artifacts (`--heap`); memory is
+- One counting allocator, `bench/heap`, linked only into measured artifacts (`--heap`); memory is
   reported by the bench, never gated.
 - Cost is what is touched: no path multiplies two sizes that can both grow (Principle 7).
 
@@ -191,7 +191,7 @@ first-class cost.
   verifies every rustc invocation against them (`docs/engineering/size.yaml`, Profiles). Build shipped artifacts only
   through it: `cargo build` beside the `rlib` crate type silently drops LTO.
 - A crate earns its bytes: the host already provides sockets, HTTP, TLS, timers and randomness.
-  Stock iroh, `iroh-relay` and tokio are dependencies of `crates/bench-peer` alone (**enforced**:
+  Stock iroh, `iroh-relay` and tokio are dependencies of `bench/peer` alone (**enforced**:
   the `engines` task). An unused dependency or build dependency fails the build (`cargo::unused_dependencies`,
   **enforced**); `cargo machete` finds an unused dev-dependency, which the lint does not see.
 - Speed is never bought with size without a measurement (brotli bytes beside the bench).

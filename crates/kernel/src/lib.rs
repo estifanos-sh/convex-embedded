@@ -67,11 +67,11 @@ use crate::reads::Tally;
 use crate::replication::Replication;
 use crate::schedule::Schedule;
 use crate::scope::Scope;
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 pub use crate::sealer::Bench as Sealing;
 pub use crate::setup::{Setup, Unit};
 use crate::slot::Slot;
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 pub use crate::watches::Queued;
 use crate::watches::Watches;
 
@@ -124,7 +124,7 @@ pub fn dial(deployment: &str, header: Option<String>) -> Option<(String, String)
 /// How many edits turn the answer `previous` into `next`, as a publish computes them from the
 /// shape it kept of `previous`, for the gate that counts what computing them costs; `None` when
 /// `next` replaces it whole.
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 #[must_use]
 pub fn edits(previous: &[u8], next: &[u8]) -> Option<usize> {
     let mut shape = edits::Shape::of(previous)?;
@@ -133,7 +133,7 @@ pub fn edits(previous: &[u8], next: &[u8]) -> Option<usize> {
 
 /// The edits from `previous` to `next` and the bytes of `next` computing them walked, past the
 /// compares of the bytes around what changed: what the publish diff scans.
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 #[must_use]
 pub fn diff_scanned(previous: &[u8], next: &[u8]) -> Option<(usize, usize)> {
     edits::walked(previous, next)
@@ -144,14 +144,14 @@ pub fn diff_scanned(previous: &[u8], next: &[u8]) -> Option<(usize, usize)> {
 ///
 /// # Errors
 /// What the meter refused.
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 pub fn meter_predicted() -> Result<Predicted, String> {
     handlers::meter_predicted().map_err(|error| error.to_string())
 }
 
 /// What a record's replay is predicted to spend, and what a page's run reserves beside its
 /// handler, each as `[index ranges, documents read, bytes read, documents written]`.
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 #[derive(Debug, Clone, Copy)]
 pub struct Predicted {
     pub replay: [u64; 4],
@@ -238,7 +238,7 @@ pub struct Core {
     slot: Slot,
     /// The sealing stream, one draw of `entropy` at open (docs/spec/sync/keys.yaml, Entropy).
     sealing: seal::Entropy,
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     corrupting: Option<u32>,
 }
 
@@ -400,7 +400,7 @@ impl Core {
             scope: Scope::default(),
             authors: BTreeMap::new(),
             authoring: BTreeMap::new(),
-            #[cfg(feature = "bench")]
+            #[cfg(feature = "counters")]
             corrupting: None,
             setup: None,
             #[cfg(unix)]

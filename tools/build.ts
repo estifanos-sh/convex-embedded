@@ -184,8 +184,18 @@ const verify = (
   settings: Settings,
   std?: string,
   features: string[] = [],
+  shipped = false,
 ): void => {
   const lines = readFileSync(log, "utf8").split("\n");
+  if (shipped) {
+    const measured = lines.filter(
+      (line) =>
+        line.includes("Running `") && /feature="(counters|heap)"/.test(line.replaceAll("\\", "")),
+    );
+    if (measured.length > 0) {
+      return fail(`the ${crate} build enables the bench's counters or heap (log: ${log})`);
+    }
+  }
   const invocations = new Map<string, string>();
   for (const line of lines) {
     const name = line.includes("Running `") ? /--crate-name (\S+)/.exec(line) : null;
@@ -273,7 +283,7 @@ const native = (heap: boolean): string => {
     ],
     { CARGO_TARGET_DIR: target },
   );
-  verify(log, "node", "node", profile(name));
+  verify(log, "node", "node", profile(name), undefined, [], !heap);
   const library = { darwin: "libnode.dylib", win32: "node.dll" }[process.platform as string];
   const destination = heap
     ? join(TARGET, "heap/native/convex-embedded.node")
@@ -558,7 +568,7 @@ const wasm = async (names: boolean, heap: boolean): Promise<string> => {
     ],
     { CARGO_TARGET_DIR: target, RUSTC: rustc(), ...BUILD_STD, ...wasiEnv(await wasiSdk()) },
   );
-  verify(log, "node", "node", profile(name), "optimize_for_size", WASM_FEATURES);
+  verify(log, "node", "node", profile(name), "optimize_for_size", WASM_FEATURES, !heap);
   const artifact = join(output, "index.wasm");
   place(join(target, `wasm32-wasip1/${name}/node.wasm`), artifact);
   wasmOpt(artifact, names);
@@ -698,7 +708,7 @@ const linux = (): string => {
 
 /**
  * QuickJS-ng's pack compiler (`crates/runtime`, the `compile` feature) and the compatibility gate's
- * runner (`crates/bench-gate`), through the native profile into `target/runtime`; then the compatibility gate
+ * runner (`bench/gate`), through the native profile into `target/runtime`; then the compatibility gate
  * (`packages/embedded/bench/compat/gate.ts`): the gate application's functions in Convex's own runtime and in
  * QuickJS-ng through the device pack, row by row. A row whose answers differ blocks lane Q, which
  * `--gate` fails on. The gate's pack carries ICU's data as its `icu` section, the file a device
@@ -1105,7 +1115,15 @@ const verifyAndroid = (env: Env = process.env): void => {
 };
 
 const mobileFlags = (log: string, env: Env): void =>
-  verify(log, "host", MOBILE.replace(/^lib/, ""), profile(MOBILE_PROFILE, env));
+  verify(
+    log,
+    "host",
+    MOBILE.replace(/^lib/, ""),
+    profile(MOBILE_PROFILE, env),
+    undefined,
+    [],
+    true,
+  );
 
 const ios = (env: Env = process.env): void => {
   if (process.platform !== "darwin") fail("iOS XCFrameworks need Xcode on macOS");

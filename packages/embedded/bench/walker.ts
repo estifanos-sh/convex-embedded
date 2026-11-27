@@ -7,10 +7,10 @@
  * - `chunk search <seeds>`, `chunk marks <seeds>`,
  *   `chunk hostile`, `chunk codec` and `chunk lists <seeds>` run the chunk core's
  *   adversarial search, with and without marks, its hostile span, its codec fixtures and the
- *   lists search, as `crates/bench-merge/src/merge/chunk.rs` does (`walker/chunk.ts`,
+ *   lists search, as `bench/merge/src/merge/chunk.rs` does (`walker/chunk.ts`,
  *   `walker/chunklists.ts`): every line must match;
  * - `fold replay <trace.json>...` runs each trace through the order-independent fold, as
- *   `crates/bench-merge/src/merge/fold.rs replay` does (`walker/fold.ts`): every line must match;
+ *   `bench/merge/src/merge/fold.rs replay` does (`walker/fold.ts`): every line must match;
  * - `fence` holds `Marks.fence` to its log's events over a stand-in for `convex logs`: many fences
  *   in one checker, and one the stand-in is killed in (`walker/fence.ts`);
  * - `fieldlog <url> <log>` drives the field log through `embedded:push` and `embedded:pull` against
@@ -59,7 +59,7 @@
  *   spend, as `walker/ingress.ts` does (H3, H10);
  * - `cuts [n]` counts what a list's cut allocates, removes and places between two renderings of
  *   `n` and `10n` items, as `walker/cuts.ts` does;
- * - `block <dir>` writes the inputs `Block.encode` packs, which `crates/bench-store/src/scale/block.rs`
+ * - `block <dir>` writes the inputs `Block.encode` packs, which `bench/store/src/scale/block.rs`
  *   unpacks as a device does (`walker/block.ts`).
  */
 import { FenceGate } from "./walker/fence";

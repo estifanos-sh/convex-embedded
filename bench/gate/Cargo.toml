@@ -10,7 +10,7 @@ publish.workspace = true
 
 [dependencies]
 pack = { workspace = true }
-runtime = { workspace = true, features = ["bench", "compile"] }
+runtime = { workspace = true, features = ["counters", "compile"] }
 serde_json = { workspace = true }
 storage = { workspace = true }
 value = { workspace = true }

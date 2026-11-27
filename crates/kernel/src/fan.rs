@@ -256,7 +256,7 @@ impl Fan {
         Some(self.shared.get(&watch)?.hosted > 0)
     }
 
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     pub(crate) fn watch_of(&self, subscriber: u32) -> Option<u32> {
         self.by_subscriber.get(&subscriber).copied()
     }

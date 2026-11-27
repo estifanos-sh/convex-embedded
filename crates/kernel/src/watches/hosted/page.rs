@@ -3,7 +3,7 @@
 use super::super::Watches;
 use super::super::scope::Watch;
 use crate::client::Client;
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 use crate::handlers::Pins;
 use crate::handlers::cursor::Cursor;
 use crate::handlers::tracker::{Paged, ReadEnd};
@@ -30,7 +30,7 @@ impl Watches {
                     && (!written || self.whole(watch))
             });
         let Some(kept) = kept else {
-            #[cfg(feature = "bench")]
+            #[cfg(feature = "counters")]
             self.because(watch, super::super::Queued::Landed);
             self.again(watch);
             return;
@@ -204,7 +204,7 @@ impl Watches {
             return;
         }
         let scope = self.hosts.scope.write(whole);
-        #[cfg(feature = "bench")]
+        #[cfg(feature = "counters")]
         {
             self.hosts.written.0 += scope.release.len() as u64;
             self.hosts.written.1 += scope.leave.len() as u64;
@@ -214,22 +214,22 @@ impl Watches {
         }
     }
 
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     pub(crate) const fn written(&self) -> (u64, u64) {
         self.hosts.written
     }
 
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     pub(crate) const fn owed_bounds(&self) -> u64 {
         self.hosts.bounded
     }
 
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     pub(crate) const fn closed_ends(&self) -> u64 {
         self.hosts.closed
     }
 
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     pub(in super::super) fn closing(&mut self, pins: &Pins) {
         let ends = pins.from.len() + pins.bounds.len();
         self.hosts.closed += u64::try_from(ends).unwrap_or(u64::MAX);

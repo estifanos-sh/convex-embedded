@@ -319,7 +319,7 @@ impl Feeds {
         reopened
     }
 
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     pub(crate) fn stall(&self) -> String {
         let shown = self
             .held

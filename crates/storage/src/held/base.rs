@@ -37,7 +37,7 @@ impl Edit {
 
 impl Chars {
     cfg_select! {
-        feature = "bench" => {
+        feature = "counters" => {
             /// Own by writer under the bench's control, by call otherwise.
             const fn writer(&self) -> bool {
                 self.controls.writer

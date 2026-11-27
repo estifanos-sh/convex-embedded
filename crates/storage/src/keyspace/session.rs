@@ -980,7 +980,7 @@ impl Keys<'_> {
     }
 
     /// How many field rows of the partition's frames wait.
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     pub(crate) fn session_waiting(&self, identity: &str) -> Result<usize, StorageError> {
         let prefix = self.scoped(Table::SessionFields, identity)?;
         let mut count = 0;

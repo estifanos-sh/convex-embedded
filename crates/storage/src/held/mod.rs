@@ -32,7 +32,7 @@ use sequence::chunk::op::Op;
 use sequence::chunk::router::{Entry, Router};
 use sequence::chunk::text::{Seg, Span, Text};
 
-#[cfg(feature = "bench")]
+#[cfg(feature = "counters")]
 pub use call::Controls;
 pub use call::{ROW_BOUND, Sweep};
 pub use containers::{Containers, Docs, Draft, Folds, Head};
@@ -118,7 +118,7 @@ pub struct Chars {
     /// Each live client's acknowledged transition; the floor is their least, the head with none.
     pub acks: BTreeMap<u32, u64>,
     pub unsaved: Unsaved,
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     pub controls: Controls,
 }
 
@@ -175,7 +175,7 @@ impl Chars {
             dead: FxHashMap::default(),
             acks: BTreeMap::new(),
             unsaved: Unsaved::default(),
-            #[cfg(feature = "bench")]
+            #[cfg(feature = "counters")]
             controls: Controls::default(),
         };
         field.unsaved.routed();
@@ -891,7 +891,7 @@ impl Chars {
     /// after every map of `made` (a catch-up's maps chain across its folds), and takes the router
     /// the last fold wrote.
     fn adopt(&mut self, made: Vec<Map>, router: Router) -> Result<(), StorageError> {
-        #[cfg(feature = "bench")]
+        #[cfg(feature = "counters")]
         if self.controls.unadopted {
             self.view.router = router;
             self.unsaved.routed();

@@ -954,14 +954,14 @@ impl Txn<'_> {
     }
 
     /// The counter the partition's last record took and the clock its next one mints from.
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     pub(crate) fn fields_counters(&self) -> Result<(u64, u64), StorageError> {
         let (replica, _) = self.fields_writer()?;
         Ok((replica.next, replica.clock))
     }
 
     /// Stands the partition's replica at `next` and `clock`, as one that minted that many holds it.
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     pub(crate) fn fields_seed(&self, next: u64, clock: u64) -> Result<(), StorageError> {
         let (mut replica, _) = self.fields_writer()?;
         replica.next = next;
@@ -1505,7 +1505,7 @@ impl Txn<'_> {
         Ok(false)
     }
 
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     pub(crate) fn fields_stall(&self) -> Result<Vec<String>, StorageError> {
         let identity = self.fields_identity();
         let followed = self.fields_followed()?;
@@ -2114,7 +2114,7 @@ impl Txn<'_> {
         })
     }
 
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     pub(crate) fn fields_spent(
         &self,
         place: &FieldPlace,

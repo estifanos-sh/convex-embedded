@@ -134,7 +134,7 @@ impl EmbeddedStore {
     }
 
     /// Whether this open emptied the store it found, for the bench.
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     #[must_use]
     pub const fn emptied(&self) -> bool {
         self.emptied
@@ -142,7 +142,7 @@ impl EmbeddedStore {
 
     /// The refusal an open of the store at `path` under `key` empties it on, the store left as it
     /// lies, for the bench: none when it opens.
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     #[must_use]
     pub fn refusal(path: &str, key: [u8; 32], seed: [u8; 32]) -> Option<StorageError> {
         Driver::open(path, &lsm::Key::new(key, seed)).err()
@@ -215,7 +215,7 @@ impl EmbeddedStore {
                 replayed: super::AtomicU64::new(0),
                 retried: super::AtomicU64::new(0),
                 walked: super::AtomicU64::new(0),
-                #[cfg(feature = "bench")]
+                #[cfg(feature = "counters")]
                 woken: super::AtomicU64::new(0),
                 stages: Guarded::new(super::content::Stages::default()),
                 shapes: Guarded::new(FxHashMap::default()),
@@ -368,7 +368,7 @@ impl EmbeddedStore {
 
     /// Ends the instance as the engine's finding its bytes corrupt does, which the corrupt gates
     /// drive the core's reopen with.
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     pub fn corrupted(&self) {
         drop(self.driver.failed(lsm::Error::Corrupt {
             what: "segment block",
@@ -378,7 +378,7 @@ impl EmbeddedStore {
 
     /// Ends the instance as a failed durable sync does (docs/spec/storage/end.md, Sync), which
     /// the reopen gates drive the core's reopen with.
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     pub fn unsynced(&self) {
         drop(self.driver.failed(lsm::Error::Indeterminate));
     }

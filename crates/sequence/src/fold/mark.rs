@@ -197,7 +197,7 @@ impl<'a> Over<'a> {
     }
 
     /// Every mark over the node, by key and then register order.
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "counters")]
     pub(super) fn all(&self) -> impl Iterator<Item = (Cover, &'a Mark)> + '_ {
         self.keys
             .values()

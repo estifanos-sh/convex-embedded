@@ -12,19 +12,19 @@ publish.workspace = true
 doctest = false
 
 [features]
-# What the core's gates (`crates/bench-core`) read of the deployment stand-in.
+# What the core's gates (`bench/core`) read of the deployment stand-in.
 device = ["bench-store/device"]
 
 [dependencies]
 bench-store = { workspace = true }
 bench-trace = { workspace = true }
 heap = { workspace = true }
-remote = { workspace = true, features = ["bench"] }
+remote = { workspace = true, features = ["counters"] }
 seal = { workspace = true }
-sequence = { workspace = true, features = ["bench"] }
+sequence = { workspace = true, features = ["counters"] }
 serde_json = { workspace = true }
-storage = { workspace = true, features = ["bench"] }
-value = { workspace = true, features = ["bench"] }
+storage = { workspace = true, features = ["counters"] }
+value = { workspace = true, features = ["counters"] }
 
 [lints]
 workspace = true
