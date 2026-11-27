@@ -33,7 +33,7 @@ use crate::keyspace::ledger::MutationRow;
 use crate::keyspace::marks::Mark;
 use crate::keyspace::remote::Header;
 use crate::keyspace::revisions::Base;
-use crate::keyspace::session::{Cell, Did, Head, Prior, Rank, Wait};
+use crate::keyspace::session::{Cell, Clock, Did, Prior, Rank, Wait};
 use crate::keyspace::table::{Entry, Table};
 use crate::types::{
     ColValue, ColumnDef, FileMetadata, HostedFile, IdMapping, IdMappingContent, IndexDef, Lease,
@@ -1082,7 +1082,13 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
         | Table::FieldOwed => field_samples(keys)?,
         Table::FieldHeld | Table::FieldHeldDocs | Table::FieldHeldRecords => held_samples(keys)?,
         Table::Session => {
-            keys.session_head_write(IDENTITY, Head { me: 2, stamp: 300 })?;
+            keys.session_clock_write(
+                IDENTITY,
+                Clock {
+                    me: Some(2),
+                    stamp: 300,
+                },
+            )?;
             keys.session_author_write(IDENTITY, &sequence::Writer([1; sequence::WRITER]), 3)?;
         }
         Table::SessionFrames => {

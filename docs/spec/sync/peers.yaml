@@ -18,7 +18,10 @@ Stamp:
     link note's (Tree), and every stamp it has placed, assigned in the commit that queues the frame,
     so every row and held record of it ranks at its stamp from its first write and a frame queued
     after outranks it; the commit that marks the frame first sent chains and signs it (Signed). The
-    store keeps it, and the store's clock is never fed a peer's time. A frame's
+    store keeps it whether or not a session is open: a landing with none open raises it, an open
+    starts from it and a close keeps it, so a frame never meets a mark or floor of its principal
+    the store landed before it (`lean/Embedded/Front.lean`, `after_clear`, `before_skips`); and
+    the store's clock is never fed a peer's time. A frame's
     counter is its record's dot, one past the record's counter, so an author's first record is frame
     1 and a counter of 0 holds none; every record below the front of the member's queue is decided,
     its own floor whatever records it pushed before a session framed any. A held record's push

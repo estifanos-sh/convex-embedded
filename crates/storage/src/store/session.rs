@@ -10,7 +10,7 @@ use sequence::SAFE;
 use value::{Object, Value, Writer};
 
 use super::{CommitOptions, CommitResult, CommitSource, RowKey, StorageError, Txn};
-use crate::keyspace::session::{Base, Cell, Chain, Did, Head, Prior, ROW, Rank, Signature};
+use crate::keyspace::session::{Base, Cell, Chain, Clock, Did, Head, Prior, ROW, Rank, Signature};
 use crate::outbox::{Frame as OutboxFrame, Framing};
 use crate::push::{Frame, HeldRow, HeldWrite, Image, Need};
 use crate::types::{IdMapping, IdMappingContent};
@@ -215,21 +215,34 @@ impl Txn<'_> {
     /// The open session's head, `None` while none is open: what decides whether a queuing commit
     /// writes a frame, so a store with no session writes nothing of one.
     pub(super) fn session_head(&self) -> Result<Option<Head>, StorageError> {
+        Ok(self.session_clock()?.head())
+    }
+
+    fn session_clock(&self) -> Result<Clock, StorageError> {
         let identity = self.identity_key.read();
-        self.driver.keys(&mut |keys| keys.session_head(&identity))
+        self.driver.keys(&mut |keys| keys.session_clock(&identity))
+    }
+
+    fn session_clock_write(&self, clock: Clock) -> Result<(), StorageError> {
+        let identity = self.identity_key.read();
+        self.driver
+            .keys(&mut |keys| keys.session_clock_write(&identity, clock))
     }
 
     /// docs/spec/sync/peers.yaml, Stamp: the clock past `stamp`, the greatest of this principal's
-    /// floors landed chunks carried, so every frame it stamps after outranks what it landed. A
-    /// store that never opened a session keeps no clock, and stamps its first from its open.
+    /// floors and of every mark landed chunks carried, so every frame it stamps after outranks
+    /// what it landed. The store keeps the clock whether or not a session is open, so a landing
+    /// before an open, or between a close and the next, still teaches it
+    /// (`lean/Embedded/Front.lean`, `after_clear`).
     pub(super) fn session_absorb(&self, stamp: u64) -> Result<(), StorageError> {
         if stamp == 0 {
             return Ok(());
         }
-        match self.session_head()? {
-            Some(head) if head.stamp < stamp => self.session_head_write(Head { stamp, ..head }),
-            Some(_) | None => Ok(()),
+        let clock = self.session_clock()?;
+        if clock.stamp < stamp {
+            self.session_clock_write(Clock { stamp, ..clock })?;
         }
+        Ok(())
     }
 
     /// The open session's member index, read from its head once a partition.
@@ -247,24 +260,28 @@ impl Txn<'_> {
     }
 
     fn session_head_write(&self, head: Head) -> Result<(), StorageError> {
-        let identity = self.identity_key.read();
-        self.driver
-            .keys(&mut |keys| keys.session_head_write(&identity, head))
+        self.session_clock_write(Clock {
+            me: Some(head.me),
+            stamp: head.stamp,
+        })
     }
 
-    /// Opens a session in which this member is `me`; a session already open keeps its state, and
-    /// one open as [`Rank::UNASSIGNED`] gives every frame it queued meanwhile, none of them sent,
-    /// the index `me` (docs/spec/sync/peers.yaml, Members).
+    /// Opens a session in which this member is `me`, its clock the store's; a session already
+    /// open keeps its state, and one open as [`Rank::UNASSIGNED`] gives every frame it queued
+    /// meanwhile, none of them sent, the index `me` (docs/spec/sync/peers.yaml, Members).
     pub(super) fn session_open(&self, me: u32) -> Result<(), StorageError> {
-        self.atomic(|| match self.session_head()? {
-            Some(head) if head.me == me => Ok(()),
-            Some(head) => {
-                if head.me == Rank::UNASSIGNED {
-                    self.session_assign(me)?;
-                }
-                self.session_head_write(Head { me, ..head })
+        self.atomic(|| {
+            let clock = self.session_clock()?;
+            if clock.me == Some(me) {
+                return Ok(());
             }
-            None => self.session_head_write(Head { me, stamp: 0 }),
+            if clock.me == Some(Rank::UNASSIGNED) {
+                self.session_assign(me)?;
+            }
+            self.session_clock_write(Clock {
+                me: Some(me),
+                ..clock
+            })
         })?;
         self.store().peers.write(Peers::Open(me));
         Ok(())
@@ -1483,7 +1500,7 @@ impl Txn<'_> {
 
     /// docs/spec/sync/peers.yaml, Closed: drops every other member's cell, leaving each row as the
     /// deployment last answered it and this member's own writes as they stand, and ends the
-    /// session.
+    /// session; the store keeps its clock (Stamp).
     pub(super) fn session_close(&self) -> Result<Option<CommitResult>, StorageError> {
         self.atomic(|| {
             let Some(head) = self.session_head()? else {
@@ -1514,6 +1531,10 @@ impl Txn<'_> {
             }
             self.driver
                 .keys(&mut |keys| keys.session_clear(&identity))?;
+            self.session_clock_write(Clock {
+                me: None,
+                stamp: head.stamp,
+            })?;
             let commit = self.session_commit(rows)?;
             self.fields_closed(&frames)?;
             Ok(commit)

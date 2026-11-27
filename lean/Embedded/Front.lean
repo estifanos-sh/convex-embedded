@@ -387,5 +387,117 @@ lands at 6, past the registration at 5, still meets the mark 4 at its stamp 1. T
 for a stamp given after the landing at or past `T` (`gated_above`'s `hL`). -/
 theorem waited_meets : 5 ≤ 6 ∧ markAt [⟨3, 4⟩] 6 = 4 ∧ 1 ≤ markAt [⟨3, 4⟩] 6 := by decide
 
+/-! ## The clock before a session: a landing teaches it whether or not one is open
+
+A store lands chunks before its session opens, and between a close and the next open. Before the
+fix the clock lived in the session's head: a landing with no session absorbed nothing (the marks
+and floors it carried were taken and dropped), and an open with no head started the clock at 0,
+so a frame stamped after could meet its own principal's mark (refused) or floor (skipped). After,
+the clock is the store's, kept whether or not a session is open: every landing raises it, an open
+starts from it and a close keeps it (`docs/spec/sync/peers.yaml, Stamp`). -/
+
+/-- What a store does, in its commits' order: land chunks carrying, at most, a mark or a floor of
+its principal stamped `m`; open its session; close it; or queue a frame. -/
+inductive Ev where
+  | lands (m : Nat)
+  | opens
+  | closes
+  | frames
+deriving DecidableEq, Repr
+
+/-- The store's clock, and whether a session is open. -/
+structure Clk where
+  live : Bool
+  clock : Nat
+deriving DecidableEq, Repr
+
+/-- Before: the clock is the session's head, cleared at a close; a landing with none open is
+dropped, and an open with none starts at 0. -/
+def stepBefore (c : Clk) : Ev → Clk
+  | .lands m => if c.live then { c with clock := max c.clock m } else c
+  | .opens => if c.live then c else ⟨true, 0⟩
+  | .closes => ⟨false, 0⟩
+  | .frames => if c.live then { c with clock := stamp c.clock } else c
+
+/-- After: one path, a session or none. -/
+def stepAfter (c : Clk) : Ev → Clk
+  | .lands m => { c with clock := max c.clock m }
+  | .opens => { c with live := true }
+  | .closes => { c with live := false }
+  | .frames => if c.live then { c with clock := stamp c.clock } else c
+
+/-- The stamp each frame queued in an open session gets, beside the greatest mark or floor the
+store landed before it (`seen`). -/
+def run (step : Clk → Ev → Clk) : Clk → List Ev → Nat → List (Nat × Nat)
+  | _, [], _ => []
+  | c, e :: es, seen =>
+    let rest := run step (step c e) es (match e with | .lands m => max seen m | _ => seen)
+    match e with
+    | .frames => if c.live then (stamp c.clock, seen) :: rest else rest
+    | _ => rest
+
+/-- Before, a landing ahead of the open: the frame is stamped 1 under the mark or floor at 3. -/
+theorem before_meets : run stepBefore ⟨false, 0⟩ [.lands 3, .opens, .frames] 0 = [(1, 3)] := by
+  decide
+
+/-- Before, a landing between a close and the next open: the same. -/
+theorem before_reopen_meets :
+    run stepBefore ⟨false, 0⟩ [.opens, .lands 3, .closes, .opens, .frames] 0 = [(1, 3)] := by
+  decide
+
+/-- What that stamp meets. A mark at 3 refuses it (`Front`: at or below its own principal's mark).
+A floor of its own principal at 3, which another device of the principal left, skips its reset
+(`blocks`, Framed): a write the device made after landing the value is folded as if it never
+happened, the field keeps 5, and the device's own fold renders the same once the record folds, so
+the write is lost without a refusal. -/
+theorem before_skips :
+    1 ≤ 3 ∧
+    (fold [(⟨.framed 0 ⟨1, 0, 0⟩, .reset (.val 1), 2⟩ : Eff Nat)]
+        { content := .val 5, floor := some (0, ⟨3, 0, 0⟩), src := some 1 }).content = .val 5 := by
+  decide
+
+/-- After: both orders stamp the frame past what landed, and its write applies. -/
+theorem after_above :
+    run stepAfter ⟨false, 0⟩ [.lands 3, .opens, .frames] 0 = [(4, 3)] ∧
+    run stepAfter ⟨false, 0⟩ [.opens, .lands 3, .closes, .opens, .frames] 0 = [(4, 3)] ∧
+    (fold [(⟨.framed 0 ⟨4, 0, 0⟩, .reset (.val 1), 2⟩ : Eff Nat)]
+        { content := .val 5, floor := some (0, ⟨3, 0, 0⟩), src := some 1 }).content = .val 1 := by
+  decide
+
+theorem run_after_above : ∀ (es : List Ev) (c : Clk) (seen : Nat),
+    seen ≤ c.clock → seen < cap → (∀ m, Ev.lands m ∈ es → m < cap) →
+    ∀ p ∈ run stepAfter c es seen, p.2 < p.1
+  | [], _, _, _, _, _, p, hp => by simp [run] at hp
+  | e :: es, c, seen, hs, hcap, hm, p, hp => by
+    have hm' : ∀ m, Ev.lands m ∈ es → m < cap := fun m h => hm m (by simp [h])
+    cases e with
+    | lands m =>
+      have := hm m (by simp)
+      exact run_after_above es (stepAfter c (.lands m)) (max seen m) (by simp [stepAfter]; omega)
+        (by omega) hm' p hp
+    | opens => exact run_after_above es _ _ (by simpa [stepAfter] using hs) hcap hm' p hp
+    | closes => exact run_after_above es _ _ (by simpa [stepAfter] using hs) hcap hm' p hp
+    | frames =>
+      have hst : seen < stamp c.clock := by unfold stamp; omega
+      by_cases hl : c.live
+      · simp only [run, hl, ↓reduceIte, List.mem_cons] at hp
+        rcases hp with rfl | hp
+        · exact hst
+        · exact run_after_above es _ _ (by simp [stepAfter, hl]; omega) hcap hm' p hp
+      · simp only [run, hl] at hp
+        exact run_after_above es _ _ (by simpa [stepAfter, hl] using hs) hcap hm' p hp
+
+/-- **The fix.** From a store that landed nothing, in any order of landings, opens, closes and
+frames, every frame is stamped above every mark and floor of its principal the store landed before
+it: no mark refuses it, and no floor of its own principal skips its reset (`blocks` is false). -/
+theorem after_clear (es : List Ev) (hm : ∀ m, Ev.lands m ∈ es → m < cap) (P : Nat) :
+    ∀ p ∈ run stepAfter ⟨false, 0⟩ es 0, ¬ p.1 ≤ p.2 ∧
+      ∀ f r : Rank, f.L ≤ p.2 → r.L = p.1 → blocks (some (P, f)) (.framed P r) = false := by
+  intro p hp
+  have h := run_after_above es ⟨false, 0⟩ 0 (by simp) (by simp [cap]) hm p hp
+  refine ⟨by omega, fun f r hf hr => ?_⟩
+  have : f < r := absorb_rank f r (by omega)
+  simp [blocks, this]
+
 end C4R
 end Embedded

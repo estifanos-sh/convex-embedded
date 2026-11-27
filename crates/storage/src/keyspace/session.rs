@@ -1,8 +1,9 @@
 //! A session's state in the store (docs/spec/sync/peers.yaml, Effects), each in the identity's
 //! partition:
 //!
-//! - head: `[Session][identity]` → the member's index and the greatest stamp it has given or
-//!   placed; held while a session is open; and `[Session][identity][writer]` → the member whose
+//! - clock: `[Session][identity]` → the member's index while a session is open, and the store's
+//!   clock, the greatest stamp it has given, placed or absorbed, kept whether or not one is open
+//!   (docs/spec/sync/peers.yaml, Stamp); and `[Session][identity][writer]` → the member whose
 //!   frames carry that field writer's rows;
 //! - frames: `[SessionFrames][identity][author][counter]` → flags (the member knows the author's
 //!   chain through the frame (Chain), a verdict named the record rejected (Released), the record
@@ -92,6 +93,22 @@ impl Prior {
 pub(crate) struct Head {
     pub(crate) me: u32,
     pub(crate) stamp: u64,
+}
+
+/// The store's clock in a partition, and the member while a session is open.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Clock {
+    pub(crate) me: Option<u32>,
+    pub(crate) stamp: u64,
+}
+
+impl Clock {
+    pub(crate) fn head(self) -> Option<Head> {
+        self.me.map(|me| Head {
+            me,
+            stamp: self.stamp,
+        })
+    }
 }
 
 /// What a cell's write did to its row, for the row's own cell.
@@ -297,30 +314,33 @@ fn corrupt(what: &str) -> StorageError {
 }
 
 impl Keys<'_> {
-    pub(crate) fn session_head(&self, identity: &str) -> Result<Option<Head>, StorageError> {
-        let mut found = Ok(None);
+    pub(crate) fn session_clock(&self, identity: &str) -> Result<Clock, StorageError> {
+        let mut found = Ok(Clock::default());
         let key = self.scoped(Table::Session, identity)?;
         self.read_with(key, &mut |bytes| {
             found = (|| {
                 let mut values = Values::new(bytes);
-                let me = u32::try_from(values.int()?).map_err(|_| corrupt("a member index"))?;
+                let me = values
+                    .opt_int()?
+                    .map(|me| u32::try_from(me).map_err(|_| corrupt("a member index")))
+                    .transpose()?;
                 let stamp = values.int()?.cast_unsigned();
                 values.end()?;
-                Ok(Some(Head { me, stamp }))
+                Ok(Clock { me, stamp })
             })();
         })?;
         found
     }
 
-    pub(crate) fn session_head_write(
+    pub(crate) fn session_clock_write(
         &mut self,
         identity: &str,
-        head: Head,
+        clock: Clock,
     ) -> Result<(), StorageError> {
         let key = self.scoped(Table::Session, identity)?.into_bytes();
         let record = Record::default()
-            .int(i64::from(head.me))
-            .int(head.stamp.cast_signed());
+            .opt_int(clock.me.map(i64::from))
+            .int(clock.stamp.cast_signed());
         self.write(key, record.into_bytes());
         Ok(())
     }
@@ -614,8 +634,9 @@ impl Keys<'_> {
         if field == ROW {
             let foreign = cell.did == Did::Inserted
                 && self
-                    .session_head(identity)?
-                    .is_some_and(|head| head.me != cell.order.author);
+                    .session_clock(identity)?
+                    .me
+                    .is_some_and(|me| me != cell.order.author);
             if foreign {
                 self.session_unfiled_write(identity, table, row)?;
             }
@@ -634,8 +655,9 @@ impl Keys<'_> {
     ) -> Result<(), StorageError> {
         let foreign = did == Did::Inserted
             && self
-                .session_head(identity)?
-                .is_some_and(|head| head.me != author);
+                .session_clock(identity)?
+                .me
+                .is_some_and(|me| me != author);
         if foreign {
             self.session_unfiled_delete(identity, table, row)?;
         }
