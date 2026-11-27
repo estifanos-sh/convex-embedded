@@ -93,8 +93,9 @@ pub(crate) enum Waiting {
 pub(crate) struct Sealer {
     fields: BTreeMap<String, Vec<Field>>,
     readers: BTreeMap<String, Readers>,
-    /// The deployment table number of each table with sealed fields, once the store holds one.
-    numbers: BTreeMap<u32, String>,
+    /// The deployment table number of each table with sealed fields the store holds, read once
+    /// per answer opened: a page or settlement may change a number between answers.
+    numbers: Option<BTreeMap<u32, String>>,
     store: Option<Arc<EmbeddedStore>>,
     keys: Option<Keys>,
     /// Whether a session runs, so a key not yet answered loads rather than refuses.
@@ -261,7 +262,6 @@ impl Sealer {
             .is_some_and(|held| Arc::ptr_eq(held, store))
         {
             self.store = Some(Arc::clone(store));
-            self.numbers.clear();
             self.keys = None;
         }
         let partition = store.identity().key();
@@ -273,7 +273,10 @@ impl Sealer {
             return false;
         }
         self.keys = None;
-        let (Some(seed), Ok(Some(user))) = (seed, principal(store)) else {
+        let Some(seed) = seed else {
+            return false;
+        };
+        let Ok(Some(user)) = principal(store) else {
             return false;
         };
         let Ok(mut held) = store.keyrings().held(&partition) else {
@@ -420,6 +423,7 @@ impl Sealer {
             return Some(answer.clone());
         };
         let mut loading = false;
+        self.numbers = None;
         match self.walk(&store, &mut decoded, 0, &mut loading) {
             Err(failure) => Some(CoreAnswer::Failed { failure }),
             Ok(_) if loading => None,
@@ -618,17 +622,20 @@ impl Sealer {
             RowId::Minted { table, .. } => (self.fields.contains_key(table)
                 || self.readers.contains_key(table))
             .then(|| table.to_owned()),
-            RowId::Hosted { number, .. } => {
-                if let Some(table) = self.numbers.get(&number) {
-                    return Some(table.clone());
-                }
-                for table in self.fields.keys().chain(self.readers.keys()) {
-                    if let Ok(Some(held)) = store.id().hosted().number(table) {
-                        self.numbers.insert(held, table.clone());
-                    }
-                }
-                self.numbers.get(&number).cloned()
-            }
+            RowId::Hosted { number, .. } => self
+                .numbers
+                .get_or_insert_with(|| {
+                    self.fields
+                        .keys()
+                        .chain(self.readers.keys())
+                        .filter_map(|table| {
+                            let held = store.id().hosted().number(table).ok().flatten()?;
+                            Some((held, table.clone()))
+                        })
+                        .collect()
+                })
+                .get(&number)
+                .cloned(),
         }
     }
 

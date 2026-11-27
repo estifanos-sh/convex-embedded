@@ -420,6 +420,9 @@ pub(crate) struct State {
     /// The files the run read whose bytes it counted, by the device's id: Convex counts a
     /// transaction's download of a file once.
     pub(crate) fetched: FxHashSet<String>,
+    /// The length of each replicated table's hosted ids, read once a run: only a page or
+    /// settlement, which never lands inside a run, changes it.
+    pub(crate) hosted: FxHashMap<String, usize>,
     pub(crate) replay: Option<Replay>,
     /// docs/spec/runtime/limits/transactions.yaml, Carried: the refusal that fails the run whole,
     /// whatever its handler caught.
@@ -471,6 +474,7 @@ impl State {
             next_stream: 0,
             effects: Effects::default(),
             fetched: FxHashSet::default(),
+            hosted: FxHashMap::default(),
             replay: None,
             late: None,
             logs: 0,

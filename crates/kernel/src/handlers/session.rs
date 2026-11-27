@@ -308,16 +308,22 @@ impl<'a, 'e> Session<'a, 'e> {
     }
 
     /// The length of the hosted ids a table's rows hold, which a document is measured with.
-    pub(crate) fn hosted(&self, def: &TableDef) -> Result<usize, Fault> {
+    pub(crate) fn hosted(&mut self, def: &TableDef) -> Result<usize, Fault> {
         if def.placement != TablePlacement::Replicated {
             return Ok(Limits::SHORTEST_ID);
         }
-        self.env
+        if let Some(&length) = self.state.hosted.get(&def.name) {
+            return Ok(length);
+        }
+        let length = self
+            .env
             .store
             .id()
             .hosted()
             .length(&def.name)
-            .map_err(typed)
+            .map_err(typed)?;
+        self.state.hosted.insert(def.name.clone(), length);
+        Ok(length)
     }
 
     /// The id the row `id` of `table` names is filed under, or `None` when no mapping knows it.
@@ -341,7 +347,7 @@ impl<'a, 'e> Session<'a, 'e> {
     }
 
     /// A document's size as Convex counts it, its `_id` the hosted id its table's rows hold.
-    pub(crate) fn measure(&self, def: &TableDef, document: &Object) -> Result<usize, Fault> {
+    pub(crate) fn measure(&mut self, def: &TableDef, document: &Object) -> Result<usize, Fault> {
         let hosted = self.hosted(def)?;
         let id_length = document
             .get("_id")

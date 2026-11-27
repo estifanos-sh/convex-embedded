@@ -595,7 +595,7 @@ impl Session<'_, '_> {
         }
     }
 
-    fn plan_of(&self, stream: &Stream, take: usize) -> Result<Plan, Fault> {
+    fn plan_of(&mut self, stream: &Stream, take: usize) -> Result<Plan, Fault> {
         let (rows, bytes) = self.state.meter.residual();
         Ok(Plan {
             table: stream.def.name.clone(),
