@@ -473,6 +473,18 @@ struct Audience {
 }
 
 impl Audience {
+    /// Ends the wait of the handle `handle` of the generation `at`, opened or refused for good,
+    /// and with it the read of its records.
+    fn settle(&mut self, at: u32, handle: [u8; HANDLE]) {
+        if let Some(waiting) = self.missing.get_mut(&at) {
+            waiting.remove(&handle);
+            if waiting.is_empty() {
+                self.missing.remove(&at);
+            }
+        }
+        self.exhausted.remove(&(at, handle));
+    }
+
     fn new() -> Self {
         Self {
             ring: Ring::default(),
@@ -2519,6 +2531,7 @@ impl Keys {
         lower[..HANDLE].copy_from_slice(&handle);
         let log = held.ring.log.as_ref().ok_or(Unopened::Forged)?;
         let mut named = false;
+        let mut uncovered = None;
         // docs/spec/sync/keys.yaml, Sender: every record whose id the handle prefixes, in id
         // order, since any member may file one under a chosen id.
         for (id, bytes) in held
@@ -2532,39 +2545,64 @@ impl Keys {
                 continue;
             };
             named = true;
-            let Ok(key) = log.sender(
+            let key = match log.sender(
                 &self.holdings,
                 (&generation_key, &generation_holder),
                 id,
                 &record,
-            ) else {
-                continue;
+            ) {
+                Ok(key) => key,
+                Err(seal::SealError::Behind(log)) => {
+                    uncovered = Some(log);
+                    continue;
+                }
+                Err(_) => continue,
             };
             self.counted.unwrapped += 1;
             if opens(&root, &key) {
                 held.senders.insert((at, handle), key);
-                if let Some(waiting) = held.missing.get_mut(&at) {
-                    waiting.remove(&handle);
-                    if waiting.is_empty() {
-                        held.missing.remove(&at);
-                    }
-                }
-                held.exhausted.remove(&(at, handle));
+                held.settle(at, handle);
                 return Ok(());
             }
         }
-        if named {
+        if named && uncovered.is_none() {
+            held.settle(at, handle);
             return Err(Unopened::Forged);
+        }
+        held.missing.entry(at).or_default().insert(handle);
+        let exhausted = held.exhausted.contains(&(at, handle));
+        if let Some(log) = uncovered {
+            return Err(self.uncovered(audience, log, &root, asking));
         }
         // docs/spec/sync/keys.yaml, Sender: a handle no record names waits, its read held, until
         // a record arrives by the deployment or a link; once the read answered without one it is
         // Pending, not loading.
-        held.missing.entry(at).or_default().insert(handle);
-        Err(if held.exhausted.contains(&(at, handle)) {
+        Err(if exhausted {
             Unopened::Pending("sender record")
         } else {
             wait("sender record")
         })
+    }
+
+    /// docs/spec/sync/keys.yaml, Sender: a value whose record's signer the held logs do not yet
+    /// cover waits on `log`, whose later entry could still admit it, its handle's read held: online
+    /// it loads until that account log is read as far as the deployment answered, whose answer
+    /// looks at the audience again.
+    fn uncovered(
+        &mut self,
+        audience: (&str, &str),
+        log: Digest,
+        root: &Digest,
+        asking: bool,
+    ) -> Unopened {
+        if asking && log != *root && !self.holdings.read(&log) {
+            self.waiting
+                .entry(log)
+                .or_default()
+                .insert((audience.0.to_owned(), audience.1.to_owned()));
+            return Unopened::Loading;
+        }
+        Unopened::Pending("signer's log")
     }
 
     /// Whether this device holds no opened key of its account: `None` when it holds one, else

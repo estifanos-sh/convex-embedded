@@ -661,7 +661,8 @@ Sealed:
     audience field's row roots, by the one open of fields/sealed.yaml, Delivered: a member
     holding the audience's generation and the author's sender record reads the plaintext, one
     holding neither holds the envelope alone and its read is Pending's, one holding the generation
-    and not yet the record waits for it, by this link or the deployment, whichever comes first
+    and not yet the record, or not yet the entry of its writer's account log adding the signing
+    device, waits for it, by this link or the deployment, whichever comes first
     (sync/keys.yaml, Sender), and one whose log holds
     another entry at the generation's place refuses the value `EMBEDDED_SEALED` `forged`. A
     member's own sealed call seals before its handler runs (fields/sealed.yaml, Call), so its frame

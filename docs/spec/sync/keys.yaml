@@ -83,11 +83,23 @@ Sender:
     record is admitted only when its signer belonged under the generation it names: a device that
     generation admits (Generation). A later
     removal does not reach back, so a removed member's earlier records and values keep opening, and
-    its record under a generation opened after its removal is refused, and so is every value under
-    that key. No signature tells a later record naming an older generation from an earlier one; a
+    its record under a generation opened after its removal is refused, a wait while a log could
+    still admit its signer and forged once none can, and so is every value under that key. No signature tells a later record naming an older generation from an earlier one; a
     removed member's new writes are refused by the deployment's own authorization of the mutation.
-    A value is refused as forged only when a record its handle names decodes and none opens it. A
-    value whose handle no record names waits for one, never taken for a forgery, since a member's
+    A value is refused as forged only for what no later entry of any log can admit: a record its
+    handle names decodes and none opens it, each one's signer admitted by its logs as held, a
+    signature failing over an admitted signer, a key not opening the value, or a signer no log
+    can admit, every account the generation wraps or seals for holding its next generation past
+    the one wrapped and the generation not the audience's newest. A record whose signer the held
+    logs do not yet cover is a wait on the log whose later entry could still admit it, never a
+    forgery, since a member's device can sign and deliver a value by a link before a reader holds
+    the entry adding it: online it loads until that account log is read as far as the deployment
+    answered, and is then Pending, as it is offline, its handle's read held all the while, and the
+    landing of that log, by the deployment or a link, ends the wait as one answer, the value
+    opening in every order of it, its record and the log (`lean/Embedded/Sender.lean`, `orders`,
+    `uncovered_waits`). A value refused forged releases its handle's read; one that waits keeps
+    it until it opens or the session ends, one read a distinct handle of the values the device
+    was handed. A value whose handle no record names waits for one, never taken for a forgery, since a member's
     value can reach a device by a link before its writer's record reaches the deployment
     (sync/peers.yaml, Sealed): online it loads until a read of the records its handle prefixes,
     asked after the value was met and paged in id order from the prefix, answers without a new

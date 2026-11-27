@@ -286,7 +286,7 @@ fn sealed() -> Result<Sealed, String> {
     });
     let mut after = Sealing::load(&staff.seed, "staff", copied(&removed_held))?;
     let refused_after =
-        delivered(&mut after, &forged, &later_filed).is_err_and(|error| error == "forged");
+        delivered(&mut after, &forged, &later_filed).is_err_and(|error| error != "forged");
     let first = envelopes.first().ok_or("no record sealed")?;
     let kept_before = delivered(&mut after, first, &later_filed).is_ok_and(|value| visitor(&value));
 
@@ -333,7 +333,7 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
         held,
     ));
     lines.push(format!(
-        "sealer: kiosk: {records} records, {} sender records, {} B ({} B a record; floor 176 B and 1 sign); members opened {}; kiosk opened none of {}; enrolled when pinned {}; unpinned staff refused {}; unpinned kiosk refused {}; removed kiosk's later record refused {}, earlier kept {}; removed kiosk sealed {}",
+        "sealer: kiosk: {records} records, {} sender records, {} B ({} B a record; floor 176 B and 1 sign); members opened {}; kiosk opened none of {}; enrolled when pinned {}; unpinned staff refused {}; unpinned kiosk refused {}; removed kiosk's later record waited on, never forged while staff's log could still admit its device {}, earlier kept {}; removed kiosk sealed {}",
         sealed.signs,
         sealed.bytes,
         sealed.bytes / sealed.signs.max(1),

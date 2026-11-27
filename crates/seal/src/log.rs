@@ -1291,7 +1291,9 @@ impl Log {
     /// under that generation, a device it admits (docs/spec/sync/keys.yaml, Sender).
     ///
     /// # Errors
-    /// A record whose signature fails, whose signer is not admitted, or whose wrap does not open.
+    /// A signer the held logs do not admit, `Behind` the log whose later entry could still admit
+    /// it; one no log can admit; an admitted signer's failing signature; or a wrap that does not
+    /// open.
     pub fn sender(
         &self,
         held: &dyn Held,
@@ -1304,17 +1306,38 @@ impl Log {
             .ids
             .get(key.id())
             .ok_or_else(|| SealError::unadmitted("a sender record of no generation"))?;
+        if self.signer_at(held, at, &record.signer).is_none()
+            && self.sealer_at(held, at, &record.signer).is_none()
+        {
+            return Err(self.open_to(held, at).map_or_else(
+                || SealError::forged("a sender record's signer"),
+                SealError::behind,
+            ));
+        }
         verify(
             &record.signer,
             &sender_message(&self.root, key.id(), id, &record.writer, &record.wrap)?,
             &record.signature,
         )?;
-        if self.signer_at(held, at, &record.signer).is_none()
-            && self.sealer_at(held, at, &record.signer).is_none()
-        {
-            return Err(SealError::forged("a sender record's signer"));
-        }
         unwrap(holder, &self.root, id, &record.wrap)
+    }
+
+    /// docs/spec/sync/keys.yaml, Sender: a log whose later entry could still admit a signer under
+    /// the generation `at`: the first account it wraps at `at`, or sealer whose span covers it,
+    /// whose held log names no generation past the one wrapped, since a device that account adds
+    /// before its next `Key` signs under it; else this audience's own while `at` is its newest,
+    /// since a later `Add` names a member at it. None once every such log closed `at`.
+    fn open_to(&self, held: &dyn Held, at: usize) -> Option<Digest> {
+        self.wraps
+            .iter()
+            .chain(&self.sealers)
+            .filter(|((_, from), span)| *from <= at && at < span.until)
+            .find(|((account, _), span)| {
+                wrapped_at(held, account, &span.recipient)
+                    .is_none_or(|(log, keyed)| log.generations.get(keyed + 1).is_none())
+            })
+            .map(|((account, _), _)| *account)
+            .or_else(|| (at + 1 >= self.generations.len()).then_some(self.root))
     }
 }
 

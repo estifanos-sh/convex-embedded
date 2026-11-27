@@ -2195,6 +2195,159 @@ fn arrived(seed: Digest, n: usize) -> Result<(u64, u64), String> {
     Ok((forged, opened))
 }
 
+/// What a reader did with a value written by a device its member's account added after the
+/// reader last held that account's log, in an audience of `n` members, in every order of the
+/// value met, its sender record answered and the account's log landing: the reads refused forged
+/// along the way, the orders in which the value opened at the end, and the reads that loaded
+/// while the record was held and the log not yet (docs/spec/sync/keys.yaml, Sender;
+/// `lean/Embedded/Sender.lean`, `orders`).
+#[expect(
+    clippy::too_many_lines,
+    reason = "one audience, a device its member's account added after the reader's copy, and six orders"
+)]
+fn covered(seed: Digest, n: usize) -> Result<(u64, u64, u64), String> {
+    let mut entropy = Entropy::new(seed);
+    let owner = Account::new(&mut entropy, "owner").map_err(fail)?;
+    let others: Vec<Account> = (0..n.max(1))
+        .map(|at| Account::new(&mut entropy, &format!("member{at}")))
+        .collect::<Result<_, _>>()
+        .map_err(fail)?;
+    let mut accounts: Vec<&Account> = vec![&owner];
+    accounts.extend(others.iter());
+    let mut held = KeyringsHeld::default();
+    for (at, each) in accounts.iter().enumerate() {
+        each.held(&mut entropy, at == 0, &mut held).map_err(fail)?;
+    }
+    let members: Vec<&Account> = others.iter().collect();
+    let (log, key) =
+        audience(&mut entropy, "covered", &owner, &members, &mut held).map_err(fail)?;
+    let root = log
+        .first()
+        .ok_or("an audience with no root")?
+        .digest()
+        .map_err(fail)?;
+    let first = others.first().ok_or("an audience of no member")?;
+    let account = first.root().map_err(fail)?;
+    let seed = entropy.draw();
+    let added = Device::new(&seed).map_err(fail)?;
+    let prev = first
+        .log
+        .last()
+        .ok_or("an account with no root")?
+        .digest()
+        .map_err(fail)?;
+    let add = Entry::signed(
+        &first.device,
+        prev,
+        None,
+        Op::Add {
+            member: Member {
+                kind: Kind::Device,
+                key: added.key(),
+            },
+            recipient: None,
+        },
+    )
+    .map_err(fail)?;
+    let mut extended = first.log.clone();
+    extended.push(add.clone());
+
+    let mut own = member(
+        &mut entropy,
+        first,
+        Some(&owner),
+        &accounts,
+        &held,
+        (root, &key),
+    )?;
+    let log_of = own
+        .logs
+        .iter_mut()
+        .find(|(each, _)| *each == account)
+        .ok_or("the writer's own account log")?;
+    log_of.1.push(KeyringEntry {
+        bytes: encoded(&add, Entry::encode),
+        recipients: Vec::new(),
+    });
+    let public = *added.holder().public();
+    let wrap = seal::wrap(&mut entropy, &account, &public, &first.key).map_err(fail)?;
+    own.wraps.push(KeyringWrap {
+        root: account,
+        key: *first.key.id(),
+        member: added.key(),
+        recipient: public,
+        bytes: encoded(&wrap, Wrap::encode),
+    });
+    let mut author = Sealing::load(&seed, "member0", own)?;
+    let plain = Value::Null.encode();
+    let envelope = author.seal((TABLE, "covered"), FIELD, &plain)?;
+    let record = records(&mut author);
+
+    let mut probe = Sealing::load(&owner.seed, "owner", copied(&held))?;
+    let met = probe.open_online((TABLE, "covered"), FIELD, &envelope);
+    let read = probe
+        .reads()
+        .into_keys()
+        .find(|key| key.starts_with("senders:"))
+        .ok_or_else(|| format!("no sender read after {met:?}"))?;
+    let entries = format!("entries:{}", Hex::encode(&account));
+    let (mut forged, mut opened, mut loading) = (0, 0, 0);
+    for order in [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ] {
+        let mut reader = Sealing::load(&owner.seed, "owner", copied(&held))?;
+        let (mut asked, mut recorded, mut landed) = (false, false, false);
+        let mut last = Err(String::new());
+        for event in order {
+            match event {
+                0 => asked = true,
+                1 => {
+                    reader.answer(vec![answered(read.clone(), Value::Array(record.clone()))]);
+                    recorded = true;
+                }
+                _ => {
+                    reader.answer(vec![answered(entries.clone(), log_answer(&extended))]);
+                    landed = true;
+                }
+            }
+            if asked {
+                last = reader.open_online((TABLE, "covered"), FIELD, &envelope);
+                forged += u64::from(last.as_ref().is_err_and(|error| error == "forged"));
+                loading += u64::from(
+                    recorded && !landed && last.as_ref().is_err_and(|error| error == "loading"),
+                );
+            }
+        }
+        opened += u64::from(last.is_ok_and(|value| value == plain));
+    }
+    Ok((forged, opened, loading))
+}
+
+/// The signer's log row's gate and counted lines, and whether it holds.
+fn coverage(lines: &mut Vec<String>) -> Result<bool, String> {
+    let (small, large) = (covered([18; 32], 10)?, covered([19; 32], 100)?);
+    let held = small.0 == 0 && small.1 == 6 && large.0 == 0 && large.1 == 6;
+    lines.push(super::gate(
+        "sealer: a value whose sender record verifies only once its signer's log lands opens in every order",
+        "opened",
+        "orders",
+        (10, 100),
+        (small.1, large.1),
+        "= 6, none refused forged on the way",
+        held,
+    ));
+    lines.push(format!(
+        "sealer: a value by a device its account added after the reader held that log: opened in {} of 6 orders of value, record and log at n, {} at 10n; refused forged on the way {} at n, {} at 10n; loading with its record held before the log {} at n, {} at 10n",
+        small.1, large.1, small.0, large.0, small.2, large.2
+    ));
+    Ok(held)
+}
+
 /// The sender record arrival row's gate and counted lines, and whether it holds.
 fn arrivals(lines: &mut Vec<String>) -> Result<bool, String> {
     let (small, large) = (arrived([16; 32], 10)?, arrived([17; 32], 100)?);
@@ -3032,7 +3185,7 @@ pub(crate) fn run() -> Result<Vec<String>, String> {
     pass &= removed(&mut lines)?;
     pass &= follows(&mut lines)?;
     pass &= ends(&mut lines)?;
-    pass &= restarts(&mut lines)? & arrivals(&mut lines)?;
+    pass &= restarts(&mut lines)? & arrivals(&mut lines)? & coverage(&mut lines)?;
     pass &= pins(&mut lines)?;
     pass &= rotations(&mut lines)?;
     pass &= attacks::run(&mut lines)?;
