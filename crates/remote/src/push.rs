@@ -565,6 +565,10 @@ pub(crate) struct Batch<'a> {
     pub root: &'a ReplicaId,
     pub runtime: &'a RuntimeWireIdentity,
     pub acked: Option<u64>,
+    /// docs/spec/fields/conflicts.yaml, Front: one less than the least stamp among the device's
+    /// frames not yet admitted, its clock when none is; none for a store with no session, a
+    /// carried batch, or a cut one that frames nothing.
+    pub low: Option<u64>,
     pub held: Option<&'a HeldCall>,
     /// docs/spec/mutations/admission.yaml, Asked: the counters it asks the answers of, if any;
     /// an empty list measures what a call that asks will carry.
@@ -588,6 +592,9 @@ impl<'a> Batch<'a> {
             request.push(("held", held.json()));
         }
         request.push(("kind", Json::Text("batch")));
+        if let Some(low) = self.low {
+            request.push(("low", Json::Owned(count(low))));
+        }
         if let Some(partition) = self.partition {
             request.push(("partition", Json::Text(partition)));
         }

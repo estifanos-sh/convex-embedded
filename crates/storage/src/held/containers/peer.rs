@@ -418,12 +418,14 @@ impl Containers {
             })
     }
 
-    /// docs/spec/sync/peers.yaml, Stamp: the greatest stamp of `principal`'s floors the chunks
-    /// landed since the last take, 0 for none; the rest are dropped with it.
+    /// docs/spec/sync/peers.yaml, Stamp: the greatest stamp of `principal`'s floors and of every
+    /// mark the chunks landed since the last take, 0 for none; the rest are dropped with it.
     pub fn absorbed(&mut self, principal: [u8; PRINCIPAL]) -> u64 {
+        let marked = std::mem::take(&mut self.frames.marked);
         std::mem::take(&mut self.frames.absorbed)
             .get(&principal)
             .copied()
             .unwrap_or_default()
+            .max(marked)
     }
 }

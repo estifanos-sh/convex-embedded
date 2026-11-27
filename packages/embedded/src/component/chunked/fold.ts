@@ -29,7 +29,8 @@ import { type Store, stored } from "./store";
 import { type Cursor, UNFOLDED, type Version, sameVersion, digest } from "./version";
 import type { Collected, Holding, Settled, Wedged } from "../../../../../docs/spec/fields/log.yaml";
 import type { Born, Last, Versioned } from "../../../../../docs/spec/fields/merge.yaml";
-import type { Framed } from "../../../../../docs/spec/fields/conflicts.yaml";
+import type { Framed, Front as FrontRule } from "../../../../../docs/spec/fields/conflicts.yaml";
+import type { Front } from "../../sequence/chunk/slots";
 
 /** Why a fold flips a record, and the code its marker carries (build4.md §4, build5.md §4.3). */
 export const FLIPS = {
@@ -37,7 +38,8 @@ export const FLIPS = {
   held: "EMBEDDED_INVARIANT",
   /** Keyed against a first state the field did not start from (build4.md §8, Unlanded). */
   seed: "EMBEDDED_REJECTED",
-  /** Its row's field was collected after it committed (build4.md §9). */
+  /** Its row's field was collected after it committed (build4.md §9), or a framed op of it met a
+   * keyed chunk its principal's mark there at or past its stamp ({@link FrontRule}). */
   collected: "EMBEDDED_REJECTED",
   /** The value, or the row's document, would pass 1 MiB. */
   bound: "EMBEDDED_INADMISSIBLE",
@@ -250,8 +252,11 @@ export class Folding {
           const judged: Judged = await field.judge(ops, own);
           if (judged.held) flip = "held";
           else if (judged.bytes > bound) flip = "bound";
-          else if ((await field.apply(ops, own, judged, Folding.#rank(row, record))) !== undefined)
-            flip = "limit";
+          else {
+            const refused = await field.apply(ops, own, judged, Folding.#rank(row, record));
+            if (refused !== undefined)
+              flip = refused instanceof ConvexError ? "collected" : "limit";
+          }
         }
         if (flip !== undefined) flipped.push({ counter: record.counter, code: FLIPS[flip] });
         changed = true;
@@ -281,7 +286,8 @@ export class Folding {
     const doubled =
       narrowed === undefined || narrowed === 0 || applied < limit ? undefined : 2 * narrowed;
     const value = await field.value(asked.value);
-    const folded = field.finish(counter);
+    const drained = !more && !ordered;
+    const folded = field.finish(counter, drained ? await this.#fronts([...rows, ...own]) : []);
     const version: Version = { counter, nonce: this.store.nonce() };
     const shown = outside || digest(value) !== digest(asked.value);
     await this.#write(field, folded);
@@ -336,10 +342,41 @@ export class Folding {
       const judged = await field.judge(ops, own);
       if (judged.held) throw new ConvexError({ code: FLIPS.held });
       if (judged.bytes > bound) throw new ConvexError({ code: FLIPS.bound });
-      if ((await field.apply(ops, own, judged, Folding.#rank(row, record))) !== undefined)
-        throw new ConvexError({ code: FLIPS.limit });
+      const refused = await field.apply(ops, own, judged, Folding.#rank(row, record));
+      if (refused !== undefined)
+        throw new ConvexError({
+          code: refused instanceof ConvexError ? FLIPS.collected : FLIPS.limit,
+        });
     }
     await this.store.delete("chunkRows", row._id);
+  }
+
+  /** {@link FrontRule}: in a slice that folded every row through its snapshot, the front of each
+   * principal whose rows it folded: the least, over the roots registered under it at or below the
+   * snapshot, of the greater of the root's base and its writers' lows, read stale. */
+  async #fronts(rows: readonly Doc<"chunkRows">[]): Promise<Front[]> {
+    const fronts: Front[] = [];
+    const seen = new Set<string>();
+    for (const row of rows) {
+      const identity = row.principal;
+      if (identity === undefined || seen.has(identity)) continue;
+      seen.add(identity);
+      const principal = Hex.decode(identity.slice(PREFIX.length));
+      if (principal === undefined || !identity.startsWith(PREFIX)) continue;
+      const members = await this.store.members(identity);
+      const lows = await this.store.lows(members.map((member) => member.hex));
+      const roots = new Map<string, number>();
+      for (const [at, member] of members.entries()) {
+        const low = Math.max(member.base ?? 0, lows[at] ?? 0);
+        if (member.base !== undefined || low > 0)
+          roots.set(member.root, Math.max(roots.get(member.root) ?? 0, low));
+      }
+      let stamp = Number.MAX_SAFE_INTEGER;
+      for (const low of roots.values()) stamp = Math.min(stamp, low);
+      if (roots.size > 0 && stamp > 0)
+        fronts.push({ principal: principal.subarray(0, PRINCIPAL), stamp });
+    }
+    return fronts;
   }
 
   /** {@link Framed}: the rank of `record` of `row`, a framed record its principal's device logged;

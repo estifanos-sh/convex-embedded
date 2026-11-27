@@ -14,7 +14,7 @@
  */
 import type { Reader } from "../../lib/reader";
 import type { Writer as Bytes } from "../../lib/writer";
-import type { Framed } from "../../../../../docs/spec/fields/conflicts.yaml";
+import type { Framed, Front } from "../../../../../docs/spec/fields/conflicts.yaml";
 import type { Chain } from "../../../../../docs/spec/sync/peers.yaml";
 
 /** The bytes of a principal's partition digest a rank names it by. */
@@ -34,6 +34,12 @@ export class Rank {
     readonly op = 0,
   ) {}
 
+  /** The rank a collected floor of `principal` keeps: below every framed op, each stamped from 1,
+   * so it still stands for every other principal ({@link Front}). */
+  static held(this: void, principal: Uint8Array): Rank {
+    return new Rank(principal, 0, new Uint8Array(CHAIN));
+  }
+
   /** The same record's rank at its op `op`. */
   at(op: number): Rank {
     return new Rank(this.principal, this.stamp, this.chain, op);
@@ -51,6 +57,11 @@ export class Rank {
    * principal superseded is never brought back by a write between them. */
   moves(floor: Rank | undefined): boolean {
     return floor === undefined || Rank.#same(floor.principal, this.principal);
+  }
+
+  /** Whether this rank is of `principal`'s. */
+  of(principal: Uint8Array): boolean {
+    return Rank.#same(this.principal, principal);
   }
 
   /** Whether two ranks name one op. */

@@ -36,7 +36,7 @@ import { type Author, Element, type Inc, Key, type Run, Runs } from "./key";
 import { Keyeds, type Plan } from "./keyed";
 import type { Rank } from "./rank";
 import { Directory } from "./shelves";
-import { Slots } from "./slots";
+import { type Front, Slots } from "./slots";
 import { KeyMap, KeyMaps, type Moved } from "./map";
 import { type Frame, Marks, type Stretch } from "./marks";
 import { type Counter, Mint } from "./mint";
@@ -45,7 +45,12 @@ import type { Entry, Router } from "./router";
 import { Seats } from "./seats";
 import { Scalars, Seg, type Span, Text } from "./text";
 import { Tree, type Written as Nested } from "./tree";
-import type { Cycle, Framed, Retracted } from "../../../../../docs/spec/fields/conflicts.yaml";
+import type {
+  Cycle,
+  Framed,
+  Front as FrontRule,
+  Retracted,
+} from "../../../../../docs/spec/fields/conflicts.yaml";
 import type { Last } from "../../../../../docs/spec/fields/merge.yaml";
 import type {
   Diff,
@@ -333,6 +338,10 @@ export class Fold {
    * among its ops ({@link Framed}). */
   #rank: Rank | undefined;
   #op = 0;
+  /** Each principal whose floors the chunks this fold writes drop at or below its front, and that
+   * front ({@link FrontRule}). */
+  #fronts: readonly Front[] = [];
+  #marked = false;
 
   /** `index`: a list's id index, through which its ops find their items. `directory` and `kind`: a
    * keyed container's, through which its ops find their entries. */
@@ -352,6 +361,18 @@ export class Fold {
    * stand in session order among the same principal's ({@link Framed}). */
   ranked(rank: Rank | undefined): void {
     this.#rank = rank;
+  }
+
+  /** The keyed chunks this fold writes drop each principal's floors stamped at or below its
+   * front in `fronts` ({@link FrontRule}). */
+  collect(fronts: readonly Front[]): void {
+    this.#fronts = fronts;
+  }
+
+  /** Whether a framed op of the last record met a keyed chunk its own principal's mark there at or
+   * past its stamp: the deployment refuses the record ({@link FrontRule}). */
+  get marked(): boolean {
+    return this.#marked;
   }
 
   /** A chunk of the container, read once a fold. */
@@ -450,6 +471,7 @@ export class Fold {
     const over = Fold.oversized(ops);
     if (over !== undefined) return over;
     this.#last = undefined;
+    this.#marked = false;
     this.#owned.clear();
     if (this.content === "text" || this.content === "marks") {
       for (const op of ops) this.step(op, names);
@@ -647,12 +669,16 @@ export class Fold {
    * reaches, and the one at the name it writes. */
   #admitted(plan: Plan, rank: Rank, docs: Set<Doc>): boolean {
     for (const name of plan.heads) {
-      const slot = this.#file(name, docs)[1].slot(name);
+      const slots = this.#file(name, docs)[1];
+      if (slots.mark(rank.principal) >= rank.stamp) this.#marked = true;
+      const slot = slots.slot(name);
       if (slot?.strip === true && !rank.admits(slot.floor)) return false;
     }
     const act = plan.act;
     if (act.kind === "none") return true;
-    return rank.admits(this.#file(act.name, docs)[1].slot(act.name)?.floor);
+    const slots = this.#file(act.name, docs)[1];
+    if (slots.mark(rank.principal) >= rank.stamp) this.#marked = true;
+    return rank.admits(slots.slot(act.name)?.floor);
   }
 
   #act(plan: Plan, rank: Rank | undefined, docs: Set<Doc>): void {
@@ -752,6 +778,7 @@ export class Fold {
       const slots = this.#slots.get(number);
       if (slots === undefined) continue;
       this.#slots.delete(number);
+      slots.collect(this.#fronts);
       const bytes = slots.entries.length >= 2 ? slots.encode() : undefined;
       if (bytes !== undefined && bytes.length > bound.bytes) {
         const half = slots.entries.splice(Math.floor(slots.entries.length / 2));
@@ -760,7 +787,7 @@ export class Fold {
         seats.split(number, { number: next.inc, first, version, entries: 0 });
         splits += 1;
         queue.push(number, next.inc);
-        this.#slots.set(next.inc, new Slots(next.inc, half));
+        this.#slots.set(next.inc, new Slots(next.inc, half, [...slots.marks]));
         this.#slots.set(number, slots);
         continue;
       }

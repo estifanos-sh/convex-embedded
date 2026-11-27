@@ -532,12 +532,14 @@ impl Resets {
 
 /// What ranks the frames a member placed (docs/spec/fields/conflicts.yaml, Framed): the
 /// principal of its session, and the greatest stamp of each principal's floors the chunks landed
-/// since the store last took them, which its clock absorbs (docs/spec/sync/peers.yaml, Stamp).
-/// Boxed, so a field never placed in carries one pointer of it.
+/// since the store last took them, and of every principal's marks (docs/spec/fields/conflicts.yaml,
+/// Front), which its clock absorbs (docs/spec/sync/peers.yaml, Stamp). Boxed, so a field never
+/// placed in carries one pointer of it.
 #[derive(Default)]
 struct Frames {
     principal: Option<[u8; PRINCIPAL]>,
     absorbed: FxHashMap<[u8; PRINCIPAL], u64>,
+    marked: u64,
     /// This device's writer, which its own framed records rank under, and the stamp the commit
     /// writing records now gives each: 0 while no session frames them.
     own: Option<Writer>,
@@ -547,8 +549,13 @@ struct Frames {
 
 impl Frames {
     /// The floors of the keyed entries and the items `heads` carry, each raising its principal's
-    /// greatest stamp.
+    /// greatest stamp, and the keyed chunks' marks.
     fn absorb(&mut self, heads: &[(Vec<String>, Head)]) {
+        self.marked = heads
+            .iter()
+            .flat_map(|(_, head)| head.slots.iter())
+            .map(sequence::chunk::keyed::Slots::collected)
+            .fold(self.marked, u64::max);
         let keyed = heads
             .iter()
             .flat_map(|(_, head)| head.slots.iter())

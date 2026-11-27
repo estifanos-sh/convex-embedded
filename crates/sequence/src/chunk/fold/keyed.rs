@@ -200,6 +200,7 @@ impl Fold<'_> {
             let Some(mut slots) = self.slots.remove(&number) else {
                 continue;
             };
+            slots.collect(&self.fronts);
             if slots.entries.len() >= 2 && bound.passed(|| Ok(slots.measured()))? {
                 let half = slots.entries.split_off(slots.entries.len() / 2);
                 let first = half
@@ -224,6 +225,7 @@ impl Fold<'_> {
                     Slots {
                         number: *next,
                         entries: half,
+                        marks: slots.marks.clone(),
                     },
                 );
                 self.slots.insert(number, slots);

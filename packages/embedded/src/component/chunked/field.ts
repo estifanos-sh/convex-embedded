@@ -34,6 +34,7 @@ import { KeyMap, KeyMaps } from "../../sequence/chunk/map";
 import { Marks, type Shown } from "../../sequence/chunk/marks";
 import type { Op } from "../../sequence/chunk/op";
 import type { Rank } from "../../sequence/chunk/rank";
+import type { Front } from "../../sequence/chunk/slots";
 import { Router } from "../../sequence/chunk/router";
 import { Seg, type Span, Text } from "../../sequence/chunk/text";
 import { type Kind, Schema } from "../../sequence/schema";
@@ -707,16 +708,19 @@ export class Field {
   }
 
   /** Writes back every document the fold touched in each container, re-keying and splitting past
-   * the chunk bound, at `version`. */
-  finish(version: number): Written[] {
+   * the chunk bound, at `version`, the keyed chunks dropping each principal's floors at or below
+   * its front in `fronts`. */
+  finish(version: number, fronts: readonly Front[] = []): Written[] {
     const next = { inc: this.next };
     const written: Written[] = [];
-    for (const part of this.#parts.values())
+    for (const part of this.#parts.values()) {
+      part.collect(fronts);
       written.push({
         address: part.address,
         folded: part.finish(next, version),
         container: part.container,
       });
+    }
     this.next = next.inc;
     return written;
   }

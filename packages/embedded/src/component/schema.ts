@@ -11,6 +11,7 @@ import {
   revisionOriginValidator,
   revisionStatusValidator,
 } from "../contract/revision";
+import type { Front } from "../../../../docs/spec/fields/conflicts.yaml";
 import type { Carried } from "../../../../docs/spec/fields/lineage.yaml";
 import type {
   Bound,
@@ -43,7 +44,7 @@ import type { Members, Signed } from "../../../../docs/spec/sync/peers.yaml";
 import { recipientValidator } from "./keyring";
 import { stagingStateValidator } from "./staged";
 
-/** {@link Protocol}, {@link Cursor}, {@link Root}, {@link Paged}, {@link Keyed}, {@link Whole}, {@link Rendered}, {@link Shown}, {@link Unwritten}, {@link Control}, {@link Fence}, {@link Counter}, {@link Clock}, {@link Bound}, {@link Resend}, {@link Carried}, {@link Appended}, {@link Retained}, {@link Sealer}, {@link Staged}, {@link Succeeded}, {@link Members}, {@link Signed}, {@link Retired} */
+/** {@link Protocol}, {@link Cursor}, {@link Root}, {@link Paged}, {@link Keyed}, {@link Whole}, {@link Rendered}, {@link Shown}, {@link Unwritten}, {@link Control}, {@link Fence}, {@link Counter}, {@link Clock}, {@link Bound}, {@link Resend}, {@link Carried}, {@link Appended}, {@link Retained}, {@link Sealer}, {@link Staged}, {@link Succeeded}, {@link Members}, {@link Signed}, {@link Retired}, {@link Front} */
 export default defineSchema({
   fieldLog: defineTable({
     field: v.string(),
@@ -176,9 +177,15 @@ export default defineSchema({
     writer: v.bytes(),
     hex: v.string(),
     prior: v.optional(v.bytes()),
+    /** {@link Front}: the partition key the writer registered under, absent signed out; the low
+     * its first push stated; and the commit that registered it. */
+    identity: v.optional(v.string()),
+    base: v.optional(v.number()),
+    ts: v.optional(v.commitTs()),
   })
     .index("by_root", ["root"])
-    .index("by_hex", ["hex"]),
+    .index("by_hex", ["hex"])
+    .index("by_identity", ["identity", "ts"]),
   /**
    * Each writer's admission: its cursor, its clock, the counter its device last acknowledged,
    * and its session chain at its cursor. A replica's writer is its device's; a field's hosted
@@ -206,6 +213,9 @@ export default defineSchema({
     /** The newest counter a call of the writer logged on a chunked field: a check whose stale
      * snapshot holds another predates the writer's last call (`chunked/`). */
     logged: v.optional(v.number()),
+    /** The greatest low its pushes stated: every frame of the writer still to come is stamped past
+     * it ({@link Front}). */
+    low: v.optional(v.number()),
   }).index("by_writer", ["writer"]),
   /**
    * A writer's receipt its device has not acknowledged, one a record in flight.

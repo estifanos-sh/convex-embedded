@@ -7,9 +7,11 @@
 import type { DocumentByName, WithoutSystemFields } from "convex/server";
 import type { CommitTsPlaceholder } from "convex/values";
 
+import { internal } from "../_generated/api";
 import type { DataModel, Doc, Id, MutationCtx } from "../server";
 import { ConvexReads } from "./reads";
 import type { Cursor } from "./version";
+import type { Front } from "../../../../../docs/spec/fields/conflicts.yaml";
 
 export type Chunked =
   | "chunkHeads"
@@ -79,7 +81,15 @@ export interface Writes {
   nonce(): string;
 }
 
-export type Store = Reads & Writes;
+export interface Store extends Reads, Writes {
+  /** {@link Front}: the writers registered under partition key `identity` at or below the
+   * snapshot. Their rows are inserted once and never changed, and a later one commits past the
+   * snapshot, outside the range read, so the read meets no concurrent push. */
+  members(identity: string): Promise<Doc<"ancestry">[]>;
+  /** {@link Front}: the greatest low each of `writers` stated, 0 for none, read on a stale
+   * snapshot outside the read set: a stale low is never above the one its row holds now. */
+  lows(writers: readonly string[]): Promise<number[]>;
+}
 
 /** {@link Store} over a Convex mutation's `ctx.db`. */
 export class ConvexStore extends ConvexReads implements Store {
@@ -89,6 +99,21 @@ export class ConvexStore extends ConvexReads implements Store {
 
   get commit(): CommitTsPlaceholder {
     return this.writer.db.vars.commitTs;
+  }
+
+  members(identity: string): Promise<Doc<"ancestry">[]> {
+    return this.writer.db
+      .query("ancestry")
+      .withIndex("by_identity", (q) => q.eq("identity", identity).lte("ts", this.snapshot))
+      .collect();
+  }
+
+  lows(writers: readonly string[]): Promise<number[]> {
+    return this.writer.runQuery(
+      internal.chunks.lows,
+      { writers: [...writers] },
+      { useStaleSnapshot: true },
+    );
   }
 
   insert<T extends Chunked>(table: T, value: Fields<T>): Promise<Id<T>> {

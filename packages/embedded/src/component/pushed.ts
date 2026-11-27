@@ -51,6 +51,8 @@ export const pushedValidator = v.object({
   clock: v.number(),
   minted: v.number(),
   chain: v.optional(v.bytes()),
+  stamp: v.optional(v.number()),
+  low: v.optional(v.number()),
   rows: v.array(v.bytes()),
   acked: v.number(),
   epoch: epochValidator,

@@ -1,0 +1,323 @@
+import Embedded.Register
+
+/-!
+# The front: collecting a principal's floors (`docs/spec/fields/conflicts.yaml, Front`)
+
+The gaps of a front over the admissions the deployment lists, and the invariants of Design A that
+close them. Reuses the register of `Embedded/Register.lean`: `step`, `fold`, `collect`, `Above`,
+`collect_fold`.
+-/
+
+set_option linter.unusedSimpArgs false
+
+namespace Embedded
+namespace C4R
+
+/-! ## Gap 1: a replica outside the front resurrects a superseded write
+
+Device `B` of principal 0 has no admission row. It stamps a frame at `L = 2` (`x := 1`) and
+sends it to device `A`, which places it and then writes `x := 5` at `L = 3`, which supersedes it
+(A's clock passed 2). A pushes; its row says 3; the front over the listed rows is 3, so the fold
+drops A's floor. B pushes its frame last. Kept, A's floor skips it; collected, it applies and A's
+later write is gone. -/
+
+def gA : Slot Nat := { content := .val 5, floor := some (0, ⟨3, 0, 0⟩), src := some 1 }
+def gB : Eff Nat := ⟨.framed 0 ⟨2, 7, 0⟩, .reset (.val 1), 2⟩
+
+theorem gap1_resurrects :
+    (fold [gB] gA).content = .val 5 ∧
+    (fold [gB] (collect 0 (front [⟨3, []⟩]) gA)).content = .val 1 := by
+  decide
+
+/-! ## Gap 3 (found in review): admitted is not folded
+
+`admissions.stamp` is the greatest stamp the writer's records were admitted at, but a fold slice
+stops at `ROWS` and the writer's earlier admitted rows of the field can still be unfolded. Writer
+`a` admitted a row at `L = 4` in field F, then a row at `L = 6` in field G; its stamp is 6, the
+other replica's 7, so the front is 6, while `a`'s `L = 4` row of F is still to fold. `Rising`
+fails for the row the deployment holds, and the collection changes the result. -/
+
+def g3 : List Replica := [⟨6, [4]⟩, ⟨7, []⟩]
+
+theorem gap3_admitted_not_folded :
+    ¬ Rising g3 ∧ front g3 = 6 ∧
+    (fold [(⟨.framed 0 ⟨4, 0, 0⟩, .reset (.val 1), 2⟩ : Eff Nat)]
+        { content := .val 5, floor := some (0, ⟨5, 0, 0⟩), src := some 1 }).content = .val 5 ∧
+    (fold [(⟨.framed 0 ⟨4, 0, 0⟩, .reset (.val 1), 2⟩ : Eff Nat)]
+        (collect 0 (front g3) { content := .val 5, floor := some (0, ⟨5, 0, 0⟩), src := some 1 })).content
+      = .val 1 := by
+  refine ⟨?_, by decide, by decide, by decide⟩
+  intro h
+  have := h ⟨6, [4]⟩ (by simp [g3]) 4 (by simp)
+  simp at this
+
+/-! ## Design A: a registered front, its stamps read stale
+
+A device states on every push its `low`: one less than the least stamp among its frames not yet
+answered, its clock when none is. The deployment keeps the greatest low each device stated. A
+slice collects at `F`, the least over the registered devices of the low it read, only when it
+folded every row through its snapshot. -/
+
+/-- One device's frames in stamp order, the first `done` of them answered, and its clock. -/
+structure Dev where
+  stamps : List Nat
+  done : Nat
+  clock : Nat
+
+/-- Stamps rise and the clock is at or past every one (Lamport, `docs/spec/sync/peers.yaml, Stamp`). -/
+def Dev.ok (d : Dev) : Prop :=
+  d.stamps.Pairwise (· < ·) ∧ (∀ L ∈ d.stamps, L ≤ d.clock) ∧ ∀ L ∈ d.stamps, 0 < L
+
+/-- The low a push states. -/
+def Dev.low (d : Dev) : Nat :=
+  match d.stamps.drop d.done with
+  | [] => d.clock
+  | L :: _ => L - 1
+
+/-- Every frame of the device not yet answered, and every frame it stamps after, is above the low
+it states now. -/
+theorem low_below (d : Dev) (h : d.ok) :
+    (∀ L ∈ d.stamps.drop d.done, d.low < L) ∧ d.low < d.clock + 1 := by
+  obtain ⟨hpw, hc, hpos⟩ := h
+  unfold Dev.low
+  have hcd : ∀ L ∈ d.stamps.drop d.done, L ≤ d.clock :=
+    fun L hL => hc L (List.mem_of_mem_drop hL)
+  have hpd : ∀ L ∈ d.stamps.drop d.done, 0 < L :=
+    fun L hL => hpos L (List.mem_of_mem_drop hL)
+  have hp : (d.stamps.drop d.done).Pairwise (· < ·) := hpw.sublist (List.drop_sublist _ _)
+  revert hcd hpd hp
+  cases d.stamps.drop d.done with
+  | nil => intro _ _ _; simp
+  | cons x xs =>
+    intro hcd hpd hp
+    refine ⟨fun L hL => ?_, ?_⟩
+    · rcases List.mem_cons.mp hL with rfl | hL
+      · have := hpd L (by simp); simp only; omega
+      · have := List.rel_of_pairwise_cons hp hL
+        have := hpd x (by simp)
+        simp only; omega
+    · have := hcd x (by simp); have := hpd x (by simp)
+      simp only; omega
+
+/-- A device's later frames, once it has stated `low`, are its unanswered ones then and those it
+stamps after: every one above. -/
+def LaterOf (d : Dev) (L : Nat) : Prop := L ∈ d.stamps.drop d.done ∨ d.clock < L
+
+theorem later_above (d : Dev) (h : d.ok) (L : Nat) (hL : LaterOf d L) : d.low < L := by
+  rcases hL with hL | hL
+  · exact (low_below d h).1 L hL
+  · have := (low_below d h).2; omega
+
+/-- The front a slice reads: the least low over the registered devices, as a stale read may hold
+any earlier one of each (`le`), and 0 for none. -/
+def frontOf : List Nat → Nat
+  | [] => 0
+  | x :: xs => xs.foldl min x
+
+theorem foldl_min_le : ∀ (ys : List Nat) (m : Nat),
+    ys.foldl min m ≤ m ∧ ∀ z ∈ ys, ys.foldl min m ≤ z
+  | [], m => ⟨Nat.le_refl m, by simp⟩
+  | z :: zs, m => by
+    have ih := foldl_min_le zs (min m z)
+    simp only [List.foldl_cons, List.mem_cons]
+    refine ⟨by omega, fun w hw => ?_⟩
+    rcases hw with rfl | hw
+    · omega
+    · exact ih.2 w hw
+
+theorem frontOf_le : ∀ (l : List Nat), ∀ x ∈ l, frontOf l ≤ x
+  | [], _, hx => by simp at hx
+  | y :: ys, x, hx => by
+    simp only [frontOf]
+    rcases List.mem_cons.mp hx with rfl | hx
+    · exact (foldl_min_le ys x).1
+    · exact (foldl_min_le ys y).2 x hx
+
+/-- **Design A, registered devices.** A slice reads each registered device's low stale (`read`, at
+or below the low the device stated last, `stated`), and every frame of that device the slice has
+not folded is later than that statement (the slice drained every row through its snapshot, which
+is at or past the stale read). Then every such frame is `Above` the front. -/
+theorem registered_above (ds : List Dev) (read : List Nat) (hlen : read.length = ds.length)
+    (hok : ∀ d ∈ ds, d.ok) (hread : ∀ i (hi : i < ds.length), read[i]'(by omega) ≤ (ds[i]'hi).low)
+    (i : Nat) (hi : i < ds.length) (L : Nat) (hL : LaterOf (ds[i]'hi) L) :
+    frontOf read < L := by
+  have h1 : frontOf read ≤ read[i]'(by omega) := frontOf_le read _ (List.getElem_mem _)
+  have h2 := hread i hi
+  have h3 := later_above (ds[i]'hi) (hok _ (List.getElem_mem _)) L hL
+  omega
+
+/-- **Design A, a device registered after the collection.** Its registration commits after the
+collection, so every chunk it frames against it landed at a version past it, carrying the chunk's
+mark (at or past `F`), and its clock absorbed the mark (`clock_absorbs_front`). -/
+theorem late_registered_above (clock mark F : Nat) (hF : F ≤ mark) (hm : mark < cap) :
+    F < stamp (max clock mark) := by
+  have := clock_absorbs_front clock mark hm; omega
+
+/-- Design A refuses a framed record stamped at or below the greatest low its writer's row holds
+(a second live copy of the store: one store's stamps always rise past its own lows,
+`later_above`), answering it `reclaimed`; Gap 1's resurrection is then unreachable for a copy. -/
+example : ¬ ((⟨[2, 4], 2, 4⟩ : Dev).low < 3) := by decide
+
+/-! ## Design B: the admitted front read stale, a mark, and a flip below it
+
+The fold keeps, per keyed chunk and principal, `mark`, the greatest front it collected at. A framed
+op of the principal at or below the mark is flipped (`EMBEDDED_REJECTED`, its record kept as a
+`rejected` revision on its device) and never folded; every other op folds as if nothing was
+collected. -/
+
+def Below (P mark : Nat) (e : Eff V) : Bool :=
+  match e.who with
+  | .framed p r => p == P && decide (r.L ≤ mark)
+  | .plain => false
+
+theorem designB_invisible (P mark : Nat) (l : List (Eff V)) (s : Slot V)
+    (hl : ∀ e ∈ l, e.who = .plain ∨ ∃ r, e.who = .framed P r) :
+    collect P mark (fold (l.filter (fun e => !Below P mark e)) s) =
+      collect P mark (fold (l.filter (fun e => !Below P mark e)) (collect P mark s)) :=
+  collect_fold P mark _ s (fun e he => by
+    obtain ⟨hm, hb⟩ := List.mem_filter.mp he
+    rcases hl e hm with hw | ⟨r, hw⟩
+    · simp [Above, hw]
+    · have hn : ¬ r.L ≤ mark := by
+        intro hle; simp [Below, hw, hle] at hb
+      simp only [Above, hw]
+      exact ⟨by trivial, by omega⟩)
+
+/-- Gap 1 under Design B: B's frame is at or below the mark, flipped, and A's write stands. -/
+example : Below 0 (front [⟨3, []⟩]) gB = true := by decide
+
+/-! ## Rejected: a frame below the mark ranked as plain
+
+Ranking `gB` as plain over the collected slot applies it: the resurrection of Gap 1 stays. -/
+
+example : (fold [({ gB with who := .plain } : Eff Nat)] (collect 0 3 gA)).content = .val 1 := by
+  decide
+
+/-! ## Gap 4 (found in review): "it changes no value" holds for the principal's own ops only
+
+`P`'s floor at `x` stands under `Q`'s reset at rank 2, so `Q`'s later frame at rank 1 applies in
+commit order (Framed: another principal's write leaves the floor standing). Collected first,
+`Q`'s reset sets its own floor, which skips that frame: `collect_other`, at the value. -/
+
+theorem gap4_other_principal :
+    let s : Slot Nat := { content := .val 5, floor := some (0, ⟨1, 0, 0⟩), src := some 1 }
+    let q2 : Eff Nat := ⟨.framed 1 ⟨2, 0, 0⟩, .reset (.val 7), 2⟩
+    let q1 : Eff Nat := ⟨.framed 1 ⟨1, 0, 0⟩, .reset (.val 9), 3⟩
+    (fold [q2, q1] s).content = .val 9 ∧ (fold [q2, q1] (collect 0 1 s)).content = .val 7 := by
+  decide
+
+/-! ## Gap 4 closed: a collected floor keeps its principal
+
+The floor `P`'s ops met at or below the front only ever ranks them past it, so its rank carries
+nothing; but its principal does, for every other principal: `Q`'s reset over a floor of `P` leaves
+it standing (`Who.moves`), where over none it sets its own. So the fold collects a floor of `P`
+stamped at or below the front by keeping its principal at the least rank, `held`: every op of `P`
+still to come outranks it as it outranked the floor, and every other principal's op meets a floor
+of `P` as before. Nothing else about the slot changes (`retire_content`). -/
+
+/-- The rank a collected floor keeps: below every framed op, all stamped from 1. -/
+def held : Rank := ⟨0, 0, 0⟩
+
+/-- Collect a floor of `P` stamped at or below `F`: it keeps `P`, at `held`. -/
+def retire (P F : Nat) (s : Slot V) : Slot V :=
+  match s.floor with
+  | some (p, f) => if p = P ∧ f.L ≤ F then { s with floor := some (P, held) } else s
+  | none => s
+
+theorem retire_content (P F : Nat) (s : Slot V) : (retire P F s).content = s.content := by
+  unfold retire; split
+  · split <;> rfl
+  · rfl
+
+/-- The ops that may still reach the deployment after a collection of `P` at `F`: `P`'s framed
+ops stamped past `F` (`registered_above`, `late_registered_above`), and every op of every other
+principal and every plain op, whatever its stamp and order. -/
+def Owned (P F : Nat) (e : Eff V) : Prop :=
+  match e.who with
+  | .framed p r => p = P → F < r.L
+  | .plain => True
+
+theorem retire_step (P F : Nat) (s : Slot V) (e : Eff V) (he : Owned P F e) :
+    retire P F (step s e) = retire P F (step (retire P F s) e) := by
+  rcases s with ⟨sc, sf, ss⟩
+  rcases e with ⟨w, a, i⟩
+  rcases sf with _ | ⟨q, f⟩
+  · rfl
+  · by_cases hc : q = P ∧ f.L ≤ F
+    · obtain ⟨hq, hfl⟩ := hc
+      subst hq
+      rcases w with ⟨p, r⟩ | _
+      · by_cases hp : p = q
+        · subst hp
+          have hF : F < r.L := he rfl
+          have hlt : f < r := absorb_rank f r (by omega)
+          have hlt0 : held < r := absorb_rank held r (by simp [held]; omega)
+          have hnr : ¬ r.L ≤ F := by omega
+          cases a <;> simp [step, blocks, hlt, hlt0, retire, hfl, hnr, Who.moves]
+        · have hne : (q == p) = false := by simp; omega
+          cases a <;> simp [step, blocks, hne, retire, hfl, Who.moves, Ne.symm hp]
+      · cases a <;> simp [step, blocks, retire, hfl, Who.moves]
+    · have hcol : retire P F ({ content := sc, floor := some (q, f), src := ss } : Slot V) =
+          { content := sc, floor := some (q, f), src := ss } := by simp [retire, hc]
+      rw [hcol]
+
+/-- **Gap 4 closed: collection is invisible.** Over any later ops of any principals in which
+`P`'s framed ops are stamped past `F`, the slot folded from the collected floor equals the slot
+folded from the kept one, once its own collectable floor is collected too; its value is the same at
+every step. -/
+theorem retire_fold (P F : Nat) : ∀ (l : List (Eff V)) (s : Slot V), (∀ e ∈ l, Owned P F e) →
+    retire P F (fold l s) = retire P F (fold l (retire P F s))
+  | [], s, _ => by
+    simp only [fold_nil]
+    rcases s with ⟨sc, sf, ss⟩
+    rcases sf with _ | ⟨q, f⟩
+    · rfl
+    · by_cases hc : q = P ∧ f.L ≤ F
+      · obtain ⟨rfl, hfl⟩ := hc
+        simp [retire, hfl, held]
+      · simp [retire, hc]
+  | e :: l, s, h => by
+    simp only [fold_cons]
+    rw [retire_fold P F l (step s e) (fun x hx => h x (by simp [hx])),
+      retire_step P F s e (h e (by simp)),
+      ← retire_fold P F l (step (retire P F s) e) (fun x hx => h x (by simp [hx]))]
+
+/-- **Design A: collection is invisible.** Every frame of `P` still to come is from a device
+registered before the collection (above the front, `registered_above`) or after it (above the mark,
+`late_registered_above`); every other principal's op and every plain op may come in any order. So
+`retire_fold` holds over them and no later result changes. -/
+theorem designA_invisible (P F : Nat) (l : List (Eff V)) (s : Slot V)
+    (hl : ∀ e ∈ l, match e.who with
+      | .framed p r => p = P → F < r.L
+      | .plain => True) :
+    retire P F (fold l s) = retire P F (fold l (retire P F s)) :=
+  retire_fold P F l s hl
+
+/-- Gap 4 at the value, closed: `Q` resets at stamp 3, then at stamp 2, over `P`'s floor at 1
+collected at mark 1. Kept or collected, `Q`'s writes order by commit over a floor of `P`: 9 both. -/
+theorem gap4_residual :
+    let s : Slot Nat := { content := .val 5, floor := some (0, ⟨1, 0, 0⟩), src := some 1 }
+    let q3 : Eff Nat := ⟨.framed 1 ⟨3, 0, 0⟩, .reset (.val 7), 2⟩
+    let q2 : Eff Nat := ⟨.framed 1 ⟨2, 0, 0⟩, .reset (.val 9), 3⟩
+    (fold [q3, q2] s).content = .val 9 ∧ (fold [q3, q2] (retire 0 1 s)).content = .val 9 := by
+  decide
+
+/-- `gap4_other_principal`, closed the same way: 9 kept and collected. -/
+theorem gap4_other_principal_closed :
+    let s : Slot Nat := { content := .val 5, floor := some (0, ⟨1, 0, 0⟩), src := some 1 }
+    let q2 : Eff Nat := ⟨.framed 1 ⟨2, 0, 0⟩, .reset (.val 7), 2⟩
+    let q1 : Eff Nat := ⟨.framed 1 ⟨1, 0, 0⟩, .reset (.val 9), 3⟩
+    (fold [q2, q1] (retire 0 1 s)).content = .val 9 := by
+  decide
+
+/-- A floor of `P` on an entry that holds no value (a take's) is collected to `held`, not removed:
+an absent entry leaves no floor, and `Q`'s reset there would set its own. -/
+theorem retire_keeps_taken :
+    let s : Slot Nat := { content := .none, floor := some (0, ⟨1, 0, 0⟩), src := some 1 }
+    let q3 : Eff Nat := ⟨.framed 1 ⟨3, 0, 0⟩, .reset (.val 7), 2⟩
+    let q2 : Eff Nat := ⟨.framed 1 ⟨2, 0, 0⟩, .reset (.val 9), 3⟩
+    (fold [q3, q2] (retire 0 1 s)).content = .val 9 ∧ (fold [q3, q2] {}).content = .val 7 := by
+  decide
+
+end C4R
+end Embedded

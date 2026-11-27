@@ -3,8 +3,8 @@
  * before.
  *
  * ```text
- * slots = uv(n) (uv(shared) lp(rest) uv(tag) value? rank?)*
- *         -- tag 1 a value, 2 a floor, 4 a strip's
+ * slots = uv(n) (uv(shared) lp(rest) uv(tag) value? (rank | principal)?)* uv(m) (principal uv(stamp))*
+ *         -- tag 1 a value, 2 a floor, 4 a strip's, 8 a collected floor, its principal alone
  * ```
  *
  * `crates/sequence/src/chunk/keyed.rs` is the same.
@@ -14,8 +14,14 @@ import type { Value } from "convex/values";
 import { Reader } from "../../lib/reader";
 import { Writer as Bytes } from "../../lib/writer";
 import type { Inc } from "./key";
-import { Rank } from "./rank";
-import type { Framed } from "../../../../../docs/spec/fields/conflicts.yaml";
+import { PRINCIPAL, Rank } from "./rank";
+import type { Framed, Front as Rule } from "../../../../../docs/spec/fields/conflicts.yaml";
+
+/** A principal's front: every op of it still to come is stamped past `stamp` ({@link Rule}). */
+export interface Front {
+  readonly principal: Uint8Array;
+  readonly stamp: number;
+}
 
 /** One entry: its name, its value, none once a framed reset cleared it, and the floor the last
  * framed reset at it left ({@link Framed}). A strip's floor covers every name under the entry's
@@ -30,13 +36,22 @@ export interface Slot {
 const VALUED = 1;
 const FLOORED = 2;
 const STRIPPED = 4;
+const COLLECTED = 8;
 
-/** A chunk of a keyed container: its entries in name order. */
+/** A chunk of a keyed container: its entries in name order, and each principal's mark, the
+ * greatest front its floors here were collected at ({@link Rule}). */
 export class Slots {
   constructor(
     readonly number: Inc,
     public entries: Slot[] = [],
+    public marks: Front[] = [],
   ) {}
+
+  /** `principal`'s mark here, 0 for none: a framed op of it stamped at or below it is refused
+   * ({@link Rule}). */
+  mark(principal: Uint8Array): number {
+    return this.marks.find((mark) => Slots.order(mark.principal, principal) === 0)?.stamp ?? 0;
+  }
 
   /** Names in byte order. */
   static order(this: void, left: Uint8Array, right: Uint8Array): number {
@@ -140,6 +155,38 @@ export class Slots {
     const same = slot.value === sum;
     slot.value = sum;
     return !same;
+  }
+
+  /** {@link Rule}: every floor stamped at or below its principal's front in `fronts`, an entry's
+   * or a strip's, collected to its principal at the least rank (`lean/Embedded/Front.lean`,
+   * `retire_fold`), the principal's mark raised to the front where one was. Answers how many
+   * entries changed. */
+  collect(fronts: readonly Front[]): number {
+    let changed = 0;
+    for (const front of fronts) {
+      const held = Rank.held(front.principal);
+      let collected = 0;
+      for (const slot of this.entries) {
+        const floor = slot.floor;
+        if (
+          floor === undefined ||
+          !floor.of(front.principal) ||
+          floor.stamp > front.stamp ||
+          floor.equals(held)
+        )
+          continue;
+        slot.floor = held;
+        collected += 1;
+      }
+      if (collected === 0) continue;
+      changed += collected;
+      const at = this.marks.findIndex((mark) => Slots.order(mark.principal, front.principal) === 0);
+      const mark = Math.max(this.marks[at]?.stamp ?? 0, front.stamp);
+      if (at < 0) this.marks.push({ principal: front.principal, stamp: mark });
+      else this.marks[at] = { principal: front.principal, stamp: mark };
+    }
+    this.marks.sort((a, b) => Slots.order(a.principal, b.principal));
+    return changed;
   }
 
   /** `name` taken out, written at `rank`: kept cleared where a floor stands after it, removed
@@ -259,14 +306,23 @@ export class Slots {
         shared++;
       out.u32(shared);
       out.bytes(slot.name.subarray(shared));
+      const floor = slot.floor;
+      const held = floor?.equals(Rank.held(floor.principal)) === true;
       const tag =
         (slot.value === undefined ? 0 : VALUED) |
-        (slot.floor === undefined ? 0 : FLOORED) |
-        (slot.strip === true ? STRIPPED : 0);
+        (floor === undefined ? 0 : FLOORED) |
+        (slot.strip === true ? STRIPPED : 0) |
+        (held ? COLLECTED : 0);
       out.u32(tag);
       if (slot.value !== undefined) out.value(slot.value);
-      slot.floor?.write(out);
+      if (held) out.raw(floor.principal);
+      else floor?.write(out);
       prev = slot.name;
+    }
+    out.count(this.marks.length);
+    for (const mark of this.marks) {
+      out.raw(mark.principal);
+      out.count(mark.stamp);
     }
   }
 
@@ -280,6 +336,7 @@ export class Slots {
     return new Slots(
       this.number,
       this.entries.map((slot) => ({ ...slot })),
+      [...this.marks],
     );
   }
 
@@ -298,18 +355,30 @@ export class Slots {
       if (prev !== undefined && Slots.order(name, prev) <= 0) reader.refuse("names in order");
       const tag = reader.u32();
       if (
-        tag > (VALUED | FLOORED | STRIPPED) ||
+        tag > (VALUED | FLOORED | STRIPPED | COLLECTED) ||
         (tag & (VALUED | FLOORED)) === 0 ||
-        ((tag & STRIPPED) !== 0 && (tag & FLOORED) === 0)
+        ((tag & (STRIPPED | COLLECTED)) !== 0 && (tag & FLOORED) === 0)
       )
         reader.refuse("an entry holding a value or a floor");
       const slot: Slot = { name, value: (tag & VALUED) === 0 ? undefined : reader.value() };
-      if ((tag & FLOORED) !== 0) slot.floor = Rank.read(reader);
+      if ((tag & COLLECTED) !== 0) slot.floor = Rank.held(reader.take(PRINCIPAL).slice());
+      else if ((tag & FLOORED) !== 0) slot.floor = Rank.read(reader);
       if ((tag & STRIPPED) !== 0) slot.strip = true;
       entries.push(slot);
       prev = name;
     }
-    return new Slots(number, entries);
+    const m = reader.count();
+    const marks: Front[] = [];
+    for (let at = 0; at < m; at++) {
+      const principal = reader.take(PRINCIPAL).slice();
+      const stamp = reader.u64();
+      if (stamp > Number.MAX_SAFE_INTEGER) reader.refuse("an integer within 2^53 - 1");
+      const last = marks[marks.length - 1];
+      if (last !== undefined && Slots.order(last.principal, principal) >= 0)
+        reader.refuse("marks in principal order");
+      marks.push({ principal, stamp: Number(stamp) });
+    }
+    return new Slots(number, entries, marks);
   }
 
   static decode(this: void, bytes: Uint8Array, number: Inc): Slots {

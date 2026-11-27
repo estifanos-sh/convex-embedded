@@ -18,6 +18,7 @@ import type { Holding, Lowered, Unlanded, Written } from "../../../../docs/spec/
 import type { Principal } from "../../../../docs/spec/sync/auth/partitions.yaml";
 import type { Framed, Seated as SeatedLaw } from "../../../../docs/spec/mutations/nested.yaml";
 import type { Indexed, Signed } from "../../../../docs/spec/sync/peers.yaml";
+import type { Front } from "../../../../docs/spec/fields/conflicts.yaml";
 import type { Room } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 
 /**
@@ -157,6 +158,9 @@ export const batchValidator = v.object({
   replicaRoot: v.string(),
   runtime: runtimeRequestValidator,
   acked: v.number(),
+  /** {@link Front}: one less than the least stamp among the device's frames not yet admitted,
+   * its clock when none is; absent for a store with no session, or a carried batch. */
+  low: v.optional(v.number()),
   held: v.optional(heldCallValidator),
   records: v.array(pushedValidator),
   carried: v.optional(v.literal(true)),
@@ -261,6 +265,7 @@ export const replayValidator = v.object({
   contractId: v.string(),
   epoch: epochValidator,
   acked: v.number(),
+  low: v.optional(v.number()),
   seq: v.number(),
   pushed: pushedValidator.omit("args"),
   written: leftValidator.written,
@@ -458,6 +463,14 @@ export const mutationTransportValidator = v.union(
 
 /** {@link Claim} */
 export class Envelopes {
+  /** {@link Front}: the least stamp the record's held fields went with, none unframed. */
+  static stamped(this: void, held: readonly HeldField[]): { stamp?: number } {
+    let stamp = Number.MAX_SAFE_INTEGER;
+    for (const field of held)
+      if (field.stamp !== undefined && field.stamp > 0) stamp = Math.min(stamp, field.stamp);
+    return stamp < Number.MAX_SAFE_INTEGER ? { stamp } : {};
+  }
+
   static of(
     this: void,
     deployment: string,

@@ -27,8 +27,9 @@
 //! (docs/spec/fields/kinds.yaml, Diff).
 //!
 //! ```text
-//! slots     = uv(n) (uv(shared) lp(rest) uv(tag) value? rank?)*
-//!             -- in name order, each against the one before; tag 1 a value, 2 a floor, 4 a strip's
+//! slots     = uv(n) (uv(shared) lp(rest) uv(tag) value? (rank | principal)?)* uv(m) (principal uv(stamp))*
+//!             -- in name order, each against the one before; tag 1 a value, 2 a floor, 4 a strip's,
+//!             -- 8 a collected floor, its principal alone
 //! directory = uv(n) (u32(chunk) lp(first) u32(version) u32(entries))*
 //! change    = uv(steps) lp(key)* edit
 //! edit      = 0 value | 1 | 2 zig(difference) | 3 value | 4 value | 5
@@ -50,7 +51,7 @@ use super::directory::{self, Edge, Shelf as Chunk};
 use super::key::Inc;
 use super::op::Op;
 use super::pages::{Pages, Weighed};
-use super::rank::Rank;
+use super::rank::{PRINCIPAL, Rank};
 
 /// The least magnitude a count's difference may not reach (docs/spec/fields/conflicts.yaml, Exact).
 const EXACT: u64 = 1 << 53;
@@ -146,17 +147,21 @@ fn floored(held: &Slot, rank: Option<Rank>, strip: bool) -> (Option<Rank>, bool)
     }
 }
 
-/// The tag of an entry's encoding: whether it holds a value, a floor, and whether the floor is a
-/// strip's.
+/// The tag of an entry's encoding: whether it holds a value, a floor, whether the floor is a
+/// strip's, and whether it is a collected one, written as its principal alone.
 const VALUED: u32 = 1;
 const FLOORED: u32 = 2;
 const STRIPPED: u32 = 4;
+const COLLECTED: u32 = 8;
 
-/// A chunk of a keyed container: its entries in name order, as pages a copy shares.
+/// A chunk of a keyed container: its entries in name order, as pages a copy shares, and each
+/// principal's mark, the greatest front its floors here were collected at
+/// (docs/spec/fields/conflicts.yaml, Front).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Slots {
     pub number: Inc,
     pub entries: Pages<Slot>,
+    pub marks: Vec<([u8; PRINCIPAL], u64)>,
 }
 
 impl Weighed for Slot {
@@ -177,15 +182,21 @@ impl Slot {
             .count();
         out.u32(u32::try_from(shared).unwrap_or(u32::MAX));
         out.bytes(self.name.get(shared..).unwrap_or_default());
+        let held = self
+            .floor
+            .is_some_and(|floor| floor == Rank::held(floor.principal));
         let tag = if self.value.is_some() { VALUED } else { 0 }
             | if self.floor.is_some() { FLOORED } else { 0 }
-            | if self.strip { STRIPPED } else { 0 };
+            | if self.strip { STRIPPED } else { 0 }
+            | if held { COLLECTED } else { 0 };
         out.u32(tag);
         if let Some(value) = &self.value {
             value.write(out);
         }
-        if let Some(floor) = &self.floor {
-            floor.write(out);
+        match &self.floor {
+            Some(floor) if held => out.raw(&floor.principal),
+            Some(floor) => floor.write(out),
+            None => {}
         }
     }
 }
@@ -196,7 +207,15 @@ impl Slots {
         Self {
             number,
             entries: Pages::from(entries),
+            marks: Vec::new(),
         }
+    }
+
+    /// The greatest mark the chunk holds, 0 for none: a device's clock passes it
+    /// (docs/spec/sync/peers.yaml, Stamp).
+    #[must_use]
+    pub fn collected(&self) -> u64 {
+        self.marks.iter().map(|(_, mark)| *mark).max().unwrap_or(0)
     }
 
     fn search(&self, name: &[u8]) -> Result<usize, usize> {
@@ -289,6 +308,41 @@ impl Slots {
                 true
             }
         }
+    }
+
+    /// docs/spec/fields/conflicts.yaml, Front: every floor stamped at or below its principal's
+    /// front in `fronts`, an entry's or a strip's, collected to its principal at the least rank
+    /// (`lean/Embedded/Front.lean`, `retire_fold`), the principal's mark raised to the front where
+    /// one was. Answers how many entries changed.
+    pub fn collect(&mut self, fronts: &[([u8; PRINCIPAL], u64)]) -> usize {
+        let mut changed = 0;
+        for (principal, front) in fronts {
+            let held = Rank::held(*principal);
+            let below: Vec<usize> = self
+                .entries
+                .iter()
+                .enumerate()
+                .filter(|(_, slot)| {
+                    slot.floor.is_some_and(|floor| {
+                        floor.principal == *principal && floor.stamp <= *front && floor != held
+                    })
+                })
+                .map(|(at, _)| at)
+                .collect();
+            if below.is_empty() {
+                continue;
+            }
+            for &at in &below {
+                self.entries.update(at, |slot| slot.floor = Some(held));
+            }
+            changed += below.len();
+            match self.marks.iter_mut().find(|(at, _)| at == principal) {
+                Some((_, mark)) => *mark = (*mark).max(*front),
+                None => self.marks.push((*principal, *front)),
+            }
+        }
+        self.marks.sort_unstable();
+        changed
     }
 
     /// `name` taken out, written at `rank`: kept cleared where a floor stands after it, removed
@@ -426,6 +480,11 @@ impl Slots {
             slot.write(out, prev);
             prev = &*slot.name;
         }
+        out.count(self.marks.len());
+        for (principal, mark) in &self.marks {
+            out.raw(principal);
+            out.u64(*mark);
+        }
     }
 
     #[must_use]
@@ -460,9 +519,9 @@ impl Slots {
             }
             let at = reader.at();
             let tag = reader.u32()?;
-            if tag > VALUED | FLOORED | STRIPPED
+            if tag > VALUED | FLOORED | STRIPPED | COLLECTED
                 || tag & (VALUED | FLOORED) == 0
-                || (tag & STRIPPED != 0 && tag & FLOORED == 0)
+                || (tag & (STRIPPED | COLLECTED) != 0 && tag & FLOORED == 0)
             {
                 return Err(reader.refusal_at(at, "an entry holding a value or a floor"));
             }
@@ -473,6 +532,8 @@ impl Slots {
             };
             let floor = if tag & FLOORED == 0 {
                 None
+            } else if tag & COLLECTED != 0 {
+                Some(Rank::held(reader.array::<PRINCIPAL>()?))
             } else {
                 Some(Rank::read(reader)?)
             };
@@ -483,7 +544,22 @@ impl Slots {
                 strip: tag & STRIPPED != 0,
             });
         }
-        Ok(Self::new(number, entries))
+        let m = reader.count()?;
+        let mut marks: Vec<([u8; PRINCIPAL], u64)> = Vec::with_capacity(m.min(reader.rest().len()));
+        for _ in 0..m {
+            let principal = reader.array::<PRINCIPAL>()?;
+            let at = reader.at();
+            let mark = reader.u64()?;
+            if marks.last().is_some_and(|(last, _)| *last >= principal) {
+                return Err(reader.refusal_at(at, "marks in principal order"));
+            }
+            marks.push((principal, mark));
+        }
+        Ok(Self {
+            number,
+            entries: Pages::from(entries),
+            marks,
+        })
     }
 
     pub fn decode(bytes: &[u8], number: Inc) -> Result<Self, Refusal> {

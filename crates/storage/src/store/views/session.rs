@@ -24,6 +24,13 @@ impl Session<'_> {
             .read(|txn| Ok(txn.session_head()?.map(|head| head.me)))
     }
 
+    /// docs/spec/fields/conflicts.yaml, Front: the open session's clock, every frame it stamps
+    /// after past it; none while no session is open.
+    pub fn stamp(&self) -> Result<Option<u64>, StorageError> {
+        self.store
+            .read(|txn| Ok(txn.session_head()?.map(|head| head.stamp)))
+    }
+
     /// docs/spec/sync/peers.yaml, Stamp
     pub fn send(
         &self,

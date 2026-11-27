@@ -46,6 +46,13 @@ impl Rank {
         }
     }
 
+    /// The rank a collected floor of `principal` keeps: below every framed op, each stamped from
+    /// 1, so it still stands for every other principal (docs/spec/fields/conflicts.yaml, Front).
+    #[must_use]
+    pub const fn held(principal: [u8; PRINCIPAL]) -> Self {
+        Self::new(principal, 0, [0; CHAIN])
+    }
+
     /// A principal's rank bytes from its partition key's digest.
     #[must_use]
     pub fn principal(digest: &[u8]) -> [u8; PRINCIPAL] {

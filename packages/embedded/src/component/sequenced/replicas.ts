@@ -33,6 +33,7 @@ import type {
 import type { Admitted } from "../../../../../docs/spec/mutations/replay.yaml";
 import type { Pushed as PushedLaw } from "../../../../../docs/spec/sync/reset.md";
 import type { Signed } from "../../../../../docs/spec/sync/peers.yaml";
+import type { Front } from "../../../../../docs/spec/fields/conflicts.yaml";
 
 export interface Claimed {
   readonly writer: ArrayBuffer;
@@ -45,6 +46,9 @@ export interface Claimed {
   readonly minted: number;
   /** {@link Signed} */
   readonly chain?: ArrayBuffer | undefined;
+  /** {@link Front}: the least stamp the record's frames went with, and the low its push stated. */
+  readonly stamp?: number | undefined;
+  readonly low?: number | undefined;
   readonly rows: readonly ArrayBuffer[];
 }
 
@@ -320,6 +324,11 @@ export class Replicas {
     // A record minting below its replica's clock would reuse an id an earlier record minted.
     const held = this.row?.clock ?? 0;
     if (clock < held) return { outcome: "clock", readyThrough, clock: held };
+    // {@link Front}: one store's stamps rise past every low it stated, so a frame at or below its
+    // row's is a second live copy's.
+    const stamp = this.claimed.stamp;
+    if (stamp !== undefined && stamp <= (this.row?.low ?? 0))
+      return { outcome: "reclaimed", readyThrough };
     return undefined;
   }
 
@@ -343,6 +352,7 @@ export class Replicas {
     verdicts: readonly HeldAnswer[] = [],
   ): Promise<Answered> {
     const { envelope, rows, clock, minted, chain, acked, identity, root } = this.claimed;
+    const low = Math.max(this.row?.low ?? 0, this.claimed.low ?? 0);
     const counter = envelope.mutationId;
     const receipt: Receipt = {
       counter,
@@ -361,6 +371,7 @@ export class Replicas {
       readyThrough: counter,
       clock: clock + minted,
       chain,
+      ...(low > 0 ? { low } : {}),
       ...(retires ? { acked } : {}),
     };
     if (this.row === null) {
@@ -371,9 +382,10 @@ export class Replicas {
         readyThrough: held.readyThrough,
         clock: held.clock,
         ...(chain === undefined ? {} : { chain }),
+        ...(low > 0 ? { low } : {}),
         ...(retires ? { acked } : {}),
       });
-      await new Ancestry(this.db).file(root, this.writer);
+      await new Ancestry(this.db).file(root, this.writer, identity, this.claimed.low);
     } else this.#settled = this.owner.owe(this.row, held);
     if (retires) await this.scheduler.runAfter(0, RETIRE, { writer: hex, acked });
     await this.db.insert("receipts", { writer: hex, ...kept });

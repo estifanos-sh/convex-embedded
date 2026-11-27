@@ -1178,6 +1178,7 @@ impl PushLane {
             root: &root,
             runtime: &session.config.runtime,
             acked: self.acked,
+            low: Some(sequence::SAFE),
             held: Some(&bound),
             asked: Some(Vec::new()),
             records: Vec::new(),
@@ -1199,6 +1200,7 @@ impl PushLane {
                 (ready, cut, held)
             }
         };
+        let low = low(session, &ready, cut)?;
         self.remainder = cut;
         tick.push_attempted += ready.len();
         let asked = ready.iter().filter(|ready| ready.asked).count();
@@ -1211,6 +1213,7 @@ impl PushLane {
             root: &root,
             runtime: &session.config.runtime,
             acked: self.acked,
+            low,
             held: member.as_ref(),
             asked: (asked > 0).then(|| Ready::entries(&ready, true)),
             records: Ready::entries(&ready, false),
@@ -1533,6 +1536,24 @@ fn held_verdicts(envelope: &PushEnvelope, answer: &RecordAnswer) -> Vec<Verdict>
             (None, None) => Verdict::Applied,
         })
         .collect()
+}
+
+/// docs/spec/fields/conflicts.yaml, Front: the low a call of `ready` states, one less than the
+/// least stamp among the frames it carries not yet admitted, the clock when it carries none and
+/// none is queued behind it; none for a store with no session, or a cut call framing nothing.
+fn low(session: &Session, ready: &[Ready], cut: bool) -> RemoteResult<Option<u64>> {
+    let least = ready
+        .iter()
+        .filter(|ready| !ready.asked)
+        .flat_map(|ready| ready.envelope.held.iter())
+        .map(|entry| entry.stamp)
+        .filter(|stamp| (1..sequence::SAFE).contains(stamp))
+        .min();
+    Ok(match least {
+        Some(least) => Some(least.saturating_sub(1)),
+        None if cut => None,
+        None => session.store.read(|store| Ok(store.session().stamp()?))?,
+    })
 }
 
 /// The held member `call` carries: its writer, and the placed authors' writers whose indexes its

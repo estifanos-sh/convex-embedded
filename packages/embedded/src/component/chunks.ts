@@ -27,6 +27,7 @@ import { Capabilities } from "./sequenced/capabilities";
 import { Replicas } from "./sequenced/replicas";
 import { Stamp } from "./stamp";
 import type { Holding } from "../../../../docs/spec/fields/log.yaml";
+import type { Front } from "../../../../docs/spec/fields/conflicts.yaml";
 import type { Indexed, Released } from "../../../../docs/spec/sync/peers.yaml";
 
 const rowValidator = v.object({
@@ -331,6 +332,23 @@ export const hosted = mutation({
       { ...args, kind: ensureKind(args.kind) },
       snap,
     );
+  },
+});
+
+/** {@link Front}: the greatest low each writer stated, 0 for none, which a fold reads stale. */
+export const lows = internalQuery({
+  args: { writers: v.array(v.string()) },
+  returns: v.array(v.number()),
+  handler: async (ctx, args): Promise<number[]> => {
+    const lows: number[] = [];
+    for (const writer of args.writers) {
+      const admission = await ctx.db
+        .query("admissions")
+        .withIndex("by_writer", (q) => q.eq("writer", writer))
+        .unique();
+      lows.push(admission?.low ?? 0);
+    }
+    return lows;
   },
 });
 
