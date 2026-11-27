@@ -5,7 +5,7 @@ use crate::held::record::{Dot, Mutation, Place};
 use crate::held::session;
 use crate::held::view::lost;
 use sequence::Writer;
-use sequence::chunk::fold::{Doc as Read, Edited};
+use sequence::chunk::fold::{Content, Doc as Read, Edited};
 use sequence::chunk::rank::{CHAIN, PRINCIPAL};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
@@ -293,7 +293,10 @@ impl Containers {
     /// docs/spec/sync/peers.yaml, Released: member `author`'s pushes are decided through record
     /// `through`, none where none is, so a frame of one at or below it places no more, and each
     /// record of it held out past it enters the view, for no chunks this device holds can carry
-    /// it. One at or below it stays out until its status releases it.
+    /// it. One at or below it stays out until its status releases it. Held out, it entered no
+    /// fold of the records ranked above it, and those that read what it reads folded without it:
+    /// a delete of a char it inserts struck nothing there. They fold again with it from the head,
+    /// in rank order, so the view is the fold of every pending record in rank order (Placed).
     pub fn decide(&mut self, author: u32, through: Option<u64>) -> Result<(), StorageError> {
         let at = self.decided.entry(author).or_insert(through);
         *at = (*at).max(through);
@@ -320,8 +323,31 @@ impl Containers {
             self.sequence += 1;
             record.sequence = self.sequence;
             self.enter(dot, record)?;
+            if self.overtaken(dot) {
+                self.folds.items.tighten.insert(dot);
+            }
         }
-        Ok(())
+        self.fresh()
+    }
+
+    /// Whether a pending record ranked above `dot` read a text chunk `dot`'s fold read: a strike
+    /// of a char not yet inserted keeps nothing the insert meets. A list's or a tree's entries
+    /// are [`Self::crossed`]'s.
+    fn overtaken(&self, dot: Dot) -> bool {
+        let rank = self.rank_of(dot);
+        self.readers
+            .reads(dot)
+            .into_iter()
+            .flatten()
+            .filter(|(at, doc)| {
+                matches!(doc, Read::Chunk(_))
+                    && matches!(self.contents.get(*at), Some(Content::Text | Content::Marks))
+            })
+            .any(|read| {
+                self.readers
+                    .above(read, rank, None)
+                    .any(|reader| reader != dot)
+            })
     }
 
     /// docs/spec/sync/peers.yaml, Placed: `record` folded over the view as it arrives: its framed

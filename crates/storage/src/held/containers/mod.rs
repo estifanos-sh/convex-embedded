@@ -392,7 +392,7 @@ pub struct Folds {
     pub chunks: u64,
     pub whole: u64,
     /// Records a question whether one stands folded again, for reading every part of a re-cut
-    /// chunk, or a crossing placement, or a first send's chain.
+    /// chunk, or a crossing placement, or a released one, or a first send's chain.
     pub tightened: u64,
     /// Entries a closure's records read that no pending record writes, left as the view holds
     /// them (flat-tree.md §4.3).
