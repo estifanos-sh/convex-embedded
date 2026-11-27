@@ -821,12 +821,14 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               ordinal: number;
               table: string;
             }>;
+            low?: number;
             minted: number;
             outcome: "merge" | "head" | "none" | "rejected" | "limitExceeded";
             rendering: boolean;
             root: string;
             rows: Array<ArrayBuffer>;
             seq: number;
+            stamp?: number;
             writer: ArrayBuffer;
           }>;
           tails: Array<{
@@ -1042,9 +1044,11 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             verdict: "applied" | "replaced" | "refused";
           }>;
           identity?: string;
+          low?: number;
           minted: number;
           root: string;
           rows: Array<ArrayBuffer>;
+          stamp?: number;
           writer: ArrayBuffer;
         },
         {
