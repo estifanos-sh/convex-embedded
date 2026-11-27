@@ -6264,7 +6264,9 @@ impl Bench {
         self.keys.left(Ok(()));
     }
 
-    /// The audience row `row`'s log as the keys hold it: each entry's bytes, in order.
+    /// The audience row `row`'s log as the keys hold it, its verified prefix: each entry's bytes,
+    /// in order. An entry a split left past the verified tip is not held
+    /// (docs/spec/sync/keys.yaml, Held, Split).
     #[must_use]
     pub fn log(&self, audience: (&str, &str)) -> Vec<Vec<u8>> {
         let name = (audience.0.to_owned(), audience.1.to_owned());
@@ -6272,9 +6274,11 @@ impl Bench {
             .audiences
             .get(&name)
             .map_or_else(Vec::new, |held| {
+                let verified = held.ring.log.as_ref().map_or_default(Log::length);
                 held.ring
                     .stored
                     .iter()
+                    .take(usize::try_from(verified).unwrap_or(usize::MAX))
                     .map(|entry| entry.bytes.clone())
                     .collect()
             })

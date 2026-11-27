@@ -693,10 +693,7 @@ fn team(seed: Digest, members: usize, writers: usize, notes: usize) -> Result<Si
     let device = &reader.devices[1];
     let mut read = Count::default();
     let mut held = Holdings::default();
-    for account in [reader, &accounts[0]]
-        .into_iter()
-        .chain(accounts[1..writers].iter())
-    {
+    for account in &accounts {
         let log = Log::verify(&account.log, &held)?;
         read.verifies(account.log.len());
         held.accounts.insert(*log.root(), log);
