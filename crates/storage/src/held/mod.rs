@@ -45,7 +45,7 @@ pub use record::{
 };
 pub use saved::{Kept, Saved};
 pub use session::reindexed;
-pub use view::{Cell, Count, Handle, Keyed, Piece, State, View};
+pub use view::{Cell, Count, Handle, Keyed, Piece, Slice, State, View};
 
 use crate::error::StorageError;
 use view::{inc_of, lost};
@@ -245,6 +245,7 @@ impl Chars {
     /// the cell before them, that no pushed mutation carries.
     pub fn insert(&mut self, at: u64, text: &str) -> Result<i64, StorageError> {
         let mut record = self.commit(0, Mutation::default());
+        record.inserts.reserve_exact(1);
         let counter = record.counter;
         self.put(&mut record, at, text)?;
         self.records.insert(counter, record);

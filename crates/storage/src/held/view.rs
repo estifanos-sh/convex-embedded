@@ -49,6 +49,89 @@ pub enum State {
     Gap,
 }
 
+/// A piece's chars: its own until it is cut, then a byte range of the text its pieces share, so a
+/// cut copies neither side. A join that is not one shared range is owned again, so a piece that
+/// grows by joins grows its own buffer rather than copying itself at each.
+#[derive(Clone, Debug)]
+pub enum Slice {
+    Own(String),
+    Shared {
+        text: Rc<String>,
+        from: u32,
+        to: u32,
+    },
+}
+
+impl Default for Slice {
+    fn default() -> Self {
+        Self::Own(String::new())
+    }
+}
+
+impl From<&str> for Slice {
+    fn from(text: &str) -> Self {
+        Self::Own(text.to_owned())
+    }
+}
+
+impl std::ops::Deref for Slice {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        match self {
+            Self::Own(text) => text,
+            Self::Shared { text, from, to } => {
+                text.get(*from as usize..*to as usize).unwrap_or_default()
+            }
+        }
+    }
+}
+
+impl Slice {
+    /// Cuts it before scalar `at`, answering the rest.
+    fn split(&mut self, at: usize) -> Self {
+        let cut = byte(self, at);
+        let (text, from, to) = match std::mem::take(self) {
+            Self::Own(own) => {
+                let to = u32::try_from(own.len()).unwrap_or(u32::MAX);
+                (Rc::new(own), 0, to)
+            }
+            Self::Shared { text, from, to } => (text, from, to),
+        };
+        let cut = from.saturating_add(u32::try_from(cut).unwrap_or(u32::MAX));
+        *self = Self::Shared {
+            text: Rc::clone(&text),
+            from,
+            to: cut,
+        };
+        Self::Shared {
+            text,
+            from: cut,
+            to,
+        }
+    }
+
+    fn join(&mut self, next: &Self) {
+        match (&mut *self, next) {
+            (Self::Own(own), _) => own.push_str(next),
+            (
+                Self::Shared { text, to, .. },
+                Self::Shared {
+                    text: after,
+                    from,
+                    to: end,
+                },
+            ) if Rc::ptr_eq(text, after) && to == from => *to = *end,
+            (Self::Shared { .. }, _) => {
+                let mut own = String::with_capacity(self.len() + next.len());
+                own.push_str(self);
+                own.push_str(next);
+                *self = Self::Own(own);
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Piece {
     pub first: Handle,
@@ -57,7 +140,7 @@ pub struct Piece {
     pub hidden: u32,
     pub state: State,
     pub cell: Cell,
-    pub text: String,
+    pub text: Slice,
 }
 
 impl Piece {
@@ -118,17 +201,8 @@ impl Unit for Piece {
             .then(|| key - self.first)
     }
 
-    /// Copies the shorter side: a run changed a cell at a time from its front moves its rest in
-    /// place rather than allocating it again for each cell.
     fn split(&mut self, at: u32) -> Self {
-        let cut = byte(&self.text, at as usize);
-        let text = if cut * 2 <= self.text.len() {
-            let head = self.text.get(..cut).unwrap_or_default().to_owned();
-            self.text.drain(..cut);
-            std::mem::replace(&mut self.text, head)
-        } else {
-            self.text.split_off(cut)
-        };
+        let text = self.text.split(at as usize);
         let tail = Self {
             first: self.first + at,
             len: self.len - at,
@@ -150,7 +224,7 @@ impl Unit for Piece {
 
     fn absorb(&mut self, next: &Self) {
         self.len += next.len;
-        self.text.push_str(&next.text);
+        self.text.join(&next.text);
     }
 
     fn sum(&self) -> Count {
@@ -382,7 +456,7 @@ impl View {
                     self.change(start, n, &mut |piece| {
                         piece.state = State::Head;
                         let from = (piece.first - start) as usize;
-                        scalars(chars, from, piece.len as usize).clone_into(&mut piece.text);
+                        piece.text = Slice::from(scalars(chars, from, piece.len as usize));
                     })?;
                 }
                 cells.push((start, u32::try_from(n).map_err(|_| lost("length"))?));
@@ -416,11 +490,7 @@ impl View {
                         run: Run::clone(&rest.run),
                         off: rest.off,
                     },
-                    text: rest
-                        .text
-                        .get(..byte(&rest.text, n))
-                        .unwrap_or_default()
-                        .to_owned(),
+                    text: Slice::from(rest.text.get(..byte(&rest.text, n)).unwrap_or_default()),
                 },
             );
             done += n;
@@ -477,7 +547,7 @@ impl View {
                 hidden: 0,
                 state: State::Own,
                 cell: Cell::Local { record, index },
-                text: text.to_owned(),
+                text: Slice::from(text),
             },
         );
         first

@@ -144,7 +144,7 @@ impl Chars {
                 continue;
             };
             let inc = inc_of(run)?;
-            let seg = Seg::new(Run::clone(run), *off, piece.text.clone());
+            let seg = Seg::new(Run::clone(run), *off, String::from(&*piece.text));
             match chunks.last_mut() {
                 Some(chunk) if chunk.inc == inc => chunk.text.segs.push(seg),
                 _ => chunks.push(Chunk::new(inc, Text::new(vec![seg]))),
