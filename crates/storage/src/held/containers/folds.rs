@@ -9,7 +9,6 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use sequence::chunk::fold::{Content, Doc as Read, Fold, Folded};
 use sequence::chunk::items::ItemId;
 use sequence::chunk::key::Inc;
-use sequence::chunk::rank::Rank as Framed;
 use sequence::chunk::text::Seg;
 use std::collections::BTreeSet;
 
@@ -48,19 +47,16 @@ impl Containers {
         let own = self.own_index();
         for (at, head) in self.head.iter().enumerate() {
             let address = self.addresses.get(at).ok_or_else(|| lost("container"))?;
-            let edits: Vec<(Dot, Option<Framed>, &[sequence::chunk::op::Op])> = records
-                .iter()
-                .flat_map(|record| {
-                    let rank = self.framing(record);
+            let edits = || {
+                records.iter().flat_map(|record| {
                     record
                         .edits
                         .iter()
-                        .map(move |edited| (record.dot(), rank, edited))
+                        .filter(|edited| edited.address == *address)
+                        .map(|edited| (*record, edited.ops.as_slice()))
                 })
-                .filter(|(_, _, edited)| edited.address == *address)
-                .map(|(dot, rank, edited)| (dot, rank, edited.ops.as_slice()))
-                .collect();
-            if edits.is_empty() {
+            };
+            if edits().next().is_none() {
                 continue;
             }
             let docs = over.get_mut(at).ok_or_else(|| lost("container"))?;
@@ -108,13 +104,13 @@ impl Containers {
                 Content::Keyed => fold.keyed(directory, kind),
                 Content::Text | Content::Marks => fold,
             };
-            for (dot, rank, ops) in &edits {
-                fold.ranked(*rank);
+            for (record, ops) in edits() {
+                fold.ranked(self.framing(record));
                 let refused = fold.record(ops, &[own]).map_err(crate::fields::engine)?;
                 if let Some(refused) = refused {
                     refusal.get_or_insert_with(|| crate::fields::engine(refused));
                 }
-                traced.add(*dot, at, &mut fold);
+                traced.add(record.dot(), at, &mut fold);
             }
             traced.names = fold.take_names();
             let mut never = Inc::MAX;

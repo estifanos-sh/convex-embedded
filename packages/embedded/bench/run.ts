@@ -10,6 +10,7 @@ import { basename, dirname, join, relative, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { parseArgs } from "node:util";
 
+import type { Paged } from "../../../docs/spec/fields/log.yaml";
 import type { Cost as Linear } from "../../../docs/spec/principles.yaml";
 import { Backend } from "../../../tools/backend.ts";
 import { Cloud } from "./runner/cloud.ts";
@@ -957,9 +958,8 @@ const heldCosts = [
   ["changed/landed", "changed", "landings", 1],
   ["resets/landed", "resets", "landings", 1],
   ["chunks/landed", "chunks", "landings", 1],
-  ["walked/chunk", "walked", "chunks", 2],
+  ["walked/decoded KB", "walked", "decoded", 1 / 1024],
   ["sharing/read", "sharing", "reads", 1],
-  ["decoded bytes/landed", "decoded", "landings", 1],
   ["folds/landed", "records", "landings", 1],
   ["rebuilt/landed", "rebuilt", "landings", 1],
   ["tightened/landed", "tightened", "landings", 1],
@@ -970,12 +970,22 @@ const heldCosts = [
   ["blocks allocated/placement", "placedBlocks", "placements", 1],
 ] as const;
 
-/** What a placement may allocate, 1.6x its floor (`arch/research-1126/floors.md`, H1 and H2: about
- * 700 bytes in about 10 blocks); the trace's placements run through the whole session, so the
- * bound holds at n and at 10n. */
-const placedCeilings = [
-  ["H2 bytes allocated/placement", "placedBytes", 1120],
-  ["H1 blocks allocated/placement", "placedBlocks", 16],
+/** The deployment's chunk bound, `BOUND.bytes` in `packages/embedded/src/component/chunked/container.ts`:
+ * a landing's chunks fill toward it between n and 10n, so what a landing walks and decodes grows
+ * with them until they split ({@link Paged}). */
+const chunkBytes = 4096;
+
+/** The held costs bounded at n and at 10n alike, per record: what a placement may allocate, 1.6x
+ * its floor (`arch/research-1126/floors.md`, H1 and H2: about 700 bytes in about 10 blocks), the
+ * trace's placements running through the whole session; and what a landing walks and decodes,
+ * which grows only as its chunks fill, bounded by what a full chunk holds (an item encodes to a
+ * byte at least) and by two full chunks a landing (H5), while `walked/decoded KB` holds the walk
+ * linear in the bytes decoded. */
+const heldCeilings = [
+  ["H2 bytes allocated/placement", "placedBytes", "placements", 1, 1120],
+  ["H1 blocks allocated/placement", "placedBlocks", "placements", 1, 16],
+  ["walked/chunk", "walked", "chunks", 2, chunkBytes],
+  ["decoded bytes/landed", "decoded", "landings", 1, 2 * chunkBytes],
 ] as const;
 
 /** The held counters that are wrong at any count: a view or a tree's index entry apart from a
@@ -1012,14 +1022,15 @@ const costGates = (
         );
       return { ...gate, gate: counter, unit: "count", at, atM, bound: "0", pass };
     });
-    const ceilings = placedCeilings.map(([name, counter, ceiling]) => {
-      const [at, atM] = [per(a, counter, "placements", 1), per(b, counter, "placements", 1)];
+    const ceilings = heldCeilings.map(([name, counter, records, each, ceiling]) => {
+      const [at, atM] = [per(a, counter, records, each), per(b, counter, records, each)];
       const pass = at <= ceiling && atM <= ceiling;
       if (!pass)
         red.push(
           `held trace ${field} ${name}: ${atM} at ${10 * n}, ${at} at ${n}, over ${ceiling}`,
         );
-      return { ...gate, gate: name, unit: "per placement", at, atM, bound: `<= ${ceiling}`, pass };
+      const unit = records === "placements" ? "per placement" : "per record";
+      return { ...gate, gate: name, unit, at, atM, bound: `<= ${ceiling}`, pass };
     });
     return [...costs, ...ceilings, ...wrongs];
   });
