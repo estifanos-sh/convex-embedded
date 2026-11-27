@@ -201,7 +201,7 @@ impl Container {
     fn fold(&mut self, rows: &[&Row]) -> Out<()> {
         let maps = Maps::default();
         let mut fold = Fold::new(Content::Keyed, Router::default(), &maps, &mut self.store)
-            .keyed(self.directory.clone(), self.kind.clone());
+            .keyed(self.directory.clone(), &self.kind);
         for row in rows {
             for op in &row.ops {
                 self.ops += 1;

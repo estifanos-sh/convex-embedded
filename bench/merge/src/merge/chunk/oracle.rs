@@ -399,7 +399,7 @@ impl Container {
     fn fold(&mut self, rank: Option<Rank>, ops: &[Op]) -> Out<()> {
         let maps = Maps::default();
         let mut fold = Fold::new(Content::Keyed, Router::default(), &maps, &mut self.store)
-            .keyed(self.directory.clone(), self.kind.clone());
+            .keyed(self.directory.clone(), &self.kind);
         fold.ranked(rank);
         if let Some(refused) = fold.record(ops, &[0]).map_err(fault)? {
             return Err(fault(refused));

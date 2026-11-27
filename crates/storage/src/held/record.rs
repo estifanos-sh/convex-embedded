@@ -27,6 +27,57 @@ pub struct Insert {
     pub handle: Handle,
 }
 
+/// A record's inserts: a keystroke's one held in the record itself, as a short slice of text is
+/// (`Slice::Inline`), more than one in a vector of their own.
+#[derive(Clone, Debug)]
+pub enum Inserts {
+    Few(Option<Insert>),
+    Many(Vec<Insert>),
+}
+
+impl Inserts {
+    pub fn push(&mut self, insert: Insert) {
+        match self {
+            Self::Few(few @ None) => *few = Some(insert),
+            Self::Few(Some(first)) => *self = Self::Many(vec![first.clone(), insert]),
+            Self::Many(many) => many.push(insert),
+        }
+    }
+
+    #[must_use]
+    pub fn as_slice(&self) -> &[Insert] {
+        match self {
+            Self::Few(few) => few.as_slice(),
+            Self::Many(many) => many,
+        }
+    }
+
+    pub fn iter(&self) -> std::slice::Iter<'_, Insert> {
+        self.as_slice().iter()
+    }
+
+    pub fn iter_mut(&mut self) -> std::slice::IterMut<'_, Insert> {
+        match self {
+            Self::Few(few) => few.as_mut_slice().iter_mut(),
+            Self::Many(many) => many.iter_mut(),
+        }
+    }
+
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.as_slice().len()
+    }
+}
+
+impl<'a> IntoIterator for &'a Inserts {
+    type Item = &'a Insert;
+    type IntoIter = std::slice::Iter<'a, Insert>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
 /// Consecutive cells a delete names: keys of one run, or local chars of one record.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Target {
@@ -142,7 +193,7 @@ pub struct Record {
     /// The client whose call authored it, and the landing sequence its local commit took.
     pub client: u32,
     pub sequence: u64,
-    pub inserts: Vec<Insert>,
+    pub inserts: Inserts,
     pub deletes: Vec<Delete>,
     pub phase: Phase,
     pub pushed: Option<Box<Pushed>>,
@@ -155,7 +206,7 @@ impl Record {
             counter,
             client: 0,
             sequence: 0,
-            inserts: Vec::new(),
+            inserts: Inserts::Few(None),
             deletes: Vec::new(),
             phase: Phase::Local,
             pushed: (mutation != Mutation::default()).then(|| {

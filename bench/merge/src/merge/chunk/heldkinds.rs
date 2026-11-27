@@ -149,7 +149,7 @@ impl Hosted {
             let mut fold = Fold::new(*content, router, &maps, &mut reader);
             fold = match content {
                 Content::List | Content::Tree => fold.indexed(index),
-                Content::Keyed => fold.keyed(directory, kind.clone()),
+                Content::Keyed => fold.keyed(directory, kind),
                 Content::Text | Content::Marks => fold,
             };
             for (writer, rank, edited) in ops {

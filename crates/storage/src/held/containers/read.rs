@@ -24,14 +24,23 @@ use super::{Containers, Docs, Draft, Traces, merge};
 impl Containers {
     /// The documents each record's fold read, kept beside it.
     pub(super) fn note(&mut self, traced: &Traces) {
-        for &(dot, at, doc) in &traced.docs {
-            if let Some(reading) = Reading::decode(&doc) {
-                self.note_reading(dot, at, reading);
+        for run in traced.docs.chunk_by(|a, b| a.0 == b.0) {
+            let Some(&(dot, _, _)) = run.first() else {
                 continue;
-            }
+            };
+            let reads = run
+                .iter()
+                .filter(|(_, _, doc)| Reading::decode(doc).is_none())
+                .count();
             let rank = self.rank_of(dot);
             let placed = self.placed_at(dot);
-            self.readers.note(rank, dot, (at, doc), placed);
+            self.readers.reserve(rank, dot, reads);
+            for &(_, at, doc) in run {
+                match Reading::decode(&doc) {
+                    Some(reading) => self.note_reading(dot, at, reading),
+                    None => self.readers.note(rank, dot, (at, doc), placed),
+                }
+            }
         }
         for (dot, at, name, touch) in traced.each() {
             if let Some(rank) = self.pending(dot).map(|record| self.rank(record)) {

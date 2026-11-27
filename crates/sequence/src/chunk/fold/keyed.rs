@@ -34,7 +34,7 @@ impl Fold<'_> {
         let Op::Keyed { path, edit } = op else {
             return Err(unkinded(self.content));
         };
-        let plan = plan(&self.kind, path, edit)?;
+        let plan = plan(self.kind, path, edit)?;
         let rank = self.rank.map(|rank| rank.at(self.op));
         let mut docs = Touched::default();
         let admitted = match &rank {

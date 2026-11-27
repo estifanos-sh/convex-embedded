@@ -61,7 +61,7 @@ impl Containers {
             }
             let docs = over.get_mut(at).ok_or_else(|| lost("container"))?;
             let content = *self.contents.get(at).ok_or_else(|| lost("container"))?;
-            let kind = self.kinds.get(at).ok_or_else(|| lost("container"))?.clone();
+            let kind = self.kinds.get(at).ok_or_else(|| lost("container"))?;
             let under = ground.get(at);
             let router = if docs.router.entries().is_empty() && content != Content::Keyed {
                 under

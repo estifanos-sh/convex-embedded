@@ -432,6 +432,8 @@ pub struct Folded {
     pub met: usize,
 }
 
+static CELL: Kind = Kind::Cell;
+
 pub struct Fold<'a> {
     content: Content,
     router: Router,
@@ -459,7 +461,7 @@ pub struct Fold<'a> {
     path: Vec<ItemId>,
     /// A keyed container's kind, its directory, the chunks the fold read in the order it read them
     /// and those an op changed.
-    kind: Kind,
+    kind: &'a Kind,
     directory: Directory,
     slots: FxHashMap<Inc, Slots>,
     filed: Vec<Inc>,
@@ -511,7 +513,7 @@ impl<'a> Fold<'a> {
             climbed: 0,
             owned: FxHashSet::default(),
             path: Vec::new(),
-            kind: Kind::Cell,
+            kind: &CELL,
             directory: Directory::default(),
             slots: FxHashMap::default(),
             filed: Vec::new(),
@@ -537,7 +539,7 @@ impl<'a> Fold<'a> {
 
     /// The fold of a keyed container of `kind`, finding its entries through `directory`.
     #[must_use]
-    pub fn keyed(mut self, directory: Directory, kind: Kind) -> Self {
+    pub fn keyed(mut self, directory: Directory, kind: &'a Kind) -> Self {
         self.directory = directory;
         self.kind = kind;
         self

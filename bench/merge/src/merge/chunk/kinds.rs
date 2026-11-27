@@ -300,7 +300,7 @@ impl Container {
         };
         let mut fold = Fold::new(self.content, router, &self.maps, &mut self.store)
             .indexed(self.index.clone())
-            .keyed(self.directory.clone(), self.kind.clone());
+            .keyed(self.directory.clone(), &self.kind);
         let mut refused = 0;
         let mut last = None;
         for (own, ops) in records {

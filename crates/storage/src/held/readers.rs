@@ -78,13 +78,25 @@ impl Readers {
             .take_while(move |(of, _, _)| *of == at)
     }
 
+    /// Room for `reads` more reads of record `dot`, ranked `rank` when it read nothing yet, so its
+    /// reads take one exact allocation.
+    pub(super) fn reserve(&mut self, rank: Rank, dot: Dot, reads: usize) {
+        if reads > 0 {
+            self.held
+                .entry(dot)
+                .or_insert_with(|| (rank, Vec::new()))
+                .1
+                .reserve_exact(reads);
+        }
+    }
+
     /// Record `dot`, ranked `rank`, read `doc`; `placed` is the sequence of a record another
     /// member's frame placed.
     pub(super) fn note(&mut self, rank: Rank, dot: Dot, doc: Read, placed: Option<u64>) {
         let at = key(&doc);
         self.held
             .entry(dot)
-            .or_insert((rank, Vec::new()))
+            .or_insert_with(|| (rank, Vec::new()))
             .1
             .push(doc);
         self.docs.insert((at, rank, dot));
