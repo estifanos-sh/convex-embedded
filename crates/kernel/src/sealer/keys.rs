@@ -57,6 +57,23 @@ struct Holdings {
     stopped: BTreeSet<Digest>,
 }
 
+impl Holdings {
+    /// docs/spec/sync/keys.yaml, Anchored: the account log `root`'s entries past its first `from`,
+    /// each a tip an anchor may name, and the devices it holds, whichever path verified the log.
+    fn index(&mut self, root: &Digest, from: u64) {
+        let Some(log) = self.accounts.get(root) else {
+            return;
+        };
+        let from = usize::try_from(from).unwrap_or(usize::MAX);
+        for tip in log.digests().get(from..).into_iter().flatten() {
+            self.tips.insert(*tip, *root);
+        }
+        for device in log.devices() {
+            self.devices.entry(*device).or_default().insert(*root);
+        }
+    }
+}
+
 impl Held for Holdings {
     fn account(&self, root: &Digest) -> Option<&Log> {
         self.accounts.get(root)
@@ -1160,19 +1177,7 @@ impl Keys {
             if refused {
                 self.holdings.stopped.insert(*root);
             }
-            if let Some(log) = self.holdings.accounts.get(root) {
-                let from = usize::try_from(indexed).unwrap_or(usize::MAX);
-                for tip in log.digests().get(from..).into_iter().flatten() {
-                    self.holdings.tips.insert(*tip, *root);
-                }
-                for device in log.devices() {
-                    self.holdings
-                        .devices
-                        .entry(*device)
-                        .or_default()
-                        .insert(*root);
-                }
-            }
+            self.holdings.index(root, indexed);
             let length = self.holdings.accounts.get(root).map_or_default(Log::length);
             if let Some(ring) = self.rings.get_mut(root) {
                 if refused {
@@ -3207,6 +3212,7 @@ impl Keys {
                 self.holdings
                     .accounts
                     .insert(root, Log::verify(&ring.entries, &Holdings::default())?);
+                self.holdings.index(&root, 0);
                 ring.kept = ring.stored.len();
                 self.rings.insert(root, ring);
                 self.logs.entry(self.user.clone()).or_default().insert(root);

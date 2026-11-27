@@ -374,7 +374,7 @@ export class SealedCheck {
     stage = "create";
     let own: unknown;
     const created = await measure(async () => {
-      own = await a.device.mutation(create, { run });
+      own = await bounded(a.device.mutation(create, { run }));
       await bounded(a.device.idle());
     });
     const vault =
@@ -387,7 +387,7 @@ export class SealedCheck {
     // waits on the device for those answers while online, and reaches the deployment sealed.
     let early = "";
     const unsealed = await measure(async () => {
-      const fresh = text(await a.device.mutation(create, { run: `${run}-early` })) ?? "";
+      const fresh = text(await bounded(a.device.mutation(create, { run: `${run}-early` }))) ?? "";
       try {
         await bounded(
           a.device.mutation(write, { vault: fresh, n: 0, pay: { owner: a.user, salary: 1 } }),
@@ -427,7 +427,7 @@ export class SealedCheck {
     let unheld = "";
     const refusedAdd = await measure(async () => {
       try {
-        await a.device.mutation(add, { vault: text(own) ?? vault, user: b.user });
+        await bounded(a.device.mutation(add, { vault: text(own) ?? vault, user: b.user }));
         unheld = "added";
       } catch (error) {
         unheld = code(error);
@@ -469,7 +469,7 @@ export class SealedCheck {
     );
     await holding;
     const added = await measure(async () => {
-      await a.device.mutation(add, { vault: text(own) ?? vault, user: b.user });
+      await bounded(a.device.mutation(add, { vault: text(own) ?? vault, user: b.user }));
       await bounded(a.device.idle());
       await landed(vault, b);
     });
@@ -524,7 +524,7 @@ export class SealedCheck {
     // A write to the membership row the deployment filed is no insert: it adds nobody
     // (docs/spec/sync/keys.yaml, Added).
     const touchedUsage = await measure(async () => {
-      await a.device.mutation(touch, { member: forgedRow });
+      await bounded(a.device.mutation(touch, { member: forgedRow }));
       await bounded(a.device.idle());
     });
     const touched = { appends: appends(touchedUsage), adds: await addsOf(vault, c.user) };
@@ -542,7 +542,7 @@ export class SealedCheck {
     let unread = "";
     await measure(async () => {
       try {
-        await a.device.mutation(addAfterRead, { vault, user: d.user, other });
+        await bounded(a.device.mutation(addAfterRead, { vault, user: d.user, other }));
         unread = "added";
       } catch (error) {
         unread = code(error);
@@ -604,7 +604,7 @@ export class SealedCheck {
     let unheldRemove = "";
     const forwardedUsage = await measure(async () => {
       try {
-        await a.device.mutation(remove, { vault, user: d.user });
+        await bounded(a.device.mutation(remove, { vault, user: d.user }));
         unheldRemove = "removed";
       } catch (error) {
         unheldRemove = code(error);
@@ -644,7 +644,7 @@ export class SealedCheck {
     );
     const keyed = await keyOf(vault, a);
     const removedUsage = await measure(async () => {
-      await a.device.mutation(remove, { vault, user: d.user });
+      await bounded(a.device.mutation(remove, { vault, user: d.user }));
       await bounded(a.device.idle());
       await landed(vault, a, keyed);
     });
@@ -661,11 +661,13 @@ export class SealedCheck {
       salary: 1000 + n,
     }));
     const sealed = await measure(async () => {
-      for (const [n, pay] of pays.entries()) await a.device.mutation(write, { vault, n, pay });
+      for (const [n, pay] of pays.entries())
+        await bounded(a.device.mutation(write, { vault, n, pay }));
       await bounded(a.device.idle());
     });
     const plain = await measure(async () => {
-      for (const [n, pay] of pays.entries()) await a.device.mutation(ledger, { vault, n, pay });
+      for (const [n, pay] of pays.entries())
+        await bounded(a.device.mutation(ledger, { vault, n, pay }));
       await bounded(a.device.idle());
     });
 
@@ -748,9 +750,10 @@ export class SealedCheck {
     const fileType = "application/x-sealed-check";
     let fileId = "";
     const filed = await measure(async () => {
-      const posted = text(await a.device.mutation(uploadUrl, {})) ?? verdict.fail("no upload URL");
+      const posted =
+        text(await bounded(a.device.mutation(uploadUrl, {}))) ?? verdict.fail("no upload URL");
       fileId = (await a.device.upload(posted, new Blob([plaintext], { type: fileType }))).storageId;
-      await a.device.mutation(attach, { vault, n: 0, file: fileId });
+      await bounded(a.device.mutation(attach, { vault, n: 0, file: fileId }));
       await bounded(a.device.idle());
     });
     const uploaded = await bounded(
@@ -866,7 +869,7 @@ export class SealedCheck {
     await bounded(b.device.idle());
     const inviteeUsage = await measure(async () => {
       try {
-        await b.device.mutation(write, { vault, n: scale, pay: guest });
+        await bounded(b.device.mutation(write, { vault, n: scale, pay: guest }));
         invitee = "written";
       } catch (error) {
         invitee = code(error);

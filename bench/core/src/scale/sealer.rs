@@ -1852,8 +1852,10 @@ impl Filed {
 /// The `Root` entries naming the audience a creator's device appended for the vault its own push
 /// inserted with its first membership, its account rooted in the same session, once that push
 /// settled, no page holding the rows, and `find` answered the vault unrooted
-/// (docs/spec/sync/keys.yaml, Added, Trusted).
-fn created(seed: Digest, dir: &Path) -> Result<u64, String> {
+/// (docs/spec/sync/keys.yaml, Added, Trusted); and whether its online seal to that audience
+/// sealed at the end, each append answered `late` rounds after it was sent
+/// (docs/spec/fields/sealed.yaml, Pending; docs/spec/sync/keys.yaml, Anchored).
+fn created(seed: Digest, dir: &Path, late: usize) -> Result<(u64, u64), String> {
     let mut entropy = Entropy::new(seed);
     let owner = Account::new(&mut entropy, "owner").map_err(fail)?;
     let vault = crate::fixture::minted(TABLE, 0);
@@ -1867,6 +1869,7 @@ fn created(seed: Digest, dir: &Path) -> Result<u64, String> {
     let mut device = Sealing::load(&owner.seed, "owner", KeyringsHeld::default())?;
     let mut filed = Filed::default();
     let audience = format!("{TABLE}:{}", hosted.0);
+    let mut held: Vec<(usize, remote::KeyringAnswer)> = Vec::new();
     for round in 0..16 {
         if round == 1 {
             device.owe((TABLE, &vault), "owner", (MEMBERS, &row), false);
@@ -1874,10 +1877,11 @@ fn created(seed: Digest, dir: &Path) -> Result<u64, String> {
         device.turn(&store)?;
         let mut answers = Vec::new();
         for append in device.appends() {
-            answers.push(remote::KeyringAnswer::Appended {
+            let answer = remote::KeyringAnswer::Appended {
                 id: append.id,
                 result: filed.append(&append.args),
-            });
+            };
+            held.push((round + late, answer));
         }
         for (key, read) in device.reads() {
             if let Some(value) = filed.answer(&key, &read, "owner") {
@@ -1887,9 +1891,20 @@ fn created(seed: Digest, dir: &Path) -> Result<u64, String> {
                 });
             }
         }
-        device.answer(answers);
+        let (due, later): (Vec<_>, Vec<_>) = held.into_iter().partition(|(at, _)| *at <= round);
+        held = later;
+        let mut first: Vec<_> = due.into_iter().map(|(_, answer)| answer).collect();
+        first.extend(answers);
+        device.answer(first);
     }
-    Ok(u64::try_from(filed.names.get(&audience).map_or_default(Vec::len)).unwrap_or(u64::MAX))
+    let sealed = u64::from(
+        device
+            .seal_online((TABLE, &hosted.0), FIELD, b"sealed")
+            .is_ok(),
+    );
+    let roots =
+        u64::try_from(filed.names.get(&audience).map_or_default(Vec::len)).unwrap_or(u64::MAX);
+    Ok((roots, sealed))
 }
 
 /// A writer device of `account`, signed in as `user`, in an audience whose log the owner's store
@@ -2113,7 +2128,9 @@ fn handles(seed: Digest, n: usize) -> Result<(u64, u64), String> {
 fn restarts(lines: &mut Vec<String>) -> Result<bool, String> {
     let dir = std::env::temp_dir().join("device-harness");
     let crashed = crashed([12; 32], &dir)?;
-    let roots = created([13; 32], &dir)?;
+    let (roots, sealed) = created([13; 32], &dir, 0)?;
+    let (_, sealed_late) = created([13; 32], &dir, 1)?;
+    let (_, sealed_later) = created([13; 32], &dir, 2)?;
     let read = (handles([14; 32], 10)?, handles([15; 32], 100)?);
     let reread = read.0 == (2, 1) && read.1 == (2, 1);
     lines.push(super::gate(
@@ -2141,7 +2158,21 @@ fn restarts(lines: &mut Vec<String>) -> Result<bool, String> {
     lines.push(format!(
         "sealer: a creator's new audience: Root entries its device appended once its push settled, no page holding its rows, and find answered it unrooted {roots}"
     ));
+    lines.push(super::gate(
+        "sealer: a creator seals to its own new audience once its root's append is answered",
+        "sealed",
+        "values",
+        (0, 1),
+        (sealed, sealed_late),
+        "= 1, the append answered in its round and a round late",
+        sealed == 1 && sealed_late == 1,
+    ));
+    lines.push(format!(
+        "sealer: a creator's online seal to its own new audience, its account rooted in the same session: sealed {sealed} with the append answered in its round, {sealed_late} a round late, {sealed_later} two rounds late, after its log was read"
+    ));
     let held = roots == 1
+        && sealed == 1
+        && sealed_late == 1
         && reread
         && crashed.owed == 1
         && crashed.removes == 1
