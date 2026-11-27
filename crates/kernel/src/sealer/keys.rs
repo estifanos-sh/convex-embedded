@@ -458,7 +458,8 @@ struct Audience {
     /// deployment refused, which its next re-key signs again.
     staging: Option<Box<Staging>>,
     /// The handles a value named that a read of the records they prefix, asked after the value
-    /// was met, ended without a new one, and the handles such a read is held for.
+    /// was met, answered without a new one, so the value is Pending; and the handles a value
+    /// waits on, whose read is held until a record opens it.
     exhausted: BTreeSet<(u32, [u8; HANDLE])>,
     missing: BTreeMap<u32, BTreeSet<[u8; HANDLE]>>,
     /// A read of this keyring the deployment refused: what it waited on is not coming.
@@ -2527,10 +2528,10 @@ impl Keys {
             .flat_map(|records| records.range(lower..))
             .take_while(|(id, _)| id[..HANDLE] == handle)
         {
-            named = true;
             let Some(record) = sender_of(bytes) else {
                 continue;
             };
+            named = true;
             let Ok(key) = log.sender(
                 &self.holdings,
                 (&generation_key, &generation_holder),
@@ -2542,16 +2543,28 @@ impl Keys {
             self.counted.unwrapped += 1;
             if opens(&root, &key) {
                 held.senders.insert((at, handle), key);
+                if let Some(waiting) = held.missing.get_mut(&at) {
+                    waiting.remove(&handle);
+                    if waiting.is_empty() {
+                        held.missing.remove(&at);
+                    }
+                }
+                held.exhausted.remove(&(at, handle));
                 return Ok(());
             }
         }
-        // docs/spec/sync/keys.yaml, Sender: a handle no record names once a read of the records
-        // it prefixes, asked after it was met, ends without one is a forgery, never a wait.
-        if named || held.exhausted.contains(&(at, handle)) {
+        if named {
             return Err(Unopened::Forged);
         }
+        // docs/spec/sync/keys.yaml, Sender: a handle no record names waits, its read held, until
+        // a record arrives by the deployment or a link; once the read answered without one it is
+        // Pending, not loading.
         held.missing.entry(at).or_default().insert(handle);
-        Err(wait("sender record"))
+        Err(if held.exhausted.contains(&(at, handle)) {
+            Unopened::Pending("sender record")
+        } else {
+            wait("sender record")
+        })
     }
 
     /// Whether this device holds no opened key of its account: `None` when it holds one, else
@@ -5442,19 +5455,14 @@ impl Keys {
             });
             moved = true;
         }
-        let Some(waiting) = audience.missing.get_mut(&at) else {
+        let waiting = audience
+            .missing
+            .get(&at)
+            .is_some_and(|waiting| waiting.contains(&handle));
+        if !waiting || named {
             return moved;
-        };
-        if !waiting.remove(&handle) {
-            return moved;
         }
-        if waiting.is_empty() {
-            audience.missing.remove(&at);
-        }
-        if !named {
-            audience.exhausted.insert((at, handle));
-        }
-        true
+        audience.exhausted.insert((at, handle)) || moved
     }
 
     /// Keeps what was verified or signed since the last keep, in one commit.

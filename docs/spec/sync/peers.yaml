@@ -660,7 +660,9 @@ Sealed:
     A member's read opens it at delivery as it opens the deployment's copy, under the keyring its
     audience field's row roots, by the one open of fields/sealed.yaml, Delivered: a member
     holding the audience's generation and the author's sender record reads the plaintext, one
-    holding neither holds the envelope alone and its read is Pending's, and one whose log holds
+    holding neither holds the envelope alone and its read is Pending's, one holding the generation
+    and not yet the record waits for it, by this link or the deployment, whichever comes first
+    (sync/keys.yaml, Sender), and one whose log holds
     another entry at the generation's place refuses the value `EMBEDDED_SEALED` `forged`. A
     member's own sealed call seals before its handler runs (fields/sealed.yaml, Call), so its frame
     carries the envelope its record carries.

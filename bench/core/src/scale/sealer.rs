@@ -2036,7 +2036,7 @@ fn senders(device: &mut Sealing, filed: &[Value]) {
 /// What a reader that read a generation's sender records to its end for one writer's value did
 /// with two more writers' values, each record filed after the reader held the one before and the
 /// last under a lower sender id, in an audience of `n` members: the new writers' values it waited
-/// on and opened, and whether it still refused the first, whose record no read carried
+/// on and opened, and whether the first, whose record no read carried, still waits Pending
 /// (docs/spec/sync/keys.yaml, Sender).
 fn handles(seed: Digest, n: usize) -> Result<(u64, u64), String> {
     let mut entropy = Entropy::new(seed);
@@ -2102,7 +2102,7 @@ fn handles(seed: Digest, n: usize) -> Result<(u64, u64), String> {
     let refused = u64::from(
         reader
             .open_online((TABLE, "handles"), FIELD, &unrecorded)
-            .is_err_and(|error| error == "forged"),
+            .is_err_and(|error| error == "pending sender record"),
     );
 
     let mut opened = 0;
@@ -2124,6 +2124,97 @@ fn handles(seed: Digest, n: usize) -> Result<(u64, u64), String> {
     Ok((opened, refused))
 }
 
+/// What a reader did with a writer's value it met before the writer's sender record, in an
+/// audience of `n` members, in three orders of the record's arrival: the deployment's read,
+/// asked after the value was met, ending without it and then a link carrying it; that read
+/// ending without it and then the deployment filing it; and a link carrying it before any read
+/// ended. The opens refused forged while the record was still to come, and the values opened
+/// once it arrived (docs/spec/sync/keys.yaml, Sender; docs/spec/sync/peers.yaml, Sealed).
+fn arrived(seed: Digest, n: usize) -> Result<(u64, u64), String> {
+    let mut entropy = Entropy::new(seed);
+    let owner = Account::new(&mut entropy, "owner").map_err(fail)?;
+    let others: Vec<Account> = (0..n.max(1))
+        .map(|at| Account::new(&mut entropy, &format!("member{at}")))
+        .collect::<Result<_, _>>()
+        .map_err(fail)?;
+    let mut accounts: Vec<&Account> = vec![&owner];
+    accounts.extend(others.iter());
+    let mut held = KeyringsHeld::default();
+    for (at, each) in accounts.iter().enumerate() {
+        each.held(&mut entropy, at == 0, &mut held).map_err(fail)?;
+    }
+    let members: Vec<&Account> = others.iter().collect();
+    let (log, key) =
+        audience(&mut entropy, "arrived", &owner, &members, &mut held).map_err(fail)?;
+    let root = log
+        .first()
+        .ok_or("an audience with no root")?
+        .digest()
+        .map_err(fail)?;
+    let first = others.first().ok_or("an audience of no member")?;
+    let mut author = writer(
+        &mut entropy,
+        (first, "member0"),
+        &owner,
+        &accounts,
+        &held,
+        (root, &key),
+    )?;
+    let plain = Value::Null.encode();
+    let envelope = author.seal((TABLE, "arrived"), FIELD, &plain)?;
+    let record = records(&mut author);
+    let (mut forged, mut opened) = (0, 0);
+    for order in 0..3 {
+        let mut reader = Sealing::load(&owner.seed, "owner", copied(&held))?;
+        let met = reader.open_online((TABLE, "arrived"), FIELD, &envelope);
+        let read = reader
+            .reads()
+            .into_keys()
+            .find(|key| key.starts_with("senders:"))
+            .ok_or_else(|| format!("no sender read after {met:?}"))?;
+        if order < 2 {
+            senders(&mut reader, &[]);
+            forged += u64::from(
+                reader
+                    .open_online((TABLE, "arrived"), FIELD, &envelope)
+                    .is_err_and(|error| error == "forged"),
+            );
+        }
+        if order == 1 {
+            senders(&mut reader, &record);
+        } else {
+            reader.answer(vec![answered(read, Value::Array(record.clone()))]);
+        }
+        opened += u64::from(
+            met.is_err_and(|error| error == "loading")
+                && reader
+                    .open_online((TABLE, "arrived"), FIELD, &envelope)
+                    .is_ok_and(|opened| opened == plain),
+        );
+    }
+    Ok((forged, opened))
+}
+
+/// The sender record arrival row's gate and counted lines, and whether it holds.
+fn arrivals(lines: &mut Vec<String>) -> Result<bool, String> {
+    let (small, large) = (arrived([16; 32], 10)?, arrived([17; 32], 100)?);
+    let held = small == (0, 3) && large == (0, 3);
+    lines.push(super::gate(
+        "sealer: a value met before its sender record opens whichever way the record arrives",
+        "opened",
+        "values",
+        (10, 100),
+        (small.1, large.1),
+        "= 3, none refused forged on the way",
+        held,
+    ));
+    lines.push(format!(
+        "sealer: a value met before its sender record: opened once it arrived {} of 3 orders at n, {} at 10n (the deployment's read ended without it, then a link; then the deployment; a link first); refused forged while it was to come {} at n, {} at 10n",
+        small.1, large.1, small.0, large.0
+    ));
+    Ok(held)
+}
+
 /// The crashed removal row's gate and counted lines, and whether it holds.
 fn restarts(lines: &mut Vec<String>) -> Result<bool, String> {
     let dir = std::env::temp_dir().join("device-harness");
@@ -2139,11 +2230,11 @@ fn restarts(lines: &mut Vec<String>) -> Result<bool, String> {
         "values",
         (10, 100),
         (read.0.0, read.1.0),
-        "= 2, and the unrecorded value still refused",
+        "= 2, and the unrecorded value still pending",
         reread,
     ));
     lines.push(format!(
-        "sealer: new senders after a read to the end, the last filed under a lower id than one held: opened once a later read carried its record {} of 2 at n, {} of 2 at 10n; a value no read carried a record of refused {} at n, {} at 10n",
+        "sealer: new senders after a read to the end, the last filed under a lower id than one held: opened once a later read carried its record {} of 2 at n, {} of 2 at 10n; a value no read carried a record of still pending {} at n, {} at 10n",
         read.0.0, read.1.0, read.0.1, read.1.1
     ));
     lines.push(super::gate(
@@ -2941,7 +3032,7 @@ pub(crate) fn run() -> Result<Vec<String>, String> {
     pass &= removed(&mut lines)?;
     pass &= follows(&mut lines)?;
     pass &= ends(&mut lines)?;
-    pass &= restarts(&mut lines)?;
+    pass &= restarts(&mut lines)? & arrivals(&mut lines)?;
     pass &= pins(&mut lines)?;
     pass &= rotations(&mut lines)?;
     pass &= attacks::run(&mut lines)?;

@@ -86,11 +86,17 @@ Sender:
     its record under a generation opened after its removal is refused, and so is every value under
     that key. No signature tells a later record naming an older generation from an earlier one; a
     removed member's new writes are refused by the deployment's own authorization of the mutation.
-    A value whose handle no record names is refused only once a read of the records its handle
-    prefixes, asked after the value was met and paged in id order from the prefix, ends without a
-    new one: a read that ended before says nothing of it, and a record filed under a lower id than
-    one already held is read all the same, so a new writer's record is waited for, not taken for a
-    forgery.
+    A value is refused as forged only when a record its handle names decodes and none opens it. A
+    value whose handle no record names waits for one, never taken for a forgery, since a member's
+    value can reach a device by a link before its writer's record reaches the deployment
+    (sync/peers.yaml, Sealed): online it loads until a read of the records its handle prefixes,
+    asked after the value was met and paged in id order from the prefix, answers without a new
+    one, and is then Pending (fields/sealed.yaml, Delivered); offline it is Pending at once. That
+    read stays held while the value waits, so a record the deployment files later, or a link
+    carries, ends the wait as one answer: a read that ended before the value was met says nothing
+    of it, a record filed under a lower id than one already held is read all the same, and the
+    value opens whichever of it and its record arrived first (`lean/Embedded/Sender.lean`,
+    `opens_after`, `unnamed_waits`).
   from: [Keyring, Generation, principles.Authorization, principles.NoLoss, principles.Events]
   source:
     - name: Signal, Sender Keys (Sesame)
