@@ -4,7 +4,7 @@
 
 use std::process::ExitCode;
 
-use bench_driver::scale::{counter, driver, fielded, fold, peered};
+use bench_driver::scale::{counter, driver, edge, fielded, fold, peered};
 use bench_trace::{stores, verdict};
 
 fn main() -> ExitCode {
@@ -13,7 +13,7 @@ fn main() -> ExitCode {
         Some((measure, rest)) if measure == "scale" => scale(rest),
         _ => {
             eprintln!(
-                "usage: bench-driver scale fielded | peered | fold | rich | driver | counter"
+                "usage: bench-driver scale fielded | peered | fold | rich | driver | edge | counter"
             );
             ExitCode::FAILURE
         }
@@ -33,11 +33,12 @@ fn scale(args: &[String]) -> ExitCode {
             verdict(fielded::feeds(dir), "a feed gate is not held")
         }),
         Some("driver") => driver::run(),
+        Some("edge") => edge::run(),
         Some("counter") => counter::run(&args[1..]),
         Some("wire") => driver::wire(),
         _ => {
             eprintln!(
-                "usage: bench-driver scale fielded | peered | fold | rich | driver | counter"
+                "usage: bench-driver scale fielded | peered | fold | rich | driver | edge | counter"
             );
             ExitCode::FAILURE
         }

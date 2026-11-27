@@ -30,14 +30,6 @@ fn invalid(what: &str) -> StorageError {
     }
 }
 
-fn eight(text: &str) -> Result<[u8; 8], &'static str> {
-    STANDARD
-        .decode(text)
-        .ok()
-        .and_then(|bytes| <[u8; 8]>::try_from(bytes).ok())
-        .ok_or("a tagged number is not eight base64 bytes")
-}
-
 /// The JSON `text` spells, its Convex JSON tags left as they are: a small field of a sync frame's
 /// envelope.
 pub fn read(text: &str) -> Result<Json, StorageError> {
@@ -64,6 +56,624 @@ pub fn value(text: &str) -> Result<Value, StorageError> {
         .map_err(|error| invalid(&error.to_string()))?;
     reader.end().map_err(|_| invalid("JSON past the value"))?;
     Ok(value)
+}
+
+/// The canonical encoding of the Convex JSON value `text` spells, read straight from its text
+/// into the bytes [`Value::encode`] writes for it, never through a [`Value`] tree. An encoding
+/// puts a container's count before its items and an object's fields in name order, which its
+/// text tells only once the container closes: a first read of the text plans each container's
+/// count, size and fields' places, and a second writes every byte at its place in the one buffer.
+pub fn encode(text: &str) -> Result<Vec<u8>, StorageError> {
+    let mut plan = Plan::new(text);
+    let mut reader = serde_json::Deserializer::from_str(text);
+    let planned = Planner {
+        depth: 0,
+        tag: None,
+        plan: &mut plan,
+    }
+    .deserialize(&mut reader)
+    .map_err(|error| invalid(&error.to_string()))?;
+    reader.end().map_err(|_| invalid("JSON past the value"))?;
+    let mut out = vec![0_u8; planned.size];
+    let mut fill = Fill {
+        plan: &plan,
+        out: &mut out,
+        next: 0,
+    };
+    let mut reader = serde_json::Deserializer::from_str(text);
+    let end = Filler {
+        at: 0,
+        tag: None,
+        fill: &mut fill,
+    }
+    .deserialize(&mut reader)
+    .map_err(|error| invalid(&error.to_string()))?;
+    if end != planned.size || fill.next != plan.containers.len() {
+        return Err(invalid("a value read twice read otherwise"));
+    }
+    Ok(out)
+}
+
+/// The one-field objects that spell what JSON cannot.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tagged {
+    Integer,
+    Float,
+    Bytes,
+    CommitTs,
+}
+
+impl Tagged {
+    fn decode(key: &str) -> Option<Self> {
+        match key {
+            "$integer" => Some(Self::Integer),
+            "$float" => Some(Self::Float),
+            "$bytes" => Some(Self::Bytes),
+            "$commitTs" => Some(Self::CommitTs),
+            _ => None,
+        }
+    }
+}
+
+/// One container as its encoding writes it, in the order its text opens them.
+#[derive(Clone, Copy)]
+enum Planned {
+    Array {
+        count: u32,
+    },
+    /// Its fields' places, by the order its text spells them, stand at
+    /// `fields..fields + count` of [`Plan::places`], each from the object's first byte.
+    Object {
+        size: u32,
+        count: u32,
+        fields: u32,
+    },
+    /// A one-field object its tag spells a scalar of `size` bytes.
+    Tagged {
+        size: u32,
+    },
+}
+
+/// What the first read of a value's text plans.
+struct Plan<'t> {
+    text: &'t str,
+    containers: Vec<Planned>,
+    places: Vec<u32>,
+    /// The fields of the objects still open: their names and their encodings' sizes.
+    open: Vec<(Spelled, usize)>,
+    /// The names that had escapes, which the text does not spell as they are.
+    names: String,
+    order: Vec<usize>,
+}
+
+/// A field's name: where the text spells it, or where [`Plan::names`] holds it.
+#[derive(Clone, Copy)]
+struct Spelled {
+    from: usize,
+    len: usize,
+    held: bool,
+}
+
+/// What a value's first read answers: its encoding's size and, for a string a tag names, the
+/// size of the scalar it spells, or why it spells none.
+struct Measured {
+    size: usize,
+    tagged: Option<Result<usize, &'static str>>,
+}
+
+const fn measured(size: usize) -> Measured {
+    Measured { size, tagged: None }
+}
+
+/// A count or size a plan holds: past 4 GiB no frame carries it.
+fn small<E: de::Error>(at: usize) -> Result<u32, E> {
+    u32::try_from(at).map_err(|_| E::custom("a value past 4 GiB"))
+}
+
+fn width(len: usize) -> usize {
+    value::Writer::width(u64::try_from(len).unwrap_or(u64::MAX))
+}
+
+fn string_size(text: &str) -> usize {
+    1 + match value::Minted::decode(text) {
+        Some(id) => width(id.table.len()) + id.table.len() + 16,
+        None => width(text.len()) + text.len(),
+    }
+}
+
+fn eight(text: &str) -> Result<[u8; 8], &'static str> {
+    let mut out = [0_u8; 9];
+    match STANDARD.decode_slice(text, &mut out) {
+        Ok(8) => out
+            .first_chunk::<8>()
+            .copied()
+            .ok_or("a tagged number is not eight base64 bytes"),
+        _ => Err("a tagged number is not eight base64 bytes"),
+    }
+}
+
+impl<'t> Plan<'t> {
+    const fn new(text: &'t str) -> Self {
+        Self {
+            text,
+            containers: Vec::new(),
+            places: Vec::new(),
+            open: Vec::new(),
+            names: String::new(),
+            order: Vec::new(),
+        }
+    }
+
+    fn name(&mut self, name: &str) -> Spelled {
+        let at = name.as_ptr().addr().wrapping_sub(self.text.as_ptr().addr());
+        if at <= self.text.len() && name.len() <= self.text.len() - at {
+            return Spelled {
+                from: at,
+                len: name.len(),
+                held: false,
+            };
+        }
+        let from = self.names.len();
+        self.names.push_str(name);
+        Spelled {
+            from,
+            len: name.len(),
+            held: true,
+        }
+    }
+
+    fn spelled<'a>(text: &'a str, names: &'a str, name: Spelled) -> &'a [u8] {
+        let spelled = if name.held { names } else { text };
+        spelled
+            .as_bytes()
+            .get(name.from..name.from + name.len)
+            .unwrap_or_default()
+    }
+
+    /// Closes the object planned at `at`, whose fields are `open[mark..]`.
+    fn close<E: de::Error>(
+        &mut self,
+        at: usize,
+        mark: usize,
+        tagged: Option<Result<usize, &'static str>>,
+    ) -> Result<usize, E> {
+        let count = self.open.len() - mark;
+        if count == 1
+            && let Some(tagged) = tagged
+        {
+            let size = tagged.map_err(E::custom)?;
+            self.open.truncate(mark);
+            if let Some(planned) = self.containers.get_mut(at) {
+                *planned = Planned::Tagged { size: small(size)? };
+            }
+            return Ok(size);
+        }
+        let text = self.text;
+        let Self {
+            places,
+            open,
+            names,
+            order,
+            containers,
+            ..
+        } = self;
+        let names = names.as_str();
+        let fields = open.get(mark..).unwrap_or_default();
+        let name = |field: &usize| {
+            fields
+                .get(*field)
+                .map_or(&[][..], |(name, _)| Self::spelled(text, names, *name))
+        };
+        order.clear();
+        order.extend(0..count);
+        if !order.is_sorted_by(|left, right| name(left) < name(right)) {
+            order.sort_by(|left, right| name(left).cmp(name(right)));
+            if order
+                .array_windows()
+                .any(|[left, right]| name(left) == name(right))
+            {
+                return Err(E::custom("an object names a field twice"));
+            }
+        }
+        let first = places.len();
+        places.resize(first + count, 0);
+        let mut size = 1 + width(count);
+        for field in order.iter() {
+            if let Some(place) = places.get_mut(first + field) {
+                *place = small(size)?;
+            }
+            size += fields.get(*field).map_or_default(|(_, size)| *size);
+        }
+        open.truncate(mark);
+        if let Some(planned) = containers.get_mut(at) {
+            *planned = Planned::Object {
+                size: small(size)?,
+                count: small(count)?,
+                fields: small(first)?,
+            };
+        }
+        Ok(size)
+    }
+}
+
+/// Plans one value as the `depth`th container down, refusing what [`Seed`] refuses; under a
+/// `tag`, a string also answers the scalar it spells.
+struct Planner<'a, 't> {
+    depth: usize,
+    tag: Option<Tagged>,
+    plan: &'a mut Plan<'t>,
+}
+
+impl<'de> DeserializeSeed<'de> for Planner<'_, '_> {
+    type Value = Measured;
+
+    fn deserialize<D: Deserializer<'de>>(self, reader: D) -> Result<Measured, D::Error> {
+        reader.deserialize_any(self)
+    }
+}
+
+impl<'de> Visitor<'de> for Planner<'_, '_> {
+    type Value = Measured;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+        formatter.write_str("Convex JSON")
+    }
+
+    fn visit_unit<E: de::Error>(self) -> Result<Measured, E> {
+        Ok(Measured {
+            size: 1,
+            tagged: (self.tag == Some(Tagged::CommitTs))
+                .then_some(Err("a settled value holds a pending commit timestamp")),
+        })
+    }
+
+    fn visit_bool<E: de::Error>(self, _: bool) -> Result<Measured, E> {
+        Ok(measured(1))
+    }
+
+    fn visit_i64<E: de::Error>(self, _: i64) -> Result<Measured, E> {
+        Ok(measured(9))
+    }
+
+    fn visit_u64<E: de::Error>(self, _: u64) -> Result<Measured, E> {
+        Ok(measured(9))
+    }
+
+    fn visit_f64<E: de::Error>(self, _: f64) -> Result<Measured, E> {
+        Ok(measured(9))
+    }
+
+    fn visit_str<E: de::Error>(self, text: &str) -> Result<Measured, E> {
+        let tagged = match self.tag {
+            Some(Tagged::Integer) => Some(eight(text).map(|bytes| {
+                1 + value::Writer::width(value::Writer::zigzag(i64::from_le_bytes(bytes)))
+            })),
+            Some(Tagged::Float) => Some(eight(text).map(|_| 9)),
+            Some(Tagged::Bytes) => Some(
+                STANDARD
+                    .decode(text)
+                    .map(|bytes| 1 + width(bytes.len()) + bytes.len())
+                    .map_err(|_| "bytes are not base64"),
+            ),
+            Some(Tagged::CommitTs) | None => None,
+        };
+        Ok(Measured {
+            size: string_size(text),
+            tagged,
+        })
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut items: A) -> Result<Measured, A::Error> {
+        let depth = nested::<A::Error>(self.depth)?;
+        let plan = self.plan;
+        let at = plan.containers.len();
+        plan.containers.push(Planned::Array { count: 0 });
+        let (mut count, mut size) = (0, 0);
+        while let Some(item) = items.next_element_seed(Planner {
+            depth,
+            tag: None,
+            plan: &mut *plan,
+        })? {
+            count += 1;
+            size += item.size;
+        }
+        if let Some(planned) = plan.containers.get_mut(at) {
+            *planned = Planned::Array {
+                count: small(count)?,
+            };
+        }
+        Ok(measured(1 + width(count) + size))
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut entries: A) -> Result<Measured, A::Error> {
+        let depth = nested::<A::Error>(self.depth)?;
+        let plan = self.plan;
+        let at = plan.containers.len();
+        plan.containers.push(Planned::Tagged { size: 0 });
+        let mark = plan.open.len();
+        let mut tagged = None;
+        while let Some((name, tag)) = entries.next_key_seed(Named(&mut *plan))? {
+            let value = entries.next_value_seed(Planner {
+                depth,
+                tag,
+                plan: &mut *plan,
+            })?;
+            tagged = value.tagged;
+            plan.open
+                .push((name, width(name.len) + name.len + value.size));
+        }
+        plan.close(at, mark, tagged).map(measured)
+    }
+}
+
+fn nested<E: de::Error>(depth: usize) -> Result<usize, E> {
+    if depth >= value::Limits::VALUE_NESTING {
+        return Err(E::custom("a value nests past the depth limit"));
+    }
+    Ok(depth + 1)
+}
+
+/// A field's name as the plan keeps it, and the tag it is.
+struct Named<'a, 't>(&'a mut Plan<'t>);
+
+impl<'de> DeserializeSeed<'de> for Named<'_, '_> {
+    type Value = (Spelled, Option<Tagged>);
+
+    fn deserialize<D: Deserializer<'de>>(self, reader: D) -> Result<Self::Value, D::Error> {
+        reader.deserialize_str(self)
+    }
+}
+
+impl Visitor<'_> for Named<'_, '_> {
+    type Value = (Spelled, Option<Tagged>);
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+        formatter.write_str("a field name")
+    }
+
+    fn visit_str<E: de::Error>(self, name: &str) -> Result<Self::Value, E> {
+        Ok((self.0.name(name), Tagged::decode(name)))
+    }
+}
+
+/// The second read of a value's text: the buffer its encoding fills and the next container of
+/// its plan.
+struct Fill<'a, 'p> {
+    plan: &'a Plan<'p>,
+    out: &'a mut [u8],
+    next: usize,
+}
+
+impl Fill<'_, '_> {
+    /// Writes at `at`, answering the place past what it wrote.
+    fn put<E: de::Error>(
+        &mut self,
+        at: usize,
+        write: &mut dyn FnMut(&mut value::Writer),
+    ) -> Result<usize, E> {
+        let mut out = value::Writer::filling(self.out.get_mut(at..).unwrap_or_default());
+        write(&mut out);
+        out.filled()
+            .map(|len| at + len)
+            .map_err(|_| E::custom("a value read twice read otherwise"))
+    }
+
+    fn container<E: de::Error>(&mut self) -> Result<Planned, E> {
+        let planned = self
+            .plan
+            .containers
+            .get(self.next)
+            .copied()
+            .ok_or_else(|| E::custom("a value read twice read otherwise"))?;
+        self.next += 1;
+        Ok(planned)
+    }
+}
+
+/// Writes one value at `at`; under a `tag`, a string as the scalar it spells.
+struct Filler<'a, 'b, 'p> {
+    at: usize,
+    tag: Option<Tagged>,
+    fill: &'a mut Fill<'b, 'p>,
+}
+
+impl<'de> DeserializeSeed<'de> for Filler<'_, '_, '_> {
+    type Value = usize;
+
+    fn deserialize<D: Deserializer<'de>>(self, reader: D) -> Result<usize, D::Error> {
+        reader.deserialize_any(self)
+    }
+}
+
+impl<'de> Visitor<'de> for Filler<'_, '_, '_> {
+    type Value = usize;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+        formatter.write_str("Convex JSON")
+    }
+
+    fn visit_unit<E: de::Error>(self) -> Result<usize, E> {
+        self.fill
+            .put(self.at, &mut |out| out.byte(value::Tag::NULL))
+    }
+
+    fn visit_bool<E: de::Error>(self, value: bool) -> Result<usize, E> {
+        let tag = if value {
+            value::Tag::TRUE
+        } else {
+            value::Tag::FALSE
+        };
+        self.fill.put(self.at, &mut |out| out.byte(tag))
+    }
+
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "a JSON number is a double, as Number::as_f64 reads it"
+    )]
+    fn visit_i64<E: de::Error>(self, value: i64) -> Result<usize, E> {
+        self.visit_f64(value as f64)
+    }
+
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "a JSON number is a double, as Number::as_f64 reads it"
+    )]
+    fn visit_u64<E: de::Error>(self, value: u64) -> Result<usize, E> {
+        self.visit_f64(value as f64)
+    }
+
+    fn visit_f64<E: de::Error>(self, value: f64) -> Result<usize, E> {
+        let value = if value.is_nan() {
+            f64::from_bits(value::Tag::NAN)
+        } else {
+            value
+        };
+        self.fill.put(self.at, &mut |out| {
+            out.byte(value::Tag::FLOAT64);
+            out.f64(value);
+        })
+    }
+
+    fn visit_str<E: de::Error>(self, text: &str) -> Result<usize, E> {
+        match self.tag {
+            Some(Tagged::Integer) => {
+                let value = i64::from_le_bytes(eight(text).map_err(E::custom)?);
+                self.fill.put(self.at, &mut |out| {
+                    out.byte(value::Tag::INT64);
+                    out.i64(value);
+                })
+            }
+            Some(Tagged::Float) => {
+                let value = f64::from_le_bytes(eight(text).map_err(E::custom)?);
+                Filler { tag: None, ..self }.visit_f64(value)
+            }
+            Some(Tagged::Bytes) => {
+                let bytes = STANDARD
+                    .decode(text)
+                    .map_err(|_| E::custom("bytes are not base64"))?;
+                self.fill.put(self.at, &mut |out| {
+                    out.byte(value::Tag::BYTES);
+                    out.bytes(&bytes);
+                })
+            }
+            Some(Tagged::CommitTs) | None => self.fill.put(self.at, &mut |out| {
+                if let Some(id) = value::Minted::decode(text) {
+                    id.write(out);
+                } else {
+                    out.byte(value::Tag::STRING);
+                    out.str(text);
+                }
+            }),
+        }
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut items: A) -> Result<usize, A::Error> {
+        let fill = self.fill;
+        let Planned::Array { count } = fill.container()? else {
+            return Err(de::Error::custom("a value read twice read otherwise"));
+        };
+        let mut at = fill.put(self.at, &mut |out| {
+            out.byte(value::Tag::ARRAY);
+            out.u32(count);
+        })?;
+        while let Some(end) = items.next_element_seed(Filler {
+            at,
+            tag: None,
+            fill: &mut *fill,
+        })? {
+            at = end;
+        }
+        Ok(at)
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut entries: A) -> Result<usize, A::Error> {
+        let fill = self.fill;
+        match fill.container()? {
+            Planned::Tagged { size } => {
+                while let Some(tag) = entries.next_key_seed(Tag)? {
+                    entries.next_value_seed(Filler {
+                        at: self.at,
+                        tag,
+                        fill: &mut *fill,
+                    })?;
+                }
+                Ok(self.at + size as usize)
+            }
+            Planned::Object {
+                size,
+                count,
+                fields,
+            } => {
+                fill.put(self.at, &mut |out| {
+                    out.byte(value::Tag::OBJECT);
+                    out.u32(count);
+                })?;
+                let mut field = fields as usize;
+                while let Some(at) = entries.next_key_seed(Keyed {
+                    at: self.at + fill.plan.places.get(field).copied().unwrap_or(size) as usize,
+                    fill: &mut *fill,
+                })? {
+                    entries.next_value_seed(Filler {
+                        at,
+                        tag: None,
+                        fill: &mut *fill,
+                    })?;
+                    field += 1;
+                }
+                Ok(self.at + size as usize)
+            }
+            Planned::Array { .. } => Err(de::Error::custom("a value read twice read otherwise")),
+        }
+    }
+}
+
+/// A one-field object's name, as the tag it is.
+struct Tag;
+
+impl<'de> DeserializeSeed<'de> for Tag {
+    type Value = Option<Tagged>;
+
+    fn deserialize<D: Deserializer<'de>>(self, reader: D) -> Result<Self::Value, D::Error> {
+        reader.deserialize_str(self)
+    }
+}
+
+impl Visitor<'_> for Tag {
+    type Value = Option<Tagged>;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+        formatter.write_str("a field name")
+    }
+
+    fn visit_str<E: de::Error>(self, name: &str) -> Result<Self::Value, E> {
+        Ok(Tagged::decode(name))
+    }
+}
+
+/// A field's name, written at its place, answering where its value goes.
+struct Keyed<'a, 'b, 'p> {
+    at: usize,
+    fill: &'a mut Fill<'b, 'p>,
+}
+
+impl<'de> DeserializeSeed<'de> for Keyed<'_, '_, '_> {
+    type Value = usize;
+
+    fn deserialize<D: Deserializer<'de>>(self, reader: D) -> Result<usize, D::Error> {
+        reader.deserialize_str(self)
+    }
+}
+
+impl Visitor<'_> for Keyed<'_, '_, '_> {
+    type Value = usize;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+        formatter.write_str("a field name")
+    }
+
+    fn visit_str<E: de::Error>(self, name: &str) -> Result<usize, E> {
+        self.fill.put(self.at, &mut |out| out.str(name))
+    }
 }
 
 /// What one value's reading shares across its containers: each field name held once, so every

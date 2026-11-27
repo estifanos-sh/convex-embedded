@@ -63,7 +63,11 @@ fn rows(path: Option<&String>) -> ExitCode {
         eprintln!("the row fixture names no change");
         return ExitCode::FAILURE;
     };
-    match remote::pull::hashes(std::slice::from_ref(change), fixture.get("files")).as_deref() {
+    let changes = value::Value::Array(vec![change.clone()]).encode();
+    let files = fixture
+        .get("files")
+        .map_or_else(Vec::new, value::Value::encode);
+    match remote::pull::hashed(&changes, &files).as_deref() {
         Ok([(plain, print)]) => {
             println!("ROW {plain} {}", Hex::encode(&print.print));
             ExitCode::SUCCESS

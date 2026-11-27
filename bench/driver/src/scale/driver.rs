@@ -824,11 +824,11 @@ pub fn printed(page: &serde_json::Value) -> Result<Vec<[u8; 8]>, String> {
         storage::json::value(&page[name].to_string()).map_err(|error| error.to_string())
     };
     let (changes, files) = (read("changes")?, read("files")?);
-    remote::pull::hashes(changes.as_array().unwrap_or_default(), Some(&files))
-        .map(|hashes| {
-            hashes
+    remote::pull::fingerprints(&changes.encode(), &files.encode())
+        .map(|prints| {
+            prints
                 .into_iter()
-                .map(|(_, fingerprint)| fingerprint.print)
+                .map(|fingerprint| fingerprint.print)
                 .collect()
         })
         .map_err(|error| error.to_string())
@@ -1961,7 +1961,7 @@ fn changed(dir: &Path, n: usize) -> Result<Changed, String> {
             .into_iter()
             .all(|modification| match modification {
                 StateModification::QueryUpdated { value, .. } => {
-                    Span::fetched(value, &id, &held).is_ok()
+                    Span::fetched(value.bytes(), &id, &held).is_ok()
                 }
                 _ => false,
             })
@@ -2990,7 +2990,7 @@ fn answer(n: usize) -> Result<(u64, u64), String> {
         end_version: end,
         modifications: vec![StateModification::QueryUpdated {
             query_id: subscriber.query(),
-            value: Value::Object(page),
+            value: remote::sync::Returned::written(&Value::Object(page)),
             log_lines: LogLinesMessage(Vec::new()),
             journal: None,
         }],
@@ -3000,7 +3000,7 @@ fn answer(n: usize) -> Result<(u64, u64), String> {
     let (received, applied) = HEAP.measure(|| client.receive_message(transition));
     applied?;
     let (taken, watched) = HEAP.measure(|| match client.lift(subscriber) {
-        Some(FunctionResult::Value(value)) => Span::fetched(value, "page", &held).map(drop),
+        Some(FunctionResult::Value(value)) => Span::fetched(value.bytes(), "page", &held).map(drop),
         _ => Ok(()),
     });
     watched.map_err(|error| error.to_string())?;

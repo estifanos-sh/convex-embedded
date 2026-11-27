@@ -16,7 +16,7 @@ use super::session::Session;
 use crate::{
     RemoteError, RemoteResult,
     codec::Object,
-    fields::Fields,
+    fields::Spans,
     held::{
         Admission, Chunks, Code, Held, Marker, Named, Page, Settled, Shape, Status, Transition,
         Version, Wants,
@@ -115,7 +115,7 @@ impl Paged {
                     .entries
                     .as_ref()
                     .and_then(|entries| entries.get(&held.field))
-                    .map(|entry| version(entry.clone()))
+                    .map(|entry| version(&entry.encode()))
                     .transpose()?;
                 self.pages
                     .insert(held.name.clone(), Page { row: entry, digest });
@@ -194,7 +194,7 @@ impl Watch {
             let Some((name, _)) = self.wired.iter().find(|(_, wired)| **wired == field) else {
                 continue;
             };
-            out.push((name.clone(), chunks(value, held.writer)?));
+            out.push((name.clone(), chunks(&value.encode(), held.writer)?));
         }
         Ok(out)
     }
@@ -242,6 +242,7 @@ impl Watch {
             let Some(FunctionResult::Value(value)) = session.base.lift(*subscriber) else {
                 continue;
             };
+            let value = value.bytes();
             moved = true;
             match want {
                 Want::Chunks(name, _) => {
@@ -501,8 +502,8 @@ impl Watch {
     }
 }
 
-fn version(value: Value) -> RemoteResult<Version> {
-    let mut wire = Fields::exact(value, "held version", &["counter", "nonce"])?;
+fn version(value: &[u8]) -> RemoteResult<Version> {
+    let wire = Spans::exact(value, "held version", &["counter", "nonce"])?;
     let counter = wire.count("counter")?;
     let nonce = u64::from_str_radix(&wire.string("nonce")?, 16).map_err(|_| {
         RemoteError::protocol("embedded:pull held version nonce is not 16 hex digits")
@@ -510,16 +511,16 @@ fn version(value: Value) -> RemoteResult<Version> {
     Ok(Version { counter, nonce })
 }
 
-fn page(value: Value) -> RemoteResult<Page> {
-    let mut wire = Fields::exact(value, "held row", &["version", "digest"])?;
+fn page(value: &[u8]) -> RemoteResult<Page> {
+    let wire = Spans::exact(value, "held row", &["version", "digest"])?;
     let row = wire.present("version").map(version).transpose()?;
     let digest = u128::from_str_radix(&wire.string("digest")?, 16)
         .map_err(|_| RemoteError::protocol("embedded:pull held digest is not hex"))?;
     Ok(Page { row, digest })
 }
 
-fn chunks(value: Value, writer: Writer) -> RemoteResult<Chunks> {
-    let mut wire = Fields::exact(
+fn chunks(value: &[u8], writer: Writer) -> RemoteResult<Chunks> {
+    let wire = Spans::exact(
         value,
         "chunks answer",
         &[
@@ -547,16 +548,16 @@ fn chunks(value: Value, writer: Writer) -> RemoteResult<Chunks> {
                 router: Router::read(&mut Reader::new(&router)).map_err(|_| undecoded("router"))?,
                 shelves: wire.present("directory").map(shelves).transpose()?,
             }];
-            if wire.peek("nested").is_some() {
+            if wire.present("nested").is_some() {
                 for nested in wire.array("nested")? {
-                    let mut nested = Fields::exact(
+                    let nested = Spans::exact(
                         nested,
                         "nested container",
                         &["address", "router", "directory"],
                     )?;
                     let mut address = Vec::new();
                     for key in nested.array("address")? {
-                        let Value::String(key) = key else {
+                        let Ok(Value::String(key)) = Value::decode(key) else {
                             return Err(undecoded("address"));
                         };
                         address.push(key);
@@ -572,14 +573,14 @@ fn chunks(value: Value, writer: Writer) -> RemoteResult<Chunks> {
             }
             let mut docs = Vec::new();
             for chunk in wire.array("chunks")? {
-                let mut chunk = Fields::exact(chunk, "chunk", &["inc", "chunk"])?;
+                let chunk = Spans::exact(chunk, "chunk", &["inc", "chunk"])?;
                 let inc = u32::try_from(chunk.count("inc")?).map_err(|_| undecoded("inc"))?;
                 docs.push((inc, chunk.bytes("chunk")?));
             }
             let mut maps = Vec::new();
-            if wire.peek("maps").is_some() {
+            if wire.present("maps").is_some() {
                 for map in wire.array("maps")? {
-                    let Value::Bytes(bytes) = map else {
+                    let Ok(Value::Bytes(bytes)) = Value::decode(map) else {
                         return Err(undecoded("map"));
                     };
                     maps.push(Map::read(&mut Reader::new(&bytes)).map_err(|_| undecoded("map"))?);
@@ -589,7 +590,7 @@ fn chunks(value: Value, writer: Writer) -> RemoteResult<Chunks> {
                 .optional_count("own")?
                 .map(|own| u32::try_from(own).map_err(|_| undecoded("own")))
                 .transpose()?;
-            let members = members(&mut wire)?;
+            let members = members(&wire)?;
             let status = counted(wire.required("status")?)?;
             Ok(Chunks::Started {
                 control,
@@ -610,14 +611,13 @@ fn chunks(value: Value, writer: Writer) -> RemoteResult<Chunks> {
 }
 
 /// The status, push and index of each member writer a chunks answer names.
-fn members(wire: &mut Fields) -> RemoteResult<Vec<Named>> {
+fn members(wire: &Spans<'_>) -> RemoteResult<Vec<Named>> {
     let mut named = Vec::new();
-    if wire.peek("members").is_some() {
+    if wire.present("members").is_some() {
         for member in wire.array("members")? {
-            let mut member =
-                Fields::exact(member, "member", &["writer", "status", "ready", "index"])?;
+            let member = Spans::exact(member, "member", &["writer", "status", "ready", "index"])?;
             let writer = member.string("writer")?;
-            let (status, admission) = member_status(&mut member)?;
+            let (status, admission) = member_status(&member)?;
             named.push(Named {
                 writer,
                 status,
@@ -628,28 +628,28 @@ fn members(wire: &mut Fields) -> RemoteResult<Vec<Named>> {
     Ok(named)
 }
 
-fn shelves(value: Value) -> RemoteResult<Vec<u8>> {
-    match value {
-        Value::Bytes(bytes) => Ok(bytes),
+fn shelves(value: &[u8]) -> RemoteResult<Vec<u8>> {
+    match Value::decode(value) {
+        Ok(Value::Bytes(bytes)) => Ok(bytes),
         _ => Err(undecoded("shelves")),
     }
 }
 
 /// A status answer: the writer's status of the field, and what it names of a member's placed
 /// record beside it.
-fn status(value: Value) -> RemoteResult<(Option<Status>, Admission)> {
-    let mut wire = Fields::exact(value, "status answer", &["status", "ready", "index"])?;
-    member_status(&mut wire)
+fn status(value: &[u8]) -> RemoteResult<(Option<Status>, Admission)> {
+    let wire = Spans::exact(value, "status answer", &["status", "ready", "index"])?;
+    member_status(&wire)
 }
 
 /// The status, push and index a status answer or a chunks answer's member names.
-fn member_status(wire: &mut Fields) -> RemoteResult<(Option<Status>, Admission)> {
-    let ready = if wire.peek("ready").is_some() {
+fn member_status(wire: &Spans<'_>) -> RemoteResult<(Option<Status>, Admission)> {
+    let ready = if wire.present("ready").is_some() {
         Some(u64::try_from(wire.integer("ready")?).map_err(|_| unready())?)
     } else {
         None
     };
-    let index = if wire.peek("index").is_some() {
+    let index = if wire.present("index").is_some() {
         Some(u32::try_from(wire.integer("index")?).map_err(|_| unindexed())?)
     } else {
         None
@@ -661,12 +661,12 @@ fn member_status(wire: &mut Fields) -> RemoteResult<(Option<Status>, Admission)>
 }
 
 /// A writer's first unfolded row of a field, none where it has none.
-fn counted(status: Value) -> RemoteResult<Option<Status>> {
-    if status == Value::Null {
+fn counted(status: &[u8]) -> RemoteResult<Option<Status>> {
+    if status == [value::Tag::NULL] {
         return Ok(None);
     }
-    let mut status = Fields::exact(status, "status", &["counter", "through"])?;
-    let through = if status.peek("through").is_some() {
+    let status = Spans::exact(status, "status", &["counter", "through"])?;
+    let through = if status.present("through").is_some() {
         Some(status.integer("through")?)
     } else {
         None
@@ -678,15 +678,15 @@ fn counted(status: Value) -> RemoteResult<Option<Status>> {
 }
 
 fn markers(
-    value: Value,
+    value: &[u8],
     writer: Writer,
     wired: &BTreeMap<String, String>,
     (marks, named): (&mut BTreeMap<String, u64>, &mut BTreeMap<u64, String>),
 ) -> RemoteResult<Vec<Marker>> {
-    let mut wire = Fields::exact(value, "markers answer", &["markers"])?;
+    let wire = Spans::exact(value, "markers answer", &["markers"])?;
     let mut out = Vec::new();
     for marker in wire.array("markers")? {
-        let mut marker = Fields::exact(marker, "marker", &["id", "field", "flipped"])?;
+        let marker = Spans::exact(marker, "marker", &["id", "field", "flipped"])?;
         let wire = marker.string("id")?;
         let next = u64::try_from(marks.len()).unwrap_or(u64::MAX);
         let id = *marks.entry(wire.clone()).or_insert(next);
@@ -700,7 +700,7 @@ fn markers(
         };
         let mut flipped = Vec::new();
         for flip in marker.array("flipped")? {
-            let mut flip = Fields::exact(flip, "flipped record", &["counter", "code"])?;
+            let flip = Spans::exact(flip, "flipped record", &["counter", "code"])?;
             let counter = flip.integer("counter")?;
             let code = Code::decode(&flip.string("code")?).unwrap_or(Code::Rejected);
             flipped.push((counter, code));

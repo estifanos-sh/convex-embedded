@@ -1,10 +1,10 @@
 use std::fmt;
 
 use serde::de::{self, Deserialize, DeserializeSeed, Deserializer, IgnoredAny, MapAccess, Visitor};
-use storage::json::{Reading, Seed};
+use storage::json::{Raw, Reading, Seed};
 
 use super::{
-    result::FunctionResult,
+    result::{FunctionResult, Returned},
     value::{ConvexError, Value},
     wire::{
         IdentityVersion, LogLinesMessage, QueryId, SessionRequestSeqNumber, StateVersion, Timestamp,
@@ -16,7 +16,7 @@ use crate::{RemoteError, RemoteResult};
 pub enum StateModification {
     QueryUpdated {
         query_id: QueryId,
-        value: Value,
+        value: Returned,
         log_lines: LogLinesMessage,
         journal: Option<String>,
     },
@@ -94,13 +94,16 @@ impl Visitor<'_> for Key {
     }
 }
 
-/// A function's value, read by [`Seed`] straight from its text.
+/// An error's data, read by [`Seed`] straight from its text.
 struct Settled(Value);
 
 impl<'de> Deserialize<'de> for Settled {
     fn deserialize<D: Deserializer<'de>>(reader: D) -> Result<Self, D::Error> {
         let mut reading = Reading::default();
-        Seed::new(&mut reading).deserialize(reader).map(Self)
+        let value = Seed::new(&mut reading).deserialize(reader)?;
+        #[cfg(feature = "counters")]
+        super::CROSSINGS.transcode(storage::json::size(&value));
+        Ok(Self(value))
     }
 }
 
@@ -179,7 +182,7 @@ impl<'de> Deserialize<'de> for Modification {
 struct Modified {
     kind: Option<String>,
     query_id: Option<i64>,
-    value: Option<Value>,
+    value: Option<Returned>,
     log_lines: Option<Vec<String>>,
     error_message: Option<String>,
     error_data: Option<Value>,
@@ -231,7 +234,10 @@ impl<'de> Visitor<'de> for Modified {
             match key {
                 Some("type") => self.kind = fields.next_value()?,
                 Some("queryId") => self.query_id = fields.next_value()?,
-                Some("value") => self.value = Some(fields.next_value::<Settled>()?.0),
+                Some("value") => {
+                    let text = fields.next_value::<&Raw>()?;
+                    self.value = Some(Returned::read(text.get()).map_err(de::Error::custom)?);
+                }
                 Some("logLines") => self.log_lines = fields.next_value()?,
                 Some("errorMessage") => self.error_message = fields.next_value()?,
                 Some("errorData") => self.error_data = Some(fields.next_value::<Settled>()?.0),
@@ -247,8 +253,8 @@ impl<'de> Visitor<'de> for Modified {
 }
 
 /// One frame's fields, each read from its text in the one pass over the frame, whatever order
-/// they come in: a function's value straight into a [`Value`], never through a JSON tree or a
-/// second pass over its text.
+/// they come in: a function's value kept as its text for its reader ([`Returned`]), an error's
+/// data straight into a [`Value`], never through a JSON tree.
 #[derive(Default)]
 struct Frame {
     kind: Option<String>,
@@ -263,7 +269,7 @@ struct Frame {
     transition_id: Option<String>,
     request_id: Option<i64>,
     success: Option<bool>,
-    result: Option<Value>,
+    result: Option<Returned>,
     error_data: Option<Value>,
     ts: Option<String>,
     log_lines: Option<Vec<String>>,
@@ -299,7 +305,7 @@ impl Frame {
     /// for an application error, its data.
     fn outcome(
         success: Option<bool>,
-        result: Option<Value>,
+        result: Option<Returned>,
         data: Option<Value>,
     ) -> RemoteResult<FunctionResult> {
         let success = required(success)?;
@@ -307,7 +313,7 @@ impl Frame {
         if success {
             return Ok(FunctionResult::Value(result));
         }
-        let Value::String(message) = result else {
+        let Value::String(message) = result.value()? else {
             return Err(RemoteError::protocol(
                 "a sync message field is not a string",
             ));
@@ -394,7 +400,10 @@ impl<'de> Visitor<'de> for Frame {
                 Some("transitionId") => self.transition_id = fields.next_value()?,
                 Some("requestId") => self.request_id = fields.next_value()?,
                 Some("success") => self.success = fields.next_value()?,
-                Some("result") => self.result = Some(fields.next_value::<Settled>()?.0),
+                Some("result") => {
+                    let text = fields.next_value::<&Raw>()?;
+                    self.result = Some(Returned::read(text.get()).map_err(de::Error::custom)?);
+                }
                 Some("errorData") => self.error_data = Some(fields.next_value::<Settled>()?.0),
                 Some("ts") => self.ts = fields.next_value()?,
                 Some("logLines") => self.log_lines = fields.next_value()?,
@@ -413,6 +422,8 @@ impl<'de> Visitor<'de> for Frame {
 impl ServerMessage {
     /// One text frame from the sync endpoint, read in one pass.
     pub fn decode(raw: &str) -> RemoteResult<Self> {
+        #[cfg(feature = "counters")]
+        super::CROSSINGS.read(raw.len());
         let mut reader = serde_json::Deserializer::from_str(raw);
         let frame = (&mut reader)
             .deserialize_map(Frame::default())

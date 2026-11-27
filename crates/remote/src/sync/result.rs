@@ -5,11 +5,57 @@ use super::{
     value::{ConvexError, Value},
     wire::QueryId,
 };
+use crate::{RemoteError, RemoteResult};
+
+/// A function's value, held as its encoding: read straight from its frame's text
+/// ([`storage::json::encode`]), so a watch is answered with it as it is held and a protocol
+/// answer is built from it once, never first a tree the next reader transcodes.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Returned(Box<[u8]>);
+
+impl Returned {
+    /// The value its Convex JSON `text` spells.
+    pub fn read(text: &str) -> RemoteResult<Self> {
+        let bytes = storage::json::encode(text)
+            .map_err(|error| RemoteError::protocol(&error.to_string()))?;
+        #[cfg(feature = "counters")]
+        super::CROSSINGS.transcode(bytes.len());
+        Ok(Self(bytes.into_boxed_slice()))
+    }
+
+    #[must_use]
+    pub fn written(value: &Value) -> Self {
+        Self(value.encode().into_boxed_slice())
+    }
+
+    #[must_use]
+    pub fn bytes(&self) -> &[u8] {
+        &self.0
+    }
+
+    /// The value, built as a tree.
+    pub fn value(&self) -> RemoteResult<Value> {
+        let value = Value::decode(&self.0)
+            .map_err(|refusal| RemoteError::protocol(&refusal.to_string()))?;
+        #[cfg(feature = "counters")]
+        super::CROSSINGS.transcode(self.0.len());
+        Ok(value)
+    }
+}
+
+impl std::fmt::Debug for Returned {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match Value::decode(&self.0) {
+            Ok(value) => value.fmt(f),
+            Err(_) => f.write_str("an encoding"),
+        }
+    }
+}
 
 /// What one run of a query or mutation returned.
 #[derive(Clone, PartialEq)]
 pub enum FunctionResult {
-    Value(Value),
+    Value(Returned),
     /// A failure the deployment reports only as text, redacted in production.
     ErrorMessage(String),
     /// An application error the function threw, with its data.
@@ -41,11 +87,22 @@ impl SubscriberId {
 }
 
 impl FunctionResult {
+    /// The value's encoding, as a watch or a call is answered with it; `None` for a failure.
+    #[must_use]
+    pub fn encoded(&self) -> Option<Vec<u8>> {
+        let Self::Value(value) = self else {
+            return None;
+        };
+        #[cfg(feature = "counters")]
+        super::CROSSINGS.copy(value.0.len());
+        Some(value.0.to_vec())
+    }
+
     /// A digest of the result: two results with one digest are one result.
     fn digest(&self) -> [u8; 32] {
         let mut hash = value::Hasher::new(value::Domain::FUNCTION_RESULT);
         match self {
-            Self::Value(value) => hash.fixed(&[0]).value(value),
+            Self::Value(value) => hash.fixed(&[0]).bytes(value.bytes()),
             Self::ErrorMessage(message) => hash.fixed(&[1]).fixed(message.as_bytes()),
             Self::ConvexError(error) => hash
                 .fixed(&[2])

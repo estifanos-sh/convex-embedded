@@ -490,7 +490,7 @@ impl PullLane {
             self.resolve.refused = Some(through);
             return Ok(());
         };
-        let hosted = Fields::exact(value, "resolve answer", &["named"])?.array("named")?;
+        let hosted = Fields::exact(value.value()?, "resolve answer", &["named"])?.array("named")?;
         if hosted.len() != asked.len() {
             return Err(RemoteError::protocol(
                 "a resolve answer names another count of ids",

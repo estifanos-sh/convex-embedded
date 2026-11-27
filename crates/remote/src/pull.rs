@@ -1,11 +1,11 @@
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 use storage::{RowChange, RowChangeOp};
-use value::{Domain, Hasher, Hex};
+use value::{Domain, Hasher, Hex, Tag, Writer};
 
 use crate::{
     RemoteError, RemoteResult,
-    fields::Fields,
+    fields::{Items, Spans},
     sync::{Timestamp, Value},
 };
 
@@ -27,17 +27,17 @@ pub struct PullChange {
 }
 
 impl PullChange {
-    /// docs/spec/sync/pages.yaml, Lean
+    /// docs/spec/sync/pages.yaml, Lean: the row is built once, from its fields' bytes, as the
+    /// store takes it.
     fn decode(
-        value: Value,
-        plain_hash: String,
-        fingerprint: storage::Fingerprint,
+        wire: &Spans<'_>,
+        (plain_hash, fingerprint): (String, storage::Fingerprint),
+        names: &mut Names,
     ) -> RemoteResult<Self> {
-        let mut wire = Fields::open(value, "pull change")?;
         let table = wire.string("table")?;
         let row_id = wire.string("rowId")?;
-        if wire.peek("fields").is_none() {
-            wire.only(&[])?;
+        let Some(fields) = wire.present("fields") else {
+            wire.only(&["table", "rowId"])?;
             return Ok(Self {
                 row: RowChange {
                     op: RowChangeOp::Write,
@@ -52,17 +52,14 @@ impl PullChange {
                 withheld: true,
                 entries: None,
             });
-        }
-        let Value::Object(mut fields) = wire.required("fields")? else {
-            return Err(wire.invalid("fields", "an object"));
         };
-        fields.insert("_id".to_owned(), Value::String(row_id.clone()));
-        let caps = match wire.optional("caps") {
+        let fields =
+            Self::row(fields, &row_id, names).ok_or_else(|| wire.invalid("fields", "an object"))?;
+        let caps = match wire.optional_array("caps")? {
             None => Vec::new(),
-            Some(Value::Array(caps)) => each(caps, decode_grant)?,
-            Some(_) => return Err(wire.invalid("caps", "an array")),
+            Some(caps) => caps.map(decode_grant).collect::<RemoteResult<_>>()?,
         };
-        let entries = wire.optional("embedded");
+        let entries = wire.value("embedded")?;
         Ok(Self {
             row: RowChange {
                 op: RowChangeOp::Write,
@@ -72,17 +69,54 @@ impl PullChange {
             },
             plain_hash,
             fingerprint,
-            files: strings(wire.optional("files"), "a row's files")?,
+            files: strings(wire.optional_array("files")?, "a row's files")?,
             caps,
             withheld: false,
             entries,
         })
     }
+
+    /// The row the object `fields` encodes, its id `id` among its fields after them, each name
+    /// held once for every row of the page that names it at the same place.
+    fn row(fields: &[u8], id: &str, names: &mut Names) -> Option<::value::Object> {
+        let entries = ::value::Entries::new(fields).ok()?;
+        let count = entries.size_hint().1?;
+        let mut row = ::value::Object::with_capacity(count + 1);
+        for (at, (name, value)) in entries.enumerate() {
+            row.insert(names.name(at, name), Value::decode(value).ok()?);
+        }
+        row.insert(names.name(count, "_id"), Value::String(id.to_owned()));
+        Some(row)
+    }
+}
+
+/// The field names of the rows a page carries, as the last row named each place, so a page of
+/// rows of one shape holds each name once.
+#[derive(Default)]
+struct Names {
+    held: Vec<Arc<str>>,
+}
+
+impl Names {
+    fn name(&mut self, at: usize, name: &str) -> Arc<str> {
+        match self.held.get_mut(at) {
+            Some(held) if **held == *name => Arc::clone(held),
+            Some(held) => {
+                *held = Arc::from(name);
+                Arc::clone(held)
+            }
+            None => {
+                let fresh: Arc<str> = Arc::from(name);
+                self.held.push(Arc::clone(&fresh));
+                fresh
+            }
+        }
+    }
 }
 
 /// One `{field, cap, upTo}` a page or an `open` answer hands.
-pub(crate) fn decode_grant(value: Value) -> RemoteResult<(String, String, i64)> {
-    let mut grant = Fields::exact(value, "field capability", &["field", "cap", "upTo"])?;
+pub(crate) fn decode_grant(value: &[u8]) -> RemoteResult<(String, String, i64)> {
+    let grant = Spans::exact(value, "field capability", &["field", "cap", "upTo"])?;
     Ok((
         grant.string("field")?,
         grant.string("cap")?,
@@ -90,94 +124,133 @@ pub(crate) fn decode_grant(value: Value) -> RemoteResult<(String, String, i64)> 
     ))
 }
 
-fn strings(value: Option<Value>, what: &'static str) -> RemoteResult<Vec<String>> {
-    match value {
-        None => Ok(Vec::new()),
-        Some(Value::Array(items)) => each(items, |item| match item {
-            Value::String(text) => Ok(text),
-            _ => Err(RemoteError::protocol(what)),
-        }),
-        Some(_) => Err(RemoteError::protocol(what)),
+fn strings(items: Option<Items<'_>>, what: &'static str) -> RemoteResult<Vec<String>> {
+    items.map_or_else(
+        || Ok(Vec::new()),
+        |items| items.map(|item| text(item, what)).collect(),
+    )
+}
+
+/// The string `item` encodes.
+fn text(item: &[u8], what: &'static str) -> RemoteResult<String> {
+    match Value::decode(item) {
+        Ok(Value::String(text)) => Ok(text),
+        _ => Err(RemoteError::protocol(what)),
     }
 }
 
+/// The fingerprint of each change the array `changes` encodes, beside the files the array
+/// `files` encodes (docs/spec/sync/pages.yaml, Fingerprint).
+pub fn fingerprints(changes: &[u8], files: &[u8]) -> RemoteResult<Vec<storage::Fingerprint>> {
+    Ok(hashed(changes, files)?
+        .into_iter()
+        .map(|(_, fingerprint)| fingerprint)
+        .collect())
+}
+
+/// [`fingerprints`], each beside its change's plain hash.
+pub fn hashed(changes: &[u8], files: &[u8]) -> RemoteResult<Vec<(String, storage::Fingerprint)>> {
+    let changes = Items::decode(changes)
+        .ok_or_else(|| RemoteError::protocol("a page's changes must be an array"))?
+        .map(|change| Spans::open(change, "pull change"))
+        .collect::<RemoteResult<Vec<_>>>()?;
+    hashes(&changes, Items::decode(files))
+}
+
 /// docs/spec/sync/pages.yaml, Lean: each change's plain hash and its fingerprint
-/// (docs/spec/sync/pages.yaml, Fingerprint).
-pub fn hashes(
-    changes: &[Value],
-    files: Option<&Value>,
+/// (docs/spec/sync/pages.yaml, Fingerprint), hashed off the bytes the answer holds.
+fn hashes(
+    changes: &[Spans<'_>],
+    files: Option<Items<'_>>,
 ) -> RemoteResult<Vec<(String, storage::Fingerprint)>> {
     let mut held = BTreeMap::new();
-    if let Some(Value::Array(files)) = files {
-        for file in files {
-            let Some(Value::String(id)) = file.get("storageId") else {
-                return Err(RemoteError::protocol("a page file names no storage id"));
-            };
-            held.insert(
-                id.as_str(),
-                file.get("file")
-                    .and_then(|file| file.get("sha256"))
-                    .cloned()
-                    .unwrap_or(Value::Null),
-            );
-        }
+    for file in files.into_iter().flatten() {
+        let file = Spans::open(file, "page file")?;
+        let Ok(id) = file.string("storageId") else {
+            return Err(RemoteError::protocol("a page file names no storage id"));
+        };
+        let sha256 = file
+            .optional("file")
+            .and_then(|file| Spans::open(file, "hosted file").ok())
+            .and_then(|file| file.optional("sha256"))
+            .unwrap_or(&[Tag::NULL]);
+        held.insert(id, sha256);
     }
+    let mut named = Vec::new();
     changes
         .iter()
         .map(|change| {
-            if change.get("fields").is_none() {
-                let (Some(Value::String(table)), Some(Value::String(row_id))) =
-                    (change.get("table"), change.get("rowId"))
-                else {
-                    return Err(RemoteError::protocol("a page change names no row"));
-                };
+            let (Some(table), Some(row_id)) = (
+                change.present("table").filter(|table| spells_text(table)),
+                change.present("rowId").filter(|row_id| spells_text(row_id)),
+            ) else {
+                return Err(RemoteError::protocol("a page change names no row"));
+            };
+            let Some(fields) = change.present("fields") else {
                 return Ok((String::new(), storage::Fingerprint::withheld(table, row_id)));
+            };
+            let plain = plain(fields, change.present("embedded"))?;
+            named.clear();
+            for id in change
+                .present("files")
+                .and_then(Items::decode)
+                .into_iter()
+                .flatten()
+            {
+                let text = text(id, "a row's files must be strings")?;
+                named.push((id, held.get(&text).copied().unwrap_or(&[Tag::NULL])));
             }
-            let Some(Value::Object(fields)) = change.get("fields") else {
-                return Err(RemoteError::protocol("a page change holds no fields"));
-            };
-            let mut body: ::value::Object = fields
-                .iter()
-                .filter(|(name, _)| *name != "_creationTime")
-                .map(|(name, value)| (name, value.clone()))
-                .collect();
-            if let Some(embedded) = change.get("embedded") {
-                body.insert("embedded", embedded.clone());
-            }
-            let mut plain = Hasher::new(Domain::PLAIN);
-            plain.value(&Value::Object(body));
-            let plain = Hex::encode(&plain.finish());
-            let (Some(table), Some(row_id)) = (change.get("table"), change.get("rowId")) else {
-                return Err(RemoteError::protocol("a page change names no row"));
-            };
-            let named = match change.get("files") {
-                Some(Value::Array(named)) => named
-                    .iter()
-                    .map(|id| match id {
-                        Value::String(text) => Ok(Value::Array(vec![
-                            id.clone(),
-                            held.get(text.as_str()).cloned().unwrap_or(Value::Null),
-                        ])),
-                        _ => Err(RemoteError::protocol("a row's files must be strings")),
-                    })
-                    .collect::<RemoteResult<Vec<_>>>()?,
-                _ => Vec::new(),
-            };
-            let (Value::String(table), Value::String(row_id)) = (table, row_id) else {
-                return Err(RemoteError::protocol("a page change names no row"));
-            };
-            let fingerprint = storage::Fingerprint::new(
-                table,
-                row_id,
-                ::value::Object::from([
-                    ("files", Value::Array(named)),
-                    ("merge", Value::Array(Vec::new())),
-                    ("plainHash", Value::String(plain.clone())),
-                ]),
-            );
+            let fingerprint = storage::Fingerprint::new(table, row_id, &plain, &named);
             Ok((plain, fingerprint))
         })
         .collect()
+}
+
+/// Whether `value` encodes a string: text, or an id a device minted.
+fn spells_text(value: &[u8]) -> bool {
+    matches!(value.first(), Some(&(Tag::STRING | Tag::ID)))
+}
+
+/// The plain hash of a row's `fields`, its creation time left out and its version entries
+/// (`embedded`) in, streamed from their bytes in the encoding the object they make has: its tag,
+/// its count, then each name and value in ascending order of names.
+fn plain(fields: &[u8], embedded: Option<&[u8]>) -> RemoteResult<String> {
+    let body = Spans::open(fields, "a page change's fields")
+        .map_err(|_| RemoteError::protocol("a page change holds no fields"))?;
+    let kept = |(name, _): &(&str, &[u8])| {
+        *name != "_creationTime" && (embedded.is_none() || *name != "embedded")
+    };
+    let count = body.entries().filter(kept).count() + usize::from(embedded.is_some());
+    let mut hash = Hasher::new(Domain::PLAIN);
+    let mut head = [0; 11];
+    let mut out = Writer::filling(&mut head);
+    out.byte(Tag::OBJECT);
+    out.count(count);
+    let width = out
+        .filled()
+        .map_err(|_| RemoteError::protocol("a page change's fields"))?;
+    hash.fixed(head.get(..width).unwrap_or_default());
+    let mut embedded = embedded;
+    for (name, value) in body.entries().filter(kept) {
+        if let Some(entries) = embedded.take_if(|_| "embedded" < name) {
+            field(&mut hash, "embedded", entries);
+        }
+        field(&mut hash, name, value);
+    }
+    if let Some(entries) = embedded {
+        field(&mut hash, "embedded", entries);
+    }
+    Ok(Hex::encode(&hash.finish()))
+}
+
+fn field(hash: &mut Hasher, name: &str, value: &[u8]) {
+    let mut length = [0; 10];
+    let mut out = Writer::filling(&mut length);
+    out.count(name.len());
+    let width = out.filled().unwrap_or_default();
+    hash.fixed(length.get(..width).unwrap_or_default())
+        .fixed(name.as_bytes())
+        .fixed(value);
 }
 
 /// docs/spec/fields/lineage.yaml, Pair
@@ -188,9 +261,9 @@ fn paired(table: &str, hosted: &str, lineage: &str) -> bool {
 
 /// The lineage pairs a feed answer names (docs/spec/storage/ids.md, Named): each a hosted id and
 /// the id another replica minted for its row.
-pub(crate) fn named(values: Vec<Value>) -> RemoteResult<Vec<storage::RemoteIdMapping>> {
+fn named(values: Items<'_>) -> RemoteResult<Vec<storage::RemoteIdMapping>> {
     each(values, |pair| {
-        let mut pair = Fields::exact(pair, "named row", &["table", "id", "lineage"])?;
+        let pair = Spans::exact(pair, "named row", &["table", "id", "lineage"])?;
         let named = storage::RemoteIdMapping {
             table: pair.string("table")?,
             server_document_id: pair.string("id")?,
@@ -217,12 +290,12 @@ pub struct PullMember {
 
 impl PullMember {
     /// Every member a wire array names.
-    pub(crate) fn decode_all(value: Value) -> RemoteResult<Vec<Self>> {
-        let Value::Array(items) = value else {
+    pub(crate) fn decode_all(value: &[u8]) -> RemoteResult<Vec<Self>> {
+        let Some(items) = Items::decode(value) else {
             return Err(RemoteError::protocol("page members must be an array"));
         };
         each(items, |value| {
-            let mut fields = Fields::open(value, "page member")?;
+            let fields = Spans::open(value, "page member")?;
             Ok(Self {
                 table: fields.string("table")?.into(),
                 id: fields.string("rowId")?.into(),
@@ -280,12 +353,12 @@ impl PullResultRow {
     }
 
     /// Every address a wire array names.
-    pub(crate) fn decode_all(value: Value) -> RemoteResult<Vec<Self>> {
-        let Value::Array(items) = value else {
+    pub(crate) fn decode_all(value: &[u8]) -> RemoteResult<Vec<Self>> {
+        let Some(items) = Items::decode(value) else {
             return Err(RemoteError::protocol("result rows must be an array"));
         };
         each(items, |value| {
-            let mut fields = Fields::open(value, "result row")?;
+            let fields = Spans::open(value, "result row")?;
             Ok(Self {
                 path: fields.string("path")?,
                 table: fields.string("table")?,
@@ -297,16 +370,15 @@ impl PullResultRow {
 }
 
 /// The keys a projected row holds, none for a row spliced whole.
-fn keys(value: Option<Value>) -> RemoteResult<Vec<String>> {
+fn keys(value: Option<&[u8]>) -> RemoteResult<Vec<String>> {
     let Some(value) = value else {
         return Ok(Vec::new());
     };
-    let Value::Array(items) = value else {
+    let Some(items) = Items::decode(value) else {
         return Err(RemoteError::protocol("result row keys must be an array"));
     };
-    each(items, |value| match value {
-        Value::String(key) => Ok(key),
-        _ => Err(RemoteError::protocol("a result row key must be a string")),
+    each(items, |value| {
+        text(value, "a result row key must be a string")
     })
 }
 
@@ -355,8 +427,8 @@ pub struct PullTail {
 }
 
 impl PullTail {
-    pub(crate) fn decode(value: Value) -> RemoteResult<Self> {
-        let mut tail = Fields::exact(
+    pub(crate) fn decode(value: &[u8]) -> RemoteResult<Self> {
+        let tail = Spans::exact(
             value,
             "page tail",
             &[
@@ -369,16 +441,16 @@ impl PullTail {
         }
         let field = tail.string("field")?;
         let rows = each(tail.array("rows")?, |row| {
-            let mut row = Fields::exact(row, "tail row", &["row", "refused"])?;
+            let row = Spans::exact(row, "tail row", &["row", "refused"])?;
             Ok(storage::TailRow {
                 row: row.bytes("row")?,
                 refused: row.optional_boolean("refused")?.unwrap_or(false),
             })
         })?;
         let cursor = match tail.required("cursor")? {
-            Value::Null => None,
+            [Tag::NULL] => None,
             cursor => {
-                let mut cursor = Fields::exact(cursor, "tail cursor", &["ts", "seq"])?;
+                let cursor = Spans::exact(cursor, "tail cursor", &["ts", "seq"])?;
                 Some(storage::Cursor {
                     ts: cursor.integer("ts")?,
                     seq: cursor.integer("seq")?,
@@ -416,13 +488,14 @@ impl PullPage {
             .iter()
             .map(|change| (change.row.table.as_str(), change.row.id.as_str()))
             .collect::<std::collections::BTreeSet<_>>();
+        let mut tables = Names::default();
         let mut kept = vec![false; held.len()];
         let mut members = Vec::with_capacity(prints.len() / 8);
         for print in prints.as_chunks::<8>().0 {
             let found = carried.get(print);
             if let Some(change) = found {
                 members.push(PullMember {
-                    table: change.row.table.as_str().into(),
+                    table: tables.name(0, &change.row.table),
                     id: change.row.id.as_str().into(),
                 });
                 continue;
@@ -501,26 +574,27 @@ impl PullPage {
         Ok(())
     }
 
-    pub(crate) fn fields(mut fields: Fields, listed: Listed<'_>) -> RemoteResult<Self> {
-        let seam = fields.optional("seam");
-        fields.only(&[
-            "changes",
-            "files",
-            "result",
-            "resultRows",
-            "resultKeys",
-            "withheld",
-            "resultHash",
-        ])?;
-        let changes = fields.array("changes")?;
-        let hashes = hashes(&changes, fields.peek("files"))?;
-        let changes = changes
-            .into_iter()
-            .zip(hashes)
-            .map(|(change, (plain, fingerprint))| PullChange::decode(change, plain, fingerprint))
+    /// The page `fields` holds beside the rows `listed` names; the caller has refused a field
+    /// the answer may not name.
+    pub(crate) fn fields(
+        fields: &Spans<'_>,
+        listed: Listed<'_>,
+        seam: Option<Value>,
+    ) -> RemoteResult<Self> {
+        let changes = fields
+            .array("changes")?
+            .map(|change| Spans::open(change, "pull change"))
             .collect::<RemoteResult<Vec<_>>>()?;
+        let hashes = hashes(&changes, fields.present("files").and_then(Items::decode))?;
+        let mut names = Names::default();
+        let changes = changes
+            .iter()
+            .zip(hashes)
+            .map(|(change, hashed)| PullChange::decode(change, hashed, &mut names))
+            .collect::<RemoteResult<Vec<_>>>()?;
+        let mut tables = Names::default();
         let carried = |change: &PullChange| PullMember {
-            table: change.row.table.as_str().into(),
+            table: tables.name(0, &change.row.table),
             id: change.row.id.as_str().into(),
         };
         let stands = matches!(listed, Listed::Prints(..));
@@ -539,7 +613,8 @@ impl PullPage {
         let files = each(fields.array("files")?, PullFile::decode)?;
         let result = match fields.present("result") {
             Some(skeleton) => PullPart::Whole(PullResult {
-                skeleton,
+                skeleton: Value::decode(skeleton)
+                    .map_err(|_| fields.invalid("result", "a value"))?,
                 rows: match fields.present("resultRows") {
                     Some(rows) => PullResultRow::decode_all(rows)?,
                     None => PullResultRow::paged(&members, &keys(fields.present("resultKeys"))?),
@@ -573,25 +648,25 @@ impl PullPage {
 struct PullFile;
 
 impl PullFile {
-    fn decode(value: Value) -> RemoteResult<storage::RemoteFile> {
-        let mut fields = Fields::exact(value, "page file", &["storageId", "file"])?;
+    fn decode(value: &[u8]) -> RemoteResult<storage::RemoteFile> {
+        let fields = Spans::exact(value, "page file", &["storageId", "file"])?;
         let storage_id = fields.string("storageId")?;
         if value::Hosted::decode(&storage_id).is_none() {
             return Err(fields.invalid("storageId", "a deployment storage id"));
         }
         let file = match fields.required("file")? {
-            Value::Null => storage::RemoteFileState::Gone,
+            [Tag::NULL] => storage::RemoteFileState::Gone,
             file => {
-                let mut file = Fields::exact(
+                let file = Spans::exact(
                     file,
                     "hosted file",
                     &["sha256", "size", "contentType", "creationTime", "url"],
                 )?;
                 storage::RemoteFileState::Hosted(storage::HostedFile {
                     sha256: file.string("sha256")?,
-                    size: Self::count(&mut file, "size")?,
+                    size: Self::count(&file, "size")?,
                     content_type: file.present_string("contentType")?,
-                    created_time: Self::count(&mut file, "creationTime")?,
+                    created_time: Self::count(&file, "creationTime")?,
                     url: file.string("url")?,
                 })
             }
@@ -599,7 +674,7 @@ impl PullFile {
         Ok(storage::RemoteFile { storage_id, file })
     }
 
-    fn count(fields: &mut Fields, name: &str) -> RemoteResult<i64> {
+    fn count(fields: &Spans<'_>, name: &str) -> RemoteResult<i64> {
         let count = fields.count(name)?;
         i64::try_from(count).map_err(|_| fields.invalid(name, "a count within i64"))
     }
@@ -618,9 +693,9 @@ fn unheld(print: [u8; 8]) -> RemoteError {
 }
 
 /// Every item of a wire array, each decoded by `decode`.
-fn each<T>(
-    items: Vec<Value>,
-    decode: impl FnMut(Value) -> RemoteResult<T>,
+fn each<'a, T>(
+    items: Items<'a>,
+    decode: impl FnMut(&'a [u8]) -> RemoteResult<T>,
 ) -> RemoteResult<Vec<T>> {
-    items.into_iter().map(decode).collect()
+    items.map(decode).collect()
 }

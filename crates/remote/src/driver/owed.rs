@@ -3,9 +3,9 @@
 use storage::Unshown;
 use value::Limits;
 
-use crate::RemoteResult;
 use crate::sync::{FunctionResult, SubscriberId, Value};
 use crate::tick::Wedged;
+use crate::{RemoteResult, fields::Spans};
 
 use super::session::{Session, failure_parts};
 
@@ -129,16 +129,18 @@ impl Owed {
             })
         };
         match session.base.latest_results().get(&watch.id)? {
-            FunctionResult::Value(Value::Object(answer)) => match answer.get("wedged") {
-                Some(Value::String(message)) => Some(invariant(message.clone())),
-                _ if Self::answer(session, watch.id).is_none() => Some(invariant(
-                    "embedded:pull owed answered no row list".to_owned(),
+            FunctionResult::Value(answer) => match Spans::open(answer.bytes(), "owed answer") {
+                Ok(answer) => match answer.present("wedged").map(Value::decode) {
+                    Some(Ok(Value::String(message))) => Some(invariant(message)),
+                    _ if Self::answer(session, watch.id).is_none() => Some(invariant(
+                        "embedded:pull owed answered no row list".to_owned(),
+                    )),
+                    _ => None,
+                },
+                _ => Some(invariant(
+                    "embedded:pull owed answered no object".to_owned(),
                 )),
-                _ => None,
             },
-            FunctionResult::Value(_) => Some(invariant(
-                "embedded:pull owed answered no object".to_owned(),
-            )),
             failed => {
                 let (message, code, refusal, _) = failure_parts(failed);
                 Some(Box::new(Wedged {
@@ -152,17 +154,15 @@ impl Owed {
 
     /// The indices of the named rows the answer holds owed, or none when it is no answer.
     fn answer(session: &Session, watch: SubscriberId) -> Option<Vec<f64>> {
-        let Some(FunctionResult::Value(Value::Object(answer))) =
-            session.base.latest_results().get(&watch)
-        else {
+        let Some(FunctionResult::Value(answer)) = session.base.latest_results().get(&watch) else {
             return None;
         };
-        let Some(Value::Array(owed)) = answer.get("owed") else {
-            return None;
-        };
-        owed.iter()
-            .map(|at| match at {
-                Value::Float64(at) => Some(*at),
+        Spans::open(answer.bytes(), "owed answer")
+            .ok()?
+            .array("owed")
+            .ok()?
+            .map(|at| match Value::decode(at) {
+                Ok(Value::Float64(at)) => Some(at),
                 _ => None,
             })
             .collect()

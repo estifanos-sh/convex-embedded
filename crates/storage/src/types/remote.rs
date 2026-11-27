@@ -432,13 +432,31 @@ pub struct Fingerprint {
 }
 
 impl Fingerprint {
+    /// The member digest of the object `{files, merge, plainHash, rowId, table}` a row the page
+    /// holds is named by, streamed from the encodings of its `table` and `id` and of each file it
+    /// names, its id and the hosted `sha256` (`null` once none is held): written as that object's
+    /// encoding is, its five fields in ascending order of names, `merge` empty.
     #[must_use]
     #[inline(never)]
-    pub fn new(table: &str, id: &str, mut digested: value::Object) -> Self {
-        digested.insert("rowId", value::Value::String(id.to_owned()));
-        digested.insert("table", value::Value::String(table.to_owned()));
+    pub fn new(table: &[u8], id: &[u8], plain: &str, files: &[(&[u8], &[u8])]) -> Self {
+        use value::Tag;
         let mut member = value::Hasher::new(value::Domain::MEMBER);
-        member.value(&value::Value::Object(digested));
+        member.fixed(&[Tag::OBJECT, 5]);
+        Self::spelled(&mut member, b"files");
+        member.fixed(&[Tag::ARRAY]);
+        Self::count(&mut member, files.len());
+        for (file, sha256) in files {
+            member.fixed(&[Tag::ARRAY, 2]).fixed(file).fixed(sha256);
+        }
+        Self::spelled(&mut member, b"merge");
+        member.fixed(&[Tag::ARRAY, 0]);
+        Self::spelled(&mut member, b"plainHash");
+        member.fixed(&[Tag::STRING]);
+        Self::spelled(&mut member, plain.as_bytes());
+        Self::spelled(&mut member, b"rowId");
+        member.fixed(id);
+        Self::spelled(&mut member, b"table");
+        member.fixed(table);
         let mut print = [0; 8];
         print.copy_from_slice(&member.finish()[..8]);
         Self { print }
@@ -448,20 +466,28 @@ impl Fingerprint {
     /// that holds no file or field.
     #[must_use]
     pub fn row(table: &str, id: &str, plain: &str) -> Self {
-        Self::new(
-            table,
-            id,
-            value::Object::from([
-                ("files", value::Value::Array(Vec::new())),
-                ("merge", value::Value::Array(Vec::new())),
-                ("plainHash", value::Value::String(plain.to_owned())),
-            ]),
-        )
+        let text = |text: &str| value::Value::String(text.to_owned()).encode();
+        Self::new(&text(table), &text(id), plain, &[])
     }
 
+    /// A row the page holds but does not return, by the encodings of its `table` and `id`.
     #[must_use]
-    pub fn withheld(table: &str, id: &str) -> Self {
-        Self::row(table, id, "withheld")
+    pub fn withheld(table: &[u8], id: &[u8]) -> Self {
+        Self::new(table, id, "withheld", &[])
+    }
+
+    /// `text` as an encoding spells a name or a string's text: its length, then itself.
+    fn spelled(member: &mut value::Hasher, text: &[u8]) {
+        Self::count(member, text.len());
+        member.fixed(text);
+    }
+
+    fn count(member: &mut value::Hasher, count: usize) {
+        let mut spelled = [0; 10];
+        let mut out = value::Writer::filling(&mut spelled);
+        out.count(count);
+        let width = out.filled().unwrap_or_default();
+        member.fixed(spelled.get(..width).unwrap_or_default());
     }
 }
 

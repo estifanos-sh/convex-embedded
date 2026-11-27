@@ -857,13 +857,13 @@ impl Session {
     /// contract's, or being reset to this one, its reset running or stalled
     /// (docs/spec/sync/reset.md, Identity).
     pub(crate) fn resetting(result: Option<&FunctionResult>) -> bool {
-        matches!(result, Some(FunctionResult::Value(value)) if value.get("resetting").is_some_and(|resetting| *resetting != Value::Null))
+        matches!(result, Some(FunctionResult::Value(value)) if value.value().is_ok_and(|value| value.get("resetting").is_some_and(|resetting| *resetting != Value::Null)))
     }
 
     /// Whether `embedded:pull identity` answered that the reset's slice ended without scheduling
     /// the next (docs/spec/sync/reset.md, Begin).
     pub(crate) fn stalled(result: Option<&FunctionResult>) -> bool {
-        matches!(result, Some(FunctionResult::Value(value)) if value.get("resetting").and_then(Value::as_str) == Some("stalled"))
+        matches!(result, Some(FunctionResult::Value(value)) if value.value().is_ok_and(|value| value.get("resetting").and_then(Value::as_str) == Some("stalled")))
     }
 
     /// Whether an identity read that says no reset runs names another epoch than the store
@@ -876,6 +876,7 @@ impl Session {
         let Some(FunctionResult::Value(value)) = result else {
             return Ok(false);
         };
+        let value = &value.value()?;
         if value.get("contractId").and_then(Value::as_str) != Some(CURRENT_WIRE_CONTRACT_ID) {
             return Ok(false);
         }
@@ -966,6 +967,7 @@ impl Session {
             return Err(unspoken(result)
                 .unwrap_or_else(|| function_result_error(WIRE_ENDPOINT_PULL, result)));
         };
+        let value = &value.value()?;
         let accepted = parse_identity_response(value, &[CURRENT_WIRE_CONTRACT_ID])?;
         Ok((accepted, parse_deployment(value)?))
     }

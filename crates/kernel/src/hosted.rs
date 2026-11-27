@@ -909,7 +909,7 @@ enum Deployed {
 /// was lost may have committed (docs/spec/sync/hosted.yaml, Indeterminate).
 pub(crate) fn answer(path: &str, end: Result<ActionEnd, RemoteError>, closing: bool) -> CoreAnswer {
     match end {
-        Ok(ActionEnd::Answered(result)) => answered(path, &result, None),
+        Ok(ActionEnd::Answered(result)) => answered(path, &result),
         Ok(ActionEnd::Lost) if closing => indeterminate(),
         Ok(ActionEnd::Lost) => threw(path, LOST.to_owned(), None),
         Err(error) => CoreAnswer::Failed {
@@ -918,16 +918,12 @@ pub(crate) fn answer(path: &str, end: Result<ActionEnd, RemoteError>, closing: b
     }
 }
 
-/// The answer a deployment's `result` is: a value returned as its encoding, `encoded` when the
-/// caller already has it, or the failure it threw.
-pub(crate) fn answered(
-    path: &str,
-    result: &remote::sync::FunctionResult,
-    encoded: Option<&[u8]>,
-) -> CoreAnswer {
+/// The answer a deployment's `result` is: a value returned as its encoding, or the failure it
+/// threw.
+pub(crate) fn answered(path: &str, result: &remote::sync::FunctionResult) -> CoreAnswer {
     match result {
-        remote::sync::FunctionResult::Value(value) => CoreAnswer::Returned {
-            value: encoded.map_or_else(|| value.encode(), <[u8]>::to_vec),
+        remote::sync::FunctionResult::Value(_) => CoreAnswer::Returned {
+            value: result.encoded().unwrap_or_default(),
         },
         remote::sync::FunctionResult::ConvexError(error) => {
             threw(path, error.message.clone(), Some(error.data.clone()))

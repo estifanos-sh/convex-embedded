@@ -748,7 +748,6 @@ impl Client {
         watches: &Watches,
     ) {
         let at = watches.at();
-        let mut encoded: Option<(Arc<remote::sync::FunctionResult>, Vec<u8>)> = None;
         for (query, result) in results {
             let Ok(watch) = u32::try_from(query) else {
                 continue;
@@ -756,15 +755,7 @@ impl Client {
             let Some((path, _)) = self.queries.get(&watch) else {
                 continue;
             };
-            let bytes = match (&encoded, &*result) {
-                (Some((last, bytes)), _) if Arc::ptr_eq(last, &result) => Some(bytes.as_slice()),
-                (_, remote::sync::FunctionResult::Value(value)) => {
-                    encoded = Some((Arc::clone(&result), value.encode()));
-                    encoded.as_ref().map(|(_, bytes)| bytes.as_slice())
-                }
-                _ => None,
-            };
-            let answer = crate::hosted::answered(path, &result, bytes);
+            let answer = crate::hosted::answered(path, &result);
             outbox.publish(watch, at, Some(answer));
         }
     }
@@ -784,7 +775,7 @@ impl Client {
             Ok(Answered::Mutation(remote::ActionEnd::Answered(
                 remote::sync::FunctionResult::Value(value),
             ))) if asked.forward() => {
-                let Some(value) = forwarded(value) else {
+                let Some(value) = value.value().ok().and_then(forwarded) else {
                     let failure = Failure::coded(
                         "EMBEDDED_INVARIANT",
                         "the deployment answered a forwarded call with no forwarded answer",

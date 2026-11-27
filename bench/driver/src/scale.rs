@@ -21,6 +21,8 @@ pub mod counter;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod driver;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod edge;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod exited;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod fielded;

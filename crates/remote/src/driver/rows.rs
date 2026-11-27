@@ -803,7 +803,7 @@ impl RowsLane {
         }
         let stands = match (base.latest_results().get(&watch.subscriber_id), held) {
             (Some(FunctionResult::Value(value)), Some(held)) if watch.names(held) => {
-                match Span::fetched(value.clone(), page_id, &held.prints) {
+                match Span::fetched(value.bytes(), page_id, &held.prints) {
                     Ok(Spanned::Rows(answer)) => held.holds(&answer),
                     Ok(Spanned::Holds) => true,
                     Ok(Spanned::Refused(_)) => held.owed,
@@ -2444,7 +2444,7 @@ impl RowsLane {
                 return self.read_refused(session, pulls, &result, then, standing);
             }
         };
-        let tick = self.read(session, pulls, then, value);
+        let tick = self.read(session, pulls, then, value.bytes());
         if let Some(subscriber) = subscriber {
             self.stand(session, subscriber)?;
         }
@@ -2625,7 +2625,7 @@ impl RowsLane {
                             open: Box::new(held),
                             own: false,
                         };
-                        tick.merge(self.read(session, pulls, then, value)?);
+                        tick.merge(self.read(session, pulls, then, value.bytes())?);
                     }
                     self.stand(session, subscriber)?;
                 }
@@ -2653,7 +2653,7 @@ impl RowsLane {
         session: &mut Session,
         pulls: &mut PullLane,
         then: Then,
-        read: Value,
+        read: &[u8],
     ) -> RemoteResult<RemoteTick> {
         let snapshot = session.results_ts;
         let read = PageRead::decode(read)?;
@@ -3589,7 +3589,8 @@ impl RowsLane {
             {
                 continue;
             }
-            let Ok(Spanned::Rows(answer)) = Span::fetched(value, &page_id, &held.prints) else {
+            let Ok(Spanned::Rows(answer)) = Span::fetched(value.bytes(), &page_id, &held.prints)
+            else {
                 continue;
             };
             if held.holds(&answer) {
@@ -3629,7 +3630,7 @@ impl RowsLane {
         let result = session.base.take(subscriber);
         printed.push((Arc::clone(page_id), self.unwatch(session, page_id)));
         let landed = match result {
-            Some(FunctionResult::Value(value)) => self.lands(session, value, &pieces)?,
+            Some(FunctionResult::Value(value)) => self.lands(session, value.bytes(), &pieces)?,
             _ => None,
         };
         if let Some(landed) = landed {
@@ -3653,7 +3654,7 @@ impl RowsLane {
     fn lands(
         &self,
         session: &Session,
-        value: Value,
+        value: &[u8],
         pieces: &[Arc<str>],
     ) -> RemoteResult<Option<Vec<(PageAnswer, HeldPage)>>> {
         let read = PageRead::decode(value)?;
@@ -3735,7 +3736,7 @@ impl RowsLane {
         let Some(held) = self.pages.get(page_id) else {
             return Ok(None);
         };
-        Ok(Some(Span::fetched(value, page_id, &held.prints)))
+        Ok(Some(Span::fetched(value.bytes(), page_id, &held.prints)))
     }
 
     /// The watch of `page_id` answered `latest` naming what the page holds.

@@ -11,7 +11,7 @@ use super::{
 use crate::{
     RemoteResult,
     codec::Object,
-    fields::Fields,
+    fields::Spans,
     protocol,
     pull::decode_grant,
     sync::{FunctionResult, Value},
@@ -435,7 +435,7 @@ impl Feeds {
                 return Err(function_result_error(WIRE_ENDPOINT_PUSH, &refused));
             }
         };
-        let mut answer = Fields::exact(value, "open answer", &["fields"])?;
+        let answer = Spans::exact(value.bytes(), "open answer", &["fields"])?;
         let mut grants = Vec::new();
         let mut answered = false;
         for grant in answer.array("fields")? {

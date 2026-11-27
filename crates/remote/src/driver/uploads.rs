@@ -643,7 +643,7 @@ impl Uploads {
                 let FunctionResult::Value(value) = result else {
                     return Err(function_result_error(WIRE_ENDPOINT_PUSH, &result));
                 };
-                return Ok(Answer::Value(value));
+                return Ok(Answer::Value(value.value()?));
             }
         };
         Ok(answer(function_result_error(WIRE_ENDPOINT_PUSH, &result)))

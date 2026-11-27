@@ -3,9 +3,9 @@
 use storage::Asked;
 use value::Limits;
 
-use crate::RemoteResult;
 use crate::sync::{FunctionResult, SubscriberId, Value};
 use crate::tick::RemoteTick;
+use crate::{RemoteResult, fields::Spans};
 
 use super::session::Session;
 
@@ -87,18 +87,15 @@ impl Unlogged {
 
     /// The indices of the named rows the answer holds spent, or none when it is no answer.
     fn answer(session: &Session, watch: SubscriberId) -> Option<Vec<f64>> {
-        let Some(FunctionResult::Value(Value::Object(answer))) =
-            session.base.latest_results().get(&watch)
-        else {
+        let Some(FunctionResult::Value(answer)) = session.base.latest_results().get(&watch) else {
             return None;
         };
-        let Some(Value::Array(spent)) = answer.get("unlogged") else {
-            return None;
-        };
-        spent
-            .iter()
-            .map(|at| match at {
-                Value::Float64(at) => Some(*at),
+        Spans::open(answer.bytes(), "unlogged answer")
+            .ok()?
+            .array("unlogged")
+            .ok()?
+            .map(|at| match Value::decode(at) {
+                Ok(Value::Float64(at)) => Some(at),
                 _ => None,
             })
             .collect()

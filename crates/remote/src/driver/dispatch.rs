@@ -1003,7 +1003,7 @@ impl PushLane {
             return Ok(false);
         };
         let value = match result {
-            FunctionResult::Value(value) => value,
+            FunctionResult::Value(value) => value.value()?,
             // docs/spec/sync/push.yaml, Untyped
             failed => return self.rolled(session, tick, failed),
         };

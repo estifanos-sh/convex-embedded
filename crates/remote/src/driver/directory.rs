@@ -141,7 +141,10 @@ impl Directory {
     fn answer(
         result: Option<&FunctionResult>,
     ) -> Option<(Option<String>, Vec<([u8; 32], Member)>, Vec<String>)> {
-        let Some(FunctionResult::Value(Value::Object(answer))) = result else {
+        let Some(FunctionResult::Value(answer)) = result else {
+            return None;
+        };
+        let Ok(Value::Object(answer)) = answer.value() else {
             return None;
         };
         let principal = match answer.get("principal")? {

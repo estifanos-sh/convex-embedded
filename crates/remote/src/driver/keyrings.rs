@@ -58,7 +58,7 @@ pub(crate) struct Keyrings {
 
 fn result(result: &FunctionResult) -> Result<Value, String> {
     match result {
-        FunctionResult::Value(value) => Ok(value.clone()),
+        FunctionResult::Value(value) => value.value().map_err(|error| error.to_string()),
         FunctionResult::ErrorMessage(message) => Err(message.clone()),
         FunctionResult::ConvexError(error) => Err(error.message.clone()),
     }

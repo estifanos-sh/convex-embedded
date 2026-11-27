@@ -9,12 +9,12 @@ use std::collections::{BTreeMap, VecDeque};
 
 use storage::QueuedPush;
 use storage::push::Push;
-use value::{Limits, Value};
+use value::Limits;
 
 use super::dispatch::bind;
 use super::ops::Waiter;
 use super::session::Session;
-use crate::fields::Fields;
+use crate::fields::Spans;
 use crate::json::Json;
 use crate::link::wire::Replica;
 use crate::push::{Batch, PushEnvelope, ReplicaId};
@@ -231,7 +231,7 @@ impl Carries {
             return;
         };
         let answered = match result {
-            FunctionResult::Value(value) => Self::decode(value.clone()).ok(),
+            FunctionResult::Value(value) => Self::decode(value.bytes()).ok(),
             FunctionResult::ErrorMessage(_) | FunctionResult::ConvexError(_) => None,
         };
         let Some((verdicts, room)) = answered else {
@@ -271,14 +271,13 @@ impl Carries {
 
     /// A carried batch's answer: each record's outcome and `readyThrough`, and the room its
     /// transaction held past them.
-    fn decode(value: Value) -> RemoteResult<(Vec<(String, i64)>, usize)> {
-        let mut batch = Fields::exact(value, "carried answer", &["answers", "room"])?;
+    fn decode(value: &[u8]) -> RemoteResult<(Vec<(String, i64)>, usize)> {
+        let batch = Spans::exact(value, "carried answer", &["answers", "room"])?;
         let room = batch.index("room")?;
         let answers = batch
             .array("answers")?
-            .into_iter()
             .map(|answer| {
-                let mut answer = Fields::exact(
+                let answer = Spans::exact(
                     answer,
                     "carried record answer",
                     &["outcome", "readyThrough", "rows"],

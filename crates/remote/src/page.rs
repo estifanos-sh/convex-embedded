@@ -4,7 +4,7 @@
 use crate::{
     ConvexArgs, RemoteError, RemoteResult,
     codec::Object,
-    fields::Fields,
+    fields::{Items, Spans},
     pull::{Listed, PullMember, PullPage, PullPart, PullTail},
     push::RuntimeWireIdentity,
     sync::{Timestamp, Value},
@@ -77,24 +77,20 @@ impl PageRequest {
 }
 
 /// What `embedded:pull` read for a watching replica's open or re-run: each page's rows as of one
-#[derive(Debug, Clone, PartialEq)]
-pub struct PageRead {
-    pages: Vec<Value>,
-    spans: Vec<Value>,
-    withheld: Option<PageAnswer>,
+/// snapshot, read off the bytes the answer arrived as.
+pub struct PageRead<'a> {
+    read: Result<(Items<'a>, Items<'a>), PageAnswer>,
 }
 
-impl PageRead {
-    pub fn decode(value: Value) -> RemoteResult<Self> {
-        let mut fields = Fields::open(value, "embedded:pull page read")?;
+impl<'a> PageRead<'a> {
+    pub fn decode(value: &'a [u8]) -> RemoteResult<Self> {
+        let fields = Spans::open(value, "embedded:pull page read")?;
         if let Some(refused) = fields.optional_string("withheld")? {
             let code = fields.string("code")?;
             let refusal = fields.optional_string("refusal")?;
-            fields.only(&[])?;
+            fields.only(&["withheld", "code", "refusal"])?;
             return Ok(Self {
-                pages: Vec::new(),
-                spans: Vec::new(),
-                withheld: Some(PageAnswer::Withheld {
+                read: Err(PageAnswer::Withheld {
                     refused,
                     code,
                     refusal,
@@ -103,45 +99,51 @@ impl PageRead {
         }
         let pages = fields.array("pages")?;
         let spans = fields.array("spans")?;
-        fields.only(&[])?;
+        fields.only(&["withheld", "pages", "spans"])?;
         Ok(Self {
-            pages,
-            spans,
-            withheld: None,
+            read: Ok((pages, spans)),
         })
     }
 
     pub fn stage(self, mint: &mut dyn FnMut() -> String) -> RemoteResult<Vec<PageAnswer>> {
-        if let Some(withheld) = self.withheld {
-            return Ok(vec![withheld]);
-        }
-        let mut answers = Vec::with_capacity(self.pages.len());
-        let mut pages = self.pages.into_iter();
-        for registered in &self.spans {
-            let Some(Value::Object(mut answer)) = pages.next() else {
+        let (mut pages, spans) = match self.read {
+            Ok(read) => read,
+            Err(withheld) => return Ok(vec![withheld]),
+        };
+        let mut answers = Vec::with_capacity(pages.len());
+        for registered in spans {
+            let Some(answer) = pages
+                .next()
+                .and_then(|answer| Spans::open(answer, "embedded:pull page answer").ok())
+            else {
                 return Err(RemoteError::protocol(
                     "embedded:pull read spans do not name the pages read",
                 ));
             };
-            answer.insert("pageId".to_owned(), Value::String(mint()));
-            seam(&mut answer, registered);
-            answers.push(PageAnswer::decode_one(Value::Object(answer))?);
+            let page_id = mint();
+            let seam = match seam(registered)? {
+                Some(seam) => Some(seam),
+                None => answer.value("seam")?,
+            };
+            answers.push(PageAnswer::decode_one(&answer, page_id, seam)?);
         }
         Ok(answers)
     }
 }
 
-/// keeps with the page and its `rows` read and re-run send.
-fn seam(answer: &mut ::value::Object, registered: &Value) {
-    let Value::Object(page) = registered else {
-        return;
+/// The seam a read's registered span keeps with the page and its `rows` read and re-run send:
+/// the span but its `dirty`, none when the span is no object.
+fn seam(registered: &[u8]) -> RemoteResult<Option<Value>> {
+    let Ok(page) = Spans::open(registered, "embedded:pull read span") else {
+        return Ok(None);
     };
-    let seam: ::value::Object = page
-        .iter()
+    let seam = page
+        .entries()
         .filter(|(name, _)| *name != "dirty")
-        .map(|(name, value)| (name.to_owned(), value.clone()))
-        .collect();
-    answer.insert("seam".to_owned(), Value::Object(seam));
+        .map(|(name, value)| Value::decode(value).map(|value| (name.to_owned(), value)))
+        .collect::<Result<::value::Object, _>>()
+        .map_err(|_| page.invalid("seam", "a value"))?;
+    Ok(Some(Value::Object(seam)))
 }
 
 /// A held page's span: its standing `rows` read, which answers its rows' fingerprints as they
@@ -226,27 +228,40 @@ impl Span {
         rows.request()
     }
 
-    /// A `rows` answer for `page_id`, its rows named by fingerprint: each one it carries or one
-    /// of `held`, which is sorted by fingerprint.
+    /// A `rows` answer for `page_id`, read off its bytes, its rows named by fingerprint: each
+    /// one it carries or one of `held`, which is sorted by fingerprint.
     pub fn fetched(
-        value: Value,
+        value: &[u8],
         page_id: &str,
         held: &std::sync::Arc<[storage::RemotePrint]>,
     ) -> RemoteResult<Spanned> {
-        let mut fields = match Self::other(value, page_id, "embedded:pull rows")? {
+        let fields = match Self::other(value, page_id, "embedded:pull rows")? {
             Ok(spanned) => return Ok(spanned),
             Err(fields) => fields,
         };
-        let prints = Self::prints(&mut fields)?;
-        let tails = match fields.optional("tails") {
+        fields.only(&[
+            "split",
+            "holds",
+            "fingerprints",
+            "tails",
+            "seam",
+            "changes",
+            "files",
+            "result",
+            "resultRows",
+            "resultKeys",
+            "withheld",
+            "resultHash",
+        ])?;
+        let prints = Self::prints(&fields)?;
+        let tails = match fields.optional_array("tails")? {
             None => Vec::new(),
-            Some(Value::Array(tails)) => tails
-                .into_iter()
+            Some(tails) => tails
                 .map(PullTail::decode)
                 .collect::<RemoteResult<Vec<_>>>()?,
-            Some(_) => return Err(fields.invalid("tails", "an array")),
         };
-        let mut page = PullPage::fields(fields, Listed::Prints(prints, held))?;
+        let seam = fields.value("seam")?;
+        let mut page = PullPage::fields(&fields, Listed::Prints(prints, held), seam)?;
         page.tails = tails;
         Ok(Spanned::Rows(Box::new(PageAnswer::Rows {
             page_id: page_id.to_owned(),
@@ -254,7 +269,7 @@ impl Span {
         })))
     }
 
-    fn prints(fields: &mut Fields) -> RemoteResult<Vec<u8>> {
+    fn prints(fields: &Spans<'_>) -> RemoteResult<Vec<u8>> {
         let prints = fields.bytes("fingerprints")?;
         if prints.len() % 8 != 0 {
             return Err(fields.invalid("fingerprints", "8 bytes a row"));
@@ -263,26 +278,24 @@ impl Span {
     }
 
     /// The split, holding or refusal `value` answers, or its fields when it answers none.
-    fn other(
-        value: Value,
+    fn other<'a>(
+        value: &'a [u8],
         page_id: &str,
         what: &'static str,
-    ) -> RemoteResult<Result<Spanned, Fields>> {
-        let value = match value {
-            Value::Object(mut refused) if refused.contains_key("refused") => {
-                refused.insert("pageId".to_owned(), Value::String(page_id.to_owned()));
-                return PageAnswer::decode_one(Value::Object(refused))
-                    .map(|answer| Ok(Spanned::Refused(Box::new(answer))));
-            }
-            value => value,
-        };
-        let mut fields = Fields::open(value, what)?;
+    ) -> RemoteResult<Result<Spanned, Spans<'a>>> {
+        let fields = Spans::open(value, what)?;
+        if fields.present("refused").is_some() {
+            let answer = Spans::open(value, "embedded:pull page answer")?;
+            let seam = answer.value("seam")?;
+            return PageAnswer::decode_one(&answer, page_id.to_owned(), seam)
+                .map(|answer| Ok(Spanned::Refused(Box::new(answer))));
+        }
         if fields.optional_boolean("split")? == Some(true) {
-            fields.only(&[])?;
+            fields.only(&["split"])?;
             return Ok(Ok(Spanned::Split));
         }
         if fields.optional_boolean("holds")? == Some(true) {
-            fields.only(&[])?;
+            fields.only(&["split", "holds"])?;
             return Ok(Ok(Spanned::Holds));
         }
         Ok(Err(fields))
@@ -354,20 +367,15 @@ impl PageAnswer {
         }
     }
 
-    /// One page's answer: an open's or a re-run's every member. The device reads a page's rows
-    /// from its members and its own cursor.
-    fn decode_one(value: Value) -> RemoteResult<Self> {
-        let mut fields = Fields::open(value, "embedded:pull page answer")?;
-        let page_id = fields.string("pageId")?;
-        let flag =
-            |fields: &Fields, name: &str| matches!(fields.peek(name), Some(Value::Boolean(true)));
-        if flag(&fields, "pending") {
-            let seam = fields.optional("seam");
-            fields.only(&["pending"])?;
+    /// One page's answer, `page_id` and `seam` its own: an open's or a re-run's every member.
+    /// The device reads a page's rows from its members and its own cursor.
+    fn decode_one(fields: &Spans<'_>, page_id: String, seam: Option<Value>) -> RemoteResult<Self> {
+        if fields.present("pending") == Some(&[::value::Tag::TRUE]) {
+            fields.only(&["pageId", "seam", "pending"])?;
             return Ok(Self::Pending { page_id, seam });
         }
-        if let Some(refused) = fields.optional("refused") {
-            let Value::String(refused) = refused else {
+        if fields.optional("refused").is_some() {
+            let Ok(Some(refused)) = fields.optional_string("refused") else {
                 return Err(RemoteError::protocol("embedded:pull refusal must be text"));
             };
             let code = fields.optional_string("code")?;
@@ -379,8 +387,7 @@ impl PageAnswer {
                         .map_err(|error| RemoteError::protocol(&error.to_string()))
                 })
                 .transpose()?;
-            let seam = fields.optional("seam");
-            fields.only(&[])?;
+            fields.only(&["pageId", "refused", "code", "refusal", "data", "seam"])?;
             return Ok(Self::Refused {
                 page_id,
                 refused,
@@ -390,11 +397,23 @@ impl PageAnswer {
                 seam,
             });
         }
+        fields.only(&[
+            "pageId",
+            "seam",
+            "members",
+            "changes",
+            "files",
+            "result",
+            "resultRows",
+            "resultKeys",
+            "withheld",
+            "resultHash",
+        ])?;
         let members = fields
             .present("members")
             .map(PullMember::decode_all)
             .transpose()?;
-        let page = PullPage::fields(fields, Listed::Members(members))?;
+        let page = PullPage::fields(fields, Listed::Members(members), seam)?;
         Ok(Self::Rows { page_id, page })
     }
 }
