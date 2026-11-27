@@ -221,8 +221,9 @@ impl Txn<'_> {
     /// queued base, the row's image in the first push the queue held for it since the queue was
     /// last empty, which a row the queue holds no base for takes from this one. An image of a row
     /// the push inserts stays whole and leaves no base, since no earlier push names the row. The
-    /// runtimes and bases stay until the queue empties ([`Self::queued_drain`]).
-    pub(super) fn queued_hold(&self, push: &mut Push) -> Result<(), StorageError> {
+    /// runtimes and bases stay until the queue empties ([`Self::queued_drain`]). Answers each base
+    /// it kept, by its image's place, for the outbox to lay (docs/spec/storage/outbox.md, Base).
+    pub(super) fn queued_hold(&self, push: &mut Push) -> Result<Vec<(usize, Value)>, StorageError> {
         let mut runtimes =
             self.queued_runtimes(self.driver.generation(), &self.identity_key.read())?;
         let runtime = std::mem::replace(
@@ -248,6 +249,7 @@ impl Txn<'_> {
             .map(|insert| (insert.table.as_str(), insert.local_id.as_str()))
             .collect();
         let mut unset = Vec::new();
+        let mut held = Vec::new();
         for (at, image) in push.after_images.iter_mut().enumerate() {
             let Image::Value {
                 table,
@@ -265,7 +267,11 @@ impl Txn<'_> {
             let whole = std::mem::replace(value, Value::Object(Object::new()));
             match self.queued_base_read(&key)? {
                 None if matches!(whole, Value::Object(_)) => {
-                    self.origin_record_put(&key, &Origin::QueuedBase(whole))?;
+                    let base = Origin::QueuedBase(whole);
+                    self.origin_record_put(&key, &base)?;
+                    if let Origin::QueuedBase(whole) = base {
+                        held.push((at, whole));
+                    }
                 }
                 None => return Err(unheld()),
                 Some(base) => {
@@ -281,7 +287,7 @@ impl Txn<'_> {
             }
         }
         push.unset = unset;
-        Ok(())
+        Ok(held)
     }
 
     /// The queue of the active partition is empty: its runtimes and its rows' bases go with it.

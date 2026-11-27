@@ -62,19 +62,27 @@ impl Txn<'_> {
         let mutation_id = mutation_id.as_str();
         #[cfg(feature = "counters")]
         let _origin = crate::Phase::enter("origin");
+        #[cfg(feature = "counters")]
+        let hold = crate::Phase::enter("hold");
+        let bases = self.queued_hold(&mut record)?;
+        #[cfg(feature = "counters")]
+        drop(hold);
+        #[cfg(feature = "counters")]
+        let images = crate::Phase::enter("images");
+        for (at, base) in bases {
+            if let Some(frame) = self.carried_base(&record, at, base)? {
+                self.driver.outbox_stage(frame)?;
+            }
+        }
         if !self
             .driver
             .outbox_read(&mut |outbox| outbox.carrying(mutation_id))
         {
-            #[cfg(feature = "counters")]
-            let _images = crate::Phase::enter("images");
-            self.driver.outbox_stage(self.carried(&record, mutation)?)?;
+            self.driver
+                .outbox_stage(self.carried(&record, mutation, true)?)?;
         }
         #[cfg(feature = "counters")]
-        let hold = crate::Phase::enter("hold");
-        self.queued_hold(&mut record)?;
-        #[cfg(feature = "counters")]
-        drop(hold);
+        drop(images);
         record.mutation_id.clear();
         let encoded = push_encode(&record);
         drop(record);
@@ -103,10 +111,15 @@ impl Txn<'_> {
     /// name bound to the hosted id the store maps it to, so it reads the same once the store is
     /// gone; an id no hosted id maps yet is a row a write still queued inserts, which the outbox
     /// binds when that write settles. docs/spec/storage/outbox.md, Call
+    ///
+    /// With `based`, `push` is as [`Self::queued_hold`] left it: each image of a row it does not
+    /// insert what its write changed against the row's queued base, which the outbox holds by the
+    /// row's id in the store (docs/spec/storage/outbox.md, Coded).
     pub(in super::super) fn carried(
         &self,
         push: &Push,
         mutation: &crate::types::CommitMutation,
+        based: bool,
     ) -> Result<crate::outbox::Frame, StorageError> {
         let args = self.hosted_value(&push.args)?;
         let receipt = match mutation {
@@ -127,12 +140,26 @@ impl Txn<'_> {
             .map(|insert| (insert.table.as_str(), insert.local_id.as_str()))
             .collect();
         let mut images = Vec::with_capacity(push.after_images.len());
-        for image in &push.after_images {
+        let mut patches = Vec::new();
+        for (at, image) in push.after_images.iter().enumerate() {
             let (Image::Value { table, row_id, .. } | Image::Deleted { table, row_id }) = image;
             if table == super::super::revision::REVISIONS {
                 continue;
             }
-            let hosted = if minted.contains(&(table.as_str(), row_id.as_str())) {
+            let inserted = minted.contains(&(table.as_str(), row_id.as_str()));
+            if based && !inserted && matches!(image, Image::Value { .. }) {
+                let unset = push
+                    .unset
+                    .iter()
+                    .find(|unset| usize::try_from(unset.image) == Ok(at))
+                    .map_or_else(Vec::new, |unset| unset.fields.clone());
+                patches.resize(images.len(), None);
+                patches.push(Some(crate::outbox::Patch {
+                    key: row_id.clone(),
+                    unset,
+                }));
+            }
+            let hosted = if inserted {
                 None
             } else {
                 self.id_read(table, row_id)?
@@ -159,15 +186,41 @@ impl Txn<'_> {
             .iter()
             .map(|insert| (insert.table.clone(), insert.local_id.clone()))
             .collect();
-        Ok(crate::outbox::Frame::call(
+        Ok(crate::outbox::Frame::patched(
             push.mutation_id.clone(),
             self.identity_key.read().as_ref().to_owned(),
             &push.function_name,
             &args,
             &inserts,
             &images,
+            &patches,
             receipt.as_ref(),
         ))
+    }
+
+    /// The outbox's record of the base [`Self::queued_hold`] kept for image `at` of `push`: the
+    /// row's plain fields, each id they name bound to its hosted id, by the row's id in the store,
+    /// which each later image of the row names (docs/spec/storage/outbox.md, Base). The revisions
+    /// table's images reach no call, so neither do their bases.
+    fn carried_base(
+        &self,
+        push: &Push,
+        at: usize,
+        mut base: value::Value,
+    ) -> Result<Option<crate::outbox::Frame>, StorageError> {
+        let Some(Image::Value { table, row_id, .. }) = push.after_images.get(at) else {
+            return Ok(None);
+        };
+        if table == super::super::revision::REVISIONS {
+            return Ok(None);
+        }
+        self.hosted_bind(table, &mut base)?;
+        Ok(Some(crate::outbox::Frame::based(
+            self.identity_key.read().as_ref(),
+            table,
+            row_id,
+            &base,
+        )))
     }
 
     /// `value`, each id it names that a hosted id maps written as that id.

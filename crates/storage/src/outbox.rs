@@ -44,6 +44,8 @@ const KEPT: u8 = 5;
 const FRAMED: u8 = 6;
 /// docs/spec/storage/outbox.md, Coded: a committed write, its body the value codec's.
 const CODED: u8 = 7;
+/// docs/spec/storage/outbox.md, Base: a row's base, its body the value codec's.
+const BASED: u8 = 8;
 /// docs/spec/storage/outbox.md, Batch: a batch's operations, from the record's body past its
 /// marks: their one LZ4 block, then their length.
 fn unpacked(packed: &[u8]) -> Result<Vec<u8>, StorageError> {
@@ -308,6 +310,18 @@ pub(crate) enum Frame {
     },
     /// The identity call `id`'s frame took on a peer link (docs/spec/storage/outbox.md, Framed).
     Framed { id: String, framing: Framing },
+    /// A row's base, its record's body as [`Frame::based`] lays it (docs/spec/storage/outbox.md,
+    /// Base).
+    Based(Vec<u8>),
+}
+
+/// docs/spec/storage/outbox.md, Coded: what an image of a call stands on when it is what its
+/// write changed against its row's base: the row's key, as the base names it, and the fields its
+/// write removed. The image's value is the fields it set.
+#[derive(Clone)]
+pub(crate) struct Patch {
+    pub key: String,
+    pub unset: Vec<String>,
 }
 
 impl Frame {
@@ -316,6 +330,7 @@ impl Frame {
     /// table, in order, the plain values its run left in each row it wrote, whole, and the
     /// receipt its client awaits, its body laid in the codec once (docs/spec/storage/outbox.md,
     /// Coded).
+    #[cfg(feature = "counters")]
     pub(crate) fn call(
         id: String,
         identity: String,
@@ -325,13 +340,104 @@ impl Frame {
         images: &[Image],
         receipt: Option<&Receipt>,
     ) -> Self {
-        let body = coded(&id, &identity, path, args, inserts, images, receipt);
+        Self::patched(id, identity, path, args, inserts, images, &[], receipt)
+    }
+
+    /// A call, each image `patches` names at its place what its write changed against
+    /// its row's base, which an earlier frame laid (docs/spec/storage/outbox.md, Coded).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "a call's record is its parts, laid once"
+    )]
+    pub(crate) fn patched(
+        id: String,
+        identity: String,
+        path: &str,
+        args: &Value,
+        inserts: &[(String, String)],
+        images: &[Image],
+        patches: &[Option<Patch>],
+        receipt: Option<&Receipt>,
+    ) -> Self {
+        let body = coded(
+            &id, &identity, path, args, inserts, images, patches, receipt,
+        );
         Self::Call { id, identity, body }
     }
+
+    /// The base of `table`'s row `key` in `identity`'s partition: its plain fields `value`, which
+    /// each later image of the row stands on (docs/spec/storage/outbox.md, Base).
+    pub(crate) fn based(identity: &str, table: &str, key: &str, value: &Value) -> Self {
+        Self::Based(based(identity, table, key, value))
+    }
+}
+
+/// docs/spec/storage/outbox.md, Base: the body of a base's record, in the value codec.
+fn based(identity: &str, table: &str, key: &str, value: &Value) -> Vec<u8> {
+    let write = |out: &mut value::Writer| {
+        out.str(identity);
+        out.str(table);
+        out.id(key);
+        value.write(out);
+    };
+    let mut measured = value::Writer::measure();
+    write(&mut measured);
+    let mut out = value::Writer::with_capacity(measured.size());
+    write(&mut out);
+    out.finish()
+}
+
+/// docs/spec/storage/outbox.md, Base: a base's record read whole.
+struct Based {
+    identity: String,
+    table: String,
+    key: String,
+    value: Value,
+}
+
+impl Based {
+    /// The partition, table and key a base's body begins with.
+    fn head(body: &[u8]) -> Result<(&str, &str, String), StorageError> {
+        let mut input = value::Reader::new(body);
+        let identity = input.text().map_err(|_| unbased())?;
+        let table = input.text().map_err(|_| unbased())?;
+        let key = input.id().map_err(|_| unbased())?;
+        Ok((identity, table, key))
+    }
+
+    fn decode(body: &[u8]) -> Result<Self, StorageError> {
+        let mut input = value::Reader::new(body);
+        let mut read = || -> Result<Self, value::Refusal> {
+            let base = Self {
+                identity: input.str()?,
+                table: input.str()?,
+                key: input.id()?,
+                value: Value::read(&mut input)?,
+            };
+            input.finish()?;
+            Ok(base)
+        };
+        read().map_err(|_| unbased())
+    }
+
+    fn body(&self) -> Vec<u8> {
+        based(&self.identity, &self.table, &self.key, &self.value)
+    }
+}
+
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn unbased() -> StorageError {
+    unreadable("a coded base is not its partition, table, key and fields")
 }
 
 /// docs/spec/storage/outbox.md, Coded: the body of a call's record. The value codec spells the
 /// arguments, each image's value and the receipt's result; a row's id is the codec's id.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "a call's record is its parts, laid once"
+)]
 fn coded(
     id: &str,
     identity: &str,
@@ -339,6 +445,7 @@ fn coded(
     args: &Value,
     inserts: &[(String, String)],
     images: &[Image],
+    patches: &[Option<Patch>],
     receipt: Option<&Receipt>,
 ) -> Vec<u8> {
     let write = |out: &mut value::Writer| {
@@ -352,25 +459,49 @@ fn coded(
             out.id(row);
         }
         out.count(images.len());
-        for image in images {
-            match image {
-                Image::Deleted { table, row_id } => {
+        for (at, image) in images.iter().enumerate() {
+            match (image, patches.get(at).and_then(Option::as_ref)) {
+                (Image::Deleted { table, row_id }, _) => {
                     out.u64(0);
                     out.str(table);
                     out.id(row_id);
                 }
-                Image::Value {
-                    table,
-                    row_id,
-                    value,
-                    creation_time,
-                    ..
-                } => {
+                (
+                    Image::Value {
+                        table,
+                        row_id,
+                        value,
+                        creation_time,
+                        ..
+                    },
+                    None,
+                ) => {
                     out.u64(1);
                     out.str(table);
                     out.id(row_id);
                     out.f64(*creation_time);
                     value.write(out);
+                }
+                (
+                    Image::Value {
+                        table,
+                        row_id,
+                        value,
+                        creation_time,
+                        ..
+                    },
+                    Some(stands),
+                ) => {
+                    out.u64(2);
+                    out.str(table);
+                    out.id(row_id);
+                    out.f64(*creation_time);
+                    out.id(&stands.key);
+                    value.write(out);
+                    out.count(stands.unset.len());
+                    for field in &stands.unset {
+                        out.str(field);
+                    }
                 }
             }
         }
@@ -391,7 +522,8 @@ fn coded(
     out.finish()
 }
 
-/// A call's coded record read whole (docs/spec/storage/outbox.md, Coded).
+/// A call's coded record read whole (docs/spec/storage/outbox.md, Coded): each image a patch names
+/// at its place what its write changed against its row's base.
 struct Called {
     id: String,
     identity: String,
@@ -399,6 +531,7 @@ struct Called {
     args: Value,
     inserts: Vec<(String, String)>,
     images: Vec<Image>,
+    patches: Vec<Option<Patch>>,
     receipt: Option<Receipt>,
 }
 
@@ -411,6 +544,43 @@ impl Called {
         Ok((id, identity))
     }
 
+    /// The table and key of each base a coded call's images stand on, in order, read past
+    /// every value unbuilt.
+    fn stands(body: &[u8]) -> Result<Vec<(String, String)>, StorageError> {
+        let mut input = value::Reader::new(body);
+        let mut read = || -> Result<Vec<(String, String)>, value::Refusal> {
+            for _ in 0..3 {
+                input.text()?;
+            }
+            Value::skip(&mut input)?;
+            for _ in 0..input.count()? {
+                input.text()?;
+                input.id()?;
+            }
+            let mut stands = Vec::new();
+            for _ in 0..input.count()? {
+                let kind = input.tag(3)?;
+                let table = input.text()?;
+                input.id()?;
+                if kind == 0 {
+                    continue;
+                }
+                input.f64()?;
+                if kind == 2 {
+                    stands.push((table.to_owned(), input.id()?));
+                }
+                Value::skip(&mut input)?;
+                if kind == 2 {
+                    for _ in 0..input.count()? {
+                        input.text()?;
+                    }
+                }
+            }
+            Ok(stands)
+        };
+        read().map_err(|_| uncoded())
+    }
+
     fn decode(body: &[u8]) -> Result<Self, StorageError> {
         Self::read(&mut value::Reader::new(body)).map_err(|_| uncoded())
     }
@@ -421,24 +591,33 @@ impl Called {
         let inserts = (0..input.count()?)
             .map(|_| Ok((input.str()?, input.id()?)))
             .collect::<Result<_, value::Refusal>>()?;
-        let images = (0..input.count()?)
-            .map(|_| {
-                let kind = input.tag(2)?;
-                let (table, row_id) = (input.str()?, input.id()?);
-                Ok(if kind == 0 {
-                    Image::Deleted { table, row_id }
-                } else {
-                    let creation_time = input.f64()?;
-                    Image::Value {
-                        table,
-                        row_id,
-                        value: Value::read(input)?,
-                        collaborative: Vec::new(),
-                        creation_time,
-                    }
-                })
-            })
-            .collect::<Result<_, value::Refusal>>()?;
+        let count = input.count()?;
+        let mut images = Vec::with_capacity(count.min(input.rest().len()));
+        let mut patches = Vec::new();
+        for at in 0..count {
+            let kind = input.tag(3)?;
+            let (table, row_id) = (input.str()?, input.id()?);
+            if kind == 0 {
+                images.push(Image::Deleted { table, row_id });
+                continue;
+            }
+            let creation_time = input.f64()?;
+            let key = if kind == 2 { Some(input.id()?) } else { None };
+            images.push(Image::Value {
+                table,
+                row_id,
+                value: Value::read(input)?,
+                collaborative: Vec::new(),
+                creation_time,
+            });
+            if let Some(key) = key {
+                let unset = (0..input.count()?)
+                    .map(|_| input.str())
+                    .collect::<Result<_, value::Refusal>>()?;
+                patches.resize(at, None);
+                patches.push(Some(Patch { key, unset }));
+            }
+        }
         let receipt = match input.tag(2)? {
             0 => None,
             _ => Some(Receipt {
@@ -455,6 +634,7 @@ impl Called {
             args,
             inserts,
             images,
+            patches,
             receipt,
         })
     }
@@ -467,8 +647,46 @@ impl Called {
             &self.args,
             &self.inserts,
             &self.images,
+            &self.patches,
             self.receipt.as_ref(),
         )
+    }
+
+    /// Each image of a row a patch names rebuilt whole from the base `base` answers for the nth
+    /// patch, `None` once rot took it, when the image goes with it (docs/spec/storage/outbox.md,
+    /// Rot).
+    fn whole(
+        &mut self,
+        base: &mut dyn FnMut(usize) -> Result<Option<Object>, StorageError>,
+    ) -> Result<(), StorageError> {
+        let patches = std::mem::take(&mut self.patches);
+        let mut lost = Vec::new();
+        let mut nth = 0;
+        for (at, patch) in patches.into_iter().enumerate() {
+            let (Some(patch), Some(Image::Value { value, .. })) = (patch, self.images.get_mut(at))
+            else {
+                continue;
+            };
+            nth += 1;
+            let Some(mut whole) = base(nth - 1)? else {
+                lost.push(at);
+                continue;
+            };
+            for field in &patch.unset {
+                whole.remove(field);
+            }
+            let Value::Object(set) = std::mem::replace(value, Value::Null) else {
+                return Err(uncoded());
+            };
+            for (field, set) in set {
+                whole.insert(field, set);
+            }
+            *value = Value::Object(whole);
+        }
+        for at in lost.into_iter().rev() {
+            self.images.remove(at);
+        }
+        Ok(())
     }
 
     /// The call read through `names` (docs/spec/storage/outbox.md, Renames): every row it names
@@ -564,10 +782,17 @@ impl Framing {
 /// One record of a frame's payload (docs/spec/storage/outbox.md, Records).
 enum Record<'a> {
     Written(Written<'a>),
-    /// A coded call, by its mutation id and partition (Coded).
+    /// A coded call, by its mutation id and partition, and its body (Coded).
     Coded {
         id: &'a str,
         identity: &'a str,
+        body: &'a [u8],
+    },
+    /// A coded base, by its partition, table and key (Base).
+    Based {
+        identity: &'a str,
+        table: &'a str,
+        key: String,
     },
     Framed(String, Framing),
     Store([u8; 16]),
@@ -611,7 +836,15 @@ fn records(payload: &[u8]) -> Result<Vec<(Record<'_>, usize, usize)>, StorageErr
             }
             CODED => {
                 let (id, identity) = Called::head(body)?;
-                Record::Coded { id, identity }
+                Record::Coded { id, identity, body }
+            }
+            BASED => {
+                let (identity, table, key) = Based::head(body)?;
+                Record::Based {
+                    identity,
+                    table,
+                    key,
+                }
             }
             FRAMED => {
                 let (id, framing) = Framing::decode(body)?;
@@ -1633,6 +1866,10 @@ impl<'f> Writer<'f> {
         let mut head = [0; HEAD];
         head[..4].copy_from_slice(&length.to_be_bytes());
         head[4..].copy_from_slice(&nonce);
+        let buffered = pieces.buffer.len();
+        pieces
+            .buffer
+            .reserve_exact((AROUND + size).min(PIECE.saturating_sub(buffered)));
         pieces.push(&head).map_err(io)?;
         let mut stream = cipher.stream(&sealing.data(at), &nonce);
         if let Some(sum) = sum.as_mut() {
@@ -1831,12 +2068,14 @@ impl Items {
 }
 
 /// Where a live call's frame lies in the current file, and the base each of its images of a
-/// written row stands on, in order.
+/// written row stands on, in order: a format's before this one's in `bases`, a coded one's in
+/// `stands`, `None` where rot took it.
 struct Call {
     id: String,
     identity: String,
     spot: Spot,
     bases: Vec<usize>,
+    stands: Vec<Option<usize>>,
     coded: bool,
 }
 
@@ -1847,6 +2086,24 @@ struct Base {
     uses: usize,
 }
 
+/// Where a coded base lies (docs/spec/storage/outbox.md, Base): its row, how many live calls
+/// stand on it, whether it is the newest of its row's, which the store's next write of the row
+/// stands on while its partition holds a live call, and whether its bytes count live.
+struct Stood {
+    spot: Spot,
+    row: Row,
+    uses: usize,
+    newest: bool,
+    counted: bool,
+}
+
+/// A partition's live calls and the coded bases laid since it last held none.
+#[derive(Default)]
+struct Part {
+    calls: usize,
+    bases: Vec<usize>,
+}
+
 /// Each live call and base of the current file: docs/spec/storage/outbox.md, Index.
 #[derive(Default)]
 struct Rows {
@@ -1854,8 +2111,40 @@ struct Rows {
     at: FxHashMap<String, usize>,
     bases: Vec<Base>,
     newest: FxHashMap<Row, usize>,
+    stood: Vec<Stood>,
+    /// The newest coded base of each row, by partition, table and key.
+    keys: FxHashMap<Row, usize>,
+    parts: FxHashMap<String, Part>,
     /// docs/spec/storage/outbox.md, Framed: each live call's framed record, where it lies.
     framed: FxHashMap<String, (Framing, Spot)>,
+}
+
+impl Rows {
+    /// docs/spec/storage/outbox.md, Live: coded base `base` lives while a live call stands on it,
+    /// or while it is its row's newest and its partition holds a live call; moves its bytes to
+    /// what it now weighs.
+    fn weigh(&mut self, base: usize, live: &mut u64, dead: &mut u64) {
+        let calls = |identity: &str| self.parts.get(identity).map_or_default(|part| part.calls);
+        let Some(stood) = self.stood.get(base) else {
+            return;
+        };
+        let counted = stood.uses > 0 || (stood.newest && calls(&stood.row.0) > 0);
+        let weight = stood.spot.weight;
+        let Some(stood) = self.stood.get_mut(base) else {
+            return;
+        };
+        if counted == stood.counted {
+            return;
+        }
+        stood.counted = counted;
+        if counted {
+            *dead -= weight;
+            *live += weight;
+        } else {
+            *live -= weight;
+            *dead += weight;
+        }
+    }
 }
 
 /// docs/spec/storage/outbox.md, Batch: a batch of the store the file names last, where it lies.
@@ -1938,8 +2227,14 @@ impl Index {
     fn record(&mut self, record: Record<'_>, spot: Spot) -> Result<(), StorageError> {
         match record {
             Record::Written(written) => self.take(written, spot),
-            Record::Coded { id, identity } => {
-                self.take_call(id, identity, &mut std::iter::empty(), spot, true)
+            Record::Coded { id, identity, body } => self.take_coded(id, identity, body, spot),
+            Record::Based {
+                identity,
+                table,
+                key,
+            } => {
+                self.take_based((identity.to_owned(), table.to_owned(), key), spot);
+                Ok(())
             }
             Record::Framed(id, framing) => {
                 self.take_framed(&id, framing, spot);
@@ -1972,6 +2267,7 @@ impl Index {
                     &mut rows
                         .iter()
                         .map(|(table, row, based)| (table.as_str(), row.as_str(), *based)),
+                    &[],
                     spot,
                     false,
                 )
@@ -2006,8 +2302,11 @@ impl Index {
     /// Takes a record an append wrote at `spot` into the index.
     fn taken(&mut self, taken: Taken<'_>, spot: Spot) -> Result<(), StorageError> {
         match taken {
-            Taken::Call { id, identity } => {
-                self.take_call(id, identity, &mut std::iter::empty(), spot, true)
+            Taken::Call { id, identity, body } => self.take_coded(id, identity, body, spot),
+            Taken::Based(body) => {
+                let (identity, table, key) = Based::head(body)?;
+                self.take_based((identity.to_owned(), table.to_owned(), key), spot);
+                Ok(())
             }
             Taken::Settled(ids) => {
                 self.take_settled(ids, spot.weight);
@@ -2032,14 +2331,33 @@ impl Index {
         }
     }
 
+    /// Takes coded call `id` of `identity`'s partition, its record's body `body`, into the index:
+    /// the bases it stands on are read off its body only while the index holds its rows.
+    fn take_coded(
+        &mut self,
+        id: &str,
+        identity: &str,
+        body: &[u8],
+        spot: Spot,
+    ) -> Result<(), StorageError> {
+        let stands = if self.rows.is_some() {
+            Called::stands(body)?
+        } else {
+            Vec::new()
+        };
+        self.take_call(id, identity, &mut std::iter::empty(), &stands, spot, true)
+    }
+
     /// Takes call `id` of `identity`'s partition into the index, standing on the newest base of
-    /// each row `rows` names it wrote as what it changed against that base, by table and id;
-    /// `coded` when its record is the codec's (docs/spec/storage/outbox.md, Coded).
+    /// each row `rows` names it wrote as what it changed against that base, by table and id, and
+    /// on the newest coded base of each row `stands` names, by table and key; `coded` when its
+    /// record is the codec's (docs/spec/storage/outbox.md, Coded).
     fn take_call(
         &mut self,
         id: &str,
         identity: &str,
         rows: &mut dyn Iterator<Item = (&str, &str, bool)>,
+        stands: &[(String, String)],
         spot: Spot,
         coded: bool,
     ) -> Result<(), StorageError> {
@@ -2070,6 +2388,30 @@ impl Index {
             }
             bases.push(base);
         }
+        let part = held.parts.entry(identity.to_owned()).or_default();
+        part.calls += 1;
+        let mut waking = if part.calls == 1 {
+            part.bases.clone()
+        } else {
+            Vec::new()
+        };
+        let mut stood = Vec::with_capacity(stands.len());
+        for (table, key) in stands {
+            let base = held
+                .keys
+                .get(&(identity.to_owned(), table.clone(), key.clone()))
+                .copied();
+            if let Some(base) = base
+                && let Some(stands) = held.stood.get_mut(base)
+            {
+                stands.uses += 1;
+                waking.push(base);
+            }
+            stood.push(base);
+        }
+        for base in waking {
+            held.weigh(base, &mut self.live, &mut self.dead);
+        }
         self.live += spot.weight;
         self.calls += 1;
         held.at.insert(id.to_owned(), held.calls.len());
@@ -2078,9 +2420,37 @@ impl Index {
             identity: identity.to_owned(),
             spot,
             bases,
+            stands: stood,
             coded,
         }));
         Ok(())
+    }
+
+    /// Takes the coded base of `row` (its partition, table and key) into the index, its row's
+    /// newest, which the base before it is no longer (docs/spec/storage/outbox.md, Base).
+    fn take_based(&mut self, row: Row, spot: Spot) {
+        let Some(held) = &mut self.rows else {
+            self.live += spot.weight;
+            return;
+        };
+        self.dead += spot.weight;
+        let base = held.stood.len();
+        let identity = row.0.clone();
+        held.stood.push(Stood {
+            spot,
+            row: row.clone(),
+            uses: 0,
+            newest: true,
+            counted: false,
+        });
+        if let Some(before) = held.keys.insert(row, base)
+            && let Some(stood) = held.stood.get_mut(before)
+        {
+            stood.newest = false;
+            held.weigh(before, &mut self.live, &mut self.dead);
+        }
+        held.parts.entry(identity).or_default().bases.push(base);
+        held.weigh(base, &mut self.live, &mut self.dead);
     }
 
     fn take_base(&mut self, row: Row, spot: Spot) {
@@ -2131,6 +2501,33 @@ impl Index {
                     self.live -= stood.spot.weight;
                     self.dead += stood.spot.weight;
                 }
+            }
+            for base in call.stands.into_iter().flatten() {
+                if let Some(stood) = held.stood.get_mut(base) {
+                    stood.uses -= 1;
+                }
+                held.weigh(base, &mut self.live, &mut self.dead);
+            }
+            // docs/spec/storage/outbox.md, Base: a partition that holds no live call holds no
+            // queued push, so the store keeps none of its bases and no later call stands on one.
+            let Some(part) = held.parts.get_mut(&call.identity) else {
+                continue;
+            };
+            part.calls -= 1;
+            if part.calls > 0 {
+                continue;
+            }
+            for base in std::mem::take(&mut part.bases) {
+                let Some(stood) = held.stood.get_mut(base) else {
+                    continue;
+                };
+                if stood.newest {
+                    stood.newest = false;
+                    if held.keys.get(&stood.row) == Some(&base) {
+                        held.keys.remove(&stood.row);
+                    }
+                }
+                held.weigh(base, &mut self.live, &mut self.dead);
             }
         }
     }
@@ -2824,6 +3221,7 @@ impl Outbox {
         let Some(left) = &rejoin.index.rows else {
             return Ok(());
         };
+        let mut laid = FxHashSet::default();
         for call in left.calls.iter().flatten() {
             let named = index
                 .rows
@@ -2832,21 +3230,82 @@ impl Outbox {
             if named || rejoin.known.contains(&call.id) {
                 continue;
             }
-            let body = Self::call_body(source, left, &index.bound, call)?;
+            // docs/spec/storage/outbox.md, Left: a call standing on a base of a row the current
+            // file holds a base of goes whole, as the newer base stays its row's newest; any other
+            // goes after the bases it stands on.
+            let held = |base: &usize| {
+                left.stood.get(*base).is_some_and(|stood| {
+                    index
+                        .rows
+                        .as_ref()
+                        .is_some_and(|rows| rows.keys.contains_key(&stood.row))
+                })
+            };
+            let body = if call.stands.iter().flatten().any(held) {
+                let mut called = Self::called(source, left, call)?;
+                called.whole(&mut |nth| Self::stood_whole(source, left, call, nth))?;
+                called.rename(&index.bound);
+                called.body()
+            } else {
+                for base in call.stands.iter().flatten() {
+                    if !laid.insert(*base) {
+                        continue;
+                    }
+                    let (row, body) = Self::based_body(source, left, *base, &index.bound)?;
+                    let spot = writer.record(BASED, &body)?;
+                    index.take_based(row, spot);
+                }
+                Self::call_body(source, left, &index.bound, call)?
+            };
             let spot = writer.record(CODED, &body)?;
-            index.take_call(
-                &call.id,
-                &call.identity,
-                &mut std::iter::empty(),
-                spot,
-                true,
-            )?;
+            index.take_coded(&call.id, &call.identity, &body, spot)?;
             if let Some((framing, _)) = left.framed.get(&call.id) {
                 let spot = writer.record(FRAMED, &framing.body(&call.id)?)?;
                 index.take_framed(&call.id, framing.clone(), spot);
             }
         }
         Ok(())
+    }
+
+    /// Coded base `base` of `rows`, its row and its body as `source` holds it, read through
+    /// `bound` (docs/spec/storage/outbox.md, Base).
+    fn based_body(
+        source: &(Arc<dyn lsm::File>, Form),
+        rows: &Rows,
+        base: usize,
+        bound: &FxHashMap<String, String>,
+    ) -> Result<(Row, Vec<u8>), StorageError> {
+        let stood = rows.stood.get(base).ok_or_else(unbased)?;
+        let mut body = Self::read_at(source, stood.spot)?;
+        if !bound.is_empty() {
+            let mut based = Based::decode(&body)?;
+            if renamed(&mut based.value, bound) {
+                body = based.body();
+            }
+        }
+        Ok((stood.row.clone(), body))
+    }
+
+    /// The fields of the base `call`'s `nth` patch stands on, `None` once rot took it.
+    fn stood_whole(
+        source: &(Arc<dyn lsm::File>, Form),
+        rows: &Rows,
+        call: &Call,
+        nth: usize,
+    ) -> Result<Option<Object>, StorageError> {
+        let Some(stood) = call
+            .stands
+            .get(nth)
+            .copied()
+            .flatten()
+            .and_then(|base| rows.stood.get(base))
+        else {
+            return Ok(None);
+        };
+        match Based::decode(&Self::read_at(source, stood.spot)?)?.value {
+            Value::Object(fields) => Ok(Some(fields)),
+            _ => Err(unbased()),
+        }
     }
 
     /// The epoch the next file laid takes: past every epoch a header read named.
@@ -3216,7 +3675,12 @@ impl Outbox {
                 Frame::Call { id, identity, body } => {
                     staged.begin(CODED)?;
                     staged.piece(Piece::Bytes(body));
-                    staged.taken.push(Taken::Call { id, identity });
+                    staged.taken.push(Taken::Call { id, identity, body });
+                }
+                Frame::Based(body) => {
+                    staged.begin(BASED)?;
+                    staged.piece(Piece::Bytes(body));
+                    staged.taken.push(Taken::Based(body));
                 }
                 Frame::Settled(ids) => {
                     staged.begin(SETTLED)?;
@@ -3434,19 +3898,33 @@ impl Outbox {
                 index.take_batch(batch.sequence, spot);
             }
         }
+        // docs/spec/storage/outbox.md, Compact: each coded base goes before the first call
+        // standing on it, and one no live call stands on, live as its row's newest, after them all,
+        // so each base a call stands on is its row's newest where the call lies.
+        let mut laid = vec![false; held.stood.len()];
         for call in held.calls.iter().flatten() {
+            for &base in call.stands.iter().flatten() {
+                if laid.get(base).copied().unwrap_or(true) {
+                    continue;
+                }
+                laid[base] = true;
+                let (row, body) = Self::based_body(&here, held, base, &self.index.bound)?;
+                let spot = writer.record(BASED, &body)?;
+                index.take_based(row, spot);
+            }
             let body = Self::call_body(&here, held, &self.index.bound, call)?;
             let spot = writer.record(CODED, &body)?;
-            index.take_call(
-                &call.id,
-                &call.identity,
-                &mut std::iter::empty(),
-                spot,
-                true,
-            )?;
+            index.take_coded(&call.id, &call.identity, &body, spot)?;
             if let Some((framing, _)) = held.framed.get(&call.id) {
                 let spot = writer.record(FRAMED, &framing.body(&call.id)?)?;
                 index.take_framed(&call.id, framing.clone(), spot);
+            }
+        }
+        for (base, stood) in held.stood.iter().enumerate() {
+            if stood.counted && !laid[base] {
+                let (row, body) = Self::based_body(&here, held, base, &self.index.bound)?;
+                let spot = writer.record(BASED, &body)?;
+                index.take_based(row, spot);
             }
         }
         for identity in unbound {
@@ -3589,6 +4067,7 @@ impl Outbox {
             args: json::value(&args)?,
             inserts: inserts.into_owned(),
             images: Self::images(source, rows, call, &images)?,
+            patches: Vec::new(),
             receipt: receipt.map(|receipt| received(&receipt)).transpose()?.map(
                 |(owner, mutation, result)| Receipt {
                     owner,
@@ -4231,7 +4710,9 @@ impl Outbox {
         else {
             return Ok(None);
         };
-        let mut called = Self::called(&self.here(), rows, call)?;
+        let here = self.here();
+        let mut called = Self::called(&here, rows, call)?;
+        called.whole(&mut |nth| Self::stood_whole(&here, rows, call, nth))?;
         called.rename(&self.index.bound);
         Ok(Some(Carried {
             id: called.id,
@@ -4571,7 +5052,12 @@ type Lay<'a> = (Vec<Spot>, Vec<Taken<'a>>, u64);
 /// What an append takes into the index for one record it wrote.
 #[derive(Clone, Copy)]
 enum Taken<'a> {
-    Call { id: &'a str, identity: &'a str },
+    Call {
+        id: &'a str,
+        identity: &'a str,
+        body: &'a [u8],
+    },
+    Based(&'a [u8]),
     Settled(&'a [String]),
     Bound(&'a str, &'a [(String, String)]),
     Framed(&'a str, &'a Framing),
@@ -5281,10 +5767,11 @@ pub struct Typed {
     pub written: u64,
 }
 
-/// The typing probe: a row whose `body` is `size` bytes, written once as a call's image, then
+/// The typing probe: a row whose `body` is `size` bytes, written once as a call's base, then
 /// `keystrokes` calls each writing it again with one character more in its body, or in its
-/// title when `title`. `measure` runs the keystrokes' appends, every frame built before it and
-/// the memory file's pages allocated before it.
+/// title when `title`, each image what its write changed against the base, as the store lays it
+/// (docs/spec/storage/outbox.md, Coded). `measure` runs the keystrokes' appends, every frame built
+/// before it and the memory file's pages allocated before it.
 /// Answers the bytes the appends read back and wrote.
 #[cfg(feature = "counters")]
 pub fn typed(
@@ -5298,11 +5785,11 @@ pub fn typed(
     let mut outbox = Outbox::open(counted(&memory, "typed", counts)?, keyed())?;
     let mut heading = String::from("a title");
     let mut body = "x".repeat(size);
-    let call = |at: usize, heading: &str, body: &str| {
-        let mut row = Object::new();
-        row.insert("title", Value::String(heading.to_owned()));
-        row.insert("body", Value::String(body.to_owned()));
-        Frame::call(
+    let mut base = Object::new();
+    base.insert("title", Value::String(heading.clone()));
+    base.insert("body", Value::String(body.clone()));
+    let call = |at: usize, set: Object| {
+        Frame::patched(
             format!("call{at:08}"),
             "probe".to_owned(),
             "notes:save",
@@ -5311,22 +5798,32 @@ pub fn typed(
             &[Image::Value {
                 table: "notes".to_owned(),
                 row_id: "k0".to_owned(),
-                value: Value::Object(row),
+                value: Value::Object(set),
                 collaborative: Vec::new(),
                 creation_time: 1.0,
             }],
+            &[Some(Patch {
+                key: "k0".to_owned(),
+                unset: Vec::new(),
+            })],
             None,
         )
     };
-    outbox.probe(&[call(0, &heading, &body)])?;
+    outbox.probe(&[
+        Frame::based("probe", "notes", "k0", &Value::Object(base)),
+        call(0, Object::new()),
+    ])?;
     let frames: Vec<Frame> = (1..=keystrokes)
         .map(|at| {
+            let mut set = Object::new();
             if title {
                 heading.push('a');
+                set.insert("title", Value::String(heading.clone()));
             } else {
                 body.push('a');
+                set.insert("body", Value::String(body.clone()));
             }
-            call(at, &heading, &body)
+            call(at, set)
         })
         .collect();
     // The memory file's pages, reached before the measure, so it counts the appends alone and
@@ -5343,6 +5840,32 @@ pub fn typed(
         Ok(())
     })?;
     let tally = counts.read()[lsm::counted::Class::Outbox as usize].since(before);
+    // The last keystroke reads back whole from the base and its patch, and again once a
+    // compaction laid them (docs/spec/storage/outbox.md, Base).
+    let last = format!("call{keystrokes:08}");
+    for compacted in [false, true] {
+        if compacted {
+            outbox.rows()?;
+            outbox.sync()?;
+            outbox.compact(false)?;
+        }
+        let read = outbox
+            .read(&last)?
+            .ok_or_else(|| unreadable("the probe's last call is gone"))?;
+        let whole = read.images.iter().any(|image| match image {
+            Image::Value {
+                value: Value::Object(fields),
+                ..
+            } => {
+                fields.get("title") == Some(&Value::String(heading.clone()))
+                    && fields.get("body") == Some(&Value::String(body.clone()))
+            }
+            _ => false,
+        });
+        if !whole {
+            return Err(unreadable("the probe's last call does not read back whole"));
+        }
+    }
     Ok(Typed {
         fetched: tally.fetched,
         written: tally.bytes,

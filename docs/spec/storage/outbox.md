@@ -132,6 +132,7 @@ whose first byte is `{` is one record of the table above, as every frame of form
 | `0x05` | `{"kept":...}`, the kept index                                                                                                                       |
 | `0x06` | a call's framing (Framed): the id's length (`u32`) and UTF-8 bytes, `u32` writer, `u64` frame, `u64` stamp, 16-byte line, 16-byte root, 8-byte chain |
 | `0x07` | a committed write in the value codec (Coded)                                                                                                         |
+| `0x08` | a row's base in the value codec (Base)                                                                                                               |
 | `0x80` | the store the batches after it are of: its 16-byte id (Batch)                                                                                        |
 | `0x81` | a batch: `u64` sequence, `u64` synced, then the engine's operations as its log frame lays them, as one LZ4 block, then their length, `u32` (Batch)   |
 
@@ -146,12 +147,16 @@ and never as JSON text: in the value codec's primitives (`crates/value`: a count
 unsigned LEB128 varint, a float its eight little-endian bytes, a row's id the codec's id, a value its
 canonical encoding), the mutation's id, its partition and the function's path, each a length and
 UTF-8 bytes; the arguments, a value; the inserts, a count, then each table's name and the row's id;
-the images (Images), a count, then each one `0` with its table and row for a delete, or `1` with its
-table, its row, its creation time as a float and its plain fields as a value; then `0`, or `1` with
-the receipt's client, its mutation id and its result as a value (Call). An image is whole, so a coded
-call stands on no base, and a compaction or a rejoin lays every live call coded, one of an earlier
-kind read whole first, its images rebuilt from the bases it stood on (Base); a coded call no rename
-reaches is copied as it lies.
+the images (Images), a count, then each one `0` with its table and row for a delete, `1` with its
+table, its row, its creation time as a float and its plain fields as a value, or `2` with its table,
+its row, its creation time, the row's key (the id the store holds the row by, as the codec's id),
+the fields its write set as a value, and the count and names of the fields its write removed: what
+its write changed against the newest base of its partition, table and key laid before it (Base);
+then `0`, or `1` with the receipt's client, its mutation id and its result as a value (Call). An
+image of a row the call inserts, or of a row the store holds no base of, is whole; any other is
+`2`, so k writes of one d-byte row hold its d bytes once and each write what it changed. A
+compaction or a rejoin lays every live call coded, one of an earlier kind read whole first, its
+images rebuilt from the bases it stood on; a coded call no rename reaches is copied as it lies.
 
 ## Batch
 
@@ -243,9 +248,19 @@ its `KEY`, `TABLE` and `ID` less each `UNSET` name and with each `SET` field.
 
 ## Base
 
-Only a format before 9 wrote a base: the whole row an image of it sets and removes against. It
-lives while a live call stands on it; a compaction lays none, since it lays each call coded with
-its images whole (Coded).
+A base is the whole row an image sets and removes against. Format 9 writes it as a record of kind
+`0x08`: its partition, the row's table and its key, each a length and UTF-8 bytes or the codec's
+id, and its plain fields as a value, each id they name written as `ARGS` names one. It rides the
+frame of the first call whose commit queued the row since its partition's queue was last empty,
+before that call, and the store's queue keeps the same row as its own base, so a commit reads none
+of the outbox; a call the outbox already holds, queued again (Reconcile), lays the bases its commit
+keeps beside no call. A base of format 9 lives while a live call stands on it, or while it is its
+row's newest and its partition holds a live call, since the store's next write of the row stands on
+it until its partition's queue empties, which holds a live call while it holds a push (Invariant):
+it outlives every call that stands on it. A compaction lays each base before the first live call
+standing on it and every other live one after the calls, so each call stands where it lies on the
+base it stood on; one of a format before 9 it lays none of, since it lays each call of that format
+whole. A base rot took (Rot) takes the image of each call standing on it, which reads as no image.
 
 ## Index
 
@@ -315,7 +330,8 @@ both copies, naming the other left, synced before any later frame. While a file 
 compacts, no kept run moves and no kept file is emptied: the current file grows by each append. Each
 open reads the left file again, and once it reads whole, each live call it holds that no frame of the
 current file names, as a call or `settled`, is appended to the current file coded (Coded), read
-through every rename, its receipt with it, its framing, and the renames it bound that the current
+through every rename, after the bases it stands on, or whole once the current file holds a base of
+a row it stands on, its receipt with it, its framing, and the renames it bound that the current
 file lacks; a left file of an earlier epoch holds no batch the current one lacks, since a
 compaction lays every live batch. The current file is then synced,
 the left file emptied and synced, and the header written again naming none, so a power cut between
@@ -341,7 +357,7 @@ the reading (Tail).
 ## Live
 
 A call is live from its frame until a `settled` names it, a second frame for it is dead, a base
-lives while a live call stands on it and a framing while its call lives, and a batch is live until
+lives as Base states and a framing while its call lives, and a batch is live until
 it is dead (Recycled). A kept row or file is live while the newest kept index names
 the run it lies in; the bytes of a kept file no run names are dead.
 
@@ -354,8 +370,8 @@ A holding header of another version, or a holding frame of another kind, refuses
 ## Append
 
 A commit appends one frame forward, its records and its batch, O(1) a call, never rewriting the
-file: k writes of one d-byte row hold k·d until the call settles, each reading none of the outbox and
-taking no digest (Images). Every argument is copied from where it lies through one buffer of at most a piece
+file: k writes of one d-byte row hold its base once and each write what it changed until the calls
+settle, each reading none of the outbox and taking no digest (Images, Coded). Every argument is copied from where it lies through one buffer of at most a piece
 (64 KiB), written whenever full, and a frame's checksum is taken over it there, so an append holds no
 copy of it and a commit shorter than a piece is one write; a write torn across pieces fails its
 frame's checksum (Tail).
@@ -366,7 +382,8 @@ Once dead bytes of the current file of calls (settled calls, unused bases, older
 `settled` and `bound` records, dead batches and store records) match live ones, the kept rows it
 must write again (Renames) and a reserve's worth, the next append, or a restore once its index
 lands, first writes the store record and its live batches in sequence, then the live calls, each
-coded (Coded) and before its framing, renames applied, and the kept index, as the other file's region under the next
+coded (Coded), after the bases it stands on (Base) and before its framing, renames applied, the
+other live bases, and the kept index, as the other file's region under the next
 epoch, past every epoch a header read names, a piece at a time, header last, then its own frames after them: at most about twice the live
 calls and the reserve, each byte copied a constant number of times. Without the rows (Index) a
 settled call counts as its share of the live bytes, each call a mean's worth, and the first step of

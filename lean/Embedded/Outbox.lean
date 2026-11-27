@@ -220,4 +220,130 @@ example :
     (Box.run {} [.call 0, .full, .call 1, .free, .call 2]).survivors = [0, 2] := by
   decide
 
+/-! ## Bases (`Base`, `Coded`)
+
+A call's image of a row its partition's queue already held is what its write changed against the
+row's base, laid once in an earlier frame; the call stands on the newest base of the row laid before
+it. A base carries the content it was laid with (`o`), which a compaction copies, so a call stands
+on the same content wherever it lies. `outlives` proves a base outlives every live call standing on
+it, and `patched` that the store's next write of a row, which stands on the row's newest base while
+any call lives, finds it live; `compact` lays the stood bases before the first call standing on
+them and the other live ones after every call, and the examples check it keeps what each live call
+stands on.
+-/
+
+namespace Based
+
+/-- A frame with bases: base `o` of row `r`, a call standing on the newest base of each row in
+`rows`, or the `settled` record answering a call. -/
+inductive Laid where
+  | base (r o : Nat)
+  | call (c : Nat) (rows : List Nat)
+  | settled (c : Nat)
+deriving DecidableEq, Repr
+
+/-- The place of the newest base of row `r` among the first `i` frames. -/
+def newest (fs : List Laid) (i r : Nat) : Option Nat :=
+  (((fs.take i).zipIdx.filter fun (f, _) => match f with
+    | .base s _ => s == r
+    | _ => false).getLast?).map (·.2)
+
+def answered (fs : List Laid) (c : Nat) : Bool := fs.contains (.settled c)
+
+/-- Whether the frame at `i` is a live call. -/
+def liveAt (fs : List Laid) (i : Nat) : Bool :=
+  match fs[i]? with
+  | some (.call c _) => !answered fs c
+  | _ => false
+
+/-- The bases the frame at `i` stands on, by place, `none` where no base was laid. -/
+def stands (fs : List Laid) (i : Nat) : List (Option Nat) :=
+  match fs[i]? with
+  | some (.call _ rows) => rows.map (newest fs i)
+  | _ => []
+
+def anyLive (fs : List Laid) : Bool := (List.range fs.length).any (liveAt fs)
+
+/-- `Base`: a base lives while a live call stands on it, or while it is its row's newest and a call
+lives. -/
+def baseLive (fs : List Laid) (j : Nat) : Bool :=
+  match fs[j]? with
+  | some (.base r _) =>
+    (List.range fs.length).any (fun i => liveAt fs i && (stands fs i).contains (some j)) ||
+      (newest fs fs.length r == some j && anyLive fs)
+  | _ => false
+
+theorem liveAt_lt {fs : List Laid} {i : Nat} (h : liveAt fs i = true) : i < fs.length := by
+  unfold liveAt at h
+  cases e : fs[i]? with
+  | none => simp [e] at h
+  | some f => exact (List.getElem?_eq_some_iff.mp e).1
+
+/-- **A base outlives every live call standing on it.** -/
+theorem outlives (fs : List Laid) (i j r o : Nat) (hb : fs[j]? = some (.base r o))
+    (hl : liveAt fs i = true) (hs : (stands fs i).contains (some j) = true) :
+    baseLive fs j = true := by
+  unfold baseLive
+  rw [hb]
+  simp only [Bool.or_eq_true, List.any_eq_true, List.mem_range, Bool.and_eq_true]
+  exact Or.inl ⟨i, liveAt_lt hl, hl, hs⟩
+
+/-- **The store's next write of a row finds its base live**: while a call lives, the row's newest
+base does. -/
+theorem patched (fs : List Laid) (j r o : Nat) (hb : fs[j]? = some (.base r o))
+    (hn : newest fs fs.length r = some j) (ha : anyLive fs = true) : baseLive fs j = true := by
+  unfold baseLive
+  rw [hb]
+  simp [hn, ha]
+
+/-- What the frame at `i` stands on, by the content of each base. -/
+def stood (fs : List Laid) (i : Nat) : List (Option Nat) :=
+  (stands fs i).map fun j => j.bind fun j => match (fs[j]? : Option Laid) with
+    | some (Laid.base _ o) => some o
+    | _ => none
+
+/-- Each live call and what it stands on, in order. -/
+def standing (fs : List Laid) : List (Nat × List (Option Nat)) :=
+  (List.range fs.length).filterMap fun i => match (fs[i]? : Option Laid) with
+    | some (Laid.call c _) => if liveAt fs i then some (c, stood fs i) else none
+    | _ => none
+
+/-- `Compact`: each live call after the bases it stands on not yet laid, then every other live
+base. -/
+def compact (fs : List Laid) : List Laid := Id.run do
+  let mut out : List Laid := []
+  let mut laid : List Nat := []
+  for i in List.range fs.length do
+    if liveAt fs i then
+      for j in stands fs i do
+        match j with
+        | some j =>
+          if !laid.contains j then
+            if let some f := fs[j]? then
+              out := out ++ [f]
+              laid := laid ++ [j]
+        | none => pure ()
+      if let some f := fs[i]? then out := out ++ [f]
+  for j in List.range fs.length do
+    if baseLive fs j && !laid.contains j then
+      if let some f := fs[j]? then out := out ++ [f]
+  return out
+
+/-- Small cases: a compaction keeps what each live call stands on, a base whose calls were all
+answered while another call lives stays its row's newest, a base an emptied queue left goes, and
+a newer base of a row a later call stands on stays newest past an older one an earlier call
+keeps. -/
+example :
+    let a := [Laid.base 0 10, .call 0 [0], .call 1 [0], .settled 0, .call 2 [0]]
+    let b := [Laid.base 0 10, .call 0 [0], .base 1 11, .call 1 [1], .settled 0, .call 2 [0]]
+    let c := [Laid.base 0 10, .call 0 [0], .settled 0, .base 0 12, .call 1 [0]]
+    let d := [Laid.base 0 10, .call 0 [0], .call 5 [], .base 0 12, .call 1 [0], .settled 5]
+    standing (compact a) = standing a ∧ standing (compact b) = standing b ∧
+      standing (compact c) = standing c ∧ standing (compact d) = standing d ∧
+      baseLive b 0 = true ∧ baseLive c 0 = false ∧ compact c = [.base 0 12, .call 1 [0]] ∧
+      newest (compact d) (compact d).length 0 = some 2 := by
+  decide
+
+end Based
+
 end Embedded.Outbox

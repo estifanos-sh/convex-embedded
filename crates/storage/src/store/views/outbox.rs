@@ -79,8 +79,11 @@ impl Outbox<'_> {
                         continue;
                     }
                     if let Some(push) = txn.queued_push(id)? {
-                        txn.driver
-                            .outbox_stage(txn.carried(&push, &CommitMutation::None)?)?;
+                        txn.driver.outbox_stage(txn.carried(
+                            &push,
+                            &CommitMutation::None,
+                            false,
+                        )?)?;
                     }
                 }
                 let held: FxHashSet<&str> = queued.iter().map(String::as_str).collect();
