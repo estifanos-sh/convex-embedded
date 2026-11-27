@@ -1174,7 +1174,7 @@ impl Played {
     }
 
     /// Answers every frame the core sent until it sends none.
-    fn answer(&mut self, driven: &mut Driven) -> Result<(), String> {
+    pub(super) fn answer(&mut self, driven: &mut Driven) -> Result<(), String> {
         loop {
             let mut replies = Vec::new();
             for effect in std::mem::take(&mut driven.wire) {
@@ -1225,6 +1225,14 @@ impl Played {
                         updates.push(format!(
                             r#"{{"type":"QueryUpdated","queryId":{query},"value":{{"pages":[{}],"spans":[{{"at":0}}]}},"logLines":[]}}"#,
                             self.page()
+                        ));
+                    }
+                    // None of the page's rows is a record of the device's.
+                    if add["type"] == "Add" && request["kind"] == "resolve" {
+                        let asked = request["rows"].as_array().map_or(0, Vec::len);
+                        updates.push(format!(
+                            r#"{{"type":"QueryUpdated","queryId":{query},"value":{{"named":[{}]}},"logLines":[]}}"#,
+                            vec!["null"; asked].join(",")
                         ));
                     }
                     if add["type"] == "Add" && request["kind"] == "rows" {
@@ -1653,7 +1661,7 @@ fn fan_commit(pack: &str, dir: &Path, n: u32) -> Result<Fanned, String> {
 }
 
 /// The answers handed `subscriber` among what the core published, each `true` when it is a value.
-fn handed(driven: &Driven, subscriber: u32) -> Vec<bool> {
+pub(super) fn handed(driven: &Driven, subscriber: u32) -> Vec<bool> {
     driven
         .published
         .iter()

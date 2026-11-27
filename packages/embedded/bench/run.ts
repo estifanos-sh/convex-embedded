@@ -1317,6 +1317,7 @@ const scaleRace = async (prefix: string): Promise<void> => {
     ["core sealed pages", core, ["scale", "stand", pack, join(stores, "stand")]],
     ["core identity pause", core, ["scale", "entered", pack, join(stores, "entered")]],
     ["core directory members", core, ["scale", "members", pack, join(stores, "members")]],
+    ["core own stand-ins", core, ["scale", "owned", pack, join(stores, "owned")]],
     ["core wrong answers", core, ["scale", "found", pack, join(stores, "found")]],
     ["core unrelated writes", core, ["scale", "watched", pack, join(stores, "watched")]],
     ["walker scale", "node", ["--no-warnings", walker, "scale"]],

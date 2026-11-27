@@ -100,7 +100,8 @@ Terminal:
 Call:
   rule: >-
     A query call answers with the first answer of a watch opened for it, so online it loads until the
-    deployment's copy lands, even for a row never held; a result a released watch kept is that copy
+    deployment's copy lands, even for a row never held or over the device's own write
+    (OwnWrites); a result a released watch kept is that copy
     again only once the page held anew lands, and a row the device no longer holds is no write of
     its own.
   from: [Online, Pending, principles.OnePath]
@@ -231,7 +232,10 @@ OwnWrites:
     as a Convex optimistic update does, but online in a page whose end has not pinned, which loads
     until the deployment's copy of it lands (queries/pagination.yaml, Unpinned), or whose list holds
     a withheld member (Unreturned), which holds its last answer until the copy at or after the write
-    lands, its watch keeping its last answer meanwhile (Holds); once the write settles the deployment's copy holds it, and a
+    lands, its watch keeping its last answer meanwhile (Holds), or whose formed subscription the store
+    holds no copy of, which loads until that copy lands (Call): its run reads only the rows other
+    pages hold and the device's own, as a Convex optimistic update finds no result of a query not
+    yet loaded to stand over; once the write settles the deployment's copy holds it, and a
     write the deployment applied reads back only over the copy a watch holds, until its rows are
     released (sync/pages.yaml, Applied): a watch holding none loads until the copy lands, since the
     store has released part of the rows. A page the deployment refused holds no copy, and its

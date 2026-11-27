@@ -403,8 +403,17 @@ impl Watches {
             reading.touch(entry, &store, (&moved, &withheld))?;
         }
         let (held, archived) = view.edits.read(&store, &reads.set.docs)?;
+        // docs/spec/queries/watches.yaml, OwnWrites: a formed subscription the store holds no copy of
+        let bare = match key {
+            Some(key)
+                if current.is_none() && refused.is_none() && (held == Hold::Edit || archived) =>
+            {
+                !kept(&store, view, key, spans)?
+            }
+            _ => false,
+        };
         let mut own = match held {
-            Hold::Edit => true,
+            Hold::Edit => !bare,
             Hold::Applied(commit) => match (refused, current) {
                 (Some(at), _) => at.is_some_and(|at| at < commit),
                 (None, Some(key)) => kept(&store, view, key, spans)?,
@@ -427,6 +436,6 @@ impl Watches {
             self.ranged.entry(table.clone()).or_default().insert(watch);
         }
         view.ranging = ranging;
-        Ok((own, archived))
+        Ok((own, archived && !bare))
     }
 }

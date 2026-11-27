@@ -27,6 +27,8 @@
 //!   mutations in flight, and the walk of its races (`failover.rs`, the `device` feature).
 //! - `carry <pack> [dir]`: a page's writes across its leader's death at every step of a carry,
 //!   (`carry.rs`, the `device` feature).
+//! - `owned <pack> [dir]`: hosted watches first opened over the device's own write, before the
+//!   deployment's copy lands (`owned.rs`).
 //! - `sign <pack> [dir]`: the core's install of a signed pack, its refusals of a changed, unsigned
 //!   or foreign one, and what verifying costs (`sign.rs`, the `device` feature).
 
@@ -45,6 +47,7 @@ mod fresh;
 mod host;
 mod masked;
 mod members;
+mod owned;
 mod reopen;
 mod revised;
 mod rewritten;
@@ -87,6 +90,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("taken") => taken::run(&args[1..]),
         Some("slid") => slid::run(&args[1..]),
         Some("members") => members::run(&args[1..]),
+        Some("owned") => owned::run(&args[1..]),
         Some("found") => found::run(&args[1..]),
         Some("watched") => watched::run(&args[1..]),
         Some("stand") => stand::run(&args[1..]),
@@ -97,7 +101,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("host") => host::run(),
         _ => {
             eprintln!(
-                "usage: bench-core scale sealer | device | deleted | dormant | revised | rolled | auth | failover | carry | schedule | sign | fresh | typing | taken | slid | members | found | watched | stand | cleared | masked | entered | tick | host"
+                "usage: bench-core scale sealer | device | deleted | dormant | revised | rolled | auth | failover | carry | schedule | sign | fresh | typing | taken | slid | members | owned | found | watched | stand | cleared | masked | entered | tick | host"
             );
             ExitCode::FAILURE
         }
