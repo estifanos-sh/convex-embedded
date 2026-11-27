@@ -400,6 +400,61 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       >;
     };
     fields: {
+      admit: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          epoch: string | null;
+          identity?: string;
+          records: Array<{ counter: number; seed: string }>;
+          replicaId: string;
+          root: string;
+        },
+        {
+          answers: Array<{
+            clock?: number;
+            effects?: {
+              inserts: Array<{ id: string; ordinal: number; table: string }>;
+              revisions: Array<{ ordinal: number; revId: string }>;
+              schedules: Array<{ id: string; ordinal: number }>;
+              uploads: Array<{ ordinal: number; url: string }>;
+            };
+            error?: {
+              code: "EMBEDDED_REJECTED" | "EMBEDDED_INADMISSIBLE";
+              data?: any;
+              reason?: string;
+              refusal?: "limitExceeded";
+            };
+            fields?: Array<{
+              carried?: Array<ArrayBuffer>;
+              field: string;
+              row?: ArrayBuffer;
+              spent?: Array<{ counter: number; writer: ArrayBuffer }>;
+            }>;
+            handle?: string;
+            held?: Array<{
+              code?: string;
+              correction?: ArrayBuffer;
+              verdict: "applied" | "replaced" | "refused";
+            }>;
+            outcome:
+              | "merge"
+              | "head"
+              | "none"
+              | "rejected"
+              | "limitExceeded"
+              | "reclaimed"
+              | "acked"
+              | "out-of-order"
+              | "clock"
+              | "unbound";
+            readyThrough: number;
+            stamp?: number;
+          }>;
+          bound: boolean;
+        },
+        Name
+      >;
       born: FunctionReference<
         "mutation",
         "internal",
@@ -947,6 +1002,91 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             }>;
           }>;
           spent?: Record<string, number>;
+        },
+        Name
+      >;
+      refuse: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          acked: number;
+          chain?: ArrayBuffer;
+          clock: number;
+          envelope: {
+            args: any;
+            deployment: string;
+            functionName: string;
+            idPaths: any;
+            inserts: any;
+            localSchedules: any;
+            logicalFingerprint: string;
+            mutationId: number;
+            mutationTime: number;
+            randomSeed: ArrayBuffer;
+            replicaId: string;
+            revisionCheckpoints: any;
+            runtime: string;
+            uploads: any;
+          };
+          epoch: string | null;
+          error: {
+            code: "EMBEDDED_REJECTED" | "EMBEDDED_INADMISSIBLE";
+            data?: any;
+            reason?: string;
+            refusal?: "limitExceeded";
+          };
+          gone: Array<{ fields: Array<string>; rowId: string; table: string }>;
+          held?: Array<{
+            code?: string;
+            correction?: ArrayBuffer;
+            verdict: "applied" | "replaced" | "refused";
+          }>;
+          identity?: string;
+          minted: number;
+          root: string;
+          rows: Array<ArrayBuffer>;
+          writer: ArrayBuffer;
+        },
+        {
+          admitted: boolean;
+          clock?: number;
+          effects?: {
+            inserts: Array<{ id: string; ordinal: number; table: string }>;
+            revisions: Array<{ ordinal: number; revId: string }>;
+            schedules: Array<{ id: string; ordinal: number }>;
+            uploads: Array<{ ordinal: number; url: string }>;
+          };
+          error?: {
+            code: "EMBEDDED_REJECTED" | "EMBEDDED_INADMISSIBLE";
+            data?: any;
+            reason?: string;
+            refusal?: "limitExceeded";
+          };
+          fields?: Array<{
+            carried?: Array<ArrayBuffer>;
+            field: string;
+            row?: ArrayBuffer;
+            spent?: Array<{ counter: number; writer: ArrayBuffer }>;
+          }>;
+          handle?: string;
+          held?: Array<{
+            code?: string;
+            correction?: ArrayBuffer;
+            verdict: "applied" | "replaced" | "refused";
+          }>;
+          outcome:
+            | "merge"
+            | "head"
+            | "none"
+            | "rejected"
+            | "limitExceeded"
+            | "reclaimed"
+            | "acked"
+            | "out-of-order"
+            | "clock"
+            | "unbound";
+          readyThrough: number;
+          stamp?: number;
         },
         Name
       >;
@@ -1696,143 +1836,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       >;
     };
     receipts: {
-      asked: FunctionReference<
-        "mutation",
-        "internal",
-        {
-          epoch: string | null;
-          identity?: string;
-          records: Array<{ counter: number; seed: string }>;
-          replicaId: string;
-          root: string;
-        },
-        Array<{
-          clock?: number;
-          effects?: {
-            inserts: Array<{ id: string; ordinal: number; table: string }>;
-            revisions: Array<{ ordinal: number; revId: string }>;
-            schedules: Array<{ id: string; ordinal: number }>;
-            uploads: Array<{ ordinal: number; url: string }>;
-          };
-          error?: {
-            code: "EMBEDDED_REJECTED" | "EMBEDDED_INADMISSIBLE";
-            data?: any;
-            reason?: string;
-            refusal?: "limitExceeded";
-          };
-          fields?: Array<{
-            carried?: Array<ArrayBuffer>;
-            field: string;
-            row?: ArrayBuffer;
-            spent?: Array<{ counter: number; writer: ArrayBuffer }>;
-          }>;
-          handle?: string;
-          held?: Array<{
-            code?: string;
-            correction?: ArrayBuffer;
-            verdict: "applied" | "replaced" | "refused";
-          }>;
-          outcome:
-            | "merge"
-            | "head"
-            | "none"
-            | "rejected"
-            | "limitExceeded"
-            | "reclaimed"
-            | "acked"
-            | "out-of-order"
-            | "clock"
-            | "unbound";
-          readyThrough: number;
-          stamp?: number;
-        }>,
-        Name
-      >;
-      refuse: FunctionReference<
-        "mutation",
-        "internal",
-        {
-          acked: number;
-          chain?: ArrayBuffer;
-          clock: number;
-          envelope: {
-            args: any;
-            deployment: string;
-            functionName: string;
-            idPaths: any;
-            inserts: any;
-            localSchedules: any;
-            logicalFingerprint: string;
-            mutationId: number;
-            mutationTime: number;
-            randomSeed: ArrayBuffer;
-            replicaId: string;
-            revisionCheckpoints: any;
-            runtime: string;
-            uploads: any;
-          };
-          epoch: string | null;
-          error: {
-            code: "EMBEDDED_REJECTED" | "EMBEDDED_INADMISSIBLE";
-            data?: any;
-            reason?: string;
-            refusal?: "limitExceeded";
-          };
-          gone: Array<{ fields: Array<string>; rowId: string; table: string }>;
-          held?: Array<{
-            code?: string;
-            correction?: ArrayBuffer;
-            verdict: "applied" | "replaced" | "refused";
-          }>;
-          identity?: string;
-          minted: number;
-          root: string;
-          rows: Array<ArrayBuffer>;
-          writer: ArrayBuffer;
-        },
-        {
-          admitted: boolean;
-          clock?: number;
-          effects?: {
-            inserts: Array<{ id: string; ordinal: number; table: string }>;
-            revisions: Array<{ ordinal: number; revId: string }>;
-            schedules: Array<{ id: string; ordinal: number }>;
-            uploads: Array<{ ordinal: number; url: string }>;
-          };
-          error?: {
-            code: "EMBEDDED_REJECTED" | "EMBEDDED_INADMISSIBLE";
-            data?: any;
-            reason?: string;
-            refusal?: "limitExceeded";
-          };
-          fields?: Array<{
-            carried?: Array<ArrayBuffer>;
-            field: string;
-            row?: ArrayBuffer;
-            spent?: Array<{ counter: number; writer: ArrayBuffer }>;
-          }>;
-          handle?: string;
-          held?: Array<{
-            code?: string;
-            correction?: ArrayBuffer;
-            verdict: "applied" | "replaced" | "refused";
-          }>;
-          outcome:
-            | "merge"
-            | "head"
-            | "none"
-            | "rejected"
-            | "limitExceeded"
-            | "reclaimed"
-            | "acked"
-            | "out-of-order"
-            | "clock"
-            | "unbound";
-          readyThrough: number;
-          stamp?: number;
-        },
-        Name
-      >;
       through: FunctionReference<
         "query",
         "internal",
