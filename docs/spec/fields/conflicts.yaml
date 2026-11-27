@@ -14,8 +14,13 @@ Keyed:
 Framed:
   rule: >-
     One principal's session writes stand in session order, whatever order they commit in: a held
-    field's record its device sent in a frame is ranked `(stamp, writer, counter, op index)` by its
-    frame's Lamport stamp, and its push states the stamp. A framed put, remove, unset or clear
+    field's record its device sent in a frame is ranked `(stamp, chain, op index)` by its frame's
+    Lamport stamp and its author's session chain through the frame (sync/peers.Chain), and its push
+    states both. The chain breaks a tie of two frames at one stamp: it is the frame's own, fixed at
+    its first send and kept by the call's framed record (storage/outbox.md, Framed), so a writer
+    rotation, which moves a record to a fresh writer and counter (sync/reclaim.Rotate), moves no
+    rank and every end orders the two alike; a frame whose chain an end cannot know ranks with a
+    zero chain there. A framed put, remove, unset or clear
     stands only past the floor its name holds, the rank of the last framed reset of the same
     principal applied there, or of an unset at a name above it; a framed count difference sums only
     past that floor too, and leaves it. A framed reset sets the floor where none stands or over its
@@ -24,7 +29,15 @@ Framed:
     them. A reset that clears a name keeps the name's floor with it, and an unset keeps the head of
     a map one later write of the principal left a key under. A frame stamped at 2^53 - 1 ranks as
     unframed.
-  from: [Keyed, sync/peers.Stamp, principles.NoLoss, principles.Convex]
+  from:
+    [
+      Keyed,
+      sync/peers.Stamp,
+      sync/peers.Chain,
+      sync/reclaim.Rotate,
+      principles.NoLoss,
+      principles.Convex,
+    ]
   source:
     - name: Lamport, Time, Clocks, and the Ordering of Events in a Distributed System (1978)
       what: a total order consistent with causality from a logical clock and a tie-break by process

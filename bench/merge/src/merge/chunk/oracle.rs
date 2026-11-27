@@ -12,7 +12,8 @@
 //! extends is a declared map, whose own value is its key [`OWN`]; one a sum reaches a count; any
 //! other a plain key. A put assigns `[value, record]`, so the record that wrote it reads back; a
 //! take unsets the name's own value, a strip the whole map, a sum counts. A framed record ranks
-//! `(principal, stamp, writer, frame as the counter, op)`, unframed at the stamp cap. A name's
+//! `(principal, stamp, chain, op)`, unframed at the stamp cap; its writer and frame, and the ones
+//! a rotation gave its push, rank nothing. A name's
 //! floor is the greatest of its entry's and of every strip's above it, which is the one the core
 //! compares a framed op against.
 
@@ -25,7 +26,7 @@ use sequence::chunk::map::Maps;
 use sequence::chunk::op::Op;
 use sequence::chunk::rank::{PRINCIPAL, Rank};
 use sequence::chunk::router::Router;
-use sequence::{Kind, SAFE, WRITER, Writer};
+use sequence::{Kind, SAFE};
 use serde_json::{Map, Value as Json, json};
 use value::Value;
 
@@ -45,8 +46,7 @@ struct Record {
     id: u64,
     rank: Option<Rank>,
     stamp: u64,
-    writer: String,
-    frame: u64,
+    chain: u64,
     ops: Vec<(String, Op)>,
 }
 
@@ -196,18 +196,12 @@ impl Sequence {
         let mut records = Vec::new();
         for record in listed {
             let stamp = int(record, "L")?;
-            let writer = record
-                .get("writer")
-                .and_then(Json::as_str)
-                .ok_or("a record without a writer")?
-                .to_owned();
-            let frame = int(record, "frame")?;
+            let chain = int(record, "chain")?;
             let rank = match record.get("principal").and_then(Json::as_str) {
                 Some(principal) if !plain && stamp < SAFE => Some(Rank::new(
                     padded::<PRINCIPAL>(principal),
                     stamp,
-                    Writer(padded::<WRITER>(&writer)),
-                    frame,
+                    chain.to_be_bytes(),
                 )),
                 _ => None,
             };
@@ -248,8 +242,7 @@ impl Sequence {
                 id: int(record, "id")?,
                 rank,
                 stamp,
-                writer,
-                frame,
+                chain,
                 ops,
             });
         }
@@ -320,7 +313,7 @@ impl Sequence {
             let floor = floor.map_or(Json::Null, |rank| {
                 json!({
                     "principal": unpadded(&rank.principal),
-                    "rank": [rank.stamp, unpadded(&rank.writer.0), rank.counter, rank.op],
+                    "rank": [rank.stamp, u64::from_be_bytes(rank.chain), rank.op],
                 })
             });
             let mut key = Vec::new();
@@ -340,8 +333,7 @@ impl Sequence {
         for order in &self.orders {
             let records = self.records(order);
             let mut ranked = records.clone();
-            ranked
-                .sort_by(|a, b| (a.stamp, &a.writer, a.frame).cmp(&(b.stamp, &b.writer, b.frame)));
+            ranked.sort_by_key(|record| (record.stamp, record.chain));
             orders.push(json!({
                 "commit": order,
                 "deployment": self.state(&records)?,
@@ -436,15 +428,9 @@ impl Container {
             }
         }
         floors.extend(self.slot(path)?.and_then(|slot| slot.floor));
-        Ok(floors.into_iter().max_by(|a, b| {
-            (a.principal, a.stamp, a.writer.0, a.counter, a.op).cmp(&(
-                b.principal,
-                b.stamp,
-                b.writer.0,
-                b.counter,
-                b.op,
-            ))
-        }))
+        Ok(floors
+            .into_iter()
+            .max_by_key(|rank| (rank.principal, rank.stamp, rank.chain, rank.op)))
     }
 }
 

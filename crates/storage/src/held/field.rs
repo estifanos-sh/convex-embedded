@@ -453,13 +453,13 @@ impl Field {
     }
 
     /// docs/spec/sync/peers.yaml, Placed: member `author`'s record `counter`, sent with `stamp` in
-    /// its frame `frame`, its `rows` as that frame carries them; whether it was not placed before.
+    /// its frame `frame` chained `chain`, its `rows` as that frame carries them; whether it was
+    /// not placed before.
     pub fn place(
         &mut self,
         author: (u32, Writer),
         counter: i64,
-        stamp: u64,
-        frame: u64,
+        (stamp, frame, chain): (u64, u64, [u8; sequence::chunk::rank::CHAIN]),
         rows: &[u8],
         principal: [u8; sequence::chunk::rank::PRINCIPAL],
     ) -> Result<bool, StorageError> {
@@ -468,7 +468,19 @@ impl Field {
         };
         let edits = super::session::read(rows)
             .map_err(|refusal| super::flush::unread("a frame's held rows", &refusal))?;
-        containers.place(author, counter, (stamp, frame), edits, principal)
+        containers.place(author, counter, (stamp, frame, chain), edits, principal)
+    }
+
+    /// docs/spec/sync/peers.yaml, Chain: own record `counter`'s frame went out chained `chain`.
+    pub fn chained(
+        &mut self,
+        counter: i64,
+        chain: [u8; sequence::chunk::rank::CHAIN],
+    ) -> Result<(), StorageError> {
+        match self {
+            Self::Text(_) => Ok(()),
+            Self::Kinds(containers) => containers.chained(counter, chain),
+        }
     }
 
     /// docs/spec/sync/peers.yaml, Waited: whether own record `counter` stands on a placed record

@@ -410,7 +410,13 @@ Chain:
     given, is compared with nothing. The chain stays the deployment's verifier: each record's push
     states its author's chain through the record's frame where the pushing end holds it (8 bytes),
     and the author's admission keeps the chain at its `readyThrough`, written in the patch that
-    moves it, so no read joins the push.
+    moves it, so no read joins the push. The push reads the chain from the call's framed record
+    (storage/outbox.md, Framed), never by its counter, which a rotation moves, and the rank of its
+    keyed resets breaks a stamp tie on it (fields/conflicts.yaml, Framed): a member places a frame at
+    the chain it holds through it, and ranks its own record at the chain its first send gives it.
+    That chain digests the frame, whose rows spell the edits the record's write folded, so the
+    write folds it at a zero chain and the first send folds it again from the head, with the
+    records that read what it read, so the floors it left rank at the chain.
   from: [Link, errors/codes.PeerRefused, principles.Authorization]
   source:
     - name: Kleppmann, Making CRDTs Byzantine Fault Tolerant (2022)

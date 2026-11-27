@@ -24,7 +24,7 @@ import type { Inc } from "../../src/sequence/chunk/key";
 import { Keyeds } from "../../src/sequence/chunk/keyed";
 import { KeyMaps } from "../../src/sequence/chunk/map";
 import type { Op } from "../../src/sequence/chunk/op";
-import { PRINCIPAL, Rank } from "../../src/sequence/chunk/rank";
+import { CHAIN, PRINCIPAL, Rank } from "../../src/sequence/chunk/rank";
 import { Router } from "../../src/sequence/chunk/router";
 import { Directory } from "../../src/sequence/chunk/shelves";
 import { type Slot, Slots } from "../../src/sequence/chunk/slots";
@@ -33,7 +33,6 @@ import type { Kind } from "../../src/sequence/schema";
 type Json = null | boolean | number | string | Json[] | { readonly [key: string]: Json };
 
 const OWN = "=";
-const WRITER = 17;
 const SAFE = Number.MAX_SAFE_INTEGER;
 const BOUND: Bound = { bytes: 96, chars: 4096, runs: Fold.RUNS };
 
@@ -61,9 +60,6 @@ const field = (json: Json, key: string): Json | undefined =>
 const int = (json: Json | undefined): number =>
   typeof json === "number" && Number.isInteger(json) ? json : broken("an integer it lacks");
 
-const text = (json: Json | undefined): string =>
-  typeof json === "string" ? json : broken("a string it lacks");
-
 const value = (json: Json): Value => {
   if (typeof json === "number") return BigInt(int(json));
   if (Array.isArray(json)) return json.map(value);
@@ -89,12 +85,21 @@ const unpadded = (bytes: Uint8Array): string => {
   return new TextDecoder().decode(end < 0 ? bytes : bytes.subarray(0, end));
 };
 
+/** A trace's chain number as the eight bytes a rank holds, big-endian. */
+const chained = (chain: number): Uint8Array => {
+  const bytes = new Uint8Array(CHAIN);
+  new DataView(bytes.buffer).setBigUint64(0, BigInt(chain));
+  return bytes;
+};
+
+const unchained = (bytes: Uint8Array): number =>
+  Number(new DataView(bytes.buffer, bytes.byteOffset, CHAIN).getBigUint64(0));
+
 const greater = (a: Rank, b: Rank): boolean => {
   const order =
     Slots.order(a.principal, b.principal) ||
     a.stamp - b.stamp ||
-    Slots.order(a.writer, b.writer) ||
-    a.counter - b.counter ||
+    Slots.order(a.chain, b.chain) ||
     a.op - b.op;
   return order > 0;
 };
@@ -155,8 +160,7 @@ interface Record {
   readonly id: number;
   readonly rank: Rank | undefined;
   readonly stamp: number;
-  readonly writer: string;
-  readonly frame: number;
+  readonly chain: number;
   readonly ops: readonly (readonly [string, Op])[];
 }
 
@@ -247,12 +251,11 @@ class Sequence {
     for (const record of listed) {
       const id = int(field(record, "id"));
       const stamp = int(field(record, "L"));
-      const writer = text(field(record, "writer"));
-      const frame = int(field(record, "frame"));
+      const chain = int(field(record, "chain"));
       const principal = field(record, "principal");
       const rank =
         typeof principal === "string" && !plain && stamp < SAFE
-          ? new Rank(padded(principal, PRINCIPAL), stamp, padded(writer, WRITER), frame)
+          ? new Rank(padded(principal, PRINCIPAL), stamp, chained(chain))
           : undefined;
       const ops = list(field(record, "ops")).map((op): readonly [string, Op] => {
         const [kind, at, argument] = list(op);
@@ -276,7 +279,7 @@ class Sequence {
         })();
         return [name.field, { kind: "keyed", path: [...path], edit, spans: [] }];
       });
-      this.records.push({ id, rank, stamp, writer, frame, ops });
+      this.records.push({ id, rank, stamp, chain, ops });
     }
     this.orders = list(field(input, "orders")).map((order) => list(order).map(int));
     const devices = field(input, "devices") ?? {};
@@ -329,7 +332,7 @@ class Sequence {
               ? null
               : {
                   principal: unpadded(floor.principal),
-                  rank: [floor.stamp, unpadded(floor.writer), floor.counter, floor.op],
+                  rank: [floor.stamp, unchained(floor.chain), floor.op],
                 },
           value: shown,
         },
@@ -341,9 +344,7 @@ class Sequence {
   get line(): Json {
     const orders = this.orders.map((order) => {
       const records = this.select(order);
-      const ranked = [...records].sort(
-        (a, b) => a.stamp - b.stamp || compare(a.writer, b.writer) || a.frame - b.frame,
-      );
+      const ranked = [...records].sort((a, b) => a.stamp - b.stamp || a.chain - b.chain);
       return { commit: order, deployment: this.state(records), rank: this.state(ranked) };
     });
     const devices = Object.fromEntries(

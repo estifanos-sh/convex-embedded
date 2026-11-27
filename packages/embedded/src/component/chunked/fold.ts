@@ -19,7 +19,7 @@ import { LIMITS } from "../../lib/limits";
 import { Writer as Bytes } from "../../lib/writer";
 import type { Edited } from "../../sequence/chunk/fold";
 import type { Op } from "../../sequence/chunk/op";
-import { PRINCIPAL, Rank } from "../../sequence/chunk/rank";
+import { CHAIN, PRINCIPAL, Rank } from "../../sequence/chunk/rank";
 import type { Kind } from "../../sequence/schema";
 import { Hex } from "../../lib/digest";
 import type { Doc, Id } from "../server";
@@ -350,10 +350,12 @@ export class Folding {
     )
       return undefined;
     const principal = Hex.decode(row.principal.slice(PREFIX.length));
-    const writer = Hex.decode(row.writer);
-    if (principal === undefined || writer === undefined || !row.principal.startsWith(PREFIX))
-      return undefined;
-    return new Rank(principal.subarray(0, PRINCIPAL), record.stamp, writer, record.counter);
+    if (principal === undefined || !row.principal.startsWith(PREFIX)) return undefined;
+    return new Rank(
+      principal.subarray(0, PRINCIPAL),
+      record.stamp,
+      record.chain ?? new Uint8Array(CHAIN),
+    );
   }
 
   /** Whether every op of `row` folds to one state whatever rows fold before or after it. A row

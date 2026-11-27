@@ -50,6 +50,21 @@ use crate::HEAP;
 pub(super) const PRINCIPAL: [u8; sequence::chunk::rank::PRINCIPAL] =
     [7; sequence::chunk::rank::PRINCIPAL];
 
+/// A harness frame's session chain: the one its author's place and record counter name, which
+/// every end ranks it by, whatever writer a rotation pushes it under
+/// (docs/spec/sync/peers.yaml, Chain).
+pub(super) fn chained(place: u32, counter: i64) -> [u8; sequence::chunk::rank::CHAIN] {
+    let mut chain = [0; sequence::chunk::rank::CHAIN];
+    let bytes = place
+        .to_be_bytes()
+        .into_iter()
+        .chain(counter.to_be_bytes().into_iter().skip(4));
+    for (into, byte) in chain.iter_mut().zip(bytes) {
+        *into = byte;
+    }
+    chain
+}
+
 /// What a count per release may grow by from N to 10N records: a linear total is flat per
 /// release, a quadratic one grows tenfold.
 const GROWTH: f64 = 1.5;
@@ -426,8 +441,11 @@ fn deliver(
                         .place(
                             (author_place, writer(author)),
                             frame.counter,
-                            frame.stamp,
-                            u64::try_from(seq + 1).unwrap_or(0),
+                            (
+                                frame.stamp,
+                                u64::try_from(seq + 1).unwrap_or(0),
+                                chained(author_place, frame.counter),
+                            ),
                             &frame.rows,
                             PRINCIPAL,
                         )
@@ -548,9 +566,12 @@ pub(super) fn land(
     let ranks: Vec<Option<Rank>> = batch
         .iter()
         .map(|pushed| {
-            let counter = u64::try_from(pushed.counter).ok()?;
-            let (stamp, writer) = pushed.framed?;
-            Some(Rank::new(PRINCIPAL, stamp, writer, counter))
+            let (stamp, _) = pushed.framed?;
+            Some(Rank::new(
+                PRINCIPAL,
+                stamp,
+                chained(pushed.author, pushed.counter),
+            ))
         })
         .collect();
     let answered = hosted.answered;
@@ -652,6 +673,10 @@ fn row(name: &str, members: usize, records: usize, start: u32) -> Out<Json> {
                 .framed(counter, place)
                 .map_err(held)?
                 .ok_or("a written record is not keyed")?;
+            member
+                .field
+                .chained(counter, chained(place, counter))
+                .map_err(held)?;
             row_bytes += rows.len();
             ops += member
                 .containers()?
@@ -1032,6 +1057,7 @@ fn release(name: &str, case: Case) -> Out<Json> {
         .framed(counter, 0)
         .map_err(held)?
         .ok_or("a framed record")?;
+    author.chained(counter, chained(0, counter)).map_err(held)?;
     let shown_by_author = author.read().map_err(held)?;
     let (retired, fresh) = (writer(0), writer(2));
     let (framed, record) = if case == Case::RotatedBeforeFrame {
@@ -1047,7 +1073,13 @@ fn release(name: &str, case: Case) -> Out<Json> {
     scratch.name(Some(1));
     scratch.decide(0, None).map_err(held)?;
     scratch
-        .place((0, framed), counter, 1, record + 1, &rows, PRINCIPAL)
+        .place(
+            (0, framed),
+            counter,
+            (1, record + 1, chained(0, counter)),
+            &rows,
+            PRINCIPAL,
+        )
         .map_err(held)?;
     let placed_record = scratch
         .containers_mut()
@@ -1108,7 +1140,13 @@ fn release(name: &str, case: Case) -> Out<Json> {
     let placed = fields
         .get_mut(NAME)
         .ok_or("a field")?
-        .place((0, framed), counter, 1, record + 1, &rows, PRINCIPAL)
+        .place(
+            (0, framed),
+            counter,
+            (1, record + 1, chained(0, counter)),
+            &rows,
+            PRINCIPAL,
+        )
         .map_err(held)?;
     if placed {
         device.placed(vec![PlacedHeld {
@@ -1418,11 +1456,18 @@ fn dangling(name: &str) -> Out<Json> {
         .framed(counter, 0)
         .map_err(held)?
         .ok_or("a framed record")?;
+    author.chained(counter, chained(0, counter)).map_err(held)?;
     let mut field = Field::seed(&kind, None).map_err(held)?;
     field.name(Some(1));
     field.decide(0, None).map_err(held)?;
     field
-        .place((0, writer(0)), counter, 1, 1, &rows, PRINCIPAL)
+        .place(
+            (0, writer(0)),
+            counter,
+            (1, 1, chained(0, counter)),
+            &rows,
+            PRINCIPAL,
+        )
         .map_err(held)?;
     let placed = shaped(name, &field.read().map_err(held)?);
     let leaf = |v: i64| {
@@ -1571,9 +1616,16 @@ fn rebased(name: &str, left: Left) -> Out<Json> {
             .framed(counter, 0)
             .map_err(held)?
             .ok_or("a framed record")?;
+        by.chained(counter, chained(0, counter)).map_err(held)?;
         field.decide(0, None).map_err(held)?;
         field
-            .place((0, writer(0)), counter, 1, 6, &rows, PRINCIPAL)
+            .place(
+                (0, writer(0)),
+                counter,
+                (1, 6, chained(0, counter)),
+                &rows,
+                PRINCIPAL,
+            )
             .map_err(held)?;
         Dot::member(0, counter)
     };
@@ -1728,6 +1780,13 @@ fn late_row(name: &str) -> Out<Json> {
             .framed(counter, u32::try_from(who).map_err(|_| "member")?)
             .map_err(held)?
             .ok_or("rows")?;
+        member
+            .field
+            .chained(
+                counter,
+                chained(u32::try_from(who).map_err(|_| "member")?, counter),
+            )
+            .map_err(held)?;
         frames.insert(who, (counter, stamp, rows));
     }
     let place = |peers: &mut Vec<Member>, who: usize| -> Out<()> {
@@ -1736,7 +1795,13 @@ fn late_row(name: &str) -> Out<Json> {
         let at = u32::try_from(who).map_err(|_| "member")?;
         member
             .field
-            .place((at, writer(who)), counter, stamp, 1, &rows, PRINCIPAL)
+            .place(
+                (at, writer(who)),
+                counter,
+                (stamp, 1, chained(at, counter)),
+                &rows,
+                PRINCIPAL,
+            )
             .map_err(held)?;
         member.field.decide(at, None).map_err(held)?;
         Ok(())
@@ -1958,13 +2023,26 @@ fn offline_row(name: &str) -> Out<Json> {
             .framed(counter, u32::try_from(who).map_err(|_| "member")?)
             .map_err(held)?
             .ok_or("rows")?;
+        member
+            .field
+            .chained(
+                counter,
+                chained(u32::try_from(who).map_err(|_| "member")?, counter),
+            )
+            .map_err(held)?;
         frames.insert(who, (counter, stamp, rows));
     }
     let (counter, stamp, rows) = frames.get(&0).ok_or("a frame")?.clone();
     let member = peers.get_mut(1).ok_or("a member")?;
     member
         .field
-        .place((0, writer(0)), counter, stamp, 1, &rows, PRINCIPAL)
+        .place(
+            (0, writer(0)),
+            counter,
+            (stamp, 1, chained(0, counter)),
+            &rows,
+            PRINCIPAL,
+        )
         .map_err(held)?;
     member.field.decide(0, None).map_err(held)?;
     let sender = peers.get_mut(2).ok_or("a member")?;
@@ -2104,6 +2182,10 @@ fn collided(name: &str) -> Out<Json> {
             .ok_or("rows")?;
         member
             .field
+            .chained(counter, chained(at, counter))
+            .map_err(held)?;
+        member
+            .field
             .mint(usize::MAX, writer(who), storage::held::Pair::default())
             .map_err(held)?;
         let sent = member.containers()?.send(1);
@@ -2126,7 +2208,13 @@ fn collided(name: &str) -> Out<Json> {
         let at = u32::try_from(*who).map_err(|_| "member")?;
         witness
             .field
-            .place((at, writer(*who)), *counter, *stamp, 1, rows, PRINCIPAL)
+            .place(
+                (at, writer(*who)),
+                *counter,
+                (*stamp, 1, chained(at, *counter)),
+                rows,
+                PRINCIPAL,
+            )
             .map_err(held)?;
         witness.field.decide(at, None).map_err(held)?;
     }

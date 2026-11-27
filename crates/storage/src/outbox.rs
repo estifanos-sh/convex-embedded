@@ -4187,6 +4187,16 @@ impl Outbox {
         Ok(self.rows()?.at.contains_key(id))
     }
 
+    /// docs/spec/storage/outbox.md, Framed: the chain call `id`'s frame took, kept whatever
+    /// writer a rotation moved the call to; none for a call no session sent.
+    pub(crate) fn chain(&mut self, id: &str) -> Result<Option<[u8; 8]>, StorageError> {
+        Ok(self
+            .rows()?
+            .framed
+            .get(id)
+            .map(|(framing, _)| framing.chain))
+    }
+
     /// Only a carry queues a call already written.
     pub(crate) fn carrying(&self, id: &str) -> bool {
         self.index

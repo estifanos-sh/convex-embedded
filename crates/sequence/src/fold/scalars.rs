@@ -86,7 +86,12 @@ impl Read<'_> {
         let at = match self.next {
             Some((held, at)) if held == node => at,
             Some((held, at)) if held == node + 2 && item + 1 < BLOCK && at > 0 => {
-                let back = |at: usize| block[..at].chars().next_back().map_or_default(char::len_utf8);
+                let back = |at: usize| {
+                    block[..at]
+                        .chars()
+                        .next_back()
+                        .map_or_default(char::len_utf8)
+                };
                 let start = at - back(at);
                 start - back(start)
             }

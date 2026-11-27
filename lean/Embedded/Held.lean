@@ -235,9 +235,12 @@ abbrev HState := FTree × State Nat
 def HState.empty : HState := (([], []), State.empty)
 
 /-- A record as Register's keyed fold takes it: framed by the session's one principal at
-`(stamp, author, counter)`. -/
+`(stamp, chain)`, its chain the one the ports give a frame of `(author, counter)`, the author's
+place over the counter's low 32 bits, so a stamp tie breaks by author, then counter, as
+`Rec.below` does. -/
 def Rec.keyed (r : Rec HOp) : Record Nat :=
   { id := r.author, principal := some 0, L := r.stamp, writer := r.author, frame := r.counter,
+    chain := r.author * 4294967296 + r.counter,
     ops := r.ops.filterMap fun | .inr o => some o | .inl _ => none }
 
 /-- One record folded over a session field: its tree ops over the tree, each framed at its rank

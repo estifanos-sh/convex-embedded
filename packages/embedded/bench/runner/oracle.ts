@@ -91,7 +91,7 @@ export class Oracle {
    * The register trace at `source` cut to the sequences the ports cover, written to `path`.
    * Covered: no item name (`#`: a list's or tree's moves, which the chunk core ranks under one
    * floor an item and the model under one a field), and no two framed records of one rank writing
-   * one name (the model's P2, which the outbox change's chain gives).
+   * one name (the model's P2: a stamp and a chain).
    */
   private cover(source: string, path: string): Coverage {
     const sequences = records(JSON.parse(readFileSync(source, "utf8")));
@@ -106,7 +106,7 @@ export class Oracle {
       const ranks = new Map<string, Json[]>();
       for (const held of listed)
         if (typeof held.principal === "string") {
-          const rank = JSON.stringify([held.L, held.writer, held.frame]);
+          const rank = JSON.stringify([held.L, held.chain]);
           ranks.set(rank, [...(ranks.get(rank) ?? []), held]);
         }
       const ties = [...ranks.values()].some((same) =>

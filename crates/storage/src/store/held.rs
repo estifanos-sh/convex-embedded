@@ -557,16 +557,15 @@ impl Txn<'_> {
             .collect()
     }
 
-    /// docs/spec/sync/peers.yaml, Placed: member `author`'s frame `frame`, sent with `stamp`, its
-    /// held writes `held` as `(table, row, field, counter, rows)`, placed in their fields over
+    /// docs/spec/sync/peers.yaml, Placed: member `author`'s frame `frame`, sent with `stamp` and
+    /// chained `chain`, its held writes `held` as `(table, row, field, counter, rows)`, placed in their fields over
     /// each view, a field this device holds no state of seeded from its row as it stands. Answers
     /// the rows whose views moved, and each record placed as `(field, counter)`.
     pub(super) fn held_place(
         &self,
         me: u32,
         (author, writer): (u32, sequence::Writer),
-        frame: u64,
-        stamp: u64,
+        (frame, stamp, chain): (u64, u64, crate::keyspace::session::Chain),
         held: &[(String, String, String, i64, Vec<u8>)],
     ) -> Result<Placement, StorageError> {
         let mut names = Vec::with_capacity(held.len());
@@ -606,7 +605,13 @@ impl Txn<'_> {
                 };
                 field.name(Some(me));
                 field.frame_as(principal, own, 0);
-                if field.place((author, writer), *counter, stamp, frame, rows, principal)? {
+                if field.place(
+                    (author, writer),
+                    *counter,
+                    (stamp, frame, chain),
+                    rows,
+                    principal,
+                )? {
                     placed.push((name.clone(), *counter));
                 }
             }
@@ -668,6 +673,26 @@ impl Txn<'_> {
             }
         }
         Ok(least)
+    }
+
+    /// docs/spec/sync/peers.yaml, Chain: this member's own records `held` as `(table, row, field,
+    /// counter)` went out in a frame chained `chain`, which their ranks take, each folded again at
+    /// it (`Containers::chained`).
+    pub(super) fn held_chained(
+        &self,
+        held: &[(String, String, String, i64, Vec<u8>)],
+        chain: crate::keyspace::session::Chain,
+    ) -> Result<(), StorageError> {
+        let mut holds = self.holds()?;
+        let mut names = Vec::with_capacity(held.len());
+        for (table, row, field, counter, _) in held {
+            let name = super::reference(table, row, field);
+            if let Some(field) = holds.fields.get_mut(&name) {
+                field.chained(*counter, chain)?;
+                names.push(name);
+            }
+        }
+        self.held_flush(&mut holds, &names)
     }
 
     /// `work` over the held field `name` where it moves no view (a mint keys its records), in

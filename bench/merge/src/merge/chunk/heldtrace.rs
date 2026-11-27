@@ -33,7 +33,7 @@ use value::{Object, Value};
 
 use super::heldkinds::Hosted;
 use super::heldsession::{
-    Member, PRINCIPAL, Pushed, Sent, held, kind_of, land, shaped, without, written_as,
+    Member, PRINCIPAL, Pushed, Sent, chained, held, kind_of, land, shaped, without, written_as,
 };
 use super::world::{Out, writer};
 
@@ -331,6 +331,10 @@ impl Session {
             .framed(counter, place)
             .map_err(held)?
             .ok_or("a written record is not keyed")?;
+        member
+            .field
+            .chained(counter, chained(place, counter))
+            .map_err(held)?;
         let seen = member.placed.clone();
         if let Some(placed) = member.placed.get_mut(me) {
             *placed += 1;
@@ -360,8 +364,11 @@ impl Session {
                 .place(
                     (place, writer),
                     frame.counter,
-                    frame.stamp,
-                    u64::try_from(seq + 1).map_err(|_| "a frame number")?,
+                    (
+                        frame.stamp,
+                        u64::try_from(seq + 1).map_err(|_| "a frame number")?,
+                        chained(place, frame.counter),
+                    ),
                     &frame.rows,
                     PRINCIPAL,
                 )

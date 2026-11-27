@@ -2,10 +2,11 @@
 //! stand in session order, whatever order they commit in, and every other write in commit order.
 //! A keyed entry a framed reset wrote keeps that reset's rank as its floor; a framed op of the
 //! same principal at or below the floor is no work, and only that principal's framed resets move
-//! it.
+//! it. A stamp tie breaks on the frame's chain, never its writer or counter, which a rotation
+//! moves (`lean/Embedded/Register.lean`, `rotation_agrees`).
 //!
 //! ```text
-//! rank = raw(principal 8) u64(stamp) raw(writer 17) u64(counter) u32(op)
+//! rank = raw(principal 8) u64(stamp) raw(chain 8) u32(op)
 //! ```
 //!
 //! `packages/embedded/src/sequence/chunk/rank.ts` is the same.
@@ -14,19 +15,21 @@ use std::cmp::Ordering;
 
 use value::{Reader, Refusal, Writer as Bytes};
 
-use crate::id::{SAFE, WRITER, Writer};
+use crate::id::SAFE;
 
 /// The bytes of a principal's partition digest a rank names it by.
 pub const PRINCIPAL: usize = 8;
+
+/// The bytes of an author's session chain through a frame (docs/spec/sync/peers.yaml, Chain).
+pub const CHAIN: usize = 8;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct Rank {
     pub principal: [u8; PRINCIPAL],
     /// The frame's Lamport stamp (docs/spec/sync/peers.yaml, Stamp).
     pub stamp: u64,
-    /// The writer that signed the record.
-    pub writer: Writer,
-    pub counter: u64,
+    /// The author's session chain through the frame (docs/spec/sync/peers.yaml, Chain).
+    pub chain: [u8; CHAIN],
     /// The op's place among its record's ops in its container.
     pub op: u32,
 }
@@ -34,12 +37,11 @@ pub struct Rank {
 impl Rank {
     /// The rank of a record's first op.
     #[must_use]
-    pub const fn new(principal: [u8; PRINCIPAL], stamp: u64, writer: Writer, counter: u64) -> Self {
+    pub const fn new(principal: [u8; PRINCIPAL], stamp: u64, chain: [u8; CHAIN]) -> Self {
         Self {
             principal,
             stamp,
-            writer,
-            counter,
+            chain,
             op: 0,
         }
     }
@@ -78,19 +80,13 @@ impl Rank {
     }
 
     fn order(&self, other: &Self) -> Ordering {
-        (self.stamp, &self.writer.0, self.counter, self.op).cmp(&(
-            other.stamp,
-            &other.writer.0,
-            other.counter,
-            other.op,
-        ))
+        (self.stamp, self.chain, self.op).cmp(&(other.stamp, other.chain, other.op))
     }
 
     pub fn write(&self, out: &mut Bytes) {
         out.raw(&self.principal);
         out.u64(self.stamp);
-        out.raw(&self.writer.0);
-        out.u64(self.counter);
+        out.raw(&self.chain);
         out.u32(self.op);
     }
 
@@ -101,17 +97,10 @@ impl Rank {
         if stamp > SAFE {
             return Err(reader.refusal_at(at, "a stamp within 2^53 - 1"));
         }
-        let writer = Writer(reader.array::<WRITER>()?);
-        let at = reader.at();
-        let counter = reader.u64()?;
-        if counter > SAFE {
-            return Err(reader.refusal_at(at, "a counter within 2^53 - 1"));
-        }
         Ok(Self {
             principal,
             stamp,
-            writer,
-            counter,
+            chain: reader.array::<CHAIN>()?,
             op: reader.u32()?,
         })
     }

@@ -6,7 +6,7 @@ use crate::held::session;
 use crate::held::view::lost;
 use sequence::Writer;
 use sequence::chunk::fold::{Doc as Read, Edited};
-use sequence::chunk::rank::PRINCIPAL;
+use sequence::chunk::rank::{CHAIN, PRINCIPAL};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
@@ -86,6 +86,33 @@ impl Containers {
         self.frames.stamp = stamp;
     }
 
+    /// docs/spec/sync/peers.yaml, Chain: own record `counter`'s frame went out chained `chain`,
+    /// which its rank takes from now on. The chain digests the frame, whose rows spell the edits
+    /// the record's write authored and folded, so the write folded it at a zero chain: a framed
+    /// record folds again from the head, in rank order with the records that read what it read,
+    /// and the floors it left rank at the chain.
+    pub fn chained(&mut self, counter: i64, chain: [u8; CHAIN]) -> Result<(), StorageError> {
+        let Some(record) = self.records.get_mut(&counter) else {
+            return Ok(());
+        };
+        if record.chain == chain {
+            return Ok(());
+        }
+        record.chain = chain;
+        let dot = record.dot();
+        self.unsaved_records.insert(dot);
+        if self
+            .records
+            .get(&counter)
+            .and_then(|record| self.framing(record))
+            .is_some()
+        {
+            self.folds.items.tighten.insert(dot);
+            self.fresh()?;
+        }
+        Ok(())
+    }
+
     /// The own record `counter`'s rows as a frame of member `me` carries them.
     pub fn framed(&self, counter: i64, me: u32) -> Result<Option<Vec<u8>>, StorageError> {
         self.records
@@ -95,7 +122,8 @@ impl Containers {
     }
 
     /// docs/spec/sync/peers.yaml, Placed: member `author`'s record `counter`, pushed under
-    /// `writer`, sent with `stamp` in its frame `frame`, its `edits` as that frame spells them,
+    /// `writer`, sent with `stamp` in its frame `frame` chained `chain`, its `edits` as that frame
+    /// spells them,
     /// renamed where they stand and folded over the view as it arrives ([`Containers::enter`]).
     /// A record placed already, or one its author's pushes are decided through, places
     /// nothing, and answers false; one whose author no status has answered here is held out of
@@ -104,7 +132,7 @@ impl Containers {
         &mut self,
         (author, writer): (u32, Writer),
         counter: i64,
-        (stamp, frame): (u64, u64),
+        (stamp, frame, chain): (u64, u64, [u8; CHAIN]),
         edits: Vec<Edited>,
         principal: [u8; PRINCIPAL],
     ) -> Result<bool, StorageError> {
@@ -135,6 +163,7 @@ impl Containers {
         record.author = Some(author);
         record.stamp = stamp;
         record.frame = frame;
+        record.chain = chain;
         record.writer = Some(writer);
         if !self.decided.contains_key(&author) {
             record.hidden = true;

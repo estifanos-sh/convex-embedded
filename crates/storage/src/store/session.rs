@@ -497,6 +497,9 @@ impl Txn<'_> {
                 chained = chain;
                 Ok(Some(frame))
             })?;
+            if let (Some(frame), Some(chain)) = (sent.as_ref(), chained) {
+                self.held_chained(&held_writes(frame), chain)?;
+            }
             if let (Some(frame), Some(chain), Some(id)) = (sent.as_ref(), chained, call) {
                 self.driver.outbox_stage(OutboxFrame::Framed {
                     id,
@@ -710,11 +713,13 @@ impl Txn<'_> {
                 else {
                     continue;
                 };
+                let chain = self
+                    .session_chain(frame.author, frame.counter)?
+                    .unwrap_or_default();
                 let (rendered, records) = self.held_place(
                     head.me,
                     (frame.author, writer),
-                    frame.counter,
-                    frame.stamp,
+                    (frame.counter, frame.stamp, chain),
                     &held_writes(frame),
                 )?;
                 placed.rendered.extend(rendered);

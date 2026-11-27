@@ -18,13 +18,12 @@ set_option linter.unusedSimpArgs false
 
 namespace Embedded
 
-/-- A rank `(L, writer, frame, chain, op index)`, compared lexicographically. Writer and chain
-are interned in their own order by the oracle, so comparing the numbers compares the originals.
-While `chained` is false a record ranks with chain 0, as main does. -/
+/-- A rank `(L, chain, op index)`, compared lexicographically: the frame's Lamport stamp, its
+author's session chain through it (`docs/spec/sync/peers.yaml, Chain`) and the op's place in its
+record. The stamp and the chain are the frame's own, fixed when it is first sent, so a writer
+rotation, which moves a record to a fresh writer and counter, never moves its rank (`rotated`). -/
 structure Rank where
   L : Nat
-  writer : Nat
-  frame : Nat
   chain : Nat
   op : Nat
 deriving DecidableEq, Repr
@@ -32,9 +31,7 @@ deriving DecidableEq, Repr
 namespace Rank
 
 def lt (a b : Rank) : Prop :=
-  a.L < b.L ∨ (a.L = b.L ∧ (a.writer < b.writer ∨ (a.writer = b.writer ∧
-    (a.frame < b.frame ∨ (a.frame = b.frame ∧ (a.chain < b.chain ∨
-      (a.chain = b.chain ∧ a.op < b.op)))))))
+  a.L < b.L ∨ (a.L = b.L ∧ (a.chain < b.chain ∨ (a.chain = b.chain ∧ a.op < b.op)))
 
 instance : LT Rank := ⟨lt⟩
 
@@ -413,8 +410,8 @@ theorem arrival_free (P : Nat) (s : Slot V) (hm : Mine P s) (l1 l2 : List (PEff 
 
 /-- Without `RBS` the theorem is false: a reset arriving after a sum that outranks it erases
 the sum, where rank order counts it. The smallest case, one reset and one sum. -/
-def r1 : Rank := ⟨1, 0, 0, 0, 0⟩
-def r2 : Rank := ⟨2, 0, 0, 0, 0⟩
+def r1 : Rank := ⟨1, 0, 0⟩
+def r2 : Rank := ⟨2, 0, 0⟩
 
 example : fold (effs 0 [(⟨r2, .sum 1, 2⟩ : PEff Nat), ⟨r1, .reset (.count 0), 1⟩]) {} ≠
     fold (effs 0 (rsort [(⟨r2, .sum 1, 2⟩ : PEff Nat), ⟨r1, .reset (.count 0), 1⟩])) {} := by
@@ -446,12 +443,9 @@ def cap : Nat := 2 ^ 53 - 1
 skips them). Below the cap it ranks by its stamp. -/
 def Who.at (p : Nat) (r : Rank) : Who := if r.L < cap then .framed p r else .plain
 
-/-- Whether a record's chain ranks it. Main ranks `(stamp, writer, counter, op index)`; the chain
-tie-break arrives with the Frozen outbox change (docs/spec/storage/outbox.md), which flips this. -/
-def chained : Bool := false
-
-/-- A record: framed by a principal at `(L, writer, frame, chain)`, or plain. Its op at index
-`i` ranks `(L, writer, frame, chain, i)`, the chain 0 while `chained` is false. -/
+/-- A record: framed by a principal at `(L, chain)`, or plain. Its op at index `i` ranks
+`(L, chain, i)`. The writer and frame are the ones it was written under; a rotation pushes it
+under others (`docs/spec/sync/reclaim.yaml, Rotate`), which no rank reads. -/
 structure Record (V : Type) where
   id : Nat
   principal : Option Nat
@@ -463,7 +457,7 @@ structure Record (V : Type) where
 deriving Repr
 
 def Record.rank (r : Record V) (i : Nat) : Rank :=
-  ⟨r.L, r.writer, r.frame, if chained then r.chain else 0, i⟩
+  ⟨r.L, r.chain, i⟩
 
 def Record.who (r : Record V) (i : Nat) : Who :=
   match r.principal with
@@ -518,7 +512,7 @@ theorem floor_rises (s : Slot V) (P : Nat) (f r : Rank) (a : Act V) (i : Nat)
 
 /-- Within one record, a later op outranks an earlier one (C2: the op index is in the rank). -/
 theorem record_rank_lt (r : Record V) {i j : Nat} (h : i < j) : r.rank i < r.rank j :=
-  Or.inr ⟨rfl, Or.inr ⟨rfl, Or.inr ⟨rfl, Or.inr ⟨rfl, h⟩⟩⟩⟩
+  Or.inr ⟨rfl, Or.inr ⟨rfl, h⟩⟩
 
 /-- The C2 shapes hold. `[take x, put x 7]` in one record leaves 7, and `[strip k, sum k/c +5]`
 leaves the 5. -/
@@ -560,10 +554,10 @@ theorem placed (P : Nat) (s0 : Slot V) (H : List (Eff V)) (hm : Mine P (fold H s
 
 /-- Drop (P1), a plain write: commit order puts it between two framed puts, the device places
 it last. -/
-example : fold [(⟨.framed 0 ⟨3, 1, 0, 0, 0⟩, .reset (.val 2), 3⟩ : Eff Nat),
-      ⟨.plain, .reset (.val 9), 2⟩, ⟨.framed 0 ⟨10, 0, 0, 0, 0⟩, .reset (.val 1), 1⟩] {} ≠
-    fold [⟨.framed 0 ⟨10, 0, 0, 0, 0⟩, .reset (.val 1), 1⟩,
-      ⟨.framed 0 ⟨3, 1, 0, 0, 0⟩, .reset (.val 2), 3⟩, ⟨.plain, .reset (.val 9), 2⟩] {} := by
+example : fold [(⟨.framed 0 ⟨3, 1, 0⟩, .reset (.val 2), 3⟩ : Eff Nat),
+      ⟨.plain, .reset (.val 9), 2⟩, ⟨.framed 0 ⟨10, 0, 0⟩, .reset (.val 1), 1⟩] {} ≠
+    fold [⟨.framed 0 ⟨10, 0, 0⟩, .reset (.val 1), 1⟩,
+      ⟨.framed 0 ⟨3, 1, 0⟩, .reset (.val 2), 3⟩, ⟨.plain, .reset (.val 9), 2⟩] {} := by
   decide
 
 /-- Drop (P5): another principal's floor at the name, and `P`'s two resets stand in arrival
@@ -576,10 +570,10 @@ example : fold (effs 0 [(⟨r2, .reset (.val 2), 2⟩ : PEff Nat), ⟨r1, .reset
 
 /-- Drop (P1), a second principal: each principal's floor ignores the other's rank, so the
 two puts stand in arrival order. -/
-example : fold [(⟨.framed 1 ⟨100, 0, 0, 0, 0⟩, .reset (.val 1), 1⟩ : Eff Nat),
-      ⟨.framed 0 ⟨1, 0, 0, 0, 0⟩, .reset (.val 2), 2⟩] {} ≠
-    fold [⟨.framed 0 ⟨1, 0, 0, 0, 0⟩, .reset (.val 2), 2⟩,
-      ⟨.framed 1 ⟨100, 0, 0, 0, 0⟩, .reset (.val 1), 1⟩] {} := by
+example : fold [(⟨.framed 1 ⟨100, 0, 0⟩, .reset (.val 1), 1⟩ : Eff Nat),
+      ⟨.framed 0 ⟨1, 0, 0⟩, .reset (.val 2), 2⟩] {} ≠
+    fold [⟨.framed 0 ⟨1, 0, 0⟩, .reset (.val 2), 2⟩,
+      ⟨.framed 1 ⟨100, 0, 0⟩, .reset (.val 1), 1⟩] {} := by
   decide
 
 /-- Drop (P2), equal ranks (two copies of one frame and op): the first to arrive stands. -/
@@ -738,9 +732,9 @@ theorem collect_content (P F : Nat) (s : Slot V) : (collect P F s).content = s.c
 
 /-- The front must be the least over the replicas: a floor above a slower replica's front still
 blocks that replica's older frame, and dropping it lets the older frame overwrite. -/
-example : fold [(⟨.framed 0 ⟨2, 1, 0, 0, 0⟩, .reset (.val 1), 2⟩ : Eff Nat)]
-      { content := .val 5, floor := some (0, ⟨3, 0, 0, 0, 0⟩), src := some 1 } ≠
-    fold [(⟨.framed 0 ⟨2, 1, 0, 0, 0⟩, .reset (.val 1), 2⟩ : Eff Nat)]
+example : fold [(⟨.framed 0 ⟨2, 1, 0⟩, .reset (.val 1), 2⟩ : Eff Nat)]
+      { content := .val 5, floor := some (0, ⟨3, 0, 0⟩), src := some 1 } ≠
+    fold [(⟨.framed 0 ⟨2, 1, 0⟩, .reset (.val 1), 2⟩ : Eff Nat)]
       { content := .val 5, floor := none, src := some 1 } := by
   decide
 
@@ -819,8 +813,8 @@ replica of the principal it lists, and a replica it does not list collects nothi
 first frame. -/
 theorem front_needs_every_replica :
     let rs : List Replica := [⟨3, [5]⟩]
-    let late : Eff Nat := ⟨.framed 0 ⟨2, 1, 0, 0, 0⟩, .reset (.val 1), 2⟩
-    let s : Slot Nat := { content := .val 5, floor := some (0, ⟨3, 0, 0, 0, 0⟩), src := some 1 }
+    let late : Eff Nat := ⟨.framed 0 ⟨2, 1, 0⟩, .reset (.val 1), 2⟩
+    let s : Slot Nat := { content := .val 5, floor := some (0, ⟨3, 0, 0⟩), src := some 1 }
     ¬ Later 0 rs late ∧ Later 0 (rs ++ [⟨1, [2]⟩]) late ∧
       collect 0 (front rs) (fold [late] s) ≠ collect 0 (front rs) (fold [late] (collect 0 (front rs) s)) ∧
       front (rs ++ [⟨1, [2]⟩]) = 1 := by
@@ -970,6 +964,28 @@ theorem clock_absorbs_front (clock F : Nat) (hF : F < cap) : F < stamp (max cloc
 frame is not `Above` the front: a floor the front collected no longer skips it. -/
 example : ¬ (1 < stamp 0) := by decide
 
+/-- **C4 Seen.** Nothing a device has not seen is collected: a floor the front collects is stamped
+at or below every listed replica's admitted stamp, each of which sent a frame at or past it, and
+at or below the clock of every device whose clock absorbed the front its answer carries. -/
+theorem collected_seen (P clock : Nat) (rs : List Replica) (s : Slot V)
+    (hc : front rs ≤ clock) (h : collect P (front rs) s ≠ s) :
+    ∃ f, s.floor = some (P, f) ∧ f.L ≤ clock ∧ ∀ x ∈ rs, f.L ≤ x.admitted := by
+  unfold collect at h
+  split at h
+  · rename_i p f hf
+    split at h
+    · rename_i hpf
+      obtain ⟨hp, hl⟩ := hpf
+      subst hp
+      exact ⟨f, hf, Nat.le_trans hl hc, fun x hx => Nat.le_trans hl (front_le rs x hx)⟩
+    · exact absurd rfl h
+  · exact absurd rfl h
+
+/-- A floor above the front stays, whatever any device's clock. -/
+theorem kept_above (P F : Nat) (s : Slot V) (f : Rank) (hf : s.floor = some (P, f)) (hl : F < f.L) :
+    collect P F s = s := by
+  simp [collect, hf]; omega
+
 /-! ## Defects in the rules as ruled -/
 
 /-- The register as C3 ruled it: an applied reset sets its own floor when framed and clears it
@@ -1004,8 +1020,8 @@ example : (fold [(⟨.framed 0 r2, .reset (.val 2), 2⟩ : Eff Nat),
 floor standing, so nothing at `x` keeps the strip's rank, and `Q`'s own outranked put (rank 4)
 stands over it. Main keeps the strip's rank at the map's name and refuses that put (Framed: "or
 of an unset at a name above it"). Every theorem above holds one principal a name (`Mine`). -/
-example : (fold [(⟨.framed 0 ⟨3, 0, 0, 0, 0⟩, .reset (.val 1), 1⟩ : Eff Nat),
-    ⟨.framed 1 ⟨5, 1, 0, 0, 0⟩, .reset .none, 2⟩, ⟨.framed 1 ⟨4, 1, 1, 0, 0⟩, .reset (.val 2), 3⟩]
+example : (fold [(⟨.framed 0 ⟨3, 0, 0⟩, .reset (.val 1), 1⟩ : Eff Nat),
+    ⟨.framed 1 ⟨5, 1, 0⟩, .reset .none, 2⟩, ⟨.framed 1 ⟨4, 2, 0⟩, .reset (.val 2), 3⟩]
     {}).content = .val 2 := by
   decide
 
@@ -1026,11 +1042,62 @@ example : ([(⟨.framed 0 r2, .sum 1, 2⟩ : Eff Nat), ⟨.framed 0 r1, .sum 1, 
       .count 2 := by
   decide
 
-/-- **Defect of main's rank `(L, writer, frame, op)`: copies tie.** Two copies of one frame
-(same writer and frame, different chains) rank equal without the chain, and the first to
-arrive stands (the (P2) counterexample above); the chain in the rank orders them, once
-`chained` is flipped. -/
-example : (⟨1, 0, 1, 7, 0⟩ : Rank) < ⟨1, 0, 1, 8, 0⟩ := by decide
+/-- Two copies of one frame (same writer and frame, different chains, an equivocation) rank apart
+by their chains, so every member orders them alike (`docs/spec/sync/peers.yaml, Chain`). -/
+example : (⟨1, 8, 0⟩ : Rank) < ⟨1, 9, 0⟩ := by decide
+
+/-! ## Ties after writer rotation
+
+`docs/spec/sync/reclaim.yaml, Rotate` moves a record to a fresh writer and counter, keeping its
+stamp. A member that placed its frame knows it by the writer and counter it was written under,
+the deployment by the ones its push states after the rotation. Two records of one principal can
+share a stamp (two devices that saw the same past), so a rank that broke the tie by writer and
+counter would order them one way on the member and the other on the deployment. The chain is
+the frame's: every end orders them alike. -/
+
+/-- A framed record as one end knows it: its frame's stamp and chain, and the writer and counter
+it goes under there. -/
+structure Known where
+  L : Nat
+  chain : Nat
+  writer : Nat
+  counter : Nat
+deriving DecidableEq, Repr
+
+def Known.rank (k : Known) (i : Nat) : Rank := ⟨k.L, k.chain, i⟩
+
+/-- The same frame after a rotation: another writer and counter. -/
+def Known.rotate (k : Known) (w c : Nat) : Known := { k with writer := w, counter := c }
+
+/-- **Rotated.** A rotation moves no rank. -/
+theorem rotated (k : Known) (w c i : Nat) : (k.rotate w c).rank i = k.rank i := rfl
+
+/-- Stamps 1 and 2, chains 0 and 1, writers 0 and 1, so two records tie on the stamp with their
+writers in either order against their chains. -/
+def knowns : List Known :=
+  [1, 2].flatMap fun L => [0, 1].flatMap fun h => [0, 1].map fun w => ⟨L, h, w, 1⟩
+
+/-- **Ties after rotation.** Two framed resets of one principal at one name, of different
+frames: a member that placed both as written, in either arrival order, and the deployment that
+holds one of them under any rotation, in either commit order, leave one value. -/
+theorem rotation_agrees : ∀ a ∈ knowns, ∀ b ∈ knowns, (a.L, a.chain) ≠ (b.L, b.chain) →
+    ∀ w ∈ [0, 1, 2], ∀ c ∈ [1, 2],
+      let ea : Eff Nat := ⟨.framed 0 (a.rank 0), .reset (.val 1), 1⟩
+      let eb : Eff Nat := ⟨.framed 0 (b.rank 0), .reset (.val 2), 2⟩
+      let eb' : Eff Nat := ⟨.framed 0 ((b.rotate w c).rank 0), .reset (.val 2), 2⟩
+      (fold [ea, eb] {}).content = (fold [eb, ea] {}).content ∧
+      (fold [ea, eb] {}).content = (fold [eb', ea] {}).content ∧
+      (fold [ea, eb] {}).content = (fold [ea, eb'] {}).content := by
+  decide
+
+/-- Main's rank broke a stamp tie by `(writer, counter)`: written under writer 2, `b` outranks
+`a` (writer 1) on the member; rotated to writer 0, it ranks below `a` on the deployment, and the
+two keep different values. As a `Rank`, the tie position holds the writer. -/
+example : let ea : Eff Nat := ⟨.framed 0 ⟨1, 1, 0⟩, .reset (.val 1), 1⟩
+    let member : Eff Nat := ⟨.framed 0 ⟨1, 2, 0⟩, .reset (.val 2), 2⟩
+    let deployment : Eff Nat := ⟨.framed 0 ⟨1, 0, 0⟩, .reset (.val 2), 2⟩
+    (fold [ea, member] {}).content ≠ (fold [ea, deployment] {}).content := by
+  decide
 
 /-! ## (f) Waited over a tree's entries
 
@@ -1220,11 +1287,11 @@ example : placedAt ([TOp.drop 1, .move 2 none (some 1)].foldl tstep [(2, some 1)
   decide
 
 /-- The session's principal's framed op at stamp `L`. -/
-def framedAt (L : Nat) : Who := .framed 0 ⟨L, 0, 0, 0, 0⟩
+def framedAt (L : Nat) : Who := .framed 0 ⟨L, 0, 0⟩
 
 /-- Every base of `mbases`, with no floor or a framed move's below every op's at either node. -/
 def fbases : List FTree :=
-  mbases.flatMap fun t => [(t, []), (t, [(1, (0, ⟨0, 0, 0, 0, 0⟩))]), (t, [(2, (0, ⟨0, 0, 0, 0, 0⟩))])]
+  mbases.flatMap fun t => [(t, []), (t, [(1, (0, ⟨0, 0, 0⟩))]), (t, [(2, (0, ⟨0, 0, 0⟩))])]
 
 /-- The nodes `1` and `2` placed, and the floors of those that stand: a retracted node's floor
 stays with its entry, which no op reaches again. -/

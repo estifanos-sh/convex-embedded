@@ -422,7 +422,13 @@ export class Heads {
       const wrote = written(holding.place);
       if (held.stamp !== undefined && !(Number.isSafeInteger(held.stamp) && held.stamp > 0))
         throw inadmissible("limitExceeded", "a frame stamped past 2^53 - 1");
-      const stamped = held.stamp === undefined ? {} : { stamp: held.stamp };
+      const stamped =
+        held.stamp === undefined
+          ? {}
+          : {
+              stamp: held.stamp,
+              ...(record.chain === undefined ? {} : { chain: new Uint8Array(record.chain) }),
+            };
       if (wrote === undefined) {
         holding.logged.push({ counter: held.counter, ops, ...stamped });
         answers.push({ verdict: "applied" });

@@ -2,10 +2,12 @@
  * A framed write's rank ({@link Framed}): one principal's session writes stand in session order,
  * whatever order they commit in, and every other write in commit order. A keyed entry a framed
  * reset wrote keeps that reset's rank as its floor; a framed op of the same principal at or below
- * the floor is no work, and only that principal's framed resets move it.
+ * the floor is no work, and only that principal's framed resets move it. A stamp tie breaks on the
+ * frame's chain ({@link Chain}), never its writer or counter, which a rotation moves
+ * (`lean/Embedded/Register.lean`, `rotation_agrees`).
  *
  * ```text
- * rank = raw(principal 8) u64(stamp) raw(writer 17) u64(counter) u32(op)
+ * rank = raw(principal 8) u64(stamp) raw(chain 8) u32(op)
  * ```
  *
  * `crates/sequence/src/chunk/rank.rs` is the same.
@@ -13,10 +15,12 @@
 import type { Reader } from "../../lib/reader";
 import type { Writer as Bytes } from "../../lib/writer";
 import type { Framed } from "../../../../../docs/spec/fields/conflicts.yaml";
+import type { Chain } from "../../../../../docs/spec/sync/peers.yaml";
 
 /** The bytes of a principal's partition digest a rank names it by. */
 export const PRINCIPAL = 8;
-const WRITER = 17;
+/** The bytes of an author's session chain through a frame. */
+export const CHAIN = 8;
 const SAFE = BigInt(Number.MAX_SAFE_INTEGER);
 
 export class Rank {
@@ -24,16 +28,15 @@ export class Rank {
     readonly principal: Uint8Array,
     /** The frame's Lamport stamp. */
     readonly stamp: number,
-    /** The writer that signed the record. */
-    readonly writer: Uint8Array,
-    readonly counter: number,
+    /** The author's session chain through the frame. */
+    readonly chain: Uint8Array,
     /** The op's place among its record's ops in its container. */
     readonly op = 0,
   ) {}
 
   /** The same record's rank at its op `op`. */
   at(op: number): Rank {
-    return new Rank(this.principal, this.stamp, this.writer, this.counter, op);
+    return new Rank(this.principal, this.stamp, this.chain, op);
   }
 
   /** Whether an op of this rank stands over `floor`: always for another principal's floor, and
@@ -59,12 +62,11 @@ export class Rank {
 
   #order(other: Rank): number {
     if (this.stamp !== other.stamp) return this.stamp - other.stamp;
-    for (let at = 0; at < WRITER; at++) {
-      const a = this.writer[at] ?? 0;
-      const b = other.writer[at] ?? 0;
+    for (let at = 0; at < CHAIN; at++) {
+      const a = this.chain[at] ?? 0;
+      const b = other.chain[at] ?? 0;
       if (a !== b) return a - b;
     }
-    if (this.counter !== other.counter) return this.counter - other.counter;
     return this.op - other.op;
   }
 
@@ -75,22 +77,15 @@ export class Rank {
   write(out: Bytes): void {
     out.raw(this.principal);
     out.count(this.stamp);
-    out.raw(this.writer);
-    out.count(this.counter);
+    out.raw(this.chain);
     out.u32(this.op);
   }
 
   static read(this: void, reader: Reader): Rank {
     const principal = reader.take(PRINCIPAL).slice();
-    const stamp = Rank.#safe(reader);
-    const writer = reader.take(WRITER).slice();
-    const counter = Rank.#safe(reader);
-    return new Rank(principal, stamp, writer, counter, reader.u32());
-  }
-
-  static #safe(this: void, reader: Reader): number {
     const value = reader.u64();
     if (value > SAFE) reader.refuse("an integer within 2^53 - 1");
-    return Number(value);
+    const chain = reader.take(CHAIN).slice();
+    return new Rank(principal, Number(value), chain, reader.u32());
   }
 }

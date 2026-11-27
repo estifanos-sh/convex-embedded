@@ -9,14 +9,15 @@ import Oracle.Draw
 `check` reads a trace, a JSON list of sequences, and prints one canonical JSON line per sequence (keys sorted): for each commit order, the deployment's fold
 and the fold of a member that holds every landed record in rank order; for each device, its
 placed state. A name's state is its value, the record whose put or count stands there (null for
-none and for a sum's), and its floor: the principal and the rank `[L, writer, frame, chain, op]`,
-the chain left out while `chained` is false. `bench/merge/src/merge/chunk/oracle.rs` and
+none and for a sum's), and its floor: the principal and the rank `[L, chain, op]`. `bench/merge/src/merge/chunk/oracle.rs` and
 `packages/embedded/bench/walker/chunkoracle.ts` print the same folds over the two ports.
 
 Input, per sequence:
 - `name`;
 - `records`: `id`, `principal` (a string, or null for a plain record), `L`, `writer`, `frame`,
-  `chain`, `ops` and `before` (the ids of the records in its causal past);
+  `chain`, `ops` and `before` (the ids of the records in its causal past), and `rotated`, the
+  `writer` and `frame` its push goes under once its author rotated
+  (`docs/spec/sync/reclaim.yaml, Rotate`), which no rank reads;
 - `orders`: commit orders, as lists of ids;
 - `devices`: a device's arrival order, as a list of ids, by device name.
 
@@ -212,10 +213,8 @@ def stateJson (inp : Input) (all : List Embedded.Name) (rs : List (Record Json))
       let floor := match f with
         | none => Json.null
         | some (p, r) =>
-          let chain := if chained then #[toJson r.chain] else #[]
           Json.mkObj [("principal", Json.str (inp.principals.getD p "")),
-            ("rank", Json.arr (#[toJson r.L, Json.str (inp.writers.getD r.writer ""),
-              toJson r.frame] ++ chain ++ #[toJson r.op]))]
+            ("rank", Json.arr #[toJson r.L, toJson r.chain, toJson r.op])]
       let src := match sl.content, sl.src with
         | .none, _ | _, none => Json.null
         | _, some i => toJson i
@@ -280,10 +279,13 @@ partial def orders : List Nat → List (List Nat)
   | xs => xs.flatMap fun x => (orders (xs.erase x)).map (x :: ·)
 
 def record (id : Nat) (principal : Option String) (L : Nat) (writer : String) (frame : Nat)
-    (ops : List Json) (before : List Nat := []) : Json :=
-  Json.mkObj [("id", toJson id), ("principal", (principal.map Json.str).getD Json.null),
-    ("L", toJson L), ("writer", Json.str writer), ("frame", toJson frame), ("chain", toJson 0),
-    ("ops", Json.arr ops.toArray), ("before", toJson before)]
+    (ops : List Json) (before : List Nat := []) (chain : Nat := id)
+    (rotated : Option (String × Nat) := none) : Json :=
+  Json.mkObj <| [("id", toJson id), ("principal", (principal.map Json.str).getD Json.null),
+    ("L", toJson L), ("writer", Json.str writer), ("frame", toJson frame), ("chain", toJson chain),
+    ("ops", Json.arr ops.toArray), ("before", toJson before)] ++
+    (rotated.map fun (w, f) =>
+      ("rotated", Json.mkObj [("writer", Json.str w), ("frame", toJson f)])).toList
 
 def named (segments : List String) : Json := Json.arr (segments.map Json.str).toArray
 
@@ -340,13 +342,19 @@ def drawOp (d : Draw) (id : Nat) (framed : Bool) : Draw × Json := Id.run do
 
 /-- One sequence of three to eight records by three writers. A writer's causal past is every
 record it has seen, merged now and then from another writer's; a framed record outstamps every
-framed record in it (R3) and frames count per writer, so no two framed records share a rank (P2).
-The commit orders are the creation order and five drawn; a writer's device is what it has seen. -/
+framed record in it (R3), and two writers that saw the same past stamp alike. Each record's chain
+is drawn apart from its writer, its id in the low bits, so no two framed records share a rank
+(P2) and a stamp tie orders by a chain the writers' order does not predict. A writer rotates now
+and then: its records from then on are pushed under a fresh writer and frame, as the ones it
+still had queued are (`docs/spec/sync/reclaim.yaml, Rotate`), while devices placed them as
+written. The commit orders are the creation order and five drawn; a writer's device is what it
+has seen. -/
 def drawSequence (d : Draw) (name : String) : Draw × Json := Id.run do
   let (d, count) := d.next 6
   let mut d := d
   let mut seen : Array (List Nat) := #[[], [], []]
   let mut frames : Array Nat := #[0, 0, 0]
+  let mut rotations : Array Nat := #[0, 0, 0]
   let mut stamps : Std.HashMap Nat Nat := {}
   let mut records := #[]
   for i in [0:count + 3] do
@@ -356,7 +364,10 @@ def drawSequence (d : Draw) (name : String) : Draw × Json := Id.run do
     let (d1, o) := d1.next WRITERS.size
     let (d1, plain) := d1.next 4
     let (d1, many) := d1.next 3
+    let (d1, drawn) := d1.next 1024
+    let (d1, rotate) := d1.next 4
     d := d1
+    if rotate = 0 then rotations := rotations.set! w (rotations.getD w 0 + 1)
     if sync = 0 then
       let mine := seen.getD w []
       seen := seen.set! w (mine ++ (seen.getD o []).filter (!mine.contains ·))
@@ -370,8 +381,11 @@ def drawSequence (d : Draw) (name : String) : Draw × Json := Id.run do
       let (d2, op) := drawOp d id framed
       d := d2
       ops := ops ++ [op]
-    records := records.push (record id (if framed then some "P" else none) L
-      (WRITERS.getD w "") frame ops before)
+    let writer := WRITERS.getD w ""
+    let turns := rotations.getD w 0
+    let rotated := if turns = 0 then none else some (s!"{writer}{turns}", frame + 16 * turns)
+    records := records.push (record id (if framed then some "P" else none) L writer frame ops
+      before (drawn * 64 + id) rotated)
     seen := seen.set! w (before ++ [id])
     if framed then stamps := stamps.insert id L
   let ids := (List.range records.size).map (· + 1)

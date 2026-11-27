@@ -30,7 +30,7 @@ use sequence::chunk::list;
 use sequence::chunk::map::{Map, Maps};
 use sequence::chunk::op::Op;
 use sequence::chunk::pages::Page;
-use sequence::chunk::rank::{PRINCIPAL, Rank as Framed};
+use sequence::chunk::rank::{CHAIN, PRINCIPAL, Rank as Framed};
 use sequence::chunk::router::{Entry, Router};
 use sequence::chunk::text::{Span, Text, count};
 use sequence::{Kind, SAFE, Writer};
@@ -268,6 +268,11 @@ pub struct Draft {
     /// A placed record's frame counter, its dot among its author's frames: the record its author
     /// pushes it in is one below it (docs/spec/sync/peers.yaml, Stamp).
     pub frame: u64,
+    /// Its author's session chain through its frame, which breaks a stamp tie in its rank: an
+    /// own record's from its frame's first send, which folds it again at it
+    /// ([`Containers::chained`]); zero before it, or for a placed frame whose chain this member
+    /// cannot know (docs/spec/sync/peers.yaml, Chain).
+    pub chain: [u8; CHAIN],
     /// A placed record held out of the view until its author's status answers it, for the field's
     /// landed copy may already hold it (docs/spec/sync/peers.yaml, Released).
     pub hidden: bool,
@@ -387,7 +392,7 @@ pub struct Folds {
     pub chunks: u64,
     pub whole: u64,
     /// Records a question whether one stands folded again, for reading every part of a re-cut
-    /// chunk.
+    /// chunk, or a crossing placement, or a first send's chain.
     pub tightened: u64,
     /// Entries a closure's records read that no pending record writes, left as the view holds
     /// them (flat-tree.md §4.3).
@@ -806,17 +811,12 @@ impl Containers {
     }
 
     /// docs/spec/fields/conflicts.yaml, Framed: the rank a record's framed ops fold at, own or
-    /// placed, as its push will state it: its stamp, the writer it goes under and its counter.
-    /// None for a record no session stamped, nor while this member does not know its principal.
+    /// placed, as its push will state it: its stamp and its frame's chain. None for a record no
+    /// session stamped, nor while this member does not know its principal.
     pub(super) fn framing(&self, record: &Draft) -> Option<Framed> {
         let principal = self.frames.principal?;
-        let writer = match record.author {
-            Some(_) => record.writer?,
-            None => record.writer.or(self.frames.own)?,
-        };
-        let counter = u64::try_from(record.counter).ok()?;
         (record.stamp > 0 && record.stamp < SAFE)
-            .then(|| Framed::new(principal, record.stamp, writer, counter))
+            .then(|| Framed::new(principal, record.stamp, record.chain))
     }
 
     /// Every pending record, own and placed, in rank order.
@@ -1132,6 +1132,7 @@ impl Draft {
             author: None,
             stamp: 0,
             frame: 0,
+            chain: [0; CHAIN],
             hidden: false,
         }
     }
@@ -1158,7 +1159,7 @@ impl Draft {
     }
 
     /// Its bytes in its store: `zig(counter) lp(mutation id) u64(time bits) opt(u32 author)
-    /// [opt(writer) bool(hidden) where placed] u64(stamp) u64(frame) edits opt(opt(writer) pair)`, its edits as its author's frame spells
+    /// [opt(writer) bool(hidden) where placed] u64(stamp) u64(frame) raw(chain 8) edits opt(opt(writer) pair)`, its edits as its author's frame spells
     /// them ([`session::written`]), the last present once minted, a `pair` being `opt(u64 u64)`
     /// for its control's version, then for its row's.
     pub fn encode(&self) -> Result<Vec<u8>, StorageError> {
@@ -1173,6 +1174,7 @@ impl Draft {
         }
         out.u64(self.stamp);
         out.u64(self.frame);
+        out.raw(&self.chain);
         out.raw(&session::written(
             &self.edits,
             self.author.unwrap_or(UNINDEXED),
@@ -1209,6 +1211,7 @@ impl Draft {
         };
         let stamp = reader.u64()?;
         let frame = reader.u64()?;
+        let chain = reader.array::<CHAIN>()?;
         let mut edits = session::read_from(&mut reader)?;
         for edited in &mut edits {
             session::unspell(&mut edited.ops, author)
@@ -1218,6 +1221,7 @@ impl Draft {
         record.author = author;
         record.stamp = stamp;
         record.frame = frame;
+        record.chain = chain;
         if let Some((writer, hidden)) = placed {
             record.writer = writer;
             record.hidden = hidden;
