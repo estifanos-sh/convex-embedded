@@ -319,5 +319,73 @@ theorem retire_keeps_taken :
     (fold [q3, q2] (retire 0 1 s)).content = .val 9 ∧ (fold [q3, q2] {}).content = .val 7 := by
   decide
 
+/-! ## Gap 1's gate: a device frames only against chunks landed at or past its registration
+
+A collection of `P` at snapshot `s` writes its front `f` as `P`'s mark in each keyed chunk it
+writes; a chunk read at version `v` carries the greatest mark a collection at or below `v` wrote.
+A device registered at `T` is read by every collection at a snapshot at or past `T`
+(`registered_above`), and by none below it. -/
+
+/-- A collection of `P` at snapshot `s`, writing the mark `f`. -/
+structure Coll where
+  s : Nat
+  f : Nat
+deriving DecidableEq, Repr
+
+/-- The mark of `P` a chunk read at version `v` carries. -/
+def markAt (cs : List Coll) (v : Nat) : Nat :=
+  (cs.filter (fun c => decide (c.s ≤ v))).foldl (fun m c => max m c.f) 0
+
+theorem foldl_max_ge : ∀ (l : List Coll) (m : Nat),
+    m ≤ l.foldl (fun m c => max m c.f) m ∧ ∀ c ∈ l, c.f ≤ l.foldl (fun m c => max m c.f) m
+  | [], m => ⟨Nat.le_refl m, by simp⟩
+  | c :: cs, m => by
+    have ih := foldl_max_ge cs (max m c.f)
+    simp only [List.foldl_cons, List.mem_cons]
+    refine ⟨by omega, fun d hd => ?_⟩
+    rcases hd with rfl | hd
+    · omega
+    · exact ih.2 d hd
+
+theorem foldl_max_lt : ∀ (l : List Coll) (m L : Nat), m < L → (∀ c ∈ l, c.f < L) →
+    l.foldl (fun m c => max m c.f) m < L
+  | [], _, _, hm, _ => by simpa using hm
+  | c :: cs, m, L, hm, h => by
+    simp only [List.foldl_cons]
+    exact foldl_max_lt cs _ L (by have := h c (by simp); omega)
+      (fun d hd => h d (by simp [hd]))
+
+theorem le_markAt (cs : List Coll) (v : Nat) (c : Coll) (hc : c ∈ cs) (hs : c.s ≤ v) :
+    c.f ≤ markAt cs v :=
+  (foldl_max_ge _ 0).2 c (List.mem_filter.mpr ⟨hc, by simp [hs]⟩)
+
+/-- **The gate.** The device lands the chunk at a version `V` at or past its registration `T`, and
+gives the frame a stamp `L` above the mark it landed there (its clock absorbs it, `Stamp`); every
+collection that read it registered left a front below `L` (`registered_above`). Then every mark a
+collection writes, before the frame arrives or after, is below `L`: whatever version of the chunk
+the fold reads, the frame never meets its own principal's mark at or past its stamp, and the
+refusal of `docs/spec/fields/conflicts.yaml, Front` never reaches it. -/
+theorem gated_above (cs : List Coll) (T V L : Nat) (hgate : T ≤ V) (hL : markAt cs V < L)
+    (hreg : ∀ c ∈ cs, T ≤ c.s → c.f < L) (W : Nat) : ¬ L ≤ markAt cs W := by
+  have hall : ∀ c ∈ cs, c.f < L := by
+    intro c hc
+    by_cases hs : T ≤ c.s
+    · exact hreg c hc hs
+    · have := le_markAt cs V c hc (by omega); omega
+  have : markAt cs W < L := by
+    unfold markAt
+    exact foldl_max_lt _ 0 L (by omega) (fun c hc => hall c (List.mem_filter.mp hc).1)
+  omega
+
+/-- Ungated, the refusal is reachable: registered at 5, the device framed at stamp 1 against the
+chunk as it landed at 2, before the collection at 3 that left it out and marked 4. -/
+theorem ungated_meets : markAt [⟨3, 4⟩] 2 < 1 ∧ 1 ≤ markAt [⟨3, 4⟩] 10 := by decide
+
+/-- A wait after the stamp does not close it: the frame's stamp is its queuing commit's
+(`docs/spec/sync/peers.yaml, Stamp`), so the frame of `ungated_meets` kept unsent until the chunk
+lands at 6, past the registration at 5, still meets the mark 4 at its stamp 1. The gate holds only
+for a stamp given after the landing at or past `T` (`gated_above`'s `hL`). -/
+theorem waited_meets : 5 ≤ 6 ∧ markAt [⟨3, 4⟩] 6 = 4 ∧ 1 ≤ markAt [⟨3, 4⟩] 6 := by decide
+
 end C4R
 end Embedded
