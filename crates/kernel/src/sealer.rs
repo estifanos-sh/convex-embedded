@@ -14,7 +14,7 @@ use std::sync::Arc;
 use binding::{CoreAnswer, Failure};
 use seal::Entropy;
 use storage::{EmbeddedStore, KeyringDeleted, KeyringMember, KeyringsHeld};
-use value::{Limits, RowId, Validator, Value};
+use value::{Limits, Reader, RowId, Tag, Validator, Value};
 
 pub(crate) use files::{Opening, Unread};
 #[cfg(feature = "counters")]
@@ -83,6 +83,13 @@ pub(crate) enum Waiting {
         call: u32,
         answer: CoreAnswer,
     },
+}
+
+/// What opening an answer's sealed fields made of it.
+enum Opened {
+    Same,
+    Changed(CoreAnswer),
+    Loading,
 }
 
 #[derive(Default)]
@@ -418,25 +425,70 @@ impl Sealer {
         Ok(())
     }
 
-    /// docs/spec/fields/sealed.yaml, Delivered: `answer` with every sealed field of each document
-    /// it carries opened, refused, or `None` while a key it waits on loads.
-    fn opened(&mut self, answer: &CoreAnswer) -> Option<CoreAnswer> {
+    /// Whether the encoded `value` holds a record keyed by a sealed field or by a membership
+    /// row's user or audience, read off the encoding without building it: an answer holding none
+    /// has nothing for the sealer to open or note.
+    fn names(&self, value: &[u8]) -> bool {
+        self.keyed_in(&mut Reader::new(value), 0).unwrap_or(true)
+    }
+
+    fn keyed_in(&self, input: &mut Reader<'_>, depth: usize) -> Result<bool, value::Refusal> {
+        let named = match input.clone().byte()? {
+            Tag::ARRAY if depth < Limits::VALUE_NESTING => false,
+            Tag::OBJECT if depth < Limits::VALUE_NESTING => true,
+            Tag::ARRAY | Tag::OBJECT => return Ok(true),
+            _ => {
+                Value::skip(input)?;
+                return Ok(false);
+            }
+        };
+        input.byte()?;
+        for _ in 0..input.count()? {
+            if named {
+                let key = input.text()?;
+                if self
+                    .fields
+                    .values()
+                    .flatten()
+                    .any(|field| field.name == key)
+                    || self
+                        .readers
+                        .values()
+                        .any(|readers| readers.field == key || readers.audience == key)
+                {
+                    return Ok(true);
+                }
+            }
+            if self.keyed_in(input, depth + 1)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// docs/spec/fields/sealed.yaml, Delivered: what `answer` becomes with every sealed field of
+    /// each document it carries opened or refused: `Same` when none moved, `Loading` while a key
+    /// it waits on loads.
+    fn opened(&mut self, answer: &CoreAnswer) -> Opened {
         let CoreAnswer::Returned { value } = answer else {
-            return Some(answer.clone());
+            return Opened::Same;
         };
         let Some(store) = self.store.clone() else {
-            return Some(answer.clone());
+            return Opened::Same;
         };
+        if !self.names(value) {
+            return Opened::Same;
+        }
         let Ok(mut decoded) = Value::decode(value) else {
-            return Some(answer.clone());
+            return Opened::Same;
         };
         let mut loading = false;
         self.numbers = None;
         match self.walk(&store, &mut decoded, 0, &mut loading) {
-            Err(failure) => Some(CoreAnswer::Failed { failure }),
-            Ok(_) if loading => None,
-            Ok(false) => Some(answer.clone()),
-            Ok(true) => Some(CoreAnswer::Returned {
+            Err(failure) => Opened::Changed(CoreAnswer::Failed { failure }),
+            Ok(_) if loading => Opened::Loading,
+            Ok(false) => Opened::Same,
+            Ok(true) => Opened::Changed(CoreAnswer::Returned {
                 value: decoded.encode(),
             }),
         }
@@ -452,12 +504,16 @@ impl Sealer {
         if let Waiting::Publish { watch, .. } = &waiting {
             self.supersede(*watch);
         }
-        let answer = match &waiting {
+        let opened = match &waiting {
             Waiting::Publish { answer, .. } | Waiting::Settle { answer, .. } => self.opened(answer),
         };
-        let Some(answer) = answer else {
-            self.waiting.push(waiting);
-            return None;
+        let answer = match opened {
+            Opened::Same => return Some(waiting),
+            Opened::Loading => {
+                self.waiting.push(waiting);
+                return None;
+            }
+            Opened::Changed(answer) => answer,
         };
         Some(match waiting {
             Waiting::Publish {

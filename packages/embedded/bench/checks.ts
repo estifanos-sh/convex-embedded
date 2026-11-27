@@ -504,6 +504,7 @@ const SPECS: Record<string, Spec> = {
   "carry-plain": { devices: 0, notes: 0, into: one },
   keyrings: { devices: 0, notes: 0, into: one },
   sealed: { devices: 0, notes: 0, into: one },
+  sealedpeer: { devices: 0, notes: 0, into: one },
   directory: { devices: 0, notes: 0, into: one },
   signin: { devices: 1, notes: 0, into: one },
   refs: { devices: 1, notes: 0, into: one },
