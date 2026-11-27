@@ -1,5 +1,6 @@
 //! docs/spec/sync/peers.yaml, Stamp: what the own frames that waited on their gate cost as a send
-//! stamps them, and what a send that finds the gate shut costs.
+//! stamps them, what a send that finds the gate shut costs, and what a link's open reads of the
+//! own frames it holds, which no forwarded frame's barrier reads again.
 
 use std::path::Path;
 use storage::{
@@ -104,8 +105,16 @@ fn waiting(dir: &Path, n: usize) -> Result<EmbeddedStore, StorageError> {
 /// `(cost, [point reads, writes, scans])`.
 type Counted = (Cost, [u64; 3]);
 
-fn stamped(dir: &Path, n: usize) -> Result<(Counted, Counted), StorageError> {
+fn stamped(dir: &Path, n: usize) -> Result<(Counted, Counted, Counted), StorageError> {
     let store = waiting(dir, n)?;
+    let held = counted_work(&store, &mut |store| {
+        if store.session().sent()?.is_some() {
+            return Err(StorageError::Invariant(
+                "a waiting frame read as one that holds its stamp".to_owned(),
+            ));
+        }
+        Ok(())
+    })?;
     let shut = counted_work(&store, &mut |store| {
         if store.session().stamped(u64::MAX, false)? {
             return Err(StorageError::Invariant(
@@ -127,7 +136,7 @@ fn stamped(dir: &Path, n: usize) -> Result<(Counted, Counted), StorageError> {
             "a frame still waits after the registering push".to_owned(),
         ));
     }
-    Ok((stamping, shut))
+    Ok((stamping, shut, held))
 }
 
 fn counted_work(
@@ -152,7 +161,8 @@ fn counted_work(
 /// a frame's share, and a link's send that finds the first waiting frame's gate shut.
 pub fn stamps(dir: &Path) -> Result<bool, StorageError> {
     let (n, m) = (100, 1_000);
-    let ((small, small_shut), (large, large_shut)) = (stamped(dir, n)?, stamped(dir, m)?);
+    let ((small, small_shut, small_held), (large, large_shut, large_held)) =
+        (stamped(dir, n)?, stamped(dir, m)?);
     let (frames, frames_m) = (n as u64, m as u64);
     let per = |(cost, counts): Counted, frames: u64| {
         (cost.per(frames), counts.map(|count| count / frames))
@@ -182,6 +192,14 @@ pub fn stamps(dir: &Path) -> Result<bool, StorageError> {
     ] {
         flat &= super::super::flat("E3", "send at a shut gate", unit, n as u64, a, b);
     }
+    let ((held, held_ops), (held_m, held_ops_m)) = (small_held, large_held);
+    for (unit, a, b) in [
+        ("point reads a link open", held_ops[0], held_ops_m[0]),
+        ("scans a link open", held_ops[2], held_ops_m[2]),
+        ("allocations a link open", held.blocks, held_m.blocks),
+    ] {
+        flat &= super::super::flat("E3", "own frames a link holds", unit, n as u64, a, b);
+    }
     println!(
         "{}",
         serde_json::json!({
@@ -197,6 +215,9 @@ pub fn stamps(dir: &Path) -> Result<bool, StorageError> {
             "shutWrites": [shut_ops[1], shut_ops_m[1]],
             "shutScans": [shut_ops[2], shut_ops_m[2]],
             "shutBlocks": [shut.blocks, shut_m.blocks],
+            "heldReads": [held_ops[0], held_ops_m[0]],
+            "heldScans": [held_ops[2], held_ops_m[2]],
+            "heldBlocks": [held.blocks, held_m.blocks],
         })
     );
     Ok(flat)

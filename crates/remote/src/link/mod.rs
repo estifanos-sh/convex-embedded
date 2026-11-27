@@ -426,11 +426,20 @@ impl Links {
         let vector = store.session().vector()?;
         let mut held = BTreeMap::new();
         for (author, counter) in &vector {
+            if *author == me {
+                continue;
+            }
             let stamp = store
                 .session()
                 .frame(*author, *counter)?
                 .map_or_default(|frame| frame.stamp);
             held.insert(*author, (*counter, stamp));
+        }
+        // docs/spec/sync/peers.yaml, Stamp: this end holds its own frames through the last that
+        // holds its stamp; those waiting after it rank above every stamp, so a barrier never
+        // walks them, and each joins `held` as its send stamps it.
+        if let Some(sent) = store.session().sent()? {
+            held.insert(me, sent);
         }
         Ok(Self {
             me,

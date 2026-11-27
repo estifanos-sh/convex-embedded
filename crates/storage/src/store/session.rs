@@ -811,6 +811,21 @@ impl Txn<'_> {
         self.atomic(|| self.session_stamp())
     }
 
+    /// docs/spec/sync/peers.yaml, Stamp: this member's last own frame that holds its stamp, as
+    /// `(counter, stamp)`: the one before the waiting frames, every one after it above every stamp.
+    pub(super) fn session_sent(&self) -> Result<Option<(u64, u64)>, StorageError> {
+        let clock = self.session_clock()?;
+        let Some(me) = clock.me else {
+            return Ok(None);
+        };
+        let identity = self.identity_key.read();
+        let before = clock.unstamped.unwrap_or(u64::MAX);
+        Ok(self
+            .driver
+            .keys(&mut |keys| keys.session_frame_before(&identity, me, before))?
+            .map(|frame| (frame.counter, frame.stamp)))
+    }
+
     /// The vector: each author's last counter this member holds, its own last queued.
     pub(super) fn session_vector(&self) -> Result<Vec<(u32, u64)>, StorageError> {
         let identity = self.identity_key.read();

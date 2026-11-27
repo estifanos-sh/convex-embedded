@@ -38,6 +38,16 @@ impl Session<'_> {
         self.store.read(|txn| txn.session_stamped(counter, push))
     }
 
+    /// docs/spec/sync/peers.yaml, Stamp: this member's last own frame that holds its stamp, as
+    /// `(counter, stamp)`, none while it holds none.
+    #[expect(
+        clippy::redundant_closure_for_method_calls,
+        reason = "the method's receiver lifetimes are not general enough for a path"
+    )]
+    pub fn sent(&self) -> Result<Option<(u64, u64)>, StorageError> {
+        self.store.read(|txn| txn.session_sent())
+    }
+
     /// docs/spec/fields/conflicts.yaml, Front: the held fields the gate of this member's first
     /// waiting frame waits on, none while no frame waits.
     #[expect(

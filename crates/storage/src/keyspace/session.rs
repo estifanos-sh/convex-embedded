@@ -1060,6 +1060,31 @@ impl Keys<'_> {
         Ok(())
     }
 
+    /// The frame of `author` before `before`, the last in counter order.
+    pub(crate) fn session_frame_before(
+        &self,
+        identity: &str,
+        author: u32,
+        before: u64,
+    ) -> Result<Option<Frame>, StorageError> {
+        let prefix = self
+            .scoped(Table::SessionFrames, identity)?
+            .ordinal(u64::from(author));
+        let below = prefix.clone().ordinal(before).into_bytes();
+        let mut out = None;
+        self.range(
+            prefix,
+            Some(&below),
+            lsm::Order::Desc,
+            1,
+            &mut |_, bytes| {
+                out = Some(chained(bytes)?.0);
+                Ok(false)
+            },
+        )?;
+        Ok(out)
+    }
+
     /// The own frame of `author` past `after`, the first in counter order.
     pub(crate) fn session_frame_after(
         &self,
