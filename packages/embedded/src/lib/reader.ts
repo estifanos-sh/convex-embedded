@@ -328,7 +328,7 @@ export class Reader {
    * each byte is its code unit and code unit order is the byte order keys are written in; a byte
    * past ASCII is refused.
    */
-  private name(): string {
+  name(): string {
     const start = this.at;
     const length = this.count();
     const message = this.message;

@@ -3,12 +3,12 @@
 #include <jsi/jsi.h>
 
 #include <cstdint>
-#include <cstring>
 #include <exception>
 #include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -20,8 +20,7 @@ using namespace facebook;
 
 namespace {
 
-constexpr size_t OWNED = SIZE_MAX;
-constexpr char PROTO[] = "__proto__";
+constexpr std::string_view PROTO = "__proto__";
 
 class Bytes final : public jsi::MutableBuffer {
  public:
@@ -46,8 +45,8 @@ class Doubles final : public jsi::MutableBuffer {
 };
 
 /// The documents a walk of rows (`crates/binding/src/rows.rs`) builds, a value at a time,
-/// straight into the runtime: each row's names made once a page, every string made once from
-/// the row's own UTF-8.
+/// straight into the runtime: each name made once a walk, whether a row's field or an object's
+/// key, and every string made once from the row's own UTF-8.
 class Builder {
  public:
   Builder(jsi::Runtime &runtime, const std::string &names, const jsi::Value &commitTs)
@@ -56,12 +55,12 @@ class Builder {
     while (!names.empty()) {
       size_t end = names.find('\0', start);
       size_t stop = end == std::string::npos ? names.size() : end;
-      name(names.data() + start, stop - start);
+      name(std::string_view(names).substr(start, stop - start));
       if (end == std::string::npos) break;
       start = end + 1;
     }
-    name("_creationTime", std::strlen("_creationTime"));
-    name("_id", std::strlen("_id"));
+    name("_creationTime");
+    name("_id");
   }
 
   /// A builder of one value, which stands as the only item of a root array while it is built;
@@ -77,19 +76,13 @@ class Builder {
         .row = [](void *self) noexcept { guard(self, [](Builder &builder) { builder.object(); }); },
         .field =
             [](void *self, uintptr_t index) noexcept {
-              guard(self, [index](Builder &builder) {
-                Frame &top = builder.frames_.back();
-                top.key = index;
-                top.proto = builder.protos_.at(index);
-              });
+              guard(self, [index](Builder &builder) { builder.key(index); });
             },
         .key =
             [](void *self, const uint8_t *name, uintptr_t len) noexcept {
               guard(self, [name, len](Builder &builder) {
-                Frame &top = builder.frames_.back();
-                top.owned.emplace(jsi::PropNameID::forUtf8(builder.runtime_, name, len));
-                top.key = OWNED;
-                top.proto = len == std::strlen(PROTO) && std::memcmp(name, PROTO, len) == 0;
+                std::string_view text(reinterpret_cast<const char *>(name), len);
+                builder.key(builder.named(text));
               });
             },
         .null =
@@ -200,15 +193,14 @@ class Builder {
   }
 
  private:
-  /// An open array or object; an object's next value takes one of the page's names by index,
-  /// or `owned`. Frames move as the stack grows, so a frame never points into another.
+  /// An open array or object; an object's next value takes the walk's name `key`. Frames move as
+  /// the stack grows, so a frame never points into another.
   struct Frame {
     std::optional<jsi::Object> object;
     std::optional<jsi::Array> array;
     size_t index = 0;
-    size_t key = OWNED;
+    size_t key = 0;
     bool proto = false;
-    std::optional<jsi::PropNameID> owned;
   };
 
   template <typename Step>
@@ -222,10 +214,24 @@ class Builder {
     }
   }
 
-  void name(const char *text, size_t len) {
-    names_.push_back(
-        jsi::PropNameID::forUtf8(runtime_, reinterpret_cast<const uint8_t *>(text), len));
-    protos_.push_back(len == std::strlen(PROTO) && std::memcmp(text, PROTO, len) == 0);
+  size_t name(std::string_view text) {
+    names_.push_back(jsi::PropNameID::forUtf8(
+        runtime_, reinterpret_cast<const uint8_t *>(text.data()), text.size()));
+    protos_.push_back(text == PROTO);
+    named_.emplace(text, names_.size() - 1);
+    return names_.size() - 1;
+  }
+
+  /// The index of the name spelled `text`, made the first time the walk meets it.
+  size_t named(std::string_view text) {
+    auto found = named_.find(text);
+    return found == named_.end() ? name(text) : found->second;
+  }
+
+  void key(size_t index) {
+    Frame &top = frames_.back();
+    top.key = index;
+    top.proto = protos_.at(index);
   }
 
   void object() {
@@ -279,8 +285,7 @@ class Builder {
       spots_.push_back(jsi::Value(static_cast<double>(top.index)));
     } else {
       spots_.push_back(jsi::Value(runtime_, *top.object));
-      spots_.push_back(jsi::String::createFromUtf8(
-          runtime_, top.key == OWNED ? top.owned->utf8(runtime_) : names_[top.key].utf8(runtime_)));
+      spots_.push_back(jsi::String::createFromUtf8(runtime_, names_[top.key].utf8(runtime_)));
     }
     spots_.push_back(jsi::Value(runtime_, text));
   }
@@ -292,8 +297,7 @@ class Builder {
     } else if (top.proto) {
       define(*top.object, std::move(value));
     } else {
-      top.object->setProperty(runtime_, top.key == OWNED ? *top.owned : names_[top.key],
-                              std::move(value));
+      top.object->setProperty(runtime_, names_[top.key], std::move(value));
     }
   }
 
@@ -307,7 +311,8 @@ class Builder {
     runtime_.global()
         .getPropertyAsObject(runtime_, "Object")
         .getPropertyAsFunction(runtime_, "defineProperty")
-        .call(runtime_, jsi::Value(runtime_, object), jsi::String::createFromAscii(runtime_, PROTO),
+        .call(runtime_, jsi::Value(runtime_, object),
+              jsi::String::createFromAscii(runtime_, PROTO.data(), PROTO.size()),
               std::move(descriptor));
   }
 
@@ -318,6 +323,9 @@ class Builder {
   std::vector<jsi::Value> spots_;
   std::vector<jsi::PropNameID> names_;
   std::vector<bool> protos_;
+  /// Each name's index by its spelling, which borrows the walk's input or `names`: both outlive
+  /// the builder.
+  std::unordered_map<std::string_view, size_t> named_;
   std::vector<Frame> frames_;
   std::vector<jsi::Value> docs_;
   std::vector<double> marks_;

@@ -13,6 +13,7 @@ const SCALARS = new Set([
   "bigint",
   "str",
   "text",
+  "name",
   "id",
   "bytes",
   "records",
@@ -33,7 +34,9 @@ const SUFFIXES: Array<[string, "list" | "map" | "option"]> = [
 
 /**
  * A scalar or a declared name, wrapped: `Scalar[]?` is an option of a list of `Scalar`.
- * `text` is a `str` that a Rust decoder lends from the buffer it reads rather than copying. `id`
+ * `text` is a `str` that a Rust decoder lends from the buffer it reads rather than copying. `name`
+ * is a `str` in ASCII, a Convex field name or an array index, which TypeScript reads as
+ * `Reader.name` reads a field name: hash-shared, with no `TextDecoder` call. `id`
  * is a `str` holding a document id, one a device minted encoded as its table and sixteen bytes.
  * `records` is bytes an answer writes from the buffers a page's rows were built in. `encoded` is a
  * `value` on the wire that Rust holds as its encoding (`value::Encoded`) rather than a tree.

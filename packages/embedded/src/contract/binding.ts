@@ -262,10 +262,10 @@ export const BINDING_DECLARATION = {
     WatchEdit: {
       tag: "kind",
       variants: {
-        set: { path: "str[]" },
-        remove: { path: "str[]" },
-        splice: { path: "str[]", at: "u32", cut: "u32", put: "u32" },
-        text: { path: "str[]", at: "u32", cut: "u32", put: "str" },
+        set: { path: "name[]" },
+        remove: { path: "name[]" },
+        splice: { path: "name[]", at: "u32", cut: "u32", put: "u32" },
+        text: { path: "name[]", at: "u32", cut: "u32", put: "str" },
       },
     },
     // A failure the core reports: the lexicon code it carries (an application's own error has

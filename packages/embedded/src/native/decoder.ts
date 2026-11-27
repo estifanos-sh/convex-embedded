@@ -53,7 +53,9 @@ export class JsiDecoder implements Decoder {
       throw new EmbeddedInvariantError("the module built unreadable spots");
     const spots: Spot[] = [];
     for (let at = 0; at < flat.length; at += 3) {
-      const [held, key, text]: unknown[] = flat.slice(at, at + 3);
+      const held: unknown = flat[at];
+      const key: unknown = flat[at + 1];
+      const text: unknown = flat[at + 2];
       const holder = Array.isArray(held) ? held : record(held);
       if (
         (held !== undefined && holder === undefined) ||
