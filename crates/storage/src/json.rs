@@ -7,9 +7,11 @@
 
 use std::collections::BTreeMap;
 use std::fmt::{NumBuffer, Write as _};
+use std::sync::Arc;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use rustc_hash::FxHashSet;
 use serde::de::{self, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 pub use serde_json::Value as Json;
 pub use serde_json::value::RawValue as Raw;
@@ -56,34 +58,43 @@ pub fn array(text: &str) -> Result<Vec<&Raw>, StorageError> {
 /// The settled value the Convex JSON `text` spells, read straight into a [`Value`].
 pub fn value(text: &str) -> Result<Value, StorageError> {
     let mut reader = serde_json::Deserializer::from_str(text);
-    let value = Seed::new()
+    let mut reading = Reading::default();
+    let value = Seed::new(&mut reading)
         .deserialize(&mut reader)
         .map_err(|error| invalid(&error.to_string()))?;
     reader.end().map_err(|_| invalid("JSON past the value"))?;
     Ok(value)
 }
 
-/// Reads one value as the `depth`th container down: past [`value::Limits::VALUE_NESTING`] the store could
-/// write it but never read it back, so it is refused here.
-#[derive(Clone, Copy, Default)]
-pub struct Seed {
-    depth: usize,
+/// What one value's reading shares across its containers: each field name held once, so every
+/// object naming it holds the one copy, and the items and fields of the containers still open,
+/// gathered on one stack each, so a container's own list is allocated once at its size.
+#[derive(Default)]
+pub struct Reading {
+    names: FxHashSet<Arc<str>>,
+    fields: Vec<(Arc<str>, Value)>,
+    items: Vec<Value>,
 }
 
-impl Seed {
+/// Reads one value as the `depth`th container down: past [`value::Limits::VALUE_NESTING`] the store could
+/// write it but never read it back, so it is refused here.
+pub struct Seed<'r> {
+    depth: usize,
+    reading: &'r mut Reading,
+}
+
+impl<'r> Seed<'r> {
     /// A seed for a value nested in nothing, as a frame's field is.
     #[must_use]
-    pub const fn new() -> Self {
-        Self { depth: 0 }
+    pub const fn new(reading: &'r mut Reading) -> Self {
+        Self { depth: 0, reading }
     }
 
-    fn nested<E: de::Error>(self) -> Result<Self, E> {
+    fn nested<E: de::Error>(&self) -> Result<usize, E> {
         if self.depth >= value::Limits::VALUE_NESTING {
             return Err(E::custom("a value nests past the depth limit"));
         }
-        Ok(Self {
-            depth: self.depth + 1,
-        })
+        Ok(self.depth + 1)
     }
 
     /// An object of one tagged field is the value its tag spells; any other is an object.
@@ -114,7 +125,7 @@ impl Seed {
     }
 }
 
-impl<'de> DeserializeSeed<'de> for Seed {
+impl<'de> DeserializeSeed<'de> for Seed<'_> {
     type Value = Value;
 
     fn deserialize<D: Deserializer<'de>>(self, reader: D) -> Result<Value, D::Error> {
@@ -122,7 +133,7 @@ impl<'de> DeserializeSeed<'de> for Seed {
     }
 }
 
-impl<'de> Visitor<'de> for Seed {
+impl<'de> Visitor<'de> for Seed<'_> {
     type Value = Value;
 
     fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
@@ -166,22 +177,58 @@ impl<'de> Visitor<'de> for Seed {
     }
 
     fn visit_seq<A: SeqAccess<'de>>(self, mut items: A) -> Result<Value, A::Error> {
-        let nested = self.nested()?;
-        let mut out = Vec::with_capacity(items.size_hint().unwrap_or(0));
-        while let Some(item) = items.next_element_seed(nested)? {
-            out.push(item);
+        let depth = self.nested()?;
+        let reading = self.reading;
+        let start = reading.items.len();
+        while let Some(item) = items.next_element_seed(Seed {
+            depth,
+            reading: &mut *reading,
+        })? {
+            reading.items.push(item);
         }
-        Ok(Value::Array(out))
+        Ok(Value::Array(reading.items.drain(start..).collect()))
     }
 
     fn visit_map<A: MapAccess<'de>>(self, mut entries: A) -> Result<Value, A::Error> {
-        let nested = self.nested()?;
-        let mut fields = Vec::with_capacity(entries.size_hint().unwrap_or(0));
-        while let Some(key) = entries.next_key::<String>()? {
-            let field = entries.next_value_seed(nested)?;
-            fields.push((key, field));
+        let depth = self.nested()?;
+        let reading = self.reading;
+        let start = reading.fields.len();
+        while let Some(name) = entries.next_key_seed(Name(&mut reading.names))? {
+            let field = entries.next_value_seed(Seed {
+                depth,
+                reading: &mut *reading,
+            })?;
+            reading.fields.push((name, field));
         }
-        Self::object(fields.into_iter().collect()).map_err(de::Error::custom)
+        Self::object(reading.fields.drain(start..).collect()).map_err(de::Error::custom)
+    }
+}
+
+/// A field name, as the one copy its reading holds.
+struct Name<'r>(&'r mut FxHashSet<Arc<str>>);
+
+impl<'de> DeserializeSeed<'de> for Name<'_> {
+    type Value = Arc<str>;
+
+    fn deserialize<D: Deserializer<'de>>(self, reader: D) -> Result<Arc<str>, D::Error> {
+        reader.deserialize_str(self)
+    }
+}
+
+impl Visitor<'_> for Name<'_> {
+    type Value = Arc<str>;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+        formatter.write_str("a field name")
+    }
+
+    fn visit_str<E: de::Error>(self, name: &str) -> Result<Arc<str>, E> {
+        if let Some(held) = self.0.get(name) {
+            return Ok(Arc::clone(held));
+        }
+        let held = Arc::<str>::from(name);
+        self.0.insert(Arc::clone(&held));
+        Ok(held)
     }
 }
 

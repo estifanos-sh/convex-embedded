@@ -1,7 +1,7 @@
 use std::fmt;
 
 use serde::de::{self, Deserialize, DeserializeSeed, Deserializer, IgnoredAny, MapAccess, Visitor};
-use storage::json::Seed;
+use storage::json::{Reading, Seed};
 
 use super::{
     result::FunctionResult,
@@ -99,7 +99,8 @@ struct Settled(Value);
 
 impl<'de> Deserialize<'de> for Settled {
     fn deserialize<D: Deserializer<'de>>(reader: D) -> Result<Self, D::Error> {
-        Seed::new().deserialize(reader).map(Self)
+        let mut reading = Reading::default();
+        Seed::new(&mut reading).deserialize(reader).map(Self)
     }
 }
 

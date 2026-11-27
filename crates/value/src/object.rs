@@ -135,15 +135,17 @@ impl<K: Into<Arc<str>>> FromIterator<(K, Value)> for Object {
             .into_iter()
             .map(|(name, value)| (name.into(), value))
             .collect();
-        fields.sort_by(|left, right| left.0.cmp(&right.0));
-        let mut kept: Vec<(Arc<str>, Value)> = Vec::with_capacity(fields.len());
-        for field in fields {
-            match kept.last_mut() {
-                Some(last) if last.0 == field.0 => *last = field,
-                _ => kept.push(field),
-            }
+        if !fields.is_sorted_by(|left, right| left.0 < right.0) {
+            fields.sort_by(|left, right| left.0.cmp(&right.0));
+            fields.dedup_by(|later, kept| {
+                let same = later.0 == kept.0;
+                if same {
+                    std::mem::swap(later, kept);
+                }
+                same
+            });
         }
-        Self { fields: kept }
+        Self { fields }
     }
 }
 
