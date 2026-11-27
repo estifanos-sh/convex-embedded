@@ -198,7 +198,11 @@ pub struct Unsaved {
     maps: Vec<Map>,
     /// Whether the router changed: a flush of records alone writes no container document.
     routed: bool,
+    /// Records changed below `saved`, and those that left the field.
     records: BTreeSet<i64>,
+    /// The last counter its store holds: every record above it was committed since, so a commit
+    /// enters no set.
+    saved: i64,
     /// The records whose stored row names a local char of each record.
     refs: FxHashMap<i64, Vec<i64>>,
     /// Each insert's first cell, with its record: the record a cell of its is in.
@@ -223,7 +227,9 @@ impl Unsaved {
     }
 
     pub(super) fn record(&mut self, counter: i64) {
-        self.records.insert(counter);
+        if counter <= self.saved {
+            self.records.insert(counter);
+        }
     }
 
     pub(super) fn records_from(&mut self, counters: impl Iterator<Item = i64>) {
@@ -262,17 +268,22 @@ impl Unsaved {
         }
     }
 
-    /// Whether nothing changed since the last flush or open.
-    pub(super) fn clean(&self) -> bool {
-        self.chunks.is_empty() && self.maps.is_empty() && self.records.is_empty() && !self.routed
+    /// Whether nothing changed since the last flush or open, `counter` the field's last record.
+    pub(super) fn clean(&self, counter: i64) -> bool {
+        self.chunks.is_empty()
+            && self.maps.is_empty()
+            && self.records.is_empty()
+            && !self.routed
+            && counter <= self.saved
     }
 
-    /// Everything stands as stored: what an open from the store leaves.
-    pub(super) fn stored(&mut self) {
+    /// Everything stands as stored, its last record `counter`: what an open from the store leaves.
+    pub(super) fn stored(&mut self, counter: i64) {
         self.chunks.clear();
         self.maps.clear();
         self.routed = false;
         self.records.clear();
+        self.saved = counter;
     }
 }
 
@@ -309,7 +320,7 @@ impl Chars {
     /// Whether its store holds it as it stands.
     #[must_use]
     pub fn flushed(&self) -> bool {
-        self.unsaved.clean()
+        self.unsaved.clean(self.counter)
     }
 
     /// What changed since the last flush, for its store to write; the field holds it as stored
@@ -343,7 +354,18 @@ impl Chars {
         for map in std::mem::take(&mut self.unsaved.maps) {
             flush.docs.push((0, Doc::Map, map.inc, Some(mapped(&map)?)));
         }
-        for counter in std::mem::take(&mut self.unsaved.records) {
+        let mut counters: Vec<i64> = std::mem::take(&mut self.unsaved.records)
+            .into_iter()
+            .collect();
+        counters.extend(
+            self.records
+                .range(self.unsaved.saved + 1..)
+                .map(|(counter, _)| *counter),
+        );
+        counters.sort_unstable();
+        counters.dedup();
+        self.unsaved.saved = self.counter;
+        for counter in counters {
             let bytes = match self.records.get(&counter) {
                 Some(record) => {
                     let kept = self.kept(record)?;

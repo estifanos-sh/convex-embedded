@@ -146,10 +146,10 @@ impl Field {
         match self {
             Self::Text(chars) => Box::new(chars.records.values().map(|record| Recorded {
                 counter: record.counter,
-                mutation: &record.mutation,
+                mutation: record.mutation(),
                 phase: record.phase,
-                writer: record.writer,
-                pair: record.pair,
+                writer: record.writer(),
+                pair: record.pair(),
                 stamp: 0,
             })),
             Self::Kinds(containers) => {
@@ -170,10 +170,10 @@ impl Field {
         match self {
             Self::Text(chars) => chars.records.get(&counter).map(|record| Recorded {
                 counter,
-                mutation: &record.mutation,
+                mutation: record.mutation(),
                 phase: record.phase,
-                writer: record.writer,
-                pair: record.pair,
+                writer: record.writer(),
+                pair: record.pair(),
                 stamp: 0,
             }),
             Self::Kinds(containers) => containers.records.get(&counter).map(|record| Recorded {
@@ -301,8 +301,9 @@ impl Field {
             Self::Text(chars) => {
                 for counter in &minted {
                     if let Some(record) = chars.records.get_mut(counter) {
-                        record.writer = Some(writer);
-                        record.pair = pair;
+                        let carried = record.carried();
+                        carried.writer = Some(writer);
+                        carried.pair = pair;
                     }
                 }
             }
@@ -331,7 +332,7 @@ impl Field {
                 .map(|record| {
                     vec![Edited {
                         address: Vec::new(),
-                        ops: record.row.clone(),
+                        ops: record.row().to_vec(),
                     }]
                 }),
             Self::Kinds(containers) => containers

@@ -93,7 +93,7 @@ impl Chars {
                 .records
                 .get_mut(counter)
                 .ok_or_else(|| lost("record"))?;
-            record.row = row;
+            record.carried().row = row;
             record.phase = Phase::Minted;
             self.unsaved.record(*counter);
             sweep.minted.push(*counter);
@@ -280,7 +280,7 @@ impl Chars {
                 Phase::Minted => {}
             }
             let row = Row {
-                ops: record.row.clone(),
+                ops: record.row().to_vec(),
             }
             .encode(Row::OWN)
             .map_err(crate::fields::engine)?
@@ -352,9 +352,11 @@ impl Chars {
             .ok_or_else(|| lost("record"))?;
         record.phase = Phase::Local;
         self.unsent = self.unsent.min(counter);
-        record.row.clear();
-        record.writer = None;
-        record.pair = Pair::default();
+        if let Some(pushed) = &mut record.pushed {
+            pushed.row.clear();
+            pushed.writer = None;
+            pushed.pair = Pair::default();
+        }
         for (insert, after) in record.inserts.iter_mut().zip(anchors) {
             insert.after = after;
         }
@@ -388,7 +390,7 @@ impl Chars {
                 continue;
             }
             record.phase = Phase::Sent;
-            out.push((record.counter, record.row.clone()));
+            out.push((record.counter, record.row().to_vec()));
         }
         out
     }

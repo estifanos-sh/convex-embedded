@@ -116,16 +116,11 @@ pub struct Mutation {
     pub time: f64,
 }
 
-#[derive(Clone, Debug)]
-pub struct Record {
-    pub counter: i64,
+/// What a record carries once a call made or minted it, which a local keystroke never does: boxed
+/// apart so a keystroke's record holds only its edits.
+#[derive(Clone, Debug, Default)]
+pub struct Pushed {
     pub mutation: Mutation,
-    /// The client whose call authored it, and the landing sequence its local commit took.
-    pub client: u32,
-    pub sequence: u64,
-    pub inserts: Vec<Insert>,
-    pub deletes: Vec<Delete>,
-    pub phase: Phase,
     /// Its row once a call minted it: its deletes, then its insert's spans.
     pub row: Vec<sequence::chunk::op::Op>,
     /// The writer the call that minted it pushed under, whose status and markers settle it after a
@@ -136,24 +131,69 @@ pub struct Record {
     pub pair: Pair,
 }
 
+static UNPUSHED: Mutation = Mutation {
+    id: String::new(),
+    time: 0.0,
+};
+
+#[derive(Clone, Debug)]
+pub struct Record {
+    pub counter: i64,
+    /// The client whose call authored it, and the landing sequence its local commit took.
+    pub client: u32,
+    pub sequence: u64,
+    pub inserts: Vec<Insert>,
+    pub deletes: Vec<Delete>,
+    pub phase: Phase,
+    pub pushed: Option<Box<Pushed>>,
+}
+
 impl Record {
     #[must_use]
-    pub const fn new(counter: i64, mutation: Mutation) -> Self {
+    pub fn new(counter: i64, mutation: Mutation) -> Self {
         Self {
             counter,
-            mutation,
             client: 0,
             sequence: 0,
             inserts: Vec::new(),
             deletes: Vec::new(),
             phase: Phase::Local,
-            row: Vec::new(),
-            writer: None,
-            pair: Pair {
-                control: None,
-                row: None,
-            },
+            pushed: (mutation != Mutation::default()).then(|| {
+                Box::new(Pushed {
+                    mutation,
+                    ..Pushed::default()
+                })
+            }),
         }
+    }
+
+    #[must_use]
+    pub fn mutation(&self) -> &Mutation {
+        self.pushed
+            .as_ref()
+            .map_or(&UNPUSHED, |pushed| &pushed.mutation)
+    }
+
+    #[must_use]
+    pub fn row(&self) -> &[sequence::chunk::op::Op] {
+        self.pushed.as_ref().map_or(&[], |pushed| &pushed.row)
+    }
+
+    #[must_use]
+    pub fn writer(&self) -> Option<sequence::Writer> {
+        self.pushed.as_ref().and_then(|pushed| pushed.writer)
+    }
+
+    #[must_use]
+    pub fn pair(&self) -> Pair {
+        self.pushed
+            .as_ref()
+            .map_or_else(Pair::default, |pushed| pushed.pair)
+    }
+
+    /// What it carries, made on the first write.
+    pub fn carried(&mut self) -> &mut Pushed {
+        self.pushed.get_or_insert_with(Box::default)
     }
 
     /// Chars its inserts hold.

@@ -41,7 +41,7 @@ pub use flush::{
     Doc, Flush, Stored, Unsaved, Writing, laid, mapped, relaid, shape, unlaid, unmapped, unshape,
 };
 pub use record::{
-    Anchor, Delete, Dot, Insert, Mutation, Pair, Phase, Place, Record, Target, Version,
+    Anchor, Delete, Dot, Insert, Mutation, Pair, Phase, Place, Pushed, Record, Target, Version,
 };
 pub use saved::{Kept, Saved};
 pub use session::reindexed;
@@ -237,7 +237,6 @@ impl Chars {
         let mut record = Record::new(self.counter, mutation);
         record.client = client;
         record.sequence = self.sequence;
-        self.unsaved.record(record.counter);
         record
     }
 
@@ -665,7 +664,11 @@ impl Chars {
                 continue;
             }
             self.unsaved.record(record.counter);
-            for op in &mut record.row {
+            for op in record
+                .pushed
+                .iter_mut()
+                .flat_map(|pushed| pushed.row.iter_mut())
+            {
                 let op = match op {
                     Op::Ahead(inner) => &mut **inner,
                     op => op,

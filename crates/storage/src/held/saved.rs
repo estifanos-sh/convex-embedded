@@ -119,12 +119,12 @@ impl Chars {
         }
         Ok(Kept {
             counter: record.counter,
-            mutation: record.mutation.clone(),
+            mutation: record.mutation().clone(),
             inserts,
             deletes,
-            row: (record.phase != Phase::Local).then(|| record.row.clone()),
-            writer: record.writer.filter(|_| record.phase != Phase::Local),
-            pair: record.pair,
+            row: (record.phase != Phase::Local).then(|| record.row().to_vec()),
+            writer: record.writer().filter(|_| record.phase != Phase::Local),
+            pair: record.pair(),
             gone,
         })
     }
@@ -192,9 +192,10 @@ impl Chars {
                 Some(row) => {
                     field.place_row(&mut record, row)?;
                     record.phase = Phase::Minted;
-                    record.row.clone_from(row);
-                    record.writer = kept.writer;
-                    record.pair = kept.pair;
+                    let carried = record.carried();
+                    carried.row.clone_from(row);
+                    carried.writer = kept.writer;
+                    carried.pair = kept.pair;
                     for index in &kept.gone {
                         let handle = record.handle(*index).ok_or_else(|| lost("gone char"))?;
                         field.view.remove(handle, 1)?;
@@ -227,7 +228,7 @@ impl Chars {
             field.unsaved.named(kept);
             field.records.insert(kept.counter, record);
         }
-        field.unsaved.stored();
+        field.unsaved.stored(field.counter);
         Ok(field)
     }
 

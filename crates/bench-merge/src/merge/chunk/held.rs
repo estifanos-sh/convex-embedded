@@ -424,7 +424,7 @@ fn reopen(records: usize) -> Out<Value> {
         field
             .records
             .values()
-            .map(|record| (record.counter, record.phase, record.row.clone()))
+            .map(|record| (record.counter, record.phase, record.row().to_vec()))
             .collect()
     };
     let same = opened.render() == field.render()
@@ -542,7 +542,7 @@ fn nest(writes: usize, authoring: bool) -> Out<Value> {
         .map(|record| {
             if authoring {
                 Row {
-                    ops: record.row.clone(),
+                    ops: record.row().to_vec(),
                 }
                 .encode(Row::OWN)
                 .map_or_default(|bytes| bytes.len())
