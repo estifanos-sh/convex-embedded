@@ -111,13 +111,17 @@ export const LIMITS_DECLARATION = {
    * of a record it will push, so a run the replay would carry past a Convex limit is refused on the
    * device first; each counted on a cloud deployment with `getTransactionMetrics` (2026-11-26):
    * `start*`, what the call's admit, its first component call, pays once before any record runs:
-   * the component's load (15) and the replica's admission (3), counted on a cloud deployment
-   * (2026-11-26), and the bind of a new replica that a settle read before (3, by reading);
+   * the component's load (15) and the replica's admission, counted 3 on a cloud deployment
+   * (2026-11-26) when the stamp and the epoch were two rows and now one (2, by reading), and the
+   * bind of a new replica, its root's last writer and that writer's admission (3, by reading); a
+   * replica admitted before is bound by its admission row's own `root`;
    * `stamp*`, what it pays besides on the deployment's
    * first push, which names no epoch since none was stamped before it: the stamp's read of each
-   * table a reset clears (29), and the 3 rows it writes, its secret, epoch and contract; `replay*`,
-   * once a record: the admit's rows (the state's epochs and contract, the secret, the admission row
-   * and the ancestry its bind reads, 6) and its settle after the handler, a component call of the
+   * table a reset clears (29), and the 2 rows it writes, its secret and the `contracts` row naming
+   * the stamp and the first epoch; `replay*`,
+   * once a record: the admit's rows (the `contracts` row holding the stamp and the epoch, the
+   * secret, the admission row, and a new replica's bind, its root's last ancestry and admission, 5)
+   * and its settle after the handler, a component call of the
    * module the admit loaded, so it starts free and loads nothing: the secret and the admission row
    * it reads again (3 ranges with the record's receipt; 2 documents, and a new replica's ancestry
    * filing 2), the 2 it writes, its receipt and the replica's admission row with
@@ -155,12 +159,12 @@ export const LIMITS_DECLARATION = {
    * a field's reap, a pass's run), a `fieldRef` or a marker's id at most. `uploadBytesRead`: the upload row read for each file a record's run stores, which the
    * replay answers that file by (`component/uploads.ts`).
    */
-  startIndexRanges: 21,
+  startIndexRanges: 20,
   stampIndexRanges: 29,
-  stampDocumentsWritten: 3,
+  stampDocumentsWritten: 2,
   stampBytesWritten: 1024,
-  replayDocumentsRead: 10,
-  replayBytesRead: 2560,
+  replayDocumentsRead: 7,
+  replayBytesRead: 1792,
   replayIndexRanges: 3,
   replayDocumentsWritten: 2,
   replayBytesWritten: 4096,

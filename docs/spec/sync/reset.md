@@ -85,7 +85,7 @@ rendered in them (fields/log.yaml, Rendered).
 
 ## Kept
 
-It keeps each row's lineage, the revisions, the deployment's secret, the epochs begun (`epochs`,
+It keeps each row's lineage, the revisions, the deployment's secret, the epoch (the `contracts` row,
 Epoch) and the driver's row. A field holds nothing after the reset: the row's rendered value is what
 it reads, and the field's next read at a push or a settle compiles a row from the empty value to it
 (fields/log.yaml, Adopted).
@@ -145,7 +145,8 @@ answer.
 ## Epoch
 
 The state's first stamp begins its first epoch, and each reset begun its next, each named by an id
-the deployment draws at random (a row's `_id` in `epochs`), kept apart from what a reset clears, so
+the deployment draws at random (16 random bytes in hex on the one `contracts` row, beside the stamp
+and whether it is the first, so a push reads both as one row), kept apart from what a reset clears, so
 no two deployments' states, nor a wiped deployment's state and its state before, share one. An
 identity read that says no reset runs names it, or names none (`null`) before the first stamp: an
 epoch of its own, apart from a store that never read one. A store holding what one epoch replicated

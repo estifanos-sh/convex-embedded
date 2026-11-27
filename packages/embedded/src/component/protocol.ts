@@ -11,8 +11,9 @@ export const reserve = mutation({
   args: { request: reserveRequestValidator, epoch: epochValidator },
   returns: v.union(v.string(), v.null()),
   handler: async (ctx, args) => {
-    await Stamp.pushed(ctx.db, args.epoch);
-    await Stamp.admit(ctx);
+    const row = await Stamp.row(ctx.db);
+    Stamp.pushed(row, args.epoch);
+    await Stamp.admit(ctx, row);
     return await new Uploads(ctx).reserve(args.request);
   },
 });
@@ -22,8 +23,9 @@ export const bind = mutation({
   args: { request: bindRequestValidator, epoch: epochValidator },
   returns: v.string(),
   handler: async (ctx, args) => {
-    await Stamp.pushed(ctx.db, args.epoch);
-    await Stamp.admit(ctx);
+    const row = await Stamp.row(ctx.db);
+    Stamp.pushed(row, args.epoch);
+    await Stamp.admit(ctx, row);
     return await new Uploads(ctx).bind(args.request);
   },
 });

@@ -50,7 +50,7 @@ Diverged:
     A device learns the deployment's state moved back under it, by a restore (`convex import
     --replace-all` of an earlier export) or an edit of the component's tables, from what only that
     history holds: a restored state keeps the epoch it was exported under, for an import brings the
-    `epochs` table back with the rest, and a mark drawn into the state would come back with it, so
+    `contracts` row naming it back with the rest, and a mark drawn into the state would come back with it, so
     the only marks are what the device itself read and wrote there. What it read is a feed's cursor
     `(ts, seq)`: a commit timestamp no later commit repeats, for Convex's clock moves on across a
     restore, a flip rewrites a row in place, and a row leaves the log only with its whole field. A

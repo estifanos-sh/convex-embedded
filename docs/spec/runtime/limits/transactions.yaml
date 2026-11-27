@@ -135,7 +135,9 @@ Replay:
   rule: >-
     A push call's first component call is its admit, before any record's handler runs: it pays
     once the component's load, the stamp of a push naming no epoch (the deployment's first), the
-    replica's admission row and bind (mutations/admission.yaml, Bound) and the answers the push
+    one row holding the stamp and the epoch, the replica's admission row and bind
+    (mutations/admission.yaml, Bound), a replica admitted before bound by its admission row alone,
+    and the answers the push
     asked again (mutations/admission.yaml, Asked); every settle of the call after it, a replay's or
     a refusal's, is a call of the module it loaded, so it starts free (Guarded), and reads only the
     secret, the admission row and the record's receipt again, the stamp and the bind standing in

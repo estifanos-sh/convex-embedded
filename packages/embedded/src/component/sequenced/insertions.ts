@@ -1,12 +1,21 @@
 import { hostedError } from "../../lib/error";
 import { LIMITS } from "../../lib/limits";
-import type { MutationCtx } from "../server";
+import type { Doc, Id, MutationCtx } from "../server";
 import { Lineage } from "./lineage";
 
 const claimRefused = (message: string) => hostedError("EMBEDDED_INVALID_ARGUMENT", message);
 
-/** Row lineage as a replay's inserts write it. */
+/**
+ * Row lineage as a replay's inserts write it, one a settle: each prefix's minter and each `mints`
+ * page is read once a settle, however many of its records insert under it.
+ */
 export class Insertions extends Lineage {
+  readonly #minters = new Map<string, Promise<string | null>>();
+  readonly #pages = new Map<
+    string,
+    Promise<{ id: Id<"mints"> | null; rows: Doc<"mints">["rows"] }>
+  >();
+
   constructor(protected override readonly db: MutationCtx["db"]) {
     super(db);
   }
@@ -43,26 +52,11 @@ export class Insertions extends Lineage {
       held.entries.push({ counter: parts.counter, rowId: row.id });
       pages.set(key, held);
     }
+    await Promise.all([...randoms].map(async (random) => await this.#mint(random, owner)));
     await Promise.all(
-      [...randoms].map(async (random) => {
-        const binding = await this.db
-          .query("minters")
-          .withIndex("by_prefix", (q) => q.eq("prefix", random))
-          .unique();
-        if (binding === null) await this.db.insert("minters", { prefix: random, owner });
-        else if (binding.owner !== owner)
-          throw claimRefused(`A replay claims an id under ${random}, minted by another replica.`);
-      }),
-    );
-    await Promise.all(
-      [...pages.values()].map(async ({ table, prefix, page, entries }) => {
-        const held = await this.db
-          .query("mints")
-          .withIndex("by_table_and_prefix_and_page", (q) =>
-            q.eq("table", table).eq("prefix", prefix).eq("page", page),
-          )
-          .unique();
-        const taken = new Set(held?.rows.map((entry) => entry.counter));
+      [...pages].map(async ([key, { table, prefix, page, entries }]) => {
+        const held = await this.#page(key, table, prefix, page);
+        const taken = new Set(held.rows.map((entry) => entry.counter));
         for (const entry of entries) {
           if (taken.has(entry.counter))
             throw claimRefused(
@@ -70,11 +64,50 @@ export class Insertions extends Lineage {
             );
           taken.add(entry.counter);
         }
-        if (held === null) await this.db.insert("mints", { table, prefix, page, rows: entries });
-        else await this.db.patch("mints", held._id, { rows: [...held.rows, ...entries] });
+        const rows = [...held.rows, ...entries];
+        const id =
+          held.id === null ? await this.db.insert("mints", { table, prefix, page, rows }) : held.id;
+        if (held.id !== null) await this.db.patch("mints", id, { rows });
+        this.#pages.set(key, Promise.resolve({ id, rows }));
       }),
     );
     for (const { table, id, ordinal, lineage } of rows)
       await this.db.insert("insertions", { table, rowId: id, owner, counter, ordinal, lineage });
+  }
+
+  async #mint(random: string, owner: string): Promise<void> {
+    const held =
+      this.#minters.get(random) ??
+      this.db
+        .query("minters")
+        .withIndex("by_prefix", (q) => q.eq("prefix", random))
+        .unique()
+        .then((binding) => binding?.owner ?? null);
+    this.#minters.set(random, held);
+    const bound = await held;
+    if (bound === null) {
+      this.#minters.set(random, Promise.resolve(owner));
+      await this.db.insert("minters", { prefix: random, owner });
+    } else if (bound !== owner)
+      throw claimRefused(`A replay claims an id under ${random}, minted by another replica.`);
+  }
+
+  async #page(
+    key: string,
+    table: string,
+    prefix: string,
+    page: number,
+  ): Promise<{ id: Id<"mints"> | null; rows: Doc<"mints">["rows"] }> {
+    const held =
+      this.#pages.get(key) ??
+      this.db
+        .query("mints")
+        .withIndex("by_table_and_prefix_and_page", (q) =>
+          q.eq("table", table).eq("prefix", prefix).eq("page", page),
+        )
+        .unique()
+        .then((row) => (row === null ? { id: null, rows: [] } : { id: row._id, rows: row.rows }));
+    this.#pages.set(key, held);
+    return await held;
   }
 }

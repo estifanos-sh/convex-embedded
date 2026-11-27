@@ -188,6 +188,9 @@ export default defineSchema({
     writer: v.string(),
     /** Absent signed out, and for a hosted writer, whose namespace no replica id derives. */
     identity: v.optional(v.string()),
+    /** The root its first admitted push named, which binds it (`Bound`): absent for a hosted
+     * writer, which no root owns. */
+    root: v.optional(v.string()),
     readyThrough: v.number(),
     /**
      * The author's session chain through its frame at `readyThrough`, as that record's push
@@ -215,20 +218,19 @@ export default defineSchema({
   keys: defineTable({ secret: v.bytes() }),
 
   /**
-   * One document for the state's first stamp and each reset begun (`Stamp`), the latest of which
-   * names the state's epoch by its `_id`, random to the deployment: no reset clears it, as none
-   * clears lineage or revisions, so a device holding an earlier epoch's state, or another
-   * deployment's, finds it moved.
-   */
-  epochs: defineTable({}),
-
-  /**
    * The wire contract the component's state was written under, one document (`Stamp`): while
-   * `resetting`, the reset (`Reset`) is clearing the state another contract wrote.
+   * `resetting`, the reset (`Reset`) is clearing the state another contract wrote; `wire` empty
+   * for an epoch begun before any stamp. `epoch` names the state's epoch, begun by its first stamp
+   * or the latest reset, random to the deployment: no reset clears it, as none clears lineage or
+   * revisions, so a device holding an earlier epoch's state, or another deployment's, finds it
+   * moved; `first` while no reset began one. One row, so a push's admit reads the stamp and the
+   * epoch together.
    */
   contracts: defineTable({
     wire: v.string(),
     resetting: v.boolean(),
+    epoch: v.optional(v.string()),
+    first: v.optional(v.boolean()),
   }),
 
   /**

@@ -118,11 +118,7 @@ export class Replicas {
     root: string,
     identity: string | undefined,
   ): Promise<boolean> {
-    const ancestry = new Ancestry(db);
-    if (row !== null) {
-      if (row.identity !== identity) return false;
-      return (await ancestry.filed(row.writer))?.root === root;
-    }
+    if (row !== null) return row.identity === identity && row.root === root;
     const last = await db
       .query("ancestry")
       .withIndex("by_root", (q) => q.eq("root", root))
@@ -288,8 +284,9 @@ export class Replicas {
 
   /** The state's epoch and stamp ({@link PushedLaw}), and then the secret, which a first push makes. */
   static async #stamped(ctx: MutationCtx, epoch: string | null): Promise<Uint8Array> {
-    await Stamp.pushed(ctx.db, epoch);
-    await Stamp.admit(ctx);
+    const row = await Stamp.row(ctx.db);
+    Stamp.pushed(row, epoch);
+    await Stamp.admit(ctx, row);
     return await Secret.open(ctx.db);
   }
 
@@ -370,12 +367,13 @@ export class Replicas {
       await this.db.insert("admissions", {
         writer: hex,
         ...(identity === undefined ? {} : { identity }),
+        root,
         readyThrough: held.readyThrough,
         clock: held.clock,
         ...(chain === undefined ? {} : { chain }),
         ...(retires ? { acked } : {}),
       });
-      await Ancestry.file(this.db, root, this.writer);
+      await new Ancestry(this.db).file(root, this.writer);
     } else this.#settled = this.owner.owe(this.row, held);
     if (retires) await this.scheduler.runAfter(0, RETIRE, { writer: hex, acked });
     await this.db.insert("receipts", { writer: hex, ...kept });

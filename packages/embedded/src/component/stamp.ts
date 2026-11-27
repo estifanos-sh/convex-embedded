@@ -5,6 +5,7 @@ import {
   EMBEDDED_PROTOCOL_MISMATCH,
   stateRefused,
 } from "../contract/wire";
+import { Hex } from "../lib/digest";
 import { internal } from "./_generated/api";
 import { Secret } from "./sequenced/secret";
 import type { Doc, Id, MutationCtx, QueryCtx } from "./server";
@@ -74,9 +75,14 @@ export type Standing = "current" | "resetting" | "stale";
 export class Stamp {
   constructor(private readonly db: QueryCtx["db"]) {}
 
+  /** The one `contracts` row: the stamp, the epoch, or neither before the first. */
+  static async row(this: void, db: QueryCtx["db"]): Promise<Doc<"contracts"> | null> {
+    return await db.query("contracts").first();
+  }
+
   /** The standing; a component holding no state is current under any stamp, or none. */
   async read(): Promise<Standing> {
-    const row = await this.db.query("contracts").first();
+    const row = await Stamp.row(this.db);
     if (row?.resetting === true) return "resetting";
     if (row?.wire === CURRENT_WIRE_CONTRACT_ID) return "current";
     return (await Stamp.empty(this.db)) ? "current" : "stale";
@@ -85,9 +91,8 @@ export class Stamp {
   /** The stamp and the latest epoch as one value: two reads answer it alike only when no reset or
    * rotation came between them. */
   async version(): Promise<string> {
-    const row = await this.db.query("contracts").first();
-    const epoch = await this.db.query("epochs").order("desc").first();
-    return [row?.wire ?? "", row?.resetting === true ? "resetting" : "", epoch?._id ?? ""].join(
+    const row = await Stamp.row(this.db);
+    return [row?.wire ?? "", row?.resetting === true ? "resetting" : "", row?.epoch ?? ""].join(
       "\u0000",
     );
   }
@@ -97,9 +102,12 @@ export class Stamp {
     if ((await this.read()) !== "current") throw stateRefused();
   }
 
-  /** A mutation's {@link ensure}, which stamps a component holding no state current. */
-  static async admit(this: void, ctx: MutationCtx): Promise<void> {
-    const row = await ctx.db.query("contracts").first();
+  /**
+   * A mutation's {@link ensure}, which stamps a component holding no state current; `row` the
+   * `contracts` row its transaction read already.
+   */
+  static async admit(this: void, ctx: MutationCtx, read?: Doc<"contracts"> | null): Promise<void> {
+    const row = read === undefined ? await Stamp.row(ctx.db) : read;
     if (row?.resetting !== true && row?.wire === CURRENT_WIRE_CONTRACT_ID) return;
     if (row?.resetting === true || !(await Stamp.empty(ctx.db))) throw stateRefused();
     await Stamp.#stamp(ctx, false);
@@ -107,7 +115,7 @@ export class Stamp {
 
   /** {@link Hosted}: whether the state stands to write, a reset begun or a stamp made first. */
   static async stands(this: void, ctx: MutationCtx): Promise<boolean> {
-    const row = await ctx.db.query("contracts").first();
+    const row = await Stamp.row(ctx.db);
     if (row?.resetting === true) return false;
     if (row?.wire === CURRENT_WIRE_CONTRACT_ID) return true;
     await Stamp.begin(ctx);
@@ -121,23 +129,19 @@ export class Stamp {
    * stamp.
    */
   async epoch(): Promise<{ id: string; first: boolean } | null> {
-    const latest = await this.db.query("epochs").order("desc").first();
-    if (latest === null) return null;
-    const first = await this.db.query("epochs").order("asc").first();
-    return { id: latest._id, first: first?._id === latest._id };
+    const row = await Stamp.row(this.db);
+    return row?.epoch === undefined ? null : { id: row.epoch, first: row.first === true };
   }
 
   /**
    * Refuses a push naming another epoch than the state is at ({@link Pushed}); one naming none is
    * of a store that read the state before its first stamp, which the first epoch continues and a
-   * reset ends ({@link Adopted}). Read in the transaction of the push's write, before its stamp.
+   * reset ends ({@link Adopted}). Read in the transaction of the push's write, before its stamp:
+   * `row` is the `contracts` row it read.
    */
-  static async pushed(this: void, db: QueryCtx["db"], epoch: string | null): Promise<void> {
-    const latest = await db.query("epochs").order("desc").first();
+  static pushed(this: void, row: Doc<"contracts"> | null, epoch: string | null): void {
     const refused =
-      epoch === null
-        ? latest !== null && (await db.query("epochs").order("asc").first())?._id !== latest._id
-        : epoch !== latest?._id;
+      epoch === null ? row?.epoch !== undefined && row.first !== true : epoch !== row?.epoch;
     if (refused)
       throw new ConvexError({
         code: EMBEDDED_PROTOCOL_MISMATCH,
@@ -156,7 +160,7 @@ export class Stamp {
     if (standing === "resetting") return;
     await Stamp.#stamp(ctx, standing === "stale");
     if (standing !== "stale") return;
-    await ctx.db.insert("epochs", {});
+    await Stamp.next(ctx);
     await Stamp.start(ctx);
   }
 
@@ -167,7 +171,7 @@ export class Stamp {
 
   /** {@link Job}: the next slice, which resumes at `resume`, or where a reset begins. */
   static async start(this: void, ctx: MutationCtx, resume?: Resume): Promise<void> {
-    const row = await ctx.db.query("contracts").first();
+    const row = await Stamp.row(ctx.db);
     if (row === null) return;
     const held = await ctx.db.query("slices").first();
     const slice = (held?.stamp === row._id ? held.slice : 0) + 1;
@@ -191,7 +195,7 @@ export class Stamp {
    * canceled, or is gone. A query reading it is run again when that slice's state moves.
    */
   static async stalled(this: void, db: QueryCtx["db"]): Promise<boolean> {
-    const row = await db.query("contracts").first();
+    const row = await Stamp.row(db);
     if (row === null || !row.resetting) return false;
     const progress = await Stamp.progress(db, row._id);
     const job = progress === null ? null : await db.system.get(progress.job);
@@ -211,13 +215,35 @@ export class Stamp {
    */
   static async #stamp(this: void, ctx: MutationCtx, resetting: boolean): Promise<void> {
     await Secret.open(ctx.db);
-    if (!resetting && (await ctx.db.query("epochs").first()) === null)
-      await ctx.db.insert("epochs", {});
-    const row = await ctx.db.query("contracts").first();
-    if (row?.wire === CURRENT_WIRE_CONTRACT_ID && row.resetting === resetting) return;
-    const stamp = { wire: CURRENT_WIRE_CONTRACT_ID, resetting };
+    const row = await Stamp.row(ctx.db);
+    const begins = !resetting && row?.epoch === undefined;
+    if (row?.wire === CURRENT_WIRE_CONTRACT_ID && row.resetting === resetting && !begins) return;
+    const stamp = {
+      wire: CURRENT_WIRE_CONTRACT_ID,
+      resetting,
+      ...(begins ? Stamp.#begun(row) : {}),
+    };
     if (row === null) await ctx.db.insert("contracts", stamp);
-    else await ctx.db.replace("contracts", row._id, stamp);
+    else await ctx.db.patch("contracts", row._id, stamp);
+  }
+
+  /**
+   * Begins the state's next epoch on the `contracts` row, a row naming no stamp yet where none is
+   * held ({@link Epoch}).
+   */
+  static async next(this: void, ctx: MutationCtx): Promise<void> {
+    const row = await Stamp.row(ctx.db);
+    const begun = Stamp.#begun(row);
+    if (row === null) await ctx.db.insert("contracts", { wire: "", resetting: false, ...begun });
+    else await ctx.db.patch("contracts", row._id, begun);
+  }
+
+  /** {@link Epoch}: an id drawn at random, the first while the row names none before it. */
+  static #begun(this: void, row: Doc<"contracts"> | null): { epoch: string; first: boolean } {
+    return {
+      epoch: Hex.encode(crypto.getRandomValues(new Uint8Array(16))),
+      first: row?.epoch === undefined,
+    };
   }
 
   /** {@link Sealed} */

@@ -55,7 +55,7 @@ export const rotate = internalMutation({
   args: {},
   returns: v.null(),
   handler: async (ctx) => {
-    await ctx.db.insert("epochs", {});
+    await Stamp.next(ctx);
     await Secret.rotate(ctx.db);
     return null;
   },

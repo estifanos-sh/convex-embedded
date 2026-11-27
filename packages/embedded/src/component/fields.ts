@@ -514,13 +514,13 @@ const logged = async (
   ctx: MutationCtx,
   args: Infer<typeof pushedValidator>,
   tails: Map<string, Tail>,
-  { replicas, from }: { replicas: Replicas; from: number },
+  { replicas, from, insertions }: { replicas: Replicas; from: number; insertions: Insertions },
   spent: Spent,
 ): Promise<Infer<typeof loggedAnswerValidator>> => {
   const counter = args.envelope.mutationId;
   if (replicas.answer() !== undefined) throw Replicas.unadmitted(counter);
   const dot = counter + 1;
-  await new Insertions(ctx.db).insert(args.inserted, counter, args.root);
+  await insertions.insert(args.inserted, counter, args.root);
   const snapshot = ctx.meta.getSnapshotTs();
   const now = stamp(snapshot);
   const writing = new Writing(ctx.db, snapshot);
@@ -737,11 +737,14 @@ export const push = mutation({
     const snapshot = ctx.meta.getSnapshotTs();
     const tails = await Writing.handed(ctx.db, snapshot, handed);
     const admissions = new Admissions(ctx);
+    const insertions = new Insertions(ctx.db);
     for (const record of records) {
       const admitting = spent.now();
       const replicas = await admissions.next(record);
       spent.add("admission", admitting);
-      out.push(await logged(ctx, record, tails, { replicas, from: admissions.from }, spent));
+      out.push(
+        await logged(ctx, record, tails, { replicas, from: admissions.from, insertions }, spent),
+      );
     }
     const closing = spent.now();
     await admissions.close();
