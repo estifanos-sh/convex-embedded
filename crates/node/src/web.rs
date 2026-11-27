@@ -217,8 +217,8 @@ pub unsafe extern "C" fn core_call(
 ///
 /// # Safety
 ///
-/// `inputs` must be null or a block `binding_alloc` returned whose first `len` bytes the host
-/// wrote, kept by the host through the call.
+/// `inputs` must be null or a block `binding_alloc` or `binding_realloc` returned whose first `len`
+/// bytes the host wrote, kept by the host through the call.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn core_exchange(
     handle: u32,

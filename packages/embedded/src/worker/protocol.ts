@@ -18,6 +18,7 @@ import type { RunnerPath } from "../client/runner";
 import type { WatchPatch } from "../client/patch";
 import type { Span } from "../client/trace";
 import type { Transition } from "../../../../docs/spec/queries/watches.yaml";
+import type { Receipt } from "../../../../docs/spec/runtime/tabs.yaml";
 
 /** One leader's term: its fence and the worker that holds it, which leads at most once. */
 export interface Term {
@@ -84,8 +85,12 @@ export type ProgramImage = Pick<Program, "icu" | "module">;
  * What the page sends the worker. A port method crosses as one `call` under its own path; the
  * rest is what a call cannot say: the worker's opening and closing, a watch subscription, whether
  * the page observes spans, the device's network hint, and the answer to an auth token request.
+ * Any of them carries `acknowledged`, the mutations whose answers the page took from this worker
+ * since it last posted to it, whose receipts go before the frame runs ({@link Receipt}).
  */
-export type WorkerRequest =
+export type WorkerRequest = Asked & { acknowledged?: string[] };
+
+type Asked =
   | InitRequest
   | { args: unknown[]; id: number; op: "call"; path: RunnerPath }
   | {
@@ -97,7 +102,6 @@ export type WorkerRequest =
     }
   | { id: number; op: "watch.close"; watchId: number }
   | { id: number; op: "observe"; spans: boolean }
-  | { id: number; mutationIds: string[]; op: "ack" }
   /** `client` names an ended client whose lock the page holds, none of its frames left. */
   | { client?: string; id: number; mutationIds: string[]; op: "keep" }
   | { id: number; online: boolean; op: "network" }

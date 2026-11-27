@@ -566,7 +566,7 @@ export class WorkerRunner extends PortRunner<Link> {
     const link = this.link;
     if (link !== undefined) {
       link.departed = true;
-      link.worker.postMessage({ id: this.nextId++, op: "depart" });
+      this.deliver(link, { id: this.nextId++, op: "depart" });
     }
     this.terminate(
       new EmbeddedError("EMBEDDED_RUNTIME", "ConvexEmbeddedClient worker was suspended."),

@@ -34,7 +34,7 @@ import {
   type Message,
 } from "./protocol";
 import { Once } from "../../lib/once";
-import type { Leave } from "../../../../../docs/spec/runtime/tabs.yaml";
+import type { Leave, Receipt } from "../../../../../docs/spec/runtime/tabs.yaml";
 
 export interface WorkerGlobalLike {
   close?: () => void;
@@ -210,12 +210,14 @@ export class Coordinator {
   handle(request: WorkerRequest): void {
     switch (request.op) {
       case "close":
+        this.acknowledge(request.acknowledged);
         // A teardown under way answers it with its own outcome: it reads the id and closes the
         // worker in one task, so a close handled here is always one it has yet to answer.
         this.closeRequestId = request.id;
         void this.shutdown();
         return;
       case "owner":
+        this.acknowledge(request.acknowledged);
         if (request.compiling === true) this.compiling = true;
         void this.promote().then(
           () => this.post({ id: request.id, op: "result" }),
@@ -233,9 +235,8 @@ export class Coordinator {
       case "program":
         return this.program.resolve(request.program);
       case "depart":
+        this.acknowledge(request.acknowledged);
         return this.depart();
-      case "ack":
-        return this.acknowledge(request.mutationIds);
       case "keep":
         return this.keep(request.mutationIds, request.client);
     }
@@ -340,7 +341,12 @@ export class Coordinator {
       this.held = response.runner === this.workerId;
   }
 
-  private acknowledge(mutationIds: string[]): void {
+  /**
+   * {@link Receipt}: what a frame this worker answers itself acknowledges; the leader's runner
+   * reads the rest from the frame it runs.
+   */
+  private acknowledge(mutationIds: string[] | undefined): void {
+    if (mutationIds === undefined) return;
     if (this.state.kind === "leader") this.state.leader.acknowledge(this.workerId, mutationIds);
     else if (this.state.kind === "follower" || this.state.kind === "attaching")
       this.inbox?.send({

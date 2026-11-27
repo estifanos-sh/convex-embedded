@@ -3,8 +3,8 @@
  * page with `n` watches open makes one mutation, whose turn of the core answers every watch,
  * settles the call and takes it, in the order the core's performer tells them (the watches'
  * answers, then the call's answer, then `taken`). Counted are the frames each way, each a
- * structured clone, from the call to the page's acknowledgement; the floor is one each way and
- * the acknowledgement ({@link Receipt}), whatever `n`.
+ * structured clone, from the call until nothing is in flight; the floor is one each way whatever
+ * `n`, the page's acknowledgement riding its next frame to the worker ({@link Receipt}).
  */
 import { makeFunctionReference } from "convex/server";
 
@@ -70,7 +70,7 @@ class Page extends PortRunner {
       port: {
         postMessage: (request) => {
           this.count(`page->worker ${request.op}`);
-          if (request.op !== "ack") this.into(structuredClone(request));
+          this.into(structuredClone(request));
         },
       },
     } satisfies Link;
@@ -155,7 +155,7 @@ export class PostCost {
     const [small, large] = [await PostCost.measure(n), await PostCost.measure(10 * n)];
     const lines: string[] = [];
     const total = (counts: Counts) => [...counts.values()].reduce((sum, at) => sum + at, 0);
-    const [at, atM, most] = [total(small), total(large), 3];
+    const [at, atM, most] = [total(small), total(large), 2];
     const pass = at <= most && atM <= most;
     lines.push(
       `gate ${JSON.stringify({ item: "B7", gate: "mutation messages (TS)", unit: "messages a mutation, both ways", n, m: 10 * n, at, atM, bound: `<= ${most}`, pass })}`,

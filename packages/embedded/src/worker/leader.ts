@@ -24,7 +24,7 @@ import type { Message } from "../browser/coordinator/protocol";
 import { Once } from "../lib/once";
 import type { Transition } from "../lib/transition";
 import type { Logs } from "../../../../docs/spec/sync/hosted.yaml";
-import type { Superseded } from "../../../../docs/spec/runtime/tabs.yaml";
+import type { Receipt, Superseded } from "../../../../docs/spec/runtime/tabs.yaml";
 
 /** One page's runner as the leader serves it: the local page's, or a follower's over its peer. */
 export interface RunnerState {
@@ -258,6 +258,7 @@ export class Leader {
    * transition is posted as it settles.
    */
   private run(runner: RunnerState, request: WorkerRequest): void {
+    if (request.acknowledged !== undefined) this.took(runner, request.acknowledged);
     let posted = false;
     const settle = (outcome: Outcome, transition?: Transition) => {
       if (posted) return;
@@ -308,7 +309,6 @@ export class Leader {
         case "close":
           this.disconnect(runner);
           return Promise.resolve(undefined);
-        case "ack":
         case "keep":
         case "depart":
         case "init":
@@ -455,10 +455,14 @@ export class Leader {
     if (!this.runtime.abandoned) this.runtime.store.scope.ended(client);
   }
 
+  /** {@link Receipt}: the page of `worker` took these mutations' answers, so their receipts go. */
   acknowledge(worker: string, mutationIds: readonly string[]): void {
     const runner = this.runners.get(worker);
-    if (runner !== undefined && !this.runtime.abandoned)
-      this.runtime.store.scope.ack(runner.client, mutationIds);
+    if (runner !== undefined) this.took(runner, mutationIds);
+  }
+
+  private took(runner: RunnerState, mutationIds: readonly string[]): void {
+    if (!this.runtime.abandoned) this.runtime.store.scope.ack(runner.client, mutationIds);
   }
 
   /**

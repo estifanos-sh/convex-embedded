@@ -51,6 +51,11 @@ export interface Port {
 
 /** One worker generation as the page holds it: its port, its runner id, and its open. */
 export interface Link {
+  /**
+   * {@link Receipt}: the mutations whose answers the page took from this worker and has yet to
+   * tell it of, which the page's next frame to it carries.
+   */
+  acknowledged?: string[];
   /** What ended the generation, once it is disposed. */
   ended?: Error;
   /** Its init is posted: a frame posted from now runs behind it. */
@@ -401,7 +406,7 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
     pending.posted = true;
     if (pending.mutationId !== undefined) this.untaken.add(pending);
     try {
-      pending.link?.port.postMessage(pending.request);
+      if (pending.link !== undefined) this.deliver(pending.link, pending.request);
     } catch (error) {
       this.forget(pending);
       pending.reject(error);
@@ -628,24 +633,27 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
   protected leased(_link: L): void {}
 
   /**
-   * Lands what the worker posted, a transition's frames in their order, and acknowledges in one
-   * message every mutation they decided ({@link Receipt}).
+   * Posts `request` to `link`'s worker carrying the mutations the page acknowledges to it
+   * ({@link Receipt}): no frame of its own tells the worker of an answer taken.
    */
-  protected receive(link: L, message: WorkerResponse): void {
-    const acknowledged: string[] = [];
-    this.read(link, message, acknowledged);
-    if (acknowledged.length > 0)
-      link.port.postMessage({ id: this.nextId++, mutationIds: acknowledged, op: "ack" });
+  protected deliver(link: Link, request: WorkerRequest): void {
+    const { acknowledged } = link;
+    link.acknowledged = undefined;
+    link.port.postMessage(acknowledged === undefined ? request : { ...request, acknowledged });
   }
 
-  private read(link: L, message: WorkerResponse, acknowledged: string[]): void {
+  /**
+   * Lands what the worker posted, a transition's frames in their order; each mutation they decided
+   * is acknowledged by the page's next frame to that worker ({@link Receipt}).
+   */
+  protected receive(link: L, message: WorkerResponse): void {
     switch (message.op) {
       case "frames":
-        for (const frame of message.frames) this.read(link, frame, acknowledged);
+        for (const frame of message.frames) this.receive(link, frame);
         return;
       case "result": {
         const decided = this.settle(link, message.id, message.error, message.result);
-        if (decided !== undefined && this.acknowledges) acknowledged.push(decided);
+        if (decided !== undefined && this.acknowledges) (link.acknowledged ??= []).push(decided);
         return;
       }
       case "landed":
@@ -728,7 +736,9 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
     return mutationIds;
   }
 
+  /** A `keep` names every receipt that stays, so it acknowledges whatever answers the page took. */
   private sweep(link: L): void {
+    link.acknowledged = undefined;
     link.port.postMessage({ id: this.nextId++, mutationIds: this.awaited(), op: "keep" });
   }
 
@@ -809,7 +819,7 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
   private answerAuth(link: L, request: Extract<WorkerResponse, { op: "auth" }>): void {
     const { authRequestId, forceRefreshToken } = request;
     const answer = (frame: Frame) =>
-      link.port.postMessage({
+      this.deliver(link, {
         ...frame,
         id: this.nextId++,
       } satisfies WorkerRequest);

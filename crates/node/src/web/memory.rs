@@ -17,19 +17,46 @@ pub extern "C" fn binding_alloc(len: usize) -> *mut u8 {
     Box::into_raw(Box::<[u8]>::new_uninit_slice(len)).cast::<u8>()
 }
 
-/// Frees a block [`binding_alloc`] returned that no call took: a host's room for a core's inputs,
-/// which each exchange borrows ([`borrowed`]).
+/// Grows a block [`binding_alloc`] or this returned, `len` bytes long, to `new_len` bytes, its
+/// first `len` kept: the allocator extends it where it lies when the space past it is free (the
+/// heap's top in linear memory), so it is neither copied nor held beside its successor, and
+/// linear memory, never given back, grows by the difference alone. The block answered is
+/// `new_len` bytes long, freed or grown again at that length.
 ///
 /// # Safety
 ///
-/// `block` and `len` must name a block `binding_alloc` returned, never handed to a call that takes
-/// it, freed once.
+/// `block` must be null or a block `binding_alloc` or this returned, `len` bytes long, never
+/// handed to a call that takes it, not used again; `new_len` must exceed `len`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn binding_realloc(block: *mut u8, len: usize, new_len: usize) -> *mut u8 {
+    if block.is_null() || len == 0 {
+        return binding_alloc(new_len);
+    }
+    // SAFETY: a `Box<[u8]>` of `len` bytes lives at `block`, so its layout, size `len` and
+    // alignment 1, is valid.
+    let layout = unsafe { std::alloc::Layout::from_size_align_unchecked(len, 1) };
+    // SAFETY: the global allocator allocated `block` at `layout`, and `new_len` exceeds `len`, so
+    // it is nonzero and, the host's length in linear memory, within `isize`.
+    let grown = unsafe { std::alloc::realloc(block, layout, new_len) };
+    if grown.is_null() {
+        std::alloc::handle_alloc_error(layout);
+    }
+    grown
+}
+
+/// Frees a block [`binding_alloc`] or [`binding_realloc`] returned that no call took: a host's room
+/// for a core's inputs, which each exchange borrows ([`borrowed`]).
+///
+/// # Safety
+///
+/// `block` and `len` must name a block `binding_alloc` or `binding_realloc` returned, never handed
+/// to a call that takes it, freed once.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn binding_free(block: *mut u8, len: usize) {
     if block.is_null() {
         return;
     }
-    // SAFETY: the block was leaked by `binding_alloc` at exactly this length; its bytes are never
+    // SAFETY: the block was leaked at exactly this length; its bytes are never
     // read, so whether the host wrote them does not matter to the drop.
     drop(unsafe {
         Box::from_raw(std::ptr::slice_from_raw_parts_mut(
@@ -86,8 +113,8 @@ pub(crate) unsafe fn request(request: *mut u8, len: usize) -> Box<[u8]> {
 ///
 /// # Safety
 ///
-/// `block` must be null or a block `binding_alloc` returned, holding at least `len` bytes the host
-/// wrote, which it neither frees nor writes until the call returns.
+/// `block` must be null or a block `binding_alloc` or `binding_realloc` returned, holding at least
+/// `len` bytes the host wrote, which it neither frees nor writes until the call returns.
 pub(crate) unsafe fn borrowed<'a>(block: *const u8, len: usize) -> &'a [u8] {
     if block.is_null() {
         return &[];

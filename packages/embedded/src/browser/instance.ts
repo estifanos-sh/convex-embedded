@@ -21,6 +21,7 @@ interface Exports {
   pack_verifier_finish: Export;
   binding_alloc: Export;
   binding_free: Export;
+  binding_realloc: Export;
   binding_release: Export;
 }
 
@@ -84,6 +85,7 @@ export class WasmInstance {
         pack_verifier_finish: bind("pack_verifier_finish"),
         binding_alloc: bind("binding_alloc"),
         binding_free: bind("binding_free"),
+        binding_realloc: bind("binding_realloc"),
         binding_release: bind("binding_release"),
       };
     };

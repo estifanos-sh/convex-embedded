@@ -62,14 +62,16 @@ Receipt:
     again, and a staged key outlives no receipt of a call still unanswered. A
     device run that threw is Convex's too: it committed nothing and keeps no answer, so a replay
     runs it again. A receipt goes only by an event, and never while its call is staged
-    (storage/stage.yaml, Staged): the page takes the answer from its current worker, removes its
-    key and acknowledges it; the page, told its worker attached to a term, names every mutation
-    it awaits or left staged and the rest of its receipts go, all it posts later running behind
-    that frame (`keep`), so an acknowledgement a dead leader never handed its store goes at the
-    next attach and a client's receipts stay what it awaits, in flight answers aside; or a page
-    holding the client's lock once its page ended names what the stage still holds of it
-    (Carried). A new term attends every client a receipt names.
-  from: [principles.NoLoss, principles.Convex]
+    (storage/stage.yaml, Staged): the page takes the answer from its current worker, removes its key
+    and acknowledges it with its next frame to that worker, a call, a watch's open or close, a
+    `keep` or its end, never a frame of its own, so a quiet page's few receipts wait for that frame
+    as the rest wait for the next attach, with no timer; the page, told its worker attached to a
+    term, names every mutation it awaits or left staged and the rest of its receipts go, all it
+    posts later running behind that frame (`keep`), so an acknowledgement a dead leader never handed
+    its store goes at the next attach and a client's receipts stay what it awaits, in flight answers
+    aside; or a page holding the client's lock once its page ended names what the stage still holds
+    of it (Carried). A new term attends every client a receipt names.
+  from: [principles.NoLoss, principles.Convex, principles.Events]
   checked: [failover, reload, carried]
 
 Suspended:
