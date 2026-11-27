@@ -477,6 +477,7 @@ pub(super) struct Released {
     pub(super) checks: u64,
     pub(super) diverged: u64,
     pub(super) entries_apart: u64,
+    pub(super) decoded: u64,
 }
 
 /// Holds `containers`' view to a fold of every pending record again over the head, and its
@@ -525,8 +526,12 @@ pub(super) fn land(
             Some(Rank::new(PRINCIPAL, stamp, writer, counter))
         })
         .collect();
+    let answered = hosted.answered;
     let heads = hosted.framed(&records, &ranks)?;
-    let mut released = Released::default();
+    let mut released = Released {
+        decoded: (hosted.answered - answered) * peers.len() as u64,
+        ..Released::default()
+    };
     for (me, member) in peers.iter_mut().enumerate() {
         let me = u32::try_from(me).map_err(|_| "member")?;
         let containers = member.containers()?;

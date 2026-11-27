@@ -455,6 +455,7 @@ impl Session {
             ("checks", released.checks),
             ("diverged", released.diverged),
             ("entriesApart", released.entries_apart),
+            ("decoded", released.decoded),
         ] {
             cost.insert(name.to_owned(), json!(count));
         }

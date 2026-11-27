@@ -953,6 +953,7 @@ const heldCosts = [
   ["chunks/landed", "chunks", "landings", 1],
   ["walked/chunk", "walked", "chunks", 2],
   ["sharing/read", "sharing", "reads", 1],
+  ["decoded bytes/landed", "decoded", "landings", 1],
   ["folds/landed", "records", "landings", 1],
   ["rebuilt/landed", "rebuilt", "landings", 1],
   ["tightened/landed", "tightened", "landings", 1],

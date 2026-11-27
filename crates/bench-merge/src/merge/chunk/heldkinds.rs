@@ -10,8 +10,11 @@ use remote::held::{
     Admission, Answer, Chunks, Fields, Held, Page, Shape, Status, Transition, Verdict, Version,
 };
 use sequence::Kind;
+use sequence::chunk::codec::Chunk;
 use sequence::chunk::fold::{Bound, Content, Edited, Fold};
+use sequence::chunk::items::Ids;
 use sequence::chunk::key::Inc;
+use sequence::chunk::keyed::Slots;
 use sequence::chunk::rank::Rank;
 use serde_json::{Value, json};
 use storage::held::{Containers, Doc, Docs, Dot, Field, Head, Mutation};
@@ -45,6 +48,9 @@ pub(super) struct Hosted {
     next: Inc,
     version: u32,
     pub(super) rekeys: usize,
+    /// The bytes of every chunk, ids and slots document the deployment answered, which a device
+    /// decodes from the answer (`remote/src/held.rs`, `land`).
+    pub(super) answered: u64,
 }
 
 impl Hosted {
@@ -72,6 +78,7 @@ impl Hosted {
             next,
             version: 0,
             rekeys: 0,
+            answered: 0,
         }
     }
 
@@ -174,18 +181,40 @@ impl Hosted {
             docs.router = folded.router.clone();
             docs.index = folded.index.clone();
             docs.directory = folded.directory.clone();
-            heads.push((
-                address.clone(),
-                Head {
-                    router: folded.router,
-                    chunks: folded.chunks,
-                    ids: folded.ids,
-                    slots: folded.slots,
-                    index: folded.index,
-                    directory: folded.directory,
-                    maps: folded.maps,
-                },
-            ));
+            let mut head = Head {
+                router: folded.router,
+                chunks: Vec::with_capacity(folded.chunks.len()),
+                ids: Vec::with_capacity(folded.ids.len()),
+                slots: Vec::with_capacity(folded.slots.len()),
+                index: folded.index,
+                directory: folded.directory,
+                maps: folded.maps,
+            };
+            for chunk in &folded.chunks {
+                let bytes = chunk.encode().map_err(|e| e.to_string())?;
+                self.answered += bytes.len() as u64;
+                head.chunks.push(
+                    if matches!(content, Content::List | Content::Tree) {
+                        Chunk::decode_list(&bytes, chunk.inc)
+                    } else {
+                        Chunk::decode(&bytes, chunk.inc)
+                    }
+                    .map_err(|e| e.to_string())?,
+                );
+            }
+            for ids in &folded.ids {
+                let bytes = ids.encode().map_err(|e| e.to_string())?;
+                self.answered += bytes.len() as u64;
+                head.ids
+                    .push(Ids::decode(&bytes, ids.number).map_err(|e| e.to_string())?);
+            }
+            for slots in &folded.slots {
+                let bytes = slots.encode();
+                self.answered += bytes.len() as u64;
+                head.slots
+                    .push(Slots::decode(&bytes, slots.number).map_err(|e| e.to_string())?);
+            }
+            heads.push((address.clone(), head));
         }
         Ok(heads)
     }
