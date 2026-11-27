@@ -14,7 +14,7 @@ import {
   queryGeneric,
 } from "convex/server";
 
-import schema from "./schema";
+import type schema from "./schema";
 
 export type DataModel = DataModelFromSchemaDefinition<typeof schema>;
 export type QueryCtx = GenericQueryCtx<DataModel>;

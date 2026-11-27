@@ -61,7 +61,7 @@ import { SealedArgs } from "./sealed";
 import { Settle } from "./settle";
 import { Schema } from "../sequence/schema";
 import { entryOf, Folds, valueOf, type Wake } from "./folds";
-import { Heads } from "./heads";
+import { HeldKind } from "./held";
 import { Values } from "../sequence/values";
 import { Transport } from "./transport";
 import type { Marks } from "./marks";
@@ -268,12 +268,12 @@ export class Mutation {
       await run.close();
       const bump = run.capture.fenced();
       const logged = writes.filter(
-        ({ inserted, kind }) => !inserted && Heads.decode(kind) === undefined,
+        ({ inserted, kind }) => !inserted && HeldKind.decode(kind) === undefined,
       );
       const renders: { table: string; rowId: string; field: string; value: unknown }[] = [];
       const wakes = new Map<string, Wake>();
       for (const { table, rowId, field, ref, value, inserted, kind: declared } of writes) {
-        const kind = Heads.decode(declared);
+        const kind = HeldKind.decode(declared);
         if (inserted || kind === undefined) continue;
         const row = await run.capture.base(table, rowId);
         const entry = entryOf(row, field);

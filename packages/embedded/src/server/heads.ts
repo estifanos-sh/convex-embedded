@@ -25,10 +25,11 @@ import type { Refused } from "../component/sequenced/answers";
 import type { HeldAnswer, HeldCall, HeldField, Pushed } from "./batch";
 import type { Landed } from "./batch";
 import { type Checked, Folds, type Place, type Wake } from "./folds";
+import { HeldKind } from "./held";
 import { Transport } from "./transport";
 import type { Installation } from "./installation";
 import type { Applied, Behind, Holding, Unlanded } from "../../../../docs/spec/fields/log.yaml";
-import type { Holds, Turn } from "../../../../docs/spec/fields/merge.yaml";
+import type { Turn } from "../../../../docs/spec/fields/merge.yaml";
 import type { Commands } from "../../../../docs/spec/fields/kinds.yaml";
 
 type Ctx = GenericMutationCtx<GenericDataModel>;
@@ -82,29 +83,6 @@ interface Held {
 const stored = (bytes: Uint8Array): ArrayBuffer => new Uint8Array(bytes).buffer;
 
 export class Heads {
-  /** Whether a device holds a field of `kind` as chunks ({@link Holds}). */
-  static #holds(this: void, kind: Kind): boolean {
-    return kind.kind !== "cell" && kind.kind !== "value" && Heads.#keyed(kind);
-  }
-
-  /** Whether the held store takes every container of `kind`: a list's or a tree's item a plain
-   * value or an object of plain fields, a map's fields cells, values or such kinds, and no rich
-   * text. */
-  static #keyed(this: void, kind: Kind): boolean {
-    switch (kind.kind) {
-      case "rich":
-        return false;
-      case "list":
-      case "tree":
-        return (
-          kind.item.kind === "value" || (kind.item.kind === "map" && kind.item.fields.length === 0)
-        );
-      case "map":
-        return kind.fields.every(([, inner]) => Heads.#keyed(inner));
-      default:
-        return true;
-    }
-  }
   readonly #fields = new Map<string, Held>();
   /** Each record's rows of a field, decoded once, by field and record counter. */
   readonly #edits = new Map<string, Edited[]>();
@@ -138,11 +116,6 @@ export class Heads {
 
   static #key(this: void, field: string, counter: number): string {
     return `${field}\u0000${counter}`;
-  }
-
-  /** `kind` when the device holds a field of it as chunks. */
-  static decode(this: void, kind: Kind | undefined): Kind | undefined {
-    return kind !== undefined && Heads.#holds(kind) ? kind : undefined;
   }
 
   async #further(): Promise<Further> {
@@ -314,7 +287,7 @@ export class Heads {
     if (commands > LIMITS.recordCommands)
       return await this.#refuse(record, touched, "EMBEDDED_INADMISSIBLE", "commands");
     for (const held of record.held ?? []) {
-      const kind = Heads.decode(this.installation.kinds.get(held.table)?.get(held.name));
+      const kind = HeldKind.decode(this.installation.kinds.get(held.table)?.get(held.name));
       const edits = this.#edits.get(Heads.#key(held.field, held.counter));
       if (kind === undefined || edits === undefined)
         return await this.#refuse(record, touched, "EMBEDDED_INVARIANT", "unheld");

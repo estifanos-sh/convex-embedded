@@ -29,7 +29,7 @@ import type { Usage } from "../lib/limit";
 import { fieldValue } from "../schema/field";
 import { bounded } from "./capture";
 import { Folds } from "./folds";
-import { Heads } from "./heads";
+import { HeldKind } from "./held";
 import { Installation } from "./installation";
 import { Serialized } from "./serialized";
 import { Lineages } from "./lineage";
@@ -413,7 +413,7 @@ export class Settle {
     const lineages = new Lineages(ctx, installation);
     const declared = fields.filter(({ table, field }) => {
       const kind = installation.kinds.get(table)?.get(field);
-      const held = Heads.decode(kind) !== undefined;
+      const held = HeldKind.decode(kind) !== undefined;
       Transport.why("open", `${table}.${field}`, kind?.kind ?? "none", held ? "held" : "logged");
       return kind !== undefined && !held;
     });

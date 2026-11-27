@@ -19,7 +19,7 @@ import { listedValidator } from "../component/listed";
 import { hostedError } from "../lib/error";
 import { runtimeRequestValidator, startedValidator } from "./batch";
 import { entryOf, placeArgs, valueOf } from "./folds";
-import { Heads } from "./heads";
+import { HeldKind } from "./held";
 import type { Installation } from "./installation";
 import {
   Page,
@@ -266,7 +266,7 @@ export class Pull {
     args: Extract<Infer<typeof pullRequestValidator>, { kind: "chunks" }>,
   ): Promise<Infer<typeof pullReturnsValidator>> {
     const { table, rowId, name, field } = args;
-    const kind = Heads.decode(this.installation.kinds.get(table)?.get(name));
+    const kind = HeldKind.decode(this.installation.kinds.get(table)?.get(name));
     if (kind === undefined)
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", `${table}.${name} is not held as chunks`);
     if (Lineage.ref(table, rowId, name) !== field)
