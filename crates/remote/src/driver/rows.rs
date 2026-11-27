@@ -331,7 +331,7 @@ impl HeldPage {
         if let Some(seam) = page.seam.take() {
             self.seam = Some(seam);
         }
-        let mut prints: Vec<_> = if let Some(prints) = &page.prints {
+        let mut prints: Arc<[storage::RemotePrint]> = if let Some(prints) = &page.prints {
             prints
                 .as_chunks::<8>()
                 .0
@@ -371,9 +371,18 @@ impl HeldPage {
                 })
                 .collect()
         };
-        prints.sort_unstable_by_key(|print| print.print);
-        prints.dedup_by_key(|print| print.print);
-        self.prints = prints.into();
+        if let Some(held) = Arc::get_mut(&mut prints) {
+            held.sort_unstable_by_key(|print| print.print);
+        }
+        if prints
+            .windows(2)
+            .any(|pair| matches!(pair, [before, after] if before.print == after.print))
+        {
+            let mut unique = prints.to_vec();
+            unique.dedup_by_key(|print| print.print);
+            prints = unique.into();
+        }
+        self.prints = prints;
         self.owed = false;
         self.again = None;
         match page.result.take() {
@@ -775,6 +784,8 @@ impl RowsLane {
     /// Whether the latest answer of `page_id`'s watch prints `lines`
     /// (docs/spec/sync/hosted.yaml, Printed).
     pub(crate) fn prints(&mut self, page_id: &str, base: &SyncClient, lines: &[String]) -> bool {
+        #[cfg(feature = "counters")]
+        let _prints = storage::Phase::enter("rows: prints");
         let held = self.pages.get(page_id);
         let Some(watch) = self.watches.get_mut(page_id) else {
             return true;
@@ -3698,6 +3709,8 @@ impl RowsLane {
         page_id: &str,
         subscriber_id: SubscriberId,
     ) -> RemoteResult<Option<RemoteResult<Spanned>>> {
+        #[cfg(feature = "counters")]
+        let _fetched = storage::Phase::enter("rows: fetched");
         match session.base.latest_results().get(&subscriber_id) {
             Some(FunctionResult::Value(_)) => {}
             Some(result) => {
@@ -4012,6 +4025,8 @@ impl RowsLane {
         answers: Vec<(PageAnswer, HeldPage)>,
         split: Option<&str>,
     ) -> RemoteResult<RemoteTick> {
+        #[cfg(feature = "counters")]
+        let _apply = storage::Phase::enter("rows: apply");
         let mut tick = RemoteTick::default();
         let mut pages = Vec::with_capacity(answers.len());
         for (answer, mut held) in answers {

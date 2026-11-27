@@ -9,13 +9,15 @@
 //! costs the search and one step, however often the key was rewritten. Range deletions are kept
 //! beside it, in the engine's version (`Ranged`).
 //!
-//! Nodes, links, keys and versions with their values lie in an arena of 32-bit word chunks that
-//! are made once and never move, every word an atomic and every address one word, as Pebble's
-//! `arenaskl` offsets are. The writer fills a record's words with relaxed stores and publishes it
-//! by a release store of the link or chain head that reaches it; a reader's acquire load of that
-//! word sees everything written before. So nothing here is `unsafe`, and a key costs its bytes
-//! rounded up to words and three words beside its links, about one and a third, and a version
-//! its value so rounded and four words.
+//! Nodes, links, keys and versions lie in an arena of 32-bit word chunks that are made once and
+//! never move, every word an atomic and every address one word, as Pebble's `arenaskl` offsets
+//! are. The writer fills a record's words with relaxed stores and publishes it by a release store
+//! of the link or chain head that reaches it; a reader's acquire load of that word sees
+//! everything written before. A version's value is the commit's own buffer, moved into a slot set
+//! once before the version is published, so a write copies no value and a read borrows it for as
+//! long as it holds the memtable. So nothing here is `unsafe`, and a key costs its bytes rounded
+//! up to words and three words beside its links, about one and a third, and a version five words
+//! and its value's slot.
 //!
 //! Each node also links back to the node before it at the bottom level, so a descending walk
 //! steps by one link as an ascending one does. The writer sets a node's back link before linking
@@ -52,15 +54,20 @@ const NODE_BACK: usize = 2;
 const NODE_LINKS: usize = 3;
 /// A version's words: its stamp's high and low halves, its value's length
 /// (docs/spec/storage/segments.md, Lengths) and whether it writes, the next older version, then
-/// its value.
+/// its value's slot, `NIL` for an empty value or a deletion.
 const VERSION_STAMP: usize = 0;
 const VERSION_SHAPE: usize = 2;
 const VERSION_OLDER: usize = 3;
 const VERSION_VALUE: usize = 4;
+const VERSION_WORDS: usize = 5;
+/// Bits of a slot number that name a slot in its shelf; the rest name the shelf.
+const SHELF: u32 = 10;
 
 const WRITE: u32 = 1 << 31;
 
-type Directory = Box<[OnceLock<Box<[AtomicU32]>>]>;
+type Directory<T> = Box<[OnceLock<Box<[T]>>]>;
+/// A value's slot, set once by the writer before the version naming it is published.
+type Slot = OnceLock<Box<[u8]>>;
 
 /// What the writer alone keeps: the chunk being filled and its free words, the chunks made, the
 /// generator that draws heights, and its finger: at each level, the last node before or at the key
@@ -72,12 +79,16 @@ struct Cursor {
     chunks: usize,
     /// Words of the chunks made.
     words: usize,
+    /// Value slots taken.
+    slots: usize,
     seed: u64,
     finger: [u32; LEVELS],
 }
 
 pub(crate) struct Memtable {
-    chunks: Box<[OnceLock<Directory>]>,
+    chunks: Box<[OnceLock<Directory<AtomicU32>>]>,
+    /// Shelves of value slots, `SPAN` directories of `SPAN` shelves of `1 << SHELF` slots.
+    values: Box<[OnceLock<Directory<Slot>>]>,
     /// Levels some node reaches: a search starts at the highest.
     top: AtomicUsize,
     /// Keys it holds a version of, deletions among them.
@@ -95,6 +106,7 @@ impl Default for Memtable {
     fn default() -> Self {
         let memtable = Self {
             chunks: (0..SPAN).map(|_| OnceLock::new()).collect(),
+            values: (0..SPAN).map(|_| OnceLock::new()).collect(),
             top: AtomicUsize::new(1),
             len: AtomicUsize::new(0),
             work: AtomicU64::new(0),
@@ -106,6 +118,7 @@ impl Default for Memtable {
                 room: 0,
                 chunks: 0,
                 words: 0,
+                slots: 0,
                 seed: 0,
                 finger: [HEAD; LEVELS],
             }),
@@ -155,6 +168,36 @@ impl Memtable {
             .map_or_default(|word| word.load(Ordering::Relaxed))
     }
 
+    /// The value slot numbered `slot`.
+    fn slot(&self, slot: u32) -> Option<&Slot> {
+        let slot = usize::try_from(slot).ok()?;
+        let rack = slot >> SHELF;
+        self.values
+            .get(rack / SPAN)?
+            .get()?
+            .get(rack % SPAN)?
+            .get()?
+            .get(slot & ((1 << SHELF) - 1))
+    }
+
+    /// Sets the next slot to `value`; answers its number.
+    fn shelve(&self, cursor: &mut Cursor, value: Box<[u8]>) -> u32 {
+        let taken = cursor.slots;
+        let rack = taken >> SHELF;
+        if let Some(directory) = self.values.get(rack / SPAN) {
+            let racks = directory.get_or_init(|| (0..SPAN).map(|_| OnceLock::new()).collect());
+            if let Some(slots) = racks.get(rack % SPAN) {
+                let slots =
+                    slots.get_or_init(|| (0..1 << SHELF).map(|_| OnceLock::new()).collect());
+                if let Some(slot) = slots.get(taken & ((1 << SHELF) - 1)) {
+                    drop(slot.set(value));
+                }
+            }
+        }
+        cursor.slots += 1;
+        u32::try_from(taken).unwrap_or(NIL)
+    }
+
     /// Takes `words` fresh words of the arena; answers their address.
     fn take(&self, cursor: &mut Cursor, words: usize) -> u32 {
         if cursor.room - cursor.used >= words {
@@ -202,19 +245,6 @@ impl Memtable {
         whole.iter().map(move |chunk| word(*chunk)).chain(last)
     }
 
-    /// Appends the `len` bytes held from word `at` of the record at `address` to `out`.
-    fn copy(&self, address: u32, at: usize, len: usize, out: &mut Vec<u8>) {
-        out.reserve(len);
-        let words = self.record(address).get(at..).unwrap_or_default();
-        let whole = words.get(..len / 4).unwrap_or_default();
-        for word in whole {
-            out.extend_from_slice(&word.load(Ordering::Relaxed).to_le_bytes());
-        }
-        if let Some(last) = words.get(len / 4).filter(|_| !len.is_multiple_of(4)) {
-            out.extend_from_slice(&last.load(Ordering::Relaxed).to_le_bytes()[..len % 4]);
-        }
-    }
-
     /// A node of `height` levels for `key` whose chain starts at `chain`, linked nowhere yet.
     fn node(&self, cursor: &mut Cursor, key: &[u8], height: usize, chain: u32) -> u32 {
         let address = self.take(cursor, NODE_LINKS + height + key.len().div_ceil(4));
@@ -231,19 +261,28 @@ impl Memtable {
     }
 
     /// A version stamped `stamp` writing `value`, or deleting, before `older`.
-    fn version(&self, cursor: &mut Cursor, value: Option<&[u8]>, stamp: u64, older: u32) -> u32 {
-        let bytes = value.unwrap_or_default();
-        let address = self.take(cursor, VERSION_VALUE + bytes.len().div_ceil(4));
+    fn version(
+        &self,
+        cursor: &mut Cursor,
+        value: Option<Box<[u8]>>,
+        stamp: u64,
+        older: u32,
+    ) -> u32 {
+        let address = self.take(cursor, VERSION_WORDS);
         let record = self.record(address);
-        let shape = u32::try_from(bytes.len()).unwrap_or(u32::MAX) & !WRITE
+        let len = value.as_ref().map_or_default(|value| value.len());
+        let shape = u32::try_from(len).unwrap_or(u32::MAX) & !WRITE
             | if value.is_some() { WRITE } else { 0 };
+        let slot = match value {
+            Some(value) if !value.is_empty() => self.shelve(cursor, value),
+            _ => NIL,
+        };
         let high = u32::try_from(stamp >> 32).unwrap_or(u32::MAX);
         let low = u32::try_from(stamp & u64::from(u32::MAX)).unwrap_or(0);
-        Self::fill(record, VERSION_STAMP, [high, low, shape, older].into_iter());
         Self::fill(
             record,
-            VERSION_VALUE,
-            Self::words(bytes, u32::from_le_bytes),
+            VERSION_STAMP,
+            [high, low, shape, older, slot].into_iter(),
         );
         address
     }
@@ -404,11 +443,12 @@ impl Memtable {
 
     /// Writes `key`'s newest version, stamped `stamp`, which is later than every stamp it holds:
     /// `None` deletes the key. Only the one writer calls it.
-    pub(crate) fn write(&self, key: &[u8], value: Option<&[u8]>, stamp: u64) {
+    pub(crate) fn write(&self, key: &[u8], value: Option<Box<[u8]>>, stamp: u64) {
         let mut cursor = self.writer();
         let mut preds = cursor.finger;
         let after = self.seek(key, &mut preds);
-        let written = value.map_or_default(<[u8]>::len) as u64;
+        let written = value.as_ref().map_or_default(|value| value.len()) as u64;
+        let writes = value.is_some();
         if after != NIL && self.compare(after, key) == Order::Equal {
             let older = self.load(after, NODE_CHAIN);
             self.work.fetch_add(written, Ordering::Relaxed);
@@ -417,7 +457,7 @@ impl Memtable {
                     .fetch_sub(self.value_len(Spot(older)) as u64, Ordering::Relaxed);
             }
             let own = key.len() as u64 + 9;
-            match (value.is_some(), older == NIL || self.stamp(Spot(older)).1) {
+            match (writes, older == NIL || self.stamp(Spot(older)).1) {
                 (true, false) => {
                     self.deleted.fetch_sub(1, Ordering::Relaxed);
                     self.deleted_work.fetch_sub(own, Ordering::Relaxed);
@@ -453,7 +493,7 @@ impl Memtable {
         }
         cursor.finger = preds;
         self.len.fetch_add(1, Ordering::Relaxed);
-        if value.is_none() {
+        if !writes {
             self.deleted.fetch_add(1, Ordering::Relaxed);
             self.deleted_work
                 .fetch_add(key.len() as u64 + 9, Ordering::Relaxed);
@@ -498,9 +538,11 @@ impl Memtable {
             | u64::from(self.load(version, VERSION_STAMP + 1))
     }
 
-    /// Appends the value at `spot` to `out`; a deletion appends nothing.
-    pub(crate) fn value(&self, spot: Spot, out: &mut Vec<u8>) {
-        self.copy(spot.0, VERSION_VALUE, self.value_len(spot), out);
+    /// The value at `spot`, borrowed from its slot; a deletion's is empty.
+    pub(crate) fn value(&self, spot: Spot) -> &[u8] {
+        self.slot(self.load(spot.0, VERSION_VALUE))
+            .and_then(OnceLock::get)
+            .map_or_default(|value| &**value)
     }
 
     /// The bytes of the value at `spot`.

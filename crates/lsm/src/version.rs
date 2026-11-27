@@ -57,25 +57,16 @@ impl Walk {
 /// Keys `[lower, upper)`.
 pub(crate) type Span = (Box<[u8]>, Box<[u8]>);
 
-/// Where a lookup found a key's live value.
-pub(crate) enum Hit {
-    /// In a memtable, copied into the caller's buffer.
-    Copied,
-    /// In a segment, handed to the caller's visitor.
-    Visited,
-    Missing,
-}
-
 /// What a memtable says of one key at a stamp.
-enum Found {
-    /// Its value, appended to the caller's buffer.
-    Value,
+enum Found<'a> {
+    /// Its value, borrowed from the memtable.
+    Value(&'a [u8]),
     Deleted,
     Silent,
 }
 
 impl Mem {
-    pub(crate) fn write(&self, key: &[u8], value: Option<&[u8]>, stamp: u64) {
+    pub(crate) fn write(&self, key: &[u8], value: Option<Box<[u8]>>, stamp: u64) {
         self.memtable.write(key, value, stamp);
     }
 
@@ -88,15 +79,13 @@ impl Mem {
         self.memtable.is_empty() && self.ranges.is_empty()
     }
 
-    fn find(&self, key: &[u8], stamp: u64, value: &mut Vec<u8>) -> Found {
+    fn find(&self, key: &[u8], stamp: u64) -> Found<'_> {
         if let Some(spot) = self.memtable.get(key, stamp) {
             let (at, write) = self.memtable.stamp(spot);
             if !write || self.ranges.hides(key, at) {
                 return Found::Deleted;
             }
-            value.clear();
-            self.memtable.value(spot, value);
-            return Found::Value;
+            return Found::Value(self.memtable.value(spot));
         }
         if self.ranges.covers(key) {
             Found::Deleted
@@ -188,7 +177,7 @@ impl Copies<'_> {
             let value = if !write || ranges.hides(&copied.bytes[start..key], at) {
                 None
             } else {
-                memtable.value(spot, &mut copied.bytes);
+                copied.bytes.extend_from_slice(memtable.value(spot));
                 Some(length(copied.bytes.len()))
             };
             copied.slots.push(Slot {
@@ -252,37 +241,21 @@ impl Version {
         std::iter::once(&self.live).chain(self.frozen.as_ref())
     }
 
-    /// Hands the live value of `key` to `visit`; answers whether there was one.
+    /// Hands the live value of `key` to `visit`, borrowed from a memtable or a segment's block;
+    /// answers whether there was one.
     pub(crate) fn read_with(
         &self,
         key: &[u8],
         admit: Admit,
         visit: &mut dyn FnMut(&[u8]),
     ) -> Result<bool, Error> {
-        let mut value = Vec::new();
-        Ok(match self.lookup(key, admit, &mut value, visit)? {
-            Hit::Copied => {
-                visit(&value);
-                true
-            }
-            Hit::Visited => true,
-            Hit::Missing => false,
-        })
-    }
-
-    /// Finds the live value of `key`: a memtable's is copied into `value`, the one copy a
-    /// memtable's words allow, and a segment's handed to `visit` borrowed from its block.
-    pub(crate) fn lookup(
-        &self,
-        key: &[u8],
-        admit: Admit,
-        value: &mut Vec<u8>,
-        visit: &mut dyn FnMut(&[u8]),
-    ) -> Result<Hit, Error> {
         for mem in self.mems() {
-            match mem.find(key, self.stamp, value) {
-                Found::Value => return Ok(Hit::Copied),
-                Found::Deleted => return Ok(Hit::Missing),
+            match mem.find(key, self.stamp) {
+                Found::Value(value) => {
+                    visit(value);
+                    return Ok(true);
+                }
+                Found::Deleted => return Ok(false),
                 Found::Silent => {}
             }
         }
@@ -296,13 +269,13 @@ impl Version {
                 }
             })?;
             if held {
-                return Ok(if live { Hit::Visited } else { Hit::Missing });
+                return Ok(live);
             }
             if segment.ranges().covers(key) {
-                return Ok(Hit::Missing);
+                return Ok(false);
             }
         }
-        Ok(Hit::Missing)
+        Ok(false)
     }
 
     /// Hands the live value of each of `keys` to `visit` with its position among them. Keys in
@@ -318,7 +291,6 @@ impl Version {
         let mut held: Vec<Option<Run>> = self.segments.iter().map(|_| None).collect();
         let last = keys.last().copied().unwrap_or_default();
         let mut seeks = 0;
-        let mut value = Vec::new();
         'keys: for (at, &key) in keys.iter().enumerate() {
             match overlay.points.get(key) {
                 Some(Some(value)) => {
@@ -330,9 +302,9 @@ impl Version {
                 None => {}
             }
             for mem in self.mems() {
-                match mem.find(key, self.stamp, &mut value) {
-                    Found::Value => {
-                        visit(at, &value);
+                match mem.find(key, self.stamp) {
+                    Found::Value(value) => {
+                        visit(at, value);
                         continue 'keys;
                     }
                     Found::Deleted => continue 'keys,

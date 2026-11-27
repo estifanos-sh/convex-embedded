@@ -10,7 +10,7 @@ use crate::maintenance::Phase;
 use crate::manifest::{Manifest, Slots};
 use crate::range::{Layer, Ranges};
 use crate::segment::{self, Builder, Reader, Segment};
-use crate::version::{Hit, Mem, Version};
+use crate::version::{Mem, Version};
 use crate::{Error, Io};
 
 mod clear;
@@ -485,7 +485,7 @@ impl Engine {
     fn replay(mem: &mut Mem, op: Framed<'_>, stamp: &mut u64) {
         *stamp += 1;
         match op {
-            Framed::Write(key, value) => mem.write(key, Some(value), *stamp),
+            Framed::Write(key, value) => mem.write(key, Some(value.into()), *stamp),
             Framed::Delete(key) => mem.write(key, None, *stamp),
             Framed::Range(lower, upper) => mem.delete_range(lower, upper, *stamp),
         }
@@ -595,20 +595,14 @@ impl Engine {
         Ok(self.pin()?.commits)
     }
 
-    /// The live value of `key` in `version`, copied once: from the memtable straight into the
-    /// value answered, or from a segment's block.
+    /// The live value of `key` in `version`, copied once out of the memtable or the segment's
+    /// block that holds it.
     fn owned(version: &Version, key: &[u8]) -> Result<Option<Vec<u8>>, Error> {
-        let mut value = Vec::new();
         let mut found = None;
-        Ok(
-            match version.lookup(key, Admit::Cache, &mut value, &mut |held| {
-                found = Some(held.to_vec());
-            })? {
-                Hit::Copied => Some(value),
-                Hit::Visited => found,
-                Hit::Missing => None,
-            },
-        )
+        version.read_with(key, Admit::Cache, &mut |held| {
+            found = Some(held.to_vec());
+        })?;
+        Ok(found)
     }
 
     /// What reads cost so far, as plain integers: lookups and scans asked, entries scans stepped

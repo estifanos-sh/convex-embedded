@@ -1027,8 +1027,13 @@ impl Documents<'_, '_> {
         Ok(())
     }
 
+    /// Whether a row holds `id`, read where the engine keeps it and nothing of it copied.
     pub(crate) fn has(&mut self, id: &str) -> Result<bool, StorageError> {
-        Ok(self.read(id)?.is_some())
+        let Some(prefix) = self.partition(false)? else {
+            return Ok(false);
+        };
+        let key = self.row_key(&prefix, id);
+        self.keys.read_with(key, &mut |_| {})
     }
 
     /// Writes `doc` under `id`, replacing what the id held; of its index and order entries, only

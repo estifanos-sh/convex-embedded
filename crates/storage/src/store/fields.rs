@@ -12,6 +12,7 @@ use sequence::{Kind, SAFE, Step, Writer};
 use value::{Domain, Hasher, Hex, Object, Value};
 
 use super::Txn;
+use crate::data::put_path;
 use crate::error::StorageError;
 use crate::fields::{
     Deferred, Fed, Follow, Followed, Grant, Kept, Logged, Meta, Names, Refused, Renames, Retired,
@@ -20,8 +21,8 @@ use crate::fields::{
 use crate::keyspace::Keys;
 use crate::keyspace::fields::{FieldPlace, Place};
 use crate::types::{
-    CommitChanges, CommitOptions, CommitResult, CommitSource, DocWrite, FieldWrite,
-    IdMappingContent, RemoteMember, RetainedRevision, RowKey, SettledRows, WriteBatch,
+    CommitChanges, CommitOptions, CommitResult, CommitSource, FieldWrite, IdMappingContent,
+    RemoteMember, RetainedRevision, RowKey, SettledRows, WriteBatch,
 };
 
 /// docs/spec/fields/log.yaml, Bounded
@@ -269,29 +270,6 @@ fn at_path<'o>(object: &'o Object, path: &str) -> Option<&'o Value> {
         (None, found) => Some(found),
         (Some(rest), Value::Object(inner)) => at_path(inner, rest),
         _ => None,
-    }
-}
-
-/// Puts `value` at the dotted `path` of `object`, or removes what it holds there.
-fn put_path(object: &mut Object, path: &str, value: Option<Value>) {
-    match path.split_once('.') {
-        None => {
-            match value {
-                Some(value) => object.insert(path, value),
-                None => object.remove(path),
-            };
-        }
-        Some((head, rest)) => {
-            if !matches!(object.get(head), Some(Value::Object(_))) {
-                if value.is_none() {
-                    return;
-                }
-                object.insert(head, Value::Object(Object::new()));
-            }
-            if let Some(Value::Object(inner)) = object.get_mut(head) {
-                put_path(inner, rest, value);
-            }
-        }
     }
 }
 
@@ -2198,7 +2176,7 @@ impl Txn<'_> {
         owed: Option<u64>,
     ) -> Result<Option<u64>, StorageError> {
         Ok(match owed {
-            Some(_) if self.doc_before(&place.0, &place.1)?.is_none() => None,
+            Some(_) if !self.doc_has(&place.0, &place.1)? => None,
             owed => owed,
         })
     }
@@ -2325,6 +2303,8 @@ impl Txn<'_> {
         let mut committed = Vec::new();
         let mut passing = None;
         let mut reading = Reading::default();
+        #[cfg(feature = "counters")]
+        let bases = crate::Phase::enter("feed: bases read");
         for held in &tail.rows {
             let named = Reading::writer(&held.row).map_err(|_| corrupt("a feed's row"))?;
             if !reading.holds(&named) {
@@ -2334,6 +2314,10 @@ impl Txn<'_> {
                 reading.load(named, base);
             }
         }
+        #[cfg(feature = "counters")]
+        drop(bases);
+        #[cfg(feature = "counters")]
+        let rows = crate::Phase::enter("feed: rows filed");
         for held in &tail.rows {
             if let Some((by, counter)) = passing.take() {
                 meta.pass(writer, by, counter);
@@ -2432,6 +2416,10 @@ impl Txn<'_> {
             }
             moved = true;
         }
+        #[cfg(feature = "counters")]
+        drop(rows);
+        #[cfg(feature = "counters")]
+        let landing_phase = crate::Phase::enter("feed: bases written and landing");
         if !stalled {
             if let Some((by, counter)) = passing {
                 meta.pass(writer, by, counter);
@@ -2492,6 +2480,8 @@ impl Txn<'_> {
                 meta = risen;
             }
         }
+        #[cfg(feature = "counters")]
+        drop(landing_phase);
         let render = meta.landed && (moved || landing || meta.unrendered);
         meta.unrendered = render && tail.more;
         self.driver
@@ -2738,7 +2728,7 @@ impl Txn<'_> {
         flipped: &mut Vec<RetainedRevision>,
     ) -> Result<Option<CommitResult>, StorageError> {
         let (table, _, field) = place;
-        if self.doc_before(table, &place.1)?.is_none() {
+        if !self.doc_has(table, &place.1)? {
             return Ok(None);
         }
         let mut value = self.fields_seen(place, kind, row)?;
@@ -3128,9 +3118,6 @@ impl Txn<'_> {
         flipped: &mut Vec<RetainedRevision>,
     ) -> Result<Vec<CommitResult>, StorageError> {
         let (table, id, field) = place;
-        let Some(doc) = self.doc_before(table, id)? else {
-            return Ok(Vec::new());
-        };
         let identity = self.fields_identity();
         let at = at_place(&identity, place);
         let unrendered = self
@@ -3142,6 +3129,8 @@ impl Txn<'_> {
         }
         self.fields_rendering();
         let mut committed = Vec::new();
+        #[cfg(feature = "counters")]
+        let folded = crate::Phase::enter("render: the fold's value");
         let rendered = self.fields_fold(place, kind, &mut |fold| shown(field, fold.value(None)))?;
         let rendered = match rendered {
             Some(value) => Some(value),
@@ -3152,21 +3141,24 @@ impl Txn<'_> {
         };
         let runtime = self.store().runtime(table)?;
         self.localize_ids(&runtime.def, field, &mut value)?;
-        let value = stays(value);
-        self.fields_showing(at)?;
-        if at_path(&doc, field) == value.as_ref() {
+        #[cfg(feature = "counters")]
+        drop(folded);
+        #[cfg(feature = "counters")]
+        let read = crate::Phase::enter("render: the row read and patched");
+        let Some(patched) = self.doc_patched(&runtime, id, field, stays(value))? else {
             return Ok(committed);
-        }
-        let mut object = doc;
-        put_path(&mut object, field, value);
+        };
+        #[cfg(feature = "counters")]
+        drop(read);
+        #[cfg(feature = "counters")]
+        let _commit = crate::Phase::enter("render: the row's commit");
+        self.fields_showing(at)?;
+        let Some(write) = patched else {
+            return Ok(committed);
+        };
         committed.push(self.commit(
             WriteBatch {
-                doc_writes: vec![DocWrite::listed(
-                    runtime.def.as_ref(),
-                    id,
-                    crate::data::Data::fields(Value::Object(object))?,
-                    self.store().clock.lock().reading.now_ms(),
-                )],
+                doc_writes: vec![write],
                 ..WriteBatch::default()
             },
             &CommitOptions {
@@ -4035,7 +4027,7 @@ impl Txn<'_> {
 
     /// docs/spec/fields/log.yaml, Followed
     fn fields_unfollow(&self, table: &str, row: &str) -> Result<(), StorageError> {
-        if self.doc_before(table, row)?.is_some() || self.row_has_pending_edit(table, row)? {
+        if self.doc_has(table, row)? || self.row_has_pending_edit(table, row)? {
             return Ok(());
         }
         self.fields_row_left(table, row)

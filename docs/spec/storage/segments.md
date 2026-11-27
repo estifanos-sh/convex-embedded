@@ -91,6 +91,8 @@ The version's mutex is held only to clone or swap its `Arc`, the replaced one dr
 
 The memtable has one writer and readers on any thread (LevelDB's contract) and holds its values, at
 most about three backlogs of log (the live one and the frozen one while it folds), so no read touches the log.
+A value is the commit's own buffer, moved into a slot set once before its version is published: a
+write copies no value into the memtable, and a point read hands the value to its reader borrowed.
 
 ## Lengths
 

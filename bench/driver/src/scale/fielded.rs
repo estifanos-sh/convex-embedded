@@ -238,6 +238,7 @@ struct Fed {
     bytes: u64,
     peak: u64,
     steps: u64,
+    phases: bench_trace::phases::Totals,
 }
 
 fn fed(dir: &Path, chars: usize) -> Result<Fed, Failed> {
@@ -270,6 +271,7 @@ fn fed(dir: &Path, chars: usize) -> Result<Fed, Failed> {
     let label = format!("fielded-fed-{chars}");
     let mut landed = Landed::open(dir, &label, setup, shown(&text, &marks))?;
     let mut cost = Fed::default();
+    bench_trace::phased();
     for key in 0..KEYS {
         text = typed(&text, spot(key));
         for mark in &mut marks {
@@ -286,7 +288,14 @@ fn fed(dir: &Path, chars: usize) -> Result<Fed, Failed> {
         let row = landed.theirs(&shown(&text, &marks))?;
         let tail = landed.tail(&[&row]);
         let before = landed.device.store.maintenance().steps();
+        bench_trace::phases::clear();
         let (usage, went) = HEAP.measure(|| landed.fed(&tail));
+        for (phase, counts) in bench_trace::phases::take() {
+            match cost.phases.iter_mut().find(|(held, _)| *held == phase) {
+                Some((_, held)) => (0..3).for_each(|at| held[at] += counts[at]),
+                None => cost.phases.push((phase, counts)),
+            }
+        }
         went?;
         cost.steps += landed.device.store.maintenance().steps() - before;
         cost.blocks += usage.blocks;
@@ -300,6 +309,19 @@ fn fed(dir: &Path, chars: usize) -> Result<Fed, Failed> {
 /// text while its allocations do not.
 pub fn feeds(dir: &Path) -> Result<bool, Failed> {
     let (small, large) = (fed(dir, 100_000)?, fed(dir, 1_000_000)?);
+    for (chars, cost) in [(100_000, &small), (1_000_000, &large)] {
+        let mut inside = 0;
+        for (phase, [entries, blocks, bytes]) in &cost.phases {
+            inside += bytes;
+            println!(
+                "rich feed entry at {chars} chars: phase {phase}: {entries} entries, {blocks} allocations, {bytes} bytes allocated"
+            );
+        }
+        println!(
+            "rich feed entry at {chars} chars: outside every phase: {} bytes allocated",
+            cost.bytes.saturating_sub(inside)
+        );
+    }
     let named = |name: &str| format!("rich {name}");
     let n = 100_000;
     let mut held = super::flat(

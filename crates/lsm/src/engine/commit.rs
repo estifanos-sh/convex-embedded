@@ -83,16 +83,15 @@ impl Engine {
             self.publish(&mut state);
             return Err(error);
         }
-        for op in &batch.ops {
+        for op in batch.ops {
             state.stamp += 1;
             let stamp = state.stamp;
             match op {
-                Op::Write(key, value) => state.live.write(key, Some(value), stamp),
-                Op::Delete(key) => state.live.write(key, None, stamp),
-                Op::Range(lower, upper) => state.live.delete_range(lower, upper, stamp),
+                Op::Write(key, value) => state.live.write(&key, Some(value), stamp),
+                Op::Delete(key) => state.live.write(&key, None, stamp),
+                Op::Range(lower, upper) => state.live.delete_range(&lower, &upper, stamp),
             }
         }
-        drop(batch);
         let appended = state.log.size().saturating_sub(before);
         let owed = Self::owed(&state);
         let accrued = state.debt.min(owed);

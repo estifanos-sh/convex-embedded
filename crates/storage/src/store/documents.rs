@@ -360,6 +360,41 @@ impl Txn<'_> {
         Ok(Some(value::Value::Object(fields)))
     }
 
+    /// The write that sets the field at the dotted `path` of the row `id` to `value`, or removes
+    /// it for `None`, built from one read of the row where the engine keeps it, its other fields
+    /// never decoded. `None` when no row holds `id`, so, as Convex's `db.patch` of a missing
+    /// document, it writes nothing; `Some(None)` when the row holds that already.
+    #[expect(
+        clippy::option_option,
+        reason = "a row that holds the value and one that holds no row differ"
+    )]
+    pub(super) fn doc_patched(
+        &self,
+        table: &TableRuntime,
+        id: &str,
+        path: &str,
+        value: Option<value::Value>,
+    ) -> Result<Option<Option<DocWrite<'static>>>, StorageError> {
+        let data = &table.layout.data;
+        let mut value = value;
+        let mut read = None;
+        self.documents(table, |documents| {
+            documents.visit(&mut std::iter::once(id), &mut |_, time, stored| {
+                read = Some((time, data.patched(stored, path, value.take())?));
+                Ok(())
+            })
+        })?;
+        Ok(read.map(|(creation_time, patched)| {
+            patched.map(|data| DocWrite {
+                table: table.def.name.clone(),
+                id: id.to_owned(),
+                data: std::borrow::Cow::Owned(data),
+                creation_time,
+                insert: false,
+            })
+        }))
+    }
+
     /// The stored row `id` before a change the field log makes: its fields, its id and creation
     /// time among them.
     pub(super) fn doc_before(

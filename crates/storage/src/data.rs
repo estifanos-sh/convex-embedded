@@ -499,6 +499,72 @@ impl Data {
         Ok((picked, size))
     }
 
+    /// The document the row `data` holds with its field at the dotted `path` set to `value`, or
+    /// removed for `None`, in the encoding a write takes: every other field copied as its own
+    /// encoding, the one `path` leads into the only one built, and the buffer sized once. `None`
+    /// when the row holds that already.
+    pub(crate) fn patched(
+        &self,
+        data: &[u8],
+        path: &str,
+        value: Option<Value>,
+    ) -> Result<Option<Vec<u8>>, StorageError> {
+        let mut fields: Vec<(&str, &[u8])> = self.entries(data)?.collect();
+        fields.sort_unstable_by_key(|(name, _)| *name);
+        let (top, rest) = path.split_once('.').unwrap_or((path, ""));
+        let at = fields.binary_search_by_key(&top, |(name, _)| *name);
+        let held = at.ok().and_then(|at| fields.get(at)).map(|(_, held)| *held);
+        let set = if rest.is_empty() {
+            value
+        } else {
+            let mut object = match held.map(Value::decode).transpose().map_err(refused)? {
+                Some(Value::Object(object)) => object,
+                _ if value.is_none() => return Ok(None),
+                _ => Fields::new(),
+            };
+            put_path(&mut object, rest, value);
+            Some(Value::Object(object))
+        };
+        let write = |out: &mut Writer| -> (usize, usize) {
+            out.byte(Tag::OBJECT);
+            out.count(fields.len() - usize::from(held.is_some()) + usize::from(set.is_some()));
+            let mut spot = (0, 0);
+            let mut put = |out: &mut Writer| {
+                if let Some(set) = &set {
+                    out.str(top);
+                    let start = out.size();
+                    set.write(out);
+                    spot = (start, out.size());
+                }
+            };
+            let mut placed = false;
+            for (name, bytes) in &fields {
+                if !placed && *name >= top {
+                    put(out);
+                    placed = true;
+                }
+                if *name != top {
+                    out.str(name);
+                    out.raw(bytes);
+                }
+            }
+            if !placed {
+                put(out);
+            }
+            spot
+        };
+        if held.is_none() && set.is_none() {
+            return Ok(None);
+        }
+        let mut measured = Writer::measure();
+        write(&mut measured);
+        let mut out = Writer::with_capacity(measured.size());
+        let (start, end) = write(&mut out);
+        let bytes = out.finish();
+        let same = set.is_some() && held.is_some() && held == bytes.get(start..end);
+        Ok((!same).then_some(bytes))
+    }
+
     /// The fields of a document value.
     pub(crate) fn fields(data: Value) -> Result<Fields, StorageError> {
         match data {
@@ -522,6 +588,29 @@ impl Data {
                 }
             }
             _ => {}
+        }
+    }
+}
+
+/// Puts `value` at the dotted `path` of `object`, or removes what it holds there.
+pub(crate) fn put_path(object: &mut Fields, path: &str, value: Option<Value>) {
+    match path.split_once('.') {
+        None => {
+            match value {
+                Some(value) => object.insert(path, value),
+                None => object.remove(path),
+            };
+        }
+        Some((head, rest)) => {
+            if !matches!(object.get(head), Some(Value::Object(_))) {
+                if value.is_none() {
+                    return;
+                }
+                object.insert(head, Value::Object(Fields::new()));
+            }
+            if let Some(Value::Object(inner)) = object.get_mut(head) {
+                put_path(inner, rest, value);
+            }
         }
     }
 }

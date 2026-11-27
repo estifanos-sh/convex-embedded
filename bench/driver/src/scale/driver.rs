@@ -1752,6 +1752,7 @@ fn watch_answer(id: &str, n: usize, changed: usize, hash: &str, whole: bool) -> 
 }
 
 fn changed(dir: &Path, n: usize) -> Result<Changed, String> {
+    bench_trace::phased();
     let name = format!("rows-{n}");
     let path = dir.join(&name).join("store").to_string_lossy().into_owned();
     let mut deployment = watching(dir, &name, 1, None)?;
@@ -1808,8 +1809,14 @@ fn changed(dir: &Path, n: usize) -> Result<Changed, String> {
         return Err("the changed page's answer does not decode".to_owned());
     }
     let before = super::store::files(&path);
+    bench_trace::phases::clear();
     deployment.transition(query_set, &[(query, template)]);
     deployment.drain()?;
+    for (phase, [entries, blocks, bytes]) in bench_trace::phases::take() {
+        println!(
+            "answer: the turn at {n} rows: phase {phase}: {entries} entries, {blocks} allocations, {bytes} bytes allocated"
+        );
+    }
     let written = super::store::files(&path).saturating_sub(before);
     if whole != 1 || deployment.fetches != 2 {
         return Err(format!(
