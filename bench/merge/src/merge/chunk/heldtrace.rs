@@ -3,8 +3,11 @@
 //! field of the trace, over the trace's writes, placements and landings, with
 //! [`super::heldsession`]'s members, frames and landing, and prints the oracle's line for each op:
 //! the views of the members the op changed, a list's, set's or tree's the standing items as
-//! `[item, parent]` sorted by item, a count's its sum, a map's its keys' values
-//! (docs/spec/sync/peers.yaml, Placed, Released, Waited). A field named with a mix but `plain`
+//! `[item, parent]` sorted by item, a count's its sum, a map's its keys' values, a text's its
+//! standing chars sorted (docs/spec/sync/peers.yaml, Placed, Released, Waited). A text's char
+//! `x` is the code point `0x10000 + x`, and its field the containers a peer's frame places into.
+//! A member holds an author's frames out of its view until the trace's `decide` answers the
+//! author's status there. A field named with a mix but `plain`
 //! holds a list's items as objects, so they move and change. Member `m` writes as the `m`-th
 //! writer in writer order, so a rank's writer orders as the model's author does. A put or a move
 //! lands its item right after the sibling the trace names, or first among its siblings; a list's
@@ -28,12 +31,13 @@ use std::collections::BTreeSet;
 
 use sequence::{Kind, Writer};
 use serde_json::{Map, Value as Json, json};
-use storage::held::{Field, Mutation, Phase, reindexed};
+use storage::held::{Mutation, Phase, reindexed};
 use value::{Object, Value};
 
 use super::heldkinds::Hosted;
 use super::heldsession::{
-    Member, PRINCIPAL, Pushed, Sent, chained, held, kind_of, land, shaped, without, written_as,
+    Member, PRINCIPAL, Pushed, Sent, chained, held, kind_of, land, opened, shaped, without,
+    written_as,
 };
 use super::world::{Out, writer};
 
@@ -84,6 +88,14 @@ fn count(json: &Json, what: &str) -> Out<usize> {
     json.as_u64()
         .and_then(|number| usize::try_from(number).ok())
         .ok_or_else(|| format!("{what}: no count in {json}"))
+}
+
+/// A text's char `x` as the trace names it.
+fn char_of(json: &Json) -> Out<char> {
+    u32::try_from(count(json, "a char")?)
+        .ok()
+        .and_then(|x| char::from_u32(0x1_0000 + x))
+        .ok_or_else(|| format!("a char: none for {json}"))
 }
 
 fn item(json: &Json) -> Out<i64> {
@@ -169,7 +181,7 @@ impl Session {
         writers.sort_unstable();
         let mut peers = Vec::with_capacity(members);
         for me in 0..members {
-            let mut field = Field::seed(&field_kind, None).map_err(held)?;
+            let mut field = opened(&kind, &field_kind)?;
             field.name(Some(u32::try_from(me).map_err(|_| "member")?));
             peers.push(Member {
                 field,
@@ -245,6 +257,36 @@ impl Session {
                     object.insert(key.as_str(), Value::Int64(item(&op[2])?));
                 }
                 Ok(Value::Object(object))
+            }
+            ("text", view) => {
+                let mut chars: Vec<char> = match view {
+                    Value::String(text) => text.chars().collect(),
+                    _ => Vec::new(),
+                };
+                for op in ops {
+                    let typed = char_of(&op[1])?;
+                    let missing = |x: char| format!("no char {x:?} in member {me}'s view");
+                    match op[0].as_str() {
+                        Some("ins") if op[2].is_null() => chars.insert(0, typed),
+                        Some("ins") => {
+                            let after = char_of(&op[2])?;
+                            let at = chars
+                                .iter()
+                                .position(|held| *held == after)
+                                .ok_or_else(|| missing(after))?;
+                            chars.insert(at + 1, typed);
+                        }
+                        Some("del") => {
+                            let at = chars
+                                .iter()
+                                .position(|held| *held == typed)
+                                .ok_or_else(|| missing(typed))?;
+                            chars.remove(at);
+                        }
+                        _ => return Err(format!("no op {op} over a text")),
+                    }
+                }
+                Ok(Value::String(chars.into_iter().collect()))
             }
             (_, Value::Array(mut values)) => {
                 for op in ops {
@@ -374,17 +416,23 @@ impl Session {
                 )
                 .map_err(held)?;
         }
-        if let Some(answered) = member.answered.get_mut(author)
-            && !*answered
-        {
-            member.field.decide(place, None).map_err(held)?;
-            *answered = true;
-        }
         member.stamp = member.stamp.max(frame.stamp);
         if let Some(at) = member.placed.get_mut(author) {
             *at += 1;
         }
         Ok(())
+    }
+
+    /// Member `me` answers `author`'s status: the author's frames it held out enter its view.
+    fn decide(&mut self, me: usize, author: usize) -> Out<()> {
+        let member = self.members.get_mut(me).ok_or("a member")?;
+        let answered = member.answered.get_mut(author).ok_or("an author")?;
+        if *answered {
+            return Err(format!("member {me} has answered author {author} already"));
+        }
+        *answered = true;
+        let place = u32::try_from(author).map_err(|_| "member")?;
+        member.field.decide(place, None).map_err(held)
     }
 
     fn land(
@@ -523,6 +571,15 @@ impl Session {
                     .collect(),
             ),
             ("map", _) => json!({}),
+            ("text", Value::String(text)) => {
+                let mut chars: Vec<u32> = text
+                    .chars()
+                    .filter_map(|held| u32::from(held).checked_sub(0x1_0000))
+                    .collect();
+                chars.sort_unstable();
+                json!(chars)
+            }
+            ("text", _) => json!([]),
             (_, view) => {
                 let mut items = Vec::new();
                 if let Value::Array(values) = &view {
@@ -595,6 +652,18 @@ fn take(
             for ((name, after), before) in FOLDS.iter().zip(session.folds()?).zip(before) {
                 if let Some((_, placed)) = PLACED.iter().find(|(each, _)| each == name) {
                     cost.insert((*placed).to_owned(), json!(after - before));
+                }
+            }
+            (vec![me], Some(Json::Object(cost)), false)
+        }
+        Some("decide") => {
+            let me = at(2)?;
+            session.decide(me, at(3)?)?;
+            let mut cost = Map::new();
+            cost.insert("releases".to_owned(), json!(1));
+            for ((name, after), before) in FOLDS.iter().zip(session.folds()?).zip(before) {
+                if let Some((_, placed)) = PLACED.iter().find(|(each, _)| each == name) {
+                    cost.insert(format!("released{}", &placed[6..]), json!(after - before));
                 }
             }
             (vec![me], Some(Json::Object(cost)), false)

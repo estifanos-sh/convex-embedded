@@ -7,14 +7,19 @@ The executable model of `docs/spec/sync/peers.yaml, Placed`, `Released` and `Wai
 kind whose records fold over a state, instantiated below for every kind a session holds: a list's,
 a set's and a tree's items on Register's tree fold (`fstep`, section (f); a list's item and a
 set's member are nodes put at the root), its item floors ranking one principal's framed moves
-(`docs/spec/fields/merge.yaml, Last`), and a count's and a map's names on Register's keyed fold
-(`run`, its floors ranking one principal's framed puts). Every member frames under the session's
+(`docs/spec/fields/merge.yaml, Last`), a count's and a map's names on Register's keyed fold
+(`run`, its floors ranking one principal's framed puts), and a text's chars by key (`xstep`: an
+insert puts its char, a delete strikes the char its key names, and a strike of a char not yet
+inserted keeps nothing, so a delete folded before the insert it saw leaves the char standing).
+Every member frames under the session's
 one principal, so both folds rank every record. A member holds the head the deployment
 last answered and its pending records, its own and those placed from other members' frames, in
 rank order `(stamp, author, counter)`; its view is kept step by step:
 
 - an own write folds over the view (its stamp absorbs every one the member holds, `Stamp`);
-- a placed frame folds in at its rank, the records it ranks below folded again after it;
+- a placed frame folds in at its rank, the records it ranks below folded again after it, once
+  its author's status has answered here; until then it is held out of the view (`Released`);
+- a status answered (`decide`): every record of its author held out enters at its rank;
 - a landing (`Released`) takes the deployment's new head, and the records it admitted or refused
   leave the pending list.
 
@@ -142,6 +147,10 @@ structure Field (S O : Type) where
   head : S
   pending : List (Rec O) := []
   view : S
+  /-- Placed records held out of the view, their authors' statuses unanswered here. -/
+  out : List (Rec O) := []
+  /-- The authors whose statuses have answered here. -/
+  decided : List Nat := []
 
 /-- A field no record has reached, over the kind's empty state. -/
 def Field.init (s : S) : Field S O := { head := s, view := s }
@@ -150,8 +159,11 @@ def Field.init (s : S) : Field S O := { head := s, view := s }
 inductive Step (S O : Type) where
   /-- The member's own write, folded over its view. -/
   | write (r : Rec O)
-  /-- Another member's frame, placed at its rank. -/
+  /-- Another member's frame, placed at its rank, or held out while its author's status has not
+  answered. -/
   | place (r : Rec O)
+  /-- Author `a`'s status answered: each of its records held out enters at its rank. -/
+  | decide (a : Nat)
   /-- A landing: the deployment's head, and the records `(author, counter)` it admitted or
   refused, which leave the pending list. -/
   | land (head : S) (gone : List (Nat × Nat))
@@ -159,11 +171,18 @@ inductive Step (S O : Type) where
 def Field.step (ap : S → Rec O → S) (f : Field S O) : Step S O → Field S O
   | .write r => { f with pending := f.pending ++ [r], view := ap f.view r }
   | .place r =>
-    { f with pending := ins r f.pending,
-             view := refold ap (refold ap f.head (front r f.pending)) (r :: back r f.pending) }
+    if f.decided.contains r.author then
+      { f with pending := ins r f.pending,
+               view := refold ap (refold ap f.head (front r f.pending)) (r :: back r f.pending) }
+    else { f with out := f.out ++ [r] }
+  | .decide a =>
+    let p := (f.out.filter (·.author == a)).foldl (fun p r => ins r p) f.pending
+    { f with pending := p, view := refold ap f.head p, out := f.out.filter (·.author != a),
+             decided := a :: f.decided }
   | .land h gone =>
-    let p := f.pending.filter fun r => !gone.contains (r.author, r.counter)
-    { head := h, pending := p, view := refold ap h p }
+    let kept (r : Rec O) := !gone.contains (r.author, r.counter)
+    let p := f.pending.filter kept
+    { f with head := h, pending := p, view := refold ap h p, out := f.out.filter kept }
 
 /-- An own write outranks every record the member holds: its stamp is one past every stamp it
 placed or wrote (`docs/spec/sync/peers.yaml, Stamp`). -/
@@ -174,6 +193,11 @@ def Absorbed (f : Field S O) : Step S O → Prop
 /-- The view is the pending records folded in rank order over the head. -/
 def Field.Sound (ap : S → Rec O → S) (f : Field S O) : Prop :=
   f.view = refold ap f.head f.pending ∧ Sorted f.pending
+
+theorem sorted_ins_all : ∀ (rs : List (Rec O)) {l : List (Rec O)}, Sorted l →
+    Sorted (rs.foldl (fun p r => ins r p) l)
+  | [], _, h => h
+  | r :: rs, _, h => sorted_ins_all rs (sorted_ins r h)
 
 theorem step_sound (ap : S → Rec O → S) (f : Field S O) (s : Step S O) (h : f.Sound ap)
     (ha : Absorbed f s) : (f.step ap s).Sound ap := by
@@ -191,9 +215,12 @@ theorem step_sound (ap : S → Rec O → S) (f : Field S O) (s : Step S O) (h : 
       subst hb
       exact Rec.below_asymm (ha a ha')
   | place r =>
-    refine ⟨?_, sorted_ins r hs⟩
     simp only [Field.step]
-    rw [ins_split, refold_append]
+    split
+    · refine ⟨?_, sorted_ins r hs⟩
+      rw [ins_split, refold_append]
+    · exact ⟨hv, hs⟩
+  | decide a => exact ⟨rfl, sorted_ins_all _ hs⟩
   | land h gone =>
     refine ⟨rfl, ?_⟩
     exact List.Pairwise.sublist List.filter_sublist hs
@@ -207,7 +234,7 @@ def Field.run (ap : S → Rec O → S) (f : Field S O) (ss : List (Step S O)) : 
   ss.foldl (Field.step ap) f
 
 /-- **The view is sound after every step, for every kind.** A member's view, kept step by step
-through its writes, placements and landings, equals its pending records folded in rank order
+through its writes, placements, released records and landings, equals its pending records folded in rank order
 over its head. -/
 theorem view_sound (ap : S → Rec O → S) :
     ∀ (ss : List (Step S O)) (f : Field S O), f.Sound ap → Absorbs ap f ss → (f.run ap ss).Sound ap
@@ -225,14 +252,27 @@ def waits (rests : List O → List O → Bool) (f : Field S O) (saw : List (Nat 
 
 /-! ## The kinds a session holds -/
 
-/-- A session's op: a tree's (a list's item, a set's member, a tree's node) or a keyed
-container's (a count's sum at `[]`, a map's put at `[key]`). -/
-abbrev HOp := TOp ⊕ Op Nat
+/-- A text's op: a char put at its key, or the char a key names struck. -/
+inductive XOp where
+  | ins (x : Nat)
+  | del (x : Nat)
+deriving DecidableEq, Repr
 
-/-- A session field's state: its tree's index with its items' floors, and its keyed container. -/
-abbrev HState := FTree × State Nat
+/-- A text's standing chars folded over one op: a strike of a char not held keeps nothing, so
+the insert it saw, folded after it, stands. The model keeps no order among the chars. -/
+def xstep (s : List Nat) : XOp → List Nat
+  | .ins x => if s.contains x then s else x :: s
+  | .del x => s.erase x
 
-def HState.empty : HState := (([], []), State.empty)
+/-- A session's op: a tree's (a list's item, a set's member, a tree's node), a keyed
+container's (a count's sum at `[]`, a map's put at `[key]`) or a text's. -/
+abbrev HOp := TOp ⊕ Op Nat ⊕ XOp
+
+/-- A session field's state: its tree's index with its items' floors, its keyed container, and
+its text's standing chars. -/
+abbrev HState := FTree × State Nat × List Nat
+
+def HState.empty : HState := (([], []), State.empty, [])
 
 /-- A record as Register's keyed fold takes it: framed by the session's one principal at
 `(stamp, chain)`, its chain the one the ports give a frame of `(author, counter)`, the author's
@@ -241,14 +281,16 @@ place over the counter's low 32 bits, so a stamp tie breaks by author, then coun
 def Rec.keyed (r : Rec HOp) : Record Nat :=
   { id := r.author, principal := some 0, L := r.stamp, writer := r.author, frame := r.counter,
     chain := r.author * 4294967296 + r.counter,
-    ops := r.ops.filterMap fun | .inr o => some o | .inl _ => none }
+    ops := r.ops.filterMap fun | .inr (.inl o) => some o | _ => none }
 
 /-- One record folded over a session field: its tree ops over the tree, each framed at its rank
 as the keyed fold frames the record's keyed ops (`docs/spec/fields/merge.yaml, Last`), its keyed
-ops over the container. -/
+ops over the container, its text ops over the chars, which read no rank. -/
 def hap (s : HState) (r : Rec HOp) : HState :=
   let trees := r.ops.filterMap fun | .inl o => some o | .inr _ => none
-  (trees.zipIdx.foldl (fun t (o, i) => fstep (r.keyed.who i) t o) s.1, run [r.keyed] s.2)
+  let chars := r.ops.filterMap fun | .inr (.inr o) => some o | _ => none
+  (trees.zipIdx.foldl (fun t (o, i) => fstep (r.keyed.who i) t o) s.1, run [r.keyed] s.2.1,
+    chars.foldl xstep s.2.2)
 
 /-- Whether a keyed op resets the name `n`. -/
 def resets : Op Nat → Name → Bool
@@ -262,10 +304,11 @@ resets its name. -/
 def krests (o p : List (Op Nat)) : Bool :=
   o.any fun | .sum n _ => p.any (resets · n) | _ => false
 
-/-- Waited over a session field: its tree ops by `Embedded.rests`, its keyed ops by `krests`. -/
+/-- Waited over a session field: its tree ops by `Embedded.rests`, its keyed ops by `krests`; a
+text's never wait. -/
 def hrests (o p : List HOp) : Bool :=
   let trees (l : List HOp) := l.filterMap fun | .inl x => some x | .inr _ => none
-  let keys (l : List HOp) := l.filterMap fun | .inr x => some x | .inl _ => none
+  let keys (l : List HOp) := l.filterMap fun | .inr (.inl x) => some x | _ => none
   rests (trees o) (trees p) || krests (keys o) (keys p)
 
 /-- Every keyed op at one name. -/
@@ -292,10 +335,23 @@ example : krests [.sum [] 2] [.put [] (.count 3)] = true ∧
 a parent read does not (Register's two Waited examples, over a member's field). -/
 example :
     let p : Rec HOp := ⟨1, 0, 1, [.inl (.put 1 none)]⟩
-    let f : Field HState HOp := (Field.init HState.empty).step hap (.place p)
+    let f : Field HState HOp := { Field.init HState.empty with decided := [0] }.step hap (.place p)
     waits hrests f [(0, 1)] ⟨2, 1, 1, [.inl (.put 2 (some 1))]⟩ = true ∧
     waits hrests (f.step hap (.place ⟨2, 0, 2, [.inl (.put 3 (some 1))]⟩)) [(0, 2)]
       ⟨3, 1, 1, [.inl (.put 4 (some 1))]⟩ = false := by
+  decide
+
+/-- Released over a text: a member holds member 0's insert out, its status unanswered, and places
+member 2's strike of the char, which member 2 saw: the strike meets a view without the char and
+strikes nothing. Once member 0's status answers, the insert enters below the strike and the fold
+in rank order strikes it, where the insert folded over the view the strike left would stand. -/
+example :
+    let ins : Rec HOp := ⟨1, 0, 1, [.inr (.inr (.ins 7))]⟩
+    let del : Rec HOp := ⟨2, 2, 1, [.inr (.inr (.del 7))]⟩
+    let f : Field HState HOp := { Field.init HState.empty with decided := [2] }
+    let held := (f.step hap (.place ins)).step hap (.place del)
+    held.view.2.2 = [] ∧ held.out.length = 1 ∧ (held.step hap (.decide 0)).view.2.2 = [] ∧
+      (hap (hap HState.empty del) ins).2.2 = [7] := by
   decide
 
 end Embedded.Held

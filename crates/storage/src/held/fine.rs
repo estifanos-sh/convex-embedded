@@ -262,6 +262,13 @@ impl Fine {
             .is_some_and(|(held, _)| *held > rank)
     }
 
+    /// The pending record ranked last of those whose fold overwrote `name` in container `at`.
+    pub(super) fn last_put(&self, at: usize, name: &[u8]) -> Option<Dot> {
+        self.named(at, name)
+            .and_then(|named| named.puts.last())
+            .map(|(_, dot)| *dot)
+    }
+
     /// How the pending records stand on `name` in container `at`.
     pub(super) fn standing(&self, at: usize, name: &[u8]) -> Standing {
         let Some(named) = self.named(at, name) else {

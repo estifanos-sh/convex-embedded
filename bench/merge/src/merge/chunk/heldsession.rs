@@ -92,7 +92,7 @@ pub(super) fn kind_of(name: &str) -> Kind {
 
 /// A member's field of the kind `name`: a text's is the containers a peer's keystroke frame
 /// places into, which the deployment's chunks fold, not the device's own keyed chars.
-fn opened(name: &str, kind: &Kind) -> Out<Field> {
+pub(super) fn opened(name: &str, kind: &Kind) -> Out<Field> {
     if name == "text" {
         return Ok(Field::Kinds(Box::new(
             Containers::empty(kind.clone()).map_err(held)?,

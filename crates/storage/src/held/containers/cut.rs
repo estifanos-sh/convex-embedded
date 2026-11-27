@@ -244,9 +244,10 @@ impl Containers {
 
     /// What a jump that left name `name` of container `at` apart from the view's base (`now`
     /// against the head's `then`) does to the view: nothing where a pending record overwrites
-    /// it; the head's entry where no pending record touched it, or where they only read it and it
-    /// stands in both; the view's sum moved by the difference where they only add to it and it
-    /// stands in both; else its readers fold again.
+    /// it over the floors the head holds ([`Containers::overwrites`]); the head's entry where no
+    /// pending record touched it, or where they only read it and it stands in both; the view's
+    /// sum moved by the difference where they only add to it and it stands in both; else its
+    /// readers fold again.
     pub(super) fn jumped(
         &self,
         at: usize,
@@ -258,7 +259,7 @@ impl Containers {
             return Moved::Fold;
         }
         match (self.fine.standing(at, name), now, then) {
-            (Standing::Put, _, _) => Moved::Keep,
+            (Standing::Put, _, _) if self.overwrites(at, name) => Moved::Keep,
             (Standing::Sums, Some(Value::Int64(now)), Some(Value::Int64(then))) => {
                 match now.checked_sub(*then) {
                     Some(difference) => Moved::Put(None, difference),
@@ -270,6 +271,58 @@ impl Containers {
             }
             _ => Moved::Fold,
         }
+    }
+
+    /// docs/spec/fields/conflicts.yaml, Framed: whether the last pending record to overwrite
+    /// `name` in container `at` stands over the floors the head holds at it and at each map above
+    /// it, so its fold over the head leaves it, or the floor is its own, the jump having landed
+    /// it. A jump that landed a framed reset of the name ranked above it leaves the head's floor
+    /// there, which the record's op no longer passes.
+    fn overwrites(&self, at: usize, name: &[u8]) -> bool {
+        let Some(record) = self
+            .fine
+            .last_put(at, name)
+            .and_then(|dot| self.pending(dot))
+        else {
+            return false;
+        };
+        let Some(rank) = self.framing(record) else {
+            return true;
+        };
+        let (Some(head), Some(kind), Some(address)) = (
+            self.head.get(at),
+            self.kinds.get(at),
+            self.addresses.get(at),
+        ) else {
+            return false;
+        };
+        let floor = |held: &[u8]| {
+            let number = head.directory.find(held).ok()?;
+            head.slots.get(&number)?.slot(held)
+        };
+        record
+            .edits
+            .iter()
+            .filter(|edited| edited.address == *address)
+            .flat_map(|edited| edited.ops.iter().enumerate())
+            .filter_map(|(op, each)| match each {
+                sequence::chunk::op::Op::Keyed { path, edit } => {
+                    Some((op, sequence::chunk::keyed::names(kind, path, edit).ok()??))
+                }
+                _ => None,
+            })
+            .rev()
+            .find(|(_, names)| names.last().is_some_and(|last| **last == *name))
+            .is_some_and(|(op, names)| {
+                let rank = rank.at(u32::try_from(op).unwrap_or(u32::MAX));
+                names.iter().all(|held| {
+                    floor(held).is_none_or(|slot| {
+                        (**held != *name && !slot.strip)
+                            || rank.admits(slot.floor.as_ref())
+                            || slot.floor.is_some_and(|floor| floor.at(0) == rank.at(0))
+                    })
+                })
+            })
     }
 
     /// Keyed documents a jump cut: each old document kept its first name and the documents made

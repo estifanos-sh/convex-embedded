@@ -288,8 +288,9 @@ impl Containers {
     /// docs/spec/sync/peers.yaml, Placed (flat-tree.md §4.3): the records an entry `id` of
     /// container `at` joins, one a landing left as the head holds it: its pending writers, and its
     /// readers ranked from its least writer, those below having read the head's entry, which
-    /// stands; none where no record writes it. Taken again from a lower least writer, it
-    /// answers only the readers between.
+    /// stands; none where no record writes it, until a joined record's fold writes it
+    /// ([`Joins::wrote`]). Taken again from a lower least writer, it answers only the readers
+    /// between.
     fn entry_readers(
         &self,
         at: usize,
@@ -303,6 +304,7 @@ impl Containers {
             .flatten()
             .min();
         let Some(low) = low else {
+            joins.unwritten.insert((at, id));
             return Vec::new();
         };
         let high = joins.taken.insert((at, id), low);
@@ -503,21 +505,27 @@ impl Containers {
 }
 
 /// What a closure knows of the entries it joins through (flat-tree.md §4.3): the least rank of a
-/// joined record's write of each entry, and the least writer each entry's readers were taken
-/// from.
+/// joined record's write of each entry, the least writer each entry's readers were taken from,
+/// and the entries it reached that no record wrote.
 #[derive(Default)]
 struct Joins {
     lows: FxHashMap<(usize, ItemId), Rank>,
     taken: FxHashMap<(usize, ItemId), Rank>,
+    unwritten: FxHashSet<(usize, ItemId)>,
 }
 
 impl Joins {
     /// A record ranked `rank` wrote entry `id` of container `at`: below the least writer the
-    /// entry's readers were taken from, the entry seeds again, so the readers between join.
+    /// entry's readers were taken from, or where none wrote it when it was reached, the entry
+    /// seeds again, so the readers between join. A move whose live fold met a node dropped above
+    /// it wrote nothing there, and in rank order it moves the node, which a move under that node
+    /// ranked above it reads (docs/spec/fields/conflicts.yaml, Retracted).
     fn wrote(&mut self, at: usize, id: ItemId, rank: Rank, seeds: &mut Vec<(usize, Read)>) {
         let low = self.lows.entry((at, id)).or_insert(rank);
         *low = (*low).min(rank);
-        if self.taken.get(&(at, id)).is_some_and(|taken| rank < *taken) {
+        if self.taken.get(&(at, id)).is_some_and(|taken| rank < *taken)
+            || self.unwritten.remove(&(at, id))
+        {
             seeds.push((at, Read::Entry(id)));
         }
     }
