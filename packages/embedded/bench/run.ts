@@ -940,7 +940,8 @@ const heldPorts = (harness: string): Port[] => [
 ];
 
 /** The outbox domain's port: the real store replaying the trace with its faults
- * (`bench/store/src/trace.rs`). */
+ * (`bench/store/src/trace.rs`), on the drawn trace it first marked with each compaction an append
+ * ran (`mark`): when a store compacts is its own byte count, which the drawn ops do not fix. */
 const outboxPorts = (harness: string): Port[] => [
   { name: "rust", program: harness, args: ["trace"] },
 ];
@@ -1159,8 +1160,11 @@ const traceRace = async (
           ? outboxPorts(harness)
           : heldPorts(harness);
     const [small, large] = sizes.map((size) => {
-      const source = at(prefix, `${domain}-source-${seed}-${size}.json`);
-      oracle.draw(seed, size, source);
+      const drawn = at(prefix, `${domain}-source-${seed}-${size}.json`);
+      oracle.draw(seed, size, drawn);
+      const source =
+        domain === "outbox" ? at(prefix, `${domain}-marked-${seed}-${size}.json`) : drawn;
+      if (domain === "outbox") workspace.read(harness, ["trace", drawn, "mark", source]);
       return oracle.compare(
         `${seed}-${size}`,
         source,

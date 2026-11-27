@@ -1,4 +1,4 @@
-//! `bench-store trace <trace.json> [plain]`: the outbox domain's Rust port. It replays a trace
+//! `bench-store trace <trace.json> [plain | mark <out.json>]`: the outbox domain's Rust port. It replays a trace
 //! `lake exe oracle outbox gen` drew on the real store, on disk under
 //! `$TMPDIR/device-harness/`, and prints the line `lake exe oracle outbox check` prints for each
 //! op (`lean/Oracle/Outbox.lean`), each with the `cost` the op took: the bytes and operations the
@@ -21,8 +21,23 @@
 //! - a full disk (`full`) refuses every write longer than a byte (`lsm::counted::Counts::fill`)
 //!   until `free`, which reopens.
 //!
+//! - a `compact` op says the append before it compacted the file of calls, so its frame alone
+//!   lies past the region (docs/spec/storage/outbox.md, Compact); its line says `uncompacted`
+//!   when the store did not.
+//!
+//! - an answer to a call whose push the store does not hold (`ack c` after a cut or a rot took its
+//!   call, or a second one) appends nothing and says `absent` (docs/spec/storage/outbox.md,
+//!   Stale).
+//!
 //! `plain`, the control, skips the replay of the carried calls: a store that loses what its
-//! emptied open left to the outbox.
+//! emptied open left to the outbox. `mark` writes the trace to `out.json` with a `compact` op
+//! after each append that compacted, the trace the oracle and the port compare on: when a store
+//! compacts is its own byte count, which no op of the drawn trace fixes.
+//!
+//! The marks are annotations: a `compact` op is checked against what the store did and drives
+//! nothing, and a cut's image is taken after the appends that happened, not the ops that asked
+//! for one, so the marking pass and the compare pass run the store identically and the marks
+//! the first wrote are what the second meets.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -45,6 +60,7 @@ enum Op {
     Full,
     Free,
     Reopen,
+    Compact,
 }
 
 #[cold]
@@ -82,6 +98,7 @@ fn decode(trace: &Json) -> Result<Vec<Op>, StorageError> {
                 Some("full") => Ok(Op::Full),
                 Some("free") => Ok(Op::Free),
                 Some("reopen") => Ok(Op::Reopen),
+                Some("compact") => Ok(Op::Compact),
                 _ => Err(invariant("an op the outbox domain does not name")),
             }
         })
@@ -192,42 +209,63 @@ fn frames(bytes: &[u8]) -> Vec<usize> {
     frames
 }
 
-/// Where each cut's image is taken: after the op its point names (0: the first open), and with
-/// a torn append the point after it.
-struct Plan {
-    point: usize,
-    torn: Option<usize>,
+/// The ops from one durable point (the first open, a fence, a reopen, a rot that reopened) to the
+/// next, and the images the cut ending them, if one does, is taken from: after the `k`th append
+/// past the point, and with a torn append after the one following it. Appends are counted as
+/// they happen, so an answer the store found absent, or an append a full disk withdrew, is none,
+/// as in the model; a cut past every append keeps what the files hold.
+#[derive(Default)]
+struct Segment {
+    cut: Option<(usize, bool)>,
+    appends: usize,
+    point: Option<Image>,
+    next: Option<Image>,
 }
 
-/// Each cut's plan, by its op, and every point an image is taken at.
-fn plans(ops: &[Op]) -> (BTreeMap<usize, Plan>, BTreeMap<usize, Image>) {
-    let (mut plans, mut points) = (BTreeMap::new(), BTreeMap::new());
-    let (mut durable, mut appends, mut full) = (0, Vec::new(), false);
-    for (at, op) in ops.iter().enumerate() {
-        match op {
-            Op::Call(_) | Op::Ack(_) if !full => appends.push(at + 1),
-            Op::Cut(k, torn) => {
-                let point = if *k == 0 {
-                    Some(durable)
-                } else {
-                    appends.get(k - 1).copied()
-                };
-                let torn = appends.get(*k).copied().filter(|_| *torn);
-                if let Some(point) = point {
-                    points.insert(point, Image::new());
-                    points.extend(torn.map(|torn| (torn, Image::new())));
-                    plans.insert(at, Plan { point, torn });
-                }
-            }
-            Op::Full => full = true,
+impl Segment {
+    /// The segment after op `from - 1`: the cut it ends in is the first before a fence, a reopen
+    /// or a return of space, the store's files at `dir` the image of a cut keeping no append.
+    fn new(ops: &[Op], from: usize, dir: &Path) -> Result<Self, StorageError> {
+        let cut = ops
+            .get(from..)
+            .unwrap_or_default()
+            .iter()
+            .find_map(|op| match op {
+                Op::Cut(k, torn) => Some(Some((*k, *torn))),
+                Op::Sync | Op::Free | Op::Reopen => Some(None),
+                _ => None,
+            })
+            .flatten();
+        let point = match cut {
+            Some((0, _)) => Some(image(dir)?),
+            _ => None,
+        };
+        Ok(Self {
+            cut,
+            appends: 0,
+            point,
+            next: None,
+        })
+    }
+
+    fn appended(&mut self, dir: &Path) -> Result<(), StorageError> {
+        self.appends += 1;
+        match self.cut {
+            Some((k, _)) if self.appends == k => self.point = Some(image(dir)?),
+            Some((k, true)) if self.appends == k + 1 => self.next = Some(image(dir)?),
             _ => {}
         }
-        if matches!(op, Op::Sync | Op::Cut(..) | Op::Rot | Op::Free | Op::Reopen) {
-            (durable, appends) = (at + 1, Vec::new());
-            full &= !matches!(op, Op::Free);
-        }
+        Ok(())
     }
-    (plans, points)
+
+    /// The image the cut ending the segment restores.
+    fn image(self, dir: &Path) -> Result<Image, StorageError> {
+        Ok(match (self.point, self.next) {
+            (None, _) => image(dir)?,
+            (Some(before), Some(after)) => torn(&before, &after),
+            (Some(before), None) => before,
+        })
+    }
 }
 
 fn call(c: usize) -> String {
@@ -265,6 +303,8 @@ struct Port {
     minted: usize,
     /// The file of calls and its epoch each of the last two appends left current.
     appended: [Option<(String, u64)>; 2],
+    /// Whether the last op was an append that compacted.
+    compacted: bool,
 }
 
 impl Port {
@@ -280,6 +320,7 @@ impl Port {
             store: None,
             minted: 1 << 40,
             appended: [None, None],
+            compacted: false,
         };
         port.reopen()?;
         Ok(port)
@@ -359,11 +400,12 @@ impl Port {
         Ok(())
     }
 
-    fn answered(&mut self, done: bool) -> Result<&'static str, StorageError> {
+    fn answered(&mut self, done: bool, was: u64) -> Result<&'static str, StorageError> {
         if !done {
             return Ok("refused");
         }
         self.appended()?;
+        self.compacted = self.appended[1].as_ref().map(|(_, epoch)| *epoch) != Some(was);
         Ok("ok")
     }
 
@@ -395,17 +437,22 @@ impl Port {
     fn step(&mut self, step: usize, op: &Op, cut: Option<Image>) -> Result<Json, StorageError> {
         let before = files();
         let counted = self.store()?.maintenance().counters();
+        let compacted = std::mem::take(&mut self.compacted);
+        let was = match op {
+            Op::Call(_) | Op::Ack(_) => current(&self.path)?.1,
+            _ => 0,
+        };
         let mut line = match op {
             Op::Call(c) => {
                 let done = put(self.store()?, &call(*c), *c).is_ok();
-                json!({ "step": step, "call": c, "answered": self.answered(done)? })
+                json!({ "step": step, "call": c, "answered": self.answered(done, was)? })
             }
             Op::Ack(c) => {
                 let store = self.store()?;
                 let answered = match store.remote().envelope().seq(&call(*c)) {
                     Ok(Some(seq)) => {
                         let done = applied(store, &call(*c), seq).is_ok();
-                        self.answered(done)?
+                        self.answered(done, was)?
                     }
                     Ok(None) => "absent",
                     Err(_) => "refused",
@@ -435,6 +482,8 @@ impl Port {
                 self.reopened(step)?
             }
             Op::Reopen => self.reopened(step)?,
+            Op::Compact if compacted => json!({ "step": step }),
+            Op::Compact => json!({ "step": step, "error": "uncompacted" }),
         };
         let after = files();
         let reopens = matches!(op, Op::Cut(..) | Op::Rot | Op::Free | Op::Reopen);
@@ -476,47 +525,62 @@ impl Port {
     }
 }
 
-fn replay(path: &str, plain: bool) -> Result<(), StorageError> {
+fn replay(path: &str, plain: bool, mark: Option<&str>) -> Result<(), StorageError> {
     let text = std::fs::read_to_string(path).map_err(|error| io(&error))?;
     let trace: Json =
         serde_json::from_str(&text).map_err(|error| StorageError::Invariant(error.to_string()))?;
     let ops = decode(&trace)?;
-    let (mut plans, mut points) = plans(&ops);
     let dir = std::env::temp_dir()
         .join("device-harness")
         .join("outbox-trace");
     let mut port = Port::open(&dir, plain)?;
-    if let Some(taken) = points.get_mut(&0) {
-        *taken = image(&port.dir)?;
-    }
+    let mut marked = Vec::new();
+    let mut segment = Segment::new(&ops, 0, &port.dir)?;
     for (step, op) in ops.iter().enumerate() {
-        let cut = match plans.remove(&step) {
-            Some(Plan { point, torn: None }) => points.remove(&point),
-            Some(Plan {
-                point,
-                torn: Some(next),
-            }) => points
-                .remove(&point)
-                .zip(points.remove(&next))
-                .map(|(before, after)| self::torn(&before, &after)),
-            None => None,
+        let cut = match op {
+            Op::Cut(..) => Some(std::mem::take(&mut segment).image(&port.dir)?),
+            _ => None,
         };
-        println!("{}", port.step(step, op, cut)?);
-        if let Some(taken) = points.get_mut(&(step + 1)) {
-            *taken = image(&port.dir)?;
+        let line = port.step(step, op, cut)?;
+        println!("{line}");
+        if let Some(op) = trace["ops"].get(step) {
+            marked.push(op.clone());
+        }
+        if port.compacted && !matches!(ops.get(step + 1), Some(Op::Compact)) {
+            marked.push(json!(["compact"]));
+        }
+        let durable = match op {
+            Op::Sync | Op::Cut(..) | Op::Free | Op::Reopen => true,
+            Op::Rot => line.get("error").is_none(),
+            _ => false,
+        };
+        if durable {
+            segment = Segment::new(&ops, step + 1, &port.dir)?;
+        } else if matches!(op, Op::Call(_) | Op::Ack(_)) && line["answered"] == "ok" {
+            segment.appended(&port.dir)?;
         }
     }
     port.close();
     std::fs::remove_dir_all(&port.dir).ok();
+    if let Some(out) = mark {
+        let mut trace = trace;
+        trace["ops"] = Json::Array(marked);
+        std::fs::write(out, trace.to_string()).map_err(|error| io(&error))?;
+    }
     Ok(())
 }
 
 pub fn run(args: &[String]) -> ExitCode {
     let Some(path) = args.first() else {
-        eprintln!("usage: bench-store trace <trace.json> [plain]");
+        eprintln!("usage: bench-store trace <trace.json> [plain | mark <out.json>]");
         return ExitCode::FAILURE;
     };
-    match replay(path, args.get(1).is_some_and(|word| word == "plain")) {
+    let word = args.get(1).map(String::as_str);
+    let mark = match word {
+        Some("mark") => args.get(2).map(String::as_str),
+        _ => None,
+    };
+    match replay(path, word == Some("plain"), mark) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("trace: {error}");

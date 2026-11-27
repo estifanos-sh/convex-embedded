@@ -12,12 +12,23 @@ life steps it:
   withdrawn whole (`Withdrawn`): nothing of it is held, whether the instance serves on or the cut
   of what its write may have laid failed too and ended it, and the open once space returns
   serves;
+- an answer to a call that is not live (`Live`: its frame cut or rotted, or a `settled` already
+  holds it) finds no push to drop, so it appends nothing and is answered absent (`Stale`);
 - a sync, a reopen and a return of space make every frame held durable;
 - a power cut keeps the durable frames and the first `k` appended after them, and cuts the rest,
   a frame it tore among them (`Cut`, `Tail`);
 - rot of a frame mid-file passes it by its length, every other frame kept (`Rot`), its store
   refused corrupt and emptied, so every live call the image still proves replays (`Recovery`,
-  `Kept`, `Restored`).
+  `Kept`, `Restored`);
+- a compaction lays the live calls as the region of the other file and the append that ran it
+  after them (`Compact`): rot strikes only past the region, so rot of the last frame but one
+  finds no such frame when the last append compacted, and changes nothing.
+
+When a compaction runs is the store's byte count (dead bytes matching the live ones and a
+reserve), which no op of a trace fixes: a call's frame and an answer's differ by the store's own
+sequence numbers and batches. A trace therefore records each compaction an append ran as a
+`compact` op after it, the port's own observation, as a cut records which frames a power cut
+kept.
 
 The calls that survive a reopen are the live calls of the frames held: every call whose frame is
 held and whose `settled` is not. `cut_prefix`, `cut_synced`, `cut_sound`, `rot_kept` and
@@ -106,6 +117,8 @@ structure Box where
   log : List Frame := []
   durable : Nat := 0
   full : Bool := false
+  /-- The frames a compaction laid as the region: rot strikes only past them. -/
+  region : Nat := 0
 
 /-- What reaches the store. -/
 inductive Op where
@@ -126,21 +139,36 @@ inductive Op where
   | free
   /-- A close and an open. -/
   | reopen
+  /-- The append before it compacted: every frame but its own lies in the region. -/
+  | compact
 deriving DecidableEq, Repr
+
+/-- Whether call `c` is live in the box's frames (`Live`): an answer to it drops its push. -/
+def Box.holds (b : Box) (c : Nat) : Bool :=
+  decide (Frame.call c ∈ b.log ∧ Frame.settled c ∉ b.log)
+
+theorem holds_live (b : Box) (c : Nat) : b.holds c = true ↔ c ∈ live b.log := by
+  simp [Box.holds, mem_live]
+
+/-- Whether rot of the last frame but one strikes past the region (`Rot`). -/
+def Box.rots (b : Box) : Bool := b.region + 2 ≤ b.log.length
 
 def Box.step (b : Box) : Op → Box
   | .call c => if b.full then b else { b with log := b.log ++ [.call c] }
-  | .ack c => if b.full then b else { b with log := b.log ++ [.settled c] }
+  | .ack c => if !b.full && b.holds c then { b with log := b.log ++ [.settled c] } else b
   | .sync => { b with durable := b.log.length }
   | .cut k _ =>
     let l := b.log.take (b.durable + k)
-    { b with log := l, durable := l.length }
+    { b with log := l, durable := l.length, region := min b.region l.length }
   | .rot =>
-    let l := b.log.eraseIdx (b.log.length - 2)
-    { b with log := l, durable := l.length }
+    if b.rots then
+      let l := b.log.eraseIdx (b.log.length - 2)
+      { b with log := l, durable := l.length }
+    else b
   | .full => { b with full := true }
   | .free => { b with full := false, durable := b.log.length }
   | .reopen => { b with durable := b.log.length }
+  | .compact => { b with region := b.log.length - 1 }
 
 def Box.run (b : Box) (ops : List Op) : Box := ops.foldl Box.step b
 
@@ -178,20 +206,29 @@ theorem cut_sound (b : Box) (k : Nat) (torn : Bool) (h : (calls b.log).Nodup) :
   refine ⟨(live_sublist _).trans hp, live_nodup (h.sublist hp), fun c hc hs => mem_live.mpr ⟨hc, hs⟩⟩
 
 /-- **Rot loses its frame alone** (`Rot`): every other call held and unanswered replays. -/
-theorem rot_kept (b : Box) (c : Nat)
+theorem rot_kept (b : Box) (c : Nat) (hr : b.rots = true)
     (hc : Frame.call c ∈ b.log.take (b.log.length - 2) ++ b.log.drop (b.log.length - 2 + 1))
     (hs : Frame.settled c ∉ b.log) :
     c ∈ (b.step .rot).survivors := by
-  refine mem_live.mpr ⟨?_, fun h => hs (List.mem_of_mem_eraseIdx h)⟩
-  simp only [Box.step]
-  rw [List.eraseIdx_eq_take_drop_succ]
-  exact hc
+  refine mem_live.mpr ⟨?_, fun h => hs ?_⟩
+  · simp only [Box.step, hr, ↓reduceIte]
+    rw [List.eraseIdx_eq_take_drop_succ]
+    exact hc
+  · simp only [Box.step, hr, ↓reduceIte] at h
+    exact List.mem_of_mem_eraseIdx h
+
+/-- **Rot that finds no frame past the region changes nothing** (`Rot`, `Compact`): the last
+append compacted, so every call it held survives as it was. -/
+theorem rot_compacted (b : Box) (hr : b.rots = false) : b.step .rot = b := by
+  simp [Box.step, hr]
 
 /-- A call a reopen finds after rot was appended before it. -/
 theorem rot_sound (b : Box) (h : (calls b.log).Nodup) :
     (b.step .rot).survivors.Sublist (calls b.log) ∧ (b.step .rot).survivors.Nodup := by
   have hs : (calls (b.step .rot).log).Sublist (calls b.log) := by
-    simp only [Box.step]
+    cases hr : b.rots
+    · rw [rot_compacted b hr]; exact List.Sublist.refl _
+    simp only [Box.step, hr, ↓reduceIte]
     rw [List.eraseIdx_eq_take_drop_succ]
     have hl := calls_append (b.log.take (b.log.length - 2)) (b.log.drop (b.log.length - 2 + 1))
     have hb := calls_append (b.log.take (b.log.length - 2)) (b.log.drop (b.log.length - 2))
@@ -211,13 +248,28 @@ theorem full_withdrawn (b : Box) (c : Nat) (h : b.full = true) :
     b.step (.call c) = b ∧ b.step (.ack c) = b := by
   simp [Box.step, h]
 
+/-- **An answer to a call that is not live appends nothing** (`Live`, `Stale`): the store holds
+no push of it to drop, whether its frame was never held, a cut or rot took it, or a `settled`
+already answered it. -/
+theorem ack_absent (b : Box) (c : Nat) (h : c ∉ live b.log) : b.step (.ack c) = b := by
+  have : b.holds c = false := by
+    cases e : b.holds c
+    · rfl
+    · exact absurd ((holds_live b c).mp e) h
+  simp [Box.step, this]
+
 /-- Small cases: an unsynced call a cut keeps survives, one it tears does not, a rotted call is
-lost while the call after it survives, and a rotted answer revives its call. -/
+lost while the call after it survives, a rotted answer revives its call, rot after an append
+that compacted changes nothing, and a second answer to a call, or one a cut left unheld,
+appends nothing. -/
 example :
     (Box.run {} [.call 0, .sync, .call 1, .call 2, .cut 1 true]).survivors = [0, 1] ∧
     (Box.run {} [.call 0, .call 1, .call 2, .rot]).survivors = [0, 2] ∧
     (Box.run {} [.call 0, .call 1, .ack 0, .call 2, .rot]).survivors = [0, 1, 2] ∧
-    (Box.run {} [.call 0, .full, .call 1, .free, .call 2]).survivors = [0, 2] := by
+    (Box.run {} [.call 0, .full, .call 1, .free, .call 2]).survivors = [0, 2] ∧
+    (Box.run {} [.call 0, .call 1, .ack 0, .call 2, .compact, .rot]).survivors = [1, 2] ∧
+    (Box.run {} [.call 0, .ack 0, .ack 0]).log = [.call 0, .settled 0] ∧
+    (Box.run {} [.call 0, .call 1, .cut 0 false, .ack 0, .call 2]).log = [.call 2] := by
   decide
 
 /-! ## Bases (`Base`, `Coded`)

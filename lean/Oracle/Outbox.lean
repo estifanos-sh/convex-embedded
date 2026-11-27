@@ -13,12 +13,16 @@ frames were appended since the last reopen (so a batch before the rot is one the
 and it is refused corrupt and emptied); and a full disk for a few ops, until space returns.
 `check <trace>` steps `Embedded.Outbox.Box` and prints one line per op (each reopen's survivors
 through `liveOnce`, which `liveOnce_eq` proves the model's `live`): a call's or an answer's
-`answered`, `ok` or `refused` (withdrawn whole, `docs/spec/storage/outbox.md, Withdrawn`), and
-after each reopen the calls it finds live in queue order and whether its store was emptied.
+`answered`, `ok`, `refused` (withdrawn whole, `docs/spec/storage/outbox.md, Withdrawn`) or, for
+an answer to a call that is not live, `absent` (`docs/spec/storage/outbox.md, Stale`), and
+after each reopen the calls it finds live in queue order and whether its store was emptied; a rot
+after an append that compacted finds no frame to strike and prints `compacted`. The drawn trace
+holds no `compact` op: `bench-store trace <trace> mark <out>` writes it again with one after each
+append the real store compacted on, the trace both the oracle and the port then read.
 `bench/store/src/trace.rs` prints the same lines over the real store.
 
 The trace: `domain`, `seed`, `n` and `ops`, each `["call", c]`, `["ack", c]`, `["sync"]`,
-`["cut", k, torn]`, `["rot"]`, `["full"]`, `["free"]` or `["reopen"]`.
+`["cut", k, torn]`, `["rot"]`, `["full"]`, `["free"]`, `["reopen"]` or `["compact"]`.
 -/
 
 open Lean Embedded.Outbox
@@ -34,6 +38,7 @@ def opJson : Op → Json
   | .full => Json.arr #["full"]
   | .free => Json.arr #["free"]
   | .reopen => Json.arr #["reopen"]
+  | .compact => Json.arr #["compact"]
 
 def opOf (j : Json) : Except String Op := do
   let a ← j.getArr?
@@ -47,17 +52,25 @@ def opOf (j : Json) : Except String Op := do
   | "full" => return .full
   | "free" => return .free
   | "reopen" => return .reopen
+  | "compact" => return .compact
   | k => throw s!"no op {k}"
 
-def answered (i : Nat) (b : Box) (kind : String) (c : Nat) : Json :=
-  Json.mkObj [("step", toJson i), (kind, toJson c),
-    ("answered", Json.str (if b.full then "refused" else "ok"))]
+def answered (i : Nat) (kind : String) (c : Nat) (word : String) : Json :=
+  Json.mkObj [("step", toJson i), (kind, toJson c), ("answered", Json.str word)]
+
+def full (b : Box) : String := if b.full then "refused" else "ok"
+
 
 /-- The line op `i` prints over `b`, the box before it. -/
 def line (i : Nat) (b : Box) : Op → Json
-  | .call c => answered i b "call" c
-  | .ack c => answered i b "ack" c
-  | .sync | .full => Json.mkObj [("step", toJson i)]
+  | .call c => answered i "call" c (full b)
+  | .ack c => answered i "ack" c (if b.holds c then full b else "absent")
+  | .sync | .full | .compact => Json.mkObj [("step", toJson i)]
+  | .rot =>
+    if b.rots then
+      Json.mkObj [("step", toJson i), ("live", toJson (liveOnce (b.step .rot).log)),
+        ("emptied", toJson true)]
+    else Json.mkObj [("step", toJson i), ("error", "compacted")]
   | op =>
     Json.mkObj [("step", toJson i), ("live", toJson (liveOnce (b.step op).log)),
       ("emptied", toJson (op == .rot))]

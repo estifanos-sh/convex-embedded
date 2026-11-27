@@ -436,9 +436,10 @@ write replayed.
 The store records no position of the outbox: one file holds both, so no open reads the outbox
 behind the store, and a frame rot takes is passed, a store whose batch it may have held emptied
 (Rot). A call the store answered is settled in the commit that drops its push, by the
-`settled` record riding its batch. A clear, whose partition's live calls the store then holds none
-of but those its queue keeps (sync/auth/partitions.yaml, Clear), fences first and leaves them live
-in the outbox until its carry replays them (Reconcile).
+`settled` record riding its batch; an answer to a call that is not live (Live) finds no push to
+drop, appends nothing and is answered absent. A clear, whose partition's live calls the store then
+holds none of but those its queue keeps (sync/auth/partitions.yaml, Clear), fences first and leaves
+them live in the outbox until its carry replays them (Reconcile).
 
 ## Recovery
 
