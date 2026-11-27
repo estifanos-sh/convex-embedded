@@ -775,15 +775,16 @@ impl<T: PartialEq> PartialEq for Pages<T> {
 impl<T: Eq> Eq for Pages<T> {}
 
 impl<T: Clone + Weighed> From<Vec<T>> for Pages<T> {
-    /// The elements cut into pages in order, each page filled to the bounds; elements that fit
-    /// one page are that page as they are.
+    /// The elements cut into pages in order, each page filled to half the bounds, as a split
+    /// leaves its halves: a fold over a copy then copies the one page an edit reaches, with room
+    /// for it, and never splits it too. Elements that fit half a page are that page as they are.
     fn from(items: Vec<T>) -> Self {
         let mut cuts = Vec::new();
         let (mut n, mut bytes) = (0, 0);
         let mut prev: Option<&T> = None;
         for item in &items {
             let weighs = weight(item, prev);
-            if n > 0 && (bytes + weighs > PAGE || n >= NODE) {
+            if n > 0 && (bytes + weighs > PAGE / 2 || n >= NODE / 2) {
                 cuts.push((n, bytes));
                 (n, bytes) = (0, weight(item, None));
             } else {
@@ -1300,19 +1301,21 @@ impl<T: Clone + Weighed> Pages<T> {
         })
     }
 
-    /// The elements `range` names replaced by `items`.
+    /// The elements `range` names replaced by `items`: the page it first reaches, copied when
+    /// another copy holds it, is copied once with room for `items`.
     pub fn splice(&mut self, range: Range<usize>, items: impl IntoIterator<Item = T>) {
         let mut items = items.into_iter().peekable();
         let to = range.end.min(self.len());
         let from = range.start.min(to);
         let mut left = to - from;
+        let mut more = items.size_hint().0;
         while left > 0 {
             let taken = self.edit(from, |pages, page, at| {
                 let Some(held) = pages.get_mut(page) else {
                     return 0;
                 };
                 let n = (held.items.len().saturating_sub(at)).min(left);
-                reweigh(held, (at, at + n + 1), 0, |each| {
+                reweigh(held, (at, at + n + 1), std::mem::take(&mut more), |each| {
                     drop(each.drain(at..at + n));
                 });
                 if held.items.is_empty() {
