@@ -15,6 +15,7 @@ mod flush;
 pub(crate) mod paged;
 mod readers;
 mod record;
+mod records;
 mod saved;
 mod session;
 mod undo;
@@ -43,6 +44,7 @@ pub use flush::{
 pub use record::{
     Anchor, Delete, Dot, Insert, Mutation, Pair, Phase, Place, Pushed, Record, Target, Version,
 };
+pub use records::Records;
 pub use saved::{Kept, Saved};
 pub use session::reindexed;
 pub use view::{Cell, Count, Handle, Keyed, Piece, Slice, State, View};
@@ -101,7 +103,7 @@ pub struct Chars {
     pub counter: i64,
     /// The writer's key counter: the offset its next minted run starts at.
     pub offs: i64,
-    pub records: BTreeMap<i64, Record>,
+    pub records: Records,
     /// Records a window stepped over.
     pub windowed: std::cell::Cell<u64>,
     /// Every record below it is on the wire: where a mint, a size or a send starts.
@@ -166,7 +168,7 @@ impl Chars {
             own: None,
             counter: 0,
             offs: 1,
-            records: BTreeMap::new(),
+            records: Records::default(),
             unsent: 0,
             windowed: std::cell::Cell::new(0),
             work: Work::default(),
@@ -251,8 +253,8 @@ impl Chars {
         drop(started);
         self.put(&mut record, at, text)?;
         #[cfg(feature = "counters")]
-        let _records = crate::Phase::enter("insert records map");
-        self.records.insert(counter, record);
+        let _records = crate::Phase::enter("insert records");
+        self.records.push(record)?;
         Ok(counter)
     }
 
@@ -273,11 +275,6 @@ impl Chars {
         #[cfg(feature = "counters")]
         drop(placing);
         #[cfg(feature = "counters")]
-        let owning = crate::Phase::enter("insert owners");
-        self.unsaved.owns(handle, record.counter);
-        #[cfg(feature = "counters")]
-        drop(owning);
-        #[cfg(feature = "counters")]
         let _inserts = crate::Phase::enter("insert Vec");
         record.inserts.push(Insert {
             after,
@@ -294,7 +291,7 @@ impl Chars {
         let mut record = self.commit(0, Mutation::default());
         let counter = record.counter;
         self.strike(&mut record, at, len)?;
-        self.records.insert(counter, record);
+        self.records.push(record)?;
         Ok(counter)
     }
 
@@ -449,7 +446,7 @@ impl Chars {
                     let off = seg.off + sequence::chunk::text::count(k);
                     keys.insert((Run::clone(&seg.run), off));
                     let held = self.view.held(&seg.run, off)?;
-                    if matches!(held, Some(keyed) if self.unsaved.owner(keyed.handle).is_none()) {
+                    if matches!(held, Some(keyed) if self.records.owner(keyed.handle).is_none()) {
                         continue;
                     }
                     let inserts = if authored || held.is_some() {
@@ -481,7 +478,7 @@ impl Chars {
                     let handle_off = off + i64::from(k);
                     let landed = match self.view.held(&run, handle_off)? {
                         Some(keyed) => self
-                            .unsaved
+                            .records
                             .owner(keyed.handle)
                             .is_none_or(|owner| folded.contains(&owner)),
                         None => false,
@@ -638,7 +635,7 @@ impl Chars {
             } else {
                 if keyed.state == State::Own {
                     for handle in keyed.handle..keyed.handle + n32 {
-                        if let Some(owner) = self.unsaved.owner(handle) {
+                        if let Some(owner) = self.records.owner(handle) {
                             self.unsaved.record(owner);
                         }
                     }
@@ -723,8 +720,7 @@ impl Chars {
             .records
             .remove(&counter)
             .ok_or_else(|| lost("record"))?;
-        self.unsaved
-            .left(counter, record.inserts.iter().map(|insert| insert.handle));
+        self.unsaved.left(counter);
         let mut landing = Landed::default();
         for insert in &record.inserts {
             let end = insert.handle + insert.len;
@@ -793,8 +789,7 @@ impl Chars {
         let Some(record) = self.records.remove(&counter) else {
             return Ok(());
         };
-        self.unsaved
-            .left(counter, record.inserts.iter().map(|insert| insert.handle));
+        self.unsaved.left(counter);
         for delete in &record.deletes {
             for handle in delete.handle..delete.handle + delete.len {
                 if let Some(removals) = self.dead.get_mut(&handle) {
@@ -866,8 +861,7 @@ impl Chars {
         let Some(record) = self.records.remove(&counter) else {
             return Ok(None);
         };
-        self.unsaved
-            .left(counter, record.inserts.iter().map(|insert| insert.handle));
+        self.unsaved.left(counter);
         self.unhide(&record)?;
         for insert in &record.inserts {
             let end = insert.handle + insert.len;

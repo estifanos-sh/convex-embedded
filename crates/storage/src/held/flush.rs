@@ -18,7 +18,7 @@ use value::{Reader, Refusal, Writer as Bytes};
 use super::Chars;
 use super::record::Dot;
 use super::saved::{Kept, Saved};
-use super::view::{Handle, State, lost};
+use super::view::{State, lost};
 use crate::error::StorageError;
 
 /// A document of a held field the store keeps by its number.
@@ -205,8 +205,6 @@ pub struct Unsaved {
     saved: i64,
     /// The records whose stored row names a local char of each record.
     refs: FxHashMap<i64, Vec<i64>>,
-    /// Each insert's first cell, with its record: the record a cell of its is in.
-    owners: BTreeMap<Handle, i64>,
 }
 
 impl Unsaved {
@@ -236,25 +234,10 @@ impl Unsaved {
         self.records.extend(counters);
     }
 
-    pub(super) fn owns(&mut self, handle: Handle, counter: i64) {
-        self.owners.insert(handle, counter);
-    }
-
-    /// The record whose insert holds `handle`, when one may.
-    pub(super) fn owner(&self, handle: Handle) -> Option<i64> {
-        self.owners
-            .range(..=handle)
-            .next_back()
-            .map(|(_, counter)| *counter)
-    }
-
     /// `counter` left the field: its own row goes, and every row naming its local chars is
     /// written again.
-    pub(super) fn left(&mut self, counter: i64, firsts: impl Iterator<Item = Handle>) {
+    pub(super) fn left(&mut self, counter: i64) {
         self.records.insert(counter);
-        for first in firsts {
-            self.owners.remove(&first);
-        }
         if let Some(refs) = self.refs.remove(&counter) {
             self.records.extend(refs);
         }

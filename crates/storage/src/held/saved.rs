@@ -222,11 +222,8 @@ impl Chars {
             for target in &kept.deletes {
                 field.hide(&mut record, target)?;
             }
-            for insert in &record.inserts {
-                field.unsaved.owns(insert.handle, record.counter);
-            }
             field.unsaved.named(kept);
-            field.records.insert(kept.counter, record);
+            field.records.push(record)?;
         }
         field.unsaved.stored(field.counter);
         Ok(field)

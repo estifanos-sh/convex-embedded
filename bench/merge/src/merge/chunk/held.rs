@@ -254,7 +254,12 @@ fn refused(records: usize) -> Out<Value> {
         let count = field.size(ROW_BOUND).map_err(held)?;
         field.send(count);
     }
-    let counters: Vec<i64> = field.records.keys().copied().step_by(10).collect();
+    let counters: Vec<i64> = field
+        .records
+        .values()
+        .map(|record| record.counter)
+        .step_by(10)
+        .collect();
     let (steps0, compared0) = (steps(&field), field.view.compared);
     for counter in &counters {
         field.refuse(*counter).map_err(held)?;

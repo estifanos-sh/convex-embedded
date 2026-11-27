@@ -235,7 +235,6 @@ impl Chars {
             let handle = self
                 .view
                 .place_local(items, record.counter, index, &edit.text);
-            self.unsaved.owns(handle, record.counter);
             record.inserts.push(Insert {
                 after,
                 index,
@@ -244,7 +243,7 @@ impl Chars {
             });
         }
         let counter = record.counter;
-        self.records.insert(counter, record);
+        self.records.push(record)?;
         Ok(Some(counter))
     }
 
