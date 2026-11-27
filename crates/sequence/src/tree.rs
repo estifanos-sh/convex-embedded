@@ -773,7 +773,8 @@ impl<U: Unit> Tree<U> {
     fn split_leaf(&mut self, leaf: u32, landed: At) -> At {
         let half = self.leaves[wide(leaf)].units.len() / 2;
         let held = &mut self.leaves[wide(leaf)];
-        let units = held.units.split_off(half);
+        let mut units = Vec::with_capacity(U::CAP + 1);
+        units.extend(held.units.drain(half..));
         let parent = held.parent;
         let next = held.next;
         held.dirty = true;
