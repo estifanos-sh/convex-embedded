@@ -782,7 +782,7 @@ class Settled {
 /** {@link Started}: whether a push starts a record naming `fields` text fields of hosted rows, as its first. */
 class Start {
   static of(this: void, fields: number): boolean {
-    const need = [Meter.SETTLE, Meter.born(fields, 0, 0), Meter.record(0)].reduce(
+    const need = [Meter.FIRST, Meter.born(fields, 0, 0), Meter.record(0)].reduce(
       (sum, usage) => sum + (usage.databaseQueries ?? 0),
       0,
     );

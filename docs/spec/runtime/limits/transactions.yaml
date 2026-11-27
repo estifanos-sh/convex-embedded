@@ -134,7 +134,11 @@ Replay:
   rule: >-
     A replay runs on what its push left less a refusal's settling cost: a first record crossing a
     limit settles refused, archived `rejected`, never retried; a later one ends the call at a record
-    boundary.
+    boundary. The settling cost is counted, not bounded: its component call under a call's load
+    (Guarded), the replica's rows it reads, what the call's first component call pays once (the
+    component's load, the replica's admission, a first push's stamp), and, for the rows the
+    record's fields name, one stale read of them and each row again as large as a document may be;
+    the device's prediction (Predicted) holds the same back.
   from: [Convex, principles.NoLoss]
 
 Guarded:

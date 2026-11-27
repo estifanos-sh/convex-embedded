@@ -249,8 +249,8 @@ export class Call {
     const rows = this.#rows(pushed);
     this.#hold = Meter.max(this.#hold, rows);
     const reserve = Meter.plus(
-      Meter.plus(at === 0 ? Meter.SETTLE : Call.#LATER, this.#folds),
-      rows,
+      Meter.plus(at === 0 ? Meter.FIRST : Call.#LATER, this.#folds),
+      Meter.plus(rows, Call.#stands(pushed)),
     );
     const { args, ...rest } = pushed;
     lineages.clear();
@@ -396,7 +396,10 @@ export class Call {
         args: next === at ? first.authored : await lineages.bind(recordOf(given) ?? {}),
         seq: next + 1,
         pushed: { ...other, fields },
-        need: Meter.plus(Meter.plus(Meter.plus(Call.#LATER, this.#folds), rows), Meter.record(0)),
+        need: Meter.plus(
+          Meter.plus(Meter.plus(Call.#LATER, this.#folds), Meter.plus(rows, Call.#stands(record))),
+          Meter.record(0),
+        ),
         rows,
         seen: [...seen],
         ...(heads === undefined ? {} : { heads }),
@@ -831,6 +834,14 @@ export class Call {
           Lineage.ref(table, rowId, named),
         ),
       }));
+  }
+
+  /** What settling `pushed` refused reads of the rows its fields name ({@link Meter.gone}). */
+  static #stands(this: void, pushed: Entry): Partial<Usage> {
+    const rows = new Set(pushed.fields.map(({ table, rowId }) => `${table}\u0000${rowId}`));
+    for (const { table, localId } of pushed.inserts)
+      if (localId !== undefined) rows.delete(`${table}\u0000${localId}`);
+    return Meter.gone(pushed.fields.length > 0, rows.size);
   }
 
   #rows(pushed: Entry): Partial<Usage> {

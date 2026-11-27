@@ -105,8 +105,10 @@ Asked:
 
 Retired:
   rule: >-
-    A push retires at most two receipts its acknowledgement passed, so a replica's backlog drains in
-    a bounded transaction each, faster than a push adds one, and a retired counter answers `acked`
+    A push whose acknowledgement passes the one its replica's admission row holds records it there
+    as a record settles, in the settle's own component call, and schedules a job that retires at
+    most two receipts it passed, so a replica's backlog drains in a bounded transaction each, faster
+    than a push adds one, no push reads a receipt it retires, and a retired counter answers `acked`
     before and after alike; a carried batch names no `acked` and retires none, so the receipts it
     filed wait for its author's own `acked`. `replicas:retire` is one fact: a retired row of the
     replica's writer and of the key its directory row named, which replaces that row, so neither the

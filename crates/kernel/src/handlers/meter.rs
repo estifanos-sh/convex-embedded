@@ -395,6 +395,8 @@ struct Replay {
     bound: Pages,
     /// The ids a lineage lookup read the range of.
     looked: FxHashSet<String>,
+    /// The rows the record's run inserted, by table.
+    made: FxHashMap<String, FxHashSet<String>>,
     /// How many fields `fields` holds.
     placed: usize,
     /// The rows the run wrote a collaborative field of since its last seat.
@@ -468,31 +470,44 @@ impl Meter {
         self.page = true;
     }
 
-    /// Holds the run to its record's replay from here on, starting with what the push holds back
-    /// for the record and what the replay spends once: the loads of the run's own call and of its
-    /// enqueue, and a call's load, held to the end, since every call, the deployment's after the
-    /// handler among them, starts only with it free
+    /// Holds the run to its record's replay from here on, starting with what the push spends and
+    /// holds back for the record past its handler (docs/spec/runtime/limits/transactions.yaml,
+    /// Replay): the load of the record's own call, the replay's settle, the call's first component
+    /// call, which pays the component's start once, and what settling the record refused reads,
+    /// each under a call's load free as it starts, held to the end, since every call, the
+    /// deployment's after the handler among them, starts only with it free
     /// (docs/spec/runtime/limits/transactions.yaml, Guarded); then the binding of `args`.
     pub(crate) fn replays(&mut self, args: &Value) -> Result<(), StorageError> {
         self.replay = Some(Replay::default());
+        let call = Limits::CALL_INDEX_RANGES;
         for (metric, held) in [
             (
                 Metric::DocumentsRead,
-                Limits::SETTLE_DOCUMENTS_READ + Limits::REPLAY_DOCUMENTS_READ,
+                Limits::REPLAY_DOCUMENTS_READ + Limits::SETTLE_DOCUMENTS_READ,
             ),
             (
                 Metric::BytesRead,
-                Limits::SETTLE_BYTES_READ + Limits::REPLAY_BYTES_READ,
+                Limits::REPLAY_BYTES_READ + Limits::SETTLE_BYTES_READ,
             ),
             (
                 Metric::DatabaseQueries,
-                Limits::SETTLE_INDEX_RANGES
-                    + Limits::REPLAY_INDEX_RANGES
-                    + 2 * Limits::LOAD_INDEX_RANGES
-                    + Limits::CALL_INDEX_RANGES,
+                Limits::LOAD_INDEX_RANGES
+                    + call.max(Limits::START_INDEX_RANGES + Limits::REPLAY_INDEX_RANGES)
+                    + call.max(Limits::SETTLE_INDEX_RANGES),
             ),
-            (Metric::DocumentsWritten, Limits::REPLAY_DOCUMENTS_WRITTEN),
-            (Metric::BytesWritten, Limits::REPLAY_BYTES_WRITTEN),
+            (
+                Metric::DocumentsWritten,
+                Limits::START_DOCUMENTS_WRITTEN + Limits::REPLAY_DOCUMENTS_WRITTEN,
+            ),
+            (
+                Metric::BytesWritten,
+                Limits::START_BYTES_WRITTEN + Limits::REPLAY_BYTES_WRITTEN,
+            ),
+            (Metric::FunctionsScheduled, 1),
+            (
+                Metric::ScheduledFunctionArgsBytes,
+                Limits::STEP_ARGUMENT_BYTES,
+            ),
         ] {
             self.predicted[metric.at()] = held as u64;
         }
@@ -608,6 +623,7 @@ impl Meter {
         if table.starts_with('_') {
             return Ok(());
         }
+        slot(&mut replay.made, table)?.insert(id.to_owned());
         let frame = Self::frame(replay)?;
         slot(&mut frame.held, table)?.insert(id.to_owned());
         slot(&mut frame.wrote, table)?.insert(id.to_owned());
@@ -683,7 +699,9 @@ impl Meter {
     /// The collaborative fields of `merged` set, each to a value of its JSON's length, in a row
     /// `size` bytes long: the binding's lookup of the row, its record and queue rows, its `B` and
     /// its view once a record, what the push holds back to fold it, each by the lists and trees its
-    /// kind declares, and the row's next seat.
+    /// kind declares, what settling the record refused reads of the row (a stale read once a record
+    /// and, of a row the run did not insert, the row again, as `Meter.gone` holds it back), and the
+    /// row's next seat.
     pub(crate) fn merged(
         &mut self,
         table: &str,
@@ -711,15 +729,23 @@ impl Meter {
                 continue;
             }
             seen.insert(Arc::clone(field));
+            let row = usize::from(
+                seen.len() == 1 && !replay.made.get(table).is_some_and(|made| made.contains(id)),
+            );
             replay.placed += 1;
             let fields = replay.placed;
             let born = Limits::BORN_INDEX_RANGES + containers * Limits::BORN_CONTAINER_INDEX_RANGES;
             self.predict(&[
-                (Metric::DocumentsRead, Limits::FIELD_DOCUMENTS_READ),
-                (Metric::BytesRead, Limits::FIELD_BYTES_READ),
+                (Metric::DocumentsRead, Limits::FIELD_DOCUMENTS_READ + row),
+                (
+                    Metric::BytesRead,
+                    Limits::FIELD_BYTES_READ + row * Limits::DOCUMENT_BYTES,
+                ),
                 (
                     Metric::DatabaseQueries,
-                    usize::from(fields == 1) * Limits::FOLD_INDEX_RANGES
+                    usize::from(fields == 1)
+                        * (Limits::FOLD_INDEX_RANGES + Limits::STALE_INDEX_RANGES)
+                        + row
                         + born
                         + Limits::VIEW_INDEX_RANGES
                         + containers * Limits::VIEW_CONTAINER_INDEX_RANGES,

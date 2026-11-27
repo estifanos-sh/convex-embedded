@@ -21,6 +21,8 @@ import { Capabilities } from "./capabilities";
 import { Claim, type Envelope } from "./claim";
 import { Secret } from "./secret";
 import type { Admissions } from "./admissions";
+import type { internal } from "../_generated/api";
+import { Reference } from "../../lib/reference";
 import type { Asked, Resend, Retired } from "../../../../../docs/spec/mutations/admission.yaml";
 import type { Oversized } from "../../../../../docs/spec/mutations/settlement.yaml";
 import type {
@@ -48,11 +50,13 @@ export interface Claimed {
 
 /** {@link Retired} */
 const RETIRED = 2;
+const RETIRE = Reference.encode<typeof internal.steps.retire>("steps:retire");
 
 /** {@link Admission}, {@link WriterLaw} */
 export class Replicas {
   private constructor(
     private readonly db: MutationCtx["db"],
+    private readonly scheduler: MutationCtx["scheduler"],
     private readonly row: Doc<"admissions"> | null,
     private readonly writer: Writer,
     private readonly claimed: Claimed,
@@ -81,6 +85,7 @@ export class Replicas {
       return undefined;
     return new Replicas(
       this.db,
+      this.scheduler,
       settled,
       this.writer,
       claimed,
@@ -195,6 +200,20 @@ export class Replicas {
     return { outcome: "unbound", readyThrough: -1 };
   }
 
+  /** {@link Retired} */
+  static async retire(
+    this: void,
+    db: MutationCtx["db"],
+    writer: string,
+    acked: number,
+  ): Promise<void> {
+    for (const done of await db
+      .query("receipts")
+      .withIndex("by_writer_and_counter", (q) => q.eq("writer", writer).lte("counter", acked))
+      .take(RETIRED))
+      await db.delete(done._id);
+  }
+
   /** {@link Admitted} */
   static unadmitted(
     this: void,
@@ -251,6 +270,7 @@ export class Replicas {
     const capabilities = new Capabilities(secret);
     return new Replicas(
       db,
+      ctx.scheduler,
       admission.row,
       writer,
       claimed,
@@ -337,7 +357,7 @@ export class Replicas {
       ...(verdicts.length === 0 ? {} : { held: [...verdicts] }),
     };
     const hex = this.writer.hex;
-    const kept = error?.data === undefined ? receipt : await this.#bounded(hex, receipt);
+    const kept = error?.data === undefined ? receipt : Replicas.#bounded(hex, receipt);
     const retires = acked > (this.row?.acked ?? -1);
     const held = {
       readyThrough: counter,
@@ -356,12 +376,7 @@ export class Replicas {
       });
       await Ancestry.file(this.db, root, this.writer);
     } else this.#settled = this.owner.owe(this.row, held);
-    if (retires)
-      for (const done of await this.db
-        .query("receipts")
-        .withIndex("by_writer_and_counter", (q) => q.eq("writer", hex).lte("counter", acked))
-        .take(RETIRED))
-        await this.db.delete(done._id);
+    if (retires) await this.scheduler.runAfter(0, RETIRE, { writer: hex, acked });
     await this.db.insert("receipts", { writer: hex, ...kept });
     return Replicas.#receipted(kept, counter, this.handle(counter));
   }
@@ -370,14 +385,12 @@ export class Replicas {
    * `receipt`, or, when the data its rejection carries would take it past Convex's document
    * bounds, a `limitExceeded` refusal with Convex's text and no data ({@link Oversized}), so
    * its insert never fails the push untyped. The receipt is measured as Convex stores it, with the
-   * `_id` of the table's first row only when the bound depends on its length, as a hosted insert
-   * reads it.
+   * longest `_id` a row takes, so the settle reads no other receipt to learn its table's.
    */
-  async #bounded(hex: string, receipt: Receipt): Promise<Receipt> {
+  static #bounded(this: void, hex: string, receipt: Receipt): Receipt {
     const { bytes, nesting } = Value.measure({ writer: hex, ...receipt });
     const crossed =
-      Value.nested(nesting) ??
-      DocumentSize.refusal(bytes + DocumentSize.id(await this.#idLength(bytes)));
+      Value.nested(nesting) ?? DocumentSize.refusal(bytes + DocumentSize.id(LIMITS.longestId));
     if (crossed === undefined) return receipt;
     const { error: _, ...rest } = receipt;
     return {
@@ -385,14 +398,5 @@ export class Replicas {
       outcome: "limitExceeded",
       error: { code: "EMBEDDED_INADMISSIBLE", refusal: "limitExceeded", reason: crossed },
     };
-  }
-
-  /** The length of a receipt's `_id` where a document `bytes` long but its `_id` depends on it. */
-  async #idLength(bytes: number): Promise<number> {
-    const shortest = DocumentSize.refusal(bytes + DocumentSize.id(LIMITS.shortestId));
-    const longest = DocumentSize.refusal(bytes + DocumentSize.id(LIMITS.longestId));
-    if (shortest !== undefined || longest === undefined) return LIMITS.shortestId;
-    const first = await this.db.query("receipts").first();
-    return first?._id.length ?? LIMITS.shortestId;
   }
 }

@@ -15,8 +15,20 @@ import type {
 
 import { Limit, type Metric, type Usage } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
-import type { Born, Owed, Settled, Snapshot } from "../../../../docs/spec/fields/log.yaml";
-import type { Room, Started, System } from "../../../../docs/spec/runtime/limits/transactions.yaml";
+import type {
+  Born,
+  Collected,
+  Owed,
+  Settled,
+  Snapshot,
+} from "../../../../docs/spec/fields/log.yaml";
+import type {
+  Guarded,
+  Replay,
+  Room,
+  Started,
+  System,
+} from "../../../../docs/spec/runtime/limits/transactions.yaml";
 
 type Ctx = GenericMutationCtx<GenericDataModel>;
 type Reader = GenericQueryCtx<GenericDataModel>;
@@ -66,25 +78,55 @@ export class Meter {
   static readonly UNREAD: Read = { databaseQueries: 0, documentsRead: 0, bytesRead: 0 };
 
   /**
-   * What a push reads after a replay to settle it refused: the failure settlement's commit, which
-   * stays within this. A refused replay's writes roll back and its reads stay counted, so only
-   * reads are reserved.
+   * {@link Replay}: what a push reads after a replay to settle a later record refused, its
+   * component's call once the call's first settle loaded the component and read the replica's
+   * admission: the call's load held free as it starts ({@link Guarded}), and the rows it reads. A
+   * refused replay's writes roll back and its reads stay counted, so only reads are reserved.
    */
   static readonly SETTLE: Partial<Usage> = {
     documentsRead: LIMITS.settleDocumentsRead,
     bytesRead: LIMITS.settleBytesRead,
-    databaseQueries: LIMITS.settleIndexRanges,
+    databaseQueries: Math.max(LIMITS.callIndexRanges, LIMITS.settleIndexRanges),
   };
 
   /**
-   * What a settle holds back of a fold or a flip: {@link SETTLE}, and the bytes a failed call reads
-   * past its ceiling, for Convex checks them between a read's batches of documents as large as a
-   * document may be.
+   * {@link SETTLE} for a call's first record, whose settle may be the call's first component call
+   * and so pays, within the load held free as it starts, the component's load, the replica's
+   * admission and a first push's stamp (`startIndexRanges`).
+   */
+  static readonly FIRST: Partial<Usage> = {
+    ...Meter.SETTLE,
+    databaseQueries: Math.max(
+      LIMITS.callIndexRanges,
+      LIMITS.startIndexRanges + LIMITS.settleIndexRanges,
+    ),
+  };
+
+  /**
+   * What a settle holds back of a fold or a flip, and the bytes a failed call reads past its
+   * ceiling, for Convex checks them between a read's batches of documents as large as a document
+   * may be.
    */
   static readonly FOLD: Partial<Usage> = {
-    ...Meter.SETTLE,
+    documentsRead: 256,
     bytesRead: 4 * LIMITS.documentBytes,
+    databaseQueries: 128,
   };
+
+  /**
+   * {@link Replay}: what settling a refused record reads besides {@link SETTLE} for the rows its
+   * fields name, whether each stands ({@link Collected}): one stale read of them all, and each of
+   * the `rows` the record did not insert read again where it is behind, as large as a document may
+   * be; a row the record inserted is gone with its refused run and reads nothing.
+   */
+  static gone(this: void, named: boolean, rows: number): Partial<Usage> {
+    if (!named) return {};
+    return {
+      databaseQueries: LIMITS.staleIndexRanges + rows,
+      documentsRead: rows,
+      bytesRead: rows * LIMITS.documentBytes,
+    };
+  }
 
   /**
    * Of each limit, what lies past the line at which Convex warns of a transaction near it: what a
