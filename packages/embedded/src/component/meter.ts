@@ -1,4 +1,5 @@
 import { ConvexError, type Infer, v } from "convex/values";
+import { getFunctionName } from "convex/server";
 import type {
   AdvancedRunQueryOptions,
   ArgsAndOptions,
@@ -80,27 +81,34 @@ export class Meter {
   /**
    * {@link Replay}: what a push reads after a replay to settle a later record refused, its
    * component's call once the call's first settle loaded the component and read the replica's
-   * admission: the call's load held free as it starts ({@link Guarded}), and the rows it reads. A
-   * refused replay's writes roll back and its reads stay counted, so only reads are reserved.
+   * admission: the rows it reads. A refused replay's writes roll back and its reads stay counted,
+   * so only reads are reserved. The call's load it starts with free ({@link Guarded}) is held by
+   * what the record holds back besides: {@link first} for a call's first record, and below the
+   * warning line ({@link LINE}) for a later one.
    */
   static readonly SETTLE: Partial<Usage> = {
     documentsRead: LIMITS.settleDocumentsRead,
     bytesRead: LIMITS.settleBytesRead,
-    databaseQueries: Math.max(LIMITS.callIndexRanges, LIMITS.settleIndexRanges),
+    databaseQueries: LIMITS.settleIndexRanges,
   };
 
   /**
    * {@link SETTLE} for a call's first record, whose settle may be the call's first component call
-   * and so pays, within the load held free as it starts, the component's load, the replica's
-   * admission and a first push's stamp (`startIndexRanges`).
+   * and so pays, within the load held free as it starts, the component's load and the replica's
+   * admission (`startIndexRanges`), and, for a push that names no epoch, the deployment's first,
+   * its stamp (`stampIndexRanges`).
    */
-  static readonly FIRST: Partial<Usage> = {
-    ...Meter.SETTLE,
-    databaseQueries: Math.max(
-      LIMITS.callIndexRanges,
-      LIMITS.startIndexRanges + LIMITS.settleIndexRanges,
-    ),
-  };
+  static first(this: void, stamped: boolean): Partial<Usage> {
+    return {
+      ...Meter.SETTLE,
+      databaseQueries: Math.max(
+        LIMITS.callIndexRanges,
+        LIMITS.startIndexRanges +
+          (stamped ? LIMITS.stampIndexRanges : 0) +
+          LIMITS.settleIndexRanges,
+      ),
+    };
+  }
 
   /**
    * What a settle holds back of a fold or a flip, and the bytes a failed call reads past its
@@ -304,13 +312,15 @@ export class Meter {
   }
 
   /**
-   * `ctx` whose nested calls each start only while the transaction holds {@link CALL} back, and
-   * are refused `limitExceeded` otherwise, typed and catchable, naming the limit they would cross.
+   * `ctx` whose first nested call of each function starts only while the transaction holds
+   * {@link CALL} back, and is refused `limitExceeded` otherwise, typed and catchable, naming the
+   * limit it would cross; a later call of a function `ctx` called loads nothing and starts free.
    */
   static guard(this: void, ctx: Ctx, opened?: Opened): Ctx;
   static guard(this: void, ctx: Reader, opened?: Opened): Reader;
   static guard(this: void, ctx: Ctx | Reader, opened?: Opened): Ctx | Reader {
     const meter = new Meter(ctx);
+    const called = new Set<string>();
     const runQuery = async <
       Query extends
         | FunctionReference<"query", "public" | "internal">
@@ -319,7 +329,7 @@ export class Meter {
       query: Query,
       ...args: ArgsAndOptions<Query, AdvancedRunQueryOptions>
     ): Promise<FunctionReturnType<Query>> => {
-      await meter.#call();
+      await meter.#call(called, getFunctionName(query));
       Meter.#open(opened);
       return await ctx.runQuery(query, ...args);
     };
@@ -332,7 +342,7 @@ export class Meter {
       mutation: Mutation,
       ...args: ArgsAndOptions<Mutation, { transactionLimits?: TransactionLimits }>
     ): Promise<FunctionReturnType<Mutation>> => {
-      await meter.#call();
+      await meter.#call(called, getFunctionName(mutation));
       Meter.#open(opened);
       return await ctx.runMutation(mutation, ...args);
     };
@@ -361,8 +371,10 @@ export class Meter {
       : undefined;
   }
 
-  async #call(): Promise<void> {
+  async #call(called: Set<string>, name: string): Promise<void> {
+    if (called.has(name)) return;
     await this.hold(Meter.CALL);
+    called.add(name);
   }
 
   /** Refuse `limitExceeded`, naming the limit it would cross, unless the transaction holds `reserve` back. */

@@ -504,6 +504,24 @@ fn prefix(entropy: &mut Entropy) -> u64 {
     ])
 }
 
+/// Holds a run that pushes a record to its replay, by whether the store's pushes name an epoch and
+/// whether the deployment answered a record of its replica
+/// (docs/spec/runtime/limits/transactions.yaml, Replay).
+fn replays(
+    store: &EmbeddedStore,
+    state: &mut State,
+    args: &Value,
+) -> Result<(), storage::StorageError> {
+    if state.replay.is_none() {
+        return Ok(());
+    }
+    let held = meter::Held {
+        epoch: matches!(store.deployment().epoch()?, Some(storage::Epoch::Named(_))),
+        answered: store.fields().acked()?.is_some(),
+    };
+    state.meter.replays(args, held)
+}
+
 /// A thrown failure in the shape the store records it, which the deployment's replay reads.
 /// Whether `failure` is `EMBEDDED_PENDING` raised while the run met a field a held page
 /// disclosed that the device has not reached: the store's count of such reads moved from `loads`.
@@ -938,8 +956,7 @@ impl Handlers {
                             checkpoints: Vec::new(),
                             files: Vec::new(),
                         });
-                        let replays = state.replay.is_some().then(|| state.meter.replays(&args));
-                        if let Some(Err(error)) = replays {
+                        if let Err(error) = replays(cx.store, &mut state, &args) {
                             return Ran::failed(typed(error));
                         }
                     }

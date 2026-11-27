@@ -249,7 +249,7 @@ export class Call {
     const rows = this.#rows(pushed);
     this.#hold = Meter.max(this.#hold, rows);
     const reserve = Meter.plus(
-      Meter.plus(at === 0 ? Meter.FIRST : Call.#LATER, this.#folds),
+      Meter.plus(at === 0 ? Meter.first(request.epoch === null) : Call.#LATER, this.#folds),
       Meter.plus(rows, Call.#stands(pushed)),
     );
     const { args, ...rest } = pushed;

@@ -68,6 +68,8 @@ export class Run {
   readonly #checkpoints: Checkpoints;
   /** {@link Framed}: how many times the run called each application mutation. */
   readonly #counted = new Map<string, number>();
+  /** {@link Guarded}: the functions the handler called, whose later calls start free. */
+  readonly #called = new Set<string>();
   /**
    * {@link Carried}: the record was pushed by another device than its author's, whose request
    * metadata is that device's, so the run answers it null ({@link Members}).
@@ -241,10 +243,15 @@ export class Run {
     return Meter.more(this.#before, this.unmetered);
   }
 
-  /** {@link Guarded}: a call of the handler's starts only while its metrics hold a call's load back. */
-  async #guard(): Promise<void> {
+  /**
+   * {@link Guarded}: the handler's first call of a function starts only while its metrics hold a
+   * call's load back; its later calls of it load nothing and start free.
+   */
+  async #guard(name: string): Promise<void> {
+    if (this.#called.has(name)) return;
     const metrics = await this.ctx.meta.getTransactionMetrics();
     Meter.held(Meter.spent(metrics, this.#standing), Meter.CALL);
+    this.#called.add(name);
   }
 
   /** {@link Snapshot} */
@@ -301,7 +308,7 @@ export class Run {
         return this.capture.turn.queue(async () => {
           if (application) await this.#seat();
           if (application && options?.useStaleSnapshot !== true) this.#joined = true;
-          await this.#guard();
+          await this.#guard(getFunctionName(reference));
           return await queries(reference, args, options);
         });
       }),
@@ -309,7 +316,7 @@ export class Run {
         const path = componentPath(reference);
         if (path !== undefined)
           return turn.queue(async () => {
-            await this.#guard();
+            await this.#guard(getFunctionName(reference));
             return await this.revisions.call(path, reference, args);
           });
         return this.#nested(reference, args);
@@ -387,9 +394,9 @@ export class Run {
     key: string | undefined,
   ): Promise<unknown> {
     await this.#seat();
-    await this.#guard();
-    const replay = this.#snapshot(key);
     const name = getFunctionName(reference);
+    await this.#guard(name);
+    const replay = this.#snapshot(key);
     const carried = {
       ...args,
       [Transport.FIELD]: {
