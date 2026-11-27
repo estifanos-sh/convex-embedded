@@ -130,6 +130,18 @@ pub(super) fn push_decode(
     Ok(push)
 }
 
+/// The commit sequence of the queued push record `bytes` hold, read without decoding the rest:
+/// a push's first fields are its mutation id and logical fingerprint, which the store holds
+/// empty, then its commit sequence (`packages/embedded/src/contract/push.ts`).
+pub(super) fn push_seq(bytes: &[u8]) -> Result<i64, StorageError> {
+    let mut input = value::Reader::new(bytes);
+    input
+        .str()
+        .and_then(|_| input.str())
+        .and_then(|_| input.i64())
+        .map_err(|refusal| StorageError::IncompatibleStore(format!("queued push: {refusal}")))
+}
+
 /// The mutation id a queued push's origin record is keyed by.
 pub(super) fn record_mutation(record: &OriginRecord) -> Result<&str, StorageError> {
     std::str::from_utf8(&record.record_key).map_err(|_| unnamed_push())

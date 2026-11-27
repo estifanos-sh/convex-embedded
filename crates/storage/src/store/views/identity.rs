@@ -1,7 +1,7 @@
 use super::scoped;
 use crate::keyspace::bootstrap::Layout;
 use crate::keyspace::replicas::ReplicaRecord;
-use crate::store::{Clock, IDENTITY_STATE_META, StorageError, Txn, commit_seq_key};
+use crate::store::{Clock, IDENTITY_STATE_META, StorageError, Txn};
 use crate::types::IdentityState;
 
 scoped! { Identity }
@@ -99,9 +99,6 @@ impl Identity<'_> {
                 return Ok(());
             }
             txn.identity_key.write(identity_key.into());
-            txn.store()
-                .commit_seq_key
-                .write(commit_seq_key(&txn.store().path_key, identity_key));
             *txn.store().replica_id.lock() = replica_id;
             txn.store().partition_forget();
             let mut clock = txn.store().clock.lock();

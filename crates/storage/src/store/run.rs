@@ -739,7 +739,7 @@ impl Txn<'_> {
         if self.store().run.lock().is_some() {
             return Err(open_run());
         }
-        let time = self.store().clock.lock().next();
+        let time = self.store().clock.lock().reading.wall_ms();
         let receipt = match &start.call {
             Some(call) if call.carried => self.mutation_record(&call.owner, &call.mutation_id)?,
             _ => None,

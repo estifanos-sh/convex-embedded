@@ -2,9 +2,8 @@
 
 use super::super::{
     AuthoritativeApplyResult, AuthoritativeRow, CommitResult, FxHashSet, IdMapping,
-    IdMappingContent, Ident, OriginKind, REMOTE_PUSH_ENVELOPE_PREFIX, RemoteMember,
-    RemoteSettlementOutcome, RemoteSettlementWrite, RemoteSettlementWriteResult, RowHead,
-    StorageError, Txn,
+    IdMappingContent, Ident, OriginKind, RemoteMember, RemoteSettlementOutcome,
+    RemoteSettlementWrite, RemoteSettlementWriteResult, RowHead, StorageError, Txn,
 };
 use crate::push::Image;
 use crate::types::RowKey;
@@ -54,6 +53,7 @@ impl Txn<'_> {
         };
         projection.committed.extend(self.rev_settle(
             commit_seq,
+            queued.as_ref(),
             &settlement.outcome,
             settlement.now_ms,
         )?);
@@ -106,20 +106,17 @@ impl Txn<'_> {
         &self,
         settlement: &RemoteSettlementWrite,
     ) -> Result<i64, StorageError> {
-        let watermark = format!("{REMOTE_PUSH_ENVELOPE_PREFIX}{}", settlement.mutation_id);
-        let commit_seq = self
-            .watermark_read(&watermark)?
-            .map(|row| row.commit_seq)
-            .ok_or_else(|| {
-                StorageError::Unsatisfiable(format!(
-                    "push envelope {} must exist before settlement",
-                    settlement.mutation_id
-                ))
-            })?;
-        if commit_seq != settlement.expected_commit_seq {
+        let commit_seq = settlement.expected_commit_seq;
+        let header = self.header_read(commit_seq)?.ok_or_else(|| {
+            StorageError::Unsatisfiable(format!(
+                "push envelope {} must exist before settlement",
+                settlement.mutation_id
+            ))
+        })?;
+        if header.mutation_id != settlement.mutation_id {
             return Err(StorageError::Unsatisfiable(format!(
-                "push settlement commit sequence {} does not match queued sequence {commit_seq}",
-                settlement.expected_commit_seq
+                "push settlement commit sequence {commit_seq} queues {}, not {}",
+                header.mutation_id, settlement.mutation_id
             )));
         }
         Ok(commit_seq)
@@ -218,7 +215,7 @@ impl Txn<'_> {
             )?);
             projection.reroots.extend(retained);
         }
-        self.remote_push_complete(&settlement.mutation_id)?;
+        self.remote_push_complete(&settlement.mutation_id, settlement.expected_commit_seq)?;
         Ok(projection)
     }
 
@@ -422,7 +419,7 @@ impl Txn<'_> {
             self.remote_settle_applied(projections, settlement.expected_commit_seq)?;
         committed.extend(authoritative.committed);
         reroots.extend(authoritative.reroots);
-        self.remote_push_complete(&settlement.mutation_id)?;
+        self.remote_push_complete(&settlement.mutation_id, settlement.expected_commit_seq)?;
         Ok(AuthoritativeApplyResult {
             committed,
             reroots,
@@ -432,13 +429,16 @@ impl Txn<'_> {
         })
     }
 
-    /// Lets the push `op_id` go once its answer is in hand, the outbox's call with it.
-    pub(in super::super) fn remote_push_complete(&self, op_id: &str) -> Result<(), StorageError> {
+    /// Lets the push `op_id`, queued at `commit_seq`, go once its answer is in hand, the outbox's
+    /// call with it.
+    pub(in super::super) fn remote_push_complete(
+        &self,
+        op_id: &str,
+        commit_seq: i64,
+    ) -> Result<(), StorageError> {
         self.driver
             .outbox_stage(crate::outbox::Frame::Settled(vec![op_id.to_owned()]))?;
-        let push_watermark = format!("{REMOTE_PUSH_ENVELOPE_PREFIX}{op_id}");
-        self.watermark_delete(&push_watermark)?;
-        self.queued_release(op_id)?;
+        self.header_delete(commit_seq)?;
         self.origin_delete(OriginKind::PushEnvelope, op_id.as_bytes())?;
         self.origin_delete_held(OriginKind::PushAuthor, op_id.as_bytes())?;
         self.queued_drain()

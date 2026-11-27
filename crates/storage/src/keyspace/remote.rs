@@ -1,7 +1,7 @@
 //! The remote replication state, per identity:
 //!
-//! - watermarks: `[Remote][identity][watermark]` → the commit sequence, whether it names a queued
-//!   push (whose envelope its origin record holds) and the update time;
+//! - the queue: `[RemoteEnvelopes][identity][commit sequence]` → the mutation id of the push
+//!   that commit queued (whose envelope its origin record holds) and the wall time it was queued;
 //! - page receipts: `[RemotePageReceipts][identity][subscription]` → the page applied last;
 //! - page attempts: `[RemotePageAttempts][identity][subscription]` → the page staged, the page
 //!   before it, the store instance that opened it, and whether it waits for a repull;
@@ -27,19 +27,17 @@ use super::table::Table;
 use crate::error::StorageError;
 use crate::types::{RemoteHeldPage, RemotePageAttempt, RemotePrint};
 
-/// One watermark row.
+/// A queued push's header: the mutation it queues and the wall time it was queued at.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Watermark {
-    pub(crate) commit_seq: i64,
-    pub(crate) queued: bool,
+pub(crate) struct Header {
+    pub(crate) mutation_id: String,
     pub(crate) updated_time: i64,
 }
 
-impl Watermark {
+impl Header {
     fn encode(&self) -> Vec<u8> {
         Record::default()
-            .int(self.commit_seq)
-            .flag(self.queued)
+            .text(&self.mutation_id)
             .int(self.updated_time)
             .into_bytes()
     }
@@ -47,8 +45,7 @@ impl Watermark {
     fn decode(bytes: &[u8]) -> Result<Self, StorageError> {
         let mut values = Values::new(bytes);
         Ok(Self {
-            commit_seq: values.int()?,
-            queued: values.flag()?,
+            mutation_id: values.text()?,
             updated_time: values.int()?,
         })
     }
@@ -99,143 +96,106 @@ fn attempt_decode(subscription: String, bytes: &[u8]) -> Result<RemotePageAttemp
 }
 
 impl Keys<'_> {
-    fn watermark_key(&self, identity: &str, watermark: &str) -> Result<Key, StorageError> {
-        Ok(self.scoped(Table::Remote, identity)?.packed(watermark))
-    }
-
-    pub(crate) fn remote_read(
-        &mut self,
-        identity: &str,
-        watermark: &str,
-    ) -> Result<Option<Watermark>, StorageError> {
-        let key = self.watermark_key(identity, watermark)?;
-        self.read(key)?
-            .map(|bytes| Watermark::decode(&bytes))
-            .transpose()
-    }
-
-    /// Writes a watermark; a queued push's is indexed by its commit sequence.
-    pub(crate) fn remote_write(
-        &mut self,
-        identity: &str,
-        watermark: &str,
-        row: &Watermark,
-    ) -> Result<(), StorageError> {
-        self.remote_unqueue(identity, watermark)?;
-        if row.queued {
-            let entry = self.envelope_key(identity, row.commit_seq, watermark)?;
-            let queue = self.envelopes(identity)?;
-            self.queue_write(&queue, entry, Vec::new())?;
-            self.count_add(identity, Count::Envelopes, 1)?;
-        }
-        let key = self.watermark_key(identity, watermark)?.into_bytes();
-        self.write(key, row.encode());
-        Ok(())
-    }
-
-    pub(crate) fn remote_delete(
-        &mut self,
-        identity: &str,
-        watermark: &str,
-    ) -> Result<(), StorageError> {
-        self.remote_unqueue(identity, watermark)?;
-        let key = self.watermark_key(identity, watermark)?.into_bytes();
-        self.delete(key);
-        Ok(())
-    }
-
-    /// Takes the watermark `watermark` out of the queue of pushes, if it is queued.
-    fn remote_unqueue(&mut self, identity: &str, watermark: &str) -> Result<(), StorageError> {
-        if let Some(held) = self.remote_read(identity, watermark)?
-            && held.queued
-        {
-            let entry = self.envelope_key(identity, held.commit_seq, watermark)?;
-            let queue = self.envelopes(identity)?;
-            self.queue_delete(&queue, entry)?;
-            self.count_add(identity, Count::Envelopes, -1)?;
-        }
-        Ok(())
-    }
-
     fn envelopes(&self, identity: &str) -> Result<Queue, StorageError> {
         Ok(self.queue(self.scoped(Table::RemoteEnvelopes, identity)?))
     }
 
-    fn envelope_key(
-        &self,
-        identity: &str,
-        commit_seq: i64,
-        watermark: &str,
-    ) -> Result<Vec<u8>, StorageError> {
+    fn envelope_key(&self, identity: &str, commit_seq: i64) -> Result<Vec<u8>, StorageError> {
         Ok(self
             .scoped(Table::RemoteEnvelopes, identity)?
             .ordinal(commit_seq.cast_unsigned())
-            .packed(watermark)
             .into_bytes())
     }
 
-    /// The watermarks of the first `limit` queued pushes, by commit sequence and then watermark.
+    /// The header of the push queued at `commit_seq`.
+    pub(crate) fn remote_read(
+        &mut self,
+        identity: &str,
+        commit_seq: i64,
+    ) -> Result<Option<Header>, StorageError> {
+        let key = self.envelope_key(identity, commit_seq)?;
+        self.read(&key)?
+            .map(|bytes| Header::decode(&bytes))
+            .transpose()
+    }
+
+    /// Queues the push `header` names at `commit_seq`, which no other push holds: each commit
+    /// queues at most one.
+    pub(crate) fn remote_write(
+        &mut self,
+        identity: &str,
+        commit_seq: i64,
+        header: &Header,
+    ) -> Result<(), StorageError> {
+        let entry = self.envelope_key(identity, commit_seq)?;
+        let queue = self.envelopes(identity)?;
+        self.queue_write(&queue, entry, header.encode())?;
+        self.count_add(identity, Count::Envelopes, 1)
+    }
+
+    /// Takes the push queued at `commit_seq` out of the queue, if one is.
+    pub(crate) fn remote_delete(
+        &mut self,
+        identity: &str,
+        commit_seq: i64,
+    ) -> Result<(), StorageError> {
+        let entry = self.envelope_key(identity, commit_seq)?;
+        if self.read(&entry)?.is_none() {
+            return Ok(());
+        }
+        let queue = self.envelopes(identity)?;
+        self.queue_delete(&queue, entry)?;
+        self.count_add(identity, Count::Envelopes, -1)
+    }
+
+    /// The commit sequence and mutation id of the first `limit` queued pushes past commit
+    /// sequence `after`, in order.
     pub(crate) fn remote_queued(
         &mut self,
         identity: &str,
-        after: Option<(i64, &str)>,
+        after: Option<i64>,
         limit: usize,
-    ) -> Result<Vec<String>, StorageError> {
+    ) -> Result<Vec<(i64, String)>, StorageError> {
         let queue = self.envelopes(identity)?;
         let after = after
-            .map(|(commit_seq, watermark)| self.envelope_key(identity, commit_seq, watermark))
+            .map(|commit_seq| self.envelope_key(identity, commit_seq))
             .transpose()?;
-        let mut watermarks = Vec::new();
+        let mut queued = Vec::new();
         self.queue_range(
             &queue,
             after.as_deref(),
             lsm::Order::Asc,
             limit,
-            &mut |mut fields, _| {
-                fields.ordinal()?;
-                watermarks.push(fields.packed()?);
+            &mut |mut fields, value| {
+                let commit_seq = fields.ordinal()?.cast_signed();
+                queued.push((commit_seq, Header::decode(value)?.mutation_id));
                 Ok(true)
             },
         )?;
-        Ok(watermarks)
+        Ok(queued)
     }
 
-    /// The watermark of the first queued push past commit sequence `commit_seq`.
+    /// The mutation id of the first queued push past commit sequence `commit_seq`.
     pub(crate) fn remote_past(
         &mut self,
         identity: &str,
         commit_seq: i64,
     ) -> Result<Option<String>, StorageError> {
-        let queue = self.envelopes(identity)?;
-        // Every entry of a later sequence extends this key, and every entry of one at or below it
-        // orders before it.
-        let after = self
-            .scoped(Table::RemoteEnvelopes, identity)?
-            .ordinal(commit_seq.saturating_add(1).cast_unsigned())
-            .into_bytes();
-        let mut past = None;
-        self.queue_range(
-            &queue,
-            Some(&after),
-            lsm::Order::Asc,
-            1,
-            &mut |mut fields, _| {
-                fields.ordinal()?;
-                past = Some(fields.packed()?);
-                Ok(false)
-            },
-        )?;
-        Ok(past)
+        Ok(self
+            .remote_queued(identity, Some(commit_seq), 1)?
+            .pop()
+            .map(|(_, mutation_id)| mutation_id))
     }
 
     /// The wall time the first queued push by commit sequence was queued at.
     pub(crate) fn remote_oldest(&mut self, identity: &str) -> Result<Option<i64>, StorageError> {
-        let Some(watermark) = self.remote_queued(identity, None, 1)?.pop() else {
-            return Ok(None);
-        };
-        Ok(self
-            .remote_read(identity, &watermark)?
-            .map(|row| row.updated_time))
+        let queue = self.envelopes(identity)?;
+        let mut oldest = None;
+        self.queue_range(&queue, None, lsm::Order::Asc, 1, &mut |_, value| {
+            oldest = Some(Header::decode(value)?.updated_time);
+            Ok(false)
+        })?;
+        Ok(oldest)
     }
 
     /// How many push envelopes are queued.

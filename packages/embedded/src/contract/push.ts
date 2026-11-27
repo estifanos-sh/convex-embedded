@@ -31,7 +31,7 @@ import type { Effects, Stamp } from "../../../../docs/spec/sync/peers.yaml";
  * the base holds that the write left absent. The base is the row's image in the first push the
  * queue held for it since the queue was last empty, kept once beside the queue until it empties
  * (`crates/storage/src/store/origin.rs`), so a queued keystroke costs what it changed, never the
- * row. Its `runtime` is held once beside the queue, among the partition's queued runtimes, which
+ * row. An image of a row the push inserts is whole and stands on no base. Its `runtime` is held once beside the queue, among the partition's queued runtimes, which
  * `runtimeAt` names by its place, and its strings are empty. Its `mutationId` is empty, the key
  * the store holds it under naming it, and so is its `logicalFingerprint`, the hash of the push
  * whole but for its images and `runtimeAt`. Every read of a push rebuilds each image whole

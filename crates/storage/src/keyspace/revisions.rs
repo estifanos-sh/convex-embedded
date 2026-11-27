@@ -2,9 +2,8 @@
 //!
 //! - revs: `[Revs][identity][table][row][rev]` → the snapshot, frontier, lifecycle and times;
 //! - dirty heads: `[DirtyHeads][identity][table][row]` → the pending change, with
-//!   `[DirtyHeadsBySeq][identity][updated sequence][table][row]` ordering them by the commit
-//!   that last touched them, and `[DirtyHeadsByCommit][identity][committed at][table][row]` a
-//!   queue of those a settled write keeps, by the deployment time each waits for.
+//!   `[DirtyHeadsByCommit][identity][committed at][table][row]` a queue of those a settled write
+//!   keeps, by the deployment time each waits for.
 
 use super::Keys;
 use super::key::Key;
@@ -125,15 +124,6 @@ impl Keys<'_> {
         self.rowed(Table::DirtyHeads, identity, &row.table, &row.document_id)
     }
 
-    fn dirty_seq_key(&self, identity: &str, dirty: &Dirty) -> Result<Vec<u8>, StorageError> {
-        let at = self
-            .scoped(Table::DirtyHeadsBySeq, identity)?
-            .ordinal(dirty.updated_commit_seq.cast_unsigned());
-        Ok(self
-            .row_named(at, &dirty.row.table, &dirty.row.document_id)?
-            .into_bytes())
-    }
-
     fn committed(&self, identity: &str) -> Result<super::fronts::Queue, StorageError> {
         Ok(self.queue(self.scoped(Table::DirtyHeadsByCommit, identity)?))
     }
@@ -154,8 +144,6 @@ impl Keys<'_> {
     }
 
     fn dirty_index(&mut self, identity: &str, dirty: &Dirty) -> Result<(), StorageError> {
-        let index = self.dirty_seq_key(identity, dirty)?;
-        self.write(index, Vec::new());
         if let Some(key) = self.dirty_commit_key(identity, dirty)? {
             let queue = self.committed(identity)?;
             self.queue_write(&queue, key, Vec::new())?;
@@ -164,8 +152,6 @@ impl Keys<'_> {
     }
 
     fn dirty_unindex(&mut self, identity: &str, dirty: &Dirty) -> Result<(), StorageError> {
-        let index = self.dirty_seq_key(identity, dirty)?;
-        self.delete(index);
         if let Some(key) = self.dirty_commit_key(identity, dirty)? {
             let queue = self.committed(identity)?;
             self.queue_delete(&queue, key)?;
@@ -212,7 +198,10 @@ impl Keys<'_> {
         base: Option<Base>,
     ) -> Result<(), StorageError> {
         let held = self.dirty_read(identity, row)?;
-        if let Some(held) = &held {
+        let moved = held
+            .as_ref()
+            .is_none_or(|held| held.committed_at != committed_at);
+        if let Some(held) = held.as_ref().filter(|_| moved) {
             self.dirty_unindex(identity, held)?;
         }
         let mut dirty = held.unwrap_or_else(|| Dirty {
@@ -234,7 +223,9 @@ impl Keys<'_> {
             dirty.server_document_id = base.server_document_id;
             dirty.base_projection_hash = base.projection_hash;
         }
-        self.dirty_index(identity, &dirty)?;
+        if moved {
+            self.dirty_index(identity, &dirty)?;
+        }
         let key = self.dirty_key(identity, row)?.into_bytes();
         self.write(key, dirty.encode());
         Ok(())
@@ -306,31 +297,6 @@ impl Keys<'_> {
         Ok(())
     }
 
-    /// The rows whose pending change `commit_seq` last touched.
-    pub(crate) fn dirty_at(
-        &mut self,
-        identity: &str,
-        commit_seq: i64,
-    ) -> Result<Vec<RowKey>, StorageError> {
-        let prefix = self
-            .scoped(Table::DirtyHeadsBySeq, identity)?
-            .ordinal(commit_seq.cast_unsigned());
-        let keys = &*self;
-        let mut rows = Vec::new();
-        self.range(
-            prefix,
-            None,
-            lsm::Order::Asc,
-            usize::MAX,
-            &mut |mut fields, _| {
-                let (table, document_id) = keys.row_of(&mut fields)?;
-                rows.push(RowKey { table, document_id });
-                Ok(true)
-            },
-        )?;
-        Ok(rows)
-    }
-
     /// The rows a settled write keeps for a deployment time at or before `through`, oldest first,
     /// at most `limit` of them.
     pub(crate) fn dirty_committed_through(
@@ -363,16 +329,5 @@ impl Keys<'_> {
     pub(crate) fn dirty_committed_any(&mut self, identity: &str) -> Result<bool, StorageError> {
         let queue = self.committed(identity)?;
         self.queue_held(&queue)
-    }
-
-    /// The highest commit sequence a pending change of `identity` holds, or 0.
-    pub(crate) fn dirty_seq_high(&mut self, identity: &str) -> Result<i64, StorageError> {
-        let prefix = self.scoped(Table::DirtyHeadsBySeq, identity)?;
-        let mut high = 0;
-        self.range(prefix, None, lsm::Order::Desc, 1, &mut |mut fields, _| {
-            high = fields.ordinal()?.cast_signed();
-            Ok(false)
-        })?;
-        Ok(high)
     }
 }

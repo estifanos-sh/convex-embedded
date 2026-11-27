@@ -13,8 +13,7 @@ use crate::store::id::Alias;
 use crate::store::revision::REVISIONS;
 use crate::store::{
     CommitMutation, CommitOptions, CommitSource, DocWrite, FileMetadata, IdMapping,
-    IdMappingContent, ORIGIN_FLAGS_NONE, REMOTE_PUSH_ENVELOPE_PREFIX, StorageError, Txn,
-    WriteBatch,
+    IdMappingContent, ORIGIN_FLAGS_NONE, StorageError, Txn, WriteBatch,
 };
 use crate::types::{CommitChanges, CommitPush, OriginKind, TablePlacement};
 use value::Value;
@@ -66,11 +65,7 @@ impl Outbox<'_> {
                     .driver
                     .keys(&mut |keys| keys.remote_queued(&identity, None, usize::MAX))?
                     .into_iter()
-                    .filter_map(|watermark| {
-                        watermark
-                            .strip_prefix(REMOTE_PUSH_ENVELOPE_PREFIX)
-                            .map(str::to_owned)
-                    })
+                    .map(|(_, id)| id)
                     .collect();
                 for id in &queued {
                     if txn.driver.outbox_read(&mut |outbox| outbox.holds(id))? {

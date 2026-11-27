@@ -16,9 +16,9 @@ pub(crate) enum OriginKind {
     /// with its head: the documents hold the write, so only this record holds what a refusal
     /// restores. A row no pending write stands on has none.
     RemoteProjection = 14,
-    /// A row's queued base: its image in the first push the store held for it since no held push
-    /// named it, which every image a held push names the row with is kept against. A row no held
-    /// push names has none.
+    /// A row's queued base: its image in the first push the store held for it since the queue was
+    /// last empty, which every image a held push names the row with is kept against but one of a
+    /// row its push inserts. A partition holding no push has none.
     QueuedBase = 15,
     /// The runtimes the pushes a partition holds ran under, each held once; a partition holding
     /// no push has none.
@@ -26,20 +26,16 @@ pub(crate) enum OriginKind {
     /// The worker whose page made a queued push, when its call crossed to the leader from a
     /// follower's (docs/spec/sync/hosted.yaml, Logs).
     PushAuthor = 18,
-    /// The pushes a partition holds beyond the first that name a row, which keep its queued base
-    /// until the last of them settles; a row at most one held push names has none.
-    QueuedHolds = 19,
 }
 
 impl OriginKind {
-    pub(crate) const ALL: [Self; 7] = [
+    pub(crate) const ALL: [Self; 6] = [
         Self::PushEnvelope,
         Self::CandidatePolicy,
         Self::RemoteProjection,
         Self::QueuedBase,
         Self::QueuedRuntimes,
         Self::PushAuthor,
-        Self::QueuedHolds,
     ];
 
     pub(crate) fn decode(value: i64) -> Result<Self, StorageError> {
@@ -50,7 +46,6 @@ impl OriginKind {
             15 => Ok(Self::QueuedBase),
             17 => Ok(Self::QueuedRuntimes),
             18 => Ok(Self::PushAuthor),
-            19 => Ok(Self::QueuedHolds),
             _ => Err(StorageError::IncompatibleStore(format!(
                 "unknown originated record kind {value}"
             ))),
@@ -217,7 +212,6 @@ fn origin_structural_encoding(kind: OriginKind) -> &'static str {
         OriginKind::QueuedBase => "queued-base-record",
         OriginKind::QueuedRuntimes => "queued-runtimes-record",
         OriginKind::PushAuthor => "push-author-record",
-        OriginKind::QueuedHolds => "queued-holds-record",
     }
 }
 

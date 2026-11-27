@@ -1,6 +1,6 @@
 use super::{
     DirtyHead, RevKey, RowChangeOp, RowKey, StorageError, TableDef, Txn, WriteBatch,
-    durable_doc_data, millis,
+    durable_doc_data,
 };
 use crate::keyspace::revisions::Base;
 
@@ -53,7 +53,7 @@ impl Txn<'_> {
         batch: &WriteBatch,
         rows: &super::batch::BatchRows<'_>,
     ) -> Result<(), StorageError> {
-        let now_ms = millis(self.store().clock.lock().next());
+        let now_ms = self.store().clock.lock().reading.now_ms();
         for doc_write in &batch.doc_writes {
             self.write_dirty_head(
                 &RowKey {

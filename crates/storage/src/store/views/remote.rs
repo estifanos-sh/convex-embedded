@@ -1,11 +1,11 @@
 use super::{scoped, subviews};
+use crate::store::codec::push_seq;
 use crate::store::remote::ResultDisclosure;
 use crate::store::{
-    AuthoritativeApplyResult, EmbeddedStore, Ident, Queued, REMOTE_PUSH_ENVELOPE_PREFIX,
-    RemoteHeldPage, RemoteMember, RemotePageAttempt, RemotePageAttemptResolution,
-    RemotePageReceipt, RemotePageWrite, RemotePageWriteResult, RemotePending,
-    RemoteSettlementOutcome, RemoteSettlementWrite, RemoteSettlementWriteResult, RowHead, RowKey,
-    StorageError, Txn,
+    AuthoritativeApplyResult, EmbeddedStore, Ident, Queued, RemoteHeldPage, RemoteMember,
+    RemotePageAttempt, RemotePageAttemptResolution, RemotePageReceipt, RemotePageWrite,
+    RemotePageWriteResult, RemotePending, RemoteSettlementOutcome, RemoteSettlementWrite,
+    RemoteSettlementWriteResult, RowHead, RowKey, StorageError, Txn,
 };
 use crate::types::{
     HeldWritten, Holding, IdMapping, IdMappingContent, Membership, Origin, OriginKind,
@@ -351,7 +351,7 @@ impl Envelope<'_> {
     /// Whether a queued push follows the one `previous` names, without reading it.
     pub fn follows(&self, previous: (i64, &str)) -> Result<bool, StorageError> {
         self.store
-            .read(|txn| Ok(txn.push_watermark_after(Some(previous))?.is_some()))
+            .read(|txn| Ok(txn.push_after(Some(previous))?.is_some()))
     }
 
     /// The lowest and the highest commit sequence the queued pushes hold: none, and 0, for an
@@ -372,14 +372,8 @@ impl Envelope<'_> {
     pub fn past(&self, commit_seq: i64) -> Result<Option<String>, StorageError> {
         self.store.read(|txn| {
             let identity = txn.identity_key.read();
-            let watermark = txn
-                .driver
-                .keys(&mut |keys| keys.remote_past(&identity, commit_seq))?;
-            Ok(watermark.and_then(|watermark| {
-                watermark
-                    .strip_prefix(REMOTE_PUSH_ENVELOPE_PREFIX)
-                    .map(str::to_owned)
-            }))
+            txn.driver
+                .keys(&mut |keys| keys.remote_past(&identity, commit_seq))
         })
     }
 
@@ -387,11 +381,21 @@ impl Envelope<'_> {
     pub fn seq(&self, mutation_id: &str) -> Result<Option<i64>, StorageError> {
         self.store.read(|txn| {
             let identity = txn.identity_key.read();
-            let watermark = format!("{REMOTE_PUSH_ENVELOPE_PREFIX}{mutation_id}");
-            let row = txn
-                .driver
-                .keys(&mut |keys| keys.remote_read(&identity, &watermark))?;
-            Ok(row.filter(|row| row.queued).map(|row| row.commit_seq))
+            txn.driver.keys(&mut |keys| {
+                let Some(bytes) = keys.origin_bytes_read(
+                    &identity,
+                    OriginKind::PushEnvelope as i64,
+                    mutation_id.as_bytes(),
+                )?
+                else {
+                    return Ok(None);
+                };
+                let commit_seq = push_seq(&bytes)?;
+                Ok(keys
+                    .remote_read(&identity, commit_seq)?
+                    .filter(|header| header.mutation_id == mutation_id)
+                    .map(|_| commit_seq))
+            })
         })
     }
 
@@ -530,38 +534,26 @@ impl Txn<'_> {
             .keys(&mut |keys| keys.page_attempt_read(&identity, subscription))
     }
 
-    /// The queued push after `previous`, or the front.
-    fn push_watermark_after(
-        &self,
-        previous: Option<(i64, &str)>,
-    ) -> Result<Option<String>, StorageError> {
+    /// The mutation id of the queued push after `previous`, or of the front.
+    fn push_after(&self, previous: Option<(i64, &str)>) -> Result<Option<String>, StorageError> {
         let identity = self.identity_key.read();
-        let previous = previous
-            .map(|(commit_seq, id)| (commit_seq, format!("{REMOTE_PUSH_ENVELOPE_PREFIX}{id}")));
         Ok(self
             .driver
             .keys(&mut |keys| {
-                keys.remote_queued(
-                    &identity,
-                    previous.as_ref().map(|(seq, mark)| (*seq, mark.as_str())),
-                    1,
-                )
+                keys.remote_queued(&identity, previous.map(|(commit_seq, _)| commit_seq), 1)
             })?
-            .pop())
+            .pop()
+            .map(|(_, mutation_id)| mutation_id))
     }
 
     fn push_whole_after(
         &self,
         previous: Option<(i64, &str)>,
     ) -> Result<Option<crate::types::QueuedPush>, StorageError> {
-        let Some(watermark) = self.push_watermark_after(previous)? else {
+        let Some(mutation_id) = self.push_after(previous)? else {
             return Ok(None);
         };
-        watermark
-            .strip_prefix(REMOTE_PUSH_ENVELOPE_PREFIX)
-            .map(|mutation_id| self.queued_push(mutation_id))
-            .transpose()?
-            .flatten()
+        self.queued_push(&mutation_id)?
             .map(|push| crate::types::QueuedPush { push })
             .ok_or_else(missing_envelope)
             .map(Some)
@@ -571,14 +563,10 @@ impl Txn<'_> {
         &self,
         previous: Option<(i64, &str)>,
     ) -> Result<Option<crate::types::QueuedPush>, StorageError> {
-        let Some(watermark) = self.push_watermark_after(previous)? else {
+        let Some(mutation_id) = self.push_after(previous)? else {
             return Ok(None);
         };
-        watermark
-            .strip_prefix(REMOTE_PUSH_ENVELOPE_PREFIX)
-            .map(|mutation_id| self.queued_push_sent(mutation_id))
-            .transpose()?
-            .flatten()
+        self.queued_push_sent(&mutation_id)?
             .map(|push| crate::types::QueuedPush { push })
             .ok_or_else(missing_envelope)
             .map(Some)

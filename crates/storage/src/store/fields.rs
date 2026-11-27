@@ -4042,18 +4042,15 @@ impl Txn<'_> {
     /// The counter of the oldest queued record.
     pub(crate) fn fields_front(&self) -> Result<Option<u64>, StorageError> {
         let identity = self.fields_identity();
-        let Some(watermark) = self
+        let Some((_, id)) = self
             .driver
             .keys(&mut |keys| keys.remote_queued(&identity, None, 1))?
             .pop()
         else {
             return Ok(None);
         };
-        let id = watermark
-            .strip_prefix(super::REMOTE_PUSH_ENVELOPE_PREFIX)
-            .ok_or_else(|| corrupt("a queued push's watermark"))?;
         let push = self
-            .queued_push(id)?
+            .queued_push(&id)?
             .ok_or_else(|| corrupt("a queued record's envelope"))?;
         Ok(Some(push.counter))
     }
@@ -4061,16 +4058,11 @@ impl Txn<'_> {
     /// The mutation id of every queued push, in order.
     fn fields_queued(&self) -> Result<Vec<String>, StorageError> {
         let identity = self.fields_identity();
-        let watermarks = self
+        Ok(self
             .driver
-            .keys(&mut |keys| keys.remote_queued(&identity, None, usize::MAX))?;
-        Ok(watermarks
+            .keys(&mut |keys| keys.remote_queued(&identity, None, usize::MAX))?
             .into_iter()
-            .filter_map(|watermark| {
-                watermark
-                    .strip_prefix(super::REMOTE_PUSH_ENVELOPE_PREFIX)
-                    .map(str::to_owned)
-            })
+            .map(|(_, id)| id)
             .collect())
     }
 

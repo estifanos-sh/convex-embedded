@@ -4,9 +4,9 @@ use crate::keyspace::record::{Record, Values};
 use crate::push::Image;
 use crate::store::{
     DocWrite, FxHashSet, MigrationStep, ORIGIN_FLAG_DISCARDED, ORIGIN_FLAG_QUARANTINED,
-    OriginCursor, OriginKind, OriginRecord, REMOTE_PUSH_ENVELOPE_PREFIX, RowChangeOp, RowHead,
-    RowKey, StorageError, TablePlacement, Txn, json_decode, millis, origin_disposition_decode,
-    origin_key, push_decode, record_mutation,
+    OriginCursor, OriginKind, OriginRecord, RowChangeOp, RowHead, RowKey, StorageError,
+    TablePlacement, Txn, json_decode, millis, origin_disposition_decode, origin_key, push_decode,
+    record_mutation,
 };
 use crate::types::Origin;
 use value::Value;
@@ -137,10 +137,7 @@ impl Txn<'_> {
             Origin::PushEnvelope(envelope) => {
                 self.materialize_push_envelope(generation, record, &envelope)
             }
-            Origin::QueuedBase(_)
-            | Origin::QueuedHolds(_)
-            | Origin::QueuedRuntimes(_)
-            | Origin::PushAuthor(_) => Ok(()),
+            Origin::QueuedBase(_) | Origin::QueuedRuntimes(_) | Origin::PushAuthor(_) => Ok(()),
             Origin::RemoteProjection { head, row } => {
                 self.materialize_remote_projection(&head, row)
             }
@@ -369,12 +366,7 @@ impl Txn<'_> {
                 local_inserts.contains(document_id.as_str()),
             )?;
         }
-        self.watermark_write_for_identity(
-            &record.identity_key,
-            &format!("{REMOTE_PUSH_ENVELOPE_PREFIX}{}", push.mutation_id),
-            commit_seq,
-            0,
-        )
+        self.header_write(&record.identity_key, commit_seq, &push.mutation_id, 0)
     }
 
     fn materialize_remote_projection(

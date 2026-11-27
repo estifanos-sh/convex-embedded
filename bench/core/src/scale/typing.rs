@@ -638,7 +638,9 @@ fn renders(pack: &str, dir: &Path) -> Result<bool, String> {
 }
 
 /// The keystroke's operations, writes and watch runs at `n` and `10n` rows against 1.6x their floors
-/// (`arch/research-1126/floors.md`, B3 and S3).
+/// (`arch/research-1126/floors.md`, B3 and S3). A keystroke patches a row its device already
+/// holds, so its writes' floor is a patch's 4 (the row, its dirty head, the queue's header and
+/// the field counter), not an insert's 6 (`arch/costs-1126/store.md`, S3).
 fn floors(name: &str, n: u32, keystrokes: u32, small: &Typed, large: &Typed) -> bool {
     let writes = |typed: &Typed| {
         typed
@@ -661,7 +663,7 @@ fn floors(name: &str, n: u32, keystrokes: u32, small: &Typed, large: &Typed) -> 
             "S3",
             "store writes",
             "writes",
-            9,
+            6,
             writes(small),
             writes(large),
         ),

@@ -10,7 +10,7 @@ use crate::keyspace::table::{Entries, Table};
 use crate::types::{IdMapping, IdMappingContent, OriginKind};
 
 use super::views::remote::missing_envelope;
-use super::{REMOTE_PUSH_ENVELOPE_PREFIX, StorageError, Txn};
+use super::{StorageError, Txn};
 
 /// What a clear keeps of a partition whose queue holds pushes: the queue, what its records are
 /// sent and settled from, and the last counter it holds, which the replica answers under before
@@ -79,19 +79,16 @@ impl Txn<'_> {
         &self,
         identity: &str,
     ) -> Result<Option<Deferred>, StorageError> {
-        let watermarks = self
+        let queued = self
             .driver
             .keys(&mut |keys| keys.remote_queued(identity, None, usize::MAX))?;
-        if watermarks.is_empty() {
+        if queued.is_empty() {
             return Ok(None);
         }
         let mut through = 0;
         let mut places = BTreeSet::new();
         let mut rows = BTreeSet::new();
-        for watermark in &watermarks {
-            let Some(id) = watermark.strip_prefix(REMOTE_PUSH_ENVELOPE_PREFIX) else {
-                continue;
-            };
+        for (_, id) in &queued {
             let push = self.queued_push_held(id)?.ok_or_else(missing_envelope)?;
             through = through.max(push.counter);
             for held in push.held {
@@ -107,13 +104,12 @@ impl Txn<'_> {
         let generation = self.driver.generation();
         let (entries, mappings) = self.driver.keys(&mut |keys| {
             let mut entries = Vec::new();
-            for table in [Table::Remote, Table::RemoteEnvelopes, Table::FieldReplica] {
+            for table in [Table::RemoteEnvelopes, Table::FieldReplica] {
                 entries.extend(keys.entries_under(&keys.scoped(table, identity)?)?);
             }
             for kind in [
                 OriginKind::PushEnvelope,
                 OriginKind::QueuedBase,
-                OriginKind::QueuedHolds,
                 OriginKind::QueuedRuntimes,
                 OriginKind::PushAuthor,
             ] {
@@ -151,7 +147,7 @@ impl Txn<'_> {
         Ok(Some(Deferred {
             entries,
             mappings,
-            queued: watermarks.len(),
+            queued: queued.len(),
             through,
         }))
     }

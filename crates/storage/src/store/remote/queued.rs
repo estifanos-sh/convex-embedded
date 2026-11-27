@@ -1,8 +1,8 @@
 //! A queued push: its projection head, envelope and held writes.
 
 use super::super::{
-    AuthoritativeRow, CommitResult, OriginKind, REMOTE_PUSH_ENVELOPE_PREFIX, RowHead, StorageError,
-    Txn, push_decode, push_encode,
+    AuthoritativeRow, CommitResult, OriginKind, RowHead, StorageError, Txn, push_decode,
+    push_encode,
 };
 use crate::push::{Image, Push};
 
@@ -70,9 +70,10 @@ impl Txn<'_> {
         record.mutation_id.clear();
         let encoded = push_encode(&record);
         drop(record);
-        self.watermark_write(
-            &format!("{REMOTE_PUSH_ENVELOPE_PREFIX}{mutation_id}"),
+        self.header_write(
+            &self.identity_key.read(),
             result.commit_seq,
+            mutation_id,
             now_ms,
         )?;
         if let Some(author) = author {

@@ -73,12 +73,9 @@ use lease::OwnerLease;
 
 static PATH_LOCKS: LazyLock<Guarded<FxHashMap<String, Weak<Guarded<core::Found>>>>> =
     LazyLock::new(|| Guarded::new(FxHashMap::default()));
-static COMMIT_SEQ_CACHE: LazyLock<Guarded<FxHashMap<String, i64>>> =
-    LazyLock::new(|| Guarded::new(FxHashMap::default()));
 const SCHEMA_SIGNATURE_KEY: &str = "schema_signature";
 const SCHEMA_MANIFEST_KEY: &str = "schema_manifest";
 const STORE_META_IDENTITY: &str = "";
-pub(crate) const REMOTE_PUSH_ENVELOPE_PREFIX: &str = "push_envelope:";
 const IDENTITY_STATE_META: &str = "identity_state";
 const ORIGIN_FLAGS_NONE: i64 = 0;
 fn contract_matches_current_layout(contract: &StoreContract) -> bool {
@@ -135,7 +132,9 @@ pub struct EmbeddedStore {
     /// Shared, so every read is a count, never a copy of the key.
     identity_key: Guarded<std::sync::Arc<str>>,
     selector_key: String,
-    commit_seq_key: Guarded<String>,
+    /// The highest commit sequence this instance reserved or observed in the active partition,
+    /// once read from its mark.
+    commit_seq: Guarded<Option<i64>>,
     path_key: String,
     operation_lock: Arc<Guarded<core::Found>>,
     emptied: bool,
@@ -200,4 +199,3 @@ use codec::{
 };
 
 use crate::types::Ident;
-use core::commit_seq_key;

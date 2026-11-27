@@ -31,7 +31,7 @@ use crate::keyspace::counts::Count;
 use crate::keyspace::documents::Layout;
 use crate::keyspace::ledger::MutationRow;
 use crate::keyspace::marks::Mark;
-use crate::keyspace::remote::Watermark;
+use crate::keyspace::remote::Header;
 use crate::keyspace::revisions::Base;
 use crate::keyspace::session::{Cell, Did, Head, Prior, Rank, Wait};
 use crate::keyspace::table::{Entry, Table};
@@ -322,7 +322,6 @@ fn origin(kind: OriginKind) -> Vec<Origin> {
             })
             .to_vec(),
         OriginKind::QueuedBase => vec![Origin::QueuedBase(value())],
-        OriginKind::QueuedHolds => vec![Origin::QueuedHolds(3)],
         OriginKind::PushAuthor => vec![Origin::PushAuthor("runner:worker".to_owned())],
         OriginKind::QueuedRuntimes => vec![Origin::QueuedRuntimes(vec![crate::push::Runtime {
             schema_hash: "schema".to_owned(),
@@ -980,19 +979,14 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                 keys.upload_write(IDENTITY, &upload)?;
             }
         }
-        Table::Remote => {
-            for full in BRANCHES {
-                keys.remote_write(
-                    IDENTITY,
-                    &format!("watermark:{full}"),
-                    &Watermark {
-                        commit_seq: 7,
-                        queued: full,
-                        updated_time: 2,
-                    },
-                )?;
-            }
-        }
+        Table::RemoteEnvelopes => keys.remote_write(
+            IDENTITY,
+            7,
+            &Header {
+                mutation_id: "mutation".to_owned(),
+                updated_time: 2,
+            },
+        )?,
         Table::RemotePageReceipts => keys.page_receipt_write(IDENTITY, "subscription", "page")?,
         Table::RemotePageAttempts => {
             for full in BRANCHES {
@@ -1169,7 +1163,6 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
         | Table::DocumentCounts
         | Table::ResultDigests
         | Table::ResultsLive
-        | Table::DirtyHeadsBySeq
         | Table::DirtyHeadsByCommit
         | Table::MembershipsByRow
         | Table::WithheldByRow
@@ -1183,7 +1176,6 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
         | Table::FilesByCreated
         | Table::SchedulesByCreated
         | Table::SchedulesByExpiry
-        | Table::RemoteEnvelopes
         | Table::SchedulesByState
         | Table::SchedulesLocalByState => {}
     }

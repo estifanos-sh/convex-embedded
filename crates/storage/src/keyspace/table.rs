@@ -51,7 +51,6 @@ pub(crate) enum Table {
     Mutations = 13,
     Revs = 15,
     DirtyHeads = 16,
-    DirtyHeadsBySeq = 17,
     Memberships = 29,
     MembershipsByRow = 30,
     Results = 31,
@@ -60,7 +59,6 @@ pub(crate) enum Table {
     IdMappings = 35,
     IdMappingsDeletedByConvex = 37,
     Uploads = 38,
-    Remote = 39,
     RemotePageReceipts = 40,
     RemotePageAttempts = 41,
     Schedules = 42,
@@ -127,12 +125,11 @@ impl Table {
     ];
 
     /// Every table a generation holds.
-    pub(crate) const GENERATION: [Self; 67] = [
+    pub(crate) const GENERATION: [Self; 65] = [
         Self::Meta,
         Self::Mutations,
         Self::Revs,
         Self::DirtyHeads,
-        Self::DirtyHeadsBySeq,
         Self::DirtyHeadsByCommit,
         Self::Memberships,
         Self::MembershipsByRow,
@@ -148,7 +145,6 @@ impl Table {
         Self::Refs,
         Self::RefsByHolder,
         Self::Uploads,
-        Self::Remote,
         Self::RemotePageReceipts,
         Self::RemotePageAttempts,
         Self::Schedules,

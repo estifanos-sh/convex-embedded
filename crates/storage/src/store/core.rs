@@ -2,9 +2,9 @@
 use super::OwnerLease;
 use super::documents::TableRuntime;
 use super::{
-    Arc, COMMIT_SEQ_CACHE, Clock, CommitResult, Driver, EmbeddedStore, FxHashMap, Guarded,
-    IDENTITY_STATE_META, Ordering, SCHEMA_MANIFEST_KEY, SCHEMA_SIGNATURE_KEY, STORE_META_IDENTITY,
-    StorageError, StoreContract, StoreSchema, TableDef, TablePlacement, Txn, Weak,
+    Arc, Clock, CommitResult, Driver, EmbeddedStore, FxHashMap, Guarded, IDENTITY_STATE_META,
+    Ordering, SCHEMA_MANIFEST_KEY, SCHEMA_SIGNATURE_KEY, STORE_META_IDENTITY, StorageError,
+    StoreContract, StoreSchema, TableDef, TablePlacement, Txn, Weak,
     contract_matches_current_layout,
 };
 use crate::keyspace::bootstrap::Layout;
@@ -71,10 +71,6 @@ fn unreadable(error: &StorageError) -> bool {
             | StorageError::IncompatibleStore(_)
             | StorageError::Engine(lsm::Error::Corrupt { .. })
     )
-}
-
-pub(super) fn commit_seq_key(path_key: &str, identity_key: &str) -> String {
-    format!("{path_key}\0{identity_key}")
 }
 
 impl EmbeddedStore {
@@ -191,7 +187,7 @@ impl EmbeddedStore {
                 driver,
                 identity_key: Guarded::new(identity_key.into()),
                 selector_key: selector_key.to_owned(),
-                commit_seq_key: Guarded::new(commit_seq_key(&path_key, identity_key)),
+                commit_seq: Guarded::new(None),
                 path_key: path_key.clone(),
                 operation_lock: Arc::clone(&operation_lock),
                 emptied: wiped,
@@ -339,10 +335,7 @@ impl EmbeddedStore {
     fn release(&self) {
         self.tables.lock().clear();
         self.acks.lock().clear();
-        let prefix = commit_seq_key(&self.path_key, "");
-        COMMIT_SEQ_CACHE
-            .lock()
-            .retain(|key, _| !key.starts_with(&prefix));
+        self.commit_seq.write(None);
     }
 
     /// Runs one store job. A job that panics ends the instance, since the state it left half
@@ -408,11 +401,8 @@ impl EmbeddedStore {
     }
 
     pub(super) fn observe_commit_seq(&self, commit_seq: i64) {
-        let mut cache = COMMIT_SEQ_CACHE.lock();
-        let entry = cache.entry(self.commit_seq_key.read()).or_insert(0);
-        if commit_seq > *entry {
-            *entry = commit_seq;
-        }
+        let mut held = self.commit_seq.lock();
+        *held = Some(held.map_or(commit_seq, |held| held.max(commit_seq)));
     }
 
     pub(super) fn observe_commit_results(&self, commits: &[CommitResult]) {
@@ -440,9 +430,7 @@ impl EmbeddedStore {
     }
 
     pub(super) fn reset_commit_seq_cache(&self, max_seq: i64) {
-        COMMIT_SEQ_CACHE
-            .lock()
-            .insert(self.commit_seq_key.read(), max_seq);
+        self.commit_seq.write(Some(max_seq));
     }
 
     pub(super) fn def(&self, table: &str) -> Result<Arc<TableDef>, StorageError> {
@@ -941,11 +929,8 @@ impl Txn<'_> {
 
     pub(super) fn max_commit_seq(&self) -> Result<i64, StorageError> {
         let identity = self.identity_key.read();
-        self.driver.keys(&mut |keys| {
-            Ok(keys
-                .remote_seq_high(&identity)?
-                .max(keys.dirty_seq_high(&identity)?))
-        })
+        self.driver
+            .keys(&mut |keys| keys.remote_seq_high(&identity))
     }
 
     pub(super) fn transaction_begin(&self) -> Result<(), StorageError> {
@@ -995,15 +980,12 @@ impl Txn<'_> {
     }
 
     pub(super) fn reserve_commit_seq(&self) -> Result<i64, StorageError> {
-        let key = self.store().commit_seq_key.read();
-        let next = if let Some(max_seq) = COMMIT_SEQ_CACHE.lock().get_mut(&key) {
-            *max_seq += 1;
-            *max_seq
-        } else {
-            let next = self.commit_seq_high()? + 1;
-            COMMIT_SEQ_CACHE.lock().insert(key, next);
-            next
+        let held = self.store().commit_seq.read();
+        let next = match held {
+            Some(held) => held + 1,
+            None => self.commit_seq_high()? + 1,
         };
+        self.store().commit_seq.write(Some(next));
         self.commit_seq_note(next);
         Ok(next)
     }

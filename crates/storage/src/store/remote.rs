@@ -3,7 +3,7 @@ use super::{
     RemoteMember, RemoteSettlementOutcome, RemoteSettlementWrite, StorageError, TableDef, Txn,
     WriteBatch,
 };
-use crate::keyspace::remote::Watermark;
+use crate::keyspace::remote::Header;
 
 use value::Value;
 
@@ -265,52 +265,35 @@ pub(super) fn remote_doc_id_encode(table: &str, server_document_id: &str) -> Str
 }
 
 impl Txn<'_> {
-    /// Writes a queued push's watermark; its envelope is its origin record's.
-    pub(super) fn watermark_write(
-        &self,
-        watermark: &str,
-        commit_seq: i64,
-        updated_time: i64,
-    ) -> Result<(), StorageError> {
-        self.watermark_write_for_identity(
-            &self.identity_key.read(),
-            watermark,
-            commit_seq,
-            updated_time,
-        )
-    }
-
+    /// Queues the push `mutation_id` under the header of its commit `commit_seq`; its envelope
+    /// is its origin record's.
     #[inline(never)]
-    pub(super) fn watermark_write_for_identity(
+    pub(super) fn header_write(
         &self,
         identity: &str,
-        watermark: &str,
         commit_seq: i64,
+        mutation_id: &str,
         updated_time: i64,
     ) -> Result<(), StorageError> {
-        let row = Watermark {
-            commit_seq,
-            queued: true,
+        let header = Header {
+            mutation_id: mutation_id.to_owned(),
             updated_time,
         };
         self.driver
-            .keys(&mut |keys| keys.remote_write(identity, watermark, &row))
+            .keys(&mut |keys| keys.remote_write(identity, commit_seq, &header))
     }
 
     #[inline(never)]
-    pub(super) fn watermark_read(
-        &self,
-        watermark: &str,
-    ) -> Result<Option<Watermark>, StorageError> {
+    pub(super) fn header_read(&self, commit_seq: i64) -> Result<Option<Header>, StorageError> {
         let identity = self.identity_key.read();
         self.driver
-            .keys(&mut |keys| keys.remote_read(&identity, watermark))
+            .keys(&mut |keys| keys.remote_read(&identity, commit_seq))
     }
 
-    pub(super) fn watermark_delete(&self, watermark: &str) -> Result<(), StorageError> {
+    pub(super) fn header_delete(&self, commit_seq: i64) -> Result<(), StorageError> {
         let identity = self.identity_key.read();
         self.driver
-            .keys(&mut |keys| keys.remote_delete(&identity, watermark))
+            .keys(&mut |keys| keys.remote_delete(&identity, commit_seq))
     }
 }
 
