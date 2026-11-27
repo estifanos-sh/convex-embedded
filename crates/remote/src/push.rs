@@ -89,6 +89,9 @@ pub struct PushEnvelope {
     /// The table and local row id of each row it wrote as the queue holds it, which binding to
     /// hosted ids rewrites in `written`; the settlement addresses the device's rows by them.
     pub local_images: Vec<(String, String)>,
+    /// Each row it wrote as the device holds it, in its images' order (docs/spec/sync/push.yaml,
+    /// Answered), bound to hosted ids as the call sends it.
+    pub rows: Vec<Wrote>,
     pub revision_checkpoints: Vec<RevisionCheckpoint>,
     /// docs/spec/sync/peers.yaml, Signed: the author's session chain through the record's frame,
     /// where the pushing end holds it, which the author's admission keeps.
@@ -161,14 +164,15 @@ impl PushEnvelope {
             held,
             written: push
                 .after_images
-                .into_iter()
+                .iter()
                 .map(
                     |(Image::Value { table, row_id, .. } | Image::Deleted { table, row_id })| {
-                        (table, row_id)
+                        (table.clone(), row_id.clone())
                     },
                 )
                 .collect(),
             local_images: Vec::new(),
+            rows: push.after_images.into_iter().map(Wrote::new).collect(),
             revision_checkpoints: push
                 .revision_checkpoints
                 .into_iter()
@@ -196,8 +200,8 @@ impl PushEnvelope {
 
     /// The record's entry in a batch: the mutation its device ran, its dot and the row each field
     /// it wrote logs, and what its claim names, each list it holds nothing in absent
-    /// (docs/spec/sync/push.yaml, Sent). The answer carries only the rows the deployment's run
-    /// wrote, so the entry names none.
+    /// (docs/spec/sync/push.yaml, Sent), and the digest of each row it wrote, which the answer
+    /// names a row it left as the device holds it by (docs/spec/sync/push.yaml, Answered).
     pub(crate) fn pushed(&self) -> Json<'_> {
         let mut entry = vec![("args", Json::Value(&self.args))];
         if let Some(chain) = self.chain {
@@ -251,6 +255,10 @@ impl PushEnvelope {
                 .map(RevisionCheckpoint::json)
                 .collect(),
         );
+        if !self.rows.is_empty() {
+            let prints = self.rows.iter().flat_map(|row| row.print).collect();
+            entry.push(("rows", Json::Owned(Value::Bytes(prints))));
+        }
         counted(&mut entry, "schedules", self.local_schedule_ids.len());
         counted(&mut entry, "uploads", self.uploads);
         Json::Object(entry)
@@ -637,6 +645,56 @@ pub(crate) fn count(count: u64) -> Value {
     Value::Float64(Number::encode(i64::try_from(count).unwrap_or(i64::MAX)))
 }
 
+/// docs/spec/sync/push.yaml, Answered: one row a record wrote as its device holds it, `None` for
+/// a deletion, with the id the deployment names it by, the store's plain hash of it and its
+/// digest, the row's fingerprint by that id and hash.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Wrote {
+    pub table: String,
+    pub row_id: String,
+    pub value: Option<Value>,
+    pub creation_time: f64,
+    pub key: String,
+    pub plain: String,
+    pub print: [u8; 8],
+}
+
+impl Wrote {
+    #[must_use]
+    pub fn new(image: Image) -> Self {
+        let (table, row_id, value, creation_time) = match image {
+            Image::Value {
+                table,
+                row_id,
+                value,
+                creation_time,
+                ..
+            } => (table, row_id, Some(value), creation_time),
+            Image::Deleted { table, row_id } => (table, row_id, None, 0.0),
+        };
+        Self {
+            key: row_id.clone(),
+            table,
+            row_id,
+            value,
+            creation_time,
+            plain: String::new(),
+            print: [0; 8],
+        }
+    }
+
+    /// Names the row by `key`, the id the call names it by, once its values are bound.
+    pub fn bind(&mut self, key: String) {
+        let row = match &self.value {
+            Some(Value::Object(row)) => Some(row),
+            _ => None,
+        };
+        self.plain = storage::AuthoritativeRow::plain(row, &[]);
+        self.print = storage::Fingerprint::row(&self.table, &key, &self.plain).print;
+        self.key = key;
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InsertRef {
     pub table: String,
@@ -794,18 +852,21 @@ pub struct SettledUpload {
     pub url: String,
 }
 
+/// docs/spec/sync/push.yaml, Answered: one row a record's run wrote, as its answer names it.
 #[derive(Debug, Clone, PartialEq)]
 pub enum AuthoritativeChange {
-    Put {
+    /// The row as the deployment holds it, `None` for a deletion.
+    Whole {
         table: String,
         row_id: String,
-        fields: Value,
-        plain_hash: String,
+        fields: Option<Value>,
     },
-    Delete {
-        table: String,
-        row_id: String,
-        plain_hash: String,
+    /// The record's row `at` as its device holds it, with the creation time the deployment gave
+    /// an insert and the values the row holds of its collaborative fields.
+    Same {
+        at: usize,
+        creation_time: Option<f64>,
+        fields: Option<Value>,
     },
 }
 
@@ -1044,13 +1105,14 @@ impl RecordAnswer {
         })
     }
 
+    /// docs/spec/sync/push.yaml, Answered: each list the run made nothing in is absent.
     fn effects(&mut self, effects: Value) -> RemoteResult<()> {
         let mut effects = Fields::exact(
             effects,
             "record effects",
             &["inserts", "schedules", "uploads", "revisions"],
         )?;
-        self.inserts = each(effects.array("inserts")?, |value| {
+        self.inserts = each(effects.listed("inserts")?, |value| {
             let mut fields = Fields::exact(value, "settled insert", &["ordinal", "table", "id"])?;
             Ok(SettledInsert {
                 ordinal: fields.index("ordinal")?,
@@ -1058,21 +1120,21 @@ impl RecordAnswer {
                 id: fields.string("id")?,
             })
         })?;
-        self.schedules = each(effects.array("schedules")?, |value| {
+        self.schedules = each(effects.listed("schedules")?, |value| {
             let mut fields = Fields::exact(value, "settled schedule", &["ordinal", "id"])?;
             Ok(SettledSchedule {
                 ordinal: fields.index("ordinal")?,
                 id: fields.string("id")?,
             })
         })?;
-        self.uploads = each(effects.array("uploads")?, |value| {
+        self.uploads = each(effects.listed("uploads")?, |value| {
             let mut fields = Fields::exact(value, "settled upload", &["ordinal", "url"])?;
             Ok(SettledUpload {
                 ordinal: fields.index("ordinal")?,
                 url: fields.string("url")?,
             })
         })?;
-        self.revisions = each(effects.array("revisions")?, |value| {
+        self.revisions = each(effects.listed("revisions")?, |value| {
             let mut fields = Fields::exact(value, "settled revision", &["ordinal", "revId"])?;
             Ok(storage::RemoteRevisionMapping {
                 ordinal: fields.index("ordinal")?,
@@ -1092,25 +1154,24 @@ impl RecordAnswer {
 
 impl AuthoritativeChange {
     fn decode(value: Value) -> RemoteResult<Self> {
-        let mut fields = Fields::open(value, "authoritative change")?;
-        let op = fields.string("op")?;
-        Ok(match op.as_str() {
-            "put" => Self::Put {
-                table: fields.string("table")?,
-                row_id: fields.string("rowId")?,
-                fields: fields.required("fields")?,
-                plain_hash: fields.string("plainHash")?,
-            },
-            "del" => Self::Delete {
-                table: fields.string("table")?,
-                row_id: fields.string("rowId")?,
-                plain_hash: fields.string("plainHash")?,
-            },
-            _ => {
-                return Err(RemoteError::protocol(
-                    "authoritative change names an unknown op",
-                ));
-            }
+        let mut row = Fields::open(value, "authoritative change")?;
+        if row.peek("at").is_some() {
+            row.only(&["at", "creationTime", "fields"])?;
+            return Ok(Self::Same {
+                at: row.index("at")?,
+                creation_time: match row.present("creationTime") {
+                    None => None,
+                    Some(Value::Float64(time)) => Some(time),
+                    Some(_) => return Err(row.invalid("creationTime", "a number")),
+                },
+                fields: row.present("fields"),
+            });
+        }
+        row.only(&["table", "rowId", "fields"])?;
+        Ok(Self::Whole {
+            table: row.string("table")?,
+            row_id: row.string("rowId")?,
+            fields: row.present("fields"),
         })
     }
 }

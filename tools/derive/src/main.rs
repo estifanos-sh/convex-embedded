@@ -9,6 +9,9 @@
 //! - `rows`: a page change's plain hash and fingerprint as the device names them, over the
 //!   fixture `tools/contract/row.json` (`tools/contract/fixtures.ts` names them as the deployment
 //!   does);
+//! - `answered`: each row's plain hash and digest as a pushing device names it from its image,
+//!   over the fixture `tools/contract/answered.json` (`tools/contract/fixtures.ts` names them as
+//!   the deployment does from the row its run left, `packages/embedded/src/server/digests.ts`);
 //! - `bytecode`: the bytecode the vendored QuickJS-ng writes for a fixed program, and a fixed
 //!   signed manifest's bytes (`bytecode.rs`, the `runtime` feature).
 
@@ -73,6 +76,59 @@ fn rows(path: Option<&String>) -> ExitCode {
     }
 }
 
+/// docs/spec/sync/push.yaml, Answered: each fixture row's image as its device holds it, `null`
+/// once deleted, named by its minted id where its record inserts it and by its hosted id else.
+fn answered(path: Option<&String>) -> ExitCode {
+    let Some(text) = path.and_then(|path| std::fs::read_to_string(path).ok()) else {
+        eprintln!("usage: derive answered <fixture.json>");
+        return ExitCode::FAILURE;
+    };
+    let rows = match storage::json::value(&text) {
+        Ok(value::Value::Object(fixture)) => match fixture.get("rows") {
+            Some(value::Value::Array(rows)) => rows.clone(),
+            _ => Vec::new(),
+        },
+        Ok(_) | Err(_) => Vec::new(),
+    };
+    if rows.is_empty() {
+        eprintln!("the answered fixture names no rows");
+        return ExitCode::FAILURE;
+    }
+    for (at, row) in rows.iter().enumerate() {
+        let (Some(value::Value::String(table)), Some(value::Value::String(hosted))) =
+            (row.get("table"), row.get("rowId"))
+        else {
+            eprintln!("answered row {at} names no table and row");
+            return ExitCode::FAILURE;
+        };
+        let key = match row.get("minted") {
+            Some(value::Value::String(minted)) => minted.clone(),
+            _ => hosted.clone(),
+        };
+        let image = match row.get("image") {
+            Some(image) => storage::push::Image::Value {
+                table: table.clone(),
+                row_id: key.clone(),
+                value: image.clone(),
+                collaborative: Vec::new(),
+                creation_time: 0.0,
+            },
+            None => storage::push::Image::Deleted {
+                table: table.clone(),
+                row_id: key.clone(),
+            },
+        };
+        let mut wrote = remote::push::Wrote::new(image);
+        wrote.bind(key);
+        println!(
+            "ANSWERED {at} {} {}",
+            wrote.plain,
+            Hex::encode(&wrote.print)
+        );
+    }
+    ExitCode::SUCCESS
+}
+
 fn records() -> ExitCode {
     match storage::Samples::encode() {
         Ok(text) if std::io::stdout().lock().write_all(text.as_bytes()).is_ok() => {
@@ -99,10 +155,11 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Some("rows") => rows(args.get(1)),
+        Some("answered") => answered(args.get(1)),
         #[cfg(feature = "runtime")]
         Some("bytecode") => bytecode::run(),
         _ => {
-            eprintln!("usage: derive frames | records | digests | rows | bytecode");
+            eprintln!("usage: derive frames | records | digests | rows | answered | bytecode");
             ExitCode::FAILURE
         }
     }

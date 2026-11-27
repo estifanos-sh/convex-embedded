@@ -613,10 +613,21 @@ fn carried(dir: &Path, n: usize, args: usize, row: usize) -> Result<u64, String>
     Ok(usage.allocated)
 }
 
-/// The bytes of the push frame the connecting turn sends while `n` small pushed mutations are
-/// queued, each with a 16-byte argument and inserting its own row with its merge field written,
-/// and the records it carries.
-fn wired(dir: &Path, n: usize) -> Result<(usize, usize), String> {
+/// What one connecting turn put on the wire while `n` small pushed mutations were queued, each
+/// with a 16-byte argument and inserting its own row with its merge field written: its push frame
+/// and the records it carries, the answer frame naming each row the device's own
+/// (docs/spec/sync/push.yaml, Answered), each empty effects list absent, and the same answer
+/// carrying each row whole with its hash and every effects list, as the deployment answered
+/// before, and how many records the driver settled from the first.
+struct Wired {
+    push: usize,
+    records: usize,
+    answer: usize,
+    whole: usize,
+    settled: usize,
+}
+
+fn wired(dir: &Path, n: usize) -> Result<Wired, String> {
     let (store, mut entropy) = store(dir, &format!("wired-{n}"))?;
     queued(&store, n, 16, 16)?;
     let mut driver = open(
@@ -632,7 +643,7 @@ fn wired(dir: &Path, n: usize) -> Result<(usize, usize), String> {
             result: Ok(()),
         },
     );
-    driver
+    let (push, request, counters) = driver
         .effects()
         .iter()
         .find_map(|effect| {
@@ -644,25 +655,117 @@ fn wired(dir: &Path, n: usize) -> Result<(usize, usize), String> {
             if n == 1 {
                 println!("driver: wire: {frame}");
             }
-            Some((frame.len(), records.len()))
+            let counters: Vec<u64> = records
+                .iter()
+                .filter_map(|record| record["counter"].as_u64())
+                .collect();
+            Some((frame.len(), parsed["requestId"].as_u64()?, counters))
         })
-        .ok_or_else(|| "the connecting turn sent no push".to_owned())
+        .ok_or_else(|| "the connecting turn sent no push".to_owned())?;
+    let records = counters.len();
+    let answered = |whole: bool| {
+        counters
+            .iter()
+            .enumerate()
+            .map(|(at, counter)| {
+                let hosted = crate::fixture::convex_id(at);
+                let created = 1_764_000_000_000.25 + f64::from(u32::try_from(at).unwrap_or(0));
+                let row = if whole {
+                    format!(
+                        r#"{{"op":"put","table":"notes","rowId":"{hosted}","fields":{{"_creationTime":{created},"_id":"{hosted}","body":"b","plain":"{}"}},"plainHash":"{}"}}"#,
+                        "p".repeat(16),
+                        "0".repeat(64)
+                    )
+                } else {
+                    format!(r#"{{"at":0,"creationTime":{created},"fields":{{"body":"b"}}}}"#)
+                };
+                let empty = if whole {
+                    r#","schedules":[],"uploads":[],"revisions":[]"#
+                } else {
+                    ""
+                };
+                format!(
+                    r#"{{"outcome":"none","readyThrough":{counter},"rows":[{row}],"effects":{{"inserts":[{{"ordinal":0,"table":"notes","id":"{hosted}"}}]{empty}}}}}"#
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    let frame = |answers: String| {
+        format!(
+            r#"{{"type":"MutationResponse","requestId":{request},"success":true,"result":{{"answers":[{answers}],"room":8192}},"ts":"{}"}}"#,
+            timestamp(1)
+        )
+    };
+    let whole = frame(answered(true)).len();
+    let text = frame(answered(false));
+    if n == 1 {
+        println!("driver: wire: {text}");
+    }
+    driver.input(
+        value::Time::ZERO,
+        Input::Frame {
+            socket,
+            text: &text,
+        },
+    );
+    let settled = driver
+        .effects()
+        .iter()
+        .map(|effect| match effect {
+            Effect::Tick(tick) => tick.push_accepted,
+            _ => 0,
+        })
+        .sum();
+    Ok(Wired {
+        push,
+        records,
+        answer: text.len(),
+        whole,
+        settled,
+    })
 }
 
-/// `bench-driver scale wire`: a push record's bytes on the wire, its frame at 1 and 11 records
-/// less the request around them.
+/// `bench-driver scale wire`: a push record's bytes on the wire and its answer's, each frame at 1
+/// and 6 records less the frame around them.
 pub fn wire() -> ExitCode {
     let dir = std::env::temp_dir().join(format!("remote-wire-{}", std::process::id()));
-    let ran = wired(&dir, 1).and_then(|one| Ok((one, wired(&dir, 11)?)));
+    let ran = wired(&dir, 1).and_then(|one| Ok((one, wired(&dir, 6)?)));
     std::fs::remove_dir_all(&dir).ok();
     match ran {
-        Ok(((one, one_records), (many, many_records))) => {
-            let record = (many - one) / (many_records - one_records).max(1);
+        Ok((one, many)) if one.settled == one.records && many.settled == many.records => {
+            let records = (many.records - one.records).max(1);
+            let per = |one: usize, many: usize| (many - one) / records;
+            let (push, answer, whole) = (
+                per(one.push, many.push),
+                per(one.answer, many.answer),
+                per(one.whole, many.whole),
+            );
             println!(
-                "driver: wire: {one} B frame for {one_records} record, {many} B for {many_records}: {record} B a record, {} B the request around them",
-                one.saturating_sub(record)
+                "driver: wire: push {} B frame for {} record, {} B for {}: {push} B a record, {} B the request around them",
+                one.push,
+                one.records,
+                many.push,
+                many.records,
+                one.push.saturating_sub(push)
+            );
+            println!(
+                "driver: wire: answer {} B frame for {} record, {} B for {}: {answer} B a record ({whole} B each row whole), {} B the frame around them; {} records settled",
+                one.answer,
+                one.records,
+                many.answer,
+                many.records,
+                one.answer.saturating_sub(answer),
+                one.settled + many.settled
             );
             ExitCode::SUCCESS
+        }
+        Ok((one, many)) => {
+            println!(
+                "driver: wire: settled {} of {} and {} of {} records",
+                one.settled, one.records, many.settled, many.records
+            );
+            ExitCode::FAILURE
         }
         Err(error) => {
             println!("driver: {error}");
@@ -2774,11 +2877,7 @@ fn answered(dir: &Path, n: usize) -> Result<u64, String> {
     let (mut driver, socket, flight) = linked(store, entropy)?;
     let request = requested(&flight).ok_or("the driver sent no push")?;
     let rows = (0..n)
-        .map(|at| {
-            format!(
-                r#"{{"op":"put","table":"notes","rowId":"k{at}","fields":{{"body":"x"}},"plainHash":"h{at}"}}"#
-            )
-        })
+        .map(|at| format!(r#"{{"table":"notes","rowId":"k{at}","fields":{{"body":"x"}}}}"#))
         .collect::<Vec<_>>()
         .join(",");
     let text = response(

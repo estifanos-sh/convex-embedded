@@ -14,7 +14,12 @@ import { pairValidator, versionValidator } from "../component/chunked/version";
 import type { Replayed as Files } from "../../../../docs/spec/files/storage.yaml";
 import type { Carried as CarriedLaw, Claim } from "../../../../docs/spec/mutations/admission.yaml";
 import type { Run, Runs } from "../../../../docs/spec/mutations/replay.yaml";
-import type { Carried, Forward as ForwardLaw, Sent } from "../../../../docs/spec/sync/push.yaml";
+import type {
+  Answered,
+  Carried,
+  Forward as ForwardLaw,
+  Sent,
+} from "../../../../docs/spec/sync/push.yaml";
 import type { Holding, Lowered, Unlanded, Written } from "../../../../docs/spec/fields/log.yaml";
 import type { Principal } from "../../../../docs/spec/sync/auth/partitions.yaml";
 import type { Framed, Seated as SeatedLaw } from "../../../../docs/spec/mutations/nested.yaml";
@@ -105,7 +110,7 @@ export type HeldCall = Infer<typeof heldCallValidator>;
 
 export type { HeldAnswer } from "../component/sequenced/answers";
 
-/** {@link Run}, {@link Files}, {@link Signed} */
+/** {@link Run}, {@link Files}, {@link Signed}, {@link Answered} */
 export const pushedValidator = v.object({
   functionName: v.string(),
   args: v.any(),
@@ -134,6 +139,8 @@ export const pushedValidator = v.object({
   oversize: v.optional(v.number()),
   /** The author's session chain through the record's frame. */
   chain: v.optional(v.bytes()),
+  /** The eight-byte digest of each row it wrote as its device holds it. */
+  rows: v.optional(v.bytes()),
   /**
    * Set on a record a call carrying it alone the deployment failed untyped: why, as Convex
    * answered its device. It travels as the same stub and is refused `EMBEDDED_REJECTED` with that

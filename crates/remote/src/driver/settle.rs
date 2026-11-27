@@ -10,7 +10,7 @@ use crate::{
     RemoteError, RemoteMutationCause, RemoteMutationOutcome, RemoteMutationSettlement,
     RemoteResult, RemoteTick,
     push::{AuthoritativeChange, Outcome, PushEnvelope, RecordAnswer, RejectionCode},
-    sync::Timestamp,
+    sync::{Timestamp, Value},
 };
 
 /// One record's answer as the store takes it.
@@ -194,28 +194,16 @@ fn authoritative_projections(
     }
     let rows = Rows::new(store, queued, answer)?;
     for change in &answer.authoritative {
-        let (table, server_id, fields, plain_hash) = match change {
-            AuthoritativeChange::Put {
-                table,
-                row_id,
-                fields,
-                plain_hash,
-            } => (table, row_id, Some(fields), plain_hash),
-            AuthoritativeChange::Delete {
-                table,
-                row_id,
-                plain_hash,
-            } => (table, row_id, None, plain_hash),
-        };
-        let Some(local_id) = rows.local_id(store, queued, table, server_id)? else {
+        let (table, server_id, row, plain_hash) = answered(store, queued, answer, change)?;
+        let Some(local_id) = rows.local_id(store, queued, &table, &server_id)? else {
             continue;
         };
         projections.push(AuthoritativeRow {
-            table: table.clone(),
+            table,
             local_document_id: Some(local_id),
-            plain_hash: plain_hash.clone(),
-            server_document_id: server_id.clone(),
-            row: fields.cloned(),
+            plain_hash,
+            server_document_id: server_id,
+            row,
             logical_clock: committed_at.map(i64::from),
             received_time: now_ms,
         });
@@ -230,6 +218,88 @@ fn authoritative_projections(
         ));
     }
     Ok(projections)
+}
+
+/// docs/spec/sync/push.yaml, Answered: the row `change` names, by table and hosted id, as the
+/// deployment holds it, and the plain hash the store keeps of it: a row the record left as its
+/// device holds it is the device's own, with the creation time the deployment gave an insert and
+/// the collaborative values it holds.
+fn answered(
+    store: &EmbeddedStore,
+    queued: &PushEnvelope,
+    answer: &RecordAnswer,
+    change: &AuthoritativeChange,
+) -> RemoteResult<(String, String, Option<Value>, String)> {
+    match change {
+        AuthoritativeChange::Whole {
+            table,
+            row_id,
+            fields,
+        } => {
+            let object = match fields {
+                None => None,
+                Some(Value::Object(object)) => Some(object),
+                Some(_) => return Err(RemoteError::protocol("an answered row is not an object")),
+            };
+            let def = store.table(table)?;
+            let collaborative: Vec<&str> = def
+                .merge_fields
+                .iter()
+                .map(|field| field.field.as_str())
+                .collect();
+            let plain = AuthoritativeRow::plain(object, &collaborative);
+            Ok((table.clone(), row_id.clone(), fields.clone(), plain))
+        }
+        AuthoritativeChange::Same {
+            at,
+            creation_time,
+            fields,
+        } => {
+            let Some(wrote) = queued.rows.get(*at) else {
+                return Err(RemoteError::protocol(
+                    "an answer names a row its record did not write",
+                ));
+            };
+            let inserted = queued
+                .id_allocations
+                .iter()
+                .position(|local| *local == wrote.row_id)
+                .and_then(|ordinal| {
+                    answer
+                        .inserts
+                        .iter()
+                        .find(|insert| insert.ordinal == ordinal && insert.table == wrote.table)
+                });
+            let server_id = inserted.map_or_else(|| wrote.key.clone(), |insert| insert.id.clone());
+            let row = match &wrote.value {
+                None => None,
+                Some(Value::Object(held)) => {
+                    let mut row = held.clone();
+                    row.insert("_id", Value::String(server_id.clone()));
+                    row.insert(
+                        "_creationTime",
+                        Value::Float64(creation_time.unwrap_or(wrote.creation_time)),
+                    );
+                    match fields {
+                        None => {}
+                        Some(Value::Object(collaborative)) => {
+                            for (name, value) in collaborative.iter() {
+                                row.insert(name, value.clone());
+                            }
+                        }
+                        Some(_) => {
+                            return Err(RemoteError::protocol(
+                                "an answered row's fields are not an object",
+                            ));
+                        }
+                    }
+                    Some(Value::Object(row))
+                }
+                Some(_) => return Err(RemoteError::protocol("a written row is not an object")),
+            };
+            Ok((wrote.table.clone(), server_id, row, wrote.plain.clone()))
+        }
+    }
 }
 
 /// The rows a push names by hosted id, looked up once for every authoritative row it answers:

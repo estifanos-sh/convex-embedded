@@ -69,7 +69,7 @@ const JOINED: readonly (readonly [Field, How])[] = [
 interface Answered {
   outcome?: string;
   rows?: { op: string; fields?: Record<string, Value> }[];
-  effects?: { inserts: { id: string }[] };
+  effects?: { inserts?: { id: string }[] };
   error?: { code?: string; refusal?: string };
 }
 
@@ -332,7 +332,7 @@ export class FieldBorn {
       push,
       a.batch([this.#inserted(a, this.#run(label), "alone", field)]),
     )) as { answers: Answered[] };
-    const id = answers[0]?.effects?.inserts[0]?.id;
+    const id = answers[0]?.effects?.inserts?.[0]?.id;
     if (id === undefined) {
       gate.fail(`${label}: answered ${canonicalJson(answers[0] as Value)}`);
       return undefined;
@@ -574,7 +574,7 @@ export class FieldBorn {
         a.batch([this.#inserted(a, this.#run(how), how, field)]),
       )) as { answers: Answered[] };
       const [answer] = answers;
-      const id = answer?.effects?.inserts[0]?.id;
+      const id = answer?.effects?.inserts?.[0]?.id;
       if (id === undefined) {
         gate.fail(`${label}: answered ${canonicalJson(answer as Value)}`);
         continue;
@@ -628,7 +628,7 @@ export class FieldBorn {
     const events = await gate.traced(async () => {
       answers = (await a.send([first, later])) as Answered[];
     });
-    const id = answers[0]?.effects?.inserts[0]?.id;
+    const id = answers[0]?.effects?.inserts?.[0]?.id;
     if (id === undefined) return gate.fail(`deferred: answered ${canonicalJson(answers as Value)}`);
     const held = await this.#row(id);
     const ref = Lineage.ref("borns", id, "text");
@@ -674,7 +674,7 @@ export class FieldBorn {
         answers: Answered[];
       };
       const [answer] = answers;
-      const id = answer?.effects?.inserts[0]?.id;
+      const id = answer?.effects?.inserts?.[0]?.id;
       print(`  answered ${answer?.outcome} ${canonicalJson((answer?.error ?? null) as Value)}`);
       if (answer?.outcome === "head" && id !== undefined) {
         await gate.idle();

@@ -173,7 +173,7 @@ impl Deployment {
                         let table = insert["table"].as_str().unwrap_or("watch");
                         let n = from + f64::from(u32::try_from(ordinal).unwrap_or(u32::MAX));
                         rows.push(format!(
-                            r#"{{"op":"put","table":"{table}","rowId":"{id}","fields":{{"_id":"{id}","_creationTime":1,"run":"{run}","n":{n},"body":"{n}:xx"}},"plainHash":"h{id}"}}"#
+                            r#"{{"table":"{table}","rowId":"{id}","fields":{{"_id":"{id}","_creationTime":1,"run":"{run}","n":{n},"body":"{n}:xx"}}}}"#
                         ));
                         inserts.push(format!(
                             r#"{{"ordinal":{ordinal},"table":"{table}","id":"{id}"}}"#

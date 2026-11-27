@@ -103,6 +103,15 @@ impl Fields {
         }
     }
 
+    /// An array the result may omit, which then holds nothing; never `null`.
+    pub(crate) fn listed(&mut self, name: &str) -> RemoteResult<Vec<Value>> {
+        match self.present(name) {
+            None => Ok(Vec::new()),
+            Some(Value::Array(items)) => Ok(items),
+            Some(_) => Err(self.invalid(name, "an array")),
+        }
+    }
+
     /// An integral number, a double with no fraction or an `Int64`, that is nonnegative.
     pub(crate) fn index(&mut self, name: &str) -> RemoteResult<usize> {
         let integer = match self.required(name)? {

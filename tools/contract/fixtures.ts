@@ -1,5 +1,7 @@
 // Prints every registered domain's digest over the fixed parts `digests.ts` derives the fixtures
 // from, a line each: its name and its hex, as the package's own `Hasher` derives it from source.
+// With a row fixture, its plain hash and fingerprint as a page names it; with `answered` and
+// `answered.json`, each pushed row's plain hash and digest as the deployment names it.
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
@@ -43,6 +45,30 @@ interface Fixture {
   files: { storageId: string; file: { sha256: string } | null }[];
 }
 
+interface Digests {
+  Digests: new (
+    rows: ArrayBuffer | undefined,
+    minted: ReadonlyMap<string, string>,
+  ) => {
+    digest(
+      table: string,
+      rowId: string,
+      row: Record<string, unknown> | null,
+      merged: Iterable<string>,
+    ): { plain: string; print: Uint8Array };
+  };
+}
+
+interface Answered {
+  rows: {
+    table: string;
+    rowId: string;
+    minted?: string;
+    merge: string[];
+    row?: Record<string, JSONValue>;
+  }[];
+}
+
 interface Registry {
   Domain: { ALL: readonly (readonly [string, Domain])[] };
   Keyed: { ALL: readonly (readonly [string, Domain])[] };
@@ -60,6 +86,32 @@ const load = async <T>(path: string): Promise<T> =>
 
 const { Hasher, Hex } = await load<Digest>("src/lib/digest.ts");
 const { Domain, Keyed } = await load<Registry>("src/lib/domain.ts");
+
+if (process.argv[3] === "answered" && process.argv[4] !== undefined) {
+  const { Digests } = await load<Digests>("src/server/digests.ts");
+  const fixture: Answered = JSON.parse(readFileSync(process.argv[4], "utf8"));
+  const digests = new Digests(
+    undefined,
+    new Map(
+      fixture.rows.flatMap(({ table, rowId, minted }) =>
+        minted === undefined ? [] : [[`${table}\u0000${rowId}`, minted] as const],
+      ),
+    ),
+  );
+  let out = "";
+  for (const [at, { table, rowId, merge, row }] of fixture.rows.entries()) {
+    const fields =
+      row === undefined
+        ? null
+        : Object.fromEntries(
+            Object.entries(row).map(([name, value]) => [name, jsonToConvex(value)]),
+          );
+    const { plain, print } = digests.digest(table, rowId, fields, merge);
+    out += `ANSWERED ${at} ${plain} ${Hex.encode(print)}\n`;
+  }
+  process.stdout.write(out);
+  process.exit(0);
+}
 
 if (process.argv[3] !== undefined) {
   const { hashDocument, fingerprint } = await load<Hashes>("src/lib/hash.ts");

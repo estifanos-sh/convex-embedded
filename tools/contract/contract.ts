@@ -393,6 +393,26 @@ export class Contract {
       throw new Error(
         `a row's hashes differ: the device names ${device}, the deployment ${deployment}`,
       );
+    const answered = join(import.meta.dirname, "answered.json");
+    const pushing = execFileSync(
+      "cargo",
+      ["run", "-q", "--locked", "-p", "derive", "--", "answered", answered],
+      { cwd: root, env, encoding: "utf8" },
+    );
+    const running = execFileSync(
+      "node",
+      [
+        join(import.meta.dirname, "fixtures.ts"),
+        join(root, "packages/embedded"),
+        "answered",
+        answered,
+      ],
+      { cwd: root, encoding: "utf8" },
+    );
+    if (pushing !== running)
+      throw new Error(
+        `a pushed row's digests differ: the device names ${pushing}, the deployment ${running}`,
+      );
   }
 }
 

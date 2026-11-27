@@ -444,17 +444,24 @@ impl Fingerprint {
         Self { print }
     }
 
+    /// docs/spec/sync/push.yaml, Answered: a row by its plain hash alone, as a page names a row
+    /// that holds no file or field.
     #[must_use]
-    pub fn withheld(table: &str, id: &str) -> Self {
+    pub fn row(table: &str, id: &str, plain: &str) -> Self {
         Self::new(
             table,
             id,
             value::Object::from([
                 ("files", value::Value::Array(Vec::new())),
                 ("merge", value::Value::Array(Vec::new())),
-                ("plainHash", value::Value::String("withheld".to_owned())),
+                ("plainHash", value::Value::String(plain.to_owned())),
             ]),
         )
+    }
+
+    #[must_use]
+    pub fn withheld(table: &str, id: &str) -> Self {
+        Self::row(table, id, "withheld")
     }
 }
 
@@ -948,6 +955,25 @@ pub(crate) enum RecordOrder {
 }
 
 impl AuthoritativeRow {
+    /// docs/spec/sync/push.yaml, Answered: the plain hash the store keeps of `row`, its id, its
+    /// creation time and its `collaborative` fields left out; a deleted row's is that of `null`.
+    #[must_use]
+    pub fn plain(row: Option<&value::Object>, collaborative: &[&str]) -> String {
+        let mut hasher = value::Hasher::new(value::Domain::PLAIN);
+        match row {
+            None => hasher.value(&value::Value::Null),
+            Some(row) => hasher.value(&value::Value::Object(
+                row.iter()
+                    .filter(|(name, _)| {
+                        *name != "_id" && *name != "_creationTime" && !collaborative.contains(name)
+                    })
+                    .map(|(name, value)| (name, value.clone()))
+                    .collect(),
+            )),
+        };
+        value::Hex::encode(&hasher.finish())
+    }
+
     /// The record with `row` in place of its own, every other field copied.
     #[must_use]
     pub(crate) fn with_row(&self, row: Option<value::Value>) -> Self {

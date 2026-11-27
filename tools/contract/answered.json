@@ -1,0 +1,50 @@
+{
+  "rows": [
+    {
+      "table": "notes",
+      "rowId": "jd73a8gcb4as593wts72eee7n58hfg5e",
+      "merge": ["body"],
+      "image": {
+        "title": "héllo ☃ 𝄞",
+        "owner": "kh7f2zq0x5fbdyvzpqv1c0x3m97hfg5e",
+        "count": { "$integer": "AQAAAAAAAAA=" },
+        "negative": { "$float": "AAAAAAAAAIA=" },
+        "bytes": { "$bytes": "AQID" },
+        "nested": {
+          "z": 1,
+          "a": [true, null, "x", 2.5],
+          "parent": "jd73a8gcb4as593wts72eee7n58hfg5f"
+        }
+      },
+      "row": {
+        "_id": "jd73a8gcb4as593wts72eee7n58hfg5e",
+        "_creationTime": 1793648729078.005,
+        "title": "héllo ☃ 𝄞",
+        "owner": "kh7f2zq0x5fbdyvzpqv1c0x3m97hfg5e",
+        "count": { "$integer": "AQAAAAAAAAA=" },
+        "negative": { "$float": "AAAAAAAAAIA=" },
+        "bytes": { "$bytes": "AQID" },
+        "nested": {
+          "z": 1,
+          "a": [true, null, "x", 2.5],
+          "parent": "jd73a8gcb4as593wts72eee7n58hfg5f"
+        },
+        "body": "a collaborative value the image leaves out"
+      }
+    },
+    {
+      "table": "notes",
+      "rowId": "jd73a8gcb4as593wts72eee7n58hfg5g",
+      "minted": "notes|0123456789abcdef0123456789abcdef0000",
+      "merge": [],
+      "image": { "title": "inserted", "parent": "jd73a8gcb4as593wts72eee7n58hfg5e" },
+      "row": {
+        "_id": "jd73a8gcb4as593wts72eee7n58hfg5g",
+        "_creationTime": 1793648729079.25,
+        "title": "inserted",
+        "parent": "jd73a8gcb4as593wts72eee7n58hfg5e"
+      }
+    },
+    { "table": "notes", "rowId": "jd73a8gcb4as593wts72eee7n58hfg5h", "merge": [] }
+  ]
+}

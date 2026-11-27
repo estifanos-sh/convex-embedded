@@ -258,7 +258,7 @@ impl Played {
                 fields.insert("job".to_owned(), serde_json::Value::String(job.clone()));
             }
             rows.push(format!(
-                r#"{{"op":"put","table":"{table}","rowId":"{id}","fields":{},"plainHash":"h{id}"}}"#,
+                r#"{{"table":"{table}","rowId":"{id}","fields":{}}}"#,
                 serde_json::Value::Object(fields)
             ));
         }

@@ -194,7 +194,7 @@ impl Deployment {
                 r#"{{"ordinal":{ordinal},"table":"watch","id":"{id}"}}"#
             ));
             rows.push(format!(
-                r#"{{"op":"put","table":"watch","rowId":"{id}","fields":{},"plainHash":"h{id}"}}"#,
+                r#"{{"table":"watch","rowId":"{id}","fields":{}}}"#,
                 self.fields(at)
             ));
         }

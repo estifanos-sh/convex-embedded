@@ -1193,7 +1193,7 @@ impl Played {
                 }
             }
             let rows = self.deleting.take().map_or_else(String::new, |id| {
-                format!(r#"{{"op":"del","table":"notes","rowId":"{id}","plainHash":"h"}}"#)
+                format!(r#"{{"table":"notes","rowId":"{id}"}}"#)
             });
             answers.push(format!(
                 r#"{{"outcome":"merge","readyThrough":0,"stamp":2,"rows":[{rows}],"effects":{{"inserts":[],"schedules":[],"uploads":[],"revisions":[]}}}}"#

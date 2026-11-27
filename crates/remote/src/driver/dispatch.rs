@@ -1357,6 +1357,14 @@ pub(super) fn bind(store: &EmbeddedStore, envelope: &mut PushEnvelope) -> Remote
         return Ok(false);
     }
     bind_ids(store, &mut envelope.args)?;
+    for row in &mut envelope.rows {
+        if let Some(value) = &mut row.value {
+            bind_ids(store, value)?;
+        }
+        let key =
+            hosted_id_of(store, &row.table, &row.row_id)?.unwrap_or_else(|| row.row_id.clone());
+        row.bind(key);
+    }
     for row in &mut envelope.fields {
         if let Some(hosted) = hosted_id_of(store, &row.table, &row.row_id)? {
             row.row_id = hosted;

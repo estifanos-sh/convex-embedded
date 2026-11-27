@@ -9,7 +9,7 @@ import type {
   PaginationResult,
 } from "convex/server";
 
-import { hashDocument, hashValue } from "../lib/hash";
+import { hashValue } from "../lib/hash";
 import { Domain } from "../lib/domain";
 import { ensureReplicatedTable } from "../schema/define";
 import { fieldValue } from "../schema/field";
@@ -27,6 +27,7 @@ import type { Installation } from "./installation";
 import type { Boundary, Measured, Minted, QueryRow, Start } from "./query";
 import { Bounds, type Keyring } from "./bounds";
 import { Ledger } from "./ledger";
+import type { Change, Digests } from "./digests";
 import { Meter } from "../component/meter";
 import { LIMITS } from "../lib/limits";
 import { Value } from "../client/value";
@@ -781,8 +782,8 @@ export class Capture implements HostedWriter {
       }
   }
 
-  /** The rows a mutation's answer carries ({@link Written}). */
-  async changes(): Promise<Array<Awaited<ReturnType<typeof wireChange>>>> {
+  /** The rows a mutation's answer carries ({@link Written}), each named by `digests`. */
+  async changes(digests: Digests): Promise<Change[]> {
     const changes = [];
     for (const { table, id, inserted } of this.ledger.rows()) {
       const key = memberKey(table, id);
@@ -791,7 +792,7 @@ export class Capture implements HostedWriter {
         current === null ? inserted : !inserted && (this.#read.has(key) || !this.#replaced.has(key))
       )
         continue;
-      changes.push(await wireChange(this.installation, table, id, current));
+      changes.push(digests.change(this.installation, table, id, current, inserted));
     }
     return changes;
   }
@@ -878,18 +879,6 @@ export class Capture implements HostedWriter {
       if (seeded !== undefined) this.ledger.seed(table, id, field, seeded);
     }
   }
-}
-
-export async function wireChange(
-  { mergeFields }: Installation,
-  table: string,
-  rowId: string,
-  row: GenericDocument | null,
-) {
-  if (row === null)
-    return { op: "del" as const, table, rowId, plainHash: hashValue(Domain.PLAIN, null) };
-  const plainHash = hashDocument(row, mergeFields.get(table)?.keys());
-  return { op: "put" as const, table, rowId, fields: row, plainHash };
 }
 
 const DELETE_FIELD = Symbol("delete field");

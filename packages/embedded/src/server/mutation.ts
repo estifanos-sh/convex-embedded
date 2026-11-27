@@ -53,6 +53,7 @@ import {
 import type { Bases } from "./bases";
 import type { Capture, Render } from "./capture";
 import type { Installation } from "./installation";
+import { Digests } from "./digests";
 import { Inserts } from "./inserts";
 import type { MutationCtx } from "./replicated";
 import { Run } from "./run";
@@ -549,7 +550,16 @@ export class Mutation {
     });
     const left = async () => ({
       ...(replay.heads === undefined ? {} : { heads }),
-      rows: await capture.changes(),
+      rows: await capture.changes(
+        new Digests(
+          pushed.rows,
+          new Map(
+            inserts.taken.flatMap(({ table, id, localId }) =>
+              localId === undefined ? [] : [[`${table}\u0000${id}`, localId] as const],
+            ),
+          ),
+        ),
+      ),
       written: [...capture.ledger.rows()].flatMap(({ table, id, plain }) =>
         rendering || plain ? [{ table, rowId: id }] : [],
       ),

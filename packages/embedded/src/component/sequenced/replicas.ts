@@ -8,6 +8,7 @@ import { Stamp } from "../stamp";
 import type { Doc, MutationCtx, QueryCtx } from "../server";
 import type {
   Answered,
+  AnsweredEffects,
   Committed,
   Effects,
   HeldAnswer,
@@ -33,6 +34,7 @@ import type {
 import type { Admitted } from "../../../../../docs/spec/mutations/replay.yaml";
 import type { Pushed as PushedLaw } from "../../../../../docs/spec/sync/reset.md";
 import type { Signed } from "../../../../../docs/spec/sync/peers.yaml";
+import type { Answered as AnsweredPush } from "../../../../../docs/spec/sync/push.yaml";
 import type { Front } from "../../../../../docs/spec/fields/conflicts.yaml";
 
 export interface Claimed {
@@ -337,11 +339,23 @@ export class Replicas {
       outcome: receipt.outcome,
       readyThrough,
       handle,
-      ...(receipt.effects === undefined ? {} : { effects: receipt.effects }),
+      ...Replicas.#effects(receipt.effects),
       ...(receipt.error === undefined ? {} : { error: receipt.error }),
       ...(receipt.fields === undefined ? {} : { fields: receipt.fields }),
       ...(receipt.held === undefined ? {} : { held: receipt.held }),
     };
+  }
+
+  /** {@link AnsweredPush}: `effects` as an answer carries them, each empty list absent. */
+  static #effects(this: void, effects: Effects | undefined): { effects?: AnsweredEffects } {
+    if (effects === undefined) return {};
+    const answered: AnsweredEffects = {
+      ...(effects.inserts.length === 0 ? {} : { inserts: effects.inserts }),
+      ...(effects.schedules.length === 0 ? {} : { schedules: effects.schedules }),
+      ...(effects.uploads.length === 0 ? {} : { uploads: effects.uploads }),
+      ...(effects.revisions.length === 0 ? {} : { revisions: effects.revisions }),
+    };
+    return Object.keys(answered).length === 0 ? {} : { effects: answered };
   }
 
   async settle(

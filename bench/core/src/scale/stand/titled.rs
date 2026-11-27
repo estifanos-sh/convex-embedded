@@ -296,7 +296,7 @@ impl Titled {
             };
             let title = self.edited.get(&at).map_or("s", String::as_str);
             answers.push(format!(
-                r#"{{"outcome":"none","readyThrough":{counter},"rows":[{{"op":"put","table":"titles","rowId":"{id}","fields":{{"_id":"{id}","_creationTime":{at},"run":"r","n":{at},"title":"{title}"}},"plainHash":"h"}}],"effects":{{"inserts":{inserts},"schedules":[],"uploads":[],"revisions":[]}}}}"#
+                r#"{{"outcome":"none","readyThrough":{counter},"rows":[{{"table":"titles","rowId":"{id}","fields":{{"_id":"{id}","_creationTime":{at},"run":"r","n":{at},"title":"{title}"}}}}],"effects":{{"inserts":{inserts},"schedules":[],"uploads":[],"revisions":[]}}}}"#
             ));
         }
         if edited && self.withholding {

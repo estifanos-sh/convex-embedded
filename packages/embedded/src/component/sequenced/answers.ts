@@ -10,6 +10,7 @@ import type {
 import type { Tail } from "../../../../../docs/spec/fields/feeds.yaml";
 import type { Carried as CarriedLaw } from "../../../../../docs/spec/fields/merge.yaml";
 import type { Diverged } from "../../../../../docs/spec/sync/drift.yaml";
+import type { Answered as AnsweredPush } from "../../../../../docs/spec/sync/push.yaml";
 
 export const settledValidator = v.union(
   v.literal("merge"),
@@ -32,6 +33,15 @@ export const effectsValidator = v.object({
   revisions: v.array(v.object({ ordinal: v.number(), revId: v.string() })),
 });
 export type Effects = Infer<typeof effectsValidator>;
+
+/** {@link AnsweredPush}: a record's effects as its answer carries them, each empty list absent. */
+export const answeredEffectsValidator = v.object({
+  inserts: v.optional(effectsValidator.fields.inserts),
+  schedules: v.optional(effectsValidator.fields.schedules),
+  uploads: v.optional(effectsValidator.fields.uploads),
+  revisions: v.optional(effectsValidator.fields.revisions),
+});
+export type AnsweredEffects = Infer<typeof answeredEffectsValidator>;
 
 /**
  * The epoch of the deployment's state a device's store replicated, which every push that writes
@@ -97,7 +107,7 @@ export const answerValidator = v.object({
   handle: v.optional(v.string()),
   clock: v.optional(v.number()),
   stamp: v.optional(v.number()),
-  effects: v.optional(effectsValidator),
+  effects: v.optional(answeredEffectsValidator),
   error: v.optional(errorValidator),
   fields: v.optional(v.array(fieldAnswerValidator)),
   held: v.optional(v.array(heldAnswerValidator)),

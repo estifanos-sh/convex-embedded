@@ -234,7 +234,7 @@ impl Deployment {
                 .to_owned();
 
             answers.push(format!(
-                r#"{{"outcome":"none","readyThrough":{counter},"rows":[{{"op":"put","table":"watch","rowId":"{row}","fields":{{"_id":"{row}","_creationTime":1,"run":"{RUN}","n":{FLIGHT},"body":"{FLIGHT}:"}},"plainHash":"h"}}],"effects":{{"inserts":[{{"ordinal":0,"table":"watch","id":"{row}"}}],"schedules":[],"uploads":[],"revisions":[]}}}}"#
+                r#"{{"outcome":"none","readyThrough":{counter},"rows":[{{"table":"watch","rowId":"{row}","fields":{{"_id":"{row}","_creationTime":1,"run":"{RUN}","n":{FLIGHT},"body":"{FLIGHT}:"}}}}],"effects":{{"inserts":[{{"ordinal":0,"table":"watch","id":"{row}"}}],"schedules":[],"uploads":[],"revisions":[]}}}}"#
             ));
         }
         self.responses.push(format!(

@@ -1,17 +1,16 @@
 import { v } from "convex/values";
 
-/** One authoritative row as a pull, a commit, and a settlement all carry it. */
+import type { Answered } from "../../../../docs/spec/sync/push.yaml";
+
+/**
+ * {@link Answered}: one row a record's run wrote, as its answer names it: the record's row `at` as
+ * its device sent its digest, left as the device holds it, with the creation time the deployment
+ * gave an insert and the values it holds of its collaborative fields; or the row whole, `fields`
+ * absent for a deletion.
+ */
 export const changeValidator = v.union(
-  v.object({
-    op: v.literal("put"),
-    table: v.string(),
-    rowId: v.string(),
-    fields: v.any(),
-    plainHash: v.string(),
-    /** The id the replica that inserted the row minted for it, which a pulling replica adopts. */
-    lineage: v.optional(v.string()),
-  }),
-  v.object({ op: v.literal("del"), table: v.string(), rowId: v.string(), plainHash: v.string() }),
+  v.object({ at: v.number(), creationTime: v.optional(v.number()), fields: v.optional(v.any()) }),
+  v.object({ table: v.string(), rowId: v.string(), fields: v.optional(v.any()) }),
 );
 
 /**

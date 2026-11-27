@@ -497,7 +497,7 @@ impl Deployment {
                             self.mints.insert(minted.to_owned(), id.clone());
                         }
                         format!(
-                            r#"{{"outcome":"none","readyThrough":{counter},"rows":[{{"op":"put","table":"watch","rowId":"{id}","fields":{{"_id":"{id}","_creationTime":{at},"run":"{RUN}","n":{at},"body":"{at}:"}},"plainHash":"h"}}],"effects":{{"inserts":[{{"ordinal":0,"table":"watch","id":"{id}"}}],"schedules":[],"uploads":[],"revisions":[]}}}}"#
+                            r#"{{"outcome":"none","readyThrough":{counter},"rows":[{{"table":"watch","rowId":"{id}","fields":{{"_id":"{id}","_creationTime":{at},"run":"{RUN}","n":{at},"body":"{at}:"}}}}],"effects":{{"inserts":[{{"ordinal":0,"table":"watch","id":"{id}"}}],"schedules":[],"uploads":[],"revisions":[]}}}}"#
                         )
                     })
                     .collect();
@@ -538,7 +538,7 @@ impl Deployment {
         let (at, body) = self.patches.remove(at)?;
         let (id, n) = (Self::id(at), self.n(at));
         Some(format!(
-            r#"{{"outcome":"none","readyThrough":{counter},"rows":[{{"op":"put","table":"watch","rowId":"{id}","fields":{{"_id":"{id}","_creationTime":{at},"run":"{RUN}","n":{n},"body":"{body}"}},"plainHash":"h"}}],"effects":{{"inserts":[],"schedules":[],"uploads":[],"revisions":[]}}}}"#
+            r#"{{"outcome":"none","readyThrough":{counter},"rows":[{{"table":"watch","rowId":"{id}","fields":{{"_id":"{id}","_creationTime":{at},"run":"{RUN}","n":{n},"body":"{body}"}}}}],"effects":{{"inserts":[],"schedules":[],"uploads":[],"revisions":[]}}}}"#
         ))
     }
 

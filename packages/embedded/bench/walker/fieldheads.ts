@@ -627,9 +627,9 @@ export class FieldHeads {
       inserts: [{ ordinal: 0, table: "notes", localId: lineage }],
     };
     const { answers } = (await gate.hosted.mutation(push, a.batch([insert]))) as {
-      answers: { outcome: string; effects?: { inserts: { id: string }[] } }[];
+      answers: { outcome: string; effects?: { inserts?: { id: string }[] } }[];
     };
-    const hostedId = answers[0]?.effects?.inserts[0]?.id;
+    const hostedId = answers[0]?.effects?.inserts?.[0]?.id;
     print(`  the insert answered ${answers[0]?.outcome}: minted ${lineage}, hosted ${hostedId}`);
     if (hostedId === undefined) return gate.fail("spelled: the insert named no row");
     const ref = Lineage.ref("kinds", id, "nested");

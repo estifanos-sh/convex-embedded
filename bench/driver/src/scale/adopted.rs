@@ -35,13 +35,13 @@ fn followed(hosted: &str) -> String {
 
 fn answer(hosted: &str, body: &str) -> String {
     format!(
-        r#"{{"outcome":"none","readyThrough":0,"rows":[{{"op":"put","table":"notes","rowId":"{hosted}","fields":{{"body":{body}}},"plainHash":"h"}}],"effects":{{"inserts":[{{"ordinal":0,"table":"notes","id":"{hosted}"}}],"schedules":[],"uploads":[],"revisions":[]}}}}"#
+        r#"{{"outcome":"none","readyThrough":0,"rows":[{{"table":"notes","rowId":"{hosted}","fields":{{"body":{body}}}}}],"effects":{{"inserts":[{{"ordinal":0,"table":"notes","id":"{hosted}"}}],"schedules":[],"uploads":[],"revisions":[]}}}}"#
     )
 }
 
 fn removed(hosted: &str) -> String {
     format!(
-        r#"{{"outcome":"none","readyThrough":1,"rows":[{{"op":"del","table":"notes","rowId":"{hosted}","plainHash":"h"}}],"effects":{{"inserts":[],"schedules":[],"uploads":[],"revisions":[]}}}}"#
+        r#"{{"outcome":"none","readyThrough":1,"rows":[{{"table":"notes","rowId":"{hosted}"}}],"effects":{{"inserts":[],"schedules":[],"uploads":[],"revisions":[]}}}}"#
     )
 }
 
