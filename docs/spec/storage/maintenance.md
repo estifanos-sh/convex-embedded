@@ -43,8 +43,11 @@ one write of the segment it builds (`lsm::STEP`), so an author waits behind at m
 ## Unit
 
 Each `Core::exchange` (`crates/kernel`) runs at most one step, the one the last commits owe
-(`maintenance.due`) else an idle wake's, and answers `Busy` when one ran; the host continues on an
-event of its own (`storage/loop.ts`), so queued calls run between steps.
+(`maintenance.due`) else an idle wake's, and answers `Busy` while the machine asks for another
+after it (the step it hands out behind the step, kept for `due` as a commit's is, or work under way
+an idle wake takes); the host continues on an event of its own (`storage/loop.ts`), so queued calls
+run between steps. A step that leaves nothing owed answers `Idle`: no exchange comes back to find
+nothing.
 
 ## Behind
 

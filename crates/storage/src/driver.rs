@@ -490,9 +490,9 @@ impl Driver {
         &self.arenas
     }
 
-    /// Wakes the machine after a commit, keeping the step it hands out for a host to take. A
-    /// wake that fails leaves the engine's error to the next call.
-    fn owe(&self) {
+    /// Wakes the machine after a commit or a step, keeping the step it hands out for a host to
+    /// take. A wake that fails leaves the engine's error to the next call.
+    pub(crate) fn owe(&self) {
         if let Ok(Some(frames)) = self.wake(lsm::Wake::Commit) {
             self.due.store(frames, Ordering::Release);
         }

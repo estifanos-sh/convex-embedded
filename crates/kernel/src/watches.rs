@@ -368,6 +368,8 @@ impl Watches {
         }
         entry.kept = kept.filter(|_| matches!(shown, hosted::Shown::Loading));
         if entry.reads != reads {
+            #[cfg(feature = "counters")]
+            let _refile = storage::Phase::enter("watch refile");
             self.readers.refile(watch, &entry.reads, &reads, copy);
             if !copy {
                 reads.shown = std::mem::take(&mut entry.reads.shown);

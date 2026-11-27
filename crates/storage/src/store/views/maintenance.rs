@@ -13,6 +13,15 @@ pub struct MaintenanceStep {
     pub next: u64,
 }
 
+impl MaintenanceStep {
+    /// Whether the machine asks for another step after this one: one it handed out, or work
+    /// still under way or called for, which an idle wake takes.
+    #[must_use]
+    pub const fn owes(&self) -> bool {
+        self.next > 0 || self.remaining > 0
+    }
+}
+
 impl Maintenance<'_> {
     /// Every entry the store holds, by keyspace or table: how many, and their keys' and values'
     /// bytes, for a report of where a store's bytes go. It reads the whole store.
@@ -108,7 +117,8 @@ impl Maintenance<'_> {
     /// One bounded step of about `frames` frames of fold and merge work, or of the engine's debt
     /// when that is more, each its own store job so queued author work runs between steps. It takes the engine's own locks and
     /// not the store's, so a commit or a read beside it waits on the step's publish at most. What
-    /// the step leaves of its budget cleans the file arenas, under the store's lock.
+    /// the step leaves of its budget cleans the file arenas, under the store's lock. The step the
+    /// machine hands out after it is left for [`Self::due`], as a commit's is.
     pub fn step(&self, frames: u64) -> Result<MaintenanceStep, StorageError> {
         let driver = &self.store.driver;
         let (done, remaining) = driver.step(frames)?;
@@ -116,22 +126,23 @@ impl Maintenance<'_> {
         let (cleaned, cleaning) = self
             .store
             .read(|txn| txn.arenas_step(usize::try_from(left).unwrap_or(usize::MAX)))?;
+        driver.owe();
         Ok(MaintenanceStep {
             frames: done + (cleaned as u64).div_ceil(FRAME),
             remaining: remaining + u64::from(cleaning) * frames,
-            next: driver.wake(lsm::Wake::Commit)?.unwrap_or(0),
+            next: driver.owed(),
         })
     }
 
     /// What a host runs when it has no other work: one step when the machine asks for one.
-    /// Answers whether it ran, so the host asks again before the next.
+    /// Answers whether the machine asks for another after it, so the host comes back only for
+    /// work owed (docs/spec/storage/maintenance.md, Unit).
     pub fn idle(&self) -> Result<bool, StorageError> {
         let frames = self.store.driver.wake(lsm::Wake::Idle)?.unwrap_or(0);
         if frames == 0 {
             return Ok(false);
         }
-        self.step(frames)?;
-        Ok(true)
+        self.step(frames).map(|step| step.owes())
     }
 
     /// The step the last commits' wakes handed out, taken once and lock-free: its budget in

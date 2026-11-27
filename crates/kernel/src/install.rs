@@ -155,11 +155,18 @@ impl Core {
     /// One unit of the setup, behind any maintenance the store's commits owe, so the migration's
     /// writes are folded as they land rather than held until it ends.
     pub(super) fn migrate(&mut self, now: Time) -> Result<Step, StorageError> {
-        let mut due = 0;
-        self.store
-            .job(&mut |store| due = store.maintenance().due())?;
-        if due > 0 {
-            return self.maintain();
+        let mut stepped = Ok(false);
+        self.store.job(&mut |store| {
+            let maintenance = store.maintenance();
+            let due = maintenance.due();
+            stepped = if due > 0 {
+                maintenance.step(due).map(|_| true)
+            } else {
+                Ok(false)
+            };
+        })?;
+        if stepped? {
+            return Ok(Step::Busy);
         }
         let Some(setup) = &mut self.setup else {
             return Ok(IDLE);

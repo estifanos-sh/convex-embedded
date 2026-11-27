@@ -230,6 +230,8 @@ impl Core {
 
     /// Answers the query call `call` (docs/spec/queries/watches.yaml, Call).
     fn first_answer(&mut self, call: u32, request: CallRequest) {
+        #[cfg(feature = "counters")]
+        let _phase = storage::Phase::enter("first watch");
         self.next_first = self.next_first.wrapping_add(1) & !FIRST;
         let watch = FIRST | self.next_first;
         self.outbox.first(watch, call);

@@ -231,7 +231,7 @@ impl Core {
             let maintenance = store.maintenance();
             let due = maintenance.due();
             stepped = if due > 0 {
-                maintenance.step(due).map(|_| true)
+                maintenance.step(due).map(|step| step.owes())
             } else {
                 maintenance.idle()
             };

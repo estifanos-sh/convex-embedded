@@ -496,18 +496,36 @@ fn split(
     Ok((usage.blocks, usage.allocated, phases))
 }
 
-/// The allocations of a query that returns `null`, which every call over a core costs.
+/// The allocations of a local query that reads nothing and returns no row, which every local
+/// query's run over a core costs. A replicated query is no control: its first answer is a hosted
+/// watch's, the deployment's copy, so the core runs no handler for it.
 fn empty_call(pack: &str, dir: &Path) -> Result<u64, String> {
     let mut driven = Driven::open(pack, &dir.join("empty-call"))?;
     let mut args = Object::new();
-    args.insert("nonce", Value::Float64(0.0));
-    measured(
+    args.insert("count", Value::Float64(0.0));
+    phased(
+        "system get control",
         &mut driven,
-        CallKind::Query,
-        "controls:empty",
+        "local/linear:rows",
         &Value::Object(args),
     )
-    .map(|(blocks, _)| blocks)
+}
+
+/// The allocations of the query `name` called with `args`, its phases printed under `label`.
+fn phased(label: &str, driven: &mut Driven, name: &str, args: &Value) -> Result<u64, String> {
+    let (blocks, _, phases) = split(driven, CallKind::Query, name, args)?;
+    let mut placed = 0;
+    for (phase, [entries, allocations, held]) in &phases {
+        placed += allocations;
+        println!(
+            "{label}: phase {phase}: {entries} entries, {allocations} allocations, {held} bytes"
+        );
+    }
+    println!(
+        "{label}: in no phase: {} allocations",
+        blocks.saturating_sub(placed)
+    );
+    Ok(blocks)
 }
 
 /// A core holding `n` pending scheduled jobs, and the id of the last.
@@ -534,7 +552,12 @@ fn jobs(pack: &str, path: &Path, n: u32) -> Result<(Driven, Value), String> {
 /// The allocations of a point read of the last of `n` scheduled jobs.
 fn system_get(pack: &str, dir: &Path, n: u32) -> Result<u64, String> {
     let (mut driven, last) = jobs(pack, &dir.join(format!("get-{n}")), n)?;
-    measured(&mut driven, CallKind::Query, "local/jobs:jobGet", &id(last)).map(|(blocks, _)| blocks)
+    phased(
+        &format!("system get {n}"),
+        &mut driven,
+        "local/jobs:jobGet",
+        &id(last),
+    )
 }
 
 /// The allocations of the first row of the jobs table, of `n`.
@@ -1389,7 +1412,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             large,
         );
         let control = empty_call(pack, &dir)?;
-        println!("system get control, a query returning null: {control} allocations");
+        println!("system get control, a local query reading nothing: {control} allocations");
         pass &= super::within(
             "S15",
             "system get less a query call's own allocations (floor 10, 1.6x)",

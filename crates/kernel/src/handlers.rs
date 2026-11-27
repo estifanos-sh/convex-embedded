@@ -1096,7 +1096,11 @@ impl Handlers {
     ) -> Ran {
         let unreached =
             store.fields().met() != met && matches!(state.finished, Some(Finished::Returned(_)));
+        #[cfg(feature = "counters")]
+        let wired = storage::Phase::enter("query reads");
         let reads = reads_of(&mut state, unreached);
+        #[cfg(feature = "counters")]
+        drop(wired);
         #[cfg(feature = "counters")]
         let _result = storage::Phase::enter("result check");
         let (done, value) = match state.finished.take() {
