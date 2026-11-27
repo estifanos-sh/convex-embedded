@@ -1148,17 +1148,17 @@ function writeWatchChange(out: Writer, value: WatchChange): void {
 function readWatchEdit(input: Reader): WatchEdit {
   switch (input.tag(4)) {
     case 0: {
-      const $path = input.list(() => input.str());
+      const $path = input.list(() => input.name());
       const result: Extract<WatchEdit, { kind: "set" }> = { kind: "set", path: $path };
       return result;
     }
     case 1: {
-      const $path = input.list(() => input.str());
+      const $path = input.list(() => input.name());
       const result: Extract<WatchEdit, { kind: "remove" }> = { kind: "remove", path: $path };
       return result;
     }
     case 2: {
-      const $path = input.list(() => input.str());
+      const $path = input.list(() => input.name());
       const $at = input.u32();
       const $cut = input.u32();
       const $put = input.u32();
@@ -1172,7 +1172,7 @@ function readWatchEdit(input: Reader): WatchEdit {
       return result;
     }
     default: {
-      const $path = input.list(() => input.str());
+      const $path = input.list(() => input.name());
       const $at = input.u32();
       const $cut = input.u32();
       const $put = input.str();
