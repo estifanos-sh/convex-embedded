@@ -122,7 +122,7 @@ pub(super) fn vault(seed: Digest, row: &str, n: usize) -> Result<Vault, String> 
         owner,
         others,
         held,
-        deployment: Deployment { root, entries },
+        deployment: Deployment::new(root, entries),
         key,
     })
 }

@@ -21,10 +21,7 @@ fn ordinals(seed: Digest, n: usize) -> Result<(u64, u64), String> {
     let mut rotated = Rotated {
         logs: std::iter::once((
             root,
-            super::Deployment {
-                root,
-                entries: v.deployment.entries.clone(),
-            },
+            super::Deployment::new(root, v.deployment.entries.clone()),
         ))
         .collect(),
         wraps: Vec::new(),

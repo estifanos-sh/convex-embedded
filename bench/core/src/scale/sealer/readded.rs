@@ -236,7 +236,7 @@ fn rejoined(seed: Digest, dir: &Path, steps: &[Step<'_>]) -> Result<(u64, u64), 
         .keyrings()
         .keep("bench", &copied(&held))
         .map_err(|error| error.to_string())?;
-    let mut deployment = Deployment { root, entries };
+    let mut deployment = Deployment::new(root, entries);
     let mut device = Sealing::reopen(&owner.seed, "owner", &store, owner.seed)?;
     let mut wraps = Vec::new();
     for step in steps {

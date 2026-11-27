@@ -41,10 +41,7 @@ impl Chain {
     fn new(vault: &mut Vault) -> Result<Self, String> {
         let mut chain = Self::default();
         for (root, entries) in &vault.held.logs {
-            let log = Deployment {
-                root: *root,
-                entries: entries.clone(),
-            };
+            let log = Deployment::new(*root, entries.clone());
             match decoded(&entries.first().ok_or("an empty log")?.bytes)?
                 .body
                 .op
@@ -96,7 +93,7 @@ impl Chain {
             .map_err(fail)?;
         self.successors.insert(succeeded, root);
         self.rows.entry(ROW.to_owned()).or_default().push(root);
-        self.logs.insert(root, Deployment { root, entries: log });
+        self.logs.insert(root, Deployment::new(root, log));
         Ok(root)
     }
 
@@ -154,10 +151,7 @@ impl Chain {
                 bytes,
                 recipients: Vec::new(),
             };
-            let mut log = Deployment {
-                root,
-                entries: vec![held],
-            };
+            let mut log = Deployment::new(root, vec![held]);
             let mut rest = args.clone();
             rest.insert("entries", Value::Array(entries[1..].to_vec()));
             log.append(&rest)?;
@@ -558,7 +552,7 @@ fn refused(seed: Digest, n: usize, at: &mut Succeeded) -> Result<(), String> {
             .map_err(fail)?;
         for (root, entries) in strangers.logs {
             chain.users.insert("stranger".to_owned(), root);
-            chain.logs.insert(root, Deployment { root, entries });
+            chain.logs.insert(root, Deployment::new(root, entries));
         }
         let accounts: Vec<&Account> = std::iter::once(&vault.owner)
             .chain(vault.others.iter())

@@ -349,6 +349,7 @@ name = "bench-store"
 version = "0.0.0"
 dependencies = [
  "bench-trace",
+ "heap",
  "lsm",
  "seal",
  "sequence",

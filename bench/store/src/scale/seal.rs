@@ -1659,14 +1659,101 @@ const FLAT: [&str; 6] = [
 
 /// Every act's counters at `n` and `10n` as gate lines, then each act's absolute counts: an act the
 /// design holds fixed (sealing, linking, adding) is held flat, the rest linear.
+/// What a verifier holds of one audience of `members` accounts re-keyed until it has `generations`
+/// generations, no member's recipient changed, so each later `Key` files none
+/// (docs/spec/sync/keys.yaml, Staged): the bytes `Log::verify` leaves live and what it allocated.
+fn resident(seed: Digest, members: usize, generations: usize) -> Result<heap::Usage, SealError> {
+    let mut acts = Acts {
+        entropy: Entropy::new(seed),
+        count: Count::default(),
+    };
+    let accounts = (0..members)
+        .map(|index| Account::new(&mut acts, &format!("user{index:0>27}"), 1))
+        .collect::<Result<Vec<_>, _>>()?;
+    let everyone: Vec<&Account> = accounts.iter().collect();
+    let mut audience = Audience::new(
+        &mut acts,
+        "teams",
+        "k57a2rxtq5ah8sx7cn1n6jd2hd7rprh0",
+        &everyone,
+    )?;
+    let mut held = Holdings::default();
+    held.recipients
+        .insert(*audience.key.id(), audience.recipients.clone());
+    let root = audience.root()?;
+    let signer = &accounts[0].devices[0];
+    for _ in 1..generations {
+        let (key, op) = acts.key(&root, Some(&audience.key), &audience.recipients)?;
+        held.recipients.insert(*key.id(), Vec::new());
+        acts.audience(signer, accounts[0].anchor()?, &mut audience.log, op)?;
+        audience.key = key;
+    }
+    for account in &accounts {
+        let log = Log::verify(&account.log, &held)?;
+        held.accounts.insert(*log.root(), log);
+    }
+    let (usage, log) = bench_trace::HEAP.measure(|| Log::verify(&audience.log, &held));
+    log?;
+    Ok(usage)
+}
+
+/// The verifier's resident audience at one generation and at ten, at `n` and `10n` members: ten
+/// generations hold N + the changes, here none, so no more than 1.6x what one does
+/// (docs/spec/sync/keys.yaml, Generation).
+fn resident_lines(lines: &mut Vec<String>) -> Result<bool, SealError> {
+    let mut pass = true;
+    for (members, seed) in [(10, [6; 32]), (100, [7; 32])] {
+        let one = resident(seed, members, 1)?;
+        let ten = resident(seed, members, 10)?;
+        let live = |usage: &heap::Usage| u64::try_from(usage.live).unwrap_or_default();
+        let held = live(&ten) * 10 <= live(&one) * 16;
+        pass &= held;
+        lines.push(super::gate(
+            format!("seal: a verifier's audience of {members} members"),
+            "resident",
+            "bytes",
+            (1, 10),
+            (live(&one), live(&ten)),
+            "<= 1.6x one generation's",
+            held,
+        ));
+        for (generations, usage) in [(1, one), (10, ten)] {
+            lines.push(format!(
+                "seal: a verifier's audience of {members} members, {generations} generations: live {} bytes ({} a member), allocated {} bytes in {} blocks, peak {}",
+                usage.live,
+                usage.live / i64::try_from(members).unwrap_or(1),
+                usage.allocated,
+                usage.blocks,
+                usage.peak
+            ));
+        }
+    }
+    Ok(pass)
+}
+
+/// The team and Relay at `n` and `10n`.
+fn sizes() -> Result<(Sized, Sized, Sized, Sized), SealError> {
+    Ok((
+        team([1; 32], 10, 4, 1_000)?,
+        team([2; 32], 100, 40, 10_000)?,
+        relay([3; 32], 5, 10)?,
+        relay([4; 32], 50, 100)?,
+    ))
+}
+
 pub fn run() -> Result<Vec<String>, String> {
     let fail = |error: SealError| error.to_string();
-    let small = team([1; 32], 10, 4, 1_000).map_err(fail)?;
-    let large = team([2; 32], 100, 40, 10_000).map_err(fail)?;
-    let small_relay = relay([3; 32], 5, 10).map_err(fail)?;
-    let large_relay = relay([4; 32], 50, 100).map_err(fail)?;
     let mut lines = Vec::new();
-    let mut pass = true;
+    let mut pass = resident_lines(&mut lines).map_err(fail)?;
+    let (small, large, small_relay, large_relay) = match sizes() {
+        Ok(sized) => sized,
+        Err(error) => {
+            for line in &lines {
+                println!("{line}");
+            }
+            return Err(fail(error));
+        }
+    };
     for ((name, at), (_, at_m)) in small
         .acts
         .iter()

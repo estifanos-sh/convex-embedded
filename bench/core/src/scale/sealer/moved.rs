@@ -53,7 +53,7 @@ fn opened(seed: Digest, dir: &Path, wrote: Wrote<'_>) -> Result<Moved, String> {
         .ok_or("the audience's log")?;
     let store =
         queued_write(dir, &vault, &row, "member0", wrote).map_err(|error| error.to_string())?;
-    let mut deployment = Deployment { root, entries };
+    let mut deployment = Deployment::new(root, entries);
     let mut device = Sealing::load(&owner.seed, "owner", copied(&held))?;
     device.queued(&store, MEMBERS, "user", ("vault", TABLE));
     let mut counted = Moved::default();
@@ -192,7 +192,7 @@ fn twice(seed: Digest, dir: &Path) -> Result<Twice, String> {
         .keyrings()
         .keep("bench", &copied(&held))
         .map_err(|error| error.to_string())?;
-    let mut deployment = Deployment { root, entries };
+    let mut deployment = Deployment::new(root, entries);
     let last_root = last.root().map_err(fail)?;
 
     let mut device = Sealing::reopen(&owner.seed, "owner", &store, owner.seed)?;
@@ -264,7 +264,7 @@ fn returns(seed: Digest, dir: &Path, k: usize) -> Result<Returned, String> {
         .keyrings()
         .keep("bench", &copied(&held))
         .map_err(|error| error.to_string())?;
-    let mut deployment = Deployment { root, entries };
+    let mut deployment = Deployment::new(root, entries);
     let (last, removed) = if k % 2 == 1 {
         (&second, &first)
     } else {

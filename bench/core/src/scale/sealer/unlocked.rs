@@ -123,7 +123,7 @@ fn deployed(entropy: &mut Entropy, account: &Account) -> Result<Deployment, Stri
     let mut held = KeyringsHeld::default();
     account.held(entropy, false, &mut held).map_err(fail)?;
     let (root, entries) = held.logs.pop().ok_or("an account not held")?;
-    Ok(Deployment { root, entries })
+    Ok(Deployment::new(root, entries))
 }
 
 /// Each append `keys` signed, ordered by `deployment`, and the log read back.
@@ -152,13 +152,13 @@ fn rooted(append: &remote::KeyringAppend) -> Result<Deployment, String> {
     let (Some(Value::Bytes(first)), Some(rest)) = (entries.first(), entries.get(1..)) else {
         return Err("a root record with no root".to_owned());
     };
-    let mut deployment = Deployment {
+    let mut deployment = Deployment::new(
         root,
-        entries: vec![storage::KeyringEntry {
+        vec![storage::KeyringEntry {
             bytes: first.clone(),
             recipients: Vec::new(),
         }],
-    };
+    );
     let mut args = append.args.clone();
     args.insert("entries", Value::Array(rest.to_vec()));
     deployment.append(&args)?;

@@ -498,7 +498,8 @@ Staged:
     A fresh audience generation is staged before its `Key`: its stager's device files the
     generation's wraps under its id, each marked when its `Key` files its member's recipient, and
     the `Remove`s its `Key` follows as a run, signed in order from the log's head, page by page,
-    each page a call naming the generation's id and the stager's device, and the `Key` is admitted
+    each page a call naming the generation's id and the stager's device, a call carrying a `Key`
+    naming that `Key`'s generation or refused `EMBEDDED_INVALID_ARGUMENT`, and the `Key` is admitted
     only while that staging holds one wrap of every member the log names after its run and the
     `Key`'s call's entries before it; the run joins the log with the `Key`, at the length it was
     chained from, only while it still chains from the head, so the log takes a re-key's `Remove`s

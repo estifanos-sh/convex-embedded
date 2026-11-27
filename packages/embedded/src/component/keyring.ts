@@ -279,6 +279,10 @@ export class Keyrings {
     }
     if (run !== undefined && keyed !== run.key)
       throw refused(`a staged run of ${head.root} its call's entries do not key`);
+    if (keyed !== undefined && call.stage !== undefined && call.stage.key !== keyed)
+      throw refused(
+        `a staging of ${call.stage.key} beside the \`Key\` of ${keyed} in ${head.root}`,
+      );
     for (const [member, held] of deferred) await release(member, held);
     for (const { key: held, member } of unwrapped) {
       if (superseded.has(held) || known.fresh.has(held)) continue;

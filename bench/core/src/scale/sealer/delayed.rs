@@ -141,13 +141,7 @@ fn delayed(seed: Digest, n: usize, dir: &Path) -> Result<Delayed, String> {
     let invited_root = invited.root().map_err(fail)?;
     let root = v.deployment.root;
     let mut rotated = Rotated {
-        logs: BTreeMap::from([(
-            root,
-            Deployment {
-                root,
-                entries: v.deployment.entries.clone(),
-            },
-        )]),
+        logs: BTreeMap::from([(root, Deployment::new(root, v.deployment.entries.clone()))]),
         wraps: Vec::new(),
         senders: Vec::new(),
     };
@@ -246,13 +240,7 @@ fn lagging(seed: Digest, n: usize, dir: &Path) -> Result<Lagging, String> {
         .map_err(fail)?;
     let root = v.deployment.root;
     let mut rotated = Rotated {
-        logs: BTreeMap::from([(
-            root,
-            Deployment {
-                root,
-                entries: v.deployment.entries.clone(),
-            },
-        )]),
+        logs: BTreeMap::from([(root, Deployment::new(root, v.deployment.entries.clone()))]),
         wraps: Vec::new(),
         senders: Vec::new(),
     };
@@ -334,13 +322,7 @@ fn dead(seed: Digest, (k, members): (usize, usize), dir: &Path) -> Result<Dead, 
         .map_err(fail)?;
     let root = v.deployment.root;
     let mut rotated = Rotated {
-        logs: BTreeMap::from([(
-            root,
-            Deployment {
-                root,
-                entries: v.deployment.entries.clone(),
-            },
-        )]),
+        logs: BTreeMap::from([(root, Deployment::new(root, v.deployment.entries.clone()))]),
         wraps: Vec::new(),
         senders: Vec::new(),
     };

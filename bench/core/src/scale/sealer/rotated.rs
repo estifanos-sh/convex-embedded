@@ -21,15 +21,7 @@ fn deployed(held: &KeyringsHeld) -> Rotated {
         logs: held
             .logs
             .iter()
-            .map(|(root, entries)| {
-                (
-                    *root,
-                    Deployment {
-                        root: *root,
-                        entries: entries.clone(),
-                    },
-                )
-            })
+            .map(|(root, entries)| (*root, Deployment::new(*root, entries.clone())))
             .collect(),
         wraps: Vec::new(),
         senders: Vec::new(),

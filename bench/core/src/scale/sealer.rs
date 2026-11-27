@@ -522,13 +522,32 @@ fn size(seed: Digest, n: usize) -> Result<Counted, String> {
 
 /// One keyring as `_embedded/keyrings` orders it (docs/spec/sync/keys.yaml, Appended): an append
 /// admitted only at the head, and an `Add` of an account the log already joined answered as added,
-/// writing nothing.
+/// writing nothing; a generation's pages staged ahead of its `Key`, its run of `Remove`s joining the
+/// log with it and its `Key` filing the wraps of every page as its recipients
+/// (docs/spec/sync/keys.yaml, Staged, Paged).
 struct Deployment {
     root: Digest,
     entries: Vec<KeyringEntry>,
+    staged: BTreeMap<String, Staging>,
+}
+
+/// A generation staged ahead of its `Key`: the wraps its pages filed, and its run of `Remove`s with
+/// the head it chains from.
+struct Staging {
+    wraps: Vec<Value>,
+    base: Digest,
+    run: Vec<KeyringEntry>,
 }
 
 impl Deployment {
+    const fn new(root: Digest, entries: Vec<KeyringEntry>) -> Self {
+        Self {
+            root,
+            entries,
+            staged: BTreeMap::new(),
+        }
+    }
+
     fn head(&self) -> Result<Digest, String> {
         let last = self.entries.last().ok_or("a keyring with no entries")?;
         decoded(&last.bytes)?.digest().map_err(fail)
@@ -558,16 +577,106 @@ impl Deployment {
         Ok(Value::Object(head))
     }
 
+    /// A staging page: its wraps filed under its generation, and its `Remove`s chained from the
+    /// head, starting the next run, or from its run's tip.
+    fn stage(&mut self, key: &str, wraps: &[Value], run: &[Value]) -> Result<(), String> {
+        let head = self.head()?;
+        let staging = self.staged.entry(key.to_owned()).or_insert(Staging {
+            wraps: Vec::new(),
+            base: head,
+            run: Vec::new(),
+        });
+        for bytes in run {
+            let Value::Bytes(bytes) = bytes else {
+                return Err("a staged entry that is not bytes".to_owned());
+            };
+            let entry = decoded(bytes)?;
+            if !matches!(entry.body.op, Op::Remove { .. }) {
+                return Err("a staged entry that is no `Remove`".to_owned());
+            }
+            if entry.body.prev == head {
+                staging.base = head;
+                staging.run.clear();
+            } else if staging.base != head {
+                return Err("a staged run the log has moved past".to_owned());
+            }
+            let tip = match staging.run.last() {
+                Some(last) => decoded(&last.bytes)?.digest().map_err(fail)?,
+                None => staging.base,
+            };
+            if entry.body.prev != tip {
+                return Err("a staged entry whose prev is not its run's tip".to_owned());
+            }
+            staging.run.push(KeyringEntry {
+                bytes: bytes.clone(),
+                recipients: Vec::new(),
+            });
+        }
+        staging.wraps.extend(
+            wraps
+                .iter()
+                .filter(|wrap| wrap.get("key").and_then(Value::as_str) == Some(key))
+                .cloned(),
+        );
+        Ok(())
+    }
+
     fn append(&mut self, args: &value::Object) -> Result<Value, String> {
         let Some(Value::Array(entries)) = args.get("entries") else {
             return Err("an append with no entries".to_owned());
         };
+        let wraps = match args.get("wraps") {
+            Some(Value::Array(wraps)) => wraps.as_slice(),
+            _ => &[],
+        };
+        let stage = match args.get("stage") {
+            Some(Value::Object(stage)) => stage
+                .get("key")
+                .and_then(Value::as_str)
+                .map(|key| (key.to_owned(), stage.get("entries"))),
+            _ => None,
+        };
+        let run = match stage.as_ref().and_then(|(_, run)| *run) {
+            Some(Value::Array(run)) => run.as_slice(),
+            _ => &[],
+        };
+        if !run.is_empty() && !entries.is_empty() {
+            return Err("a staged run beside entries its call appends".to_owned());
+        }
         let mut signed = Vec::with_capacity(entries.len());
         for bytes in entries {
             let Value::Bytes(bytes) = bytes else {
                 return Err("an entry that is not bytes".to_owned());
             };
             signed.push((decoded(bytes)?, bytes.clone()));
+        }
+        let keyed = signed.iter().find_map(|(entry, _)| match &entry.body.op {
+            Op::Key { id, .. } => Some(Hex::encode(id)),
+            _ => None,
+        });
+        if let Some((key, _)) = &stage
+            && keyed.as_ref().is_none_or(|keyed| keyed != key)
+        {
+            if keyed.is_some() {
+                return Err("a staging beside the `Key` of another generation".to_owned());
+            }
+            self.stage(key, wraps, run)?;
+            if signed.is_empty() {
+                return self.answer();
+            }
+        }
+        let head = self.head()?;
+        let staging = keyed.as_ref().and_then(|key| self.staged.remove(key));
+        if let Some(staging) = &staging
+            && staging.base == head
+            && let Some(last) = staging.run.last()
+            && signed.first().is_some_and(|(first, _)| {
+                decoded(&last.bytes)
+                    .and_then(|last| last.digest().map_err(fail))
+                    .is_ok_and(|tip| tip == first.body.prev)
+            })
+        {
+            self.entries.extend(staging.run.iter().cloned());
         }
         if let Some((
             Entry {
@@ -584,37 +693,22 @@ impl Deployment {
         {
             return self.answer();
         }
-        let wraps = match args.get("wraps") {
-            Some(Value::Array(wraps)) => wraps.as_slice(),
-            _ => &[],
-        };
+        let filed: Vec<&Value> = staging
+            .iter()
+            .flat_map(|staging| &staging.wraps)
+            .chain(wraps)
+            .collect();
         for (entry, bytes) in signed {
             if entry.body.prev != self.head()? {
                 return Err("an entry whose prev is not the head".to_owned());
             }
-            // A `Key`'s whole recipients, which its delta admits, from the wraps its call carries.
+            // A `Key`'s whole recipients, which its delta admits: the wraps its staging and its call
+            // carry, in member order.
             let recipients = match &entry.body.op {
-                Op::Key { id, .. } => wraps
-                    .iter()
-                    .filter(|wrap| {
-                        wrap.get("key").and_then(Value::as_str) == Some(Hex::encode(id).as_str())
-                    })
-                    .filter_map(|wrap| {
-                        Some(KeyringRecipient {
-                            kind: match wrap.get("kind").and_then(Value::as_str)? {
-                                "link" => 1,
-                                "recovery" => 2,
-                                "account" => 3,
-                                _ => 0,
-                            },
-                            member: unhex(wrap.get("member").and_then(Value::as_str)?)?,
-                            recipient: match wrap.get("recipient")? {
-                                Value::Bytes(bytes) => bytes.as_slice().try_into().ok()?,
-                                _ => return None,
-                            },
-                        })
-                    })
-                    .collect(),
+                Op::Key { id, .. } => {
+                    self.staged.clear();
+                    recipients(&filed, &Hex::encode(id))
+                }
                 _ => Vec::new(),
             };
             self.entries.push(KeyringEntry { bytes, recipients });
@@ -675,6 +769,31 @@ impl Deployment {
             .count();
         u64::try_from(apart).unwrap_or(u64::MAX)
     }
+}
+
+/// A `Key`'s recipients from the wraps of its generation `id`, in member order.
+fn recipients(wraps: &[&Value], id: &str) -> Vec<KeyringRecipient> {
+    let mut recipients: Vec<KeyringRecipient> = wraps
+        .iter()
+        .filter(|wrap| wrap.get("key").and_then(Value::as_str) == Some(id))
+        .filter_map(|wrap| {
+            Some(KeyringRecipient {
+                kind: match wrap.get("kind").and_then(Value::as_str)? {
+                    "link" => 1,
+                    "recovery" => 2,
+                    "account" => 3,
+                    _ => 0,
+                },
+                member: unhex(wrap.get("member").and_then(Value::as_str)?)?,
+                recipient: match wrap.get("recipient")? {
+                    Value::Bytes(bytes) => bytes.as_slice().try_into().ok()?,
+                    _ => return None,
+                },
+            })
+        })
+        .collect();
+    recipients.sort_by_key(|each| (each.member, each.kind));
+    recipients
 }
 
 /// One entry as a read of its log answers it: its place, its bytes and a `Key`'s recipients.
@@ -774,7 +893,7 @@ fn race(seed: Digest, n: usize) -> Result<Raced, String> {
 
     let mut device_a = Sealing::load(&a.seed, "a", held_a)?;
     let mut device_b = Sealing::load(&b.seed, "b", held_b)?;
-    let mut deployment = Deployment { root, entries };
+    let mut deployment = Deployment::new(root, entries);
     device_a.add(
         (TABLE, "race"),
         "joining",
@@ -1159,7 +1278,7 @@ fn removal(seed: Digest, n: usize) -> Result<Removal, String> {
     });
     let mut device = Sealing::load(&owner.seed, "owner", held)?;
     let mut device_gone = Sealing::load(&gone.seed, "member0", held_gone)?;
-    let mut deployment = Deployment { root, entries };
+    let mut deployment = Deployment::new(root, entries);
     let mut removal = Removal::default();
     if !device.remove((TABLE, "removal"), "member0")? {
         return Err("the removal signed nothing".to_owned());
@@ -1506,7 +1625,7 @@ fn crashed(seed: Digest, dir: &Path) -> Result<Crashed, String> {
         .keyrings()
         .keep("bench", &copied(&held))
         .map_err(|error| error.to_string())?;
-    let mut deployment = Deployment { root, entries };
+    let mut deployment = Deployment::new(root, entries);
     let mut crashed = Crashed::default();
 
     let mut device = Sealing::reopen(&owner.seed, "owner", &store, owner.seed)?;
@@ -2219,15 +2338,7 @@ fn rotation(seed: Digest, k: usize) -> Result<Rotation, String> {
         logs: held
             .logs
             .iter()
-            .map(|(root, entries)| {
-                (
-                    *root,
-                    Deployment {
-                        root: *root,
-                        entries: entries.clone(),
-                    },
-                )
-            })
+            .map(|(root, entries)| (*root, Deployment::new(*root, entries.clone())))
             .collect(),
         wraps: Vec::new(),
         senders: Vec::new(),

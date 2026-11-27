@@ -39,10 +39,11 @@ pub trait Held {
     fn read(&self, root: &Digest) -> bool;
 }
 
-/// A log's generation as its holder verified it: the key's id and public half, and the devices
-/// that sign under it, each with the account it signs for (docs/spec/sync/keys.yaml, Generation).
-/// A later removal leaves them, so a record under it keeps opening (docs/spec/sync/keys.yaml,
-/// Sender).
+/// A log's generation as its holder verified it: the key's id and public half, and the link to
+/// the one before it (docs/spec/sync/keys.yaml, Generation). Who signs under it is not copied into
+/// it: an account's devices are its tenure (`Log::signs`), an audience's accounts its wrap spans and
+/// its entries' signers (`Log::wraps`, `Log::signed`), so a verifier holds N + the changes, never a
+/// member list a generation.
 struct Generation {
     id: [u8; KEY_ID],
     recipient: [u8; 32],
@@ -50,43 +51,75 @@ struct Generation {
     at: u64,
     /// The previous generation's secret sealed under this one, past the first.
     link: Option<Link>,
-    /// An account's: the devices it admits. An audience's: the devices found so far of the
-    /// accounts in `accounts`, an index of what their own logs answer.
-    signers: BTreeMap<[u8; 32], Digest>,
-    /// An audience's: each account it is wrapped to, and the public half of the account generation
-    /// it is wrapped at.
-    accounts: BTreeMap<Digest, [u8; 32]>,
 }
 
-impl Generation {
-    fn new(id: [u8; KEY_ID], recipient: [u8; 32], at: u64, link: Option<Link>) -> Self {
-        Self {
-            id,
-            recipient,
-            at,
-            link,
-            signers: BTreeMap::new(),
-            accounts: BTreeMap::new(),
+/// A run of an audience's generations one member account is wrapped at under one recipient: from
+/// the generation keying the span to `until`, the first generation past it, open while no `Key`
+/// has left the account out or wrapped it afresh. A `Remove` leaves the span open until the next
+/// `Key`, so a record under the generation it was removed in keeps opening
+/// (docs/spec/sync/keys.yaml, Sender).
+struct Span {
+    until: usize,
+    recipient: [u8; 32],
+}
+
+/// The accounts one audience generation is wrapped to: a held generation's, read from the log's
+/// spans, or a fresh `Key`'s, in member order, checked before it joins the log so a refused entry
+/// leaves the log as it was (docs/spec/sync/keys.yaml, Split).
+#[derive(Clone, Copy)]
+enum Wrapping<'a> {
+    Held(&'a Log, usize),
+    Fresh(&'a [Wrapped]),
+}
+
+/// A fresh `Key`'s wrap of one member account: its public half, and whether its filed recipients
+/// name it afresh (docs/spec/sync/keys.yaml, Staged).
+struct Wrapped {
+    account: Digest,
+    recipient: [u8; 32],
+    named: bool,
+}
+
+impl<'a> Wrapping<'a> {
+    fn get(self, account: &Digest) -> Option<&'a [u8; 32]> {
+        match self {
+            Self::Held(log, at) => log.wrap(at, account),
+            Self::Fresh(rows) => rows
+                .binary_search_by(|row| row.account.cmp(account))
+                .ok()
+                .and_then(|place| rows.get(place))
+                .map(|row| &row.recipient),
         }
     }
 
-    /// The account `signer` signs for: read from each account's own log as held now, so a device
-    /// the account adds or keeps at the generation this one wraps after this `Key` is found by a
-    /// log kept since as by one verified afresh.
-    fn account(&self, held: &dyn Held, signer: &[u8; 32]) -> Option<Digest> {
-        if let Some(account) = self.signers.get(signer) {
-            return Some(*account);
+    /// The account `signer` signed an entry of this generation for.
+    fn signed(self, signer: &[u8; 32]) -> Option<&'a Digest> {
+        match self {
+            Self::Held(log, at) => log.signed.get(&(*signer, at)),
+            Self::Fresh(_) => None,
         }
-        held.holders(signer).into_iter().find(|account| {
-            self.accounts.get(account).is_some_and(|recipient| {
-                wrapped_at(held, account, recipient)
-                    .is_some_and(|generation| generation.signers.contains_key(signer))
-            })
-        })
     }
 
-    fn admits(&self, held: &dyn Held, signer: &[u8; 32]) -> bool {
-        self.account(held, signer).is_some()
+    /// The first account, in key order, wrapped here whose log is held shorter than `length` and
+    /// not yet read as far as the deployment answered.
+    fn behind(self, held: &dyn Held, length: u64) -> Option<Digest> {
+        let short = |account: &Digest| {
+            !held.read(account) && held.account(account).is_some_and(|log| log.length < length)
+        };
+        match self {
+            Self::Held(log, at) => log
+                .wraps
+                .iter()
+                .filter(|((_, from), span)| *from <= at && at < span.until)
+                .map(|((account, _), _)| account)
+                .find(|account| short(account))
+                .copied(),
+            Self::Fresh(rows) => rows
+                .iter()
+                .map(|row| &row.account)
+                .find(|account| short(account))
+                .copied(),
+        }
     }
 
     /// The member account an audience entry's signer signs for: the account whose log holds its
@@ -96,44 +129,28 @@ impl Generation {
     /// not yet read as far as the deployment answered, that account's log is waited for
     /// (docs/spec/sync/keys.yaml, Anchored).
     fn admitted(
-        &self,
+        self,
         held: &dyn Held,
         members: &BTreeMap<[u8; 32], Kind>,
         signer: &[u8; 32],
         anchor: &Anchor,
     ) -> Result<Digest, SealError> {
         let Some(account) = held.anchored(&anchor.tip).map(|log| log.root) else {
-            let behind = self.accounts.keys().find(|account| {
-                !held.read(account)
-                    && held
-                        .account(account)
-                        .is_some_and(|log| log.length < u64::from(anchor.length))
-            });
-            return Err(behind.map_or_else(
+            return Err(self.behind(held, u64::from(anchor.length)).map_or_else(
                 || SealError::unadmitted("an anchor no member's log holds"),
-                |account| SealError::behind(*account),
+                SealError::behind,
             ));
         };
         let recipient = self
-            .accounts
             .get(&account)
             .ok_or_else(|| SealError::unadmitted("an audience entry's signer"))?;
-        let generation = wrapped(held, &account, recipient)?;
+        let (log, at) = wrapped(held, &account, recipient)?;
         if members.get(&account) != Some(&Kind::Account)
-            || !(generation.signers.contains_key(signer)
-                || self.signers.get(signer) == Some(&account))
+            || !(log.signs(at, signer) || self.signed(signer) == Some(&account))
         {
             return Err(SealError::unadmitted("an audience entry's signer"));
         }
         Ok(account)
-    }
-
-    /// Wraps `account` at its generation `at`, whose public half is `recipient`.
-    fn wrap(&mut self, account: &Digest, recipient: &[u8; 32], at: &Self) {
-        self.accounts.insert(*account, *recipient);
-        for device in at.signers.keys() {
-            self.signers.insert(*device, *account);
-        }
     }
 }
 
@@ -144,7 +161,7 @@ fn wrapped<'h>(
     held: &'h dyn Held,
     account: &Digest,
     recipient: &[u8; 32],
-) -> Result<&'h Generation, SealError> {
+) -> Result<(&'h Log, usize), SealError> {
     match wrapped_at(held, account, recipient) {
         Some(generation) => Ok(generation),
         None if held.read(account) => Err(SealError::unadmitted(
@@ -154,16 +171,14 @@ fn wrapped<'h>(
     }
 }
 
-/// The generation of `account`'s held log whose public half is `recipient`.
+/// The generation of `account`'s held log whose public half is `recipient`: the log and its place.
 fn wrapped_at<'h>(
     held: &'h dyn Held,
     account: &Digest,
     recipient: &[u8; 32],
-) -> Option<&'h Generation> {
+) -> Option<(&'h Log, usize)> {
     let log = held.account(account).filter(|log| &log.root == account)?;
-    log.publics
-        .get(recipient)
-        .and_then(|at| log.generations.get(*at))
+    log.publics.get(recipient).map(|at| (log, *at))
 }
 
 /// A keyring's log as one device verified it: its root and name, its tip, the members at the
@@ -179,6 +194,12 @@ pub struct Log {
     ids: BTreeMap<[u8; KEY_ID], usize>,
     publics: BTreeMap<[u8; 32], usize>,
     spent: BTreeSet<[u8; 32]>,
+    /// An audience's: each member account's spans of generations, by the account and the first
+    /// generation of each (docs/spec/sync/keys.yaml, Generation, Recipient).
+    wraps: BTreeMap<(Digest, usize), Span>,
+    /// An audience's: the account each device signed its entries of a generation for, by the device
+    /// and the generation (docs/spec/sync/keys.yaml, Generation).
+    signed: BTreeMap<([u8; 32], usize), Digest>,
     /// An account's: each entry's digest by its place, and each device's spans of membership, the
     /// place of the entry adding it and of the one removing it (docs/spec/sync/keys.yaml, Anchored).
     tips: Vec<Digest>,
@@ -296,6 +317,8 @@ impl Log {
             ids: BTreeMap::new(),
             publics: BTreeMap::new(),
             spent: BTreeSet::new(),
+            wraps: BTreeMap::new(),
+            signed: BTreeMap::new(),
             tips,
             tenure,
             unkeyed: false,
@@ -467,9 +490,6 @@ impl Log {
         self.members = BTreeMap::from([(*signer, Kind::Recovery), (*keep, Kind::Device)]);
         self.coded = None;
         self.unkeyed = true;
-        if let Some(generation) = self.generations.last_mut() {
-            generation.signers.insert(*keep, self.root);
-        }
         Ok(())
     }
 
@@ -484,11 +504,7 @@ impl Log {
         self.linked(prev)?;
         self.fresh(id, recipient)?;
         let mut commitment = Hasher::new(Domain::SEAL_MEMBERS);
-        let mut generation = Generation::new(*id, *recipient, self.length + 1, prev.cloned());
         for (key, kind) in &self.members {
-            if *kind == Kind::Device {
-                generation.signers.insert(*key, self.root);
-            }
             commit(
                 &mut commitment,
                 &Recipient {
@@ -504,7 +520,12 @@ impl Log {
             return Err(SealError::forged("a key's members"));
         }
         self.unkeyed = false;
-        self.push(generation);
+        self.push(Generation {
+            id: *id,
+            recipient: *recipient,
+            at: self.length + 1,
+            link: prev.cloned(),
+        });
         Ok(())
     }
 
@@ -516,12 +537,13 @@ impl Log {
         signer: &[u8; 32],
         anchor: &Anchor,
     ) -> Result<Option<Digest>, SealError> {
-        let Some(generation) = self.generations.last() else {
+        let Some(newest) = self.generations.len().checked_sub(1) else {
             return Ok(None);
         };
-        let account = generation.admitted(held, &self.members, signer, anchor)?;
+        let wrapping = Wrapping::Held(self, newest);
+        let account = wrapping.admitted(held, &self.members, signer, anchor)?;
         let reached = self.reached.get(&account).copied();
-        anchored(held, generation, reached, &account, signer, anchor)?;
+        anchored(held, wrapping, reached, &account, signer, anchor)?;
         Ok(Some(account))
     }
 
@@ -620,8 +642,8 @@ impl Log {
                     }
                     None => self.joining.push((member.key, signer, self.length)),
                 }
-                if let Some((generation, (recipient, at))) = self.generations.last_mut().zip(at) {
-                    generation.wrap(&member.key, recipient, at);
+                if let Some((newest, (recipient, _))) = newest.zip(at) {
+                    self.wrap_to(newest, member.key, *recipient);
                 }
             }
             Op::Remove { member } if member.kind == Kind::Account => {
@@ -660,11 +682,8 @@ impl Log {
         if let Some(account) = account {
             self.reach(account, anchor);
         }
-        if let Some((generation, account)) = newest
-            .and_then(|at| self.generations.get_mut(at))
-            .zip(account)
-        {
-            generation.signers.insert(signer, account);
+        if let Some((newest, account)) = newest.zip(account) {
+            self.signed.insert((signer, newest), account);
         }
         if self.generations.is_empty() {
             self.pending.push((signer, anchor.clone()));
@@ -690,10 +709,11 @@ impl Log {
         let filed = held.recipients(id).ok_or_else(|| SealError::unread(*id))?;
         let before = self
             .generations
-            .last()
-            .map(|generation| &generation.accounts);
+            .len()
+            .checked_sub(1)
+            .map(|newest| Wrapping::Held(self, newest));
         let mut commitment = Hasher::new(Domain::SEAL_MEMBERS);
-        let mut generation = Generation::new(*id, *recipient, 0, prev.cloned());
+        let mut fresh = Vec::new();
         let mut rows = filed.iter().peekable();
         let mut last: Option<&Recipient> = None;
         for (account, kind) in &self.members {
@@ -713,13 +733,14 @@ impl Log {
                 }
                 last = Some(row);
             }
-            let public = match named.filter(|row| row.member.kind == Kind::Account) {
+            let named = named.filter(|row| row.member.kind == Kind::Account);
+            let public = match named {
                 Some(row) => row.recipient,
                 None => *before
                     .and_then(|before| before.get(account))
                     .ok_or_else(|| SealError::forged("a key's members"))?,
             };
-            let at = wrapped(held, account, &public)?;
+            wrapped(held, account, &public)?;
             commit(
                 &mut commitment,
                 &Recipient {
@@ -730,7 +751,11 @@ impl Log {
                     recipient: public,
                 },
             );
-            generation.wrap(account, &public, at);
+            fresh.push(Wrapped {
+                account: *account,
+                recipient: public,
+                named: named.is_some(),
+            });
         }
         for row in rows {
             if last.is_some_and(|last| order(last) >= order(row)) {
@@ -741,23 +766,35 @@ impl Log {
         if commitment.finish() != *members {
             return Err(SealError::forged("a key's members"));
         }
+        let wrapping = Wrapping::Fresh(&fresh);
         let (by, anchor, account) = signed;
         if let Some(account) = account
-            && generation
-                .accounts
+            && wrapping
                 .get(account)
                 .and_then(|recipient| wrapped_at(held, account, recipient))
-                .is_some_and(|wrapped| wrapped.at > u64::from(anchor.length))
+                .is_some_and(|(log, at)| log.keyed_at(at) > u64::from(anchor.length))
         {
             return Err(SealError::unadmitted(
                 "a key wrapping its signer's account past its anchor",
             ));
         }
-        if self.generations.is_empty() {
-            self.first(&mut generation, held, (by, anchor))?;
+        let at = self.generations.len();
+        if at == 0 {
+            self.first(wrapping, held, (by, anchor))?;
         }
-        self.removing.clear();
-        self.push(generation);
+        let removed = std::mem::take(&mut self.removing);
+        for account in &removed {
+            self.unwrap_from(at, account);
+        }
+        for row in fresh.iter().filter(|row| row.named) {
+            self.wrap_to(at, row.account, row.recipient);
+        }
+        self.push(Generation {
+            id: *id,
+            recipient: *recipient,
+            at: 0,
+            link: prev.cloned(),
+        });
         Ok(())
     }
 
@@ -766,42 +803,136 @@ impl Log {
     /// (docs/spec/sync/keys.yaml, Trusted, Anchored).
     fn first(
         &mut self,
-        generation: &mut Generation,
+        wrapping: Wrapping<'_>,
         held: &dyn Held,
         signed: (&[u8; 32], &Anchor),
     ) -> Result<(), SealError> {
         let mut reached = BTreeMap::new();
-        let mut admitted = Vec::with_capacity(self.pending.len() + 1);
+        let mut admitted = BTreeMap::new();
         for (signer, anchor) in self
             .pending
             .iter()
             .map(|(signer, anchor)| (signer, anchor))
             .chain([signed])
         {
-            let account = generation.admitted(held, &self.members, signer, anchor)?;
+            let account = wrapping.admitted(held, &self.members, signer, anchor)?;
             anchored(
                 held,
-                generation,
+                wrapping,
                 reached.get(&account).copied(),
                 &account,
                 signer,
                 anchor,
             )?;
             reached.insert(account, u64::from(anchor.length));
-            admitted.push((*signer, account));
+            admitted.insert(*signer, account);
         }
         self.reached = reached;
-        for (signer, account) in admitted {
-            generation.signers.insert(signer, account);
-        }
         for (member, signer, at) in &self.joining {
-            if let Some(by) = generation.signers.get(signer) {
+            if let Some(by) = admitted.get(signer) {
                 self.admissions.insert(*member, (*by, *at));
             }
+        }
+        for (signer, account) in admitted {
+            self.signed.insert((signer, 0), account);
         }
         self.pending.clear();
         self.joining.clear();
         Ok(())
+    }
+
+    /// The recipient `account` is wrapped at under the audience generation `at`.
+    fn wrap(&self, at: usize, account: &Digest) -> Option<&[u8; 32]> {
+        self.wraps
+            .range((*account, 0)..=(*account, at))
+            .next_back()
+            .filter(|(_, span)| at < span.until)
+            .map(|(_, span)| &span.recipient)
+    }
+
+    /// Wraps `account` at `recipient` from the generation `at`, the newest or the one a `Key`
+    /// joins: a span covering `at` is open, as a `Key` closes every span it leaves.
+    fn wrap_to(&mut self, at: usize, account: Digest, recipient: [u8; 32]) {
+        let covering = self
+            .wraps
+            .range_mut((account, 0)..=(account, at))
+            .next_back()
+            .filter(|(_, span)| at < span.until);
+        match covering {
+            Some((_, span)) if span.recipient == recipient => return,
+            Some((&(_, from), span)) if from == at => {
+                span.recipient = recipient;
+                return;
+            }
+            Some((_, span)) => span.until = at,
+            None => {}
+        }
+        self.wraps.insert(
+            (account, at),
+            Span {
+                until: usize::MAX,
+                recipient,
+            },
+        );
+    }
+
+    /// Ends `account`'s span before the generation `at`, which does not wrap it.
+    fn unwrap_from(&mut self, at: usize, account: &Digest) {
+        if let Some((_, span)) = self
+            .wraps
+            .range_mut((*account, 0)..(*account, at))
+            .next_back()
+            .filter(|(_, span)| at < span.until)
+        {
+            span.until = at;
+        }
+    }
+
+    /// The length of an account's log once the `Key` of its generation `at` joined it.
+    fn keyed_at(&self, at: usize) -> u64 {
+        self.generations
+            .get(at)
+            .map_or_default(|generation| generation.at)
+    }
+
+    /// Whether `device` signs under this account's generation `at`: a device of the account at its
+    /// `Key`, or one it added before the next, a later removal leaving it, read from its spans of
+    /// membership (docs/spec/sync/keys.yaml, Generation, Sender).
+    fn signs(&self, at: usize, device: &[u8; 32]) -> bool {
+        let Some(generation) = self.generations.get(at) else {
+            return false;
+        };
+        let keyed = generation.at.saturating_sub(1);
+        let next = self
+            .generations
+            .get(at + 1)
+            .map_or(u64::MAX, |next| next.at.saturating_sub(1));
+        self.tenure.get(device).is_some_and(|spans| {
+            spans
+                .partition_point(|(added, _)| *added < next)
+                .checked_sub(1)
+                .and_then(|last| spans.get(last))
+                .is_some_and(|(_, removed)| *removed > keyed)
+        })
+    }
+
+    /// The member account the device `signer` signs for under the generation `at`: an account's
+    /// own root while it is a device of it there; an audience's, the account it signed an entry of
+    /// that generation for, or else an account it wraps there whose generation it is wrapped at
+    /// holds the device, read from each account's own log as held now, so a device the account
+    /// adds or keeps after this `Key` is found by a log kept since as by one verified afresh.
+    fn signer_at(&self, held: &dyn Held, at: usize, signer: &[u8; 32]) -> Option<Digest> {
+        if matches!(self.name, Name::Account { .. }) {
+            return self.signs(at, signer).then_some(self.root);
+        }
+        if let Some(account) = self.signed.get(&(*signer, at)) {
+            return Some(*account);
+        }
+        held.holders(signer).into_iter().rev().find(|account| {
+            self.wrap(at, account)
+                .and_then(|recipient| wrapped_at(held, account, recipient))
+                .is_some_and(|(log, keyed)| log.signs(keyed, signer))
+        })
     }
 
     /// Refuses a `Key` naming an id or a public half an earlier generation named, or a public
@@ -838,11 +969,6 @@ impl Log {
                 .entry(member.key)
                 .or_default()
                 .push((self.length, u64::MAX));
-        }
-        if member.kind == Kind::Device
-            && let Some(generation) = self.generations.last_mut()
-        {
-            generation.signers.insert(member.key, self.root);
         }
         Ok(())
     }
@@ -948,7 +1074,7 @@ impl Log {
     /// The member account the device `signer` signs for under the newest generation.
     #[must_use]
     pub fn signs_for(&self, held: &dyn Held, signer: &[u8; 32]) -> Option<Digest> {
-        self.generations.last()?.account(held, signer)
+        self.signer_at(held, self.generations.len().checked_sub(1)?, signer)
     }
 
     /// Whether this audience removed a member past its newest `Key` whom no generation is re-keyed
@@ -962,7 +1088,7 @@ impl Log {
     /// only where it differs (docs/spec/sync/keys.yaml, Staged).
     #[must_use]
     pub fn wrapped(&self, account: &Digest) -> Option<&[u8; 32]> {
-        self.generations.last()?.accounts.get(account)
+        self.wrap(self.generations.len().checked_sub(1)?, account)
     }
 
     /// Every device this account's log ever held.
@@ -1064,10 +1190,7 @@ impl Log {
     /// to, as its verified `Key` or a signed `Add` names it (docs/spec/sync/keys.yaml, Recipient).
     #[must_use]
     pub fn recipient(&self, id: &[u8; KEY_ID], account: &Digest) -> Option<&[u8; 32]> {
-        self.generations
-            .get(*self.ids.get(id)?)?
-            .accounts
-            .get(account)
+        self.wrap(*self.ids.get(id)?, account)
     }
 
     /// The generation an envelope names by its ordinal among the log's `Key` entries: its id and
@@ -1110,17 +1233,16 @@ impl Log {
         record: &Sender,
     ) -> Result<Key, SealError> {
         let (key, holder) = generation;
-        let admits = self
+        let at = *self
             .ids
             .get(key.id())
-            .and_then(|at| self.generations.get(*at))
             .ok_or_else(|| SealError::unadmitted("a sender record of no generation"))?;
         verify(
             &record.signer,
             &sender_message(&self.root, key.id(), id, &record.writer, &record.wrap)?,
             &record.signature,
         )?;
-        if !admits.admits(held, &record.signer) {
+        if self.signer_at(held, at, &record.signer).is_none() {
             return Err(SealError::forged("a sender record's signer"));
         }
         unwrap(holder, &self.root, id, &record.wrap)
@@ -1129,11 +1251,11 @@ impl Log {
 
 /// docs/spec/sync/keys.yaml, Anchored: an audience entry `signer` signed for `account` names a
 /// prefix of that account's log in which it is a device, never shorter than the place of the
-/// account generation `generation` is wrapped at, nor than the length an earlier entry's anchor of
+/// account generation `wrapping` wraps it at, nor than the length an earlier entry's anchor of
 /// that account `reached`.
 fn anchored(
     held: &dyn Held,
-    generation: &Generation,
+    wrapping: Wrapping<'_>,
     reached: Option<u64>,
     account: &Digest,
     signer: &[u8; 32],
@@ -1145,11 +1267,10 @@ fn anchored(
         .ok_or_else(|| SealError::unadmitted("an audience entry's signer"))?;
     log.anchors(anchor, signer)?;
     let length = u64::from(anchor.length);
-    let keyed = generation
-        .accounts
+    let keyed = wrapping
         .get(account)
         .and_then(|recipient| wrapped_at(held, account, recipient))
-        .map_or_default(|wrapped| wrapped.at);
+        .map_or_default(|(log, at)| log.keyed_at(at));
     if length < keyed || reached.is_some_and(|reached| length < reached) {
         return Err(SealError::unadmitted(
             "an anchor behind its account's place in the log",
