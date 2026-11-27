@@ -15,6 +15,7 @@ import { ResetCheck } from "./reset";
 import type { Setting } from "./search";
 import type { Mismatch } from "../../../docs/spec/queries/watches.yaml";
 import type { Waiting } from "../../../docs/spec/sync/replication.yaml";
+import type { Barrier } from "../../../docs/spec/mutations/online.yaml";
 import type { Carried, Current, Epoch, Pushed, Unreached } from "../../../docs/spec/sync/reset.md";
 
 const insertIssues = makeFunctionReference<"mutation">("local/linear:insertIssues");
@@ -56,11 +57,13 @@ type Kinds = { run: string; text: string };
  *    from the reopened store's outbox; no push that writes leaves the device naming no epoch
  *    ({@link Pushed}, `tamper.ts`, `unnamed`).
  * 4. `closed`: the device's host closes the store while its epoch reopen waits on a device-only
- *    action, a mutation of the deployment's unanswered on the dropped socket: the close answers,
- *    and the mutation answers a refusal ({@link Carried}); no device is reached when the stamp
- *    moves, so a hosted write begins the reset ({@link Unreached}). A running session reads its identity
- *    once, so a replicated write made offline is what learns the moved epoch: its push is refused,
- *    and the identity read again names the epoch; the close goes once the device has taken it in.
+ *    action, a mutation of the deployment's unanswered at its barrier behind the device's write
+ *    ({@link Barrier}): the close answers, and the mutation answers a refusal ({@link Carried});
+ *    no device is reached when the stamp moves, so a hosted write begins the reset
+ *    ({@link Unreached}). A running session reads its identity once, so a replicated write made
+ *    offline is what learns the moved epoch: its push is refused, and the identity read again
+ *    names the epoch; the close goes once the device has taken it in. The write is made before
+ *    the mutation: a push made after it waits for its answer, which the tamper never lets come.
  * 5. `failed`: a device whose write the deployment holds, so the state the stamp moves off is not
  *    empty ({@link Current}), cannot empty its store on the reopen (its directory read-only):
  *    every call made after answers `EMBEDDED_STORE_ENDED` rather than waiting for a reopen that
@@ -261,23 +264,21 @@ export class EpochsCheck {
     stage = "closed reset";
     await reset;
     stage = "closed carried";
-    // The deployment's mutation goes on the session's first socket, which drops it, so the epoch
-    // reopen finds it unanswered and carries it.
     await d.tamper({ mutation: "sequencer:mark" });
+    const seeded = d
+      .mutation(seed, { run: `${run}:closed`, n: 0, text: "closed" })
+      .catch(() => undefined);
     const marked = d.mutation(mark, {}).then(
       () => "answered",
       (error: unknown) => code(error),
     );
     const sleeping = d.action(sleeper, { ms: SLEEP_MS }).catch(() => undefined);
-    const seeded = d
-      .mutation(seed, { run: `${run}:closed`, n: 0, text: "closed" })
-      .catch(() => undefined);
     stage = "closed online";
     await d.online(true);
     stage = "closed identity";
     // The close reaches the core behind the identity answer naming the moved epoch, while the
     // reopen waits on the action.
-    await d.tampered(2);
+    await d.tampered(1);
     stage = "closed close";
     await d.close();
     stage = "closed answers";

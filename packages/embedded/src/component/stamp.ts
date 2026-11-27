@@ -221,7 +221,7 @@ export class Stamp {
     const stamp = {
       wire: CURRENT_WIRE_CONTRACT_ID,
       resetting,
-      ...(begins ? Stamp.#begun(row) : {}),
+      ...(begins ? Stamp.#begun(true) : {}),
     };
     if (row === null) await ctx.db.insert("contracts", stamp);
     else await ctx.db.patch("contracts", row._id, stamp);
@@ -229,21 +229,19 @@ export class Stamp {
 
   /**
    * Begins the state's next epoch on the `contracts` row, a row naming no stamp yet where none is
-   * held ({@link Epoch}).
+   * held ({@link Epoch}): never the first, whatever the row named before, since a reset or a
+   * rotation began it ({@link Adopted}).
    */
   static async next(this: void, ctx: MutationCtx): Promise<void> {
     const row = await Stamp.row(ctx.db);
-    const begun = Stamp.#begun(row);
+    const begun = Stamp.#begun(false);
     if (row === null) await ctx.db.insert("contracts", { wire: "", resetting: false, ...begun });
     else await ctx.db.patch("contracts", row._id, begun);
   }
 
-  /** {@link Epoch}: an id drawn at random, the first while the row names none before it. */
-  static #begun(this: void, row: Doc<"contracts"> | null): { epoch: string; first: boolean } {
-    return {
-      epoch: Hex.encode(crypto.getRandomValues(new Uint8Array(16))),
-      first: row?.epoch === undefined,
-    };
+  /** {@link Epoch}: an id drawn at random. */
+  static #begun(this: void, first: boolean): { epoch: string; first: boolean } {
+    return { epoch: Hex.encode(crypto.getRandomValues(new Uint8Array(16))), first };
   }
 
   /** {@link Sealed} */
