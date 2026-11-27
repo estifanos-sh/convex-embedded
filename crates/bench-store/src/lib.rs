@@ -16,5 +16,7 @@
 )]
 
 pub mod scale;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod trace;
 
 use bench_trace::{HEAP, KEY, fixture};

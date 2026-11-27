@@ -6,9 +6,11 @@
  * port's `plain` control (every record unframed, so no rank is compared) must part from the oracle
  * on some line, or the comparison would hold for a port that ranks nothing; the held domain's
  * (no own record waits) likewise, and its first parted line must be a landing, the only op a push
- * to the deployment is, or it would hold for a port that never waits. A port that stops on an
- * error parts at every line it did not print. A held port's landing line also carries its `cost`,
- * counters the oracle has no model of: the comparison drops it and sums it by field.
+ * to the deployment is, or it would hold for a port that never waits; the outbox domain's (no
+ * carried call replayed) at a rot, the one fault whose reopen empties the store. A port that
+ * stops on an error parts at every line it did not print. A held port's landing line, and every
+ * outbox line, also carries its `cost`, counters the oracle has no model of: the comparison drops
+ * it and sums it by field (the outbox's under its domain).
  */
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -16,10 +18,12 @@ import { join } from "node:path";
 import { type Json, record, records } from "./json.ts";
 import type { Workspace } from "./workspace.ts";
 
-export type Domain = "register" | "staging" | "held";
+export type Domain = "register" | "staging" | "held" | "outbox";
 
 export const decodeDomain = (input: string | undefined): Domain | undefined =>
-  input === "register" || input === "staging" || input === "held" ? input : undefined;
+  input === "register" || input === "staging" || input === "held" || input === "outbox"
+    ? input
+    : undefined;
 
 /** A program printing a domain's lines for the trace path after `args`, then `plain` for its
  * control. */
@@ -162,11 +166,12 @@ export class Oracle {
         const line: unknown = JSON.parse(text);
         if (!record(line) || !record(line.cost)) return Oracle.canonical(line);
         const { cost, ...outcome } = line;
-        if (!plain && typeof line.field === "string") {
-          const sums = costs.get(line.field) ?? {};
+        const field = typeof line.field === "string" ? line.field : this.domain;
+        if (!plain) {
+          const sums = costs.get(field) ?? {};
           for (const [counter, count] of Object.entries(cost))
             if (typeof count === "number") sums[counter] = (sums[counter] ?? 0) + count;
-          costs.set(line.field, sums);
+          costs.set(field, sums);
         }
         return Oracle.canonical(outcome);
       });
@@ -192,13 +197,14 @@ export class Oracle {
       );
     if (plainParted === 0)
       red.push(`${this.domain} ${trace} ${port.name}: the plain control parted from no line`);
-    else if (this.domain === "held") {
+    else if (this.domain === "held" || this.domain === "outbox") {
       const index = plainParts[0] ?? 0;
       const op = this.op(path, index);
-      if (!Array.isArray(op) || op[0] !== "land")
+      const want = this.domain === "held" ? "land" : "rot";
+      if (!Array.isArray(op) || op[0] !== want)
         red.push(
           `${this.domain} ${trace} ${port.name}: the plain control first parts at line ${index + 1}, ` +
-            `op ${JSON.stringify(op)}, not a landing`,
+            `op ${JSON.stringify(op)}, not a ${want === "land" ? "landing" : "rot"}`,
         );
     }
     return { trace, port: port.name, lines, parted, plainParted, uncovered, red, costs };

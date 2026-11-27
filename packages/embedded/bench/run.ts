@@ -47,10 +47,10 @@ const HELP = `node packages/embedded/bench/run.ts [options]   (lists are comma-s
                             or the product checks: the replication workloads against a private
                             local backend or a Convex cloud preview, in Node or Bun processes or
                             on browser devices
-  --domain register|staging|held
+  --domain register|staging|held|outbox
                             with --race trace: the domain (staging has no port yet)
-  --n N                     with --race trace: the trace's size (default 1000 for held,
-                            100 for the others)
+  --n N                     with --race trace: the trace's size (default 1000 for held and
+                            outbox, 100 for the others)
   --host browser|node|bun   with --race product or slot: browsers (default), or Node or Bun
                             processes on the addon
   --venue backend|cloud     with --race product: replicating with a private local backend
@@ -937,6 +937,12 @@ const heldPorts = (harness: string): Port[] => [
   { name: "rust", program: harness, args: ["merge", "chunk", "held", "trace"] },
 ];
 
+/** The outbox domain's port: the real store replaying the trace with its faults
+ * (`crates/bench-store/src/trace.rs`). */
+const outboxPorts = (harness: string): Port[] => [
+  { name: "rust", program: harness, args: ["trace"] },
+];
+
 /** What a held landing's or placement's count per record may grow by from n to 10n ({@link Linear}): linear work
  * is flat per record, a quadratic grows tenfold. */
 const growth = 1.5;
@@ -1018,11 +1024,52 @@ const costGates = (
     return [...costs, ...ceilings, ...wrongs];
   });
 
+/** Each outbox cost the port's lines carry, per call appended or per reopen: its counter over
+ * theirs. */
+const outboxCosts = [
+  ["written bytes/call", "written", "calls"],
+  ["writes/call", "writes", "calls"],
+  ["extends/call", "extends", "calls"],
+  ["syncs/call", "syncs", "calls"],
+  ["read bytes/call", "read", "calls"],
+  ["engine operations/call", "operations", "calls"],
+  ["engine steps/call", "steps", "calls"],
+  ["written bytes/reopen", "reopen written", "reopens"],
+  ["syncs/reopen", "reopen syncs", "reopens"],
+  ["read bytes/reopen", "reopen read", "reopens"],
+  ["reads/reopen", "reopen reads", "reopens"],
+  ["engine operations/reopen", "reopen operations", "reopens"],
+  ["engine steps/reopen", "reopen steps", "reopens"],
+  ["decoded/reopen", "reopen decoded", "reopens"],
+] as const;
+
+/** The outbox's costs at n and 10n, each a gate within {@link growth} of its count at n. */
+const outboxGates = (small: Cost, large: Cost, n: number, red: string[]): Json[] =>
+  outboxCosts.map(([name, counter, each]) => {
+    const per = (cost: Cost): number =>
+      Math.round(((cost[counter] ?? 0) / Math.max(1, cost[each] ?? 0)) * 100) / 100;
+    const [at, atM] = [per(small), per(large)];
+    const pass = atM <= at * growth + 0.05;
+    if (!pass) red.push(`outbox trace ${name}: ${atM} at ${10 * n} against ${at} at ${n}`);
+    return {
+      item: "trace outbox",
+      n,
+      m: 10 * n,
+      gate: name,
+      unit: `per ${each === "calls" ? "call" : "reopen"}`,
+      at,
+      atM,
+      bound: `<= ${growth}x`,
+      pass,
+    };
+  });
+
 /**
  * One domain's trace race: the oracle draws the trace `seed` names at `n` and at `10n`, and each
  * port of the domain prints its lines for both; the diff and one gate line per port and size
- * follow, the parity's (no line parts) and the `plain` control's (some line parts), and the held
- * domain's costs per landed record at n against 10n ({@link costGates}). The staging
+ * follow, the parity's (no line parts) and the `plain` control's (some line parts), the held
+ * domain's costs per landed record at n against 10n ({@link costGates}) and the outbox's per call
+ * and per reopen ({@link outboxGates}). The staging
  * domain has no port yet: its oracle's lines print alone, gated on one line a call.
  */
 const traceRace = async (
@@ -1055,14 +1102,20 @@ const traceRace = async (
       pass: small === n && large === 10 * n,
     });
   } else {
-    await workspace.cargo("-p", "bench-merge", "--profile", "trace");
-    const harness = join(workspace.target, "trace/bench-merge");
+    const bench = domain === "outbox" ? "bench-store" : "bench-merge";
+    await workspace.cargo("-p", bench, "--profile", "trace");
+    const harness = join(workspace.target, `trace/${bench}`);
     if (domain === "register")
       await workspace.must(workspace.vp, ["build", "--config", "bench/walker.config.ts"], {
         cwd: workspace.package,
       });
     const runner = join(workspace.package, "node_modules/.cache/walker-build/walker.mjs");
-    const ports = domain === "register" ? registerPorts(runner, harness) : heldPorts(harness);
+    const ports =
+      domain === "register"
+        ? registerPorts(runner, harness)
+        : domain === "outbox"
+          ? outboxPorts(harness)
+          : heldPorts(harness);
     const [small, large] = sizes.map((size) => {
       const source = at(prefix, `${domain}-source-${seed}-${size}.json`);
       oracle.draw(seed, size, source);
@@ -1100,6 +1153,8 @@ const traceRace = async (
         },
       );
       if (domain === "held") gates.push(...costGates(a.costs, b.costs, n, red));
+      if (domain === "outbox")
+        gates.push(...outboxGates(a.costs.get(domain) ?? {}, b.costs.get(domain) ?? {}, n, red));
       if (domain === "register")
         gates.push({
           ...gate,
@@ -1282,9 +1337,12 @@ const main = async (): Promise<void> => {
   if (values.race === "trace") {
     const domain = decodeDomain(values.domain);
     if (domain === undefined)
-      throw new Error(`--race trace --domain is register, staging or held, not ${values.domain}`);
+      throw new Error(
+        `--race trace --domain is register, staging, held or outbox, not ${values.domain}`,
+      );
     const [seed] = numbers(values.seed ?? "1") ?? [];
-    const [n] = numbers(values.n ?? (domain === "held" ? "1000" : "100")) ?? [];
+    const [n] =
+      numbers(values.n ?? (domain === "held" || domain === "outbox" ? "1000" : "100")) ?? [];
     if (seed === undefined || n === undefined) throw new Error("--seed and --n are one count each");
     await traceRace(out(`trace-${domain}`), domain, seed, n);
     return;

@@ -15,7 +15,8 @@
 //! - `full disk`: writes on a full disk until `n` and `10n` appends answered failure, each at the
 //!   compaction it made due or at its own write: a reopen reads none of their calls live
 //!   (`Withdrawn`).
-//! - F6 to F13, `n` and `10n` calls each: `Order`, storage/migration.md Policy,
+//! - F6 to F13, `n` and `10n` calls each (F6 the instance a withdrawn settlement ends, the
+//!   calls it leaves live the outbox trace's): `Order`, storage/migration.md Policy,
 //!   sync/auth/partitions.yaml Clear (pushes the clear keeps queued land once; with none queued
 //!   the carry queues the unsent calls, Unpushed), `Incompatible`, `Stale` across a clear, and a store whose disk fills answering its commits failure, serving on
 //!   and reopening (`Withdrawn`: a commit's batch rides its outbox frame, so it is withdrawn whole).
@@ -159,22 +160,16 @@ fn full(n: usize) -> Result<bool, String> {
     Ok(pass)
 }
 
+/// Whether its calls stay live is the outbox trace's (`--race trace --domain outbox`: an answer
+/// refused on a disk refusing every write leaves its call in the next open's queue).
 fn withdrawn(n: usize) -> Result<bool, String> {
     let small = storage::withdrawn(n).map_err(|error| error.to_string())?;
     let large = storage::withdrawn(10 * n).map_err(|error| error.to_string())?;
-    let kept = whole(
+    Ok(each(
         "F6",
-        "outbox withdrawn settlement: its calls live at reopen",
-        "calls",
-        n as u64,
-        (small.0 as u64, large.0 as u64),
-    );
-    Ok(kept
-        && each(
-            "F6",
-            "outbox withdrawn settlement: instance ended",
-            (small.1, large.1),
-        ))
+        "outbox withdrawn settlement: instance ended",
+        (small.1, large.1),
+    ))
 }
 
 fn filled(n: usize) -> Result<bool, String> {
