@@ -505,8 +505,9 @@ The stamp is drawn when the frame is first sent, on a link or in a push, not whe
 (`docs/spec/sync/peers.yaml, Stamp`). A frame is sent through the gate: the store holds its
 registration `T` and its chunks landed at a version at or past it. A landing raises the clock past
 the mark its chunk carries at that version, so a stamp drawn after it is above that mark, which is
-`gated_above`'s `hL`; a frame queued while the gate is shut waits unsent. The gate reads only the
-registration and the landed version, never a frame, so no frame waits on another's send: the
+`gated_above`'s `hL`; a frame queued while the gate is shut waits unsent, and every own frame
+after it, so the frames take their stamps in counter order. A gate reads only the registration
+and the landings of the fields its frame writes, never a send, so no wait is on a send: the
 store's first push, which registers it, goes ungated, its frames stamped as it is dispatched, and
 every later wait ends on a landing at or past `T`. -/
 
@@ -660,6 +661,65 @@ theorem gated_waits :
     (gstep [⟨3, 4⟩] (gstep [⟨3, 4⟩] ⟨0, 2, some 5, 1⟩ (.lands 6)).1 .sends).2 = some 5 ∧
     ¬ 5 ≤ markAt [⟨3, 4⟩] 6 := by
   decide
+
+/-! ## A waiting frame keeps its place
+
+While its gate is shut an own frame holds no stamp: its rows and held records rank at `top`, above
+every stamp a member draws (`docs/spec/sync/peers.yaml, Stamp`; the store's `WAITING`), and its
+held records fold as an unframed record's do, standing over every floor. Its first send stamps it
+one past the clock, which is past every stamp the member placed and every mark and floor it
+landed, and stamps the waiting frames in counter order, so the frame stands where it stood against
+every rank and floor the store holds then: the send moves nothing on its device (Principle 4).
+Every field the gate reads is kept in the store (the clock and the registration in the clock
+record, each landed field under its own key), so a reopen opens or shuts no gate. -/
+
+/-- The order the store ranks rows and held records by: stamp, then author, then counter. -/
+def rlt (x y : Nat × Nat × Nat) : Prop :=
+  x.1 < y.1 ∨ (x.1 = y.1 ∧ (x.2.1 < y.2.1 ∨ (x.2.1 = y.2.1 ∧ x.2.2 < y.2.2)))
+
+instance (x y : Nat × Nat × Nat) : Decidable (rlt x y) := by unfold rlt; infer_instance
+
+/-- **Restamped, a waiting frame keeps its place against every rank the store holds.** Every
+rank held has its stamp at or below the clock, so the frame at `top` and at its stamp `s`, past
+the clock, compare alike with each. -/
+theorem restamp_keeps (clock top s me c : Nat) (hs : clock < s) (ht : s < top)
+    (r : Nat × Nat × Nat) (hr : r.1 ≤ clock) :
+    (rlt r (top, me, c) ↔ rlt r (s, me, c)) ∧ (rlt (top, me, c) r ↔ rlt (s, me, c) r) := by
+  obtain ⟨a, b, d⟩ := r
+  simp only at hr
+  simp only [rlt]
+  omega
+
+/-- The frame's place among the ranks `rs` the store holds, each stamped at or below the clock:
+how many rank below it, the same before its send and after. -/
+theorem place_kept (clock top s me c : Nat) (hs : clock < s) (ht : s < top)
+    (rs : List (Nat × Nat × Nat)) (hr : ∀ r ∈ rs, r.1 ≤ clock) :
+    (rs.filter (fun r => decide (rlt r (top, me, c)))).length =
+      (rs.filter (fun r => decide (rlt r (s, me, c)))).length := by
+  congr 1
+  apply List.filter_congr
+  intro r hm
+  simp [(restamp_keeps clock top s me c hs ht r (hr r hm)).1]
+
+/-- The waiting frames take their stamps in counter order, so at every step of it the earlier
+ranks below the later: both waiting, the earlier stamped, and both stamped. -/
+theorem waiting_keeps (top me c₁ c₂ s₁ s₂ : Nat) (hc : c₁ < c₂) (h : s₁ < s₂) (ht : s₂ < top) :
+    rlt (top, me, c₁) (top, me, c₂) ∧ rlt (s₁, me, c₁) (top, me, c₂) ∧
+      rlt (s₁, me, c₁) (s₂, me, c₂) :=
+  ⟨Or.inr ⟨rfl, Or.inr ⟨rfl, hc⟩⟩, Or.inl (by simp only; omega), Or.inl h⟩
+
+/-- An op stands over its own principal's floor `f`: an unframed one always, a framed one past
+it. -/
+def admitsAt : Option Nat → Nat → Bool
+  | none, _ => true
+  | some s, f => decide (f < s)
+
+/-- **Restamped, a waiting frame's ops stand over the same floors.** Every floor of its principal
+the store landed is at or below the clock, so the op unframed and framed at its stamp both stand. -/
+theorem floor_keeps (clock s f : Nat) (hs : clock < s) (hf : f ≤ clock) :
+    admitsAt none f = admitsAt (some s) f := by
+  simp [admitsAt]
+  omega
 
 end C4R
 end Embedded

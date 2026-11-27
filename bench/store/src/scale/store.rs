@@ -58,6 +58,7 @@ pub mod cut;
 pub mod damage;
 pub mod kept;
 pub mod notes;
+pub mod stamp;
 pub use commit::commit;
 pub use corrupt::{Flaw, Recovery, corrupt};
 pub use cut::{cut_held, cut_sent, foreign, resumed};
@@ -306,8 +307,15 @@ fn nested(dir: &Path, n: usize) -> Result<u64, StorageError> {
 
 /// Every gate group `store` runs, in its order.
 pub fn run(dir: &Path) -> Result<(), StorageError> {
-    let groups: [&Group<'_>; 7] = [
-        &plans, &counts, &settles, &queues, &bytes, &sessions, &commit,
+    let groups: [&Group<'_>; 8] = [
+        &plans,
+        &counts,
+        &settles,
+        &queues,
+        &bytes,
+        &sessions,
+        &stamp::stamps,
+        &commit,
     ];
     let mut flat = true;
     for group in groups {

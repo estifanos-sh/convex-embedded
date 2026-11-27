@@ -482,6 +482,9 @@ pub struct Held {
     /// The fields whose wants may have moved since [`Held::changed`] last answered; none when
     /// every field's may have.
     dirty: Option<BTreeSet<String>>,
+    /// docs/spec/fields/conflicts.yaml, Front: the fields an own frame's gate waits on, whose
+    /// chunks stay asked for until they land.
+    gated: BTreeSet<String>,
     pub lines: Lines,
     pub counts: Counts,
 }
@@ -504,6 +507,7 @@ impl Held {
             durable: BTreeSet::new(),
             seen: 0,
             dirty: None,
+            gated: BTreeSet::new(),
             lines: Lines::default(),
             counts: Counts::default(),
         }
@@ -554,6 +558,23 @@ impl Held {
                 ask: false,
             },
         );
+    }
+
+    /// docs/spec/fields/conflicts.yaml, Front: the fields `names` the gate of the store's first
+    /// waiting frame waits on, each held and its chunks asked for until they land; a field no
+    /// longer named goes back to its own wants.
+    pub fn gate(&mut self, names: Vec<String>) {
+        let names: BTreeSet<String> = names.into_iter().collect();
+        if names == self.gated {
+            return;
+        }
+        for name in self.gated.symmetric_difference(&names) {
+            mark(&mut self.dirty, name);
+        }
+        for name in &names {
+            self.hold(name);
+        }
+        self.gated = names;
     }
 
     /// The store rotated to `fresh` (docs/spec/sync/reclaim.yaml, Rotate).
@@ -1178,7 +1199,7 @@ impl Held {
             .pending
             .values()
             .any(|pending| pending.folded.is_some() || pending.writer == self.writer);
-        let chunks = (behind || first || waits || holding.ask)
+        let chunks = (behind || first || waits || holding.ask || self.gated.contains(name))
             .then(|| holding.answered.and_then(|(control, _)| control));
         let mut status: BTreeMap<Writer, Option<u64>> = BTreeMap::new();
         for (dot, pending) in &holding.pending {

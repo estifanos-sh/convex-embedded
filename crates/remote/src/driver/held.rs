@@ -284,23 +284,8 @@ impl Watch {
             })
             .collect();
         moved |= !transition.current.is_empty() && !transition.status.is_empty();
-        // docs/spec/fields/conflicts.yaml, Front: told only after the landing's commit, whose
-        // flush raised the clock past what the chunks carry, so no stamp the gate opens for is
-        // drawn below them.
-        let current: rustc_hash::FxHashSet<String> = self
-            .open
-            .iter()
-            .filter_map(|(want, open)| match want {
-                Want::Chunks(name, _) if session.base.lift(open.subscriber).is_some() => {
-                    Some(name.clone())
-                }
-                _ => None,
-            })
-            .collect();
         if !moved {
-            session
-                .store
-                .read(|store| Ok(store.session().current(ts, current)?))?;
+            self.told(session, ts)?;
             return Ok((Vec::new(), storage::Written::default()));
         }
         self.transitions += 1;
@@ -314,10 +299,23 @@ impl Watch {
                 Ok(settled)
             })?)
         })?;
+        self.told(session, ts)?;
+        Ok(taken)
+    }
+
+    /// docs/spec/fields/conflicts.yaml, Front: tells the store the held fields whose chunks the
+    /// query set at `ts` answered, only after the landing's commit, whose flush raised the clock
+    /// past what the chunks carry, so no stamp a gate opens for is drawn below them.
+    fn told(&self, session: &mut Session, ts: u64) -> RemoteResult<()> {
+        let base = &mut session.base;
+        let mut current = self.open.iter().filter_map(|(want, open)| match want {
+            Want::Chunks(name, _) if base.lift(open.subscriber).is_some() => Some(name.as_str()),
+            _ => None,
+        });
         session
             .store
-            .read(|store| Ok(store.session().current(ts, current)?))?;
-        Ok(taken)
+            .read(|store| Ok(store.session().current(ts, &mut current)?))?;
+        Ok(())
     }
 
     /// Holds open what the fields whose wants moved ask for, and closes what they no longer ask

@@ -15,17 +15,25 @@ Effects:
 Stamp:
   rule: >-
     A frame's stamp is a Lamport clock, one past the greatest of the member's last, a frame's or a
-    link note's (Tree), and every stamp it has placed, given when the frame is first sent, on a link
-    or in a push, once its gate is open (fields/conflicts.yaml, Front). The commit that queues the
-    frame gives it a stamp, which every row and held record of it ranks at from its first write,
-    and which is the frame's when its gate is open then and no own frame before it waits; otherwise
-    the frame waits unsent, offered to no link and carried by no push, and the own frames that wait
-    take the next stamps together, in counter order, at the first send of one once the gate of each
-    is open, every row and held record of them moving there, so they keep their order among
-    themselves and above every frame queued before them, and a frame queued after outranks them. The push that registers the store waits on
-    nothing: it stamps each frame it carries as it is dispatched (`lean/Embedded/Front.lean`,
-    `registering_goes`), and every other wait ends at a landing at or past the registration
-    (`lands_opens`). The commit that marks the frame first sent chains and signs it (Signed). The
+    link note's (Tree), and every stamp it has placed, given once for the frame's life: in the
+    commit that queues it when its gate is open then and no own frame before it waits, and
+    otherwise at its first send, on a link or in a push, once its gate is open
+    (fields/conflicts.yaml, Front). A frame whose gate is shut waits unstamped, and every own frame
+    queued after it: offered to no link, answered to no take and carried by no push. A waiting
+    frame's rows and held records rank above every stamp, its held records folding as unframed
+    ones do, and the waiting frames take their stamps in counter order, each one past the clock,
+    which is past every stamp the member placed and every mark and floor it landed, so each row and
+    held record of it moves to its stamp keeping its place on its device (`lean/Embedded/Front.lean`,
+    `restamp_keeps`, `place_kept`, `waiting_keeps`, `floor_keeps`), and a frame queued after
+    outranks it. A frame still waiting when its session closes never takes a stamp: its record
+    goes unframed, as one queued with no session open. The push that registers the store waits on
+    nothing: it stamps each frame it carries as it is dispatched (`registering_goes`), and every
+    other wait ends at a landing at or past the registration (`lands_opens`), the driver asking
+    for the chunks of each field a waiting frame's gate waits on meanwhile. A gate's state is kept
+    in the store, so a gate open before a reopen is open after it, offline too; it cannot open
+    offline for a frame writing a field of a kind other than a text while the store is
+    unregistered, no push of it ever settled, nor while that field's chunks have not landed in a
+    query set at or past the registration: such a frame waits for the device to come online. The commit that marks the frame first sent chains and signs it (Signed). The
     store keeps it whether or not a session is open: a landing with none open raises it, an open
     starts from it and a close keeps it, so a frame never meets a mark or floor of its principal
     the store landed before it (`lean/Embedded/Front.lean`, `after_clear`, `before_skips`); and

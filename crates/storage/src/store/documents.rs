@@ -555,7 +555,7 @@ impl Txn<'_> {
 
     /// docs/spec/sync/peers.yaml, Effects: the queuing commit completes `framed` with its
     /// record's counter, rows and the rows they stand on, stamped `stamp`, and queues it; one
-    /// not `gated` waits on its gate, its stamp replaced at its first send (Stamp).
+    /// not `gated` waits on its gate unstamped until its first send stamps it (Stamp).
     fn commit_frame(
         &self,
         framed: crate::types::Framed,
@@ -617,20 +617,27 @@ impl Txn<'_> {
         let (held, writes) = self.held_split(writes)?;
         let (stamp, gated) = match options.push.as_ref().and_then(|push| push.framed.as_ref()) {
             Some(_) => {
-                let names: Vec<String> = held
-                    .iter()
-                    .filter(|write| {
-                        !batch.fresh_ids.iter().any(|fresh| {
-                            fresh.table == write.row.table
-                                && fresh.document_id == write.row.document_id
+                let names = self.session_marked(
+                    held.iter()
+                        .filter(|write| {
+                            !batch.fresh_ids.iter().any(|fresh| {
+                                fresh.table == write.row.table
+                                    && fresh.document_id == write.row.document_id
+                            })
                         })
-                    })
-                    .map(|write| {
-                        super::reference(&write.row.table, &write.row.document_id, &write.field)
-                    })
-                    .collect();
-                let gated = self.session_queue_gated(&names)?;
-                (self.session_stamp()?, gated)
+                        .map(|write| {
+                            (
+                                write.row.table.as_str(),
+                                write.row.document_id.as_str(),
+                                write.field.as_str(),
+                            )
+                        }),
+                )?;
+                if self.session_queue_gated(names)? {
+                    (self.session_stamp()?, true)
+                } else {
+                    (crate::keyspace::session::WAITING, false)
+                }
             }
             None => (0, true),
         };

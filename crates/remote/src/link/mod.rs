@@ -801,7 +801,7 @@ impl Links {
             root: store.replica().root()?,
         };
         let held = self.held.entry(self.me).or_default();
-        if frame.counter > held.0 {
+        if frame.counter >= held.0 {
             *held = (frame.counter, frame.stamp);
         }
         self.forward(store, &frame, None)?;

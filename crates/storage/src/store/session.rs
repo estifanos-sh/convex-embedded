@@ -64,14 +64,13 @@ pub struct Given {
     pub prior: Prior,
 }
 
-/// docs/spec/fields/conflicts.yaml, Front: where the held fields' chunks stand as the driver last
-/// took them up: the version of the deployment's query set, and the held fields whose chunks it
-/// holds answered there. A process starts with none, so a frame that writes a held field waits for
-/// the field to land.
-#[derive(Clone, Default)]
+/// docs/spec/fields/conflicts.yaml, Front: the held fields of the partition `identity` this
+/// process knows landed at or past the store's registration, each kept in the store too
+/// (`session_landed`), so a gate reads each from the store once.
+#[derive(Default)]
 pub(super) struct Landed {
-    version: u64,
-    current: FxHashSet<String>,
+    identity: Arc<str>,
+    opened: FxHashSet<String>,
 }
 
 /// What the store knows of the partition's session, kept beside its head.
@@ -571,9 +570,43 @@ impl Txn<'_> {
     }
 
     /// docs/spec/fields/conflicts.yaml, Front: the driver took up the deployment's query set at
-    /// `version`, the chunks of the held fields `current` answered there.
-    pub(super) fn session_current(&self, version: u64, current: FxHashSet<String>) {
-        self.store().landed.write(Landed { version, current });
+    /// `version`, after the landing's commit raised the clock past what the chunks carry, the
+    /// chunks of each held field `current` names answered there. Once the store is registered and
+    /// `version` is at or past it, each such field's gate opens for good: it is kept in the store,
+    /// read again at a reopen, so it holds offline.
+    pub(super) fn session_current(
+        &self,
+        version: u64,
+        current: &mut dyn Iterator<Item = &str>,
+    ) -> Result<(), StorageError> {
+        let clock = self.session_clock()?;
+        if clock
+            .registered
+            .is_none_or(|registered| version < registered)
+        {
+            return Ok(());
+        }
+        let identity = self.identity_key.read();
+        let mut landed = self.store().landed.lock();
+        if landed.identity != identity {
+            *landed = Landed {
+                identity: Arc::clone(&identity),
+                opened: FxHashSet::default(),
+            };
+        }
+        for name in current {
+            if landed.opened.contains(name) {
+                continue;
+            }
+            self.driver.keys(&mut |keys| {
+                if !keys.session_landed(&identity, name)? {
+                    keys.session_landed_write(&identity, name)?;
+                }
+                Ok(())
+            })?;
+            landed.opened.insert(name.to_owned());
+        }
+        Ok(())
     }
 
     /// docs/spec/fields/conflicts.yaml, Front: a push answer that settled a record of the store
@@ -589,29 +622,65 @@ impl Txn<'_> {
         Ok(())
     }
 
-    /// docs/spec/fields/conflicts.yaml, Front: the gate of a frame writing the held fields `names`:
-    /// open for one writing none, and otherwise once the store is registered and its chunks of
-    /// each landed at or past its registration (`lean/Embedded/Front.lean`, `sent_gated`).
-    fn session_gated(&self, clock: Clock, names: &[String]) -> bool {
-        if names.is_empty() {
-            return true;
+    /// docs/spec/fields/conflicts.yaml, Front: the held fields of `writes`, as `(table, row,
+    /// field)`, whose records can meet a mark: of every kind but a text, whose fold keeps no
+    /// floor and reads no rank.
+    pub(super) fn session_marked<'w>(
+        &self,
+        writes: impl Iterator<Item = (&'w str, &'w str, &'w str)>,
+    ) -> Result<Vec<String>, StorageError> {
+        let mut names = Vec::new();
+        for (table, row, field) in writes {
+            if !matches!(self.fields_kind(table, field)?, sequence::Kind::Text) {
+                names.push(super::reference(table, row, field));
+            }
         }
-        let Some(registered) = clock.registered else {
-            return false;
-        };
-        let landed = self.store().landed.lock();
-        landed.version >= registered && names.iter().all(|name| landed.current.contains(name))
+        Ok(names)
+    }
+
+    /// docs/spec/fields/conflicts.yaml, Front: of the held fields `names` a frame writes, those
+    /// its gate waits on: every one while the store is unregistered, and otherwise each whose
+    /// chunks have not landed at or past the registration (`lean/Embedded/Front.lean`,
+    /// `sent_gated`).
+    fn session_shut(&self, clock: Clock, names: Vec<String>) -> Result<Vec<String>, StorageError> {
+        if clock.registered.is_none() {
+            return Ok(names);
+        }
+        let identity = self.identity_key.read();
+        let mut landed = self.store().landed.lock();
+        if landed.identity != identity {
+            *landed = Landed {
+                identity: Arc::clone(&identity),
+                opened: FxHashSet::default(),
+            };
+        }
+        let mut shut = Vec::new();
+        for name in names {
+            if landed.opened.contains(&name) {
+                continue;
+            }
+            if self
+                .driver
+                .keys(&mut |keys| keys.session_landed(&identity, &name))?
+            {
+                landed.opened.insert(name);
+            } else {
+                shut.push(name);
+            }
+        }
+        Ok(shut)
     }
 
     /// docs/spec/sync/peers.yaml, Stamp: whether the queuing commit's stamp is its frame's, for a
-    /// frame writing the held fields `names`: its gate is open and no own frame before it waits.
-    pub(super) fn session_queue_gated(&self, names: &[String]) -> Result<bool, StorageError> {
+    /// frame writing the held fields `names` that can meet a mark: no own frame before it waits,
+    /// and its gate is open.
+    pub(super) fn session_queue_gated(&self, names: Vec<String>) -> Result<bool, StorageError> {
         let clock = self.session_clock()?;
-        Ok(clock.unstamped.is_none() && self.session_gated(clock, names))
+        Ok(clock.unstamped.is_none() && self.session_shut(clock, names)?.is_empty())
     }
 
-    /// docs/spec/sync/peers.yaml, Stamp: own frame `counter` waits on its gate, its queuing
-    /// commit's stamp held until its first send replaces it.
+    /// docs/spec/sync/peers.yaml, Stamp: own frame `counter` waits on its gate at `WAITING`,
+    /// and every own frame after it.
     pub(super) fn session_waits(&self, counter: u64) -> Result<(), StorageError> {
         let clock = self.session_clock()?;
         if clock.unstamped.is_none() {
@@ -623,51 +692,89 @@ impl Txn<'_> {
         Ok(())
     }
 
+    /// The first own frame that waits, and the held fields its gate waits on.
+    fn session_waiting_gate(&self) -> Result<Option<(Frame, Vec<String>)>, StorageError> {
+        let clock = self.session_clock()?;
+        let (Some(from), Some(me)) = (clock.unstamped, clock.me) else {
+            return Ok(None);
+        };
+        let identity = self.identity_key.read();
+        let Some(frame) = self
+            .driver
+            .keys(&mut |keys| keys.session_frame_after(&identity, me, from.saturating_sub(1)))?
+        else {
+            return Ok(None);
+        };
+        let writes = held_writes(&frame);
+        let names = self.session_marked(
+            writes
+                .iter()
+                .map(|(table, row, field, _, _)| (table.as_str(), row.as_str(), field.as_str())),
+        )?;
+        let shut = self.session_shut(clock, names)?;
+        Ok(Some((frame, shut)))
+    }
+
+    /// docs/spec/fields/conflicts.yaml, Front: the held fields the gate of this member's first
+    /// waiting frame waits on, whose chunks the driver holds open until they land.
+    pub(super) fn session_gate(&self) -> Result<Vec<String>, StorageError> {
+        Ok(self
+            .session_waiting_gate()?
+            .map_or_default(|(_, shut)| shut))
+    }
+
     /// docs/spec/sync/peers.yaml, Stamp: whether own frame `counter` holds its stamp. The own
-    /// frames that wait take theirs together at the first send of one, a link's or a push's
-    /// (`push`), each one past the clock in counter order, once the gate of every one is open, or
-    /// at once in the push that registers the store, which waits on nothing
-    /// (`lean/Embedded/Front.lean`, `registering_goes`): so they keep their order among
-    /// themselves and above every frame they were queued after. Each cell and held record a frame
-    /// ranks moves to its stamp.
+    /// frames that wait take theirs in counter order through `counter`, each one past the clock,
+    /// at the first send of one, a link's or a push's (`push`), while the gate of each is open;
+    /// the push that registers the store waits on nothing and stamps each as it goes
+    /// (`lean/Embedded/Front.lean`, `registering_goes`). A waiting frame ranks at `WAITING`,
+    /// above every stamp, and the stamp it takes is above every stamp the member placed and
+    /// every mark and floor it landed, so each cell and held record of it moves to the stamp
+    /// keeping its place (`restamp_keeps`).
     pub(super) fn session_stamped(&self, counter: u64, push: bool) -> Result<bool, StorageError> {
         self.atomic(|| {
-            let clock = self.session_clock()?;
-            let (Some(from), Some(me)) = (clock.unstamped, clock.me) else {
-                return Ok(true);
-            };
-            if counter < from {
-                return Ok(true);
-            }
-            let identity = self.identity_key.read();
-            let waiting: Vec<(Frame, Vec<_>)> = self
-                .driver
-                .keys(&mut |keys| keys.session_frames(&identity, me, from.saturating_sub(1)))?
-                .into_iter()
-                .map(|(frame, _)| {
-                    let writes = held_writes(&frame);
-                    (frame, writes)
-                })
-                .collect();
-            if !(push && clock.registered.is_none()) {
-                let names: Vec<String> = waiting
-                    .iter()
-                    .flat_map(|(_, writes)| writes)
-                    .map(|(table, row, field, _, _)| super::reference(table, row, field))
-                    .collect();
-                if !self.session_gated(clock, &names) {
+            let registering = push && self.session_clock()?.registered.is_none();
+            loop {
+                let clock = self.session_clock()?;
+                let (Some(from), Some(me)) = (clock.unstamped, clock.me) else {
+                    return Ok(true);
+                };
+                if counter < from {
+                    return Ok(true);
+                }
+                let Some((mut frame, shut)) = self.session_waiting_gate()? else {
+                    self.session_clock_write(Clock {
+                        unstamped: None,
+                        ..clock
+                    })?;
+                    return Ok(true);
+                };
+                if frame.counter > counter {
+                    if frame.counter != from {
+                        self.session_clock_write(Clock {
+                            unstamped: Some(frame.counter),
+                            ..clock
+                        })?;
+                    }
+                    return Ok(true);
+                }
+                if !registering && !shut.is_empty() {
+                    if frame.counter != from {
+                        self.session_clock_write(Clock {
+                            unstamped: Some(frame.counter),
+                            ..clock
+                        })?;
+                    }
                     return Ok(false);
                 }
-            }
-            let mut stamp = clock.stamp;
-            for (mut frame, writes) in waiting {
                 let was = Rank {
                     stamp: frame.stamp,
                     author: me,
                     counter: frame.counter,
                 };
-                stamp = (stamp.max(self.session_clock()?.stamp) + 1).min(SAFE);
+                let stamp = (clock.stamp + 1).min(SAFE);
                 frame.stamp = stamp;
+                let identity = self.identity_key.read();
                 self.driver.keys(&mut |keys| {
                     let call = keys.session_call(&identity, me, frame.counter)?;
                     keys.session_frame_write(
@@ -679,15 +786,14 @@ impl Txn<'_> {
                     )?;
                     reorder(keys, &identity, &frame, was, Rank { stamp, ..was })
                 })?;
-                self.held_restamped(&writes, stamp)?;
+                self.held_restamped(&held_writes(&frame), stamp)?;
+                let clock = self.session_clock()?;
+                self.session_clock_write(Clock {
+                    stamp: clock.stamp.max(stamp),
+                    unstamped: Some(frame.counter + 1),
+                    ..clock
+                })?;
             }
-            let clock = self.session_clock()?;
-            self.session_clock_write(Clock {
-                stamp: clock.stamp.max(stamp),
-                unstamped: None,
-                ..clock
-            })?;
-            Ok(true)
         })
     }
 

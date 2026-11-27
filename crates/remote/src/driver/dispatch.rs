@@ -1305,8 +1305,8 @@ impl PushLane {
             let asked = limit.asked.is_some_and(|asked| envelope.counter < asked)
                 && ready.iter().all(|ready| ready.asked);
             // docs/spec/sync/peers.yaml, Stamp: a frame waiting on its gate holds its record,
-            // and every one after it, until a landing opens the gate; the push that registers
-            // the store stamps as it goes.
+            // and every one after it, until a landing opens the gate, its fields' chunks asked
+            // for meanwhile; the push that registers the store stamps as it goes.
             if !asked && !store.session().stamped(envelope.counter + 1, true)? {
                 break;
             }
@@ -1350,6 +1350,7 @@ impl PushLane {
                 queued = queue.after(Some(last))?;
             }
         }
+        held.gate(store.session().gate()?);
         if ready.is_empty() {
             return Ok(Next::Hold);
         }

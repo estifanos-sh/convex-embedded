@@ -65,13 +65,16 @@ Front:
     (`retire_keeps_taken`). The chunk keeps the front as the principal's mark there. A device's
     clock passes every mark the chunks it lands carry, a session open or not (sync/peers.Stamp), so
     every frame it stamps after is above them (`late_registered_above`). A store keeps its
-    registration, the commit timestamp of the first push answer that settled a record of it, and a
-    frame that writes a held field is gated: its stamp is given only once the store holds its
-    registration and its chunks of each such field are answered in a query set at or past it, so
-    the clock has passed every mark a collection that left the store out wrote there, and every
-    collection that read it registered leaves a front below the stamp (sync/peers.Stamp;
-    `sent_gated`, `gated_above`, `gated_waits`); a stamp given before the wait would meet it
-    (`waited_meets`). A framed op stamped at or below its own principal's mark in the chunk it
+    registration, the commit timestamp of the first push answer that settled a record of it, and
+    each held field whose chunks were answered in a query set at or past it, once the commit that
+    landed them raised the clock. A frame that writes a held field of a kind other than a text,
+    whose fold keeps no floor and reads no rank, is gated: its stamp is given only once the store
+    holds its registration and keeps each such field, so the clock has passed every mark a
+    collection that left the store out wrote there, and every collection that read it registered
+    leaves a front below the stamp (sync/peers.Stamp; `sent_gated`, `gated_above`, `gated_waits`);
+    a stamp given before the wait would meet it (`waited_meets`). The driver asks for the chunks
+    of each field the first waiting frame's gate waits on until they land, so a field no query of
+    the application holds still opens its gate once online. A framed op stamped at or below its own principal's mark in the chunk it
     meets is refused `EMBEDDED_REJECTED` and its record kept on its device as a rejected revision:
     only a frame the registering push stamped, before the store was registered, reaches it
     (`registering_meets`, `ungated_meets`).

@@ -448,7 +448,9 @@ impl HeldEntry {
                     .collect(),
             ),
         ));
-        if self.stamp > 0 {
+        // docs/spec/sync/peers.yaml, Stamp: a record whose frame never took its stamp, its
+        // session closed while it waited, goes unframed.
+        if (1..sequence::SAFE).contains(&self.stamp) {
             entry.push((
                 "stamp",
                 Json::Owned(Value::Float64(Number::encode(

@@ -30,6 +30,9 @@
 //! - unasked: `[SessionUnasked][identity][table][row][field][writer][counter]` → nothing: another
 //!   writer's row filed pending since the last link opened, asked of the log at the next, so an
 //!   open costs the rows placed since the one before (Principle 7).
+//! - landed: `[SessionLanded][identity][field]` → nothing: a held field whose chunks landed in a
+//!   query set at or past the store's registration, so its gate stays open across a close and a
+//!   reopen (docs/spec/fields/conflicts.yaml, Front).
 
 use value::{Reader, Value, Writer};
 
@@ -46,9 +49,15 @@ use crate::push::Frame;
 /// The field a row's own cell is filed under: no Convex field is named by the empty string.
 pub(crate) const ROW: &str = "";
 
+/// docs/spec/sync/peers.yaml, Stamp: the stamp an own frame holds while it waits on its gate,
+/// above every stamp a member draws (each at most `SAFE`) and outside the stamps a push states,
+/// so its rows and held records rank where the stamp its first send gives them ranks.
+pub(crate) const WAITING: u64 = u64::MAX;
+
 /// docs/spec/sync/peers.yaml, Placed: `(stamp, author, counter)`, the order every member places
 /// by. A record queued orders at its queuing commit's stamp, above every stamp the member had
-/// placed, and one whose frame waits on its gate moves to the stamp its first send gives (Stamp).
+/// placed, and one whose frame waits on its gate at [`WAITING`] until its first send gives it its
+/// stamp, above every stamp the member placed by then (Stamp).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Rank {
     pub stamp: u64,
@@ -106,9 +115,8 @@ pub(crate) struct Clock {
     /// deployment registered the store under the partition's principal, the first a push answer
     /// that settled a record of it named.
     pub(crate) registered: Option<u64>,
-    /// docs/spec/sync/peers.yaml, Stamp: the member's first own frame whose stamp waits on its
-    /// gate; it and every own frame after it hold the stamp their queuing commit gave, which their
-    /// first send replaces.
+    /// docs/spec/sync/peers.yaml, Stamp: the member's first own frame that waits on its gate; it
+    /// and every own frame after it hold [`WAITING`] until a send stamps them, in counter order.
     pub(crate) unstamped: Option<u64>,
 }
 
@@ -1030,6 +1038,45 @@ impl Keys<'_> {
             Ok(true)
         })?;
         Ok(count)
+    }
+
+    /// docs/spec/fields/conflicts.yaml, Front: whether the held field `name`'s chunks landed at or
+    /// past the store's registration.
+    pub(crate) fn session_landed(&self, identity: &str, name: &str) -> Result<bool, StorageError> {
+        let key = self.scoped(Table::SessionLanded, identity)?.text(name);
+        self.read_with(key, &mut |_| {})
+    }
+
+    pub(crate) fn session_landed_write(
+        &mut self,
+        identity: &str,
+        name: &str,
+    ) -> Result<(), StorageError> {
+        let key = self
+            .scoped(Table::SessionLanded, identity)?
+            .text(name)
+            .into_bytes();
+        self.write(key, Vec::new());
+        Ok(())
+    }
+
+    /// The own frame of `author` past `after`, the first in counter order.
+    pub(crate) fn session_frame_after(
+        &self,
+        identity: &str,
+        author: u32,
+        after: u64,
+    ) -> Result<Option<Frame>, StorageError> {
+        let prefix = self
+            .scoped(Table::SessionFrames, identity)?
+            .ordinal(u64::from(author));
+        let past = prefix.clone().ordinal(after).into_bytes();
+        let mut out = None;
+        self.range(prefix, Some(&past), lsm::Order::Asc, 1, &mut |_, bytes| {
+            out = Some(chained(bytes)?.0);
+            Ok(false)
+        })?;
+        Ok(out)
     }
 
     /// Drops the partition's session: its head, vector, frames, cells and waits.

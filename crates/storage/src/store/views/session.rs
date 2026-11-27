@@ -31,24 +31,33 @@ impl Session<'_> {
             .read(|txn| Ok(txn.session_head()?.map(|head| head.stamp)))
     }
 
-    /// docs/spec/sync/peers.yaml, Stamp: whether own frame `counter` holds its stamp, giving it
-    /// one where it waited and its gate is now open, or where `push` is the push that registers
-    /// the store.
+    /// docs/spec/sync/peers.yaml, Stamp: whether own frame `counter` holds its stamp, stamping
+    /// it and the own frames waiting before it where their gates are open, or where `push` is
+    /// the push that registers the store.
     pub fn stamped(&self, counter: u64, push: bool) -> Result<bool, StorageError> {
         self.store.read(|txn| txn.session_stamped(counter, push))
     }
 
+    /// docs/spec/fields/conflicts.yaml, Front: the held fields the gate of this member's first
+    /// waiting frame waits on, none while no frame waits.
+    #[expect(
+        clippy::redundant_closure_for_method_calls,
+        reason = "the method's receiver lifetimes are not general enough for a path"
+    )]
+    pub fn gate(&self) -> Result<Vec<String>, StorageError> {
+        self.store.read(|txn| txn.session_gate())
+    }
+
     /// docs/spec/fields/conflicts.yaml, Front: the driver took up the deployment's query set at
-    /// `version`, the chunks of the held fields `current` answered there.
+    /// `version`, after the landing's commit, the chunks of each held field `current` names
+    /// answered there.
     pub fn current(
         &self,
         version: u64,
-        current: rustc_hash::FxHashSet<String>,
+        current: &mut dyn Iterator<Item = &str>,
     ) -> Result<(), StorageError> {
-        self.store.read(|txn| {
-            txn.session_current(version, current);
-            Ok(())
-        })
+        self.store
+            .read(|txn| txn.atomic(|| txn.session_current(version, current)))
     }
 
     /// docs/spec/fields/conflicts.yaml, Front: a push answer that settled a record of this store
