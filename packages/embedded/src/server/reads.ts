@@ -9,7 +9,7 @@ import { fieldValue } from "../schema/field";
 import { IndexKey } from "./key";
 import type { Range } from "./range";
 
-export type Read = Infer<typeof readValidator>;
+export type Read = Infer<ReturnType<typeof readValidator>>;
 
 /** The rows a paginated read returned, before projection, and how the read ended. */
 export interface Paged {

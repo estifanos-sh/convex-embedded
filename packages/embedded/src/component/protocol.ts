@@ -8,8 +8,12 @@ import { Stamp } from "./stamp";
 
 /** Reserve a replica's upload of one file: the file already bound to it, or `null` to upload. */
 export const reserve = mutation({
-  args: { request: reserveRequestValidator, epoch: epochValidator },
-  returns: v.union(v.string(), v.null()),
+  get args() {
+    return { request: reserveRequestValidator(), epoch: epochValidator() };
+  },
+  get returns() {
+    return v.union(v.string(), v.null());
+  },
   handler: async (ctx, args) => {
     const row = await Stamp.row(ctx.db);
     Stamp.pushed(row, args.epoch);
@@ -20,8 +24,12 @@ export const reserve = mutation({
 
 /** Bind the file an upload URL stored to its reservation, answering the file bound. */
 export const bind = mutation({
-  args: { request: bindRequestValidator, epoch: epochValidator },
-  returns: v.string(),
+  get args() {
+    return { request: bindRequestValidator(), epoch: epochValidator() };
+  },
+  get returns() {
+    return v.string();
+  },
   handler: async (ctx, args) => {
     const row = await Stamp.row(ctx.db);
     Stamp.pushed(row, args.epoch);
@@ -32,8 +40,12 @@ export const bind = mutation({
 
 /** Forget the upload a file deleted through a replicated mutation was bound to. */
 export const forget = mutation({
-  args: { storageId: v.string() },
-  returns: v.null(),
+  get args() {
+    return { storageId: v.string() };
+  },
+  get returns() {
+    return v.null();
+  },
   handler: async (ctx, args) => {
     if (await Stamp.stands(ctx)) await new Uploads(ctx).forget(args.storageId);
     return null;
@@ -45,12 +57,16 @@ export const forget = mutation({
  * bound it to reserved it, or `null` when no upload of the replica holds it.
  */
 export const carried = query({
-  args: {
-    identity: v.optional(v.string()),
-    replicaId: v.string(),
-    storageIds: v.array(v.string()),
+  get args() {
+    return {
+      identity: v.optional(v.string()),
+      replicaId: v.string(),
+      storageIds: v.array(v.string()),
+    };
   },
-  returns: v.array(v.union(carriedValidator, v.null())),
+  get returns() {
+    return v.array(v.union(carriedValidator(), v.null()));
+  },
   handler: async (ctx, { storageIds, ...owner }) => {
     await new Stamp(ctx.db).ensure();
     return await Uploads.carried(ctx.db, owner, storageIds);

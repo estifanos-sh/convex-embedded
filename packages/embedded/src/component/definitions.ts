@@ -28,7 +28,7 @@ const listed = {
   // `lineage` is the row as every replica names it, which the replicated function's runtime adds
   // to the call and the page binds its cursors to.
   where: v.object({ table: v.string(), rowId: v.string(), lineage: v.optional(v.string()) }),
-  paginationOpts: paginationOptsValidator,
+  paginationOpts: paginationOptsValidator(),
 };
 /** A page's run asks for each revision's row too, which it discloses to the replica. */
 const disclose = { disclose: v.optional(v.boolean()) };

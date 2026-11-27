@@ -10,54 +10,60 @@ import { Kept } from "./kept";
 import { Same } from "./same";
 import type { Removed, Rendered, Spliced } from "../../../../../docs/spec/fields/log.yaml";
 
-const stepValidator = v.union(v.string(), v.number());
+const stepValidator = () => v.union(v.string(), v.number());
 
-const stretchValidator = v.object({
-  from: v.number(),
-  to: v.number(),
-  key: v.string(),
-  value: v.any(),
-});
-
-export const cutValidator = v.union(
+const stretchValidator = () =>
   v.object({
-    kind: v.literal("text"),
-    path: v.array(stepValidator),
-    rich: v.boolean(),
-    offset: v.number(),
-    before: v.string(),
-    after: v.string(),
-    marks: v.optional(v.array(stretchValidator)),
-    removed: v.number(),
-  }),
-  v.object({
-    kind: v.literal("key"),
-    path: v.array(stepValidator),
+    from: v.number(),
+    to: v.number(),
     key: v.string(),
-    value: v.optional(v.any()),
-  }),
-  v.object({
-    kind: v.literal("member"),
-    path: v.array(stepValidator),
-    member: v.any(),
-    present: v.boolean(),
-  }),
-  v.object({ kind: v.literal("value"), path: v.array(stepValidator), value: v.optional(v.any()) }),
-  v.object({
-    kind: v.literal("splice"),
-    path: v.array(stepValidator),
-    at: v.number(),
-    removed: v.number(),
-    placed: v.array(v.any()),
-  }),
-  v.object({
-    kind: v.literal("presence"),
-    path: v.array(stepValidator),
-    present: v.boolean(),
-    field: v.any(),
-  }),
-);
-export type Cut = Infer<typeof cutValidator>;
+    value: v.any(),
+  });
+
+export const cutValidator = () =>
+  v.union(
+    v.object({
+      kind: v.literal("text"),
+      path: v.array(stepValidator()),
+      rich: v.boolean(),
+      offset: v.number(),
+      before: v.string(),
+      after: v.string(),
+      marks: v.optional(v.array(stretchValidator())),
+      removed: v.number(),
+    }),
+    v.object({
+      kind: v.literal("key"),
+      path: v.array(stepValidator()),
+      key: v.string(),
+      value: v.optional(v.any()),
+    }),
+    v.object({
+      kind: v.literal("member"),
+      path: v.array(stepValidator()),
+      member: v.any(),
+      present: v.boolean(),
+    }),
+    v.object({
+      kind: v.literal("value"),
+      path: v.array(stepValidator()),
+      value: v.optional(v.any()),
+    }),
+    v.object({
+      kind: v.literal("splice"),
+      path: v.array(stepValidator()),
+      at: v.number(),
+      removed: v.number(),
+      placed: v.array(v.any()),
+    }),
+    v.object({
+      kind: v.literal("presence"),
+      path: v.array(stepValidator()),
+      present: v.boolean(),
+      field: v.any(),
+    }),
+  );
+export type Cut = Infer<ReturnType<typeof cutValidator>>;
 
 const broken = (what: string) => hostedError("EMBEDDED_INVARIANT", what);
 

@@ -17,13 +17,17 @@ import type { Retired } from "../../../../docs/spec/mutations/admission.yaml";
  * bound to another principal holds none ({@link Retired}).
  */
 export const write = mutation({
-  args: {
-    principal: v.string(),
-    key: v.string(),
-    relay: v.optional(v.string()),
-    replica: v.string(),
+  get args() {
+    return {
+      principal: v.string(),
+      key: v.string(),
+      relay: v.optional(v.string()),
+      replica: v.string(),
+    };
   },
-  returns: v.null(),
+  get returns() {
+    return v.null();
+  },
   handler: async (ctx, { principal, key, relay, replica }) => {
     const writer = Writer.replica(replica).hex;
     const retiredWriter = await ctx.db
@@ -67,8 +71,12 @@ export const write = mutation({
 
 /** {@link Members}: the rows of `principal`'s devices, and no other principal's. */
 export const read = query({
-  args: { principal: v.string() },
-  returns: v.array(listedValidator),
+  get args() {
+    return { principal: v.string() };
+  },
+  get returns() {
+    return v.array(listedValidator());
+  },
   handler: async (ctx, { principal }) =>
     (
       await ctx.db

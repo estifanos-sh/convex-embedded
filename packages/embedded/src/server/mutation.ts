@@ -1,5 +1,5 @@
 import { Tagged } from "./tagged";
-import { asObjectValidator, v } from "convex/values";
+import { asObjectValidator } from "convex/values";
 import type {
   GenericValidator,
   Infer,
@@ -31,7 +31,6 @@ import { LIMITS } from "../lib/limits";
 import { DocumentSize } from "../lib/size";
 import { hashValue } from "../lib/hash";
 import { type HostedIds, validateJson } from "../client/validate";
-import { declaredKinds, encodeValidator, redactedFields } from "../schema/meta";
 import { fieldValue } from "../schema/field";
 import { Writer } from "../sequence/id";
 import {
@@ -53,7 +52,7 @@ import { Digests } from "./digests";
 import { Inserts } from "./inserts";
 import type { MutationCtx } from "./replicated";
 import { Run } from "./run";
-import { SealedArgs } from "./sealed";
+import { Declared } from "./declared";
 import { Settle } from "./settle";
 import { Schema } from "../sequence/schema";
 import { entryOf, Folds, valueOf, type Wake } from "./folds";
@@ -113,7 +112,7 @@ export interface Logs {
   readonly logged?: Logged;
   readonly handed: ReadonlyMap<string, Handed>;
 }
-type MutationTransport = Infer<typeof mutationTransportValidator>;
+type MutationTransport = Infer<ReturnType<typeof mutationTransportValidator>>;
 
 /**
  * Registers one replicated mutation: the application's function, a hosted run with exactly the
@@ -136,29 +135,25 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Defini
   if (Object.hasOwn(args.fields, Transport.FIELD)) {
     throw new EmbeddedDefinitionError(`Embedded mutation argument ${Transport.FIELD} is reserved.`);
   }
-  const returns =
-    definition.returns === undefined ? undefined : asObjectValidator(definition.returns);
-  const declared = declaredKinds(args.fields);
-  const sealed = new SealedArgs(args.fields);
-  const redacted = v.object(redactedFields(args.fields));
-  const run = new Mutation(
-    installation,
-    handler,
-    returns && encodeValidator(returns),
-    encodeValidator(redacted),
-    declared,
-  );
+  const declared = new Declared(args.fields, definition.returns ?? undefined);
+  const run = new Mutation(installation, handler, declared);
   const registered = base({
-    args: redacted,
-    ...(returns === undefined ? {} : { returns }),
+    get args() {
+      return declared.redacted;
+    },
+    get returns() {
+      return declared.returned;
+    },
     handler: (ctx: Ctx, authored: Record<string, unknown>) => {
-      sealed.ensure(authored);
+      declared.sealed.ensure(authored);
       return run.hosted(Meter.guard(ctx), authored);
     },
   });
   const replayable = "isPublic" in registered && registered.isPublic === true;
   const transport = internalMutationGeneric({
-    args: redacted.extend({ [Transport.FIELD]: v.any() }),
+    get args() {
+      return declared.transport;
+    },
     handler: async (
       ctx: Ctx,
       {
@@ -166,7 +161,7 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Defini
         ...authored
       }: Record<string, unknown> & { [Transport.FIELD]: MutationTransport },
     ): Promise<Replayed | Pending | Joined | Forwarded> => {
-      sealed.ensure(authored);
+      declared.sealed.ensure(authored);
       const room =
         "replay" in transport
           ? transport.replay.room
@@ -208,13 +203,13 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Defini
       );
     },
   });
-  return Object.assign(registered, {
+  const described = Object.assign(registered, {
     __embeddedHandler: definition.handler,
     __embeddedPlacement: "replicated" as const,
-    __embeddedDeclared: declared,
     [Transport.KEY]: transport,
     ...(replayable ? { [Transport.REPLAY]: run } : {}),
   });
+  return Object.defineProperty(described, "__embeddedDeclared", { get: () => declared.kinds });
 }
 
 /** {@link Write}, {@link Written} */
@@ -222,12 +217,19 @@ export class Mutation {
   constructor(
     readonly installation: Installation,
     private readonly handler: MutationHandler,
-    private readonly returns: ValidatorJSON | undefined,
-    readonly args: ValidatorJSON,
-    /** Each argument declared a collaborative whole value (`e.text()`, `e.rich()`), by its kind:
-     * the argument a record's held field names is one of these. */
-    readonly declared: Readonly<Record<string, string>>,
+    private readonly declaration: Declared,
   ) {}
+
+  /** The arguments' validator as Convex registers them. */
+  get args(): ValidatorJSON {
+    return this.declaration.args;
+  }
+
+  /** Each argument declared a collaborative whole value (`e.text()`, `e.rich()`), by its kind:
+   * the argument a record's held field names is one of these. */
+  get declared(): Readonly<Record<string, string>> {
+    return this.declaration.kinds;
+  }
 
   /** {@link Added}: the deployment's own run never decides membership. */
   async hosted(ctx: Ctx, authored: Record<string, unknown>): Promise<unknown> {
@@ -389,9 +391,10 @@ export class Mutation {
   }
 
   #refusal(value: unknown, ids: HostedIds): string | undefined {
-    if (this.returns === undefined) return undefined;
+    const { returns } = this.declaration;
+    if (returns === undefined) return undefined;
     try {
-      validateJson(value, this.returns, "return value", ids);
+      validateJson(value, returns, "return value", ids);
       return undefined;
     } catch (error) {
       return errorMessage(error);

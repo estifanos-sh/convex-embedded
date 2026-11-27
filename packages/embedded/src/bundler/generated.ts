@@ -2,6 +2,7 @@ import { mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promise
 import path from "node:path";
 
 import { EmbeddedDefinitionError } from "../lib/error";
+import { encodeAnalysis, type SerializedAnalysis } from "../schema/analysis";
 import { RuntimeSchema } from "../schema/runtime";
 import type { Placed } from "../server/module";
 import { Transport } from "../server/transport";
@@ -141,6 +142,20 @@ export const local: ReturnType<typeof defineLocal<typeof schema>> = defineLocal(
   /** `file` as this module imports it: relative, and with the extension the build emits. */
   private specifier(file: string): string {
     return Generated.#specifier(this.project.generatedPath, file);
+  }
+
+  /**
+   * {@link Analysis}: the analysis `_embedded/schema.ts` exports, in the shape the formatter leaves
+   * it, which keeps a string on its key's line when the key is narrower than five columns.
+   */
+  static #analysis(this: void, analysis: SerializedAnalysis): string {
+    const tables = Object.entries(analysis.tables)
+      .map(([name, table]) => {
+        const named = key(name);
+        return `    ${named}:${named.length < 5 ? " " : "\n      "}${quoted(table)},\n`;
+      })
+      .join("");
+    return `{\n  placements:\n    ${quoted(analysis.placements)},\n  tables: {\n${tables}  },\n}`;
   }
 
   /** `file` as the module at `from` imports it. */
@@ -303,8 +318,7 @@ export const remove = makeFunctionReference<"mutation", { device: string }, null
     sources.set(
       analysis,
       `${HEADER}
-export const analysis =
-  ${quoted(JSON.stringify(this.project.analysis))};
+export const analysis = ${Generated.#analysis(encodeAnalysis(this.project.analysis))};
 `,
     );
     return sources;

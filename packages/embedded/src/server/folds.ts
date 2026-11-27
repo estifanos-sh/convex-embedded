@@ -58,27 +58,27 @@ const CODE = { code: "fold", digest: CURRENT_WIRE_CONTRACT_ID };
 /** A version entry as the fold writes one, by its size: a counter and 8 random bytes in hex. */
 const ENTRY: Version = { counter: 0, nonce: "0".repeat(16) };
 
-export const placeArgs = {
+export const placeArgs = () => ({
   field: v.string(),
   table: v.string(),
   rowId: v.string(),
   name: v.string(),
-};
-export type Place = ObjectType<typeof placeArgs>;
+});
+export type Place = ObjectType<ReturnType<typeof placeArgs>>;
 
 /** A settle's job: a row and the held fields of it the job folds, each its ref and its name. */
-const rowArgs = {
+const rowArgs = () => ({
   table: v.string(),
   rowId: v.string(),
   fields: v.array(v.object({ field: v.string(), name: v.string() })),
-};
-export type Wake = ObjectType<typeof rowArgs>;
+});
+export type Wake = ObjectType<ReturnType<typeof rowArgs>>;
 
-const checkArgs = {
+const checkArgs = () => ({
   writer: v.string(),
   whole: v.boolean(),
-  fields: v.array(v.object({ ...placeArgs, ops: v.array(v.bytes()) })),
-};
+  fields: v.array(v.object({ ...placeArgs(), ops: v.array(v.bytes()) })),
+});
 
 export interface Checked {
   readonly fields: readonly {
@@ -120,9 +120,11 @@ async function live(ctx: Query, named: string | undefined): Promise<boolean> {
 }
 
 export class Folds {
-  static readonly CHECK = makeFunctionReference<"query", ObjectType<typeof checkArgs>, Checked>(
-    `${MODULE}:checking`,
-  );
+  static readonly CHECK = makeFunctionReference<
+    "query",
+    ObjectType<ReturnType<typeof checkArgs>>,
+    Checked
+  >(`${MODULE}:checking`);
   static readonly SETTLE = makeFunctionReference<"mutation", Wake, null>(`${MODULE}:settle`);
   static readonly FURTHER = makeFunctionReference<
     "query",
@@ -137,7 +139,11 @@ export class Folds {
 
   /** The push's `S` for each field of its call, with each row's value and entry, on one snapshot
    * and in one component read ({@link Snapshot}). */
-  readonly checking: RegisteredQuery<"internal", ObjectType<typeof checkArgs>, Promise<Checked>>;
+  readonly checking: RegisteredQuery<
+    "internal",
+    ObjectType<ReturnType<typeof checkArgs>>,
+    Promise<Checked>
+  >;
   /** The chunks a push's correction needs past its check's, on its stale snapshot. */
   readonly further: RegisteredQuery<
     "internal",
@@ -162,7 +168,9 @@ export class Folds {
       return kind;
     };
     this.checking = internalQueryGeneric({
-      args: checkArgs,
+      get args() {
+        return checkArgs();
+      },
       handler: async (ctx: Query, { writer, whole, fields }) => {
         const rows: { value: Value; entry: Version | undefined }[] = [];
         const asked: { field: string; kind: Kind; digest: string; ops: ArrayBuffer[] }[] = [];
@@ -205,11 +213,15 @@ export class Folds {
       },
     });
     this.further = internalQueryGeneric({
-      args: { field: v.string(), incs: v.array(v.number()), version: versionValidator },
+      get args() {
+        return { field: v.string(), incs: v.array(v.number()), version: versionValidator() };
+      },
       handler: async (ctx: Query, args) => await ctx.runQuery(component.chunks.bodies, args),
     });
     this.deciding = internalQueryGeneric({
-      args: { fields: v.array(v.string()), job: v.string() },
+      get args() {
+        return { fields: v.array(v.string()), job: v.string() };
+      },
       handler: async (ctx: Query, { fields, job }) => {
         const held = new Map<string, boolean>();
         const out: { exit?: string; behind?: true }[] = [];
@@ -225,7 +237,9 @@ export class Folds {
       },
     });
     this.settle = internalMutationGeneric({
-      args: rowArgs,
+      get args() {
+        return rowArgs();
+      },
       handler: async (ctx: Mutation, { table, rowId, fields }) => {
         const job = (await ctx.meta.getRequestMetadata()).scheduledFunctionId;
         if (job === null) return null;

@@ -47,116 +47,123 @@ import type {
  * {@link Watch}, {@link Split}, {@link Diverged}, {@link Echo}, {@link Owed}, {@link Spent},
  * {@link Members}
  */
-const pullRequestValidator = v.union(
-  v.object({
-    kind: v.literal("identity"),
-    contractIds: v.array(v.string()),
-    answered: v.optional(v.object({ writer: v.bytes(), through: v.number() })),
-  }),
-  v.object({
-    kind: v.literal("resolve"),
-    runtime: runtimeRequestValidator,
-    rows: v.array(v.object({ table: v.string(), lineage: v.string() })),
-  }),
-  v.object({
-    kind: v.literal("owed"),
-    rows: v.array(v.object({ field: v.string(), replica: v.string(), counter: v.number() })),
-  }),
-  v.object({
-    kind: v.literal("unlogged"),
-    rows: v.array(v.object({ field: v.string(), writer: v.string(), counter: v.number() })),
-  }),
-  rowsRequestValidator,
-  openValidator,
-  rerunValidator,
-  v.object({
-    kind: v.literal("chunks"),
-    runtime: runtimeRequestValidator,
-    ...placeArgs,
-    writer: v.string(),
-    version: v.optional(versionValidator),
-    cap: v.optional(v.string()),
-    upTo: v.optional(v.int64()),
-  }),
-  v.object({
-    kind: v.literal("status"),
-    runtime: runtimeRequestValidator,
-    writer: v.string(),
-    field: v.string(),
-    record: v.optional(v.number()),
-  }),
-  v.object({ kind: v.literal("markers"), runtime: runtimeRequestValidator, writer: v.string() }),
-  /** {@link Members} */
-  v.object({ kind: v.literal("directory") }),
-);
+const pullRequestValidator = () =>
+  v.union(
+    v.object({
+      kind: v.literal("identity"),
+      contractIds: v.array(v.string()),
+      answered: v.optional(v.object({ writer: v.bytes(), through: v.number() })),
+    }),
+    v.object({
+      kind: v.literal("resolve"),
+      runtime: runtimeRequestValidator(),
+      rows: v.array(v.object({ table: v.string(), lineage: v.string() })),
+    }),
+    v.object({
+      kind: v.literal("owed"),
+      rows: v.array(v.object({ field: v.string(), replica: v.string(), counter: v.number() })),
+    }),
+    v.object({
+      kind: v.literal("unlogged"),
+      rows: v.array(v.object({ field: v.string(), writer: v.string(), counter: v.number() })),
+    }),
+    rowsRequestValidator(),
+    openValidator(),
+    rerunValidator(),
+    v.object({
+      kind: v.literal("chunks"),
+      runtime: runtimeRequestValidator(),
+      ...placeArgs(),
+      writer: v.string(),
+      version: v.optional(versionValidator()),
+      cap: v.optional(v.string()),
+      upTo: v.optional(v.int64()),
+    }),
+    v.object({
+      kind: v.literal("status"),
+      runtime: runtimeRequestValidator(),
+      writer: v.string(),
+      field: v.string(),
+      record: v.optional(v.number()),
+    }),
+    v.object({
+      kind: v.literal("markers"),
+      runtime: runtimeRequestValidator(),
+      writer: v.string(),
+    }),
+    /** {@link Members} */
+    v.object({ kind: v.literal("directory") }),
+  );
 
-const rowVersionValidator = v.object({
-  version: v.optional(versionValidator),
-  digest: v.string(),
-});
+const rowVersionValidator = () =>
+  v.object({
+    version: v.optional(versionValidator()),
+    digest: v.string(),
+  });
 
 /**
  * What `embedded:pull` answers; an identity read answers `resetting` ({@link ResetIdentity}), the
  * state's epoch ({@link Epoch}), and the user the identity's Convex Auth session belongs to
  * ({@link PrincipalRule}).
  */
-const pullReturnsValidator = v.union(
-  v.object({
-    identity: v.any(),
-    identityKey: v.string().optional(),
-    userId: v.string().optional(),
-    contractId: v.literal(CURRENT_WIRE_CONTRACT_ID),
-    /**
-     * The component's state is another contract's, or being reset to this one, or holds no secret
-     * yet, `stalled` once the reset's slice ended without scheduling the next.
-     */
-    resetting: v.optional(v.union(v.literal(true), v.literal("stalled"))),
-    /**
-     * The component state's epoch, `first` while no reset began one; `null` before its first stamp
-     * and while a reset runs.
-     */
-    epoch: v.union(v.object({ id: v.string(), first: v.boolean() }), v.null()),
-    diverged: v.optional(v.literal(true)),
-    deployment: v.object({
-      name: v.string(),
-      region: v.union(v.string(), v.null()),
-      class: v.string(),
-    }),
-  }),
-  v.object({ named: v.array(v.union(v.string(), v.null())) }),
-  /** {@link Members}: the caller's principal, signed out none, and its devices' rows alone. */
-  v.object({
-    principal: v.union(v.string(), v.null()),
-    directory: v.array(listedValidator),
-    relays: v.array(v.string()),
-  }),
-  v.object({ owed: v.array(v.number()), wedged: v.optional(v.string()) }),
-  v.object({ unlogged: v.array(v.number()) }),
-  rowsAnsweredValidator,
-  readValidator,
-  v.object({ kind: v.literal("unstarted"), row: rowVersionValidator }),
-  startedValidator,
-  v.object({
-    status: v.union(v.null(), v.object({ counter: v.number(), through: v.optional(v.number()) })),
-    ready: v.optional(v.number()),
-    index: v.optional(v.number()),
-  }),
-  v.object({
-    markers: v.array(
-      v.object({
-        id: v.string(),
-        field: v.string(),
-        flipped: v.array(v.object({ counter: v.number(), code: v.string() })),
+const pullReturnsValidator = () =>
+  v.union(
+    v.object({
+      identity: v.any(),
+      identityKey: v.string().optional(),
+      userId: v.string().optional(),
+      contractId: v.literal(CURRENT_WIRE_CONTRACT_ID),
+      /**
+       * The component's state is another contract's, or being reset to this one, or holds no secret
+       * yet, `stalled` once the reset's slice ended without scheduling the next.
+       */
+      resetting: v.optional(v.union(v.literal(true), v.literal("stalled"))),
+      /**
+       * The component state's epoch, `first` while no reset began one; `null` before its first stamp
+       * and while a reset runs.
+       */
+      epoch: v.union(v.object({ id: v.string(), first: v.boolean() }), v.null()),
+      diverged: v.optional(v.literal(true)),
+      deployment: v.object({
+        name: v.string(),
+        region: v.union(v.string(), v.null()),
+        class: v.string(),
       }),
-    ),
-  }),
-);
+    }),
+    v.object({ named: v.array(v.union(v.string(), v.null())) }),
+    /** {@link Members}: the caller's principal, signed out none, and its devices' rows alone. */
+    v.object({
+      principal: v.union(v.string(), v.null()),
+      directory: v.array(listedValidator()),
+      relays: v.array(v.string()),
+    }),
+    v.object({ owed: v.array(v.number()), wedged: v.optional(v.string()) }),
+    v.object({ unlogged: v.array(v.number()) }),
+    rowsAnsweredValidator(),
+    readValidator(),
+    v.object({ kind: v.literal("unstarted"), row: rowVersionValidator() }),
+    startedValidator(),
+    v.object({
+      status: v.union(v.null(), v.object({ counter: v.number(), through: v.optional(v.number()) })),
+      ready: v.optional(v.number()),
+      index: v.optional(v.number()),
+    }),
+    v.object({
+      markers: v.array(
+        v.object({
+          id: v.string(),
+          field: v.string(),
+          flipped: v.array(v.object({ counter: v.number(), code: v.string() })),
+        }),
+      ),
+    }),
+  );
 
 export class Pull {
   readonly query: RegisteredQuery<
     "public",
-    { request: Infer<typeof pullRequestValidator> },
-    Infer<typeof pullReturnsValidator>
+    { request: Infer<ReturnType<typeof pullRequestValidator>> },
+    Infer<ReturnType<typeof pullReturnsValidator>>
   >;
 
   readonly #page: Page;
@@ -164,8 +171,12 @@ export class Pull {
   constructor(private readonly installation: Installation) {
     this.#page = new Page(installation);
     this.query = queryGeneric({
-      args: { request: pullRequestValidator },
-      returns: pullReturnsValidator,
+      get args() {
+        return { request: pullRequestValidator() };
+      },
+      get returns() {
+        return pullReturnsValidator();
+      },
       handler: async (ctx, { request }) => await this.read(ctx, request),
     });
   }
@@ -173,8 +184,8 @@ export class Pull {
   /** {@link Refused} */
   private async read(
     ctx: GenericQueryCtx<GenericDataModel>,
-    args: Infer<typeof pullRequestValidator>,
-  ): Promise<Infer<typeof pullReturnsValidator>> {
+    args: Infer<ReturnType<typeof pullRequestValidator>>,
+  ): Promise<Infer<ReturnType<typeof pullReturnsValidator>>> {
     const { component } = this.installation;
     if (args.kind === "identity") {
       const contractId = selectWireContractId(args.contractIds);
@@ -263,8 +274,8 @@ export class Pull {
   /** A held field's chunks, refused by capability first, with the row's version pair. */
   private async chunks(
     ctx: GenericQueryCtx<GenericDataModel>,
-    args: Extract<Infer<typeof pullRequestValidator>, { kind: "chunks" }>,
-  ): Promise<Infer<typeof pullReturnsValidator>> {
+    args: Extract<Infer<ReturnType<typeof pullRequestValidator>>, { kind: "chunks" }>,
+  ): Promise<Infer<ReturnType<typeof pullReturnsValidator>>> {
     const { table, rowId, name, field } = args;
     const kind = HeldKind.decode(this.installation.kinds.get(table)?.get(name));
     if (kind === undefined)

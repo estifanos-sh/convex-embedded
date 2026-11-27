@@ -31,58 +31,67 @@ import type {
 } from "../../../../docs/spec/sync/keys.yaml";
 
 /** One (member, recipient) a generation is wrapped to, as a `Key`'s members commitment covers it. */
-export const recipientValidator = v.object({
-  kind: v.union(
-    v.literal("device"),
-    v.literal("link"),
-    v.literal("recovery"),
-    v.literal("account"),
-  ),
-  member: v.string(),
-  recipient: v.bytes(),
-});
+export const recipientValidator = () =>
+  v.object({
+    kind: v.union(
+      v.literal("device"),
+      v.literal("link"),
+      v.literal("recovery"),
+      v.literal("account"),
+    ),
+    member: v.string(),
+    recipient: v.bytes(),
+  });
 
 /** A wrap of a generation to one member, `filed` when its `Key` files that member's recipient. */
-export const wrapValidator = v.object({
-  key: v.string(),
-  ...recipientValidator.fields,
-  bytes: v.bytes(),
-  filed: v.optional(v.literal(true)),
-});
-export const senderValidator = v.object({ key: v.string(), sender: v.string(), bytes: v.bytes() });
+export const wrapValidator = () =>
+  v.object({
+    key: v.string(),
+    ...recipientValidator().fields,
+    bytes: v.bytes(),
+    filed: v.optional(v.literal(true)),
+  });
+export const senderValidator = () =>
+  v.object({ key: v.string(), sender: v.string(), bytes: v.bytes() });
 /**
  * A page of an audience generation's staging ({@link Staging}): its id, the device staging it,
  * and the signed `Remove`s its `Key` follows, staged in the order the log takes them.
  */
-export const stageValidator = v.object({
-  key: v.string(),
-  device: v.string(),
-  entries: v.array(v.bytes()),
-});
+export const stageValidator = () =>
+  v.object({
+    key: v.string(),
+    device: v.string(),
+    entries: v.array(v.bytes()),
+  });
 /** What a device appends in one call. */
-export const appendedValidator = v.object({
-  root: v.optional(v.string()),
-  entries: v.array(v.bytes()),
-  wraps: v.array(wrapValidator),
-  senders: v.array(senderValidator),
-  stage: v.optional(stageValidator),
-});
-export const appendValidator = v.object({ principal: v.string(), ...appendedValidator.fields });
-export const headValidator = v.object({ root: v.string(), head: v.string(), length: v.number() });
-export const entryValidator = v.object({ at: v.number(), bytes: v.bytes() });
+export const appendedValidator = () =>
+  v.object({
+    root: v.optional(v.string()),
+    entries: v.array(v.bytes()),
+    wraps: v.array(wrapValidator()),
+    senders: v.array(senderValidator()),
+    stage: v.optional(stageValidator()),
+  });
+export const appendValidator = () =>
+  v.object({ principal: v.string(), ...appendedValidator().fields });
+export const headValidator = () =>
+  v.object({ root: v.string(), head: v.string(), length: v.number() });
+export const entryValidator = () => v.object({ at: v.number(), bytes: v.bytes() });
 /** A read of a keyring's entries: its length, the entries read, and the root succeeding it. */
-export const entriesValidator = v.object({
-  length: v.number(),
-  entries: v.array(entryValidator),
-  successor: v.optional(v.string()),
-});
+export const entriesValidator = () =>
+  v.object({
+    length: v.number(),
+    entries: v.array(entryValidator()),
+    successor: v.optional(v.string()),
+  });
 /** A page of a generation's recipients from the member `after`, and whether it ends them. */
-export const recipientsValidator = v.object({
-  recipients: v.array(recipientValidator),
-  done: v.boolean(),
-});
+export const recipientsValidator = () =>
+  v.object({
+    recipients: v.array(recipientValidator()),
+    done: v.boolean(),
+  });
 
-type Append = Infer<typeof appendValidator>;
+type Append = Infer<ReturnType<typeof appendValidator>>;
 type Head = Doc<"keyrings">;
 /**
  * What one append wrote or read that its later checks would read again: each member its entries
@@ -133,7 +142,7 @@ export class Keyrings {
    * none. An audience's generation lands only through its staging ({@link Staging}), and each
    * member a call touches costs one point read, whatever the audience's size ({@link Paged}).
    */
-  async append(ctx: MutationCtx, call: Append): Promise<Infer<typeof headValidator>> {
+  async append(ctx: MutationCtx, call: Append): Promise<Infer<ReturnType<typeof headValidator>>> {
     if (call.stage !== undefined && call.stage.entries.length > 0 && call.entries.length > 0)
       throw refused("a staged run beside entries its call appends");
     const entries = call.entries.map((bytes) => Keyrings.#entry(bytes));
@@ -344,7 +353,7 @@ export class Keyrings {
   async #stage(
     head: Head,
     call: Append,
-    stage: Infer<typeof stageValidator>,
+    stage: Infer<ReturnType<typeof stageValidator>>,
     held: { known: Known; joined: Joined; named: Named; staged: Staged },
   ): Promise<void> {
     const device = Hex.decode(stage.device);
@@ -416,10 +425,10 @@ export class Keyrings {
   async #present(
     head: Head,
     key: string | undefined,
-    wraps: Array<Infer<typeof wrapValidator>>,
+    wraps: Array<Infer<ReturnType<typeof wrapValidator>>>,
     known: Known,
     joined: Joined,
-  ): Promise<Array<Infer<typeof wrapValidator>>> {
+  ): Promise<Array<Infer<ReturnType<typeof wrapValidator>>>> {
     const present = [];
     for (const wrap of wraps) {
       if (wrap.key !== key) {
@@ -443,10 +452,10 @@ export class Keyrings {
     from: number,
     count: number,
     via: string | undefined,
-  ): Promise<Infer<typeof entriesValidator>> {
+  ): Promise<Infer<ReturnType<typeof entriesValidator>>> {
     const head = await this.#reader(principal, root, via);
     const named = new Named(this.ctx, head._id, false);
-    const rows: Array<Infer<typeof entryValidator>> = [];
+    const rows: Array<Infer<ReturnType<typeof entryValidator>>> = [];
     for await (const row of this.ctx.db
       .query("entries")
       .withIndex("by_keyring_and_at", (q) =>
@@ -472,7 +481,7 @@ export class Keyrings {
     key: string,
     after: string,
     count: number,
-  ): Promise<Infer<typeof recipientsValidator>> {
+  ): Promise<Infer<ReturnType<typeof recipientsValidator>>> {
     const head = await this.#member(principal, root);
     const logged = await this.ctx.db
       .query("entries")
@@ -811,7 +820,7 @@ export class Keyrings {
     ctx: MutationCtx,
     head: Head,
     key: string | undefined,
-    wrap: Infer<typeof wrapValidator>,
+    wrap: Infer<ReturnType<typeof wrapValidator>>,
     known: Known,
   ): Promise<void> {
     if (wrap.key !== key) throw refused(`a wrap of a generation not the newest of ${head.root}`);
@@ -836,7 +845,7 @@ export class Keyrings {
   async #sender(
     ctx: MutationCtx,
     keyring: Id<"keyrings">,
-    sender: Infer<typeof senderValidator>,
+    sender: Infer<ReturnType<typeof senderValidator>>,
   ): Promise<void> {
     Keyrings.#decoded(sender.bytes, readSender, "a sender record");
     const generation = await ctx.db

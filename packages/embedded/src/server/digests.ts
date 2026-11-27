@@ -8,7 +8,7 @@ import type { changeValidator } from "../component/model";
 import type { Installation } from "./installation";
 import type { Answered } from "../../../../docs/spec/sync/push.yaml";
 
-export type Change = Infer<typeof changeValidator>;
+export type Change = Infer<ReturnType<typeof changeValidator>>;
 
 /**
  * {@link Answered}: the digest a record's device sent of each row it wrote, by its place, and the

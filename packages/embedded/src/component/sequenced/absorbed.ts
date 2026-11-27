@@ -11,23 +11,24 @@ import { View } from "./view";
 import type { Absorbed as AbsorbedLaw, Asked } from "../../../../../docs/spec/fields/log.yaml";
 import type { Unwritten } from "../../../../../docs/spec/fields/kinds.yaml";
 
-export const absorbedValidator = v.object({
-  slot: v.string(),
-  after: v.bytes(),
-  through: v.bytes(),
-  body: v.string(),
-  origins: v.array(
-    v.object({
-      first: v.string(),
-      left: v.optional(v.string()),
-      right: v.optional(v.string()),
-      ts: v.int64(),
-      seq: v.number(),
-    }),
-  ),
-  units: v.array(v.object({ row: v.bytes(), index: v.number(), ts: v.int64(), seq: v.number() })),
-});
-export type Absorbing = Infer<typeof absorbedValidator>;
+export const absorbedValidator = () =>
+  v.object({
+    slot: v.string(),
+    after: v.bytes(),
+    through: v.bytes(),
+    body: v.string(),
+    origins: v.array(
+      v.object({
+        first: v.string(),
+        left: v.optional(v.string()),
+        right: v.optional(v.string()),
+        ts: v.int64(),
+        seq: v.number(),
+      }),
+    ),
+    units: v.array(v.object({ row: v.bytes(), index: v.number(), ts: v.int64(), seq: v.number() })),
+  });
+export type Absorbing = Infer<ReturnType<typeof absorbedValidator>>;
 
 export interface Seated {
   readonly run: Run;

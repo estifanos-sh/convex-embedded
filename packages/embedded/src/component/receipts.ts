@@ -8,8 +8,12 @@ import type { Resend } from "../../../../docs/spec/mutations/admission.yaml";
 
 /** {@link Resend} */
 export const through = query({
-  args: { writer: v.bytes() },
-  returns: v.number(),
+  get args() {
+    return { writer: v.bytes() };
+  },
+  get returns() {
+    return v.number();
+  },
   handler: async (ctx, { writer }) =>
     (await Replicas.row(ctx.db, new Writer(Bytes.of(writer)).hex))?.readyThrough ?? -1,
 });

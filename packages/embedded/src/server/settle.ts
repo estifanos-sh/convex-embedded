@@ -53,45 +53,46 @@ import type { Stale } from "../../../../docs/spec/runtime/meta.yaml";
 
 type Ctx = GenericMutationCtx<GenericDataModel>;
 
-const settleArgs = {
+const settleArgs = () => ({
   ref: v.string(),
   term: v.optional(v.number()),
   limit: v.optional(v.number()),
   failure: v.optional(v.string()),
   entered: v.optional(v.literal(true)),
-};
-const foldArgs = {
+});
+const foldArgs = () => ({
   ref: v.string(),
   term: v.optional(v.number()),
   limit: v.optional(v.number()),
   entered: v.optional(v.literal(true)),
-};
-const foldReturns = v.union(
-  v.object({ kind: v.literal("exit") }),
-  v.object({ kind: v.literal("flipped"), flipped: v.boolean(), term: v.number() }),
-  v.object({
-    kind: v.literal("folded"),
-    more: v.boolean(),
-    term: v.number(),
-    digest: v.optional(v.string()),
-  }),
-);
-type Folded = Infer<typeof foldReturns>;
-const drivingArgs = {
+});
+const foldReturns = () =>
+  v.union(
+    v.object({ kind: v.literal("exit") }),
+    v.object({ kind: v.literal("flipped"), flipped: v.boolean(), term: v.number() }),
+    v.object({
+      kind: v.literal("folded"),
+      more: v.boolean(),
+      term: v.number(),
+      digest: v.optional(v.string()),
+    }),
+  );
+type Folded = Infer<ReturnType<typeof foldReturns>>;
+const drivingArgs = () => ({
   ref: v.string(),
   at: v.int64(),
   job: v.optional(v.string()),
   term: v.optional(v.number()),
   entered: v.optional(v.literal(true)),
   flip: v.optional(v.literal(true)),
-};
+});
 type Driving = {
   exit: boolean;
   owner?: { table: string; rowId: string; name: string };
   row?: GenericDocument;
 };
-type Asking = ObjectType<typeof drivingArgs>;
-type Asked = ObjectType<typeof foldArgs>;
+type Asking = ObjectType<ReturnType<typeof drivingArgs>>;
+type Asked = ObjectType<ReturnType<typeof foldArgs>>;
 
 const MODULE = `${Transport.MODULE}/_settle`;
 /** {@link Wedged} */
@@ -118,7 +119,9 @@ export class Settle {
     { rows: { table: string; id: string }[] },
     Promise<{ rows: (GenericDocument | null)[]; at: bigint }>
   > = internalQueryGeneric({
-    args: { rows: v.array(v.object({ table: v.string(), id: v.string() })) },
+    get args() {
+      return { rows: v.array(v.object({ table: v.string(), id: v.string() })) };
+    },
     handler: async (ctx: GenericQueryCtx<GenericDataModel>, { rows }) => ({
       rows: await Promise.all(
         rows.map(async ({ table, id }) => {
@@ -171,7 +174,9 @@ export class Settle {
     const installation = new Installation({ component, schema: new Serialized(analysis) });
     this.folds = new Folds(installation);
     this.driving = internalQueryGeneric({
-      args: drivingArgs,
+      get args() {
+        return drivingArgs();
+      },
       handler: async (
         ctx: GenericQueryCtx<GenericDataModel>,
         { ref, at, job: self, term, entered, flip },
@@ -205,8 +210,12 @@ export class Settle {
       },
     });
     this.fold = internalMutationGeneric({
-      args: foldArgs,
-      returns: foldReturns,
+      get args() {
+        return foldArgs();
+      },
+      get returns() {
+        return foldReturns();
+      },
       handler: async (ctx: Ctx, { ref, term: asked, limit, entered }): Promise<Folded> => {
         const job = (await ctx.meta.getRequestMetadata()).scheduledFunctionId;
         if (job === null) throw hostedError("EMBEDDED_INVARIANT", "a settle runs only as a job");
@@ -293,8 +302,12 @@ export class Settle {
       },
     });
     this.run = internalMutationGeneric({
-      args: settleArgs,
-      returns: v.null(),
+      get args() {
+        return settleArgs();
+      },
+      get returns() {
+        return v.null();
+      },
       handler: async (ctx: Ctx, { ref, term, limit, failure, entered }) => {
         const again = async (
           next: number | undefined,

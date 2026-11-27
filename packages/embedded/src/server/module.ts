@@ -1,3 +1,4 @@
+import type { SerializedAnalysis } from "../schema/analysis";
 import type { EmbeddedSchema, ReachedDataModel, ReplicatedDataModel } from "../schema/define";
 import type { EmbeddedComponent } from "./define";
 import { Deployment } from "./deployment";
@@ -44,12 +45,12 @@ export type MutationCtxOf<Schema extends EmbeddedSchema> = EmbeddedMutationCtx<
 
 /**
  * What a module's generated builders pass: the component `defineEmbedded` takes, its schema's
- * analysis as the JSON `_embedded/schema.ts` exports, and the functions the module's handlers can
+ * analysis as `_embedded/schema.ts` exports it, and the functions the module's handlers can
  * reach, by module and name.
  */
 export type ModuleOptions = {
   component: EmbeddedComponent;
-  analysis: string;
+  analysis: SerializedAnalysis;
   manifest?: Readonly<Record<string, Readonly<Record<string, Placed>>>>;
 };
 

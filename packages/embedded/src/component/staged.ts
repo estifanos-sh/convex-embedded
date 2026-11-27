@@ -9,16 +9,17 @@ import type { Named } from "./named";
 import type { Doc, MutationCtx } from "./server";
 import type { Paged, Sealer, Staged as Rule } from "../../../../docs/spec/sync/keys.yaml";
 
-export const stagingStateValidator = v.union(
-  v.literal("live"),
-  v.literal("keyed"),
-  v.literal("superseded"),
-  v.literal("reaped"),
-  v.literal("tainted"),
-);
+export const stagingStateValidator = () =>
+  v.union(
+    v.literal("live"),
+    v.literal("keyed"),
+    v.literal("superseded"),
+    v.literal("reaped"),
+    v.literal("tainted"),
+  );
 
 type Staging = Doc<"stagings">;
-type Wrap = Infer<typeof wrapValidator>;
+type Wrap = Infer<ReturnType<typeof wrapValidator>>;
 /** A signed entry as one call carries it, beside its digest. */
 export type Signed = { entry: Entry; bytes: ArrayBuffer; digest: string };
 

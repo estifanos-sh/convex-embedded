@@ -9,20 +9,21 @@ import type { Id, MutationCtx } from "./server";
 const RUN = Reference.encode<typeof internal.steps.pass>("steps:pass");
 
 /** The work a pass does: the rows a run dropped, with where its next step resumes. */
-export const workValidator = v.object({
-  pass: v.literal("collect"),
-  rows: v.array(v.object({ table: v.string(), rowId: v.string(), fields: v.array(v.string()) })),
-  resume: v.optional(
-    v.object({
-      row: v.number(),
-      field: v.number(),
-      range: v.number(),
-      after: v.optional(v.any()),
-    }),
-  ),
-});
+export const workValidator = () =>
+  v.object({
+    pass: v.literal("collect"),
+    rows: v.array(v.object({ table: v.string(), rowId: v.string(), fields: v.array(v.string()) })),
+    resume: v.optional(
+      v.object({
+        row: v.number(),
+        field: v.number(),
+        range: v.number(),
+        after: v.optional(v.any()),
+      }),
+    ),
+  });
 
-export type Work = Infer<typeof workValidator>;
+export type Work = Infer<ReturnType<typeof workValidator>>;
 
 /**
  * A component pass: one bounded step a mutation, rescheduling itself until its work is done. Its

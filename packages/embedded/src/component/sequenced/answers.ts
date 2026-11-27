@@ -12,127 +12,138 @@ import type { Carried as CarriedLaw } from "../../../../../docs/spec/fields/merg
 import type { Diverged } from "../../../../../docs/spec/sync/drift.yaml";
 import type { Answered as AnsweredPush } from "../../../../../docs/spec/sync/push.yaml";
 
-export const settledValidator = v.union(
-  v.literal("merge"),
-  v.literal("head"),
-  v.literal("none"),
-  v.literal("rejected"),
-  v.literal("limitExceeded"),
-);
-export type Settled = Infer<typeof settledValidator>;
+export const settledValidator = () =>
+  v.union(
+    v.literal("merge"),
+    v.literal("head"),
+    v.literal("none"),
+    v.literal("rejected"),
+    v.literal("limitExceeded"),
+  );
+export type Settled = Infer<ReturnType<typeof settledValidator>>;
 
 /**
  * What an applied record's run did besides its collaborative fields, which its receipt keeps so a
  * resend is answered alike: the row each device insert took (by the device's ordinal), each
  * function it scheduled and upload URL it made, and the revision it made for each checkpoint.
  */
-export const effectsValidator = v.object({
-  inserts: v.array(v.object({ ordinal: v.number(), table: v.string(), id: v.string() })),
-  schedules: v.array(v.object({ ordinal: v.number(), id: v.string() })),
-  uploads: v.array(v.object({ ordinal: v.number(), url: v.string() })),
-  revisions: v.array(v.object({ ordinal: v.number(), revId: v.string() })),
-});
-export type Effects = Infer<typeof effectsValidator>;
+export const effectsValidator = () =>
+  v.object({
+    inserts: v.array(v.object({ ordinal: v.number(), table: v.string(), id: v.string() })),
+    schedules: v.array(v.object({ ordinal: v.number(), id: v.string() })),
+    uploads: v.array(v.object({ ordinal: v.number(), url: v.string() })),
+    revisions: v.array(v.object({ ordinal: v.number(), revId: v.string() })),
+  });
+export type Effects = Infer<ReturnType<typeof effectsValidator>>;
 
 /** {@link AnsweredPush}: a record's effects as its answer carries them, each empty list absent. */
-export const answeredEffectsValidator = v.object({
-  inserts: v.optional(effectsValidator.fields.inserts),
-  schedules: v.optional(effectsValidator.fields.schedules),
-  uploads: v.optional(effectsValidator.fields.uploads),
-  revisions: v.optional(effectsValidator.fields.revisions),
-});
-export type AnsweredEffects = Infer<typeof answeredEffectsValidator>;
+export const answeredEffectsValidator = () =>
+  v.object({
+    inserts: v.optional(effectsValidator().fields.inserts),
+    schedules: v.optional(effectsValidator().fields.schedules),
+    uploads: v.optional(effectsValidator().fields.uploads),
+    revisions: v.optional(effectsValidator().fields.revisions),
+  });
+export type AnsweredEffects = Infer<ReturnType<typeof answeredEffectsValidator>>;
 
 /**
  * The epoch of the deployment's state a device's store replicated, which every push that writes
  * names: `null` before any reset.
  */
-export const epochValidator = v.union(v.string(), v.null());
+export const epochValidator = () => v.union(v.string(), v.null());
 
-export const errorValidator = v.object({
-  code: v.union(v.literal("EMBEDDED_REJECTED"), v.literal("EMBEDDED_INADMISSIBLE")),
-  refusal: v.optional(v.literal("limitExceeded")),
-  reason: v.optional(v.string()),
-  data: v.optional(v.any()),
-});
-export type Refused = Infer<typeof errorValidator>;
+export const errorValidator = () =>
+  v.object({
+    code: v.union(v.literal("EMBEDDED_REJECTED"), v.literal("EMBEDDED_INADMISSIBLE")),
+    refusal: v.optional(v.literal("limitExceeded")),
+    reason: v.optional(v.string()),
+    data: v.optional(v.any()),
+  });
+export type Refused = Infer<ReturnType<typeof errorValidator>>;
 
 /** {@link AnsweredLaw} */
-export const committedValidator = v.object({ field: v.string(), row: v.optional(v.bytes()) });
-export type Committed = Infer<typeof committedValidator>;
+export const committedValidator = () => v.object({ field: v.string(), row: v.optional(v.bytes()) });
+export type Committed = Infer<ReturnType<typeof committedValidator>>;
 
 /** {@link AnsweredLaw}, {@link CarriedLaw} */
-export const fieldAnswerValidator = v.object({
-  ...committedValidator.fields,
-  carried: v.optional(v.array(v.bytes())),
-  spent: v.optional(v.array(v.object({ writer: v.bytes(), counter: v.number() }))),
-});
+export const fieldAnswerValidator = () =>
+  v.object({
+    ...committedValidator().fields,
+    carried: v.optional(v.array(v.bytes())),
+    spent: v.optional(v.array(v.object({ writer: v.bytes(), counter: v.number() }))),
+  });
 
 /** {@link Resend} */
 /** How a record's write of a field held as chunks stood: applied, replaced by the deployment's
  * correction, or refused with its code. A record's verdicts stand in its held fields' order,
  * which names each one's field (docs/spec/fields/merge.yaml, Verdicts). */
-export const heldAnswerValidator = v.object({
-  verdict: v.union(v.literal("applied"), v.literal("replaced"), v.literal("refused")),
-  correction: v.optional(v.bytes()),
-  code: v.optional(v.string()),
-});
-export type HeldAnswer = Infer<typeof heldAnswerValidator>;
+export const heldAnswerValidator = () =>
+  v.object({
+    verdict: v.union(v.literal("applied"), v.literal("replaced"), v.literal("refused")),
+    correction: v.optional(v.bytes()),
+    code: v.optional(v.string()),
+  });
+export type HeldAnswer = Infer<ReturnType<typeof heldAnswerValidator>>;
 
-export const receiptValidator = v.object({
-  counter: v.number(),
-  claim: v.string(),
-  seed: v.bytes(),
-  outcome: settledValidator,
-  effects: v.optional(effectsValidator),
-  error: v.optional(errorValidator),
-  fields: v.optional(v.array(committedValidator)),
-  /** {@link Resend} */
-  held: v.optional(v.array(heldAnswerValidator)),
-});
-export type Receipt = Infer<typeof receiptValidator>;
+export const receiptValidator = () =>
+  v.object({
+    counter: v.number(),
+    claim: v.string(),
+    seed: v.bytes(),
+    outcome: settledValidator(),
+    effects: v.optional(effectsValidator()),
+    error: v.optional(errorValidator()),
+    fields: v.optional(v.array(committedValidator())),
+    /** {@link Resend} */
+    held: v.optional(v.array(heldAnswerValidator())),
+  });
+export type Receipt = Infer<ReturnType<typeof receiptValidator>>;
 
 /** {@link Verdict}, {@link Bound} */
-export const answerValidator = v.object({
-  outcome: v.union(
-    settledValidator,
-    v.literal("reclaimed"),
-    v.literal("acked"),
-    v.literal("out-of-order"),
-    v.literal("clock"),
-    v.literal("unbound"),
-  ),
-  readyThrough: v.number(),
-  /** The deployment's handle on a settled record. */
-  handle: v.optional(v.string()),
-  clock: v.optional(v.number()),
-  stamp: v.optional(v.number()),
-  effects: v.optional(answeredEffectsValidator),
-  error: v.optional(errorValidator),
-  fields: v.optional(v.array(fieldAnswerValidator)),
-  held: v.optional(v.array(heldAnswerValidator)),
-});
-export type Answered = Infer<typeof answerValidator>;
+export const answerValidator = () =>
+  v.object({
+    outcome: v.union(
+      settledValidator(),
+      v.literal("reclaimed"),
+      v.literal("acked"),
+      v.literal("out-of-order"),
+      v.literal("clock"),
+      v.literal("unbound"),
+    ),
+    readyThrough: v.number(),
+    /** The deployment's handle on a settled record. */
+    handle: v.optional(v.string()),
+    clock: v.optional(v.number()),
+    stamp: v.optional(v.number()),
+    effects: v.optional(answeredEffectsValidator()),
+    error: v.optional(errorValidator()),
+    fields: v.optional(v.array(fieldAnswerValidator())),
+    held: v.optional(v.array(heldAnswerValidator())),
+  });
+export type Answered = Infer<ReturnType<typeof answerValidator>>;
 
 /** A refused record's answer, and whether its replica's admission row admitted it. */
-export const admittedValidator = v.object({ ...answerValidator.fields, admitted: v.boolean() });
+export const admittedValidator = () =>
+  v.object({ ...answerValidator().fields, admitted: v.boolean() });
 
-export const cursorValidator = v.object({ ts: v.int64(), seq: v.number() });
+export const cursorValidator = () => v.object({ ts: v.int64(), seq: v.number() });
 
 /** {@link Feed}, {@link Diverged}, {@link Reread} */
-export const feedValidator = v.object({
-  rows: v.array(v.object({ row: v.bytes(), refused: v.optional(v.literal(true)) })),
-  prefix: v.number(),
-  cursor: v.union(cursorValidator, v.null()),
-  more: v.boolean(),
-  named: v.array(namedValidator),
-  diverged: v.optional(v.literal(true)),
-  shown: v.optional(v.number()),
-});
+export const feedValidator = () =>
+  v.object({
+    rows: v.array(v.object({ row: v.bytes(), refused: v.optional(v.literal(true)) })),
+    prefix: v.number(),
+    cursor: v.union(cursorValidator(), v.null()),
+    more: v.boolean(),
+    named: v.array(namedValidator()),
+    diverged: v.optional(v.literal(true)),
+    shown: v.optional(v.number()),
+  });
 
 /** {@link Tail}: a followed field's tail, as a page's answer carries it. */
-export const tailedValidator = v.object({
-  field: v.string(),
-  ...feedValidator.fields,
-  upTo: v.int64(),
-});
+export const tailedValidator = () =>
+  v.object({
+    field: v.string(),
+    ...feedValidator().fields,
+    upTo: v.int64(),
+  });

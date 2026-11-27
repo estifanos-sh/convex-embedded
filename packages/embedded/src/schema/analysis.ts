@@ -9,9 +9,47 @@ import type {
   SealedFieldDef,
   TableDef,
 } from "../storage/types";
-import type { EmbeddedIndexPlacements, EmbeddedSchemaPlacements } from "./define";
+import type {
+  EmbeddedIndexPlacements,
+  EmbeddedSchemaAnalysis,
+  EmbeddedSchemaPlacements,
+} from "./define";
 import type { EmbeddedMergeMeta } from "./meta";
 import { decodeShape } from "./shape";
+import type { Analysis } from "../../../../docs/engineering/size.yaml";
+
+/**
+ * {@link Analysis}: a schema's analysis as `_embedded/schema.ts` holds it, the placements and each
+ * store table as JSON text apart, so a context parses only the parts it reads.
+ */
+export interface SerializedAnalysis {
+  readonly placements: string;
+  /** Each store table's JSON, by name. */
+  readonly tables: Readonly<Record<string, string>>;
+}
+
+export function encodeAnalysis(analysis: EmbeddedSchemaAnalysis): SerializedAnalysis {
+  return {
+    placements: JSON.stringify(analysis.placements),
+    tables: Object.fromEntries(
+      analysis.storeSchema.tables.map((table) => [table.name, JSON.stringify(table)]),
+    ),
+  };
+}
+
+export function decodeSerializedAnalysis(value: unknown): SerializedAnalysis | undefined {
+  const analysis = record(value);
+  const placements = text(analysis?.placements);
+  const tables = record(analysis?.tables);
+  if (placements === undefined || tables === undefined) return undefined;
+  const named: Record<string, string> = {};
+  for (const [name, table] of Object.entries(tables)) {
+    const held = text(table);
+    if (held === undefined) return undefined;
+    named[name] = held;
+  }
+  return { placements, tables: named };
+}
 
 /** The placements `_embedded/schema.ts` carries, read back from its JSON, or `undefined`. */
 export function decodePlacements(value: unknown): EmbeddedSchemaPlacements | undefined {

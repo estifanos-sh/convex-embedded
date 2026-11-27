@@ -6,12 +6,16 @@ import { query } from "./server";
 import type { Sealed } from "../../../../docs/spec/sync/pages.yaml";
 import type { Hosted, Refused } from "../../../../docs/spec/sync/reset.md";
 
-const keysValidator = v.object({ mac: v.bytes(), key: v.bytes(), caps: v.bytes() });
+const keysValidator = () => v.object({ mac: v.bytes(), key: v.bytes(), caps: v.bytes() });
 
 /** {@link Sealed}: the keys a hosted run seals its cursors under; it reads no stamp ({@link Hosted}). */
 export const span = query({
-  args: {},
-  returns: keysValidator,
+  get args() {
+    return {};
+  },
+  get returns() {
+    return keysValidator();
+  },
   handler: async (ctx) => {
     const keys = await Secret.span(ctx.db);
     if (keys === undefined) throw Stamp.unsealed();
@@ -24,8 +28,12 @@ export const span = query({
  * under, refused unless the state is current.
  */
 export const page = query({
-  args: {},
-  returns: keysValidator,
+  get args() {
+    return {};
+  },
+  get returns() {
+    return keysValidator();
+  },
   handler: async (ctx) => {
     await new Stamp(ctx.db).ensure();
     const keys = await Secret.span(ctx.db);

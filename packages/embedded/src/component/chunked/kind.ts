@@ -7,7 +7,7 @@ import { v } from "convex/values";
 import { EmbeddedInvalidArgumentError } from "../../lib/error";
 import type { Kind } from "../../sequence/schema";
 
-export const kindValidator = v.any();
+export const kindValidator = () => v.any();
 
 export function decodeKind(input: unknown): Kind | undefined {
   if (typeof input !== "object" || input === null || !("kind" in input)) return undefined;

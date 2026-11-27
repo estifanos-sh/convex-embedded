@@ -35,12 +35,13 @@ type Ctx = GenericMutationCtx<GenericDataModel>;
 type Reader = GenericQueryCtx<GenericDataModel>;
 
 /** {@link Snapshot} */
-export const readValidator = v.object({
-  databaseQueries: v.number(),
-  documentsRead: v.number(),
-  bytesRead: v.number(),
-});
-export type Read = Infer<typeof readValidator>;
+export const readValidator = () =>
+  v.object({
+    databaseQueries: v.number(),
+    documentsRead: v.number(),
+    bytesRead: v.number(),
+  });
+export type Read = Infer<ReturnType<typeof readValidator>>;
 
 /** {@link System}, {@link Room} */
 export interface Opened {

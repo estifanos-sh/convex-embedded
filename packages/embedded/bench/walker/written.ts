@@ -15,8 +15,8 @@ import { TableNumber } from "../../src/lib/table";
 import { Meter } from "../../src/component/meter";
 import { Computed } from "../../src/server/computed";
 import { Installation } from "../../src/server/installation";
+import { Declared } from "../../src/server/declared";
 import { Mutation } from "../../src/server/mutation";
-import { encodeValidator } from "../../src/schema/meta";
 import { Runs } from "../../src/server/runs";
 import type { RunRequest } from "../../src/server/batch";
 import { Touches } from "./touches";
@@ -42,9 +42,7 @@ export class WrittenCost {
         await ctx.db.patch("notes", held, { n });
         return null;
       },
-      undefined,
-      encodeValidator(v.object({ n: v.number() })),
-      {},
+      new Declared({ n: v.number() }, undefined),
     );
     const ctx = {
       db: {

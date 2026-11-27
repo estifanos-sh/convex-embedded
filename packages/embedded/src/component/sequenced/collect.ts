@@ -30,13 +30,14 @@ type Held = Doc<
 >;
 type Keyed = AsyncGenerator<{ doc: Held; key: { [name: string]: Value } }>;
 
-export const droppedValidator = v.object({
-  table: v.string(),
-  rowId: v.string(),
-  fields: v.array(v.string()),
-});
+export const droppedValidator = () =>
+  v.object({
+    table: v.string(),
+    rowId: v.string(),
+    fields: v.array(v.string()),
+  });
 
-export type Dropped = Infer<typeof droppedValidator>;
+export type Dropped = Infer<ReturnType<typeof droppedValidator>>;
 
 /** {@link Collected} */
 export class Collect {

@@ -10,31 +10,32 @@ import type { Inserted, Made } from "../../../../docs/spec/mutations/revisions.y
  * {@link Framed}: the nested calls of application mutations a device's run made something inside,
  * outermost first, each its caller's `index`-th call of `function`, below the run that holds it.
  */
-export const frameValidator = v.array(v.object({ function: v.string(), index: v.number() }));
-export type Frame = Infer<typeof frameValidator>;
+export const frameValidator = () => v.array(v.object({ function: v.string(), index: v.number() }));
+export type Frame = Infer<ReturnType<typeof frameValidator>>;
 
 /** One revision checkpoint a device's run made, in run order ({@link Seated}). */
-export const checkpointValidator = v.union(
-  v.object({
-    ordinal: v.number(),
-    frame: frameValidator,
-    operation: v.union(v.literal("create"), v.literal("retain")),
-    table: v.string(),
-    rowId: v.string(),
-    insert: v.optional(v.number()),
-  }),
-  // A restore of a refused write carries the revision its device restored: the deployment
-  // never holds a write it denied.
-  v.object({
-    ordinal: v.number(),
-    frame: frameValidator,
-    operation: v.literal("restore"),
-    table: v.string(),
-    rowId: v.string(),
-    revision: revisionValidator,
-  }),
-);
-export type Checkpoint = Infer<typeof checkpointValidator>;
+export const checkpointValidator = () =>
+  v.union(
+    v.object({
+      ordinal: v.number(),
+      frame: frameValidator(),
+      operation: v.union(v.literal("create"), v.literal("retain")),
+      table: v.string(),
+      rowId: v.string(),
+      insert: v.optional(v.number()),
+    }),
+    // A restore of a refused write carries the revision its device restored: the deployment
+    // never holds a write it denied.
+    v.object({
+      ordinal: v.number(),
+      frame: frameValidator(),
+      operation: v.literal("restore"),
+      table: v.string(),
+      rowId: v.string(),
+      revision: revisionValidator,
+    }),
+  );
+export type Checkpoint = Infer<ReturnType<typeof checkpointValidator>>;
 
 export type Sought = {
   operation: Checkpoint["operation"];
@@ -72,12 +73,13 @@ export class Pending {
 }
 
 /** A view of a record's field: whether it started, and the cuts that move its row's value. */
-export const viewedValidator = v.object({
-  field: v.string(),
-  started: v.boolean(),
-  cuts: v.array(cutValidator),
-  through: v.optional(v.array(cutValidator)),
-  below: v.boolean(),
-  chained: v.optional(v.literal(true)),
-});
-export type Viewed = Infer<typeof viewedValidator>;
+export const viewedValidator = () =>
+  v.object({
+    field: v.string(),
+    started: v.boolean(),
+    cuts: v.array(cutValidator()),
+    through: v.optional(v.array(cutValidator())),
+    below: v.boolean(),
+    chained: v.optional(v.literal(true)),
+  });
+export type Viewed = Infer<ReturnType<typeof viewedValidator>>;

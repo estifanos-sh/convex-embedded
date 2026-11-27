@@ -118,11 +118,21 @@ Analysis:
   rule: >-
     A module the bundler generates (`_embedded/<module>`, `_settle`) reads what its schema places
     where, and the device store's tables, from `_embedded/schema.ts`: the schema's analysis as the
-    JSON text the bundler writes, parsed at the first read, and imports `schema.ts` for its type
-    alone. A nested context would otherwise evaluate every validator the schema declares and place
-    every table, about a third of a transport's evaluation, and one that reads no placement parses
-    nothing. Convex's CLI deploys no module named `schema.ts`, so that file registers nothing;
+    JSON text the bundler writes, the placements and each store table apart, each parsed at its
+    first read, and imports `schema.ts` for its type alone. A nested context would otherwise
+    evaluate every validator the schema declares and place every table, about a third of a
+    transport's evaluation, and one that reads no placement parses nothing. Convex's CLI deploys no module named `schema.ts`, so that file registers nothing;
     `convex/embedded.ts` reads the schema it hands `defineEmbedded`.
+  from: [Deployment, principles.Cost]
+
+Validators:
+  rule: >-
+    Convex reads a function's validators only when it analyzes a module (`exportArgs`,
+    `exportReturns`), never while the function runs, so a context's load builds none of them: a
+    registration declares `args` and `returns` as getters, a module's validator is a function that
+    builds it, and what a registration derives from its validators (`Declared`) is built at its
+    first read. A nested context would otherwise build every validator of every module it imports,
+    about a third of its load.
   from: [Deployment, principles.Cost]
 
 Drift:

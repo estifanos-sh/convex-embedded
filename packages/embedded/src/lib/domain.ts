@@ -2,14 +2,13 @@
 /** Every registered hash domain, declared once (`src/contract/digest.ts`). */
 export class Domain {
   static readonly #TEXT = new TextEncoder();
-  readonly #bytes: Uint8Array;
+  #bytes: Uint8Array | undefined;
 
-  private constructor(spelling: string) {
-    this.#bytes = Domain.#TEXT.encode(spelling === "" ? "" : `${spelling}\0`);
-  }
+  private constructor(private readonly spelling: string) {}
 
-  /** What a hash under this domain writes first. */
+  /** What a hash under this domain writes first, encoded at its first read. */
   get bytes(): Uint8Array {
+    this.#bytes ??= Domain.#TEXT.encode(this.spelling === "" ? "" : `${this.spelling}\0`);
     return this.#bytes;
   }
 
@@ -162,14 +161,13 @@ export class Domain {
 
 export class Keyed {
   static readonly #TEXT = new TextEncoder();
-  readonly #bytes: Uint8Array;
+  #bytes: Uint8Array | undefined;
 
-  private constructor(spelling: string) {
-    this.#bytes = Keyed.#TEXT.encode(spelling === "" ? "" : `${spelling}\0`);
-  }
+  private constructor(private readonly spelling: string) {}
 
-  /** What a hash under this domain writes first. */
+  /** What a hash under this domain writes first, encoded at its first read. */
   get bytes(): Uint8Array {
+    this.#bytes ??= Keyed.#TEXT.encode(this.spelling === "" ? "" : `${this.spelling}\0`);
     return this.#bytes;
   }
 

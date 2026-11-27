@@ -62,11 +62,12 @@ export class Device implements Registrar {
     const args = asObjectValidator(definition.args ?? {});
     const sealed = args.kind === "object" ? new SealedArgs(args.fields) : undefined;
     const registered = base({
-      args: args.kind === "object" ? redactedFields(args.fields) : (definition.args ?? {}),
+      get args() {
+        return args.kind === "object" ? redactedFields(args.fields) : (definition.args ?? {});
+      },
       ...(definition.returns === undefined ? {} : { returns: definition.returns }),
       handler,
     });
-    const sealing = args.kind === "object" ? sealedArguments(args.fields) : {};
     const described = Object.assign(registered, {
       __embeddedHandler:
         sealed === undefined
@@ -76,10 +77,14 @@ export class Device implements Registrar {
               return handler(ctx, authored);
             },
       __embeddedPlacement: "replicated" as const,
-      __embeddedDeclared: args.kind === "object" ? declaredKinds(args.fields) : {},
     });
-    return Object.defineProperty(described, "__embeddedSealed", {
-      get: () => describedSealed(sealing),
+    return Object.defineProperties(described, {
+      __embeddedDeclared: {
+        get: () => (args.kind === "object" ? declaredKinds(args.fields) : {}),
+      },
+      __embeddedSealed: {
+        get: () => describedSealed(args.kind === "object" ? sealedArguments(args.fields) : {}),
+      },
     });
   }
 }

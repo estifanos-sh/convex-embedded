@@ -97,48 +97,50 @@ import type { Replay, Room } from "../../../../docs/spec/runtime/limits/transact
 
 const NOTHING = hashValue(Domain.PLAIN, null);
 
-const askValidator = v.object({
-  field: v.string(),
-  kind: v.any(),
-  after: v.bytes(),
-  tail: v.optional(tailValidator),
-  row: v.optional(v.bytes()),
-  at: v.optional(v.int64()),
-  holds: v.optional(
-    v.object({
-      digest: v.string(),
-      carried: v.optional(
-        v.object({ value: v.optional(v.any()), ids: v.optional(v.array(positionsValidator)) }),
-      ),
-    }),
-  ),
-});
+const askValidator = () =>
+  v.object({
+    field: v.string(),
+    kind: v.any(),
+    after: v.bytes(),
+    tail: v.optional(tailValidator()),
+    row: v.optional(v.bytes()),
+    at: v.optional(v.int64()),
+    holds: v.optional(
+      v.object({
+        digest: v.string(),
+        carried: v.optional(
+          v.object({ value: v.optional(v.any()), ids: v.optional(v.array(positionsValidator())) }),
+        ),
+      }),
+    ),
+  });
 
-const seenValidator = v.object({
-  tail: tailValidator,
-  started: v.boolean(),
-  cuts: v.array(cutValidator),
-  through: v.optional(v.array(cutValidator)),
-  full: v.boolean(),
-  digest: v.optional(v.string()),
-  unstated: v.boolean(),
-  lagged: v.boolean(),
-  below: v.boolean(),
-  rendered: v.optional(v.array(cutValidator)),
-  read: v.optional(readValidator),
-  adopted: v.optional(stepValidator),
-  differs: v.optional(v.literal(true)),
-  named: v.optional(v.array(namedValidator)),
-  handed: v.optional(tailValidator),
-  chained: v.optional(v.literal(true)),
-});
+const seenValidator = () =>
+  v.object({
+    tail: tailValidator(),
+    started: v.boolean(),
+    cuts: v.array(cutValidator()),
+    through: v.optional(v.array(cutValidator())),
+    full: v.boolean(),
+    digest: v.optional(v.string()),
+    unstated: v.boolean(),
+    lagged: v.boolean(),
+    below: v.boolean(),
+    rendered: v.optional(v.array(cutValidator())),
+    read: v.optional(readValidator()),
+    adopted: v.optional(stepValidator()),
+    differs: v.optional(v.literal(true)),
+    named: v.optional(v.array(namedValidator())),
+    handed: v.optional(tailValidator()),
+    chained: v.optional(v.literal(true)),
+  });
 
 export const viewed = async (
   ctx: Pick<QueryCtx, "db" | "meta">,
   entered: boolean,
-  { field, kind, after, tail, row, at, holds }: Infer<typeof askValidator>,
+  { field, kind, after, tail, row, at, holds }: Infer<ReturnType<typeof askValidator>>,
   inserting: ReadonlySet<string>,
-): Promise<Infer<typeof seenValidator>> => {
+): Promise<Infer<ReturnType<typeof seenValidator>>> => {
   const snapshot = ctx.meta.getSnapshotTs();
   const opened = await Field.open(ctx.db, field, kind, snapshot, Tail.decode(tail), entered);
   const differs = holds !== undefined && (opened.digest ?? NOTHING) !== holds.digest;
@@ -239,44 +241,48 @@ export const viewed = async (
 
 /** {@link Walk} */
 export const walk = query({
-  args: {
-    writer: v.bytes(),
-    at: v.int64(),
-    inserting: v.array(v.string()),
-    fields: v.array(
-      v.object({
-        field: v.string(),
-        kind: v.any(),
-        digest: v.string(),
-        tail: v.optional(tailValidator),
-      }),
-    ),
-    records: v.array(
-      v.object({
-        counter: v.number(),
-        clock: v.number(),
-        minted: v.number(),
-        seq: v.number(),
-        rows: v.array(v.object({ field: v.number(), row: v.bytes() })),
-      }),
-    ),
-  },
-  returns: v.object({
-    records: v.array(
-      v.array(
+  get args() {
+    return {
+      writer: v.bytes(),
+      at: v.int64(),
+      inserting: v.array(v.string()),
+      fields: v.array(
         v.object({
-          step: v.array(cutValidator),
-          own: v.array(cutValidator),
-          chained: v.boolean(),
-          rendered: v.optional(v.array(cutValidator)),
-          tail: v.optional(tailValidator),
-          named: v.optional(v.array(namedValidator)),
+          field: v.string(),
+          kind: v.any(),
+          digest: v.string(),
+          tail: v.optional(tailValidator()),
         }),
       ),
-    ),
-    read: readValidator,
-    ended: v.optional(v.string()),
-  }),
+      records: v.array(
+        v.object({
+          counter: v.number(),
+          clock: v.number(),
+          minted: v.number(),
+          seq: v.number(),
+          rows: v.array(v.object({ field: v.number(), row: v.bytes() })),
+        }),
+      ),
+    };
+  },
+  get returns() {
+    return v.object({
+      records: v.array(
+        v.array(
+          v.object({
+            step: v.array(cutValidator()),
+            own: v.array(cutValidator()),
+            chained: v.boolean(),
+            rendered: v.optional(v.array(cutValidator())),
+            tail: v.optional(tailValidator()),
+            named: v.optional(v.array(namedValidator())),
+          }),
+        ),
+      ),
+      read: readValidator(),
+      ended: v.optional(v.string()),
+    });
+  },
   handler: async (ctx, { writer, at, inserting, fields, records }) => {
     const snapshot = ctx.meta.getSnapshotTs();
     const author = new Writer(Bytes.of(writer));
@@ -464,14 +470,18 @@ export const walk = query({
 
 /** {@link Stated}, {@link Faithful}, {@link Adopted}, {@link Dead}, {@link Delta}, {@link Runs} */
 export const view = query({
-  args: {
-    entered: v.boolean(),
-    fields: v.array(askValidator),
-    inserting: v.array(v.string()),
+  get args() {
+    return {
+      entered: v.boolean(),
+      fields: v.array(askValidator()),
+      inserting: v.array(v.string()),
+    };
   },
-  returns: v.object({ fields: v.array(seenValidator), ended: v.optional(v.string()) }),
+  get returns() {
+    return v.object({ fields: v.array(seenValidator()), ended: v.optional(v.string()) });
+  },
   handler: async (ctx, { entered, fields, inserting }) => {
-    const seen: Infer<typeof seenValidator>[] = [];
+    const seen: Infer<ReturnType<typeof seenValidator>>[] = [];
     const own = new Set(inserting);
     let before = Meter.UNREAD;
     for (const ask of fields) {
@@ -495,28 +505,29 @@ export const view = query({
   },
 });
 
-const loggedAnswerValidator = v.object({
-  ...answerValidator.fields,
-  rendered: v.array(
-    v.object({
-      field: v.string(),
-      cuts: v.array(cutValidator),
-      log: v.string(),
-      passed: v.boolean(),
-      digest: v.optional(v.string()),
-    }),
-  ),
-  tails: v.array(v.object({ field: v.string(), tail: tailValidator })),
-  born: v.array(v.string()),
-});
+const loggedAnswerValidator = () =>
+  v.object({
+    ...answerValidator().fields,
+    rendered: v.array(
+      v.object({
+        field: v.string(),
+        cuts: v.array(cutValidator()),
+        log: v.string(),
+        passed: v.boolean(),
+        digest: v.optional(v.string()),
+      }),
+    ),
+    tails: v.array(v.object({ field: v.string(), tail: tailValidator() })),
+    born: v.array(v.string()),
+  });
 
 const logged = async (
   ctx: MutationCtx,
-  args: Infer<typeof pushedValidator>,
+  args: Infer<ReturnType<typeof pushedValidator>>,
   tails: Map<string, Tail>,
   { replicas, from, insertions }: { replicas: Replicas; from: number; insertions: Insertions },
   spent: Spent,
-): Promise<Infer<typeof loggedAnswerValidator>> => {
+): Promise<Infer<ReturnType<typeof loggedAnswerValidator>>> => {
   const counter = args.envelope.mutationId;
   if (replicas.answer() !== undefined) throw Replicas.unadmitted(counter);
   const dot = counter + 1;
@@ -678,37 +689,45 @@ const logged = async (
  * ({@link push}, {@link refuse}) stands on what it checked in the same transaction.
  */
 export const admit = mutation({
-  args: {
-    replicaId: v.string(),
-    identity: v.optional(v.string()),
-    root: v.string(),
-    epoch: epochValidator,
-    records: v.array(v.object({ counter: v.number(), seed: v.string() })),
+  get args() {
+    return {
+      replicaId: v.string(),
+      identity: v.optional(v.string()),
+      root: v.string(),
+      epoch: epochValidator(),
+      records: v.array(v.object({ counter: v.number(), seed: v.string() })),
+    };
   },
-  returns: v.object({ bound: v.boolean(), answers: v.array(answerValidator) }),
+  get returns() {
+    return v.object({ bound: v.boolean(), answers: v.array(answerValidator()) });
+  },
   handler: async (ctx, args) => await Replicas.admit(ctx, args),
 });
 
 /** {@link Admitted}, {@link Collected}, {@link Room} */
 export const refuse = mutation({
-  args: {
-    writer: v.bytes(),
-    identity: v.optional(v.string()),
-    root: v.string(),
-    envelope: envelopeValidator,
-    clock: v.number(),
-    minted: v.number(),
-    chain: v.optional(v.bytes()),
-    stamp: v.optional(v.number()),
-    low: v.optional(v.number()),
-    rows: v.array(v.bytes()),
-    acked: v.number(),
-    error: errorValidator,
-    epoch: epochValidator,
-    gone: v.array(droppedValidator),
-    held: v.optional(v.array(heldAnswerValidator)),
+  get args() {
+    return {
+      writer: v.bytes(),
+      identity: v.optional(v.string()),
+      root: v.string(),
+      envelope: envelopeValidator(),
+      clock: v.number(),
+      minted: v.number(),
+      chain: v.optional(v.bytes()),
+      stamp: v.optional(v.number()),
+      low: v.optional(v.number()),
+      rows: v.array(v.bytes()),
+      acked: v.number(),
+      error: errorValidator(),
+      epoch: epochValidator(),
+      gone: v.array(droppedValidator()),
+      held: v.optional(v.array(heldAnswerValidator())),
+    };
   },
-  returns: admittedValidator,
+  get returns() {
+    return admittedValidator();
+  },
   handler: async (ctx, { gone, held, ...args }) => {
     await new Collect(ctx).start(new Pass(ctx), gone);
     const admissions = new Admissions(ctx);
@@ -724,17 +743,21 @@ export const refuse = mutation({
 
 /** {@link Admitted}, {@link Fence}, {@link Delta}, {@link Runs} */
 export const push = mutation({
-  args: {
-    records: v.array(pushedValidator),
-    tails: tailsValidator,
-    marked: v.optional(v.boolean()),
+  get args() {
+    return {
+      records: v.array(pushedValidator()),
+      tails: tailsValidator(),
+      marked: v.optional(v.boolean()),
+    };
   },
-  returns: v.object({
-    records: v.array(loggedAnswerValidator),
-    spent: v.optional(v.record(v.string(), v.number())),
-  }),
+  get returns() {
+    return v.object({
+      records: v.array(loggedAnswerValidator()),
+      spent: v.optional(v.record(v.string(), v.number())),
+    });
+  },
   handler: async (ctx, { records, tails: handed, marked }) => {
-    const out: Infer<typeof loggedAnswerValidator>[] = [];
+    const out: Infer<ReturnType<typeof loggedAnswerValidator>>[] = [];
     const spent = new Spent(marked === true);
     const snapshot = ctx.meta.getSnapshotTs();
     const tails = await Writing.handed(ctx.db, snapshot, handed);
@@ -757,8 +780,12 @@ export const push = mutation({
 
 /** {@link Snapshot} */
 export const state = internalQuery({
-  args: { field: v.string() },
-  returns: v.bytes(),
+  get args() {
+    return { field: v.string() };
+  },
+  get returns() {
+    return v.bytes();
+  },
   handler: async (ctx, { field }) => {
     const root = await ctx.db
       .query("fieldRoots")
@@ -770,8 +797,12 @@ export const state = internalQuery({
 
 /** {@link Born} */
 export const born = mutation({
-  args: { fields: v.array(v.object({ field: v.string(), kind: v.any() })) },
-  returns: v.null(),
+  get args() {
+    return { fields: v.array(v.object({ field: v.string(), kind: v.any() })) };
+  },
+  get returns() {
+    return v.null();
+  },
   handler: async (ctx, { fields }) => {
     const snapshot = ctx.meta.getSnapshotTs();
     for (const { field, kind } of fields) {
@@ -783,39 +814,41 @@ export const born = mutation({
   },
 });
 
-const hostingValidator = v.object({
-  field: v.string(),
-  owner: ownerValidator,
-  kind: v.any(),
-  head: v.optional(v.any()),
-  headDigest: v.optional(v.string()),
-  written: v.optional(v.any()),
-  digest: v.string(),
-  held: v.optional(v.any()),
-  heads: v.optional(v.array(positionsValidator)),
-  ids: v.optional(v.array(positionsValidator)),
-});
+const hostingValidator = () =>
+  v.object({
+    field: v.string(),
+    owner: ownerValidator(),
+    kind: v.any(),
+    head: v.optional(v.any()),
+    headDigest: v.optional(v.string()),
+    written: v.optional(v.any()),
+    digest: v.string(),
+    held: v.optional(v.any()),
+    heads: v.optional(v.array(positionsValidator())),
+    ids: v.optional(v.array(positionsValidator())),
+  });
 
-const compiledValidator = v.object({
-  compiled: v.array(
-    v.object({
-      field: v.string(),
-      adopted: v.optional(stepValidator),
-      written: v.optional(stepValidator),
-      cuts: v.array(cutValidator),
-      named: v.optional(v.array(namedValidator)),
-      unstarted: v.optional(v.literal(true)),
-    }),
-  ),
-  at: v.int64(),
-});
+const compiledValidator = () =>
+  v.object({
+    compiled: v.array(
+      v.object({
+        field: v.string(),
+        adopted: v.optional(stepValidator()),
+        written: v.optional(stepValidator()),
+        cuts: v.array(cutValidator()),
+        named: v.optional(v.array(namedValidator())),
+        unstarted: v.optional(v.literal(true)),
+      }),
+    ),
+    at: v.int64(),
+  });
 
 const compiling = async (
   db: QueryCtx["db"],
   snapshot: bigint,
-  writes: readonly Infer<typeof hostingValidator>[],
+  writes: readonly Infer<ReturnType<typeof hostingValidator>>[],
   entered: boolean,
-): Promise<Infer<typeof compiledValidator>> => {
+): Promise<Infer<ReturnType<typeof compiledValidator>>> => {
   const compiled = [];
   for (const write of writes) {
     const step = await Writing.compile(db, snapshot, write, new Tail(), entered);
@@ -826,37 +859,46 @@ const compiling = async (
 
 /** {@link Hosted}, {@link Snapshot} */
 export const compile = internalQuery({
-  args: { writes: v.array(hostingValidator) },
-  returns: compiledValidator,
+  get args() {
+    return { writes: v.array(hostingValidator()) };
+  },
+  get returns() {
+    return compiledValidator();
+  },
   handler: async (ctx, { writes }) =>
     await compiling(ctx.db, ctx.meta.getSnapshotTs(), writes, false),
 });
 
-const hostedValidator = v.union(
-  v.null(),
-  v.object({
-    logged: v.array(
-      v.object({
-        field: v.string(),
-        log: v.string(),
-        digest: v.string(),
-        cuts: v.array(cutValidator),
-      }),
-    ),
-    named: v.array(namedValidator),
-    woken: v.array(v.string()),
-  }),
-);
+const hostedValidator = () =>
+  v.union(
+    v.null(),
+    v.object({
+      logged: v.array(
+        v.object({
+          field: v.string(),
+          log: v.string(),
+          digest: v.string(),
+          cuts: v.array(cutValidator()),
+        }),
+      ),
+      named: v.array(namedValidator()),
+      woken: v.array(v.string()),
+    }),
+  );
 
 /** {@link Hosted}, {@link Calls}, {@link Snapshot}, {@link Woken} */
 export const hosted = mutation({
-  args: { writes: v.array(hostingValidator), bump: v.array(rowValidator) },
-  returns: hostedValidator,
-  handler: async (ctx, { writes, bump }): Promise<Infer<typeof hostedValidator>> => {
+  get args() {
+    return { writes: v.array(hostingValidator()), bump: v.array(rowValidator()) };
+  },
+  get returns() {
+    return hostedValidator();
+  },
+  handler: async (ctx, { writes, bump }): Promise<Infer<ReturnType<typeof hostedValidator>>> => {
     if (!(await Stamp.stands(ctx))) return null;
     await Secret.open(ctx.db);
     const snapshot = ctx.meta.getSnapshotTs();
-    const stale: Infer<typeof compiledValidator> =
+    const stale: Infer<ReturnType<typeof compiledValidator>> =
       writes.length === 0
         ? { compiled: [], at: snapshot }
         : await ctx.runQuery(internal.fields.compile, { writes }, { useStaleSnapshot: true });
@@ -905,29 +947,33 @@ export const hosted = mutation({
 
 /** {@link Seeded}, {@link Capability} */
 export const seed = mutation({
-  args: {
-    identity: v.optional(v.string()),
-    writes: v.array(
-      v.object({
-        field: v.string(),
-        owner: ownerValidator,
-        cap: v.optional(v.string()),
-        upTo: v.optional(v.int64()),
-        named: v.string(),
-        proof: v.optional(
-          v.object({
-            kind: v.any(),
-            value: v.optional(v.any()),
-            heads: v.array(positionsValidator),
-            digest: v.string(),
-          }),
-        ),
-      }),
-    ),
+  get args() {
+    return {
+      identity: v.optional(v.string()),
+      writes: v.array(
+        v.object({
+          field: v.string(),
+          owner: ownerValidator(),
+          cap: v.optional(v.string()),
+          upTo: v.optional(v.int64()),
+          named: v.string(),
+          proof: v.optional(
+            v.object({
+              kind: v.any(),
+              value: v.optional(v.any()),
+              heads: v.array(positionsValidator()),
+              digest: v.string(),
+            }),
+          ),
+        }),
+      ),
+    };
   },
-  returns: v.array(
-    v.object({ field: v.string(), cap: v.string(), upTo: v.int64(), seeded: v.boolean() }),
-  ),
+  get returns() {
+    return v.array(
+      v.object({ field: v.string(), cap: v.string(), upTo: v.int64(), seeded: v.boolean() }),
+    );
+  },
   handler: async (ctx, { identity, writes }) => {
     await Stamp.admit(ctx);
     const minted = await Secret.find(ctx.db);
@@ -974,8 +1020,12 @@ export const seed = mutation({
 
 /** {@link Adopted} */
 export const digest = query({
-  args: { field: v.string() },
-  returns: v.union(v.string(), v.null()),
+  get args() {
+    return { field: v.string() };
+  },
+  get returns() {
+    return v.union(v.string(), v.null());
+  },
   handler: async (ctx, { field }) => {
     const held = await Field.open(ctx.db, field, { kind: "value" }, ctx.meta.getSnapshotTs());
     return held.rendered === null ? null : (held.digest ?? NOTHING);
@@ -984,10 +1034,14 @@ export const digest = query({
 
 /** {@link Adopted}, {@link Shown} */
 export const rendered = mutation({
-  args: {
-    writes: v.array(v.object({ log: v.string(), digest: v.string(), raises: v.boolean() })),
+  get args() {
+    return {
+      writes: v.array(v.object({ log: v.string(), digest: v.string(), raises: v.boolean() })),
+    };
   },
-  returns: v.null(),
+  get returns() {
+    return v.null();
+  },
   handler: async (ctx, { writes }) => {
     const writing = new Writing(ctx.db, ctx.meta.getSnapshotTs());
     for (const { log, digest, raises } of writes) {
@@ -1002,16 +1056,20 @@ export const rendered = mutation({
 
 /** {@link Control} */
 export const control = query({
-  args: { field: v.string() },
-  returns: v.union(
-    v.null(),
-    v.object({
-      owner: ownerValidator,
-      term: v.number(),
-      job: v.optional(v.string()),
-      failure: v.optional(v.string()),
-    }),
-  ),
+  get args() {
+    return { field: v.string() };
+  },
+  get returns() {
+    return v.union(
+      v.null(),
+      v.object({
+        owner: ownerValidator(),
+        term: v.number(),
+        job: v.optional(v.string()),
+        failure: v.optional(v.string()),
+      }),
+    );
+  },
   handler: async (ctx, { field }) => {
     const held = await ctx.db
       .query("fieldControl")
@@ -1030,18 +1088,22 @@ export const control = query({
 
 /** {@link Exit}, {@link Idle} */
 export const driving = query({
-  args: { field: v.string() },
-  returns: v.union(
-    v.null(),
-    v.object({
-      owner: ownerValidator,
-      term: v.number(),
-      job: v.optional(v.string()),
-      bound: v.optional(v.int64()),
-      stepping: v.boolean(),
-      next: v.optional(v.object({ ts: v.int64(), wake: v.optional(v.string()) })),
-    }),
-  ),
+  get args() {
+    return { field: v.string() };
+  },
+  get returns() {
+    return v.union(
+      v.null(),
+      v.object({
+        owner: ownerValidator(),
+        term: v.number(),
+        job: v.optional(v.string()),
+        bound: v.optional(v.int64()),
+        stepping: v.boolean(),
+        next: v.optional(v.object({ ts: v.int64(), wake: v.optional(v.string()) })),
+      }),
+    );
+  },
   handler: async (ctx, { field }) => {
     const [held, root] = await Promise.all([
       controlled(ctx, field),
@@ -1084,30 +1146,35 @@ const controlled = (ctx: { db: Parameters<typeof Field.open>[0] }, field: string
     .withIndex("by_field", (q) => q.eq("field", field))
     .unique();
 
-const foldedValidator = v.object({
-  cuts: v.array(cutValidator),
-  more: v.boolean(),
-  term: v.number(),
-  named: v.array(namedValidator),
-  adopted: v.optional(v.literal(true)),
-  shows: v.optional(v.literal(true)),
-});
+const foldedValidator = () =>
+  v.object({
+    cuts: v.array(cutValidator()),
+    more: v.boolean(),
+    term: v.number(),
+    named: v.array(namedValidator()),
+    adopted: v.optional(v.literal(true)),
+    shows: v.optional(v.literal(true)),
+  });
 
 /** {@link Slice}, {@link Split}, {@link Control}, {@link Idle}, {@link Adopted}, {@link Rendered} */
 export const fold = mutation({
-  args: {
-    field: v.string(),
-    kind: v.any(),
-    seen: v.string(),
-    job: v.optional(v.string()),
-    limit: v.optional(v.number()),
-    held: v.object({ value: v.optional(v.any()), heads: v.array(positionsValidator) }),
+  get args() {
+    return {
+      field: v.string(),
+      kind: v.any(),
+      seen: v.string(),
+      job: v.optional(v.string()),
+      limit: v.optional(v.number()),
+      held: v.object({ value: v.optional(v.any()), heads: v.array(positionsValidator()) }),
+    };
   },
-  returns: foldedValidator,
+  get returns() {
+    return foldedValidator();
+  },
   handler: async (
     ctx,
     { field, kind, seen, job, limit, held },
-  ): Promise<Infer<typeof foldedValidator>> => {
+  ): Promise<Infer<ReturnType<typeof foldedValidator>>> => {
     const [stamp, control] = await Promise.all([new Stamp(ctx.db).read(), controlled(ctx, field)]);
     if (stamp !== "current" || control === null)
       return { cuts: [], more: false, term: 0, named: [] };
@@ -1144,7 +1211,7 @@ const folding = async (
   held: Doc<"fieldControl">,
   upTo: bigint,
   limit: number | undefined,
-): Promise<Infer<typeof foldedValidator>> => {
+): Promise<Infer<ReturnType<typeof foldedValidator>>> => {
   const { field } = held;
   const answer = async (cuts: Cut[], more: boolean, term: number, shows?: true) => ({
     cuts,
@@ -1184,8 +1251,12 @@ const folding = async (
 
 /** {@link Control}, {@link Shown} */
 export const hand = mutation({
-  args: { field: v.string(), term: v.number(), job: v.string(), digest: v.optional(v.string()) },
-  returns: v.null(),
+  get args() {
+    return { field: v.string(), term: v.number(), job: v.string(), digest: v.optional(v.string()) };
+  },
+  get returns() {
+    return v.null();
+  },
   handler: async (ctx, { field, term, job, digest }) => {
     const held = await controlled(ctx, field);
     if (held !== null)
@@ -1198,8 +1269,12 @@ export const hand = mutation({
 
 /** {@link Unshown}, {@link Answered}, {@link Split} */
 export const flip = mutation({
-  args: { field: v.string(), kind: v.any(), term: v.number() },
-  returns: v.boolean(),
+  get args() {
+    return { field: v.string(), kind: v.any(), term: v.number() };
+  },
+  get returns() {
+    return v.boolean();
+  },
   handler: async (ctx, { field, kind, term }) => {
     if ((await controlled(ctx, field))?.term !== term) return false;
     const opened = await Field.open(ctx.db, field, kind, ctx.meta.getSnapshotTs());
@@ -1229,10 +1304,14 @@ export const flip = mutation({
 
 /** {@link Collected} */
 export const collect = mutation({
-  args: {
-    rows: v.bytes(),
+  get args() {
+    return {
+      rows: v.bytes(),
+    };
   },
-  returns: v.null(),
+  get returns() {
+    return v.null();
+  },
   handler: async (ctx, { rows }) => {
     const dropped = Rows.decode(rows);
     if (dropped === undefined)
@@ -1244,8 +1323,12 @@ export const collect = mutation({
 
 /** {@link Wedged} */
 export const wedge = mutation({
-  args: { field: v.string(), message: v.string() },
-  returns: v.null(),
+  get args() {
+    return { field: v.string(), message: v.string() };
+  },
+  get returns() {
+    return v.null();
+  },
   handler: async (ctx, { field, message }) => {
     const held = await controlled(ctx, field);
     if (held !== null)
@@ -1259,24 +1342,28 @@ export const wedge = mutation({
 
 /** {@link TailLaw}: the tails of the fields a page's run returned, bound by its snapshot or each field's `upTo`. */
 export const tails = query({
-  args: {
-    fields: v.array(
-      v.object({
-        field: v.string(),
-        cursor: v.union(cursorValidator, v.null()),
-        own: v.optional(v.string()),
-        upTo: v.optional(v.int64()),
-      }),
-    ),
-    room: v.object({ bytes: v.number(), documents: v.number(), ranges: v.number() }),
+  get args() {
+    return {
+      fields: v.array(
+        v.object({
+          field: v.string(),
+          cursor: v.union(cursorValidator(), v.null()),
+          own: v.optional(v.string()),
+          upTo: v.optional(v.int64()),
+        }),
+      ),
+      room: v.object({ bytes: v.number(), documents: v.number(), ranges: v.number() }),
+    };
   },
-  returns: v.array(tailedValidator),
+  get returns() {
+    return v.array(tailedValidator());
+  },
   handler: async (ctx, { fields, room }) => {
     const snapshot = ctx.meta.getSnapshotTs();
     const lineage = new Lineage(ctx.db);
     let left = Log.within(room);
     let stopped = false;
-    const out: Infer<typeof tailedValidator>[] = [];
+    const out: Infer<ReturnType<typeof tailedValidator>>[] = [];
     for (const { field, cursor, own, upTo: bound } of fields) {
       const upTo = bound !== undefined && bound < snapshot ? bound : snapshot;
       stopped ||= !Log.affords(left);
@@ -1306,8 +1393,12 @@ export const tails = query({
 
 /** {@link Carried} */
 export const lineages = query({
-  args: { rows: v.array(v.object({ table: v.string(), id: v.string() })) },
-  returns: v.array(v.string()),
+  get args() {
+    return { rows: v.array(v.object({ table: v.string(), id: v.string() })) };
+  },
+  get returns() {
+    return v.array(v.string());
+  },
   handler: async (ctx, { rows }) => await new Lineage(ctx.db).of(rows),
 });
 
@@ -1388,8 +1479,12 @@ const proving = async (
 };
 
 export const named = query({
-  args: { rows: v.array(v.object({ table: v.string(), lineage: v.string() })) },
-  returns: v.array(v.union(v.string(), v.null())),
+  get args() {
+    return { rows: v.array(v.object({ table: v.string(), lineage: v.string() })) };
+  },
+  get returns() {
+    return v.array(v.union(v.string(), v.null()));
+  },
   handler: async (ctx, { rows }) => await new Lineage(ctx.db).hosted(rows),
 });
 
@@ -1399,11 +1494,15 @@ export const named = query({
  * writer of another partition than `identity`'s answers nothing.
  */
 export const unlogged = query({
-  args: {
-    identity: v.optional(v.string()),
-    rows: v.array(v.object({ field: v.string(), writer: v.string(), counter: v.number() })),
+  get args() {
+    return {
+      identity: v.optional(v.string()),
+      rows: v.array(v.object({ field: v.string(), writer: v.string(), counter: v.number() })),
+    };
   },
-  returns: v.array(v.number()),
+  get returns() {
+    return v.array(v.number());
+  },
   handler: async (ctx, { identity, rows }) => {
     const spent: number[] = [];
     for (const [at, { field, writer, counter }] of rows.entries()) {
@@ -1423,21 +1522,25 @@ export const unlogged = query({
 
 /** {@link Owed}, {@link Wedged} */
 export const owed = query({
-  args: {
-    identity: v.optional(v.string()),
-    rows: v.array(v.object({ field: v.string(), replica: v.string(), counter: v.number() })),
+  get args() {
+    return {
+      identity: v.optional(v.string()),
+      rows: v.array(v.object({ field: v.string(), replica: v.string(), counter: v.number() })),
+    };
   },
-  returns: v.object({
-    owed: v.array(v.number()),
-    controls: v.array(
-      v.object({
-        field: v.string(),
-        table: v.string(),
-        name: v.string(),
-        failure: v.optional(v.string()),
-      }),
-    ),
-  }),
+  get returns() {
+    return v.object({
+      owed: v.array(v.number()),
+      controls: v.array(
+        v.object({
+          field: v.string(),
+          table: v.string(),
+          name: v.string(),
+          failure: v.optional(v.string()),
+        }),
+      ),
+    });
+  },
   handler: async (ctx, { identity, rows }) => {
     const showing = new Map<string, Showing>();
     const ours = new Map<string, boolean>();

@@ -12,14 +12,18 @@ import type { Sealed } from "../../../../docs/spec/sync/pages.yaml";
  * secret yet, which a `reset` makes ({@link Sealed}).
  */
 export const read = query({
-  args: {},
-  returns: v.union(
-    v.literal("current"),
-    v.literal("resetting"),
-    v.literal("stalled"),
-    v.literal("stale"),
-    v.literal("unsealed"),
-  ),
+  get args() {
+    return {};
+  },
+  get returns() {
+    return v.union(
+      v.literal("current"),
+      v.literal("resetting"),
+      v.literal("stalled"),
+      v.literal("stale"),
+      v.literal("unsealed"),
+    );
+  },
   handler: async (ctx) => {
     const standing = await new Stamp(ctx.db).read();
     if (standing === "current")
@@ -30,8 +34,12 @@ export const read = query({
 
 /** The state's epoch (`Stamp.epoch`), which an identity read answers beside the standing. */
 export const epoch = query({
-  args: {},
-  returns: v.union(v.object({ id: v.string(), first: v.boolean() }), v.null()),
+  get args() {
+    return {};
+  },
+  get returns() {
+    return v.union(v.object({ id: v.string(), first: v.boolean() }), v.null());
+  },
   handler: async (ctx) => await new Stamp(ctx.db).epoch(),
 });
 
@@ -41,8 +49,12 @@ export const epoch = query({
  * identity read answers `resetting` calls it, and waits for that read to answer again.
  */
 export const reset = mutation({
-  args: {},
-  returns: v.null(),
+  get args() {
+    return {};
+  },
+  get returns() {
+    return v.null();
+  },
   handler: async (ctx) => {
     await Stamp.begin(ctx);
     await Stamp.revive(ctx);
@@ -52,8 +64,12 @@ export const reset = mutation({
 
 /** {@link Rotated} */
 export const rotate = internalMutation({
-  args: {},
-  returns: v.null(),
+  get args() {
+    return {};
+  },
+  get returns() {
+    return v.null();
+  },
   handler: async (ctx) => {
     await Stamp.next(ctx);
     await Secret.rotate(ctx.db);

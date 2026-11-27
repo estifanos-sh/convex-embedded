@@ -10,8 +10,12 @@ import type { Retired } from "../../../../docs/spec/mutations/admission.yaml";
  * lists again and no member wants its device again; its own pushes stay its own.
  */
 export const retire = internalMutation({
-  args: { replica: v.string() },
-  returns: v.null(),
+  get args() {
+    return { replica: v.string() };
+  },
+  get returns() {
+    return v.null();
+  },
   handler: async (ctx, { replica }) => {
     const writer = Writer.replica(replica).hex;
     const listed = await ctx.db

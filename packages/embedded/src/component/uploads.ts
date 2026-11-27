@@ -12,21 +12,23 @@ const uploadKey = {
   localStorageId: v.string(),
 };
 
-export const reserveRequestValidator = v.object({
-  ...uploadKey,
-  sha256: v.string(),
-  size: v.number(),
-});
+export const reserveRequestValidator = () =>
+  v.object({
+    ...uploadKey,
+    sha256: v.string(),
+    size: v.number(),
+  });
 
-export const bindRequestValidator = v.object({
-  ...uploadKey,
-  storageId: v.string(),
-  sha256: v.string(),
-  size: v.number(),
-  creationTime: v.number(),
-});
+export const bindRequestValidator = () =>
+  v.object({
+    ...uploadKey,
+    storageId: v.string(),
+    sha256: v.string(),
+    size: v.number(),
+    creationTime: v.number(),
+  });
 
-type Key = Infer<typeof reserveRequestValidator>;
+type Key = Infer<ReturnType<typeof reserveRequestValidator>>;
 
 /**
  * Each replica's uploads, from the reservation an upload URL is issued against to the `_storage`
@@ -44,7 +46,9 @@ export class Uploads {
    * may upload. A replica's upload lane moves one file at a time, so a new reservation retires
    * the replica's unbound one, and no replica holds more than one open.
    */
-  async reserve(request: Infer<typeof reserveRequestValidator>): Promise<string | null> {
+  async reserve(
+    request: Infer<ReturnType<typeof reserveRequestValidator>>,
+  ): Promise<string | null> {
     const held = await this.held(request);
     if (held !== null) {
       if (held.sha256 !== request.sha256 || held.size !== request.size) {
@@ -79,7 +83,7 @@ export class Uploads {
    * posts the bytes its store addresses by the digest it reserved ({@link Bind}). A reservation
    * binds one file, and a file one reservation; a retried bind answers the file already bound.
    */
-  async bind(request: Infer<typeof bindRequestValidator>): Promise<string> {
+  async bind(request: Infer<ReturnType<typeof bindRequestValidator>>): Promise<string> {
     const held = await this.held(request);
     if (held === null) {
       throw hostedError(

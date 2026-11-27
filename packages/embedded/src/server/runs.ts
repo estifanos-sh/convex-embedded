@@ -59,7 +59,9 @@ export class Runs {
       }),
     );
     return internalMutationGeneric({
-      args: { [Transport.FIELD]: v.any() },
+      get args() {
+        return { [Transport.FIELD]: v.any() };
+      },
       handler: async (ctx: Ctx, { [Transport.FIELD]: run }: { [Transport.FIELD]: RunRequest }) =>
         await new Runs(ctx, replaying).run(run),
     });

@@ -12,28 +12,30 @@ import { type Infer, v } from "convex/values";
 import { Domain } from "../../lib/domain";
 import { hashValue } from "../../lib/hash";
 
-export const versionValidator = v.object({ counter: v.number(), nonce: v.string() });
-export type Version = Infer<typeof versionValidator>;
+export const versionValidator = () => v.object({ counter: v.number(), nonce: v.string() });
+export type Version = Infer<ReturnType<typeof versionValidator>>;
 
 /** An unstarted field's version, its first state's. */
 export const FIRST: Version = { counter: 0, nonce: "" };
 
 /** What a call's row of a field keyed against: its chunk answer's control version and the row's
  * version that answer read (build5.md §2.5). */
-export const pairValidator = v.object({
-  control: v.optional(versionValidator),
-  row: v.optional(versionValidator),
-});
-export type Pair = Infer<typeof pairValidator>;
+export const pairValidator = () =>
+  v.object({
+    control: v.optional(versionValidator()),
+    row: v.optional(versionValidator()),
+  });
+export type Pair = Infer<ReturnType<typeof pairValidator>>;
 
 /** Rows past `(ts, seq)` are unfolded; of the first of them, the records through `through` are
  * folded already (build4.md §4, the `(row, counter)` cursor). */
-export const cursorValidator = v.object({
-  ts: v.int64(),
-  seq: v.number(),
-  through: v.optional(v.number()),
-});
-export type Cursor = Infer<typeof cursorValidator>;
+export const cursorValidator = () =>
+  v.object({
+    ts: v.int64(),
+    seq: v.number(),
+    through: v.optional(v.number()),
+  });
+export type Cursor = Infer<ReturnType<typeof cursorValidator>>;
 
 /** The cursor before a field's first row. */
 export const UNFOLDED: Cursor = { ts: 0n, seq: -1 };

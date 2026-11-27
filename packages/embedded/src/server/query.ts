@@ -78,13 +78,13 @@ export type Placements = Readonly<
     >
   >
 >;
-type QueryTransport = Infer<typeof transportValidator>;
-export type Boundary = Infer<typeof boundaryValidator>;
-export type Start = Infer<typeof startValidator>;
-export type Measured = Infer<typeof measuredValidator>;
+type QueryTransport = Infer<ReturnType<typeof transportValidator>>;
+export type Boundary = Infer<ReturnType<typeof boundaryValidator>>;
+export type Start = Infer<ReturnType<typeof startValidator>>;
+export type Measured = Infer<ReturnType<typeof measuredValidator>>;
 
-type QueryTransportResult = Infer<typeof transportResultValidator>;
-export type QueryRow = Infer<typeof trackedRowValidator> & {
+type QueryTransportResult = Infer<ReturnType<typeof transportResultValidator>>;
+export type QueryRow = Infer<ReturnType<typeof trackedRowValidator>> & {
   /** {@link Unreturned} */
   withheld?: true;
 };
@@ -104,84 +104,88 @@ type QueryHandler = (
   args: Record<string, unknown>,
 ) => unknown;
 
-const transportValidator = v.object({
-  installation: v.string(),
-  stack: v.array(v.string()),
-  /** A page's run: a handler that throws answers the reads it made before the throw. */
-  page: v.optional(v.boolean()),
-  /** Where the run's first paginated read starts, when no hosted cursor names it. */
-  boundary: v.optional(boundaryValidator),
-  /** The boundary a page's end is pinned past: the run's paginated read counts its rows up to it. */
-  measure: v.optional(boundaryValidator),
-  keys: v.optional(keysValidator),
-  /** {@link Reduced}: a page's own run, never a nested one, answers what its read is built from. */
-  ask: v.optional(askValidator),
-});
+const transportValidator = () =>
+  v.object({
+    installation: v.string(),
+    stack: v.array(v.string()),
+    /** A page's run: a handler that throws answers the reads it made before the throw. */
+    page: v.optional(v.boolean()),
+    /** Where the run's first paginated read starts, when no hosted cursor names it. */
+    boundary: v.optional(boundaryValidator()),
+    /** The boundary a page's end is pinned past: the run's paginated read counts its rows up to it. */
+    measure: v.optional(boundaryValidator()),
+    keys: v.optional(keysValidator()),
+    /** {@link Reduced}: a page's own run, never a nested one, answers what its read is built from. */
+    ask: v.optional(askValidator()),
+  });
 
 /** {@link Stand} */
-const mintedValidator = v.object({
-  cursor: v.string(),
-  table: v.string(),
-  fields: v.array(v.string()),
-  rows: v.array(v.string()),
-});
-export type Minted = Infer<typeof mintedValidator>;
+const mintedValidator = () =>
+  v.object({
+    cursor: v.string(),
+    table: v.string(),
+    fields: v.array(v.string()),
+    rows: v.array(v.string()),
+  });
+export type Minted = Infer<ReturnType<typeof mintedValidator>>;
 
 /** The hosted cursor a boundary resolved to, and the bound its page's coverage starts past. */
-const startValidator = v.object({ cursor: v.union(v.string(), v.null()), near: v.bytes() });
+const startValidator = () => v.object({ cursor: v.union(v.string(), v.null()), near: v.bytes() });
 
 /** The rows a paginated read returned up to a measured boundary, and whether it read past it. */
-const measuredValidator = v.object({ rows: v.number(), reached: v.boolean() });
+const measuredValidator = () => v.object({ rows: v.number(), reached: v.boolean() });
 
-const trackedRowValidator = v.object({
-  table: v.string(),
-  rowId: v.string(),
-  fields: v.any(),
-  mergeFields: v.array(v.string()),
-  lazy: v.optional(v.array(v.string())),
-  /** {@link Unreturned} */
-  handed: v.optional(v.any()),
-  /** The row's version entries of its collaborative fields, as its settle's fold wrote them. */
-  embedded: v.optional(v.any()),
-});
+const trackedRowValidator = () =>
+  v.object({
+    table: v.string(),
+    rowId: v.string(),
+    fields: v.any(),
+    mergeFields: v.array(v.string()),
+    lazy: v.optional(v.array(v.string())),
+    /** {@link Unreturned} */
+    handed: v.optional(v.any()),
+    /** The row's version entries of its collaborative fields, as its settle's fold wrote them. */
+    embedded: v.optional(v.any()),
+  });
 
-const transportResultValidator = v.union(
-  v.object({
-    embeddedResult: v.literal("answered"),
-    answered: v.optional(answeredValidator),
-    /** `answered` as Convex sizes a return. */
-    bytes: v.optional(v.number()),
-    continueCursor: v.union(v.string(), v.null()),
-    isDone: v.boolean(),
-    reads: v.array(readValidator),
-    start: v.optional(startValidator),
-    measured: v.optional(measuredValidator),
-    journaled: v.optional(v.literal(true)),
-  }),
-  v.object({
-    embeddedResult: v.literal("eligible"),
-    result: v.any(),
-    rows: v.array(trackedRowValidator),
-    reads: v.array(readValidator),
-    start: v.optional(startValidator),
-    measured: v.optional(measuredValidator),
-    journaled: v.optional(v.literal(true)),
-    minted: v.optional(v.array(mintedValidator)),
-  }),
-  v.object({
-    embeddedResult: v.literal("refused"),
-    message: v.string(),
-    /** A `ConvexError`'s data as its Convex JSON text, which its caller rethrows whole. */
-    data: v.optional(v.string()),
-    reads: v.array(readValidator),
-    /** The run spent its call's one Convex `paginate` (`Capture.journaled`). */
-    journaled: v.optional(v.literal(true)),
-  }),
-  v.object({
-    embeddedResult: v.literal("ineligible"),
-    reason: v.union(v.literal("foreign"), v.literal("cycle")),
-  }),
-);
+const transportResultValidator = () =>
+  v.union(
+    v.object({
+      embeddedResult: v.literal("answered"),
+      answered: v.optional(answeredValidator()),
+      /** `answered` as Convex sizes a return. */
+      bytes: v.optional(v.number()),
+      continueCursor: v.union(v.string(), v.null()),
+      isDone: v.boolean(),
+      reads: v.array(readValidator()),
+      start: v.optional(startValidator()),
+      measured: v.optional(measuredValidator()),
+      journaled: v.optional(v.literal(true)),
+    }),
+    v.object({
+      embeddedResult: v.literal("eligible"),
+      result: v.any(),
+      rows: v.array(trackedRowValidator()),
+      reads: v.array(readValidator()),
+      start: v.optional(startValidator()),
+      measured: v.optional(measuredValidator()),
+      journaled: v.optional(v.literal(true)),
+      minted: v.optional(v.array(mintedValidator())),
+    }),
+    v.object({
+      embeddedResult: v.literal("refused"),
+      message: v.string(),
+      /** A `ConvexError`'s data as its Convex JSON text, which its caller rethrows whole. */
+      data: v.optional(v.string()),
+      reads: v.array(readValidator()),
+      /** The run spent its call's one Convex `paginate` (`Capture.journaled`). */
+      journaled: v.optional(v.literal(true)),
+    }),
+    v.object({
+      embeddedResult: v.literal("ineligible"),
+      reason: v.union(v.literal("foreign"), v.literal("cycle")),
+    }),
+  );
 
 /**
  * Registers one replicated query: the application's function, with exactly the arguments and return
@@ -215,8 +219,12 @@ export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
   const visibility =
     "isPublic" in registered && registered.isPublic === true ? "public" : "internal";
   const transport = internalQueryGeneric({
-    args: args.extend({ [Transport.FIELD]: transportValidator }),
-    returns: transportResultValidator,
+    get args() {
+      return args.extend({ [Transport.FIELD]: transportValidator() });
+    },
+    get returns() {
+      return transportResultValidator();
+    },
     handler: async (
       called: GenericQueryCtx<GenericDataModel>,
       {

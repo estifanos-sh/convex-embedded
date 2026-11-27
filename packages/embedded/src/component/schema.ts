@@ -78,7 +78,7 @@ export default defineSchema({
     pinners: v.optional(v.array(v.string())),
     purging: v.optional(v.object({ slot: v.string(), after: v.string(), deleted: v.bytes() })),
     moving: v.optional(v.array(v.string())),
-    containers: v.array(containerValidator),
+    containers: v.array(containerValidator()),
     removed: v.optional(v.literal(true)),
     digest: v.optional(v.string()),
     at: v.optional(v.commitTs()),
@@ -108,7 +108,7 @@ export default defineSchema({
   fieldNodes: defineTable({
     field: v.string(),
     level: v.number(),
-    entries: v.array(entryValidator),
+    entries: v.array(entryValidator()),
   }).index("by_field", ["field"]),
   fieldPages: defineTable({
     field: v.string(),
@@ -220,7 +220,7 @@ export default defineSchema({
   /**
    * A writer's receipt its device has not acknowledged, one a record in flight.
    */
-  receipts: defineTable({ writer: v.string(), ...receiptValidator.fields }).index(
+  receipts: defineTable({ writer: v.string(), ...receiptValidator().fields }).index(
     "by_writer_and_counter",
     ["writer", "counter"],
   ),
@@ -316,7 +316,7 @@ export default defineSchema({
   }).index("by_prefix", ["prefix"]),
 
   /** Each pass in flight, by the one key its work names, with where its next step resumes. */
-  passes: defineTable({ work: workValidator }),
+  passes: defineTable({ work: workValidator() }),
 
   revisions: defineTable({
     revId: v.string(),
@@ -343,10 +343,10 @@ export default defineSchema({
     table: v.string(),
     rowId: v.string(),
     name: v.string(),
-    version: versionValidator,
+    version: versionValidator(),
     /** The version the application row's entry carries: the one a fold last wrote there
      * (docs/spec/fields/merge.yaml, Versioned). */
-    row: v.optional(versionValidator),
+    row: v.optional(versionValidator()),
     digest: v.string(),
     router: v.bytes(),
     head: v.bytes(),
@@ -367,7 +367,7 @@ export default defineSchema({
     writers: v.number(),
     bytes: v.number(),
     seed: v.string(),
-    cursor: cursorValidator,
+    cursor: cursorValidator(),
     job: v.optional(v.string()),
     bound: v.optional(v.commitTs()),
     narrowed: v.optional(v.number()),
@@ -395,7 +395,7 @@ export default defineSchema({
     records: v.bytes(),
     /** The last counter a narrowed fold folded of this row, the cursor's `through`. */
     through: v.optional(v.number()),
-    pair: v.optional(pairValidator),
+    pair: v.optional(pairValidator()),
     seed: v.optional(v.string()),
     wake: v.optional(v.string()),
     /** A hosted run's row: the table its field's row is in, which the table pass reads by. */
@@ -419,7 +419,7 @@ export default defineSchema({
     field: v.string(),
     writer: v.string(),
     row: v.id("chunkRows"),
-    ...keptValidator.fields,
+    ...keptValidator().fields,
   }).index("by_writer", ["field", "writer"]),
 
   /**
@@ -508,7 +508,7 @@ export default defineSchema({
     device: v.string(),
     account: v.string(),
     staged: v.number(),
-    state: stagingStateValidator,
+    state: stagingStateValidator(),
     run: v.number(),
     base: v.string(),
     from: v.number(),
@@ -538,7 +538,7 @@ export default defineSchema({
   wraps: defineTable({
     keyring: v.id("keyrings"),
     key: v.string(),
-    ...recipientValidator.fields,
+    ...recipientValidator().fields,
     bytes: v.bytes(),
     filed: v.optional(v.literal(true)),
   })

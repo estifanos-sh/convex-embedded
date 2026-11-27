@@ -7,24 +7,25 @@ import { Bytes } from "./bytes";
 import type { Claim as ClaimLaw } from "../../../../../docs/spec/mutations/admission.yaml";
 
 /** What a push carries of the mutation a record ran, which its claim names. */
-export const envelopeValidator = v.object({
-  deployment: v.string(),
-  replicaId: v.string(),
-  /** The replica's one counter across its fields: the record's. */
-  mutationId: v.number(),
-  logicalFingerprint: v.string(),
-  runtime: v.string(),
-  functionName: v.string(),
-  args: v.any(),
-  idPaths: v.any(),
-  mutationTime: v.number(),
-  randomSeed: v.bytes(),
-  localSchedules: v.any(),
-  uploads: v.any(),
-  revisionCheckpoints: v.any(),
-  inserts: v.any(),
-});
-export type Envelope = Infer<typeof envelopeValidator>;
+export const envelopeValidator = () =>
+  v.object({
+    deployment: v.string(),
+    replicaId: v.string(),
+    /** The replica's one counter across its fields: the record's. */
+    mutationId: v.number(),
+    logicalFingerprint: v.string(),
+    runtime: v.string(),
+    functionName: v.string(),
+    args: v.any(),
+    idPaths: v.any(),
+    mutationTime: v.number(),
+    randomSeed: v.bytes(),
+    localSchedules: v.any(),
+    uploads: v.any(),
+    revisionCheckpoints: v.any(),
+    inserts: v.any(),
+  });
+export type Envelope = Infer<ReturnType<typeof envelopeValidator>>;
 
 /** {@link ClaimLaw} */
 export class Claim {

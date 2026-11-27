@@ -18,8 +18,8 @@ interface Bounded {
 }
 
 /** {@link Sealed}: the keys a page's read reads once and hands its runs. */
-export const keysValidator = v.object({ mac: v.bytes(), key: v.bytes(), caps: v.bytes() });
-export type Keyring = Infer<typeof keysValidator>;
+export const keysValidator = () => v.object({ mac: v.bytes(), key: v.bytes(), caps: v.bytes() });
+export type Keyring = Infer<ReturnType<typeof keysValidator>>;
 
 interface Keys {
   id: Uint8Array;

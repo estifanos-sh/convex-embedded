@@ -44,140 +44,151 @@ import type { Grown, Pass, Spent } from "../../../../docs/spec/queries/paginatio
 import type { Refused as Reset } from "../../../../docs/spec/sync/reset.md";
 
 /** {@link Watch} */
-export const openValidator = v.object({
-  kind: v.literal("open"),
-  runtime: runtimeRequestValidator,
-  functionName: v.string(),
-  args: v.any(),
-  after: v.optional(
-    v.object({
-      edge: pageInputValidator.fields.edge,
-      order: pageInputValidator.fields.order,
-    }),
-  ),
-  /** Where a page past the first starts when its cursor was minted on a device, not here. */
-  boundary: v.optional(boundaryValidator),
-  /**
-   * Where the device pinned the page's end: past this row, or at the end of the range (`null`).
-   * The page ends there too, rather than after its first `numItems` rows.
-   */
-  end: v.optional(v.union(boundaryValidator, v.null())),
-});
+export const openValidator = () =>
+  v.object({
+    kind: v.literal("open"),
+    runtime: runtimeRequestValidator(),
+    functionName: v.string(),
+    args: v.any(),
+    after: v.optional(
+      v.object({
+        edge: pageInputValidator().fields.edge,
+        order: pageInputValidator().fields.order,
+      }),
+    ),
+    /** Where a page past the first starts when its cursor was minted on a device, not here. */
+    boundary: v.optional(boundaryValidator()),
+    /**
+     * Where the device pinned the page's end: past this row, or at the end of the range (`null`).
+     * The page ends there too, rather than after its first `numItems` rows.
+     */
+    end: v.optional(v.union(boundaryValidator(), v.null())),
+  });
 
-const { dirty: _dirty, ...spanFields } = pageInputValidator.fields;
+const spanFields = () => {
+  const { dirty: _dirty, ...fields } = pageInputValidator().fields;
+  return fields;
+};
 
 /** A held page run again over the span the device holds it at ({@link Watch}, {@link Stateless}). */
-export const rerunValidator = v.object({
-  kind: v.literal("rerun"),
-  runtime: runtimeRequestValidator,
-  ...spanFields,
-  /** {@link Fingerprint}: the rows the device holds of the page, 8 bytes each, whose bodies stay. */
-  known: v.bytes(),
-});
+export const rerunValidator = () =>
+  v.object({
+    kind: v.literal("rerun"),
+    runtime: runtimeRequestValidator(),
+    ...spanFields(),
+    /** {@link Fingerprint}: the rows the device holds of the page, 8 bytes each, whose bodies stay. */
+    known: v.bytes(),
+  });
 
-const rowValidator = v.object({ table: v.string(), rowId: v.string() });
+const rowValidator = () => v.object({ table: v.string(), rowId: v.string() });
 
 /**
  * The handler threw: the page holds no rows, and what it read before the throw stays held. An
  * Embedded error keeps its `code` and `refusal`, an application's `ConvexError` its `data` as
  * Convex JSON text, and `refused` its text.
  */
-const refusedValidator = v.object({
-  refused: v.string(),
-  code: v.optional(v.string()),
-  refusal: v.optional(v.string()),
-  data: v.optional(v.string()),
-});
+const refusedValidator = () =>
+  v.object({
+    refused: v.string(),
+    code: v.optional(v.string()),
+    refusal: v.optional(v.string()),
+    data: v.optional(v.string()),
+  });
 
 /** An open's or a re-run's page: every row it holds is a member, and its result goes whole. */
-export const pageResultValidator = v.union(
-  v.object({ pending: v.literal(true) }),
-  v.object({
-    /** {@link Lean} */
-    members: v.optional(v.array(rowValidator)),
-    ...pageRowsValidator.fields,
-    ...resultPartValidator.fields,
-  }),
-  refusedValidator,
-);
+export const pageResultValidator = () =>
+  v.union(
+    v.object({ pending: v.literal(true) }),
+    v.object({
+      /** {@link Lean} */
+      members: v.optional(v.array(rowValidator())),
+      ...pageRowsValidator().fields,
+      ...resultPartValidator().fields,
+    }),
+    refusedValidator(),
+  );
 
 /**
  * A held page's standing read over its span ({@link Watch}, {@link Owed}, {@link Reread}): the
  * rows the device does not hold, and its part unless it is `result`; `follows` ({@link Tail}).
  */
-export const rowsRequestValidator = v.object({
-  kind: v.literal("rows"),
-  runtime: runtimeRequestValidator,
-  ...spanFields,
-  owed: v.optional(v.literal(true)),
-  /** {@link Fingerprint}: the rows the device holds, 8 bytes each. */
-  known: v.bytes(),
-  result: v.optional(v.string()),
-  since: v.optional(v.int64()),
-  follows: v.optional(
-    v.array(
-      v.object({
-        field: v.string(),
-        cursor: v.union(cursorValidator, v.null()),
-        own: v.optional(v.string()),
-        behind: v.optional(v.literal(true)),
-        upTo: v.optional(v.int64()),
-      }),
+export const rowsRequestValidator = () =>
+  v.object({
+    kind: v.literal("rows"),
+    runtime: runtimeRequestValidator(),
+    ...spanFields(),
+    owed: v.optional(v.literal(true)),
+    /** {@link Fingerprint}: the rows the device holds, 8 bytes each. */
+    known: v.bytes(),
+    result: v.optional(v.string()),
+    since: v.optional(v.int64()),
+    follows: v.optional(
+      v.array(
+        v.object({
+          field: v.string(),
+          cursor: v.union(cursorValidator(), v.null()),
+          own: v.optional(v.string()),
+          behind: v.optional(v.literal(true)),
+          upTo: v.optional(v.int64()),
+        }),
+      ),
     ),
-  ),
-});
+  });
 
-const spanRefusedValidator = v.object({
-  refused: v.string(),
-  code: v.optional(v.string()),
-  refusal: v.optional(v.string()),
-  data: v.optional(v.string()),
-});
+const spanRefusedValidator = () =>
+  v.object({
+    refused: v.string(),
+    code: v.optional(v.string()),
+    refusal: v.optional(v.string()),
+    data: v.optional(v.string()),
+  });
 
-const splitValidator = v.object({ split: v.literal(true) });
+const splitValidator = () => v.object({ split: v.literal(true) });
 
 /** {@link Fingerprint}: each row's, in the page's order; {@link Tail}: the tails it carries. */
-const printed = { fingerprints: v.bytes(), tails: v.optional(v.array(tailedValidator)) };
+const printed = { fingerprints: v.bytes(), tails: v.optional(v.array(tailedValidator())) };
 
 /**
  * A `rows` answer, read at its own snapshot: every row's fingerprint, the rows the device does
  * not hold, whole, and the part when its digest moved.
  */
-export const rowsAnsweredValidator = v.union(
-  v.object({
-    ...printed,
-    ...pageRowsValidator.fields,
-    ...resultPartValidator.fields,
-  }),
-  v.object({ ...printed, ...pageRowsValidator.fields }),
-  /** {@link Watch}: the rows are those the read names, its part standing. */
-  v.object({ holds: v.literal(true) }),
-  splitValidator,
-  spanRefusedValidator,
-);
+export const rowsAnsweredValidator = () =>
+  v.union(
+    v.object({
+      ...printed,
+      ...pageRowsValidator().fields,
+      ...resultPartValidator().fields,
+    }),
+    v.object({ ...printed, ...pageRowsValidator().fields }),
+    /** {@link Watch}: the rows are those the read names, its part standing. */
+    v.object({ holds: v.literal(true) }),
+    splitValidator(),
+    spanRefusedValidator(),
+  );
 
-type RowsRequest = Infer<typeof rowsRequestValidator>;
+type RowsRequest = Infer<ReturnType<typeof rowsRequestValidator>>;
 type Follows = NonNullable<RowsRequest["follows"]>;
-type FieldTail = Infer<typeof tailedValidator>;
-type RowsAnswered = Infer<typeof rowsAnsweredValidator>;
-type OpenRequest = Infer<typeof openValidator>;
-type RerunRequest = Infer<typeof rerunValidator>;
-type PageResult = Infer<typeof pageResultValidator>;
+type FieldTail = Infer<ReturnType<typeof tailedValidator>>;
+type RowsAnswered = Infer<ReturnType<typeof rowsAnsweredValidator>>;
+type OpenRequest = Infer<ReturnType<typeof openValidator>>;
+type RerunRequest = Infer<ReturnType<typeof rerunValidator>>;
+type PageResult = Infer<ReturnType<typeof pageResultValidator>>;
 
 /** {@link Stateless}, {@link Withheld} */
-export const readValidator = v.union(
-  v.object({
-    pages: v.array(pageResultValidator),
-    spans: v.array(pageInputValidator),
-  }),
-  v.object({
-    withheld: v.string(),
-    code: v.string(),
-    refusal: v.optional(v.string()),
-  }),
-);
+export const readValidator = () =>
+  v.union(
+    v.object({
+      pages: v.array(pageResultValidator()),
+      spans: v.array(pageInputValidator()),
+    }),
+    v.object({
+      withheld: v.string(),
+      code: v.string(),
+      refusal: v.optional(v.string()),
+    }),
+  );
 
-type Snapshot = Infer<typeof readValidator>;
+type Snapshot = Infer<ReturnType<typeof readValidator>>;
 type Reader = GenericQueryCtx<GenericDataModel>;
 type SpanCovered = Pick<
   PageInput,

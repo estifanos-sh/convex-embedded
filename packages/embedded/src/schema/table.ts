@@ -72,7 +72,7 @@ function versioned(validator: GenericValidator): GenericValidator {
     );
   return v.object({
     ...validator.fields,
-    [EMBEDDED]: v.optional(v.record(v.string(), versionValidator)),
+    [EMBEDDED]: v.optional(v.record(v.string(), versionValidator())),
   });
 }
 

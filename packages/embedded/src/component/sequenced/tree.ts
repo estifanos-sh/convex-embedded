@@ -7,22 +7,24 @@ import type { Dead, Moved, Paged } from "../../../../../docs/spec/fields/log.yam
 
 const FAN = 64;
 
-export const entryValidator = v.object({
-  k: v.string(),
-  id: v.string(),
-  n: v.number(),
-  vis: v.number(),
-  live: v.optional(v.number()),
-  ts: v.commitTs(),
-});
-export type Entry = Infer<typeof entryValidator>;
+export const entryValidator = () =>
+  v.object({
+    k: v.string(),
+    id: v.string(),
+    n: v.number(),
+    vis: v.number(),
+    live: v.optional(v.number()),
+    ts: v.commitTs(),
+  });
+export type Entry = Infer<ReturnType<typeof entryValidator>>;
 
-export const containerValidator = v.object({
-  slot: v.string(),
-  depth: v.number(),
-  entries: v.array(entryValidator),
-});
-export type Container = Infer<typeof containerValidator>;
+export const containerValidator = () =>
+  v.object({
+    slot: v.string(),
+    depth: v.number(),
+    entries: v.array(entryValidator()),
+  });
+export type Container = Infer<ReturnType<typeof containerValidator>>;
 
 interface Visit {
   readonly id: Id<"fieldNodes"> | undefined;

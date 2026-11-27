@@ -12,23 +12,24 @@ import type { Doc, Id } from "../server";
 import type { Reads } from "./store";
 import type { Cursor } from "./version";
 
-export const snapValidator = v.object({
-  snapshot: v.int64(),
-  heads: v.array(v.any()),
-  bodies: v.array(v.any()),
-  maps: v.array(v.any()),
-  names: v.array(v.any()),
-  rows: v.array(v.any()),
-  markers: v.array(v.any()),
-  admissions: v.array(v.any()),
-  counters: v.optional(v.array(v.any())),
-  applied: v.optional(v.array(v.any())),
-  /** The check took its writer's kept state in place of its rows. */
-  kept: v.optional(v.literal(true)),
-  /** The call's ops name a state past this snapshot's, so the push reads `S` in its transaction. */
-  behind: v.optional(v.literal(true)),
-});
-export type Snap = Infer<typeof snapValidator>;
+export const snapValidator = () =>
+  v.object({
+    snapshot: v.int64(),
+    heads: v.array(v.any()),
+    bodies: v.array(v.any()),
+    maps: v.array(v.any()),
+    names: v.array(v.any()),
+    rows: v.array(v.any()),
+    markers: v.array(v.any()),
+    admissions: v.array(v.any()),
+    counters: v.optional(v.array(v.any())),
+    applied: v.optional(v.array(v.any())),
+    /** The check took its writer's kept state in place of its rows. */
+    kept: v.optional(v.literal(true)),
+    /** The call's ops name a state past this snapshot's, so the push reads `S` in its transaction. */
+    behind: v.optional(v.literal(true)),
+  });
+export type Snap = Infer<ReturnType<typeof snapValidator>>;
 
 export interface Held {
   heads: Doc<"chunkHeads">[];

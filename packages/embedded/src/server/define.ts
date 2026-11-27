@@ -1,5 +1,6 @@
 import type { ComponentApi } from "../component/_generated/component";
 import { EmbeddedDefinitionError } from "../lib/error";
+import { encodeAnalysis } from "../schema/analysis";
 import type { EmbeddedSchema, MergeField } from "../schema/define";
 import { decodeStamp } from "../schema/stamp";
 import { Computed } from "./computed";
@@ -49,7 +50,10 @@ export class Embedded<Schema extends EmbeddedSchema = EmbeddedSchema> extends Su
   /** @throws `EMBEDDED_DEFINITION` when the schema is not the one the builders were generated from ({@link Drift}). */
   constructor(options: DefineEmbeddedOptions<Schema>) {
     const written = decodeStamp(options.manifest);
-    if (written !== undefined && written !== JSON.stringify(options.schema.analysis))
+    if (
+      written !== undefined &&
+      JSON.stringify(written) !== JSON.stringify(encodeAnalysis(options.schema.analysis))
+    )
       throw new EmbeddedDefinitionError(
         "convex/schema.ts changed since the bundler wrote convex/_embedded/: rebuild to regenerate them.",
       );

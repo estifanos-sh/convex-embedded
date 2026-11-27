@@ -37,105 +37,112 @@ import type {
  * its metadata (the digest lowercase hex, the creation time in whole milliseconds) and the URL its
  * bytes are read from, or `null` once it holds no such file.
  */
-const pageFileValidator = v.object({
-  storageId: v.string(),
-  file: v.union(
-    v.null(),
-    v.object({
-      sha256: v.string(),
-      size: v.number(),
-      contentType: v.optional(v.string()),
-      creationTime: v.number(),
-      url: v.string(),
-    }),
-  ),
-});
+const pageFileValidator = () =>
+  v.object({
+    storageId: v.string(),
+    file: v.union(
+      v.null(),
+      v.object({
+        sha256: v.string(),
+        size: v.number(),
+        contentType: v.optional(v.string()),
+        creationTime: v.number(),
+        url: v.string(),
+      }),
+    ),
+  });
 
-const withheldValidator = v.object({
-  table: v.string(),
-  rowId: v.string(),
-});
-
-/** {@link Lean}, {@link Unreturned} */
-const pageChangeValidator = v.union(
+const withheldValidator = () =>
   v.object({
     table: v.string(),
     rowId: v.string(),
-    fields: v.any(),
-    embedded: v.optional(v.any()),
-    files: v.optional(v.array(v.string())),
-    caps: v.optional(v.array(v.object({ field: v.string(), cap: v.string(), upTo: v.int64() }))),
-  }),
-  withheldValidator,
-);
+  });
+
+/** {@link Lean}, {@link Unreturned} */
+const pageChangeValidator = () =>
+  v.union(
+    v.object({
+      table: v.string(),
+      rowId: v.string(),
+      fields: v.any(),
+      embedded: v.optional(v.any()),
+      files: v.optional(v.array(v.string())),
+      caps: v.optional(v.array(v.object({ field: v.string(), cap: v.string(), upTo: v.int64() }))),
+    }),
+    withheldValidator(),
+  );
 
 /**
  * The rows a page's answer carries, with the files they name (`files`): what changed of the
  * page's members, never the members it leaves alone, each hash of them the device's to name
  * ({@link Lean}).
  */
-export const pageRowsValidator = v.object({
-  changes: v.array(pageChangeValidator),
-  files: v.array(pageFileValidator),
-});
+export const pageRowsValidator = () =>
+  v.object({
+    changes: v.array(pageChangeValidator()),
+    files: v.array(pageFileValidator()),
+  });
 
 /** A page's part of its query's result (`resultPart`). */
-export const resultPartValidator = v.object({
-  result: v.any(),
-  /** {@link Lean} */
-  resultRows: v.optional(
-    v.array(
-      v.object({
-        path: v.string(),
-        table: v.string(),
-        rowId: v.string(),
-        keys: v.optional(v.array(v.string())),
-      }),
+export const resultPartValidator = () =>
+  v.object({
+    result: v.any(),
+    /** {@link Lean} */
+    resultRows: v.optional(
+      v.array(
+        v.object({
+          path: v.string(),
+          table: v.string(),
+          rowId: v.string(),
+          keys: v.optional(v.array(v.string())),
+        }),
+      ),
     ),
-  ),
-  /** {@link Lean} */
-  resultKeys: v.optional(v.array(v.string())),
-  /** {@link Unreturned} */
-  withheld: v.optional(v.literal(true)),
-  resultHash: v.string(),
-});
+    /** {@link Lean} */
+    resultKeys: v.optional(v.array(v.string())),
+    /** {@link Unreturned} */
+    withheld: v.optional(v.literal(true)),
+    resultHash: v.string(),
+  });
 
 /** {@link Reduced}: the fingerprints and part hash the device names; `whole` for an open or re-run. */
-export const askValidator = v.object({
-  known: v.bytes(),
-  whole: v.boolean(),
-  result: v.optional(v.string()),
-  /** The span starts past a row, so a measured run that read none of the pin's rows is no piece. */
-  past: v.optional(v.literal(true)),
-  /** The bytes the run's rows may add to the read's answer (`Budget`). */
-  bytes: v.optional(v.number()),
-  follows: v.optional(v.array(v.string())),
-});
-export type Ask = Infer<typeof askValidator>;
+export const askValidator = () =>
+  v.object({
+    known: v.bytes(),
+    whole: v.boolean(),
+    result: v.optional(v.string()),
+    /** The span starts past a row, so a measured run that read none of the pin's rows is no piece. */
+    past: v.optional(v.literal(true)),
+    /** The bytes the run's rows may add to the read's answer (`Budget`). */
+    bytes: v.optional(v.number()),
+    follows: v.optional(v.array(v.string())),
+  });
+export type Ask = Infer<ReturnType<typeof askValidator>>;
 
 /** {@link Reduced}, {@link Tail} */
-export const answeredValidator = v.object({
-  prints: v.bytes(),
-  members: v.optional(v.array(v.object({ table: v.string(), rowId: v.string() }))),
-  changes: v.array(
-    v.union(
-      v.object({
-        table: v.string(),
-        rowId: v.string(),
-        fields: v.any(),
-        embedded: v.optional(v.any()),
-        files: v.optional(v.array(v.string())),
-        merged: v.optional(v.array(v.string())),
-      }),
-      withheldValidator,
+export const answeredValidator = () =>
+  v.object({
+    prints: v.bytes(),
+    members: v.optional(v.array(v.object({ table: v.string(), rowId: v.string() }))),
+    changes: v.array(
+      v.union(
+        v.object({
+          table: v.string(),
+          rowId: v.string(),
+          fields: v.any(),
+          embedded: v.optional(v.any()),
+          files: v.optional(v.array(v.string())),
+          merged: v.optional(v.array(v.string())),
+        }),
+        withheldValidator(),
+      ),
     ),
-  ),
-  files: v.array(pageFileValidator),
-  part: v.optional(resultPartValidator),
-  resultHash: v.string(),
-  followed: v.optional(v.array(v.string())),
-});
-export type Answered = Infer<typeof answeredValidator>;
+    files: v.array(pageFileValidator()),
+    part: v.optional(resultPartValidator()),
+    resultHash: v.string(),
+    followed: v.optional(v.array(v.string())),
+  });
+export type Answered = Infer<ReturnType<typeof answeredValidator>>;
 
 /** A file a row names, as the run read it: its id and its `_storage` document. */
 type StoredFile = {

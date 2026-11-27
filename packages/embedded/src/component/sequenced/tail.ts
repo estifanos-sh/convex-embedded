@@ -20,28 +20,29 @@ import type {
   Tail as TailLaw,
 } from "../../../../../docs/spec/fields/log.yaml";
 
-const listedValidator = v.object({ row: v.bytes(), ts: v.int64(), seq: v.number() });
-export type Listed = Infer<typeof listedValidator>;
+const listedValidator = () => v.object({ row: v.bytes(), ts: v.int64(), seq: v.number() });
+export type Listed = Infer<ReturnType<typeof listedValidator>>;
 
-export const tailValidator = v.object({
-  covered: v.bytes(),
-  fixed: v.bytes(),
-  shown: v.bytes(),
-  digest: v.optional(v.string()),
-  opened: v.optional(v.int64()),
-  rows: v.array(
-    v.object({
-      row: v.bytes(),
-      ts: v.int64(),
-      seq: v.number(),
-      refused: v.optional(v.literal(true)),
-    }),
-  ),
-  lists: v.optional(v.array(v.object({ slot: v.string(), rows: v.array(listedValidator) }))),
-  ids: v.optional(v.array(v.object({ id: v.string(), key: v.optional(v.string()) }))),
-  absorbed: v.optional(v.array(absorbedValidator)),
-});
-export type Tailed = Infer<typeof tailValidator>;
+export const tailValidator = () =>
+  v.object({
+    covered: v.bytes(),
+    fixed: v.bytes(),
+    shown: v.bytes(),
+    digest: v.optional(v.string()),
+    opened: v.optional(v.int64()),
+    rows: v.array(
+      v.object({
+        row: v.bytes(),
+        ts: v.int64(),
+        seq: v.number(),
+        refused: v.optional(v.literal(true)),
+      }),
+    ),
+    lists: v.optional(v.array(v.object({ slot: v.string(), rows: v.array(listedValidator()) }))),
+    ids: v.optional(v.array(v.object({ id: v.string(), key: v.optional(v.string()) }))),
+    absorbed: v.optional(v.array(absorbedValidator())),
+  });
+export type Tailed = Infer<ReturnType<typeof tailValidator>>;
 
 const at = ({ ts, seq }: { readonly ts: bigint; readonly seq: number }): string => `${ts}:${seq}`;
 

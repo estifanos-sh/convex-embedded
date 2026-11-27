@@ -136,7 +136,7 @@ export const stale = internalQuery({
 });
 
 export const further = internalQuery({
-  args: { field: v.string(), incs: v.array(v.number()), version: versionValidator },
+  args: { field: v.string(), incs: v.array(v.number()), version: versionValidator() },
   handler: (ctx, args) => ctx.runQuery(components.embedded.chunks.bodies, args),
 });
 

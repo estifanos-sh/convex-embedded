@@ -38,74 +38,74 @@ import type { Carried as CarriedLaw } from "../../../../docs/spec/mutations/admi
 import type { Members } from "../../../../docs/spec/sync/peers.yaml";
 
 /** {@link Seeded}, {@link Begin}, {@link Forward} */
-const pushRequestValidator = v.union(
-  sentBatchValidator,
-  v.object({
-    kind: v.literal("upload"),
-    replicaId: v.string(),
-    localStorageId: v.string(),
-    sha256: v.string(),
-    size: v.number(),
-    runtime: runtimeRequestValidator,
-    epoch: epochValidator,
-  }),
-  v.object({
-    kind: v.literal("uploaded"),
-    replicaId: v.string(),
-    localStorageId: v.string(),
-    storageId: v.string(),
-    runtime: runtimeRequestValidator,
-    epoch: epochValidator,
-  }),
-  /** {@link Seeded} */
-  v.object({
-    kind: v.literal("open"),
-    runtime: runtimeRequestValidator,
-    epoch: epochValidator,
-    fields: v.array(
-      v.object({
-        table: v.string(),
-        rowId: v.string(),
-        field: v.string(),
-        digest: v.string(),
-        cap: v.optional(v.string()),
-        upTo: v.optional(v.int64()),
-      }),
-    ),
-  }),
-  v.object({ kind: v.literal("reset"), runtime: runtimeRequestValidator }),
-  /** {@link Members}: `proof` is `key`'s signature of its principal and itself. */
-  v.object({
-    kind: v.literal("directory"),
-    runtime: runtimeRequestValidator,
-    replicaId: v.string(),
-    key: v.bytes(),
-    relay: v.optional(v.string()),
-    proof: v.bytes(),
-  }),
-  v.object({
-    kind: v.literal("forward"),
-    replicaId: v.string(),
-    replicaRoot: v.string(),
-    runtime: runtimeRequestValidator,
-    functionName: v.string(),
-    args: v.any(),
-  }),
-);
+const pushRequestValidator = () =>
+  v.union(
+    sentBatchValidator(),
+    v.object({
+      kind: v.literal("upload"),
+      replicaId: v.string(),
+      localStorageId: v.string(),
+      sha256: v.string(),
+      size: v.number(),
+      runtime: runtimeRequestValidator(),
+      epoch: epochValidator(),
+    }),
+    v.object({
+      kind: v.literal("uploaded"),
+      replicaId: v.string(),
+      localStorageId: v.string(),
+      storageId: v.string(),
+      runtime: runtimeRequestValidator(),
+      epoch: epochValidator(),
+    }),
+    /** {@link Seeded} */
+    v.object({
+      kind: v.literal("open"),
+      runtime: runtimeRequestValidator(),
+      epoch: epochValidator(),
+      fields: v.array(
+        v.object({
+          table: v.string(),
+          rowId: v.string(),
+          field: v.string(),
+          digest: v.string(),
+          cap: v.optional(v.string()),
+          upTo: v.optional(v.int64()),
+        }),
+      ),
+    }),
+    v.object({ kind: v.literal("reset"), runtime: runtimeRequestValidator() }),
+    /** {@link Members}: `proof` is `key`'s signature of its principal and itself. */
+    v.object({
+      kind: v.literal("directory"),
+      runtime: runtimeRequestValidator(),
+      replicaId: v.string(),
+      key: v.bytes(),
+      relay: v.optional(v.string()),
+      proof: v.bytes(),
+    }),
+    v.object({
+      kind: v.literal("forward"),
+      replicaId: v.string(),
+      replicaRoot: v.string(),
+      runtime: runtimeRequestValidator(),
+      functionName: v.string(),
+      args: v.any(),
+    }),
+  );
 
 /** {@link Seeded} */
-const openAnswerValidator = v.object({
-  fields: v.array(v.object({ field: v.string(), cap: v.string(), upTo: v.int64() })),
-});
-type OpenAnswer = Infer<typeof openAnswerValidator>;
+const openAnswerValidator = () =>
+  v.object({
+    fields: v.array(v.object({ field: v.string(), cap: v.string(), upTo: v.int64() })),
+  });
+type OpenAnswer = Infer<ReturnType<typeof openAnswerValidator>>;
 
-const uploadAnswerValidator = v.union(
-  v.object({ uploadUrl: v.string() }),
-  v.object({ storageId: v.string() }),
-);
-type UploadAnswer = Infer<typeof uploadAnswerValidator>;
+const uploadAnswerValidator = () =>
+  v.union(v.object({ uploadUrl: v.string() }), v.object({ storageId: v.string() }));
+type UploadAnswer = Infer<ReturnType<typeof uploadAnswerValidator>>;
 
-type Request = Infer<typeof pushRequestValidator>;
+type Request = Infer<ReturnType<typeof pushRequestValidator>>;
 
 /** The endpoint as Convex names it in a refusal of its arguments. */
 type Ctx = GenericMutationCtx<GenericDataModel>;
@@ -119,14 +119,18 @@ export class Push {
 
   constructor(private readonly installation: Installation) {
     this.mutation = mutationGeneric({
-      args: { request: pushRequestValidator },
-      returns: v.union(
-        batchAnswerValidator,
-        uploadAnswerValidator,
-        forwardedValidator,
-        openAnswerValidator,
-        v.null(),
-      ),
+      get args() {
+        return { request: pushRequestValidator() };
+      },
+      get returns() {
+        return v.union(
+          batchAnswerValidator(),
+          uploadAnswerValidator(),
+          forwardedValidator(),
+          openAnswerValidator(),
+          v.null(),
+        );
+      },
       handler: async (ctx, { request }) => {
         switch (request.kind) {
           case "batch":

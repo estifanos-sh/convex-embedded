@@ -282,16 +282,18 @@ export class Lineage {
 }
 
 /** A pair a feed answer or an opened snapshot names: a hosted id and its row's minted lineage. */
-export const namedValidator = v.object({ table: v.string(), id: v.string(), lineage: v.string() });
-export type Named = Infer<typeof namedValidator>;
+export const namedValidator = () =>
+  v.object({ table: v.string(), id: v.string(), lineage: v.string() });
+export type Named = Infer<ReturnType<typeof namedValidator>>;
 
-export const positionsValidator = v.object({
-  path: v.string(),
-  table: v.string(),
-  from: v.optional(v.number()),
-  count: v.optional(v.number()),
-});
-export type Positions = Infer<typeof positionsValidator>;
+export const positionsValidator = () =>
+  v.object({
+    path: v.string(),
+    table: v.string(),
+    from: v.optional(v.number()),
+    count: v.optional(v.number()),
+  });
+export type Positions = Infer<ReturnType<typeof positionsValidator>>;
 
 export interface Placed {
   readonly path: string;

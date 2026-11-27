@@ -131,14 +131,13 @@ export class Digests {
       return (
         `export class ${kind} {\n` +
         "  static readonly #TEXT = new TextEncoder();\n" +
-        "  readonly #bytes: Uint8Array;\n\n" +
-        "  private constructor(spelling: string) {\n" +
-        `    this.#bytes = ${kind}.#TEXT.encode(\n` +
-        '      spelling === "" ? "" : `${spelling}\\0`,\n' +
-        "    );\n" +
-        "  }\n\n" +
-        "  /** What a hash under this domain writes first. */\n" +
+        "  #bytes: Uint8Array | undefined;\n\n" +
+        "  private constructor(private readonly spelling: string) {}\n\n" +
+        "  /** What a hash under this domain writes first, encoded at its first read. */\n" +
         "  get bytes(): Uint8Array {\n" +
+        `    this.#bytes ??= ${kind}.#TEXT.encode(\n` +
+        '      this.spelling === "" ? "" : `${this.spelling}\\0`,\n' +
+        "    );\n" +
         "    return this.#bytes;\n" +
         "  }\n\n" +
         constants +
