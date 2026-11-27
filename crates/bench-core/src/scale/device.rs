@@ -1358,6 +1358,60 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             small,
             large,
         );
+        let predicted = kernel::meter_predicted()?;
+        for (item, name, unit, ceiling, at) in [
+            (
+                "D5",
+                "replay index ranges (floor 18)",
+                "ranges a record",
+                28,
+                predicted.replay[0],
+            ),
+            (
+                "D5",
+                "replay documents read (floor 1)",
+                "documents a record",
+                1,
+                predicted.replay[1],
+            ),
+            (
+                "D5",
+                "replay bytes read (floor 512)",
+                "bytes a record",
+                819,
+                predicted.replay[2],
+            ),
+            (
+                "D5",
+                "replay documents written (floor 2)",
+                "documents a record",
+                3,
+                predicted.replay[3],
+            ),
+            (
+                "D9",
+                "page run index ranges reserved (floor 17)",
+                "ranges a page",
+                27,
+                predicted.page[0],
+            ),
+            (
+                "D9",
+                "page run documents reserved (floor 1)",
+                "documents a page",
+                1,
+                predicted.page[1],
+            ),
+            (
+                "D9",
+                "page run bytes reserved (floor 104)",
+                "bytes a page",
+                166,
+                predicted.page[2],
+            ),
+        ] {
+            pass &= super::within(item, name, unit, 1, ceiling, at, at);
+        }
         let (small, large) = (
             page_read(pack, &dir, 20_000)?,
             page_read(pack, &dir, 200_000)?,

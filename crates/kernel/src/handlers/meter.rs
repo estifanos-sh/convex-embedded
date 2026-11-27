@@ -988,6 +988,31 @@ impl Meter {
             .then(|| arguments_text(name, bytes))
     }
 
+    /// What a fresh replay is predicted to spend and what a page's run reserves, for the scale
+    /// gates.
+    #[cfg(feature = "bench")]
+    pub(crate) fn predicted() -> Result<crate::Predicted, StorageError> {
+        let mut replay = Self::new(true);
+        replay.replays(&Value::Null)?;
+        let mut page = Self::new(true);
+        page.pages();
+        let spent = |meter: &Self, metric: Metric| meter.predicted[metric.at()];
+        let reserved = |metric: Metric| metric.limit().saturating_sub(page.limits[metric.at()]);
+        Ok(crate::Predicted {
+            replay: [
+                spent(&replay, Metric::DatabaseQueries),
+                spent(&replay, Metric::DocumentsRead),
+                spent(&replay, Metric::BytesRead),
+                spent(&replay, Metric::DocumentsWritten),
+            ],
+            page: [
+                reserved(Metric::DatabaseQueries),
+                reserved(Metric::DocumentsRead),
+                reserved(Metric::BytesRead),
+            ],
+        })
+    }
+
     /// Whether the run is held to its record's replay besides.
     pub(crate) const fn replaying(&self) -> bool {
         self.replay.is_some()

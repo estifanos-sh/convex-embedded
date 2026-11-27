@@ -15,6 +15,12 @@ pub(crate) mod cursor;
 pub(crate) mod ids;
 mod keys;
 mod meter;
+
+/// `meter_predicted` in `lib.rs`.
+#[cfg(feature = "bench")]
+pub(crate) fn meter_predicted() -> Result<crate::Predicted, storage::StorageError> {
+    meter::Meter::predicted()
+}
 mod nest;
 mod query;
 pub(crate) mod registry;

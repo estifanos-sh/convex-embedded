@@ -561,9 +561,13 @@ fn take(
         }
         Some("deliver") => {
             let me = at(2)?;
-            session.deliver(me, at(3)?)?;
+            let author = at(3)?;
+            let (usage, delivered) = bench_trace::HEAP.measure(|| session.deliver(me, author));
+            delivered?;
             let mut cost = Map::new();
             cost.insert("placements".to_owned(), json!(1));
+            cost.insert("placedBytes".to_owned(), json!(usage.allocated));
+            cost.insert("placedBlocks".to_owned(), json!(usage.blocks));
             for ((name, after), before) in FOLDS.iter().zip(session.folds()?).zip(before) {
                 if let Some((_, placed)) = PLACED.iter().find(|(each, _)| each == name) {
                     cost.insert((*placed).to_owned(), json!(after - before));

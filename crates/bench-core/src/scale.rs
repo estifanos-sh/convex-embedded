@@ -67,7 +67,7 @@ use std::process::ExitCode;
 
 use bench_driver::scale::driver;
 use bench_store::scale::store;
-use bench_trace::{flat, gate, linear, lines, none, one};
+use bench_trace::{flat, gate, linear, lines, none, one, within};
 
 pub(crate) fn run(args: &[String]) -> ExitCode {
     match args.first().map(String::as_str) {

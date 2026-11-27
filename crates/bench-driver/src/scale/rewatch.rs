@@ -1879,6 +1879,45 @@ pub fn taken_gate(dir: &Path) -> Result<bool, String> {
     Ok(held)
 }
 
+/// What the store holds at rest once `n` pages of one row each are held, by keyspace, and in all.
+fn held_at_rest(
+    dir: &Path,
+    n: usize,
+) -> Result<(std::collections::BTreeMap<String, [u64; 3]>, u64), String> {
+    let (store, _) = watching(dir, &format!("rest-{n}"), n, None)?.close();
+    let held = store
+        .maintenance()
+        .held()
+        .map_err(|error| error.to_string())?;
+    let total = held.values().map(|[_, key, value]| key + value).sum();
+    Ok((held, total))
+}
+
+/// S17, S18, P3: the bytes the store holds a held row at rest, by keyspace; the floor of a pulled
+/// row is about 160 B (`arch/research-1126/floors.md`, S17), so 1.6x is 256 B.
+fn rest_gate(dir: &Path, n: usize) -> Result<bool, String> {
+    let mut totals = [0; 2];
+    for (at, size) in [n, 10 * n].into_iter().enumerate() {
+        let (held, total) = held_at_rest(dir, size)?;
+        for (keyspace, [entries, key, value]) in &held {
+            println!(
+                "held at rest, {size} rows: {keyspace}: {entries} entries, {} bytes a row ({key} key bytes, {value} value bytes)",
+                (key + value) / size as u64
+            );
+        }
+        totals[at] = total / size as u64;
+    }
+    Ok(super::driver::report(
+        "held row at rest, bytes a row (S17 floor 160 B)",
+        "bytes a held row in every keyspace",
+        n,
+        i64::try_from(totals[0]).unwrap_or(i64::MAX),
+        i64::try_from(totals[1]).unwrap_or(i64::MAX),
+        "<= 256",
+        totals[0] <= 256 && totals[1] <= 256,
+    ))
+}
+
 pub fn run(dir: &Path) -> Result<bool, String> {
     let n = 100;
     let mut held = written_gate(dir, n)? & left_gate(dir, n)? & rehold_gate(dir, n)?;
@@ -1960,6 +1999,7 @@ pub fn run(dir: &Path) -> Result<bool, String> {
         small == 1 && large == 1,
     );
     held &= rewatched_gate(dir, n)?;
+    held &= rest_gate(dir, n)?;
     Ok(held)
 }
 

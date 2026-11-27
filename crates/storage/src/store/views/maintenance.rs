@@ -67,6 +67,32 @@ impl Maintenance<'_> {
         self.store.driver.spared()
     }
 
+    /// What the store holds at rest, by the keyspace or table each key lies in: `[entries, key
+    /// bytes, value bytes]`.
+    #[cfg(feature = "bench")]
+    pub fn held(&self) -> Result<std::collections::BTreeMap<String, [u64; 3]>, StorageError> {
+        let driver = &self.store.driver;
+        let rows = driver
+            .snapshot()?
+            .scan(
+                std::ops::Bound::Unbounded,
+                std::ops::Bound::Unbounded,
+                lsm::Order::Asc,
+                usize::MAX,
+            )
+            .map_err(|error| driver.failed(error))?;
+        let mut out = std::collections::BTreeMap::<String, [u64; 3]>::new();
+        for (key, value) in rows {
+            let label =
+                crate::keyspace::table::label(&key).unwrap_or_else(|_| "unlabelled".to_owned());
+            let held = out.entry(label).or_default();
+            held[0] += 1;
+            held[1] += key.len() as u64;
+            held[2] += value.len() as u64;
+        }
+        Ok(out)
+    }
+
     /// The commits the engine attempted since it opened, counted for the gates that hold a path
     /// to the commits it makes.
     #[cfg(feature = "bench")]

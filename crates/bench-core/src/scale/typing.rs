@@ -63,6 +63,8 @@ struct Typed {
     micros: u128,
     /// The key buffers the store keeps once the keystrokes end, and the bytes they hold.
     spared: (u64, u64),
+    /// The reads, writes and scans of the keystrokes, by the keyspace each lies in.
+    keyspaces: std::collections::BTreeMap<String, [u64; 3]>,
 }
 
 /// The value the last answer handed `watch` holds.
@@ -357,11 +359,15 @@ fn typed(
     let micros = started.elapsed().as_micros();
     typed?;
     let published = driven.published.take().unwrap_or_default();
+    let operations = driven.core.store_operations() - operations;
+    let runs = driven.core.watch_runs() - runs;
+    let keyspaces = keystroked(&mut driven, &mut keystroke, keystrokes)?;
     Ok(Typed {
+        keyspaces,
         blocks: usage.blocks,
         bytes: usage.allocated,
-        operations: driven.core.store_operations() - operations,
-        runs: driven.core.watch_runs() - runs,
+        operations,
+        runs,
         publishes: u64::try_from(published.len()).unwrap_or(u64::MAX),
         published: published
             .iter()
@@ -370,6 +376,26 @@ fn typed(
         micros,
         spared: driven.core.store_spared(),
     })
+}
+
+/// The reads, writes and scans of `keystrokes` more keystrokes, by the keyspace each lies in.
+fn keystroked(
+    driven: &mut Driven,
+    keystroke: &mut dyn FnMut(&mut Driven) -> Result<(), String>,
+    keystrokes: u32,
+) -> Result<std::collections::BTreeMap<String, [u64; 3]>, String> {
+    let mut failure = None;
+    let keyspaces = storage::operated(&mut || {
+        for _ in 0..keystrokes {
+            if let Err(error) = keystroke(driven) {
+                failure = Some(error);
+                break;
+            }
+        }
+        Ok(())
+    })
+    .map_err(|error| error.to_string())?;
+    failure.map_or(Ok(keyspaces), Err)
 }
 
 fn rendered(pack: &str, dir: &Path, watches: &[&str], keystrokes: u32) -> Result<u64, String> {
@@ -414,6 +440,14 @@ fn per(total: u64, keystrokes: u32) -> u64 {
 }
 
 fn report(label: &str, size: u32, typed: &Typed, keystrokes: u32) {
+    for (keyspace, [reads, writes, scans]) in &typed.keyspaces {
+        println!(
+            "typing {size} rows, {label}: {keyspace}: {} reads, {} writes, {} scans per keystroke",
+            per(*reads, keystrokes),
+            per(*writes, keystrokes),
+            per(*scans, keystrokes),
+        );
+    }
     println!(
         "typing {size} rows, {label}: {} allocations, {} bytes, {} store operations, {} watch runs, {} publications of {} bytes, {} us per keystroke",
         per(typed.blocks, keystrokes),
@@ -472,6 +506,18 @@ fn edited(rows: u32) -> Result<u64, String> {
         ));
     }
     Ok(usage.blocks)
+}
+
+/// What computing the edits of one keystroke into the first of `rows` rows scans: the bytes of
+/// the next answer it walks.
+fn scanned(rows: u32) -> Result<u64, String> {
+    let (previous, next) = (listed(rows, "abc"), listed(rows, "abcd"));
+    let (edits, bytes) = kernel::diff_scanned(&previous, &next)
+        .ok_or("a keystroke's answers could not be diffed")?;
+    if edits != 1 {
+        return Err(format!("a keystroke's edits were {edits}, not one splice"));
+    }
+    Ok(bytes as u64)
 }
 
 /// What `keystrokes` keystrokes into a row whose body is `size` bytes cost the outbox's appends,
@@ -591,6 +637,49 @@ fn renders(pack: &str, dir: &Path) -> Result<bool, String> {
     Ok(held)
 }
 
+/// The keystroke's operations, writes and watch runs at `n` and `10n` rows against 1.6x their floors
+/// (`arch/research-1126/floors.md`, B3 and S3).
+fn floors(name: &str, n: u32, keystrokes: u32, small: &Typed, large: &Typed) -> bool {
+    let writes = |typed: &Typed| {
+        typed
+            .keyspaces
+            .values()
+            .map(|counts| counts[1])
+            .sum::<u64>()
+    };
+    let mut pass = true;
+    for (item, what, unit, ceiling, at, at_m) in [
+        (
+            "B3",
+            "store operations",
+            "operations",
+            22,
+            small.operations,
+            large.operations,
+        ),
+        (
+            "S3",
+            "store writes",
+            "writes",
+            9,
+            writes(small),
+            writes(large),
+        ),
+        ("B3", "watch runs", "runs", 1, small.runs, large.runs),
+    ] {
+        pass &= super::within(
+            item,
+            &format!("{what} per keystroke {name} (floor 1.6x {ceiling})"),
+            unit,
+            u64::from(n),
+            ceiling,
+            per(at, keystrokes),
+            per(at_m, keystrokes),
+        );
+    }
+    pass
+}
+
 fn gates(pack: &str, dir: &Path) -> Result<bool, String> {
     seeded(pack, dir)?;
     let ids = 10_000;
@@ -612,6 +701,15 @@ fn gates(pack: &str, dir: &Path) -> Result<bool, String> {
         u64::from(rows),
         edited(rows)?,
         edited(10 * rows)?,
+    );
+    pass &= super::within(
+        "B1",
+        "bytes a keystroke's publish diff scans (floor 250 B)",
+        "bytes",
+        u64::from(rows),
+        400,
+        scanned(rows)?,
+        scanned(10 * rows)?,
     );
     pass &= renders(pack, dir)?;
     let (n, keystrokes) = (200, 20);
@@ -654,6 +752,7 @@ fn gates(pack: &str, dir: &Path) -> Result<bool, String> {
         let large = typed(pack, &dir.join("10n"), 10 * n, venue, keystrokes)?;
         report(label, n, &small, keystrokes);
         report(label, 10 * n, &large, keystrokes);
+        pass &= floors(name, n, keystrokes, &small, &large);
         for (what, unit, small, large) in [
             ("watch runs", "runs", small.runs, large.runs),
             ("allocations", "allocations", small.blocks, large.blocks),

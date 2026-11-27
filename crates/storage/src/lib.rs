@@ -73,14 +73,31 @@ pub static FILES: lsm::counted::Counts = lsm::counted::Counts::new();
 pub fn touched(
     work: &mut dyn FnMut() -> Result<(), StorageError>,
 ) -> Result<std::collections::BTreeMap<String, [u64; 2]>, StorageError> {
+    Ok(operated(work)?
+        .into_iter()
+        .map(|(label, [reads, writes, _])| (label, [reads, writes]))
+        .filter(|(_, counts)| *counts != [0, 0])
+        .collect())
+}
+/// [`touched`] with the scans `work` made as a third count, `[reads, writes, scans]` a label, a
+/// scan lying in the keyspace of its lower bound.
+#[cfg(feature = "bench")]
+pub fn operated(
+    work: &mut dyn FnMut() -> Result<(), StorageError>,
+) -> Result<std::collections::BTreeMap<String, [u64; 3]>, StorageError> {
     lsm::counted::TOUCHED.record();
     let done = work();
     let keys = lsm::counted::TOUCHED.take();
     done?;
-    let mut out = std::collections::BTreeMap::<String, [u64; 2]>::new();
+    let mut out = std::collections::BTreeMap::<String, [u64; 3]>::new();
     for (touch, key) in keys {
-        let slot = usize::from(touch == lsm::counted::Touch::Write);
-        out.entry(keyspace::table::label(&key)?).or_default()[slot] += 1;
+        let slot = match touch {
+            lsm::counted::Touch::Read => 0,
+            lsm::counted::Touch::Write => 1,
+            lsm::counted::Touch::Scan => 2,
+        };
+        let label = keyspace::table::label(&key).unwrap_or_else(|_| "unbounded".to_owned());
+        out.entry(label).or_default()[slot] += 1;
     }
     Ok(out)
 }

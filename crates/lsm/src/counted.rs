@@ -372,6 +372,7 @@ pub type Keys = Vec<(Touch, Vec<u8>)>;
 pub enum Touch {
     Read,
     Write,
+    Scan,
 }
 
 pub static TOUCHED: Touched = Touched {

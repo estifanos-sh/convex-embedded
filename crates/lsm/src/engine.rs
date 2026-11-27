@@ -819,6 +819,14 @@ impl Transaction {
         visit: &mut Visit<'_>,
     ) -> Result<(), Error> {
         self.engine.operations.fetch_add(1, Ordering::Relaxed);
+        #[cfg(feature = "bench")]
+        crate::counted::TOUCHED.touch(
+            crate::counted::Touch::Scan,
+            match lower {
+                Bound::Included(key) | Bound::Excluded(key) => key,
+                Bound::Unbounded => &[],
+            },
+        );
         let walk = self.version()?.visit_over(
             &self.overlay,
             (lower, upper),

@@ -960,6 +960,16 @@ const heldCosts = [
   ["folds/placement", "placedRecords", "placements", 1],
   ["rebuilt/placement", "placedRebuilt", "placements", 1],
   ["tightened/placement", "placedTightened", "placements", 1],
+  ["bytes allocated/placement", "placedBytes", "placements", 1],
+  ["blocks allocated/placement", "placedBlocks", "placements", 1],
+] as const;
+
+/** What a placement may allocate, 1.6x its floor (`arch/research-1126/floors.md`, H1 and H2: about
+ * 700 bytes in about 10 blocks); the trace's placements run through the whole session, so the
+ * bound holds at n and at 10n. */
+const placedCeilings = [
+  ["H2 bytes allocated/placement", "placedBytes", 1120],
+  ["H1 blocks allocated/placement", "placedBlocks", 16],
 ] as const;
 
 /** The held counters that are wrong at any count: a view or a tree's index entry apart from a
@@ -996,7 +1006,16 @@ const costGates = (
         );
       return { ...gate, gate: counter, unit: "count", at, atM, bound: "0", pass };
     });
-    return [...costs, ...wrongs];
+    const ceilings = placedCeilings.map(([name, counter, ceiling]) => {
+      const [at, atM] = [per(a, counter, "placements", 1), per(b, counter, "placements", 1)];
+      const pass = at <= ceiling && atM <= ceiling;
+      if (!pass)
+        red.push(
+          `held trace ${field} ${name}: ${atM} at ${10 * n}, ${at} at ${n}, over ${ceiling}`,
+        );
+      return { ...gate, gate: name, unit: "per placement", at, atM, bound: `<= ${ceiling}`, pass };
+    });
+    return [...costs, ...ceilings, ...wrongs];
   });
 
 /**

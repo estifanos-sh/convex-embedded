@@ -131,6 +131,33 @@ pub fn edits(previous: &[u8], next: &[u8]) -> Option<usize> {
     edits::between(previous, &mut shape, next).map(|(edits, _, _)| edits.len())
 }
 
+/// The edits from `previous` to `next` and the bytes of `next` computing them walked, past the
+/// compares of the bytes around what changed: what the publish diff scans.
+#[cfg(feature = "bench")]
+#[must_use]
+pub fn diff_scanned(previous: &[u8], next: &[u8]) -> Option<(usize, usize)> {
+    edits::walked(previous, next)
+}
+
+/// What the device's meter predicts a record's replay and a page's run spend, for the scale
+/// gates.
+///
+/// # Errors
+/// What the meter refused.
+#[cfg(feature = "bench")]
+pub fn meter_predicted() -> Result<Predicted, String> {
+    handlers::meter_predicted().map_err(|error| error.to_string())
+}
+
+/// What a record's replay is predicted to spend, and what a page's run reserves beside its
+/// handler, each as `[index ranges, documents read, bytes read, documents written]`.
+#[cfg(feature = "bench")]
+#[derive(Debug, Clone, Copy)]
+pub struct Predicted {
+    pub replay: [u64; 4],
+    pub page: [u64; 3],
+}
+
 pub struct Core {
     owner: PhantomData<Cell<()>>,
     entropy: Entropy,
