@@ -190,8 +190,12 @@ skill.
 - A lane is a jj workspace at `~/dev/.rifts/convex-embedded/w-<name>`, started from `main` (never
   the integration checkout's `@`), described `rift: <name>`, finished with its bookmark
   `rift/<name>`. Agents never move `main` unless landing was the task.
-- Done means the checks pass after `cargo fmt`, `vp fmt` and `node tools/generate.ts`; a lane
-  that touches the engine, the store or the component also passes the scale gates.
+- A lane edits code and compiles it once at the end: `cargo fmt`, `vp fmt`, `cargo clippy -p
+  <touched crate> --all-features` and `vp check`. It runs only the exact rows its task names, each
+  once before and once after, and at most its own domain's `--race trace --domain <d>`; never
+  another race, a parity or fold sweep, `vp run checks`, generate or a platform build. A red row is
+  reported, not chased; a failing build is fixed and built once more. The landing gate runs the
+  checks and the integrator runs the scale gates once on main (owner, 2026-11-26).
 - A workspace others build on gets a fresh `jj new` before anything rewrites tracked files.
 - Only the integration workspace deploys to the shared dev deployment: a deploy rotates the wire
   contract under everything running against it. Nothing is pushed unless asked.

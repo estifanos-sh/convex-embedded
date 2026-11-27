@@ -32,11 +32,15 @@ bookmarked one.
 
 ## Work in a lane: write the code, compile it, land
 
-A lane writes the code to its plan, compiles and type checks it, and lands. Its only loop is
-`cargo check -p <crate>` (debug), `cargo clippy -p <crate>` and `vp check`. A lane runs no
-release, wasm, native or mobile build, Gradle, xcodebuild, simulator, emulator, bench,
-`--race scale`, `diagnose.ts` or full `vp run checks`: those are the end audit's, run once from
-the integration workspace over everything landed. The one exception is a measurement a design
+A lane writes the code to its plan, compiles and type checks it once at the end
+(`cargo clippy -p <crate> --all-features`, `vp check`), and lands: no compile loop between edits.
+A lane runs no release, wasm, native or mobile build, Gradle, xcodebuild, simulator, emulator,
+`--race scale`, `--race merge`, any other race or parity sweep, `diagnose.ts`, generate or full
+`vp run checks`: the landing gate (`land.sh`) runs the checks, and the end audit's runs happen once
+from the integration workspace over everything landed. A lane runs only the exact rows its task
+names, each once before and once after, and at most its own domain's
+`--race trace --domain <d>`; a red row is reported, not chased (owner, 2026-11-26: "make sure
+those agents are just editing code and not looping on ci and tests"). The one exception is a measurement a design
 decision or a speed, memory or size claim depends on (`spike-method`): it runs once, through the
 machine-wide lock so it is quiet and never contends (`lockf /tmp/heavy.lock <command>`), and a
 claim not measured is labelled "not measured". Report each slice as soon as it compiles, so it
@@ -47,9 +51,8 @@ lands; a large lane is several slices, never one report at the end.
 1. `cargo fmt` and `vp fmt` from the lane root. A stack of several commits is formatted commit by
    commit with `jj fix -s 'roots(main..@)'` (the `fix.tools` below: rustfmt and `vp fmt` on stdin,
    only the files each commit changed, descendants rewritten without new conflicts).
-2. `node tools/generate.ts` if the change touches package source, declarations, the schema or
-   anything generated derives from (it is cheap to run when unsure).
-3. `cargo clippy -p <crate>` on each touched crate and `vp check`, all green.
+2. Nothing for generated files: the landing gate runs `node tools/generate.ts`.
+3. `cargo clippy -p <crate> --all-features` on each touched crate and `vp check`, once, all green.
 4. Rebase onto the current `main` right before bookmarking, so the landing stacks cleanly:
    `jj rebase -b @ -d main`, then resolve (below) and re-run what the rebase touched.
 5. `jj describe -m "<title>"` with a title of at most 72 characters, a blank line, and a wrapped
