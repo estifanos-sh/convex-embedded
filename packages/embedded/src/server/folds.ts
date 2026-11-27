@@ -173,7 +173,7 @@ export class Folds {
           rows.push({ value, entry: entryOf(row, name) });
           asked.push({ field, kind, digest: digest(value), ops });
         }
-        const why = Transport.flag("EMBEDDED_BENCH_WHY");
+        const why = Transport.BENCH_WHY;
         const before = why ? await ctx.meta.getTransactionMetrics() : undefined;
         const { snaps, stamp }: { snaps: Snap[]; stamp: string } = await ctx.runQuery(
           component.chunks.view,

@@ -38,8 +38,11 @@ export class Transport {
   /** {@link Runs} */
   static readonly RUN = "embeddedRun";
 
+  /** Read once as the module loads: `process.env` is a host call in Convex's isolate. */
+  static readonly BENCH_WHY = Transport.flag("EMBEDDED_BENCH_WHY");
+
   static why(this: void, ...parts: readonly (string | number)[]): void {
-    if (Transport.flag("EMBEDDED_BENCH_WHY")) console.log("embedded-bench-why", ...parts);
+    if (Transport.BENCH_WHY) console.log("embedded-bench-why", ...parts);
   }
 
   static flag(this: void, name: string): boolean {

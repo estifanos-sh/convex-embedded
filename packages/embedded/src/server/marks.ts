@@ -2,7 +2,7 @@ import { getTimerTime } from "../lib/time";
 import { Transport } from "./transport";
 
 export class Marks {
-  readonly on = Transport.flag("EMBEDDED_BENCH_WHY");
+  readonly on = Transport.BENCH_WHY;
   readonly #spent = new Map<string, number>();
 
   now(): number {
