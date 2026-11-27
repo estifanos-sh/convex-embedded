@@ -414,10 +414,10 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           answers: Array<{
             clock?: number;
             effects?: {
-              inserts: Array<{ id: string; ordinal: number; table: string }>;
-              revisions: Array<{ ordinal: number; revId: string }>;
-              schedules: Array<{ id: string; ordinal: number }>;
-              uploads: Array<{ ordinal: number; url: string }>;
+              inserts?: Array<{ id: string; ordinal: number; table: string }>;
+              revisions?: Array<{ ordinal: number; revId: string }>;
+              schedules?: Array<{ id: string; ordinal: number }>;
+              uploads?: Array<{ ordinal: number; url: string }>;
             };
             error?: {
               code: "EMBEDDED_REJECTED" | "EMBEDDED_INADMISSIBLE";
@@ -877,10 +877,10 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             born: Array<string>;
             clock?: number;
             effects?: {
-              inserts: Array<{ id: string; ordinal: number; table: string }>;
-              revisions: Array<{ ordinal: number; revId: string }>;
-              schedules: Array<{ id: string; ordinal: number }>;
-              uploads: Array<{ ordinal: number; url: string }>;
+              inserts?: Array<{ id: string; ordinal: number; table: string }>;
+              revisions?: Array<{ ordinal: number; revId: string }>;
+              schedules?: Array<{ id: string; ordinal: number }>;
+              uploads?: Array<{ ordinal: number; url: string }>;
             };
             error?: {
               code: "EMBEDDED_REJECTED" | "EMBEDDED_INADMISSIBLE";
@@ -1055,10 +1055,10 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           admitted: boolean;
           clock?: number;
           effects?: {
-            inserts: Array<{ id: string; ordinal: number; table: string }>;
-            revisions: Array<{ ordinal: number; revId: string }>;
-            schedules: Array<{ id: string; ordinal: number }>;
-            uploads: Array<{ ordinal: number; url: string }>;
+            inserts?: Array<{ id: string; ordinal: number; table: string }>;
+            revisions?: Array<{ ordinal: number; revId: string }>;
+            schedules?: Array<{ id: string; ordinal: number }>;
+            uploads?: Array<{ ordinal: number; url: string }>;
           };
           error?: {
             code: "EMBEDDED_REJECTED" | "EMBEDDED_INADMISSIBLE";
