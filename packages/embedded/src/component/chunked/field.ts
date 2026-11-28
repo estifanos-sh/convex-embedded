@@ -47,16 +47,24 @@ import { BOUND, Container, type Holding } from "./container";
 import type { Further } from "./further";
 import { Part } from "./part";
 import { type Fields, type Reads, stored } from "./store";
+import { writerTie } from "./records";
 import { Subtrees } from "./subtrees";
 import { FIRST, UNFOLDED, digest } from "./version";
 import type { Nesting, Plain } from "../../../../../docs/spec/fields/kinds.yaml";
 import type { Born } from "../../../../../docs/spec/fields/merge.yaml";
 import type { Depth } from "../../../../../docs/spec/runtime/limits/fields.yaml";
 import type { Applied } from "../../../../../docs/spec/fields/log.yaml";
+import type { Indexed } from "../../../../../docs/spec/sync/peers.yaml";
 
 /** The index a reader gives a writer the field has not indexed yet: past every index a head holds,
  * as `own` sorts (`sequence/chunk/key.ts`, Who), and the same for every reader. */
 export const PENDING = 2 ** 30;
+
+/** What {@link Field.tied} found: every tie its writer's, one not, or an index no writer holds. */
+export type Tied = "tied" | "untied" | "unnamed";
+
+/** The ops whose spans put a key into a chunk. */
+const PLACING: ReadonlySet<Op["kind"]> = new Set(["insert", "put", "nest", "move", "hang"]);
 
 const incOf = (run: Run): Inc => {
   const first = run[0];
@@ -144,6 +152,9 @@ export class Field {
   /** Whether an outside write's adoption moved the chunks, every document then read: the row's
    * value is no longer `render` of the routers the field opened with. */
   #adopted = false;
+  /** The tie of each writer index read, by the writer the dictionary gives it; none for an index
+   * it gives none. */
+  readonly #ties = new Map<number, Tie | undefined>();
   /** The next number, past every one a re-key or a split made. */
   next: number;
   bytes: number;
@@ -573,6 +584,7 @@ export class Field {
     const adopter = this.adopter(value);
     if (adopter === undefined) return [];
     await this.all();
+    this.#ties.set(this.control.writers, adopter.tie);
     const edits = this.diff(value, Author.device(this.control.writers), adopter.tie, { next: 0 });
     const refused = await this.#loaded(() => this.#record(edits, this.control.writers));
     if (refused !== undefined) throw refused;
@@ -618,41 +630,58 @@ export class Field {
     return await this.#loaded(() => this.#judged(edits, own));
   }
 
-  /** Whether every place `edits` insert under another writer's index carries the tie the chunk
-   * its span reaches holds for that index: a row spells those ties, which the fold checks and
-   * never trusts ({@link Indexed}). */
-  async tied(edits: readonly Edited[], own: number): Promise<boolean> {
-    return await this.#loaded(() => this.#tied(edits, own));
+  /** Whether every place `edits` spell under a writer's index carries that writer's tie: the
+   * pusher's `tie` at its own index `own`, and at every other the tie of the writer the dictionary
+   * gives it, or this field's adoption's; and whether no other writer a place names or a placed
+   * key's chunk holds carries the pusher's tie, two ties colliding. A row spells those ties, which
+   * the fold derives and never trusts ({@link Indexed}); `unnamed` where an index is neither. */
+  async tied(edits: readonly Edited[], own: number, tie: Tie): Promise<Tied> {
+    for (const edited of edits)
+      for (const op of edited.ops)
+        for (const span of op.spans)
+          for (const element of span.run) {
+            if (element.kind !== "at" || typeof element.author.who !== "number") continue;
+            const index = element.author.who;
+            if (index === own || this.#ties.has(index)) continue;
+            const named = await this.store.named(this.field, index);
+            this.#ties.set(index, named === null ? undefined : writerTie(named.writer));
+          }
+    return await this.#loaded(() => this.#tied(edits, own, tie));
   }
 
-  #tied(edits: readonly Edited[], own: number): boolean {
+  #tied(edits: readonly Edited[], own: number, tie: Tie): Tied {
+    let unnamed = false;
     const tables = new Map<Inc, Map<number, Tie>>();
     for (const edited of edits) {
       const fold = this.#part(edited.address).fold;
-      for (const op of edited.ops) {
-        if (op.kind !== "insert" && op.kind !== "put" && op.kind !== "nest") continue;
-        for (const span of op.spans)
+      for (const op of edited.ops)
+        for (const span of op.spans) {
+          for (const element of span.run) {
+            if (element.kind !== "at" || typeof element.author.who !== "number") continue;
+            const index = element.author.who;
+            const held = index === own ? tie : this.#ties.get(index);
+            if (held === undefined) unnamed = true;
+            else if (!held.equal(element.tie) || (index !== own && held.equal(tie)))
+              return "untied";
+          }
+          if (!PLACING.has(op.kind)) continue;
           for (const piece of fold.current(span, [own])) {
             const inc = incOf(piece.run);
             let table = tables.get(inc);
             if (table === undefined) {
-              table = Field.#ties(fold.chunk(inc).text);
+              table = Field.#tables(fold.chunk(inc).text);
               tables.set(inc, table);
             }
-            for (const element of span.run) {
-              if (element.kind !== "at" || typeof element.author.who !== "number") continue;
-              if (element.author.who === own) continue;
-              const held = table.get(element.author.who);
-              if (held !== undefined && !held.equal(element.tie)) return false;
-            }
+            for (const [index, held] of table)
+              if (index !== own && held.equal(tie)) return "untied";
           }
-      }
+        }
     }
-    return true;
+    return unnamed ? "unnamed" : "tied";
   }
 
   /** The tie each writer index a chunk's keys name carries there. */
-  static #ties(this: void, text: Text): Map<number, Tie> {
+  static #tables(this: void, text: Text): Map<number, Tie> {
     const ties = new Map<number, Tie>();
     for (const seg of text.segs)
       for (const element of seg.run)

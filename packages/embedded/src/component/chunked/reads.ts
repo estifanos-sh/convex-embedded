@@ -41,6 +41,13 @@ export class ConvexReads implements Reads {
       .first();
   }
 
+  named(field: string, index: number): Promise<Doc<"chunkNames"> | null> {
+    return this.ctx.db
+      .query("chunkNames")
+      .withIndex("by_index", (q) => q.eq("field", field).eq("index", index))
+      .first();
+  }
+
   bodies(field: string): Promise<Doc<"chunkBodies">[]> {
     return this.ctx.db
       .query("chunkBodies")

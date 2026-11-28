@@ -631,10 +631,16 @@ Indexed:
     holds and equals a fold of every record again (`last_keeps`, `tied_fold`), and two namings
     commute (`ren_comm`). A chunk spells each writer's tie once beside its index; a row spells
     none for its own writer, whose tie every reader derives from the row's writer, and spells
-    one for each other indexed writer it names, which the deployment's fold checks against the
-    tie the chunk it reaches holds for that index and refuses `EMBEDDED_INVARIANT` where they
-    differ, as it refuses a char its pusher did not mint. A view that finds two writers' keys
-    out of order after a rename, two ties colliding, folds every record again. An index chunk is
+    one for each other indexed writer it names. The deployment's fold derives the tie of every
+    index a record's keys name, its pusher's from the pusher's writer and every other's from the
+    writer the field's dictionary gives that index or the adoption it folds, and refuses
+    `EMBEDDED_INVARIANT` a record whose keys name an index under any other tie or an index no
+    writer holds, as it refuses a char its pusher did not mint: a spelled tie is never trusted,
+    for a chunk holding one index under two ties cannot be spelled. It refuses as well a record
+    whose pusher's tie another writer carries, among the writers its keys name or in a chunk it
+    puts a key in, for two writers of one tie at one position order as one writer's runs and
+    interleave. A view that finds two writers' keys out of order after a rename, two ties
+    colliding, folds every record again. An index chunk is
     put back in id order, and an id it renamed that the index routes to another chunk moves
     there, every record that read the one reading the other too. A push names the writers of the
     placed records its member holds under no index, and its chunks answer carries what a status

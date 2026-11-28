@@ -40,6 +40,8 @@ export interface Reads {
   body(field: string, inc: number): Promise<Doc<"chunkBodies"> | null>;
   map(field: string, inc: number): Promise<Doc<"chunkMaps"> | null>;
   name(field: string, writer: string): Promise<Doc<"chunkNames"> | null>;
+  /** The writer the field's dictionary gives index `index`. */
+  named(field: string, index: number): Promise<Doc<"chunkNames"> | null>;
   /** Every chunk of the field after the head's, by incarnation. */
   bodies(field: string): Promise<Doc<"chunkBodies">[]>;
   /** Every re-key map of the field. */

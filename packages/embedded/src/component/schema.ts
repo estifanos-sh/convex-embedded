@@ -380,10 +380,9 @@ export default defineSchema({
     "field",
     "inc",
   ]),
-  chunkNames: defineTable({ field: v.string(), writer: v.string(), index: v.number() }).index(
-    "by_writer",
-    ["field", "writer"],
-  ),
+  chunkNames: defineTable({ field: v.string(), writer: v.string(), index: v.number() })
+    .index("by_writer", ["field", "writer"])
+    .index("by_index", ["field", "index"]),
   /** A call's records on a field: the log a fold reads past the control's cursor, and its
    * writer's status entry while it is the writer's first own row by `by_own`. */
   chunkRows: defineTable({

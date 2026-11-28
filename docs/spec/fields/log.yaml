@@ -1143,12 +1143,13 @@ Behind:
   rule: >-
     A push's check reads its field's `S` with `useStaleSnapshot`: the control, the chunks the call's
     ops and its writer's own unfolded rows reach, every chunk when the row's value is not the
-    control's, and the writer's admission row, whose `logged` names the newest counter that writer's
+    control's, the dictionary entry of each writer index the call's ops name (sync/peers.yaml,
+    Indexed), and the writer's admission row, whose `logged` names the newest counter that writer's
     calls logged, which each call's log writes. The push reads that row in its transaction, which
-    it writes, and trusts `S` only when both name the same counter and the snapshot's router holds
-    every chunk the call's ops reach: a snapshot that predates the writer's last call holds neither
-    that call's rows nor the head they folded into, and one that predates the state the device keyed
-    against holds no chunk its ops name. The counters suffice because every call that changes `S`
+    it writes, and trusts `S` only when both name the same counter and the snapshot holds every
+    chunk and dictionary entry the call's ops reach: a snapshot that predates the writer's last
+    call holds neither that call's rows nor the head they folded into, and one that predates the
+    state the device keyed against holds no chunk or entry its ops name. The counters suffice because every call that changes `S`
     for its writer logs a row, and so raises `logged` past every counter that writer logged before:
     a change that writes `S` for a writer without logging breaks this rule. A reset clears the
     counters with what they count (sync/reset.md), so the check also reads the state's stamp and

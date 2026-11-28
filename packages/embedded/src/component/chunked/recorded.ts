@@ -60,6 +60,10 @@ export class Recorded implements Reads {
     return this.#keep(this.held.names, await this.reads.name(field, writer));
   }
 
+  async named(field: string, index: number): Promise<Doc<"chunkNames"> | null> {
+    return this.#keep(this.held.names, await this.reads.named(field, index));
+  }
+
   async bodies(field: string): Promise<Doc<"chunkBodies">[]> {
     const docs = await this.reads.bodies(field);
     for (const doc of docs) this.#keep(this.held.bodies, doc);

@@ -501,7 +501,9 @@ impl Txn<'_> {
     }
 
     /// The held fields, read in from the store at the first touch after it opened: a reopen
-    /// reads each field's chunks and pending records as they were flushed, and folds nothing.
+    /// reads each field's chunks and pending records as they were flushed, and folds nothing. Each
+    /// field takes the writer the store writes as before any frame spells its own records against
+    /// that writer's tie (docs/spec/sync/peers.yaml, Indexed).
     fn holds(&self) -> Result<MutexGuard<'_, Holds>, StorageError> {
         let mut holds = self.store().held.lock();
         if holds.loaded {
@@ -523,6 +525,9 @@ impl Txn<'_> {
             };
             let mut field = Field::open(&self.fields_kind(&table, &name)?, &stored)?;
             field.frame_as(principal, own, 0);
+            if let Some(own) = own {
+                field.write_as(own);
+            }
             let reference = super::reference(&table, &row, &name);
             holds.fields.insert(reference.clone(), field);
             holds

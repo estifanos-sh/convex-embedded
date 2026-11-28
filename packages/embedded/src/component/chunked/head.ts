@@ -139,10 +139,10 @@ export class Head {
   }
 
   /** A record's ops checked and applied to `S`: a char, item or node any author but the pusher's
-   * device minted (C11), a char minted under any tie but the pusher's, a place under another
-   * writer's index whose tie its chunk does not hold for it, or at a key `S` holds (build5.md
-   * §4.3), refuses it `EMBEDDED_INVARIANT`; one its fold refuses (a tree past its depth) refuses
-   * it with that refusal's code. */
+   * device minted (C11), a place under a writer's index whose tie is not that writer's or whose
+   * index the dictionary does not give, a tie another writer's holds ({@link Field.tied}), or at a
+   * key `S` holds (build5.md §4.3), refuses it `EMBEDDED_INVARIANT`; one its fold refuses (a tree
+   * past its depth) refuses it with that refusal's code. */
   async admit(edits: readonly Edited[]): Promise<string | undefined> {
     const own = Author.device(this.own);
     for (const edited of edits)
@@ -151,7 +151,6 @@ export class Head {
         for (const span of op.spans) {
           const author = Runs.author(span.run);
           if (author?.resolved([this.own]).order(own) !== 0) return "EMBEDDED_INVARIANT";
-          if (Runs.tie(span.run)?.equal(this.tie) !== true) return "EMBEDDED_INVARIANT";
         }
         if (op.kind !== "insert")
           for (const item of op.items)
@@ -159,7 +158,7 @@ export class Head {
       }
     const field = this.field;
     await field.need(edits, this.own);
-    if (!(await field.tied(edits, this.own))) return "EMBEDDED_INVARIANT";
+    if ((await field.tied(edits, this.own, this.tie)) !== "tied") return "EMBEDDED_INVARIANT";
     const judged = await field.judge(edits, this.own);
     if (judged.held) return "EMBEDDED_INVARIANT";
     const refused = await field.apply(edits, this.own, judged);

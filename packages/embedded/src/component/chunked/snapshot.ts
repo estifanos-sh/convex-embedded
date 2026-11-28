@@ -81,6 +81,12 @@ export class Snapshot implements Reads {
     );
   }
 
+  named(field: string, index: number): Promise<Doc<"chunkNames"> | null> {
+    return Promise.resolve(
+      this.#held.names.find((doc) => doc.field === field && doc.index === index) ?? null,
+    );
+  }
+
   bodies(field: string): Promise<Doc<"chunkBodies">[]> {
     return Promise.resolve(this.#held.bodies.filter((doc) => doc.field === field));
   }
