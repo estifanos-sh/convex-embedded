@@ -47,6 +47,7 @@ pub struct Saved {
     pub offs: i64,
     pub counter: i64,
     pub own: Option<u32>,
+    pub raw: Option<value::Value>,
 }
 
 impl Chars {
@@ -162,6 +163,7 @@ impl Chars {
             offs: self.offs,
             counter: self.counter,
             own: self.own,
+            raw: self.raw.as_deref().cloned(),
         })
     }
 
@@ -186,6 +188,7 @@ impl Chars {
         field.offs = saved.offs;
         field.counter = saved.counter;
         field.own = saved.own;
+        field.raw = saved.raw.clone().map(Box::new);
         for kept in &saved.records {
             let mut record = Record::new(kept.counter, kept.mutation.clone());
             match &kept.row {

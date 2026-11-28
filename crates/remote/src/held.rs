@@ -72,6 +72,9 @@ pub enum Chunks {
         containers: Vec<Shape>,
         docs: Vec<(u32, Vec<u8>)>,
         maps: Vec<Map>,
+        /// The row's value in place of the chunks while the deployment holds the field raw
+        /// (docs/spec/fields/log.yaml, Raw).
+        raw: Option<Value>,
     },
 }
 
@@ -1381,7 +1384,9 @@ fn send_some(field: &mut Field, counters: &BTreeSet<i64>) -> Vec<(i64, Vec<Edite
 /// A chunk answer lands on the field: an unstarted field stands at its seed; a started one
 /// takes the writer's index when the answer names it first, re-keys what the maps moved, then
 /// moves each answered chunk to the answer's: a head cell whose key the answer no longer holds
-/// leaves the head, and a key the answer holds that the view's head lacks is placed.
+/// leaves the head, and a key the answer holds that the view's head lacks is placed. One the
+/// deployment holds raw keeps its head and shows the row's value the answer carries in place of
+/// its chunks, until an answer of its kind lands (docs/spec/fields/log.yaml, Raw).
 fn land(holding: &mut Holding, field: &mut Field, chunks: Chunks, current: Writer) -> Out<()> {
     match chunks {
         Chunks::Unstarted { page } => {
@@ -1395,13 +1400,17 @@ fn land(holding: &mut Holding, field: &mut Field, chunks: Chunks, current: Write
             containers,
             docs,
             maps,
+            raw,
             ..
         } => {
             let own = own.filter(|_| writer == current).or_else(|| field.own());
-            match field {
-                Field::Text(chars) => land_text(chars, own, containers, &docs, maps)?,
-                Field::Kinds(held) => land_containers(held, own, containers, docs, maps)?,
+            if raw.is_none() {
+                match field {
+                    Field::Text(chars) => land_text(chars, own, containers, &docs, maps)?,
+                    Field::Kinds(held) => land_containers(held, own, containers, docs, maps)?,
+                }
             }
+            field.raw_as(raw);
             holding.answered = Some((Some(control), page));
         }
     }

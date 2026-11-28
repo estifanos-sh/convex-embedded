@@ -13,6 +13,7 @@
  */
 import type { Value } from "convex/values";
 
+import type { Raw } from "../../../../../docs/spec/fields/log.yaml";
 import type { Indexed } from "../../../../../docs/spec/sync/peers.yaml";
 
 import type { Kind } from "../../sequence/schema";
@@ -50,6 +51,8 @@ export type Chunks =
       readonly status?: Status | null;
       /** Whether the answer adopted an outside write. */
       readonly adopted: boolean;
+      /** The row's value a field marked raw holds, in place of its chunks ({@link Raw}). */
+      readonly raw?: Value;
     };
 
 export interface Member {
@@ -109,6 +112,7 @@ export class Answers {
     if (held === undefined) return { kind: "unstarted" };
     const control = held.control;
     const adopted = (await held.adopted(value)).length > 0;
+    const raw = held.raw;
     const since =
       version === undefined || adopted || version.counter >= control.version.counter
         ? -1
@@ -126,7 +130,7 @@ export class Answers {
           ...(shelves === undefined ? {} : { directory: shelves }),
         });
       }
-      if (sameVersion(version, control.version) && !adopted) continue;
+      if (raw || (sameVersion(version, control.version) && !adopted)) continue;
       for (const each of container.router.entries)
         if (each.version > since)
           chunks.push({ inc: each.inc, chunk: await container.document(each.inc, "chunk") });
@@ -149,11 +153,12 @@ export class Answers {
     const routed = new Set(
       [root, ...parts].flatMap((container) => container.router.entries.map(({ inc }) => inc)),
     );
-    const maps = sameVersion(version, control.version)
-      ? []
-      : (await this.reads.maps(field))
-          .filter(({ inc }) => !routed.has(inc))
-          .map(({ map }) => new Uint8Array(map));
+    const maps =
+      raw || sameVersion(version, control.version)
+        ? []
+        : (await this.reads.maps(field))
+            .filter(({ inc }) => !routed.has(inc))
+            .map(({ map }) => new Uint8Array(map));
     const own = writer === undefined ? undefined : (await this.reads.name(field, writer))?.index;
     const named: Member[] = [];
     for (const { writer: member, ready } of members) {
@@ -179,6 +184,7 @@ export class Answers {
       nested,
       chunks,
       adopted,
+      ...(raw ? { raw: value } : {}),
     };
   }
 

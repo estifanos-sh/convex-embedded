@@ -317,6 +317,7 @@ export const startedValidator = () =>
     maps: v.array(v.bytes()),
     own: v.optional(v.number()),
     status: v.union(v.null(), v.object({ counter: v.number(), through: v.optional(v.number()) })),
+    raw: v.optional(v.any()),
   });
 
 /** A held field the call folded in its write, and its chunks at the call's commit

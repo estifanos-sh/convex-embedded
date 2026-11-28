@@ -22,7 +22,8 @@ impl Containers {
     /// `value` then adopted into them as an outside write, as the deployment's first state adopts
     /// it (build5.md §2.2), under the outside writer's author at the dictionary's first index and
     /// the tie of the writer the deployment adopts it as (`Authors.adopt` of the first version and
-    /// the value's digest).
+    /// the value's digest). A value its kind does not take leaves them empty and the field raw
+    /// (docs/spec/fields/log.yaml, Raw).
     pub fn seed(kind: Kind, value: &Value, field: &str) -> Result<Self, StorageError> {
         let mut next = 0;
         let mut seeded = Self::first(kind, &mut next)?;
@@ -31,14 +32,20 @@ impl Containers {
         hasher.value(value);
         let digest = Hex::encode(&hasher.finish());
         let adopter = Writer::adopt(field, (0, ""), digest.get(..32).unwrap_or(&digest));
-        let edits = fold::diff(
+        let edits = match fold::diff(
             &seeded.kind,
             &seeded.shown(&[]),
             value,
             (Author::device(Who::Index(0)), adopter.tie()),
             &mut counter,
-        )
-        .map_err(crate::fields::engine)?;
+        ) {
+            Ok(edits) => edits,
+            Err(sequence::Error::Invalid(_)) => {
+                seeded.raw_as(Some(value.clone()));
+                Vec::new()
+            }
+            Err(error) => return Err(crate::fields::engine(error)),
+        };
         if !edits.is_empty() {
             seeded.headed(
                 &Draft::new(0, Mutation::default(), 0, 0, edits),
@@ -48,6 +55,16 @@ impl Containers {
         seeded.unsaved_shapes = (0..seeded.head.len()).collect();
         seeded.unsaved_directories = (0..seeded.head.len()).collect();
         Ok(seeded)
+    }
+
+    /// The field held raw at `raw`, or no longer: a change moves its view.
+    pub fn raw_as(&mut self, raw: Option<Value>) {
+        let raw = raw.map(Box::new);
+        if self.raw != raw {
+            self.shifted.set(true);
+            self.unsaved_raw = true;
+        }
+        self.raw = raw;
     }
 
     /// `record` folded into the head as a fold of the deployment's would: each document it moved
@@ -229,6 +246,7 @@ impl Containers {
             && self.unsaved_directories.is_empty()
             && self.unsaved_records.is_empty()
             && self.unsaved_maps.is_empty()
+            && !self.unsaved_raw
     }
 
     /// What changed since the last flush, for its store to write ([`crate::held::Chars::flush`]'s
@@ -277,7 +295,7 @@ impl Containers {
                         .map_err(crate::fields::engine)?,
                 )],
                 Doc::Slots => vec![(doc, number, docs.slots.get(&number).map(Slots::encode))],
-                Doc::Map | Doc::Container | Doc::Page | Doc::Directory => {
+                Doc::Map | Doc::Container | Doc::Page | Doc::Directory | Doc::Raw => {
                     vec![(doc, number, None)]
                 }
             };
@@ -287,6 +305,11 @@ impl Containers {
                     .into_iter()
                     .map(|(doc, number, bytes)| (at, doc, number, bytes)),
             );
+        }
+        if std::mem::take(&mut self.unsaved_raw) {
+            flush
+                .docs
+                .push((0, Doc::Raw, 0, self.raw.as_deref().map(Value::encode)));
         }
         for (at, map) in std::mem::take(&mut self.unsaved_maps) {
             flush
@@ -348,6 +371,7 @@ impl Containers {
                     docs.ids.insert(*number, ids);
                 }
                 Doc::Page => {}
+                Doc::Raw => field.raw = Some(Box::new(Value::decode(bytes).map_err(unread)?)),
                 Doc::Slots => {
                     docs.slots
                         .insert(*number, Slots::decode(bytes, *number).map_err(unread)?);

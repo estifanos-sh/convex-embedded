@@ -13,7 +13,7 @@ use sequence::chunk::keyed::{Directory, Shelf};
 use sequence::chunk::map::{Map, Maps};
 use sequence::chunk::router::Router;
 use sequence::chunk::text::{Seg, Text, count};
-use value::{Reader, Refusal, Writer as Bytes};
+use value::{Reader, Refusal, Value, Writer as Bytes};
 
 use super::Chars;
 use super::record::Dot;
@@ -34,6 +34,9 @@ pub enum Doc {
     Page = 5,
     /// A container's directory as it lays its chunks out, at number 0.
     Directory = 6,
+    /// The row's value while the deployment holds the field raw, at container 0 and number 0
+    /// (docs/spec/fields/log.yaml, Raw).
+    Raw = 7,
 }
 
 impl Doc {
@@ -47,6 +50,7 @@ impl Doc {
             4 => Some(Self::Container),
             5 => Some(Self::Page),
             6 => Some(Self::Directory),
+            7 => Some(Self::Raw),
             _ => None,
         }
     }
@@ -198,6 +202,8 @@ pub struct Unsaved {
     maps: Vec<Map>,
     /// Whether the router changed: a flush of records alone writes no container document.
     routed: bool,
+    /// Whether the field's raw value changed.
+    raw: bool,
     /// Records changed below `saved`, and those that left the field.
     records: BTreeSet<i64>,
     /// The last counter its store holds: every record above it was committed since, so a commit
@@ -257,6 +263,7 @@ impl Unsaved {
             && self.maps.is_empty()
             && self.records.is_empty()
             && !self.routed
+            && !self.raw
             && counter <= self.saved
     }
 
@@ -265,12 +272,22 @@ impl Unsaved {
         self.chunks.clear();
         self.maps.clear();
         self.routed = false;
+        self.raw = false;
         self.records.clear();
         self.saved = counter;
     }
 }
 
 impl Chars {
+    /// The field held raw at `raw`, or no longer: its next flush writes the change.
+    pub fn raw_as(&mut self, raw: Option<Value>) {
+        let raw = raw.map(Box::new);
+        if self.raw != raw {
+            self.unsaved.raw = true;
+        }
+        self.raw = raw;
+    }
+
     fn head_bytes(&self) -> Vec<u8> {
         Writing {
             containers: false,
@@ -320,6 +337,11 @@ impl Chars {
                 0,
                 Some(shape(&self.view.router, &Index::default())?),
             ));
+        }
+        if std::mem::take(&mut self.unsaved.raw) {
+            flush
+                .docs
+                .push((0, Doc::Raw, 0, self.raw.as_deref().map(Value::encode)));
         }
         let chunks = std::mem::take(&mut self.unsaved.chunks);
         for (inc, chunk) in chunks {
@@ -381,8 +403,15 @@ impl Saved {
         let mut router = Router::default();
         let mut maps = Maps::default();
         let mut by_inc: FxHashMap<Inc, Chunk> = FxHashMap::default();
+        let mut raw = None;
         for (_, doc, number, bytes) in &stored.docs {
             match doc {
+                Doc::Raw => {
+                    raw = Some(
+                        Value::decode(bytes)
+                            .map_err(|refusal| unread("a held raw value", &refusal))?,
+                    );
+                }
                 Doc::Container => router = unshape(bytes)?.0,
                 Doc::Chunk => {
                     let chunk = Chunk::stored(bytes, *number)
@@ -413,6 +442,7 @@ impl Saved {
             offs: writing.offs,
             counter: writing.counter,
             own: writing.own,
+            raw,
         })
     }
 }

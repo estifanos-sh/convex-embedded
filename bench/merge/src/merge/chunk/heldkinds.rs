@@ -7,7 +7,8 @@
 //! a count the sum of the items.
 
 use remote::held::{
-    Admission, Answer, Chunks, Fields, Held, Page, Shape, Status, Transition, Verdict, Version,
+    Admission, Answer, Chunks, Code, Fields, Held, Marker, Page, Settled, Shape, Status,
+    Transition, Verdict, Version,
 };
 use sequence::Kind;
 use sequence::chunk::codec::Chunk;
@@ -1117,6 +1118,7 @@ pub(super) fn answered(hosted: &Hosted, status: Option<Status>, counter: u64) ->
             .map(|slots| (slots.number, slots.encode()))
             .collect(),
         maps: Vec::new(),
+        raw: None,
     })
 }
 
@@ -1264,6 +1266,230 @@ fn counted(landing: Landing) -> Out<Value> {
         "pending": fields.get(NAME).is_some_and(Field::pending),
         "doubled": doubled,
     }))
+}
+
+/// docs/spec/fields/log.yaml, Raw: a device's count holding a pending `+1` while a plain write
+/// sets its column to `"oops"`, which the deployment adopts whole and holds raw. The device shows
+/// the row's value while the record waits, keeps the record pending until the fold flips it
+/// `EMBEDDED_REJECTED`, shows the raw value as its refused view and again once its store reopens,
+/// and takes a later write of its kind (5) from the answer that re-adopts it, which a reopen then
+/// keeps, a next write counting from it.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one field's transitions in the order they land, each beside its check"
+)]
+fn rawed() -> Out<Value> {
+    const NAME: &str = "c";
+    let oops = value::Value::String("oops".to_owned());
+    let field = Containers::empty(Kind::Count).map_err(held)?;
+    let mut fields = Fields::new();
+    fields.insert(NAME.to_owned(), Field::Kinds(Box::new(field)));
+    let mut device = Held::new(writer(0));
+    device.hold(NAME);
+    let unstarted = Chunks::Unstarted {
+        page: Page {
+            row: None,
+            digest: 0,
+        },
+    };
+    device
+        .transition(
+            &mut fields,
+            Transition {
+                ts: 1,
+                chunks: vec![(NAME.to_owned(), unstarted)],
+                ..Transition::default()
+            },
+        )
+        .map_err(|e| e.to_string())?;
+    let containers = fields
+        .get_mut(NAME)
+        .and_then(Field::containers_mut)
+        .ok_or("a count")?;
+    let version = containers.sequence;
+    let counter = containers
+        .write(&value::Value::Float64(1.0), version, 0, Mutation::default())
+        .map_err(held)?
+        .ok_or("a record")?;
+    device.author(NAME, counter, 1);
+    device
+        .send(&mut fields)
+        .map_err(|e| e.to_string())?
+        .ok_or("a call")?;
+    device
+        .answer(
+            &mut fields,
+            Answer::Ran {
+                ts: 2,
+                verdicts: vec![Verdict::Applied],
+                chunks: Vec::new(),
+            },
+        )
+        .map_err(|e| e.to_string())?;
+    let stale = Hosted::new(
+        fields
+            .get_mut(NAME)
+            .and_then(Field::containers_mut)
+            .ok_or("a count")?,
+    );
+    let raw = |status: Option<Status>, counter: u64| -> Out<Chunks> {
+        let Chunks::Started {
+            control,
+            page,
+            writer,
+            own,
+            members,
+            status,
+            containers,
+            ..
+        } = answered(&stale, status, counter)?
+        else {
+            return Err("a started answer".to_owned());
+        };
+        Ok(Chunks::Started {
+            control,
+            page,
+            writer,
+            own,
+            members,
+            status,
+            containers,
+            docs: Vec::new(),
+            maps: Vec::new(),
+            raw: Some(oops.clone()),
+        })
+    };
+    let read = |fields: &mut Fields| -> Out<value::Value> {
+        fields.get_mut(NAME).ok_or("a count")?.read().map_err(held)
+    };
+    let waiting = Status {
+        counter,
+        through: None,
+    };
+    device
+        .transition(
+            &mut fields,
+            Transition {
+                ts: 3,
+                chunks: vec![(NAME.to_owned(), raw(Some(waiting), 2)?)],
+                ..Transition::default()
+            },
+        )
+        .map_err(|e| e.to_string())?;
+    let held_raw = read(&mut fields)? == oops;
+    let still = fields.get(NAME).is_some_and(Field::pending);
+    let settled = device
+        .transition(
+            &mut fields,
+            Transition {
+                ts: 4,
+                markers: vec![Marker {
+                    id: 1,
+                    writer: writer(0),
+                    field: NAME.to_owned(),
+                    flipped: vec![(waiting.counter, Code::Rejected)],
+                }],
+                chunks: vec![(NAME.to_owned(), raw(None, 3)?)],
+                ..Transition::default()
+            },
+        )
+        .map_err(|e| e.to_string())?;
+    let refused: Vec<(Code, bool)> = settled
+        .iter()
+        .filter_map(|settled| match settled {
+            Settled::Refused { code, shown, .. } => Some((*code, *shown == oops)),
+            Settled::Folded { .. } => None,
+        })
+        .collect();
+    let after = read(&mut fields)? == oops;
+    let kept = fields.get(NAME).is_some_and(Field::pending);
+    let dir = std::env::temp_dir().join("bench-held-kinds-raw");
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+    let db = dir.join("device.db").to_string_lossy().into_owned();
+    let at = FieldAt::new("notes", "notes|row", NAME);
+    let reopen = |fields: &mut Fields| -> Out<()> {
+        let field = fields.get_mut(NAME).ok_or("a count")?;
+        let flush = field.flush().map_err(held)?;
+        let store = super::held::opened(&db)?;
+        store.held().write(at, &flush).map_err(held)?;
+        store.close().map_err(held)?;
+        drop(store);
+        let store = super::held::opened(&db)?;
+        let stored = store
+            .held()
+            .read(at)
+            .map_err(held)?
+            .ok_or("no held field stored")?;
+        store.close().map_err(held)?;
+        fields.insert(
+            NAME.to_owned(),
+            Field::open(&Kind::Count, &stored).map_err(held)?,
+        );
+        Ok(())
+    };
+    reopen(&mut fields)?;
+    let reopened = read(&mut fields)? == oops;
+    let five = Containers::seed(Kind::Count, &value::Value::Float64(5.0), NAME).map_err(held)?;
+    let adopted = Hosted::new(&five);
+    device
+        .transition(
+            &mut fields,
+            Transition {
+                ts: 5,
+                chunks: vec![(NAME.to_owned(), answered(&adopted, None, 4)?)],
+                ..Transition::default()
+            },
+        )
+        .map_err(|e| e.to_string())?;
+    let back = read(&mut fields)?;
+    reopen(&mut fields)?;
+    let cleared = read(&mut fields)?;
+    std::fs::remove_dir_all(&dir).ok();
+    let containers = fields
+        .get_mut(NAME)
+        .and_then(Field::containers_mut)
+        .ok_or("a count")?;
+    let version = containers.sequence;
+    containers
+        .write(&value::Value::Float64(6.0), version, 0, Mutation::default())
+        .map_err(held)?
+        .ok_or("a record")?;
+    let next = read(&mut fields)?;
+    Ok(json!({
+        "held": "kinds",
+        "kind": "count",
+        "case": "raw",
+        "rawWhilePending": held_raw,
+        "pendingWhileRaw": still,
+        "refused": refused.iter().map(|(code, shown)| json!({ "code": format!("{code:?}"), "shownRaw": shown })).collect::<Vec<_>>(),
+        "rawAfterRefusal": after,
+        "pendingAfterRefusal": kept,
+        "rawAfterReopen": reopened,
+        "reseeded": format!("{back:?}"),
+        "reseededAfterReopen": format!("{cleared:?}"),
+        "next": format!("{next:?}"),
+        "pass": held_raw
+            && still
+            && refused.as_slice() == [(Code::Rejected, true)]
+            && after
+            && !kept
+            && reopened
+            && back == value::Value::Float64(5.0)
+            && cleared == back
+            && next == value::Value::Float64(6.0),
+    }))
+}
+
+/// The [`rawed`] row.
+pub(super) fn raw(red: &mut Vec<String>) {
+    let line = rawed().unwrap_or_else(
+        |refused| json!({ "held": "kinds", "kind": "count", "case": "raw", "refused": refused }),
+    );
+    println!("{line}");
+    if line.get("pass") != Some(&Value::Bool(true)) {
+        red.push("kinds count raw: the device read apart from the row's raw value".to_owned());
+    }
 }
 
 /// The [`crowd`] rows: ten typists of each kind at 1k and 10k keystrokes.
@@ -1747,6 +1973,7 @@ pub(super) fn run(red: &mut Vec<String>, only: Option<&str>) {
             ));
         }
     }
+    raw(red);
     crowded(red);
     isolate(
         red,

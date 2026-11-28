@@ -656,6 +656,8 @@ pub struct Containers {
     retained: BTreeMap<u64, Landed>,
     pub acks: BTreeMap<u32, u64>,
     pub folds: Box<Folds>,
+    /// The row's value while the deployment holds the field raw (docs/spec/fields/log.yaml, Raw).
+    pub raw: Option<Box<Value>>,
     /// What changed since the last flush: each doc by container, kind and number, each
     /// container's shape, each record.
     unsaved_docs: BTreeSet<(usize, Doc, Inc)>,
@@ -664,6 +666,8 @@ pub struct Containers {
     unsaved_directories: BTreeSet<usize>,
     unsaved_records: BTreeSet<Dot>,
     unsaved_maps: Vec<(usize, Map)>,
+    /// Whether the field's raw value changed.
+    unsaved_raw: bool,
     /// The pages the store holds of each list chunk and index chunk.
     paged: Paged,
 }
@@ -777,11 +781,13 @@ impl Containers {
             retained: BTreeMap::new(),
             acks: BTreeMap::new(),
             folds: Box::default(),
+            raw: None,
             unsaved_docs: BTreeSet::new(),
             unsaved_shapes: (0..head_len).collect(),
             unsaved_directories: (0..head_len).collect(),
             unsaved_records: BTreeSet::new(),
             unsaved_maps: Vec::new(),
+            unsaved_raw: false,
             paged: Paged::default(),
         })
     }

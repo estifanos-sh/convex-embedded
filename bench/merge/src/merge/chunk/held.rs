@@ -713,6 +713,15 @@ pub(super) fn run(arguments: &[String]) -> Out<()> {
                 Err(format!("chunk held kinds: {}", red.join("; ")))
             };
         }
+        [command] if command == "raw" => {
+            let mut red = Vec::new();
+            super::heldkinds::raw(&mut red);
+            return if red.is_empty() {
+                Ok(())
+            } else {
+                Err(format!("chunk held raw: {}", red.join("; ")))
+            };
+        }
         [command] if command == "runs" => {
             let mut red = Vec::new();
             super::heldruns::run(&mut red)?;

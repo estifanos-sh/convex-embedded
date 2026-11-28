@@ -9,6 +9,9 @@
  */
 import { ConvexError } from "convex/values";
 
+import { inadmissible } from "../../lib/error";
+import { LIMITS } from "../../lib/limits";
+import { DocumentSize } from "../../lib/size";
 import type { Id } from "../server";
 import type { Kept } from "./applied";
 import { type Store } from "./store";
@@ -57,7 +60,7 @@ export class Log {
     for (const row of logging.rows) {
       const seq = seqs.get(row.field) ?? 0;
       seqs.set(row.field, seq + 1);
-      const id = await this.store.insert("chunkRows", {
+      const logged = {
         field: row.field,
         ts: this.store.commit,
         seq,
@@ -67,7 +70,10 @@ export class Log {
         ...(row.pair === undefined ? {} : { pair: row.pair }),
         ...(row.seed === undefined ? {} : { seed: row.seed }),
         ...(row.principal === undefined ? {} : { principal: row.principal }),
-      });
+      };
+      const crossed = DocumentSize.refusal(DocumentSize.measure(logged, LIMITS.longestId));
+      if (crossed !== undefined) throw inadmissible("limitExceeded", crossed);
+      const id = await this.store.insert("chunkRows", logged);
       ids.push(id);
       if (row.kept !== undefined) await this.#keep(row.field, logging.writer, id, row.kept);
     }

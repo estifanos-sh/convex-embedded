@@ -397,8 +397,8 @@ applies as plain Convex does and the fold adopts it, so a device's next edit sta
 wrote; `convex import --append` of a note holding one is imported; and a device's offline write to a
 note an internal mutation deletes, on a field it never followed or followed: the device reaches
 `idle`, its write ends archived `rejected` as it showed it, the note leaves the device, and every
-field of it is collected; and six columns past half a document (a 600 KB and a 1,048,450-byte
-caption, a list item of 14 × 8,192 int64s near −2⁶³ at the list's head and past it, a set of two
+field of it is collected; and six columns past half a document (a 600 KB and a 1,048,278-byte
+caption, the longest an edited row holds beside its version entries, a list item of 14 × 8,192 int64s near −2⁶³ at the list's head and past it, a set of two
 524,000-byte members beside a short one and a set of three 300 KB members, `bench/linear/large.ts`),
 each written plainly, read back equal and edited by a device whose edit folds,
 docs/spec/sync/drift.yaml, Raw and Elsewhere, docs/spec/fields/log.yaml, Parted, `bench/raw.ts`), `nested` (online, a device watch of 4 rows answers them whole: held, the store holds all 4 and a replicated mutation run on the next event reads all 4 by its index and the first by `get`; dropped, the rows leave and a run that refuses a row its `get` misses is decided by the deployment, which writes it, docs/spec/queries/watches.yaml, Online and docs/spec/mutations/online.yaml, Deployment, `bench/shown.ts`; a mutation whose nested calls each write a row whose field's log stands, at 4 and 40 calls, over rows a held watch shows, and one that makes a

@@ -122,6 +122,8 @@ pub struct Chars {
     /// Each live client's acknowledged transition; the floor is their least, the head with none.
     pub acks: BTreeMap<u32, u64>,
     pub unsaved: Unsaved,
+    /// The row's value while the deployment holds the field raw (docs/spec/fields/log.yaml, Raw).
+    pub raw: Option<Box<value::Value>>,
     #[cfg(feature = "counters")]
     pub controls: Controls,
 }
@@ -180,6 +182,7 @@ impl Chars {
             dead: FxHashMap::default(),
             acks: BTreeMap::new(),
             unsaved: Unsaved::default(),
+            raw: None,
             #[cfg(feature = "counters")]
             controls: Controls::default(),
         };

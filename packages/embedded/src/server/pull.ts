@@ -314,6 +314,7 @@ export class Pull {
       maps: answer.maps,
       ...(answer.own === undefined ? {} : { own: answer.own }),
       status: answer.status,
+      ...(answer.raw === undefined ? {} : { raw: answer.raw }),
     };
   }
 

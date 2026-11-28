@@ -558,6 +558,7 @@ fn chunks(value: &[u8], writer: Writer) -> RemoteResult<Chunks> {
             "members",
             "own",
             "status",
+            "raw",
         ],
     )?;
     let page = page(wire.required("row")?)?;
@@ -615,6 +616,10 @@ fn chunks(value: &[u8], writer: Writer) -> RemoteResult<Chunks> {
                 .transpose()?;
             let members = members(&wire)?;
             let status = counted(wire.required("status")?)?;
+            let raw = wire
+                .present("raw")
+                .map(|raw| Value::decode(raw).map_err(|_| undecoded("raw")))
+                .transpose()?;
             Ok(Chunks::Started {
                 control,
                 page,
@@ -625,6 +630,7 @@ fn chunks(value: &[u8], writer: Writer) -> RemoteResult<Chunks> {
                 containers,
                 docs,
                 maps,
+                raw,
             })
         }
         _ => Err(RemoteError::protocol(

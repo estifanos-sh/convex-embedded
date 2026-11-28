@@ -774,9 +774,13 @@ Raw:
     take them there refuses it as an argument's form, or the fold refuses its ops (Depth), and
     nothing but the control is written. Every reader, the push's check, a settle's fold, a hosted
     run and the chunk answer on the deployment and the field's view on the device, reads it back as
-    the row holds it, as plain Convex does. While it stands raw, a device record's edit on the field
-    is refused `EMBEDDED_REJECTED`, at the push's check or flipped by the fold with its marker, and
-    kept on its device as a `rejected` revision (errors/codes.yaml, Settled). A later write of a
+    the row holds it, as plain Convex does: the chunk answer carries that value in place of the
+    chunks, and a device that seeds the field from a column its kind does not take holds it raw
+    from the seed, its view and a refused record's view that value, which no record folds into and
+    its store keeps beside the head across a reopen, the head standing until an answer of its kind
+    lands. While it stands raw, a device record's
+    edit on the field is refused `EMBEDDED_REJECTED`, at the push's check or flipped by the fold
+    with its marker, and kept on its device as a `rejected` revision (errors/codes.yaml, Settled). A later write of a
     value its kind takes ends it: the next read adopts that value from the containers as they stand,
     and the field folds again from it. No value Convex accepts in the row wedges the field or is
     overwritten.

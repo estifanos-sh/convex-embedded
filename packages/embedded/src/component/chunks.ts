@@ -88,6 +88,7 @@ const shippedValidator = () =>
       ),
     ),
     status: v.union(v.null(), statusValidator()),
+    raw: v.optional(v.any()),
   });
 
 /** An answer's documents as the wire carries them. */
@@ -109,6 +110,7 @@ const shipped = (
   ...(answer.own === undefined ? {} : { own: answer.own }),
   ...(answer.members === undefined ? {} : { members: [...answer.members] }),
   status: answer.status ?? null,
+  ...(answer.raw === undefined ? {} : { raw: answer.raw }),
 });
 
 const cursorValidator = () =>

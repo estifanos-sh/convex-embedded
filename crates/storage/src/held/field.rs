@@ -32,11 +32,16 @@ impl Field {
     /// The field `field` (its lineage key) of `kind` as its seed, the row's `value` before any
     /// answer (none for a row without it): a text's one incarnation, every other kind's
     /// containers with the value adopted (build4.md §8, build5.md §2.2), as the deployment's
-    /// first state builds it.
+    /// first state builds it. A value its kind does not take seeds the field raw
+    /// (docs/spec/fields/log.yaml, Raw).
     pub fn seed(kind: &Kind, value: Option<&Value>, field: &str) -> Result<Self, StorageError> {
         match (kind, value) {
             (Kind::Text, Some(Value::String(text))) => Ok(Self::Text(Box::new(Chars::seed(text)?))),
-            (Kind::Text, _) => Ok(Self::Text(Box::new(Chars::seed("")?))),
+            (Kind::Text, raw) => {
+                let mut chars = Chars::seed("")?;
+                chars.raw_as(raw.cloned());
+                Ok(Self::Text(Box::new(chars)))
+            }
             (_, Some(value)) => Ok(Self::Kinds(Box::new(Containers::seed(
                 kind.clone(),
                 value,
@@ -130,8 +135,29 @@ impl Field {
         }
     }
 
-    /// The field's plain value as the device shows it: head ⊕ pending.
+    /// The row's value while the deployment holds the field raw (docs/spec/fields/log.yaml, Raw).
+    #[must_use]
+    pub fn raw(&self) -> Option<&Value> {
+        match self {
+            Self::Text(chars) => chars.raw.as_deref(),
+            Self::Kinds(containers) => containers.raw.as_deref(),
+        }
+    }
+
+    /// A chunk answer held the field raw at `raw`, or no longer.
+    pub fn raw_as(&mut self, raw: Option<Value>) {
+        match self {
+            Self::Text(chars) => chars.raw_as(raw),
+            Self::Kinds(containers) => containers.raw_as(raw),
+        }
+    }
+
+    /// The field's plain value as the device shows it: head ⊕ pending, or the row's value while
+    /// the field stands raw, which no record folds into (docs/spec/fields/log.yaml, Raw).
     pub fn read(&mut self) -> Result<Value, StorageError> {
+        if let Some(raw) = self.raw() {
+            return Ok(raw.clone());
+        }
         match self {
             Self::Text(chars) => Ok(chars.read()),
             Self::Kinds(containers) => containers.read(),
@@ -294,6 +320,9 @@ impl Field {
     /// The view as it showed once the record `counter` was written.
     // docs/spec/mutations/revisions.yaml, AfterImage
     pub fn image(&mut self, counter: i64) -> Result<Value, StorageError> {
+        if let Some(raw) = self.raw() {
+            return Ok(raw.clone());
+        }
         match self {
             Self::Text(chars) => Ok(Value::String(chars.image(counter))),
             Self::Kinds(containers) => containers.image(counter),
