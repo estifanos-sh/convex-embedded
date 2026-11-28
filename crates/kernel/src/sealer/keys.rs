@@ -450,6 +450,9 @@ struct Audience {
     records: BTreeMap<u32, BTreeMap<[u8; KEY_ID], Vec<u8>>>,
     /// Each generation's verified sender keys, by sender id.
     senders: BTreeMap<(u32, [u8; KEY_ID]), Key>,
+    /// Each generation's sender records that no log entry can admit and no signature or wrap
+    /// verifies, never opened again.
+    unverified: BTreeSet<(u32, [u8; KEY_ID])>,
     /// This device's sender key of the newest generation.
     own: Option<(u32, Key)>,
     /// The deployment refused this device's root of the row: it roots it no more until a `find`
@@ -499,6 +502,7 @@ impl Audience {
             opened: BTreeMap::new(),
             records: BTreeMap::new(),
             senders: BTreeMap::new(),
+            unverified: BTreeSet::new(),
             own: None,
             refused: false,
             staging: None,
@@ -2476,6 +2480,10 @@ impl Keys {
     /// The admitted sender key of the audience row `audience`'s generation `at` that `handle`
     /// names and under which `opens` succeeds, given the row's root: its record verified once and
     /// kept; a key not yet answered loads while `asking`, the deployment then asked for it.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one lookup, the held keys then each record under the handle, to the wait it ends in"
+    )]
     pub(crate) fn sender(
         &mut self,
         audience: (&str, &str),
@@ -2548,7 +2556,7 @@ impl Keys {
             .into_iter()
             .flat_map(|records| records.range(lower..=upper))
         {
-            if held.senders.contains_key(&(at, *id)) {
+            if held.senders.contains_key(&(at, *id)) || held.unverified.contains(&(at, *id)) {
                 continue;
             }
             let Some(record) = sender_of(bytes) else {
@@ -2565,7 +2573,10 @@ impl Keys {
                     uncovered = Some(log);
                     continue;
                 }
-                Err(_) => continue,
+                Err(_) => {
+                    held.unverified.insert((at, *id));
+                    continue;
+                }
             };
             self.counted.unwrapped += 1;
             opened = opens(&root, &key);
@@ -5470,7 +5481,6 @@ impl Keys {
             return false;
         };
         let mut moved = false;
-        let mut named = false;
         let mut last = None;
         for record in records {
             let sender = record
@@ -5492,7 +5502,6 @@ impl Keys {
                 self.handles.entry(prefix).or_default().insert(name.clone());
             }
             audience.exhausted.remove(&(at, prefix));
-            named |= prefix == handle;
             self.unkept.senders.push(KeyringSender {
                 root,
                 key: id,
@@ -5513,7 +5522,7 @@ impl Keys {
             Some(last) if waiting => audience.paged.insert((at, handle), last) != Some(last),
             _ => audience.paged.remove(&(at, handle)).is_some(),
         };
-        if !waiting || named || whole.is_some() {
+        if !waiting || whole.is_some() {
             return moved || paged;
         }
         audience.exhausted.insert((at, handle)) || moved || paged
