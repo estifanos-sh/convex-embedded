@@ -701,7 +701,12 @@ Adopted:
     between a push and its fold among them, for that push's flagged row names the value it rendered:
     the next read at a push, a settle or a hosted run compiles a row
     under the deployment's writer taking what the fold renders to what the row holds, so the fold
-    follows the row as it does a hosted write, and a device's next feed carries it. A plain removal is
+    follows the row as it does a hosted write, and a device's next feed carries it. It mints under
+    the first writer of the adoption's chain, the adopt writer of the control's version and the
+    value's digest and then the same hashed with its place, whose ops meet no other index under its
+    tie, among the places they spell and in every chunk a key of theirs lands in
+    (sync/peers.yaml, Indexed): a value ground until its digest gives another writer's tie adopts
+    under the next, and every reader, holding the same documents, derives the same one. A plain removal is
     such a write, adopted as Removed authors it. A Head handed no tail of the field takes the
     digest from the rows it reads in its transaction. A plain mutation
     can bypass the fence, never the fold; the event is the next push, settle or hosted run on that field, for
@@ -1207,7 +1212,8 @@ Settled:
     row deleted since is Collected. When a fold fails on a typed refusal, a Convex limit, Convex's
     user timeout among them, or a row the fold cannot place, the row's slice narrows, halving from
     1,024 rows to one, each attempt a link of its own, bounded by the commit that handed it (Control);
-    a fold of one row that still fails hands a link of its own that flips that row to an empty refused row, for a failed call's reads stay counted
+    a slice of one record is folded isolated (Isolated), and one that still fails hands a link of
+    its own that flips that row to an empty refused row, for a failed call's reads stay counted
     and a flip reads the row and its writer's rows above it, and the next settle goes on from there,
     doubling back. Every limit a settle meets is met inside a call it set limits on, so it ends in a
     successor or in Wedged. The flip is sound because a flipped row is not
@@ -1217,6 +1223,21 @@ Settled:
     not the fold wrote a row (Reread); one that holds no such row spends
     the counter. A later row naming it is spent over or flips in its turn. So concurrent growth past a document ends at the row that crossed it, typed, and never wedges.
   from: [Control, Bounded, Rendered, Refused, Unshown, principles.NoLoss]
+
+Isolated:
+  rule: >-
+    A fold of a slice narrowed to one record runs in a nested call of its own, and an engine
+    invariant it breaks there, a key its record names under a tie a chunk cannot spell or any other
+    `EMBEDDED_INVARIANT` the fold throws, crosses the call as that code and rolls the call back:
+    the fold then folds the slice again in its own transaction with that record flipped
+    `EMBEDDED_INVARIANT` unapplied, its device keeping its write as a `rejected` revision
+    (Flipped), and the next slice doubles back. A broken record so refuses itself and no other,
+    costs its field the halvings that found it and one call more, and never stops the field's other
+    writers. A failure the isolated call meets that is no invariant, a Convex limit or its user
+    timeout among them, fails the fold, and the next slice holds none of the record's ops, which
+    flip `limitExceeded` (Settled); a failure that recurs with the record flipped is no record's
+    and is Wedged, so the pass never reschedules the same failing work.
+  from: [Settled, Wedged, Flipped, principles.Typed, principles.NoLoss]
 
 Judged:
   rule: >-
@@ -1413,8 +1434,8 @@ Sown:
 Wedged:
   rule: >-
     A fold's failure no record can end is a bug: a slice narrowed to one record that still fails
-    flips it (Settled), so only a failure with no record to flip, or a flip past its call's limits,
-    is one. The settle's shell runs the fold in a nested mutation under limits that hold back the
+    flips it (Settled, Isolated), so only a failure with no record to flip, or a flip past its call's
+    limits, is one. The settle's shell runs the fold in a nested mutation under limits that hold back the
     failure's own reads, since a failed call's reads stay counted, and catches it, recording
     `EMBEDDED_INVARIANT` on the control with the wedge pair: the component's code digest and the
     application settle module's. A settle that reads the same pair exits, with no retry and no spin;

@@ -53,7 +53,7 @@ import { FIRST, UNFOLDED, digest } from "./version";
 import type { Nesting, Plain } from "../../../../../docs/spec/fields/kinds.yaml";
 import type { Born } from "../../../../../docs/spec/fields/merge.yaml";
 import type { Depth } from "../../../../../docs/spec/runtime/limits/fields.yaml";
-import type { Applied } from "../../../../../docs/spec/fields/log.yaml";
+import type { Adopted, Applied } from "../../../../../docs/spec/fields/log.yaml";
 import type { Indexed } from "../../../../../docs/spec/sync/peers.yaml";
 
 /** The index a reader gives a writer the field has not indexed yet: past every index a head holds,
@@ -62,6 +62,13 @@ export const PENDING = 2 ** 30;
 
 /** What {@link Field.tied} found: every tie its writer's, one not, or an index no writer holds. */
 export type Tied = "tied" | "untied" | "unnamed";
+
+/** An outside write's adoption: the value's digest, the writer it mints under and its ops. */
+interface Adoption {
+  readonly digest: string;
+  readonly writer: Writer;
+  readonly edits: Edited[];
+}
 
 /** The ops whose spans put a key into a chunk. */
 const PLACING: ReadonlySet<Op["kind"]> = new Set(["insert", "put", "nest", "move", "hang"]);
@@ -155,6 +162,8 @@ export class Field {
   /** The tie of each writer index read, by the writer the dictionary gives it; none for an index
    * it gives none. */
   readonly #ties = new Map<number, Tie | undefined>();
+  /** The adoption {@link Field.adopter} derived, which {@link Field.adopted} applies. */
+  #adoption: Adoption | undefined;
   /** The next number, past every one a re-key or a split made. */
   next: number;
   bytes: number;
@@ -570,27 +579,45 @@ export class Field {
   }
 
   /** {@link Field.adopted}'s writer, when the value is not the chunks'. */
-  adopter(value: Value): Writer | undefined {
+  async adopter(value: Value): Promise<Writer | undefined> {
+    return (await this.#adopting(value))?.writer;
+  }
+
+  /** {@link Adopted}: the adoption's writer and its ops, every document read: the first writer of
+   * the adoption's chain whose ops meet no other index under its tie, as a push's are refused
+   * where they do ({@link Indexed}); every reader derives the same one from the same documents. */
+  async #adopting(value: Value): Promise<Adoption | undefined> {
     const held = digest(value);
-    return held === this.control.digest
-      ? undefined
-      : new Authors(this.field).adopt(this.control.version, held);
+    if (held === this.control.digest) return undefined;
+    if (this.#adoption?.digest === held) return this.#adoption;
+    await this.all();
+    const authors = new Authors(this.field);
+    const own = this.control.writers;
+    let adoption: Adoption | undefined;
+    for (let again = 0; adoption === undefined; again++) {
+      const writer = authors.adopt(this.control.version, held, again);
+      const edits = this.diff(value, Author.device(own), writer.tie, { next: 0 });
+      if (!(await this.#loaded(() => this.#collides(edits, own, writer.tie))))
+        adoption = { digest: held, writer, edits };
+    }
+    this.#adoption = adoption;
+    return adoption;
   }
 
   /** `adopt(control version, row value)`: the ops that take the chunks to `value`, applied, or
    * none when they agree. The adoption's writer takes the next dictionary index, which the fold
    * that writes it gives first. */
   async adopted(value: Value): Promise<Edited[]> {
-    const adopter = this.adopter(value);
-    if (adopter === undefined) return [];
-    await this.all();
-    this.#ties.set(this.control.writers, adopter.tie);
-    const edits = this.diff(value, Author.device(this.control.writers), adopter.tie, { next: 0 });
-    const refused = await this.#loaded(() => this.#record(edits, this.control.writers));
+    const adoption = await this.#adopting(value);
+    if (adoption === undefined) return [];
+    this.#adoption = undefined;
+    const own = this.control.writers;
+    this.#ties.set(own, adoption.writer.tie);
+    const refused = await this.#loaded(() => this.#record(adoption.edits, own));
     if (refused !== undefined) throw refused;
     this.bytes = sized(value);
     this.#adopted = true;
-    return edits;
+    return adoption.edits;
   }
 
   /** Whether `piece`'s first char, or any char of it a segment after holds, stands already. */
@@ -664,20 +691,53 @@ export class Field {
             else if (!held.equal(element.tie) || (index !== own && held.equal(tie)))
               return "untied";
           }
-          if (!PLACING.has(op.kind)) continue;
-          for (const piece of fold.current(span, [own])) {
-            const inc = incOf(piece.run);
-            let table = tables.get(inc);
-            if (table === undefined) {
-              table = Field.#tables(fold.chunk(inc).text);
-              tables.set(inc, table);
-            }
-            for (const [index, held] of table)
-              if (index !== own && held.equal(tie)) return "untied";
-          }
+          if (PLACING.has(op.kind) && Field.#crowds(fold, span, own, tie, tables)) return "untied";
         }
     }
     return unnamed ? "unnamed" : "tied";
+  }
+
+  /** Whether an index but `own` carries `tie` among the places `edits` spell or in a chunk a key
+   * they put lands in, every tie read from the chunks alone. */
+  #collides(edits: readonly Edited[], own: number, tie: Tie): boolean {
+    const tables = new Map<Inc, Map<number, Tie>>();
+    for (const edited of edits) {
+      const fold = this.#part(edited.address).fold;
+      for (const op of edited.ops)
+        for (const span of op.spans) {
+          for (const element of span.run)
+            if (
+              element.kind === "at" &&
+              typeof element.author.who === "number" &&
+              element.author.who !== own &&
+              element.tie.equal(tie)
+            )
+              return true;
+          if (PLACING.has(op.kind) && Field.#crowds(fold, span, own, tie, tables)) return true;
+        }
+    }
+    return false;
+  }
+
+  /** Whether a chunk `span` puts a key in holds an index but `own` under `tie`. */
+  static #crowds(
+    this: void,
+    fold: Fold,
+    span: Span,
+    own: number,
+    tie: Tie,
+    tables: Map<Inc, Map<number, Tie>>,
+  ): boolean {
+    for (const piece of fold.current(span, [own])) {
+      const inc = incOf(piece.run);
+      let table = tables.get(inc);
+      if (table === undefined) {
+        table = Field.#tables(fold.chunk(inc).text);
+        tables.set(inc, table);
+      }
+      for (const [index, held] of table) if (index !== own && held.equal(tie)) return true;
+    }
+    return false;
   }
 
   /** The tie each writer index a chunk's keys name carries there. */

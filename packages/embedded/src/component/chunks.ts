@@ -8,12 +8,13 @@
 import { type Infer, v } from "convex/values";
 
 import { internal } from "./_generated/api";
-import { type Id, internalQuery, mutation, query } from "./server";
+import { EmbeddedInvariantError, hostedError } from "../lib/error";
+import { type Id, internalMutation, internalQuery, mutation, query } from "./server";
 import { Answers, type Chunks } from "./chunked/answer";
 import { keptValidator } from "./chunked/applied";
 import { Check } from "./chunked/check";
 import { FurtherReads } from "./chunked/further";
-import { Folding } from "./chunked/fold";
+import { type Answer, Folding } from "./chunked/fold";
 import { Hosting } from "./chunked/hosted";
 import { Tabled } from "./chunked/pass";
 import { Log } from "./chunked/log";
@@ -26,7 +27,7 @@ import { heldAnswerValidator } from "./sequenced/answers";
 import { Capabilities } from "./sequenced/capabilities";
 import { Replicas } from "./sequenced/replicas";
 import { Stamp } from "./stamp";
-import type { Holding } from "../../../../docs/spec/fields/log.yaml";
+import type { Holding, Isolated } from "../../../../docs/spec/fields/log.yaml";
 import type { Front } from "../../../../docs/spec/fields/conflicts.yaml";
 import type { Indexed, Released } from "../../../../docs/spec/sync/peers.yaml";
 
@@ -261,6 +262,8 @@ const foldedValidator = () =>
     v.object({ kind: v.literal("collected"), flipped: v.number(), more: v.boolean() }),
   );
 
+/** {@link Isolated}: a slice of one record folds in a nested call of its own, and an invariant it
+ * breaks there flips the record in this one. */
 export const fold = mutation({
   get args() {
     return askedValidator();
@@ -268,8 +271,38 @@ export const fold = mutation({
   get returns() {
     return foldedValidator();
   },
-  handler: (ctx, args) =>
-    new Folding(new ConvexStore(ctx)).run({ ...args, kind: ensureKind(args.kind) }),
+  handler: async (ctx, args): Promise<Answer> => {
+    const asked = { ...args, kind: ensureKind(args.kind) };
+    const folding = new Folding(new ConvexStore(ctx));
+    if (!(await folding.isolated(asked.field))) return await folding.run(asked);
+    const attempted: Answer | undefined = await ctx
+      .runMutation(internal.chunks.attempt, args)
+      .catch((error: unknown) => {
+        if (Folding.broken(error) === undefined) throw error;
+        return undefined;
+      });
+    return attempted ?? (await folding.run(asked, "invariant"));
+  },
+});
+
+/** {@link Isolated}: the fold of a slice of one record, an invariant it breaks thrown as its code,
+ * which crosses the call. */
+export const attempt = internalMutation({
+  get args() {
+    return askedValidator();
+  },
+  get returns() {
+    return foldedValidator();
+  },
+  handler: async (ctx, args): Promise<Answer> => {
+    try {
+      return await new Folding(new ConvexStore(ctx)).run({ ...args, kind: ensureKind(args.kind) });
+    } catch (error) {
+      if (error instanceof EmbeddedInvariantError)
+        throw hostedError("EMBEDDED_INVARIANT", error.message);
+      throw error;
+    }
+  },
 });
 
 /** {@link Holding}: every field a push holds in its write, folded in one transaction, in order,

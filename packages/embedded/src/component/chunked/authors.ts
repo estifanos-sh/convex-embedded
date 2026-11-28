@@ -30,15 +30,16 @@ export class Authors {
 
   /** The writer an outside write's adoption mints under, from counter 0: a pure function of the
    * control's version and the row value's digest, so every reader in the window mints the same
-   * keys and two values never share one (build5.md §2.2). */
-  adopt(version: Version, digest: string): Writer {
-    return derived(
-      new Hasher(Domain.AUTHOR)
-        .text("adopt")
-        .text(this.field)
-        .text(`${version.counter}`)
-        .text(version.nonce)
-        .text(digest),
-    );
+   * keys and two values never share one (build5.md §2.2). `again`: its place in the adoption's
+   * chain, each past the first hashing it too, so the first is `Writer::adopt`'s
+   * (`crates/sequence/src/id.rs`), which a device's first state seeds under. */
+  adopt(version: Version, digest: string, again = 0): Writer {
+    const hasher = new Hasher(Domain.AUTHOR)
+      .text("adopt")
+      .text(this.field)
+      .text(`${version.counter}`)
+      .text(version.nonce)
+      .text(digest);
+    return derived(again === 0 ? hasher : hasher.text(`${again}`));
   }
 }

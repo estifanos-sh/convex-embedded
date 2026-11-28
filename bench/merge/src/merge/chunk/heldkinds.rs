@@ -17,6 +17,7 @@ use sequence::chunk::key::Inc;
 use sequence::chunk::keyed::Slots;
 use sequence::chunk::rank::Rank;
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 use storage::held::{Containers, Doc, Docs, Dot, Field, Head, Mutation};
 use storage::{EmbeddedStore, FieldAt};
 use value::{Object, Writer as Bytes};
@@ -38,6 +39,9 @@ const OWN: u32 = 1;
 fn held(error: storage::StorageError) -> String {
     error.to_string()
 }
+
+/// The heads a fold answered, and every record it refused.
+type Refusals = (Vec<(Vec<String>, Head)>, BTreeSet<i64>);
 
 /// The deployment's copy of the field: each container's docs, folded under the bound.
 pub(super) struct Hosted {
@@ -119,17 +123,46 @@ impl Hosted {
         records: &[(u32, i64, Vec<Edited>)],
         ranks: &[Option<Rank>],
     ) -> Out<Vec<(Vec<String>, Head)>> {
+        Ok(self.folded(records, ranks, None)?.0)
+    }
+
+    /// [`Hosted::fold`] of a call whose record `forced` breaks an invariant in its fold, which the
+    /// deployment's isolated fold refuses `EMBEDDED_INVARIANT` unapplied
+    /// (docs/spec/fields/log.yaml, Isolated), and each record its fold then refuses, a later namer
+    /// of what it wrote, flipped in its turn: the heads, and every record refused.
+    pub(super) fn refusing(
+        &mut self,
+        records: &[(u32, i64, Vec<Edited>)],
+        forced: i64,
+    ) -> Out<Refusals> {
+        self.folded(records, &[], Some(forced))
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one fold of every container, its refusals and its answer"
+    )]
+    fn folded(
+        &mut self,
+        records: &[(u32, i64, Vec<Edited>)],
+        ranks: &[Option<Rank>],
+        forced: Option<i64>,
+    ) -> Out<Refusals> {
         self.version += 1;
         let mut heads = Vec::new();
+        let mut refused = BTreeSet::new();
+        refused.extend(forced);
         for (at, address) in self.addresses.iter().enumerate() {
-            let ops: Vec<(u32, Option<Rank>, &Edited)> = records
+            let ops: Vec<(u32, i64, Option<Rank>, &Edited)> = records
                 .iter()
                 .enumerate()
-                .flat_map(|(k, (writer, _, edits))| {
+                .flat_map(|(k, (writer, counter, edits))| {
                     let rank = ranks.get(k).copied().flatten();
-                    edits.iter().map(move |edited| (*writer, rank, edited))
+                    edits
+                        .iter()
+                        .map(move |edited| (*writer, *counter, rank, edited))
                 })
-                .filter(|(_, _, edited)| edited.address == *address)
+                .filter(|(_, _, _, edited)| edited.address == *address)
                 .collect();
             if ops.is_empty() {
                 continue;
@@ -152,13 +185,19 @@ impl Hosted {
                 Content::Keyed => fold.keyed(directory, kind),
                 Content::Text | Content::Marks => fold,
             };
-            for (writer, rank, edited) in ops {
+            for (writer, counter, rank, edited) in ops {
+                if refused.contains(&counter) {
+                    continue;
+                }
                 fold.ranked(rank);
-                if let Some(refused) = fold
+                if let Some(why) = fold
                     .record(&edited.ops, &[writer])
                     .map_err(|e| e.to_string())?
                 {
-                    return Err(format!("an honest record refused: {refused}"));
+                    if forced.is_none() {
+                        return Err(format!("an honest record refused: {why}"));
+                    }
+                    refused.insert(counter);
                 }
             }
             let folded = fold
@@ -216,7 +255,7 @@ impl Hosted {
             }
             heads.push((address.clone(), head));
         }
-        Ok(heads)
+        Ok((heads, refused))
     }
 }
 
@@ -1318,9 +1357,118 @@ fn rekeys(red: &mut Vec<String>, name: &str) {
     }
 }
 
+/// docs/spec/fields/log.yaml, Isolated: a field of kind `name` written 64 times offline and sent
+/// as one call, its middle record breaking an invariant in the deployment's fold; the device lands
+/// the chunks, forgets what folded and keeps the refused record's write as its `rejected`
+/// revision; then 64 writes more over what it reads then, sent and folded whole. Red unless only that record and its later
+/// namers are refused, every other record folds, its revision is the value the device wrote with
+/// it, and the next call folds whole and leaves the value the device wrote.
+fn isolated(name: &str) -> Out<Value> {
+    const CALL: usize = 64;
+    let mut random = Random::new(29);
+    let mut field = Containers::empty(kind_of(name)).map_err(held)?;
+    let mut hosted = Hosted::new(&field);
+    let mut items: Vec<i64> = Vec::new();
+    let mut last = field.read().map_err(held)?;
+    let mut call = |field: &mut Containers,
+                    last: &mut value::Value,
+                    from: usize|
+     -> Out<std::collections::BTreeMap<i64, value::Value>> {
+        let mut wrote = std::collections::BTreeMap::new();
+        for index in from..from + CALL {
+            let written = next(name, &mut random, &mut items, last, index);
+            field.freshen().map_err(held)?;
+            let counter = field
+                .write(&written, field.sequence, 0, Mutation::default())
+                .map_err(held)?;
+            *last = field.read().map_err(held)?;
+            if let Some(counter) = counter {
+                wrote.insert(counter, last.clone());
+            }
+        }
+        field.mint(CALL);
+        Ok(wrote)
+    };
+    let wrote = call(&mut field, &mut last, 0)?;
+    let sent: Vec<(u32, i64, Vec<Edited>)> = field
+        .send(CALL)
+        .into_iter()
+        .map(|(counter, edits)| (OWN, counter, edits))
+        .collect();
+    let forced = sent
+        .get(CALL / 2)
+        .map(|(_, counter, _)| *counter)
+        .ok_or("isolated: a call shorter than its middle")?;
+    let (heads, refused) = hosted.refusing(&sent, forced)?;
+    let mut kept = 0usize;
+    for counter in &refused {
+        let image = field.image(*counter).map_err(held)?;
+        let written = wrote
+            .get(counter)
+            .ok_or("isolated: a refused record unwritten")?;
+        if unnamed(&crate::nested::nested(&image)) == unnamed(&crate::nested::nested(written)) {
+            kept += 1;
+        }
+    }
+    field.jump(heads, Some(OWN)).map_err(held)?;
+    for (_, counter, _) in &sent {
+        field.forget(Dot::own(*counter));
+    }
+    field.freshen().map_err(held)?;
+    let landed = field.records.len();
+    last = field.read().map_err(held)?;
+    call(&mut field, &mut last, CALL)?;
+    let again: Vec<(u32, i64, Vec<Edited>)> = field
+        .send(CALL)
+        .into_iter()
+        .map(|(counter, edits)| (OWN, counter, edits))
+        .collect();
+    let heads = hosted.fold(&again)?;
+    field.jump(heads, Some(OWN)).map_err(held)?;
+    for (_, counter, _) in &again {
+        field.forget(Dot::own(*counter));
+    }
+    field.freshen().map_err(held)?;
+    let now = field.read().map_err(held)?;
+    Ok(json!({
+        "held": "isolated",
+        "kind": name,
+        "sent": sent.len(),
+        "forced": refused.contains(&forced),
+        "refused": refused.len(),
+        "folded": sent.len() - refused.len(),
+        "kept": kept,
+        "landedPending": landed,
+        "after": again.len(),
+        "same": unnamed(&crate::nested::nested(&now)) == unnamed(&crate::nested::nested(&last)),
+    }))
+}
+
+/// [`isolated`] for every kind: red unless the forced record is refused, each refusal keeps its
+/// write, and the next call folds whole to the value the device wrote.
+fn isolate(red: &mut Vec<String>, names: &[&str]) {
+    for name in names {
+        let name = *name;
+        let line = isolated(name).unwrap_or_else(
+            |refused| json!({ "held": "isolated", "kind": name, "refused": refused }),
+        );
+        println!("{line}");
+        let clean = line.get("forced") == Some(&Value::Bool(true))
+            && line.get("kept") == line.get("refused")
+            && line.get("landedPending") == Some(&json!(0))
+            && line.get("same") == Some(&Value::Bool(true));
+        if !clean {
+            red.push(format!(
+                "kinds {name} isolated: a broken record not refused alone, its write lost, or the field stopped"
+            ));
+        }
+    }
+}
+
 /// Each kind's rows at N and 10N; a kind the engine does not fold yet answers its refusal.
 pub(super) fn run(red: &mut Vec<String>, only: Option<&str>) {
     if let Some(name) = only {
+        isolate(red, &[name]);
         alone(red, name);
         if matches!(name, "text" | "rich") {
             rekeys(red, name);
@@ -1345,6 +1493,10 @@ pub(super) fn run(red: &mut Vec<String>, only: Option<&str>) {
         }
     }
     crowded(red);
+    isolate(
+        red,
+        &["text", "rich", "list", "tree", "map", "set", "count"],
+    );
     for (name, late, lazy) in [
         ("text", false, false),
         ("rich", false, false),

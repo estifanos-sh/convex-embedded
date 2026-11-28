@@ -27,7 +27,13 @@ import { Field, type Judged, type Written } from "./field";
 import { type Logged, Records } from "./records";
 import { type Store, stored } from "./store";
 import { type Cursor, UNFOLDED, type Version, sameVersion, digest } from "./version";
-import type { Collected, Holding, Settled, Wedged } from "../../../../../docs/spec/fields/log.yaml";
+import type {
+  Collected,
+  Holding,
+  Isolated,
+  Settled,
+  Wedged,
+} from "../../../../../docs/spec/fields/log.yaml";
 import type { Born, Last, Versioned } from "../../../../../docs/spec/fields/merge.yaml";
 import type { Framed, Front as FrontRule } from "../../../../../docs/spec/fields/conflicts.yaml";
 import type { Front } from "../../sequence/chunk/slots";
@@ -45,6 +51,8 @@ export const FLIPS = {
   bound: "EMBEDDED_INADMISSIBLE",
   /** Its fold refused it: a tree past its depth, or an entry past the chunk bound (Depth). */
   limit: "EMBEDDED_INADMISSIBLE",
+  /** Its fold, a slice of it alone, broke an engine invariant ({@link Isolated}). */
+  invariant: "EMBEDDED_INVARIANT",
 } as const;
 export type Flip = keyof typeof FLIPS;
 
@@ -188,7 +196,9 @@ export class Folding {
     return control;
   }
 
-  async run(asked: Asked): Promise<Answer> {
+  /** `refused`: the flip the slice's one record takes unapplied, its isolated fold having failed
+   * on it ({@link Isolated}). */
+  async run(asked: Asked, refused?: Flip): Promise<Answer> {
     let control = await this.store.head(asked.field);
     if (control === null) {
       if (asked.value === undefined) return await this.#orphans(asked, null);
@@ -199,7 +209,7 @@ export class Folding {
     if (field === undefined) throw new EmbeddedInvariantError("chunked: a control unread");
     if (asked.value === undefined) return await this.#orphans(asked, control);
     const given = { n: control.writers };
-    const adopter = field.adopter(asked.value);
+    const adopter = await field.adopter(asked.value);
     const counter = control.version.counter + 1;
     let changed = false;
     if (adopter !== undefined) {
@@ -245,7 +255,8 @@ export class Folding {
         last = record.counter;
         const ops: Edited[] = [...record.ops, ...(record.correction ?? [])];
         let flip: Flip | undefined;
-        if (narrowed === 0) flip = "bound";
+        if (refused !== undefined) flip = refused;
+        else if (narrowed === 0) flip = "bound";
         else if (row.seed !== undefined && row.seed !== control.seed) flip = "seed";
         else {
           await field.need(ops, own);
@@ -432,9 +443,26 @@ export class Folding {
     }
   }
 
-  /** {@link Asked}'s slice narrowed after a failed fold: half the records the last one tried, or,
-   * where no record ends the failure (a flip that failed, or a slice of none), {@link Wedged}
-   * under `code`, the deployment's wedge pair, answered `null`. */
+  /** Whether the field's next slice is one record, which its fold attempts isolated
+   * ({@link Isolated}). */
+  async isolated(field: string): Promise<boolean> {
+    return (await this.store.head(field))?.narrowed === 1;
+  }
+
+  /** {@link Isolated}: the invariant an isolated fold's nested call broke, as it crossed it. */
+  static broken(this: void, error: unknown): ConvexError<Value> | undefined {
+    return error instanceof ConvexError &&
+      typeof error.data === "object" &&
+      error.data !== null &&
+      Reflect.get(error.data, "code") === FLIPS.invariant
+      ? error
+      : undefined;
+  }
+
+  /** {@link Asked}'s slice narrowed after a failed fold: half the records the last one tried, one
+   * at least, and after a slice of one, none, which flips its record unapplied; or, where no record
+   * ends the failure (a flip that failed, or a slice of none), {@link Wedged} under `code`, the
+   * deployment's wedge pair, answered `null`. */
   async narrow(asked: Asked, code: { code: string; digest: string }): Promise<number | null> {
     const field = asked.field;
     let control = await this.store.head(field);
@@ -458,7 +486,7 @@ export class Folding {
       });
       return null;
     }
-    const narrowed = Math.floor(tried / 2);
+    const narrowed = control.narrowed === 1 ? 0 : Math.max(1, Math.floor(tried / 2));
     await this.store.patch("chunkHeads", control._id, { narrowed });
     return narrowed;
   }
