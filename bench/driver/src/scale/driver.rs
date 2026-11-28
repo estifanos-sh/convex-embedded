@@ -1365,6 +1365,8 @@ pub struct Deployment {
     pub opens: usize,
     pub blocks: u64,
     pub allocated: u64,
+    /// The rows the driver's ticks applied, settled rows released among them.
+    pub applied: usize,
     pub wide: usize,
     pub results: usize,
     /// A row a record inserted, as a member and a change, which the next open of the page `pg0`
@@ -1445,6 +1447,7 @@ impl Deployment {
             opens: 0,
             blocks: 0,
             allocated: 0,
+            applied: 0,
             wide: 1,
             results: 0,
             born: None,
@@ -1763,6 +1766,7 @@ impl Deployment {
                 Effect::Tick(tick) if tick.pending.is_some() => {
                     self.refusals += Self::refusals(&tick);
                     self.results += Self::results(&tick);
+                    self.applied += tick.rows_applied;
                     self.pending = tick.pending;
                 }
                 Effect::Log { logged, .. } => self.printed += logged.lines.len(),
@@ -1770,6 +1774,7 @@ impl Deployment {
                 Effect::Tick(tick) => {
                     self.refusals += Self::refusals(&tick);
                     self.results += Self::results(&tick);
+                    self.applied += tick.rows_applied;
                 }
                 _ => {}
             }

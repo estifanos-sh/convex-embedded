@@ -1,9 +1,11 @@
 import type { Doc, QueryCtx } from "../server";
+import { View } from "./view";
 import type { Feed, Reread, Shown } from "../../../../../docs/spec/fields/log.yaml";
 
 /** {@link Shown}, {@link Reread} */
 export class Showing {
   #live: Promise<boolean> | undefined;
+  #rendered: Promise<View> | undefined;
   #ranges = 0;
   readonly #shown = new Map<string, number>();
   readonly #unshown = new Map<string, number>();
@@ -20,56 +22,43 @@ export class Showing {
 
   async knows(doc: Doc<"fieldLog">): Promise<boolean> {
     if (!(await this.#lives())) return false;
-    if (doc.rendered === true || (this.#shown.get(doc.writer) ?? 0) >= doc.counter) return true;
+    if (
+      doc.rendered === true ||
+      (this.#shown.get(doc.writer) ?? 0) >= doc.counter ||
+      (await this.#shows()).knows(doc.writer, doc.counter)
+    )
+      return true;
     if (doc.counter >= (this.#unshown.get(doc.writer) ?? Infinity)) return false;
     this.#ranges += 1;
-    const marked = await this.db
-      .query("fieldShown")
-      .withIndex("by_writer", (q) =>
-        q.eq("field", this.field).eq("writer", doc.writer).gte("counter", doc.counter),
+    const flagged = await this.db
+      .query("fieldLog")
+      .withIndex("by_flagged", (q) =>
+        q
+          .eq("field", this.field)
+          .eq("rendered", true)
+          .eq("writer", doc.writer)
+          .gte("counter", doc.counter),
       )
       .first();
-    if (marked === null) this.#ranges += 1;
-    const shown =
-      marked ??
-      (await this.db
-        .query("fieldLog")
-        .withIndex("by_flagged", (q) =>
-          q
-            .eq("field", this.field)
-            .eq("rendered", true)
-            .eq("writer", doc.writer)
-            .gte("counter", doc.counter),
-        )
-        .first());
-    if (shown === null) {
+    if (flagged === null) {
       this.#unshown.set(doc.writer, doc.counter);
       return false;
     }
-    this.#shown.set(doc.writer, shown.counter);
+    this.#shown.set(doc.writer, flagged.counter);
     return true;
   }
 
   async get(writer: string): Promise<number> {
     if (!(await this.#lives())) return 0;
-    const flagged =
-      (
-        await this.db
-          .query("fieldLog")
-          .withIndex("by_flagged", (q) =>
-            q.eq("field", this.field).eq("rendered", true).eq("writer", writer),
-          )
-          .order("desc")
-          .first()
-      )?.counter ?? 0;
-    const marked = await this.db
-      .query("fieldShown")
-      .withIndex("by_writer", (q) =>
-        q.eq("field", this.field).eq("writer", writer).gt("counter", flagged),
+    const folded = (await this.#shows()).get(writer);
+    const flagged = await this.db
+      .query("fieldLog")
+      .withIndex("by_flagged", (q) =>
+        q.eq("field", this.field).eq("rendered", true).eq("writer", writer).gt("counter", folded),
       )
       .order("desc")
       .first();
-    return marked?.counter ?? flagged;
+    return flagged?.counter ?? folded;
   }
 
   async #lives(): Promise<boolean> {
@@ -78,5 +67,13 @@ export class Showing {
       .withIndex("by_field", (q) => q.eq("field", this.field))
       .first()
       .then((live) => live !== null));
+  }
+
+  async #shows(): Promise<View> {
+    return await (this.#rendered ??= this.db
+      .query("fieldRendered")
+      .withIndex("by_field", (q) => q.eq("field", this.field))
+      .first()
+      .then((rendered) => (rendered === null ? new View() : View.decode(rendered.shown))));
   }
 }

@@ -72,7 +72,7 @@ export class Log {
     documents: 2048,
     ranges: 512,
   };
-  /** {@link Tail}: a field's reads past its rows: `moved`, `fieldLive`, two log ranges, `Showing.get`. */
+  /** {@link Tail}: a field's reads past its rows: `moved`, `fieldLive`, `fieldRendered`, two log ranges, `Showing.get`. */
   static readonly FIELD = { documents: 5, ranges: 7 } as const;
 
   static decode(this: void, doc: Doc<"fieldLog">): Logged {

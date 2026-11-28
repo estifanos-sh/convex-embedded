@@ -21,7 +21,6 @@ const INDEXES: Record<string, readonly string[]> = {
   fieldLive: ["field"],
   fieldRendered: ["field"],
   fieldLog: ["field", "ts", "seq"],
-  fieldShown: ["field", "writer", "counter"],
   fieldLists: ["field", "slot", "ts", "seq"],
   fieldSeeded: ["field", "slot", "ts", "seq"],
   fieldSeeds: ["field"],
@@ -138,7 +137,6 @@ export class CollectCost {
       for (let at = 0; at < documents; at += 1) {
         const ts = BigInt(at + 1);
         model.table("fieldLog").insert({ field, ts, seq: 0, writer: "w", counter: at, row: 1 });
-        model.table("fieldShown").insert({ field, writer: "w", counter: at });
         model.table("fieldIds").insert({ field, writer: "w", lo: at, hi: at, k: "k" });
         model
           .table("fieldPages")

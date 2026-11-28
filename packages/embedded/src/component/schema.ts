@@ -86,10 +86,6 @@ export default defineSchema({
     .index("by_field", ["field"])
     .index("by_floored", ["field", "floored"]),
   fieldRendered: defineTable({ field: v.string(), shown: v.bytes() }).index("by_field", ["field"]),
-  fieldShown: defineTable({ field: v.string(), writer: v.string(), counter: v.number() }).index(
-    "by_writer",
-    ["field", "writer", "counter"],
-  ),
   fieldLive: defineTable({ field: v.string() }).index("by_field", ["field"]),
   fieldControl: defineTable({
     field: v.string(),

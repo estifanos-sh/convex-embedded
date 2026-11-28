@@ -114,22 +114,23 @@ Shown:
     A push writes no component document a fold reads, so what a field shows at a snapshot has one definition: `fieldRendered.shown`, which a fold and an unmoved rendering record raise, and every row past the root's
     cursor at or below the snapshot flagged `rendered`, read by the index
     `["field", "rendered", "ts", "seq"]`, so a field no push rendered reads none. A fold that
-    raises what a writer shows appends, for each writer it raises, a mark `fieldShown` naming the
-    writer and the counter now shown, `["field", "writer", "counter"]`, which nothing rewrites and
-    only a collection deletes; one that writes the root alone raises nothing shown and appends
-    none. A feed reads what is shown from the field's live mark, the log and the marks alone, never
-    `fieldRendered` but once: a cursor whose row the log no longer holds reads whether the field
-    has a `fieldRendered` document, to answer `diverged` (sync/drift.yaml, Diverged). Nothing is shown while the live mark is absent (Started, Collected); of a row it reads,
-    its own flag, then the first mark of its writer at or past its counter, then the first row of
-    its writer flagged at or past it, by the index `["field", "rendered", "writer", "counter"]`; of
-    `own`, the writer's last flagged row and its last mark past that row's counter. What is shown
-    only grows (Unshown) and a fold shows a prefix of the log in cursor order (Slice), so each read
-    either finds a document no commit rewrites or ranges over keys that only showing that row, or
-    that writer past that counter, can write: a fold that shows other writers' rows, rows past the
-    feed's bound, or nothing, reruns no feed, and neither does a rendering record that leaves its
-    row unmoved. A row whose mark lookup found none and was answered shown by a flagged row of its
-    writer still holds its read of that writer's marks at or past its counter, so a mark appended
-    there reruns the feed, with the same answer. The digest and the snapshot `at` it stands at are the root's, which no feed reads.
+    writes the root alone raises nothing shown and leaves `fieldRendered` as it stands. A feed
+    reads what is shown from the field's live mark, its `fieldRendered` document and the log alone,
+    so it reads one document a field for what the field's folds showed, however many writers the
+    field has: `fieldRendered.shown` is each writer's highest counter a fold showed, or an unmoved
+    rendering record raised on its own row, which stays flagged. A cursor whose row the log no
+    longer holds reads whether the field has a `fieldRendered` document, to answer `diverged`
+    (sync/drift.yaml, Diverged). Nothing is shown while the live mark is absent (Started,
+    Collected); of a row it reads, its own flag, then `fieldRendered.shown`, then the first row of
+    its writer flagged at or past its counter, by the index `["field", "rendered", "writer",
+    "counter"]`, read only when the flag and the document do not show it and once a writer; of
+    `own`, `fieldRendered.shown`, or the writer's last row flagged past it. What is shown only
+    grows (Unshown) and a fold shows a prefix of the log in cursor order (Slice), so a flagged-row
+    read ranges over keys that only showing that writer past that counter can write, and
+    `fieldRendered` changes only when what the field shows rises: a fold that shows nothing, or
+    writes the root alone, reruns no feed; one that raises what any writer shows, and a rendering
+    record that leaves its row unmoved and raises it, reruns each feed of the field once, which
+    answers the rows the raise does not reach as before. The digest and the snapshot `at` it stands at are the root's, which no feed reads.
     A rendering record,
     an adoption and a hosted write flag their log row and name on it the digest of the value they
     rendered, so every digest stands in log order. One that compiles no ops has no row to name it
@@ -1044,8 +1045,8 @@ Reread:
     it stood, a flip (Unmoved, Settled), so no page reruns and no bound reaches them. While a device
     is owed rows of a field (fields/sequencer.yaml, Lag) the field's entry in the watch of a page
     holding its row names its replica, `own`, and its tail answers `shown`, the highest counter the field shows of the writer that replica hashes to
-    (fields/ids.yaml, Owner), on that writer's last flagged row and its last mark past it
-    (Shown), never the rendered document or the root, as every feed read of what is shown reads it: a fold that writes
+    (fields/ids.yaml, Owner), on the field's `fieldRendered` and that writer's last row flagged
+    past it (Shown), never the root, as every feed read of what is shown reads it: a fold that writes
     the root alone, a digest it passes included, reruns no feed, and a device owed nothing costs nothing. `shown` is answered past the capability's bound and never
     clamped to it: a count of the caller's own rows discloses no value, and a clamp would hide the
     very rows this rule exists to reach. The log names writers, never replicas, so no caller names
@@ -1357,7 +1358,7 @@ Collected:
     concurrent wake finds it, the live mark and then the rendered document first, so a feed of a
     field being collected answers nothing from the pass's first step, as it did when the rendered
     document went first, and none reads a log the pass has begun as one a restore moved back
-    (sync/drift.yaml, Diverged), and the shown marks after the log. A step resumes in the index of the
+    (sync/drift.yaml, Diverged). A step resumes in the index of the
     table it stopped in after the last document it deleted, so it walks none of the index entries
     the steps before it deleted (principles.Cost). A row deleted by a plain mutation has no event of its own: a device's
     refused write to it, or the next settle of one of its fields, finds the row gone and starts the

@@ -3,8 +3,9 @@
 //! answer moves the first row's version entry and value. The driver asks that field's chunks
 //! again at the version its last answer named, lets the read go once the answer agrees with the
 //! page, and asks nothing of a later answer that keeps the pair. Counted at `n` and `10n`: the
-//! reads it opens, those left open, and the pairs it takes, one an answer of a held row; the
-//! allocations and engine operations of the turn that takes the moving answer up are a table.
+//! reads it opens, those left open, and the pairs it takes, one an answer of a held row; and the
+//! allocations and engine operations of the turn that takes the moving answer up, once the
+//! settled rows the pushes left are released.
 
 use std::path::Path;
 
@@ -206,6 +207,7 @@ fn moved(dir: &Path, n: usize) -> Result<Moved, String> {
             "{n} held fields: {open} chunk reads stayed open after their folds landed"
         ));
     }
+    released(&mut deployment, &quiet, &mut at, n)?;
     let field = storage::reference("notes", "r0", "body");
     let query = deployment.watch("pg0").ok_or("pg0 is not watched")?;
     let (blocks, operations, paged) = (
@@ -247,6 +249,28 @@ fn moved(dir: &Path, n: usize) -> Result<Moved, String> {
         blocks,
         operations,
     })
+}
+
+/// Quiet answers until a turn releases no settled row: a turn releases a bounded batch of the
+/// rows the pushes settled, so the turn measured after it holds the moving answer's work alone.
+fn released(
+    deployment: &mut Deployment,
+    quiet: &[(u64, String)],
+    at: &mut u64,
+    n: usize,
+) -> Result<(), String> {
+    for _ in 0..=n {
+        let applied = deployment.applied;
+        *at += 1;
+        deployment.transition_to(deployment.version.0, quiet, *at);
+        deployment.drain()?;
+        if deployment.applied == applied {
+            return Ok(());
+        }
+    }
+    Err(format!(
+        "{n} held fields: the settled rows were not released"
+    ))
 }
 
 /// `pg0`'s answer carrying `r0` at version 2 with `body` and `title`.
@@ -298,13 +322,23 @@ pub fn run(dir: &Path) -> Result<bool, String> {
         "one an answer",
         small.paged == 2 && large.paged == 2,
     );
-    println!(
-        "held: a page past its field's chunk answer, the turn: {n} held: {} allocations, {} engine operations; {}: {} allocations, {} engine operations",
-        small.blocks,
-        small.operations,
-        10 * n,
-        large.blocks,
-        large.operations
+    held &= report(
+        "held: a page past its field's chunk answer, the turn",
+        "allocations",
+        n,
+        i64::try_from(small.blocks).unwrap_or(i64::MAX),
+        i64::try_from(large.blocks).unwrap_or(i64::MAX),
+        "<= 2x",
+        large.blocks <= 2 * small.blocks,
+    );
+    held &= report(
+        "held: a page past its field's chunk answer, the turn",
+        "engine operations",
+        n,
+        i64::try_from(small.operations).unwrap_or(i64::MAX),
+        i64::try_from(large.operations).unwrap_or(i64::MAX),
+        "<= 2x",
+        large.operations <= 2 * small.operations,
     );
     Ok(held)
 }

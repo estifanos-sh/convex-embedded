@@ -262,9 +262,15 @@ export class Field {
   }
 
   /** The field's control and its containers' state, its parts at number 0 joined when it has
-   * more than one ({@link Parted}), or none for an unstarted field. */
-  static async open(store: Reads, field: string, kind: Kind): Promise<Field | undefined> {
-    const control = await store.head(field);
+   * more than one ({@link Parted}), or none for an unstarted field. `read`: the control as the
+   * caller's transaction read it, read here when not given. */
+  static async open(
+    store: Reads,
+    field: string,
+    kind: Kind,
+    read?: Doc<"chunkHeads"> | null,
+  ): Promise<Field | undefined> {
+    const control = read === undefined ? await store.head(field) : read;
     if (control === null) return undefined;
     const rest = control.parts === undefined ? [] : await store.body(field, 0);
     if (rest.length !== (control.parts ?? 0))

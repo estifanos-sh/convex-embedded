@@ -1158,8 +1158,6 @@ export class Field {
     });
     const shows = !after.same(before);
     if (shows) await db.patch("fieldRendered", rendered._id, { shown: after.bytes });
-    for (const [writer, , counter] of after.past(before))
-      await db.insert("fieldShown", { field: this.ref, writer, counter });
     return { cuts, shows };
   }
 

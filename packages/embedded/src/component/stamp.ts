@@ -31,7 +31,6 @@ export const CLEARED = [
   "fieldFences",
   "fieldLive",
   "fieldRendered",
-  "fieldShown",
   "fieldRoots",
   "fieldLists",
   "fieldSeeds",

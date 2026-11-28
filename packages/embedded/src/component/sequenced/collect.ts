@@ -14,7 +14,6 @@ const STEP_BYTES = 2_097_152;
 type Held = Doc<
   | "fieldLive"
   | "fieldLog"
-  | "fieldShown"
   | "fieldPages"
   | "fieldNodes"
   | "fieldIds"
@@ -140,7 +139,7 @@ export class Collect {
     return null;
   }
 
-  static readonly #RANGES = 15;
+  static readonly #RANGES = 14;
 
   /**
    * The queries that read a field's documents of one table in index order from `after`, the last
@@ -201,35 +200,6 @@ export class Collect {
         return after === undefined
           ? [
               Collect.#keyed(
-                db.query("fieldShown").withIndex("by_writer", (q) => q.eq("field", field)),
-                ({ writer, counter }) => ({ writer, counter }),
-              ),
-            ]
-          : [
-              Collect.#keyed(
-                db
-                  .query("fieldShown")
-                  .withIndex("by_writer", (q) =>
-                    q
-                      .eq("field", field)
-                      .eq("writer", after.string("writer"))
-                      .gte("counter", after.number("counter")),
-                  ),
-                ({ writer, counter }) => ({ writer, counter }),
-              ),
-              Collect.#keyed(
-                db
-                  .query("fieldShown")
-                  .withIndex("by_writer", (q) =>
-                    q.eq("field", field).gt("writer", after.string("writer")),
-                  ),
-                ({ writer, counter }) => ({ writer, counter }),
-              ),
-            ];
-      case 4:
-        return after === undefined
-          ? [
-              Collect.#keyed(
                 db.query("fieldLists").withIndex("by_cursor", (q) => q.eq("field", field)),
                 ({ slot, ts, seq }) => ({ slot, ts, seq }),
               ),
@@ -267,7 +237,7 @@ export class Collect {
                 ({ slot, ts, seq }) => ({ slot, ts, seq }),
               ),
             ];
-      case 5:
+      case 4:
         return after === undefined
           ? [
               Collect.#keyed(
@@ -308,7 +278,7 @@ export class Collect {
                 ({ slot, ts, seq }) => ({ slot, ts, seq }),
               ),
             ];
-      case 6:
+      case 5:
         return [
           Collect.#keyed(
             db.query("fieldSeeds").withIndex("by_field", (q) => {
@@ -318,7 +288,7 @@ export class Collect {
             ({ _creationTime }) => ({ time: _creationTime }),
           ),
         ];
-      case 7:
+      case 6:
         return after === undefined
           ? [
               Collect.#keyed(
@@ -401,7 +371,7 @@ export class Collect {
                 Collect.#key,
               ),
             ];
-      case 8:
+      case 7:
         return after === undefined
           ? [
               Collect.#keyed(
@@ -430,7 +400,7 @@ export class Collect {
                 ({ slot, writer }) => ({ slot, writer }),
               ),
             ];
-      case 9:
+      case 8:
         return after === undefined
           ? [
               Collect.#keyed(
@@ -459,7 +429,7 @@ export class Collect {
                 ({ writer, lo }) => ({ writer, lo }),
               ),
             ];
-      case 10:
+      case 9:
         return [
           Collect.#keyed(
             db.query("fieldMoves").withIndex("by_k", (q) => {
@@ -469,7 +439,7 @@ export class Collect {
             ({ k }) => ({ k }),
           ),
         ];
-      case 11:
+      case 10:
         return after === undefined
           ? [
               Collect.#keyed(
@@ -498,7 +468,7 @@ export class Collect {
                 ({ slot, k }) => ({ slot, k }),
               ),
             ];
-      case 12:
+      case 11:
         return [
           Collect.#keyed(
             db.query("fieldNodes").withIndex("by_field", (q) => {
@@ -508,7 +478,7 @@ export class Collect {
             ({ _creationTime }) => ({ time: _creationTime }),
           ),
         ];
-      case 13:
+      case 12:
         return [
           Collect.#keyed(
             db.query("fieldRoots").withIndex("by_field", (q) => {

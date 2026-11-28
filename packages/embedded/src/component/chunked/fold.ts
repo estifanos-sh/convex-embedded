@@ -214,7 +214,7 @@ export class Folding {
       if ((await this.store.oldest(asked.field, UNFOLDED)) === null) return { kind: "idle" };
       control = await this.#start(asked, asked.value);
     }
-    const field = await Field.open(this.store, asked.field, asked.kind);
+    const field = await Field.open(this.store, asked.field, asked.kind, control);
     if (field === undefined) throw new EmbeddedInvariantError("chunked: a control unread");
     if (asked.value === undefined) return await this.#orphans(asked, control);
     const given = { n: control.writers };
