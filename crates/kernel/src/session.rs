@@ -108,16 +108,26 @@ impl Session {
     }
 
     /// The record counter no record of this member's at or past may be pushed: the record of the
-    /// oldest frame the machine holds unreleased, one below the frame's counter.
-    pub(crate) fn below(&self) -> Option<u64> {
-        self.held.first().map(|first| first.saturating_sub(1))
+    /// oldest frame the machine holds unreleased, its frame less the frames the store's earlier
+    /// writers took and one (docs/spec/sync/peers.yaml, Stamp).
+    pub(crate) fn below(&self, store: &EmbeddedStore) -> Result<Option<u64>, StorageError> {
+        let Some(first) = self.held.first() else {
+            return Ok(None);
+        };
+        Ok(Some(first.saturating_sub(store.session().framed(0)?)))
     }
 
     /// docs/spec/mutations/admission.yaml, Asked: the record counter below which a neighbour's
-    /// push admitted this member's records, whose answers its own push asks from their receipts.
-    pub(crate) fn asked(&self) -> Option<u64> {
+    /// push admitted this member's records, whose answers its own push asks from their receipts:
+    /// the frame it admitted through, less the frames the store's earlier writers took
+    /// (docs/spec/sync/peers.yaml, Stamp).
+    pub(crate) fn asked(&self, store: &EmbeddedStore) -> Result<Option<u64>, StorageError> {
         let through = self.links.through(self.me);
-        (through > 0).then_some(through)
+        if through == 0 {
+            return Ok(None);
+        }
+        let asked = through.saturating_sub(store.session().framed(0)? - 1);
+        Ok((asked > 0).then_some(asked))
     }
 
     /// The rows placement wrote since this was last asked, which the watches reading them run

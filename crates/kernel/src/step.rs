@@ -61,7 +61,16 @@ impl Core {
                     if let Err(error) = self.peers.offer(&self.store, &mut self.outbox) {
                         self.failure.get_or_insert_with(|| error.into());
                     }
-                    client.share(now, self.peers.below(), self.peers.asked());
+                    match self
+                        .peers
+                        .below(&self.store)
+                        .and_then(|below| Ok((below, self.peers.asked(&self.store)?)))
+                    {
+                        Ok((below, asked)) => client.share(now, below, asked),
+                        Err(error) => {
+                            self.failure.get_or_insert_with(|| error.into());
+                        }
+                    }
                     client.resolve(now, self.peers.resolving(&mut self.outbox));
                     client.placed(now, self.peers.pending(&mut self.outbox));
                     let (reads, appends) = self.outbox.sealer.wanted();

@@ -267,12 +267,16 @@ impl Peers {
 
     /// The record counter the driver pushes none of this device's records at or past
     /// (docs/spec/sync/peers.yaml, Return), none while no session holds one back.
-    pub(crate) fn below(&self) -> Option<u64> {
-        self.session.as_ref().and_then(Session::below)
+    pub(crate) fn below(&self, store: &EmbeddedStore) -> Result<Option<u64>, StorageError> {
+        self.session
+            .as_ref()
+            .map_or(Ok(None), |session| session.below(store))
     }
 
-    pub(crate) fn asked(&self) -> Option<u64> {
-        self.session.as_ref().and_then(Session::asked)
+    pub(crate) fn asked(&self, store: &EmbeddedStore) -> Result<Option<u64>, StorageError> {
+        self.session
+            .as_ref()
+            .map_or(Ok(None), |session| session.asked(store))
     }
 
     /// Takes the endpoint's relay and the slot as they stand at the end of the turn; answers
