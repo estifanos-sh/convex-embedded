@@ -177,8 +177,6 @@ export class Keyed {
   static readonly BASE_TOKEN = new Keyed("convex-embedded/ledger/base-token");
   /** A capability's seal. */
   static readonly CAPABILITY = new Keyed("convex-embedded/identity/capability");
-  /** A handle's seal. */
-  static readonly HANDLE = new Keyed("convex-embedded/identity/handle");
   /** A page's sealed span bounds: their keys and nonces. */
   static readonly SPAN = new Keyed("convex-embedded/sync/span");
   /** A draw of the sealing stream. */
@@ -192,7 +190,6 @@ export class Keyed {
     ["DEVICE_ENTROPY", Keyed.DEVICE_ENTROPY],
     ["BASE_TOKEN", Keyed.BASE_TOKEN],
     ["CAPABILITY", Keyed.CAPABILITY],
-    ["HANDLE", Keyed.HANDLE],
     ["SPAN", Keyed.SPAN],
     ["SEAL_DRAW", Keyed.SEAL_DRAW],
     ["SEAL_RATCHET", Keyed.SEAL_RATCHET],

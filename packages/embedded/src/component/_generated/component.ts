@@ -411,6 +411,17 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           root: string;
         },
         {
+          admission: null | {
+            _id: string;
+            acked?: number;
+            chain?: ArrayBuffer;
+            clock: number;
+            identity?: string;
+            low?: number;
+            readyThrough: number;
+            root?: string;
+            writer: string;
+          };
           answers: Array<{
             clock?: number;
             effects?: {
@@ -431,7 +442,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               row?: ArrayBuffer;
               spent?: Array<{ counter: number; writer: ArrayBuffer }>;
             }>;
-            handle?: string;
             held?: Array<{
               code?: string;
               correction?: ArrayBuffer;
@@ -705,6 +715,17 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "mutation",
         "internal",
         {
+          admission: null | {
+            _id: string;
+            acked?: number;
+            chain?: ArrayBuffer;
+            clock: number;
+            identity?: string;
+            low?: number;
+            readyThrough: number;
+            root?: string;
+            writer: string;
+          };
           marked?: boolean;
           records: Array<{
             acked: number;
@@ -874,6 +895,17 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         },
         {
           records: Array<{
+            admission: null | {
+              _id: string;
+              acked?: number;
+              chain?: ArrayBuffer;
+              clock: number;
+              identity?: string;
+              low?: number;
+              readyThrough: number;
+              root?: string;
+              writer: string;
+            };
             born: Array<string>;
             clock?: number;
             effects?: {
@@ -894,7 +926,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               row?: ArrayBuffer;
               spent?: Array<{ counter: number; writer: ArrayBuffer }>;
             }>;
-            handle?: string;
             held?: Array<{
               code?: string;
               correction?: ArrayBuffer;
@@ -1012,6 +1043,17 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "internal",
         {
           acked: number;
+          admission: null | {
+            _id: string;
+            acked?: number;
+            chain?: ArrayBuffer;
+            clock: number;
+            identity?: string;
+            low?: number;
+            readyThrough: number;
+            root?: string;
+            writer: string;
+          };
           chain?: ArrayBuffer;
           clock: number;
           envelope: {
@@ -1052,6 +1094,17 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           writer: ArrayBuffer;
         },
         {
+          admission: null | {
+            _id: string;
+            acked?: number;
+            chain?: ArrayBuffer;
+            clock: number;
+            identity?: string;
+            low?: number;
+            readyThrough: number;
+            root?: string;
+            writer: string;
+          };
           admitted: boolean;
           clock?: number;
           effects?: {
@@ -1072,7 +1125,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             row?: ArrayBuffer;
             spent?: Array<{ counter: number; writer: ArrayBuffer }>;
           }>;
-          handle?: string;
           held?: Array<{
             code?: string;
             correction?: ArrayBuffer;
