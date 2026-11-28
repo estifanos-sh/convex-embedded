@@ -21,7 +21,8 @@ import { Ancestry } from "./ancestry";
 import { Bytes } from "./bytes";
 import { Claim, type Envelope } from "./claim";
 import type { Admissions } from "./admissions";
-import { type Admit, Outcome, type Position } from "../outcome";
+import { type Admit, type Admitted as Decided, Outcome } from "../outcome";
+import { hostedError } from "../../lib/error";
 import type { internal } from "../_generated/api";
 import { Reference } from "../../lib/reference";
 import type {
@@ -189,24 +190,13 @@ export class Replicas {
       bound: true,
       answers: asked.records.map(({ counter, seed }): Answered => {
         const receipt = receipts.get(counter);
-        return Replicas.#told(
-          {
-            bound: true,
-            after: false,
-            position: Replicas.#position(
-              counter,
-              readyThrough,
-              receipt,
-              (held) =>
-                Bytes.hex(Bytes.of(held.seed)) === Bytes.hex(new TextEncoder().encode(seed)),
-              false,
-            ),
-            behind: false,
-            stale: false,
-          },
+        const admit = Replicas.#admit(
+          counter,
           readyThrough,
           receipt,
+          (held) => Bytes.hex(Bytes.of(held.seed)) === Bytes.hex(new TextEncoder().encode(seed)),
         );
+        return Replicas.#answered(Outcome.admit("asked", admit), readyThrough) ?? Replicas.#ran();
       }),
       admission,
     };
@@ -230,53 +220,50 @@ export class Replicas {
 
   /** {@link Bound} */
   static unbound(this: void): Answered {
-    return Replicas.#told(Outcome.UNBOUND, -1, undefined);
+    return { outcome: Outcome.told({ kind: "unbound" }), readyThrough: -1 };
   }
 
-  /** {@link Counter}, {@link Resend}, {@link Asked}: where `counter` stands against
-   * `readyThrough`, its receipt holding its claim when `same` says so; an asked record, which is
-   * not pushed, is past every counter its replica admitted. */
-  static #position(
+  /** {@link Counter}, {@link Resend}, {@link Clock}, {@link Front}: what admits `counter`
+   * against `readyThrough`, its receipt holding its claim when `same` says so; `behind` and
+   * `stale` say how a record at the next counter stands against its replica's clock and low. */
+  static #admit(
     this: void,
     counter: number,
     readyThrough: number,
     receipt: Receipt | null | undefined,
     same: (receipt: Receipt) => boolean,
-    pushed: boolean,
-  ): Position {
-    if (counter > readyThrough)
-      return pushed && counter === readyThrough + 1 ? { kind: "next" } : { kind: "past" };
+    behind = false,
+    stale = false,
+  ): Admit<Receipt> {
+    if (counter > readyThrough + 1) return { kind: "past" };
+    if (counter > readyThrough) return { kind: behind ? "behind" : stale ? "stale" : "next" };
     if (receipt === null || receipt === undefined) return { kind: "retired" };
-    return same(receipt) ? { kind: "receipted", receipt: receipt.outcome } : { kind: "other" };
+    return same(receipt) ? { kind: "receipted", receipt } : { kind: "other" };
   }
 
-  /** The answer {@link Outcome} gives a record admitted on `admit`, a receipted one's from its
-   * receipt; none when it runs. */
+  /** The answer a record's admission gives unrun; none when it runs. */
   static #answered(
     this: void,
-    admit: Admit,
+    admitted: Decided<Receipt>,
     readyThrough: number,
-    receipt: Receipt | null | undefined,
     clock = 0,
   ): Answered | undefined {
-    const outcome = Outcome.admit(admit);
-    if (outcome === undefined) return undefined;
-    if (admit.position.kind === "receipted" && receipt !== null && receipt !== undefined)
-      return Replicas.#receipted(receipt, readyThrough);
-    return outcome === "clock" ? { outcome, readyThrough, clock } : { outcome, readyThrough };
+    switch (admitted.kind) {
+      case "answer":
+        return { outcome: admitted.answer, readyThrough };
+      case "receipted":
+        return Replicas.#receipted(admitted.receipt, readyThrough);
+      case "clocked":
+        return { outcome: "clock", readyThrough, clock };
+      case "admitted":
+        return undefined;
+      case "refuse":
+        return Replicas.#ran();
+    }
   }
 
-  /** {@link Asked}, {@link Bound}: an answer for a record that does not run. */
-  static #told(
-    this: void,
-    admit: Admit,
-    readyThrough: number,
-    receipt: Receipt | undefined,
-  ): Answered {
-    const outcome = Outcome.told(admit);
-    return admit.position.kind === "receipted" && receipt !== undefined
-      ? Replicas.#receipted(receipt, readyThrough)
-      : { outcome, readyThrough };
+  static #ran(this: void): never {
+    throw hostedError("EMBEDDED_INVARIANT", "A record its admission answers was admitted to run.");
   }
 
   /** {@link Retired} */
@@ -381,24 +368,15 @@ export class Replicas {
     const readyThrough = this.row?.readyThrough ?? -1;
     const { envelope, clock, rows, stamp } = this.claimed;
     const held = this.row?.clock ?? 0;
-    return Replicas.#answered(
-      {
-        bound: true,
-        after: false,
-        position: Replicas.#position(
-          envelope.mutationId,
-          readyThrough,
-          this.receipt,
-          (receipt) => receipt.claim === Claim.of(envelope, rows),
-          true,
-        ),
-        behind: clock < held,
-        stale: stamp !== undefined && stamp <= (this.row?.low ?? 0),
-      },
+    const admit = Replicas.#admit(
+      envelope.mutationId,
       readyThrough,
       this.receipt,
-      held,
+      (receipt) => receipt.claim === Claim.of(envelope, rows),
+      clock < held,
+      stamp !== undefined && stamp <= (this.row?.low ?? 0),
     );
+    return Replicas.#answered(Outcome.admit("pushed", admit), readyThrough, held);
   }
 
   static #receipted(this: void, receipt: Receipt, readyThrough: number): Answered {
@@ -487,7 +465,7 @@ export class Replicas {
     const { error: _, ...rest } = receipt;
     return {
       ...rest,
-      outcome: Outcome.ran({ kind: "threw", fits: false }),
+      outcome: Outcome.ran({ kind: "oversized" }),
       error: { code: "EMBEDDED_INADMISSIBLE", refusal: "limitExceeded", reason: crossed },
     };
   }

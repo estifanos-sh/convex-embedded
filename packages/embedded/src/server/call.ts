@@ -46,7 +46,7 @@ import type { Verdicts } from "../../../../docs/spec/fields/merge.yaml";
 import type { Refused as Reclaimed } from "../../../../docs/spec/sync/reclaim.yaml";
 import type { Pushed } from "../../../../docs/spec/sync/reset.md";
 import type { Admitted, Held as HeldLaw, Run } from "../../../../docs/spec/mutations/replay.yaml";
-import type { Carried } from "../../../../docs/spec/sync/push.yaml";
+import type { Carried, Stub, Untyped } from "../../../../docs/spec/sync/push.yaml";
 import type { Partitioned } from "../../../../docs/spec/mutations/admission.yaml";
 import type {
   Line,
@@ -236,7 +236,7 @@ export class Call {
         break;
       }
       this.#answer({ ...told, rows: [] });
-      if (Outcome.cuts(told.outcome, true))
+      if (Outcome.cuts(told.outcome, "asked"))
         this.#reclaimed = Math.max(this.#reclaimed ?? told.readyThrough, told.readyThrough);
     }
     return true;
@@ -256,7 +256,7 @@ export class Call {
     this.#ran = used;
     if (this.#reclaimed !== undefined) {
       this.#answer({
-        outcome: Outcome.told(Outcome.AFTER),
+        outcome: Outcome.told({ kind: "after" }),
         readyThrough: this.#reclaimed,
         rows: [],
       });
@@ -295,23 +295,9 @@ export class Call {
       if (at === 0) await this.#refuse(pushed, Runs.limited(short), [], false);
       return "cut";
     }
-    if (pushed.oversize !== undefined) {
-      await this.#refuse(pushed, Runs.limited(Limit.arguments(PUSH, pushed.oversize)));
-      return 0;
-    }
-    if (pushed.failed !== undefined) {
-      await this.#refuse(pushed, {
-        code: "EMBEDDED_REJECTED",
-        reason: Runs.bounded(pushed.failed),
-      });
-      return 0;
-    }
-    const stray = lineages.stray(pushed.fields);
-    if (stray !== undefined) {
-      await this.#refuse(pushed, {
-        code: "EMBEDDED_REJECTED",
-        reason: Runs.bounded(`Embedded field row ${stray} is not an id of its replicated table.`),
-      });
+    const unrun = Call.#unrun(pushed, lineages.stray(pushed.fields));
+    if (unrun !== undefined) {
+      await this.#refuse(pushed, unrun);
       return 0;
     }
     await lineages.find(ids, inserting);
@@ -739,7 +725,7 @@ export class Call {
     this.#answer({ ...refused, rows: [] });
     if (admitted) return;
     this.#through = Math.max(this.#through, refused.readyThrough);
-    if (Outcome.cuts(refused.outcome, false))
+    if (Outcome.cuts(refused.outcome, "pushed"))
       this.#reclaimed = Math.max(this.#reclaimed ?? refused.readyThrough, refused.readyThrough);
   }
 
@@ -943,9 +929,40 @@ export class Call {
     return new Set(fields.map(({ table, rowId, field }) => Lineage.ref(table, rowId, field)));
   }
 
+  /** {@link Stub}, {@link Untyped}: what a record is refused unrun with, sent as its oversize
+   * entry or its stub, or naming a row not of its table, which goes as its stub; none for a record
+   * its handler takes. */
+  static #unrun(this: void, pushed: Entry, stray: string | undefined): Refused | undefined {
+    const row =
+      stray === undefined
+        ? undefined
+        : `Embedded field row ${stray} is not an id of its replicated table.`;
+    const oversize =
+      pushed.oversize === undefined ? undefined : Limit.arguments(PUSH, pushed.oversize);
+    return (
+      Call.#refused("oversize", oversize) ??
+      Call.#refused("stub", pushed.failed) ??
+      Call.#refused("stub", row)
+    );
+  }
+
+  static #refused(
+    this: void,
+    entry: "stub" | "oversize",
+    reason: string | undefined,
+  ): Refused | undefined {
+    if (reason === undefined) return undefined;
+    switch (Outcome.refusal(entry)) {
+      case "rejected":
+        return { code: "EMBEDDED_REJECTED", reason: Runs.bounded(reason) };
+      case "limitExceeded":
+        return Runs.limited(reason);
+    }
+  }
+
   /** {@link Partitioned} */
   static #unbound(this: void): RecordAnswer {
-    return { outcome: Outcome.told(Outcome.UNBOUND), readyThrough: -1, rows: [] };
+    return { outcome: Outcome.told({ kind: "unbound" }), readyThrough: -1, rows: [] };
   }
 
   /** A record's answer as its replicated mutation returned it. */

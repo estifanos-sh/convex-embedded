@@ -20,7 +20,10 @@ use crate::{
     held::{Answer, Code, Held, Resumed, Settled, Verdict},
     json::Json,
     protocol,
-    push::{Batch, Batched, HeldCall, PushEnvelope, RecordAnswer, ReplicaId, RuntimeWireIdentity},
+    push::{
+        Batch, Batched, HeldCall, PushEnvelope, RecordAnswer, RejectionCode, ReplicaId,
+        RuntimeWireIdentity,
+    },
     sync::{FunctionResult, SessionRequestSeqNumber, Timestamp},
 };
 
@@ -44,11 +47,8 @@ struct Call {
     whole: bool,
     /// The chunks of each held field the call folded in its write, by wire reference.
     landed: Vec<(String, Value)>,
-    /// docs/spec/mutations/admission.yaml, Asked: how many of the front records the call asked
-    /// the answers of.
-    asked: usize,
-    /// What the call's front record went as.
-    went: Entry,
+    /// What each record of `sent` went as.
+    went: VecDeque<Entry>,
 }
 
 impl Call {
@@ -57,15 +57,13 @@ impl Call {
         ready: Vec<Ready>,
         sent_at: u64,
         held: Option<&HeldCall>,
-        asked: usize,
     ) -> Self {
-        let went = ready.first().map_or_default(|ready| ready.went);
+        let went = ready.iter().map(|ready| ready.went).collect();
         let sent = ready
             .into_iter()
             .map(|ready| ready.envelope)
             .collect::<VecDeque<_>>();
         Self {
-            asked,
             went,
             born: Born::of(&sent),
             request,
@@ -150,15 +148,18 @@ struct Ready {
     entry: String,
     /// What the record goes as.
     went: Entry,
-    /// docs/spec/mutations/admission.yaml, Asked
-    asked: bool,
 }
 
 impl Ready {
+    /// docs/spec/mutations/admission.yaml, Asked
+    fn asked(&self) -> bool {
+        self.went == Entry::Asked
+    }
+
     fn entries(ready: &[Self], asked: bool) -> Vec<Json<'_>> {
         ready
             .iter()
-            .filter(|ready| ready.asked == asked)
+            .filter(|ready| ready.asked() == asked)
             .map(|ready| Json::Raw(&ready.entry))
             .collect()
     }
@@ -288,41 +289,36 @@ impl Failed {
         }
     }
 
-    /// The entry `envelope`, standing as `state`, goes as, which its outcome's step chose: its
-    /// ask (docs/spec/mutations/admission.yaml, Asked), its stub naming its call's failure, or
-    /// itself. A stub is its counter, clock, mutation, size and a bounded cause, far below the
-    /// argument bound, so it goes as itself whatever room is left.
-    fn entry<'a>(&'a self, envelope: &'a PushEnvelope, state: State, asked: bool) -> Json<'a> {
-        match (self, asked, state.sends(false)) {
-            (_, true, _) => envelope.asked(),
-            (Self::Refuse { reason, .. }, false, Entry::Stub) => envelope.failed(reason),
-            (Self::None | Self::Halved { .. } | Self::Refuse { .. }, false, _) => envelope.pushed(),
+    /// The entry `envelope` goes as, its outcome's step having chosen `went`.
+    fn entry<'a>(&'a self, envelope: &'a PushEnvelope, went: Entry) -> Json<'a> {
+        match (self, went) {
+            (_, Entry::Asked) => envelope.asked(),
+            (Self::Refuse { reason, .. }, Entry::Stub) => envelope.failed(reason),
+            (_, Entry::Pushed | Entry::Stub | Entry::Oversize) => envelope.pushed(),
         }
     }
 
-    /// docs/spec/sync/push.yaml, Untyped: the call's record goes as its stub (`stubbed`), or its
-    /// records in halved calls.
-    fn failed(&mut self, sent: &VecDeque<Arc<PushEnvelope>>, reason: String, stubbed: bool) {
-        match sent.front() {
-            Some(front) if stubbed => {
-                let (through, carries) = match self {
-                    Self::None => (front.counter, 1),
-                    Self::Halved {
-                        through, carries, ..
-                    }
-                    | Self::Refuse {
-                        through, carries, ..
-                    } => ((*through).max(front.counter), *carries),
-                };
-                *self = Self::Refuse {
-                    counter: front.counter,
-                    reason,
-                    through,
-                    carries,
-                };
+    /// docs/spec/sync/push.yaml, Untyped: the front record of `sent`, whose call alone failed with
+    /// `reason`, goes as its stub.
+    fn refuse(&mut self, sent: &VecDeque<Arc<PushEnvelope>>, reason: String) {
+        let Some(front) = sent.front() else {
+            return;
+        };
+        let (through, carries) = match self {
+            Self::None => (front.counter, 1),
+            Self::Halved {
+                through, carries, ..
             }
-            _ => self.halve(sent, false),
-        }
+            | Self::Refuse {
+                through, carries, ..
+            } => ((*through).max(front.counter), *carries),
+        };
+        *self = Self::Refuse {
+            counter: front.counter,
+            reason,
+            through,
+            carries,
+        };
     }
 
     /// docs/spec/sync/push.yaml, Closed
@@ -566,14 +562,15 @@ impl PushLane {
             self.crossed.get_or_insert_with(Born::default).join(born);
         }
         let Some(call) = self.call.take_if(|call| {
-            !call.sent.is_empty()
-                && State::Wire(call.went, Wire::Sent)
+            call.went.front().is_some_and(|&entry| {
+                State::Wire(entry, Wire::Sent)
                     .step(Event::Close {
                         alone: call.sent.len() == 1,
                     })
                     .1
-                    .contains(Effect::Halve)
-                && call.result.is_none()
+                    .iter()
+                    .any(|effect| effect == Effect::Halve)
+            }) && call.result.is_none()
                 && call.answers.is_none()
                 && session.base.handed(call.request)
         }) else {
@@ -806,8 +803,8 @@ impl PushLane {
         let mut first = true;
         let halved = matches!(self.failure.state, Failed::Halved { .. });
         let mut ran = 0;
-        while let Some(answer) = call.answers.as_mut().and_then(VecDeque::pop_front) {
-            let Some(sent) = call.sent.front() else {
+        'answers: while let Some(answer) = call.answers.as_mut().and_then(VecDeque::pop_front) {
+            let (Some(sent), Some(&entry)) = (call.sent.front(), call.went.front()) else {
                 break;
             };
             let wire = sent.counter;
@@ -817,24 +814,24 @@ impl PushLane {
             let gap = first
                 && i64::try_from(wire).is_ok_and(|counter| counter > answer.ready_through + 1);
             let (_, effects) =
-                State::Wire(Entry::Pushed, Wire::Answered(answer.outcome)).step(Event::Deliver {
-                    gap,
-                    asked: call.asked > 0,
-                });
-            let mut settled = None;
+                State::Wire(entry, Wire::Answered(answer.outcome)).step(Event::Deliver { gap });
             for effect in effects.iter() {
-                match effect {
-                    Effect::Apply(verdict) => settled = Some(Ok(verdict)),
-                    Effect::Archive(code) => settled = Some(Err(code)),
+                let settled = match effect {
+                    Effect::Apply(verdict) => Ok(verdict),
+                    Effect::Archive(code) => Err(code),
                     Effect::Reclaim => {
                         reclaimed =
                             reclaimed.max(Some(u64::try_from(answer.ready_through).unwrap_or(0)));
+                        continue;
                     }
                     Effect::Unask => {
                         self.unasked = Some(self.unasked.map_or(wire, |at| at.min(wire)));
+                        continue;
                     }
-                    Effect::Forget => return Err(RemoteError::Epoch),
-                    Effect::Unbind => self.unbound = true,
+                    Effect::Unbind => {
+                        self.unbound = true;
+                        continue;
+                    }
                     Effect::Reclock => {
                         let clock = answer.clock.unwrap_or(0);
                         if let Err(error) = session
@@ -847,49 +844,41 @@ impl PushLane {
                             return self.failed(tick, error);
                         }
                         self.answered = self.answered.wrapping_add(1);
+                        continue;
                     }
-                    Effect::Resend
-                    | Effect::Register
-                    | Effect::Admitted
-                    | Effect::Receipt
-                    | Effect::Stubbed
-                    | Effect::Oversize
-                    | Effect::Push
-                    | Effect::Halve
-                    | Effect::End
-                    | Effect::Replayed
-                    | Effect::Renamed => {}
-                }
-            }
-            // docs/spec/mutations/admission.yaml, Counter, Clock, Unbound, Asked: the deployment
-            // admits nothing past a record it did not settle, and the device sends it and every
-            // later one again.
-            let Some(settled) = settled else {
-                self.crossed = None;
-                stopped = true;
-                break;
-            };
-            let written = Settlement {
-                envelope: sent,
-                answer: &answer,
-                settled,
-                hosted_ms,
-                committed_at,
-            }
-            .write(session);
-            match written {
-                Ok(written) => {
-                    self.answered = self.answered.wrapping_add(1);
-                    tick.merge(written);
-                    if let Some(verdicts) = call.held.as_mut() {
-                        verdicts.extend(held_verdicts(sent, &answer, settled.is_err()));
+                    // docs/spec/mutations/admission.yaml, Counter: the deployment admits nothing
+                    // past a record it did not settle, and the device sends it and every later
+                    // one again.
+                    Effect::Resend => {
+                        self.crossed = None;
+                        stopped = true;
+                        break 'answers;
                     }
+                    Effect::Forget => return Err(RemoteError::Epoch),
+                    _ => continue,
+                };
+                let written = Settlement {
+                    envelope: sent,
+                    answer: &answer,
+                    settled,
+                    hosted_ms,
+                    committed_at,
                 }
-                Err(error) => {
-                    call.answers
-                        .get_or_insert_with(VecDeque::new)
-                        .push_front(answer);
-                    return self.failed(tick, error);
+                .write(session);
+                match written {
+                    Ok(written) => {
+                        self.answered = self.answered.wrapping_add(1);
+                        tick.merge(written);
+                        if let Some(verdicts) = call.held.as_mut() {
+                            verdicts.extend(held_verdicts(sent, &answer, settled.err()));
+                        }
+                    }
+                    Err(error) => {
+                        call.answers
+                            .get_or_insert_with(VecDeque::new)
+                            .push_front(answer);
+                        return self.failed(tick, error);
+                    }
                 }
             }
             first = false;
@@ -898,7 +887,7 @@ impl PushLane {
             self.crossed.take_if(|crossed| wire >= crossed.counter);
             self.answers.settled(fences, wire);
             call.sent.pop_front();
-            call.asked = call.asked.saturating_sub(1);
+            call.went.pop_front();
         }
         if halved && !first {
             self.failure.state.answered(ran);
@@ -980,7 +969,7 @@ impl PushLane {
         &mut self,
         session: &Session,
         tick: &mut RemoteTick,
-        failed: FunctionResult,
+        failed: &FunctionResult,
     ) -> RemoteResult<bool> {
         let Some(call) = self.call.as_mut() else {
             return Ok(false);
@@ -988,35 +977,39 @@ impl PushLane {
         let carried = call.held.is_some();
         // docs/spec/fields/log.yaml, Behind: a call its check read whole that is unread again
         // fails untyped, its records ending as their stubs rather than going whole forever.
-        if carried && !call.whole && unread(&failed) {
+        if carried && !call.whole && unread(failed) {
             self.call = None;
             self.remainder = true;
             told(tick, self.held_answer(session, true, Answer::Unread)?);
             return Ok(false);
         }
-        // docs/spec/sync/push.yaml, Untyped: a failure answering the stub, or a call of no
-        // record, blames none.
-        let (_, effects) = State::Wire(call.went, Wire::Sent).step(Event::Fail {
+        // docs/spec/sync/push.yaml, Untyped: a failure of a call of no record blames none.
+        let Some(&entry) = call.went.front() else {
+            return Err(function_result_error(WIRE_ENDPOINT_PUSH, failed));
+        };
+        let (_, effects) = State::Wire(entry, Wire::Sent).step(Event::Fail {
             alone: call.sent.len() == 1,
         });
-        if call.sent.is_empty() || effects.contains(Effect::End) {
-            return Err(function_result_error(WIRE_ENDPOINT_PUSH, &failed));
-        }
         let message = match failed {
-            FunctionResult::ErrorMessage(message) => message,
+            FunctionResult::ErrorMessage(message) => message.clone(),
             thrown => {
-                let error = function_result_error(WIRE_ENDPOINT_PUSH, &thrown);
+                let error = function_result_error(WIRE_ENDPOINT_PUSH, thrown);
                 if !matches!(error, RemoteError::Protocol(_)) {
                     return Err(error);
                 }
-                Self::stated(&thrown, &error)
+                Self::stated(thrown, &error)
             }
         };
         let reason = crate::tick::bounded_cause(&message);
-        tick.push_error(format!("{WIRE_ENDPOINT_PUSH} failed: {reason}"));
-        self.failure
-            .state
-            .failed(&call.sent, reason, effects.contains(Effect::Stubbed));
+        let line = format!("{WIRE_ENDPOINT_PUSH} failed: {reason}");
+        for effect in effects.iter() {
+            match effect {
+                Effect::Stubbed => self.failure.state.refuse(&call.sent, reason.clone()),
+                Effect::Halve => self.failure.state.halve(&call.sent, false),
+                _ => return Err(function_result_error(WIRE_ENDPOINT_PUSH, failed)),
+            }
+        }
+        tick.push_error(line);
         self.call = None;
         told(tick, self.held_answer(session, carried, Answer::Kept)?);
         Ok(false)
@@ -1036,7 +1029,7 @@ impl PushLane {
         let value = match result {
             FunctionResult::Value(value) => value.value()?,
             // docs/spec/sync/push.yaml, Untyped
-            failed => return self.rolled(session, tick, failed),
+            failed => return self.rolled(session, tick, &failed),
         };
         self.committed_at = committed_at;
         let Batched {
@@ -1053,16 +1046,14 @@ impl PushLane {
         }
         // docs/spec/fields/conflicts.yaml, Front: a record settled by this commit or before it
         // registered the store at or before it.
-        let settled = answers.iter().skip(call.asked).any(|answer| {
-            State::Wire(Entry::Pushed, Wire::Answered(answer.outcome))
-                .step(Event::Deliver {
-                    gap: false,
-                    asked: false,
-                })
+        let registers = answers.iter().zip(&call.went).any(|(answer, &entry)| {
+            State::Wire(entry, Wire::Answered(answer.outcome))
+                .step(Event::Deliver { gap: false })
                 .1
-                .contains(Effect::Register)
+                .iter()
+                .any(|effect| effect == Effect::Register)
         });
-        if settled && let Some(ts) = committed_at.and_then(|at| u64::try_from(at.nanos()).ok()) {
+        if registers && let Some(ts) = committed_at.and_then(|at| u64::try_from(at.nanos()).ok()) {
             session
                 .store
                 .read(|store| Ok(store.session().registered(ts)?))?;
@@ -1251,7 +1242,7 @@ impl PushLane {
         let low = low(session, &ready, cut)?;
         self.remainder = cut;
         tick.push_attempted += ready.len();
-        let asked = ready.iter().filter(|ready| ready.asked).count();
+        let asked = ready.iter().any(Ready::asked);
         let args = Batch {
             carried: false,
             deployment: session.config.deployment_url.origin(),
@@ -1264,7 +1255,7 @@ impl PushLane {
             low,
             from: succeeded(session, &ready)?,
             held: member.as_ref(),
-            asked: (asked > 0).then(|| Ready::entries(&ready, true)),
+            asked: asked.then(|| Ready::entries(&ready, true)),
             records: Ready::entries(&ready, false),
         }
         .args();
@@ -1274,7 +1265,6 @@ impl PushLane {
             ready,
             session.clock.monotonic_ms(),
             member.as_ref(),
-            asked,
         ));
         Ok(tick)
     }
@@ -1332,36 +1322,37 @@ impl PushLane {
             {
                 break;
             }
-            let asked = limit.asked.is_some_and(|asked| envelope.counter < asked)
-                && ready.iter().all(|ready| ready.asked);
+            let asks = limit.asked.is_some_and(|asked| envelope.counter < asked)
+                && ready.iter().all(Ready::asked);
+            let event = if asks { Event::Ask } else { Event::Send };
+            let Some(went) = failed.state(&envelope).step(event).0.entry() else {
+                break;
+            };
             // docs/spec/sync/peers.yaml, Stamp: a frame waiting on its gate holds its record,
             // and every one after it, until a landing opens the gate, its fields' chunks asked
             // for meanwhile; the push that registers the store stamps as it goes.
-            let framed = store.session().framed(envelope.counter)?;
-            if !asked && !store.session().stamped(framed, true)? {
-                break;
-            }
-            let entries = if asked {
-                Vec::new()
-            } else {
-                minting.mint(store, held, &mut envelope)?
-            };
-            let state = failed.state(&envelope);
-            let entry = failed.entry(&envelope, state, asked);
-            let mut bytes = entry.measure();
-            let over = used + bytes > room;
-            if over && !ready.is_empty() {
-                cut = true;
-                break;
-            }
-            let went = state.sends(over);
-            let entry = match went {
-                Entry::Oversize => {
-                    let oversize = envelope.oversize(frame + used + bytes);
-                    bytes = oversize.measure();
-                    oversize
+            let entries = match went {
+                Entry::Asked => Vec::new(),
+                Entry::Pushed | Entry::Stub | Entry::Oversize => {
+                    let framed = store.session().framed(envelope.counter)?;
+                    if !store.session().stamped(framed, true)? {
+                        break;
+                    }
+                    minting.mint(store, held, &mut envelope)?
                 }
-                Entry::Pushed | Entry::Stub => entry,
+            };
+            let entry = failed.entry(&envelope, went);
+            let mut bytes = entry.measure();
+            let (went, entry) = if used + bytes > room {
+                if !ready.is_empty() {
+                    cut = true;
+                    break;
+                }
+                let (went, entry) = past(&envelope, went, entry, frame + used + bytes);
+                bytes = entry.measure();
+                (went, entry)
+            } else {
+                (went, entry)
             };
             let mut text = String::with_capacity(entry.size());
             entry.write(&mut text);
@@ -1371,7 +1362,6 @@ impl PushLane {
                 entry: text,
                 went,
                 envelope: Arc::new(envelope),
-                asked,
             });
             if let Some(last) = ready.last() {
                 let last = (last.envelope.commit_seq, last.envelope.mutation_id.as_str());
@@ -1587,13 +1577,35 @@ fn unread(failed: &FunctionResult) -> bool {
 /// The verdicts of `envelope`'s held records its answer names, in the record's order: a refused
 /// record refuses each of its fields, a reclaimed or acked one alike (docs/spec/sync/reclaim.yaml,
 /// Reclaimed).
-fn held_verdicts(envelope: &PushEnvelope, answer: &RecordAnswer, refused: bool) -> Vec<Verdict> {
-    let refused = refused.then_some(Code::Rejected);
+/// docs/spec/sync/push.yaml, Stub: what a record alone past its call's argument bound goes as,
+/// `size` the call's arguments with it.
+fn past<'a>(
+    envelope: &'a PushEnvelope,
+    went: Entry,
+    entry: Json<'a>,
+    size: usize,
+) -> (Entry, Json<'a>) {
+    let (past, effects) = State::Wire(went, Wire::Sent).step(Event::Past);
+    let entry = effects.iter().fold(entry, |entry, effect| match effect {
+        Effect::Oversize => envelope.oversize(size),
+        _ => entry,
+    });
+    (past.entry().unwrap_or(went), entry)
+}
+
+fn held_verdicts(
+    envelope: &PushEnvelope,
+    answer: &RecordAnswer,
+    refused: Option<RejectionCode>,
+) -> Vec<Verdict> {
+    let default = refused.map_or(Verdict::Applied, |_| Verdict::Refused(Code::Rejected));
     (0..envelope.held.len())
-        .map(|at| match (answer.held.get(at), refused) {
-            (Some(verdict), _) => verdict.clone(),
-            (None, Some(code)) => Verdict::Refused(code),
-            (None, None) => Verdict::Applied,
+        .map(|at| {
+            answer
+                .held
+                .get(at)
+                .cloned()
+                .unwrap_or_else(|| default.clone())
         })
         .collect()
 }
@@ -1604,7 +1616,7 @@ fn held_verdicts(envelope: &PushEnvelope, answer: &RecordAnswer, refused: bool) 
 fn low(session: &Session, ready: &[Ready], cut: bool) -> RemoteResult<Option<u64>> {
     let least = ready
         .iter()
-        .filter(|ready| !ready.asked)
+        .filter(|ready| !ready.asked())
         .flat_map(|ready| ready.envelope.held.iter())
         .map(|entry| entry.stamp)
         .filter(|stamp| (1..sequence::SAFE).contains(stamp))

@@ -14,12 +14,11 @@ to and the effects of the step. `crates/remote/src/driver/outcome.rs` (through
 `bench/driver/src/trace.rs`) and `packages/embedded/src/component/outcome.ts` (through
 `packages/embedded/bench/walker/outcome.ts`) print the same lines over the real steps.
 
-The trace: `domain`, `seed`, `n` and `ops`, each `["send", r, over]`,
-`["admit", r, bound, after, position, behind, stale]` (`position` one of `retired`, `other`,
-`next`, `past` or a receipt's outcome `merge`, `head`, `none`, `rejected`, `limitExceeded`),
-`["ran", r, run]` (`merge`, `head`, `none`, `threw`, `oversized`, `limit`),
-`["deliver", r, gap, asked]`, `["lose", r]`, `["fail", r, alone]`, `["close", r, alone]`,
-`["replay", r]` or `["rotate", r]`.
+The trace: `domain`, `seed`, `n` and `ops`, each `["send", r]`, `["ask", r]`, `["past", r]`,
+`["admit", r, admit]` (`admit` one of `unbound`, `after`, `retired`, `other`, `past`, `behind`,
+`stale`, `next` or a receipt's outcome `merge`, `head`, `none`, `rejected`, `limitExceeded`),
+`["ran", r, run]` (`merge`, `head`, `none`, `threw`, `oversized`, `limit`), `["deliver", r, gap]`,
+`["lose", r]`, `["fail", r, alone]`, `["close", r, alone]`, `["replay", r]` or `["rotate", r]`.
 -/
 
 open Lean Embedded.Outcome
@@ -46,6 +45,7 @@ def answerJson : Answer → Json
 
 def entryJson : Entry → Json
   | .pushed => "pushed"
+  | .asked => "asked"
   | .stub => "stub"
   | .oversize => "oversize"
 
@@ -61,7 +61,11 @@ def stateJson : State → Json
   | .ended => "ended"
 
 def effectJson : Effect → Json
+  | .answer a => Json.arr #["answer", answerJson a]
+  | .receipted => "receipted"
+  | .clocked => "clocked"
   | .admitted => "admitted"
+  | .refuse c => Json.arr #["refuse", codeJson c]
   | .receipt => "receipt"
   | .apply v => Json.arr #["apply", verdictJson v]
   | .archive c => Json.arr #["archive", codeJson c]
@@ -73,6 +77,7 @@ def effectJson : Effect → Json
   | .unask => "unask"
   | .forget => "forget"
   | .stubbed => "stub"
+  | .asks => "ask"
   | .oversize => "oversize"
   | .push => "push"
   | .halve => "halve"
@@ -80,53 +85,61 @@ def effectJson : Effect → Json
   | .replayed => "replay"
   | .renamed => "rename"
 
-def positionName : Position → String
+def admitName : Admit → String
+  | .unbound => "unbound"
+  | .after => "after"
   | .retired => "retired"
   | .other => "other"
-  | .next => "next"
   | .past => "past"
+  | .behind => "behind"
+  | .stale => "stale"
+  | .next => "next"
   | .receipted (.applied .merge) => "merge"
   | .receipted (.applied .head) => "head"
   | .receipted (.applied .none) => "none"
   | .receipted .rejected => "rejected"
   | .receipted .limitExceeded => "limitExceeded"
 
-def positionOf : String → Except String Position
+def admitOf : String → Except String Admit
+  | "unbound" => .ok .unbound
+  | "after" => .ok .after
   | "retired" => .ok .retired
   | "other" => .ok .other
-  | "next" => .ok .next
   | "past" => .ok .past
+  | "behind" => .ok .behind
+  | "stale" => .ok .stale
+  | "next" => .ok .next
   | "merge" => .ok (.receipted (.applied .merge))
   | "head" => .ok (.receipted (.applied .head))
   | "none" => .ok (.receipted (.applied .none))
   | "rejected" => .ok (.receipted .rejected)
   | "limitExceeded" => .ok (.receipted .limitExceeded)
-  | p => .error s!"no position {p}"
+  | p => .error s!"no admission {p}"
 
 def ranName : Ran → String
   | .wrote .merge => "merge"
   | .wrote .head => "head"
   | .wrote .none => "none"
-  | .threw true => "threw"
-  | .threw false => "oversized"
+  | .threw => "threw"
+  | .oversized => "oversized"
   | .limit => "limit"
 
 def ranOf : String → Except String Ran
   | "merge" => .ok (.wrote .merge)
   | "head" => .ok (.wrote .head)
   | "none" => .ok (.wrote .none)
-  | "threw" => .ok (.threw true)
-  | "oversized" => .ok (.threw false)
+  | "threw" => .ok .threw
+  | "oversized" => .ok .oversized
   | "limit" => .ok .limit
   | r => .error s!"no run {r}"
 
 def opJson (r : Nat) : Event → Json
-  | .send over => Json.arr #["send", toJson r, toJson over]
-  | .admit a =>
-    Json.arr #["admit", toJson r, toJson a.bound, toJson a.after, Json.str (positionName a.position),
-      toJson a.behind, toJson a.stale]
+  | .send => Json.arr #["send", toJson r]
+  | .ask => Json.arr #["ask", toJson r]
+  | .past => Json.arr #["past", toJson r]
+  | .admit a => Json.arr #["admit", toJson r, Json.str (admitName a)]
   | .ran x => Json.arr #["ran", toJson r, Json.str (ranName x)]
-  | .deliver f k => Json.arr #["deliver", toJson r, toJson f, toJson k]
+  | .deliver g => Json.arr #["deliver", toJson r, toJson g]
   | .lose => Json.arr #["lose", toJson r]
   | .fail alone => Json.arr #["fail", toJson r, toJson alone]
   | .close alone => Json.arr #["close", toJson r, toJson alone]
@@ -140,12 +153,12 @@ def opOf (j : Json) : Except String (Nat × Event) := do
   let flag (i : Nat) : Except String Bool := (at_ i).getBool?
   let kind ← (at_ 0).getStr?
   let e : Event ← match kind with
-    | "send" => do let o ← flag 2; pure (Event.send o)
-    | "admit" => do
-      let p ← positionOf (← (at_ 4).getStr?)
-      pure (Event.admit ⟨← flag 2, ← flag 3, p, ← flag 5, ← flag 6⟩)
+    | "send" => pure Event.send
+    | "ask" => pure Event.ask
+    | "past" => pure Event.past
+    | "admit" => do let x ← admitOf (← (at_ 2).getStr?); pure (Event.admit x)
     | "ran" => do let x ← ranOf (← (at_ 2).getStr?); pure (Event.ran x)
-    | "deliver" => do let f ← flag 2; let k ← flag 3; pure (Event.deliver f k)
+    | "deliver" => do let g ← flag 2; pure (Event.deliver g)
     | "lose" => pure Event.lose
     | "fail" => do let x ← flag 2; pure (Event.fail x)
     | "close" => do let x ← flag 2; pure (Event.close x)
@@ -176,38 +189,36 @@ def Gen.pick {α : Type} (g : Gen) (xs : Array α) (default : α) : Gen × α :=
   let (d, x) := g.d.next xs.size
   ({ g with d }, xs.getD x default)
 
-def positions : Array Position :=
-  #[.next, .next, .next, .next, .next, .next, .next, .next, .next, .next, .next, .next, .past,
-    .retired, .other, .receipted (.applied .merge), .receipted (.applied .head),
-    .receipted (.applied .none), .receipted .rejected, .receipted .limitExceeded]
+def admissions : Array Admit :=
+  #[.next, .next, .next, .next, .next, .next, .next, .next, .next, .next, .next, .next, .behind,
+    .stale, .unbound, .after, .past, .retired, .other, .receipted (.applied .merge),
+    .receipted (.applied .head), .receipted (.applied .none), .receipted .rejected,
+    .receipted .limitExceeded]
 
 def runs : Array Ran :=
   #[.wrote .merge, .wrote .merge, .wrote .merge, .wrote .head, .wrote .head, .wrote .none,
-    .wrote .none, .threw true, .threw true, .threw false, .limit, .limit]
+    .wrote .none, .threw, .threw, .oversized, .limit, .limit]
 
 def Gen.admit (g : Gen) : Gen × Event :=
-  let (g, unbound) := g.bool 4
-  let (g, after) := g.bool 4
-  let (g, position) := g.pick positions .next
-  let (g, behind) := g.bool 8
-  let (g, stale) := g.bool 4
-  (g, .admit ⟨!unbound, after, position, behind, stale⟩)
+  let (g, a) := g.pick admissions .next
+  (g, .admit a)
 
 /-- Any event, for a state that may not take it. -/
 def Gen.any (g : Gen) : Gen × Event :=
-  let (d, k) := g.d.next 9
+  let (d, k) := g.d.next 11
   let g := { g with d }
   let (g, b) := g.bool 50
-  let (g, c) := g.bool 50
   match k with
-  | 0 => (g, .send b)
-  | 1 => g.admit
-  | 2 => let (g, r) := g.pick runs (.wrote .merge); (g, .ran r)
-  | 3 => (g, .deliver b c)
-  | 4 => (g, .lose)
-  | 5 => (g, .fail b)
-  | 6 => (g, .close b)
-  | 7 => (g, .replay)
+  | 0 => (g, .send)
+  | 1 => (g, .ask)
+  | 2 => (g, .past)
+  | 3 => g.admit
+  | 4 => let (g, r) := g.pick runs (.wrote .merge); (g, .ran r)
+  | 5 => (g, .deliver b)
+  | 6 => (g, .lose)
+  | 7 => (g, .fail b)
+  | 8 => (g, .close b)
+  | 9 => (g, .replay)
   | _ => (g, .rotate)
 
 /-- An event drawn for `s`, now and then one it does not take. -/
@@ -217,11 +228,12 @@ def Gen.event (g : Gen) (s : State) : Gen × Event :=
   if r < 6 then g.any else
   match s with
   | .queued =>
-    if r < 92 then let (g, over) := g.bool 5; (g, .send over)
+    if r < 80 then (g, .send) else if r < 92 then (g, .ask)
     else if r < 96 then (g, .replay) else (g, .rotate)
-  | .stub => if r < 94 then (g, .send false) else (g, .replay)
+  | .stub => if r < 84 then (g, .send) else if r < 94 then (g, .ask) else (g, .replay)
   | .wire _ .sent =>
-    if r < 84 then g.admit
+    if r < 11 then (g, .past)
+    else if r < 84 then g.admit
     else if r < 90 then let (g, a) := g.bool 50; (g, .fail a)
     else if r < 97 then let (g, a) := g.bool 50; (g, .close a)
     else (g, .replay)
@@ -230,10 +242,7 @@ def Gen.event (g : Gen) (s : State) : Gen × Event :=
     else if r < 94 then let (g, a) := g.bool 50; (g, .fail a)
     else let (g, a) := g.bool 50; (g, .close a)
   | .wire _ (.answered _) =>
-    if r < 84 then
-      let (g, gap) := g.bool 10
-      let (g, asked) := g.bool 12
-      (g, .deliver gap asked)
+    if r < 84 then let (g, gap) := g.bool 10; (g, .deliver gap)
     else if r < 92 then (g, .lose)
     else if r < 96 then let (g, a) := g.bool 50; (g, .close a)
     else let (g, a) := g.bool 50; (g, .fail a)

@@ -8,7 +8,7 @@
 use std::process::ExitCode;
 
 use remote::driver::outcome::{
-    Admit, Answer, Effect, Entry, Event, Position, Ran, Receipt, State, Verdict, Wire,
+    Admit, Answer, Effect, Entry, Event, Ran, Receipt, State, Verdict, Wire,
 };
 use remote::push::RejectionCode;
 use serde_json::{Value as Json, json};
@@ -22,17 +22,21 @@ fn verdict_of(name: &str) -> Option<Verdict> {
     }
 }
 
-fn position_of(name: &str) -> Option<Position> {
+fn admit_of(name: &str) -> Option<Admit> {
     if let Some(verdict) = verdict_of(name) {
-        return Some(Position::Receipted(Receipt::Applied(verdict)));
+        return Some(Admit::Receipted(Receipt::Applied(verdict)));
     }
     match name {
-        "retired" => Some(Position::Retired),
-        "other" => Some(Position::Other),
-        "next" => Some(Position::Next),
-        "past" => Some(Position::Past),
-        "rejected" => Some(Position::Receipted(Receipt::Rejected)),
-        "limitExceeded" => Some(Position::Receipted(Receipt::LimitExceeded)),
+        "unbound" => Some(Admit::Unbound),
+        "after" => Some(Admit::After),
+        "retired" => Some(Admit::Retired),
+        "other" => Some(Admit::Other),
+        "past" => Some(Admit::Past),
+        "behind" => Some(Admit::Behind),
+        "stale" => Some(Admit::Stale),
+        "next" => Some(Admit::Next),
+        "rejected" => Some(Admit::Receipted(Receipt::Rejected)),
+        "limitExceeded" => Some(Admit::Receipted(Receipt::LimitExceeded)),
         _ => None,
     }
 }
@@ -42,8 +46,8 @@ fn ran_of(name: &str) -> Option<Ran> {
         return Some(Ran::Wrote(verdict));
     }
     match name {
-        "threw" => Some(Ran::Threw { fits: true }),
-        "oversized" => Some(Ran::Threw { fits: false }),
+        "threw" => Some(Ran::Threw),
+        "oversized" => Some(Ran::Oversized),
         "limit" => Some(Ran::Limit),
         _ => None,
     }
@@ -53,20 +57,13 @@ fn event_of(op: &[Json], plain: bool) -> Option<Event> {
     let flag = |at: usize| op.get(at).and_then(Json::as_bool);
     let text = |at: usize| op.get(at).and_then(Json::as_str);
     Some(match text(0)? {
-        "send" => Event::Send { over: flag(2)? },
-        "admit" => Event::Admit(Admit {
-            bound: flag(2)?,
-            after: flag(3)?,
-            position: position_of(text(4)?)?,
-            behind: flag(5)?,
-            stale: flag(6)?,
-        }),
+        "send" => Event::Send,
+        "ask" => Event::Ask,
+        "past" => Event::Past,
+        "admit" => Event::Admit(admit_of(text(2)?)?),
         "ran" if plain => Event::Ran(Ran::Wrote(Verdict::Merge)),
         "ran" => Event::Ran(ran_of(text(2)?)?),
-        "deliver" => Event::Deliver {
-            gap: flag(2)?,
-            asked: flag(3)?,
-        },
+        "deliver" => Event::Deliver { gap: flag(2)? },
         "lose" => Event::Lose,
         "fail" => Event::Fail { alone: flag(2)? },
         "close" => Event::Close { alone: flag(2)? },
@@ -106,6 +103,7 @@ fn answer_json(answer: Answer) -> Json {
 const fn entry_json(entry: Entry) -> &'static str {
     match entry {
         Entry::Pushed => "pushed",
+        Entry::Asked => "asked",
         Entry::Stub => "stub",
         Entry::Oversize => "oversize",
     }
@@ -131,6 +129,11 @@ fn effect_json(effect: Effect) -> Json {
     match effect {
         Effect::Apply(verdict) => json!(["apply", verdict_json(verdict)]),
         Effect::Archive(code) => json!(["archive", code_json(code)]),
+        Effect::Answer(answer) => json!(["answer", answer_json(answer)]),
+        Effect::Receipted => json!("receipted"),
+        Effect::Clocked => json!("clocked"),
+        Effect::Refuse(code) => json!(["refuse", code_json(code)]),
+        Effect::Asks => json!("ask"),
         Effect::Admitted => json!("admitted"),
         Effect::Receipt => json!("receipt"),
         Effect::Register => json!("register"),

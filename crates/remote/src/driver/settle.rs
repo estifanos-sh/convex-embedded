@@ -28,28 +28,12 @@ pub(super) struct Settlement<'a> {
 }
 
 impl Settlement<'_> {
-    fn rows(&self) -> storage::SettledRows {
-        match self.settled {
-            Ok(verdict) => storage::SettledRows::Stamped {
-                stamp: self.answer.stamp.unwrap_or(0),
-                named: self.answer.named.clone(),
-                archives: verdict != Verdict::Merge,
-            },
-            Err(code) => storage::SettledRows::Refused {
-                data: self.answer.data.clone(),
-                reclaimed: code == RejectionCode::Reclaimed,
-            },
-        }
-    }
-
     /// Settle the mutation and its record. A counter the deployment retired before the device
     /// held its answer settles as reclaimed: its outcome is not known here, and the rows the
     /// next pull carries are the deployment's.
     pub(super) fn write(&self, session: &Session) -> RemoteResult<RemoteTick> {
         #[cfg(feature = "counters")]
         let _settle = storage::Phase::enter("settle");
-        let code = self.settled.err();
-        let rows = self.rows();
         let now = session.clock.now_ms();
         let answer = self.answer;
         let committed_at = self.committed_at;
@@ -57,19 +41,26 @@ impl Settlement<'_> {
         let settled = session.store.write(|store| {
             let queued = self.envelope;
             let projections = authoritative_projections(store, queued, answer, now, committed_at)?;
-            let outcome = match code {
-                None => {
+            let (outcome, rows) = match self.settled {
+                Ok(verdict) => {
                     let (ids, dropped) = inserts(queued, answer)?;
-                    storage::RemoteSettlementOutcome::Applied {
+                    uploads(queued, answer)?;
+                    let outcome = storage::RemoteSettlementOutcome::Applied {
                         ids,
                         dropped,
                         schedules: schedules(queued, answer)?,
                         projections,
                         revisions: std::sync::Arc::clone(&answer.revisions),
                         committed_at: committed_at.map(i64::from),
-                    }
+                    };
+                    let rows = storage::SettledRows::Stamped {
+                        stamp: answer.stamp.unwrap_or(0),
+                        named: answer.named.clone(),
+                        archives: verdict != Verdict::Merge,
+                    };
+                    (outcome, rows)
                 }
-                Some(code) => {
+                Err(code) => {
                     if !answer.inserts.is_empty()
                         || !answer.schedules.is_empty()
                         || !answer.uploads.is_empty()
@@ -78,10 +69,13 @@ impl Settlement<'_> {
                             "a refused record's answer carries what its run did",
                         ));
                     }
-                    rejected(queued, code.rejection(), projections)
+                    let rows = storage::SettledRows::Refused {
+                        data: answer.data.clone(),
+                        reclaimed: code == RejectionCode::Reclaimed,
+                    };
+                    (rejected(queued, code.rejection(), projections), rows)
                 }
             };
-            uploads(queued, answer, code.is_none())?;
             #[cfg(feature = "counters")]
             let _store = storage::Phase::enter("store settle");
             Ok(store
@@ -100,21 +94,23 @@ impl Settlement<'_> {
         let cause = self.answer.reason.as_deref().map(|reason| {
             match self.answer.data.as_ref().and_then(described) {
                 Some((inner, message)) => RemoteMutationCause::new(Some(inner), message),
-                None => RemoteMutationCause::new(code.map(RejectionCode::as_str), reason),
+                None => {
+                    RemoteMutationCause::new(self.settled.err().map(RejectionCode::as_str), reason)
+                }
             }
         });
         if let Some(cause) = &cause {
             tick.push_error(cause.describe());
         }
-        let outcome = match code {
-            None => {
+        let (outcome, mapped) = match self.settled {
+            Ok(_) => {
                 tick.push_accepted += 1;
                 tick.pushed += 1;
-                RemoteMutationOutcome::Applied
+                (RemoteMutationOutcome::Applied, self.mapped())
             }
-            Some(code) => {
+            Err(code) => {
                 tick.push_failed += 1;
-                RemoteMutationOutcome::Rejected(code)
+                (RemoteMutationOutcome::Rejected(code), Vec::new())
             }
         };
         tick.projected(&settled.projection, false);
@@ -130,17 +126,14 @@ impl Settlement<'_> {
             retained_revisions,
             hosted_ms: self.hosted_ms,
             rows: self.answer.authoritative.len(),
-            mapped: self.mapped(code.is_none()),
+            mapped,
         });
         Ok(tick)
     }
 
     /// Each row an `applied` answer maps, by table, the local id its insert was allocated and the
     /// hosted id the deployment answered.
-    fn mapped(&self, applied: bool) -> Vec<(String, String, String)> {
-        if !applied {
-            return Vec::new();
-        }
+    fn mapped(&self) -> Vec<(String, String, String)> {
         self.answer
             .inserts
             .iter()
@@ -542,7 +535,6 @@ fn schedules(
     in_order(
         envelope.local_schedule_ids.len(),
         answer.schedules.iter().map(|settled| settled.ordinal),
-        true,
         "schedules",
     )?;
     let mut hosted = BTreeSet::new();
@@ -564,11 +556,10 @@ fn schedules(
         .collect()
 }
 
-fn uploads(envelope: &PushEnvelope, answer: &RecordAnswer, applied: bool) -> RemoteResult<()> {
+fn uploads(envelope: &PushEnvelope, answer: &RecordAnswer) -> RemoteResult<()> {
     in_order(
         envelope.uploads,
         answer.uploads.iter().map(|settled| settled.ordinal),
-        applied,
         "uploads",
     )?;
     let mut urls = BTreeSet::new();
@@ -584,24 +575,14 @@ fn uploads(envelope: &PushEnvelope, answer: &RecordAnswer, applied: bool) -> Rem
     Ok(())
 }
 
-/// The settled entries an applied answer must return: one per declaration, in ordinal order, and
-/// none at all for any other.
+/// The settled entries an applied answer must return: one per declaration, in ordinal order. A
+/// refused answer carries none, which its settlement refuses before it reads them.
 fn in_order(
     declared: usize,
     settled: impl ExactSizeIterator<Item = usize>,
-    applied: bool,
     what: &str,
 ) -> RemoteResult<()> {
     let count = settled.len();
-    if !applied {
-        return if count == 0 {
-            Ok(())
-        } else {
-            Err(RemoteError::Protocol(format!(
-                "a refused record's answer cannot contain hosted {what}"
-            )))
-        };
-    }
     if count != declared || settled.enumerate().any(|(at, ordinal)| at != ordinal) {
         return Err(RemoteError::Protocol(format!(
             "applied push {what} must be returned once in ordinal order"

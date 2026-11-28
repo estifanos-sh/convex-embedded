@@ -16,7 +16,6 @@ import {
   type Effect,
   type Event,
   Outcome,
-  type Position,
   type Ran,
   type State,
   type Verdict,
@@ -52,17 +51,21 @@ const decodeVerdict = (name: string): Verdict | undefined =>
 const decodeSettled = (name: string): Settled | undefined =>
   decodeVerdict(name) ?? (name === "rejected" || name === "limitExceeded" ? name : undefined);
 
-const decodePosition = (name: string): Position => {
-  const receipt = decodeSettled(name);
-  if (receipt !== undefined) return { kind: "receipted", receipt };
+const decodeAdmit = (name: string): Admit => {
+  const outcome = decodeSettled(name);
+  if (outcome !== undefined) return { kind: "receipted", receipt: { outcome } };
   switch (name) {
+    case "unbound":
+    case "after":
     case "retired":
     case "other":
-    case "next":
     case "past":
+    case "behind":
+    case "stale":
+    case "next":
       return { kind: name };
     default:
-      return broken(`no position ${name}`);
+      return broken(`no admission ${name}`);
   }
 };
 
@@ -71,11 +74,9 @@ const decodeRan = (name: string): Ran => {
   if (verdict !== undefined) return { kind: "wrote", verdict };
   switch (name) {
     case "threw":
-      return { kind: "threw", fits: true };
     case "oversized":
-      return { kind: "threw", fits: false };
     case "limit":
-      return { kind: "limit" };
+      return { kind: name };
     default:
       return broken(`no run ${name}`);
   }
@@ -84,25 +85,18 @@ const decodeRan = (name: string): Ran => {
 const decodeEvent = (op: readonly Json[], plain: boolean): Event => {
   const kind = text(op[0]);
   switch (kind) {
-    case "send":
-      return { kind, over: flag(op[2]) };
-    case "admit": {
-      const admit: Admit = {
-        bound: flag(op[2]),
-        after: flag(op[3]),
-        position: decodePosition(text(op[4])),
-        behind: flag(op[5]),
-        stale: flag(op[6]),
-      };
-      return { kind, admit };
-    }
+    case "admit":
+      return { kind, admit: decodeAdmit(text(op[2])) };
     case "ran":
       return { kind, ran: plain ? { kind: "wrote", verdict: "merge" } : decodeRan(text(op[2])) };
     case "deliver":
-      return { kind, gap: flag(op[2]), asked: flag(op[3]) };
+      return { kind, gap: flag(op[2]) };
     case "fail":
     case "close":
       return { kind, alone: flag(op[2]) };
+    case "send":
+    case "ask":
+    case "past":
     case "lose":
     case "replay":
     case "rotate":
@@ -170,6 +164,10 @@ const effectJson = (effect: Effect): Json => {
       return ["apply", effect.verdict];
     case "archive":
       return ["archive", effect.code];
+    case "answer":
+      return ["answer", answerJson(effect.answer)];
+    case "refuse":
+      return ["refuse", effect.outcome === "rejected" ? "rejected" : "inadmissible"];
     default:
       return effect.kind;
   }

@@ -60,46 +60,45 @@ inductive Receipt where
   | limitExceeded
 deriving DecidableEq, Repr
 
-/-- Where a record's counter stands against its replica's admission row: its receipt retired
-(at or below `acked`), its receipt holding another claim, its receipt, the next counter, or past
-it. -/
-inductive Position where
+/-- What the deployment admits a record on, in the order its facts decide (admission.yaml): its push
+under another identity than its replica's (Bound); a record of its call answered past it before it
+(sync/reclaim.yaml, Settled); its counter retired (at or below `acked`), its receipt holding another
+claim, its receipt, or past the next; at the next counter, minting below its replica's clock
+(Clock), its stamp at or below its replica's low (fields/conflicts.yaml, Front), or neither. Each
+is one variant, so no combination that cannot happen is written. -/
+inductive Admit where
+  | unbound
+  | after
   | retired
   | other
   | receipted (r : Receipt)
-  | next
   | past
+  | behind
+  | stale
+  | next
 deriving DecidableEq, Repr
 
-/-- The facts the deployment admits a record on: whether its push stands under its replica's
-identity, whether its call already answered a record reclaimed, its position, whether it mints
-below its replica's clock, and whether its stamp is at or below its replica's low. -/
-structure Admit where
-  bound : Bool
-  after : Bool
-  position : Position
-  behind : Bool
-  stale : Bool
-deriving DecidableEq, Repr
-
-/-- What the deployment's run of an admitted record did: wrote, threw (its data fitting the
-receipt, or not), or crossed a limit. A refusal the deployment decides before the handler runs (a
-field row that is no id of its table) is the run's. -/
+/-- What the deployment's run of an admitted record did: wrote, threw with data that fits its
+receipt, threw with data that does not (settlement.yaml, Oversized), or crossed a limit. -/
 inductive Ran where
   | wrote (v : Verdict)
-  | threw (fits : Bool)
+  | threw
+  | oversized
   | limit
 deriving DecidableEq, Repr
 
 inductive Event where
-  /-- The push lane takes the record into a call, `over` when it alone crosses the call's
-  argument bound. -/
-  | send (over : Bool)
+  /-- The push lane takes the record into a call whole (or as its stub). -/
+  | send
+  /-- The push lane asks the record's answer (admission.yaml, Asked). -/
+  | ask
+  /-- The record alone passes its call's argument bound (sync/push.yaml, Stub). -/
+  | past
   | admit (a : Admit)
   | ran (r : Ran)
   /-- Its answer reaches the device: `gap` when it stands at its call's front and the answer's
-  `readyThrough` is more than one below its counter, `asked` when the call asked its answer. -/
-  | deliver (gap asked : Bool)
+  `readyThrough` is more than one below its counter. -/
+  | deliver (gap : Bool)
   /-- Its answer is lost on the wire: the device holds it sent. -/
   | lose
   /-- Its call failed untyped: whether it was the call's only record. -/
@@ -112,10 +111,11 @@ inductive Event where
   | rotate
 deriving DecidableEq, Repr
 
-/-- What a record goes as (docs/spec/sync/push.yaml, Stub, Untyped): itself, its stub naming its
-call's failure, or its stub past the argument bound. -/
+/-- What a record goes as (docs/spec/sync/push.yaml, Stub, Untyped; admission.yaml, Asked):
+itself, its ask, its stub naming its call's failure, or its stub past the argument bound. -/
 inductive Entry where
   | pushed
+  | asked
   | stub
   | oversize
 deriving DecidableEq, Repr
@@ -143,9 +143,17 @@ inductive State where
 deriving DecidableEq, Repr
 
 inductive Effect where
-  /-- The deployment runs it (or refuses it unrun). -/
+  /-- The deployment answers it unrun, as `a`. -/
+  | answer (a : Answer)
+  /-- The deployment answers it from its receipt (sync/push.yaml, Lost). -/
+  | receipted
+  /-- The deployment answers it `clock`, with its replica's clock. -/
+  | clocked
+  /-- The deployment runs it. -/
   | admitted
-  /-- The deployment spends its counter and writes its receipt. -/
+  /-- The deployment refuses it unrun with `c`, spending its counter and writing its receipt. -/
+  | refuse (c : Code)
+  /-- The deployment writes the receipt of its run. -/
   | receipt
   | apply (v : Verdict)
   /-- Kept as a `rejected` revision with its code (mutations/revisions.yaml, Archive). -/
@@ -155,13 +163,16 @@ inductive Effect where
   /-- The replica is reclaimed through the answer's `readyThrough`. -/
   | reclaim
   | reclock
+  /-- It goes again, and every record after it in its call. -/
   | resend
   | unbind
   | unask
   | forget
-  /-- It goes as its stub naming its call's failure, as its stub past the argument bound, or as
-  pushed. -/
+  /-- It goes as its stub naming its call's failure. -/
   | stubbed
+  /-- It goes as its ask. -/
+  | asks
+  /-- It goes as its stub past the argument bound. -/
   | oversize
   | push
   /-- The calls after a failure carry half as many records. -/
@@ -181,56 +192,54 @@ def Receipt.answer : Receipt → Answer
   | .rejected => .refused .rejected
   | .limitExceeded => .refused .inadmissible
 
-/-- docs/spec/mutations/admission.yaml, Bound, Counter, Clock, Resend; sync/reclaim.yaml,
-Settled; fields/conflicts.yaml, Front; sync/push.yaml, Stub, Untyped: a stub is refused unrun,
-spending its counter. -/
-def admitted (entry : Entry) (a : Admit) : State × List Effect :=
-  let answered (x : Answer) : State := .wire entry (.answered x)
-  if !a.bound then (answered .unbound, [])
-  else if a.after then (answered .outOfOrder, [])
-  else match a.position with
-    | .retired => (answered .acked, [])
-    | .other => (answered (.refused .reclaimed), [])
-    | .receipted r => (answered r.answer, [])
-    | .past => (answered .outOfOrder, [])
-    | .next =>
-      if a.behind then (answered .clock, [])
-      else if a.stale then (answered (.refused .reclaimed), [])
-      else match entry with
-        | .pushed => (.wire entry .running, [.admitted])
-        | .stub => (answered (.refused .rejected), [.receipt])
-        | .oversize => (answered (.refused .inadmissible), [.receipt])
+/-- docs/spec/mutations/admission.yaml, Bound, Counter, Clock, Resend, Asked; sync/reclaim.yaml,
+Settled; fields/conflicts.yaml, Front; sync/push.yaml, Stub, Untyped: an ask runs nothing and is
+answered past the counters admitted; a stub is refused unrun, spending its counter. -/
+def admitted : Entry → Admit → State × List Effect
+  | e, .unbound => (.wire e (.answered .unbound), [.answer .unbound])
+  | e, .after | e, .past => (.wire e (.answered .outOfOrder), [.answer .outOfOrder])
+  | e, .retired => (.wire e (.answered .acked), [.answer .acked])
+  | e, .other => (.wire e (.answered (.refused .reclaimed)), [.answer (.refused .reclaimed)])
+  | e, .receipted r => (.wire e (.answered r.answer), [.receipted])
+  | .asked, .behind | .asked, .stale | .asked, .next =>
+    (.wire .asked (.answered .outOfOrder), [.answer .outOfOrder])
+  | e, .behind => (.wire e (.answered .clock), [.clocked])
+  | e, .stale => (.wire e (.answered (.refused .reclaimed)), [.answer (.refused .reclaimed)])
+  | .pushed, .next => (.wire .pushed .running, [.admitted])
+  | .stub, .next => (.wire .stub (.answered (.refused .rejected)), [.refuse .rejected])
+  | .oversize, .next =>
+    (.wire .oversize (.answered (.refused .inadmissible)), [.refuse .inadmissible])
 
 /-- docs/spec/mutations/admission.yaml, Verdict; mutations/settlement.yaml, Oversized. -/
 def Ran.answer : Ran → Answer
   | .wrote v => .applied v
-  | .threw true => .refused .rejected
-  | .threw false | .limit => .refused .inadmissible
-
-def registered (asked : Bool) (fx : List Effect) : List Effect :=
-  if asked then fx else .register :: fx
+  | .threw => .refused .rejected
+  | .oversized | .limit => .refused .inadmissible
 
 /-- docs/spec/sync/push.yaml, Settles; mutations/admission.yaml, Unbound, Asked;
-sync/reset.md, Forgotten; sync/reclaim.yaml, Reclaimed. -/
-def delivered (gap asked : Bool) : Answer → State × List Effect
-  | .applied v => (.applied v, registered asked [.apply v])
-  | .refused .reclaimed => (.refused .reclaimed, [.archive .reclaimed, .reclaim])
-  | .refused c => (.refused c, registered asked [.archive c])
-  | .acked => (.refused .reclaimed, [.archive .reclaimed, .reclaim])
-  | .outOfOrder =>
-    if asked then (.queued, [.unask])
-    else if gap then (.forgotten, [.forget])
-    else (.queued, [.resend])
-  | .clock => if asked then (.queued, [.unask]) else (.queued, [.reclock])
-  | .unbound => if asked then (.queued, [.unask]) else (.queued, [.unbind])
-
+sync/reset.md, Forgotten; sync/reclaim.yaml, Reclaimed: an asked record registers nothing and an
+answer that does not admit it pushes it whole from then on; a record the deployment did not settle
+goes again, and every later one with it (`resend`). -/
+def delivered (gap : Bool) : Entry → Answer → State × List Effect
+  | .asked, .applied v => (.applied v, [.apply v])
+  | _, .applied v => (.applied v, [.register, .apply v])
+  | _, .refused .reclaimed | _, .acked => (.refused .reclaimed, [.archive .reclaimed, .reclaim])
+  | .asked, .refused c => (.refused c, [.archive c])
+  | _, .refused c => (.refused c, [.register, .archive c])
+  | .asked, .outOfOrder | .asked, .clock | .asked, .unbound => (.queued, [.unask, .resend])
+  | _, .outOfOrder => match gap with
+    | true => (.forgotten, [.forget])
+    | false => (.queued, [.resend])
+  | _, .clock => (.queued, [.reclock, .resend])
+  | _, .unbound => (.queued, [.unbind, .resend])
 def step : State → Event → State × List Effect
-  | .queued, .send true => (.wire .oversize .sent, [.oversize])
-  | .queued, .send false => (.wire .pushed .sent, [.push])
-  | .stub, .send _ => (.wire .stub .sent, [.stubbed])
+  | .queued, .send => (.wire .pushed .sent, [.push])
+  | .queued, .ask => (.wire .asked .sent, [.asks])
+  | .stub, .send | .stub, .ask => (.wire .stub .sent, [.stubbed])
+  | .wire .pushed .sent, .past => (.wire .oversize .sent, [.oversize])
   | .wire entry .sent, .admit a => admitted entry a
   | .wire entry .running, .ran r => (.wire entry (.answered r.answer), [.receipt])
-  | .wire _ (.answered a), .deliver gap asked => delivered gap asked a
+  | .wire entry (.answered a), .deliver gap => delivered gap entry a
   | .wire entry (.answered _), .lose => (.wire entry .sent, [])
   | .wire .stub _, .fail _ => (.ended, [.end_])
   | .wire _ _, .fail true => (.stub, [.stubbed])
@@ -249,46 +258,20 @@ theorem final_absorbing (s : State) (e : Event) (h : s.final = true) : step s e 
   cases s <;> simp [State.final] at h <;> cases e <;> rfl
 
 theorem admitted_wire (entry : Entry) (a : Admit) : ∃ w, (admitted entry a).1 = .wire entry w := by
-  unfold admitted
-  split
-  · exact ⟨_, rfl⟩
-  · split
-    · exact ⟨_, rfl⟩
-    · split
-      · exact ⟨_, rfl⟩
-      · exact ⟨_, rfl⟩
-      · exact ⟨_, rfl⟩
-      · exact ⟨_, rfl⟩
-      · split
-        · exact ⟨_, rfl⟩
-        · split
-          · exact ⟨_, rfl⟩
-          · split <;> exact ⟨_, rfl⟩
+  cases entry <;> cases a <;> exact ⟨_, rfl⟩
 
-theorem delivered_applied (gap asked : Bool) (a : Answer) (v : Verdict)
-    (h : (delivered gap asked a).1 = .applied v) : Effect.apply v ∈ (delivered gap asked a).2 := by
-  cases a with
-  | applied v' => cases asked <;> simp_all [delivered, registered]
-  | refused c => cases c <;> cases asked <;> simp_all [delivered, registered]
-  | acked => simp_all [delivered]
-  | outOfOrder => cases gap <;> cases asked <;> simp_all [delivered]
-  | clock => cases asked <;> simp_all [delivered]
-  | unbound => cases asked <;> simp_all [delivered]
+theorem delivered_applied (gap : Bool) (entry : Entry) (a : Answer) (v : Verdict)
+    (h : (delivered gap entry a).1 = .applied v) : Effect.apply v ∈ (delivered gap entry a).2 := by
+  cases entry <;> cases a <;> (try rename_i c; cases c) <;> cases gap <;> simp_all [delivered]
 
-theorem delivered_refused (gap asked : Bool) (a : Answer) (c : Code)
-    (h : (delivered gap asked a).1 = .refused c) : Effect.archive c ∈ (delivered gap asked a).2 := by
-  cases a with
-  | applied v' => cases asked <;> simp_all [delivered, registered]
-  | refused c' => cases c' <;> cases asked <;> simp_all [delivered, registered]
-  | acked => simp_all [delivered]
-  | outOfOrder => cases gap <;> cases asked <;> simp_all [delivered]
-  | clock => cases asked <;> simp_all [delivered]
-  | unbound => cases asked <;> simp_all [delivered]
+theorem delivered_refused (gap : Bool) (entry : Entry) (a : Answer) (c : Code)
+    (h : (delivered gap entry a).1 = .refused c) : Effect.archive c ∈ (delivered gap entry a).2 := by
+  cases entry <;> cases a <;> (try rename_i c'; cases c') <;> cases gap <;> simp_all [delivered]
 
 /-- A step from an unsettled state into a settled one delivers an answer. -/
 theorem settles_by_delivery (s : State) (e : Event) (h : s.final = false)
     (h' : (step s e).1.final = true) :
-    ∃ entry a gap asked, s = .wire entry (.answered a) ∧ e = .deliver gap asked := by
+    ∃ entry a gap, s = .wire entry (.answered a) ∧ e = .deliver gap := by
   cases s with
   | applied _ | refused _ => simp [State.final] at h
   | queued | stub | forgotten | ended =>
@@ -303,6 +286,7 @@ theorem settles_by_delivery (s : State) (e : Event) (h : s.final = false)
         cases h'
       | fail alone => cases entry <;> cases alone <;> simp_all [step, State.final]
       | close alone => cases entry <;> cases alone <;> simp_all [step, State.final]
+      | past => cases entry <;> simp_all [step, State.final]
       | _ => simp_all [step, State.final]
     | running =>
       cases e with
@@ -311,7 +295,7 @@ theorem settles_by_delivery (s : State) (e : Event) (h : s.final = false)
       | _ => simp_all [step, State.final]
     | answered a =>
       cases e with
-      | deliver gap asked => exact ⟨entry, a, gap, asked, rfl, rfl⟩
+      | deliver gap => exact ⟨entry, a, gap, rfl, rfl⟩
       | fail alone => cases entry <;> cases alone <;> simp_all [step, State.final]
       | close alone => cases entry <;> cases alone <;> simp_all [step, State.final]
       | _ => simp_all [step, State.final]
@@ -319,43 +303,32 @@ theorem settles_by_delivery (s : State) (e : Event) (h : s.final = false)
 /-- An applied record's writes apply in the step that settles it. -/
 theorem kept_applied (s : State) (e : Event) (v : Verdict) (h : s.final = false)
     (h' : (step s e).1 = .applied v) : Effect.apply v ∈ (step s e).2 := by
-  obtain ⟨entry, a, gap, asked, rfl, rfl⟩ :=
-    settles_by_delivery s e h (by rw [h']; rfl)
-  exact delivered_applied gap asked a v h'
+  obtain ⟨entry, a, gap, rfl, rfl⟩ := settles_by_delivery s e h (by rw [h']; rfl)
+  cases entry <;> exact delivered_applied gap _ a v h'
 
 /-- A refused record is archived with its typed code in the step that settles it. -/
 theorem kept_refused (s : State) (e : Event) (c : Code) (h : s.final = false)
     (h' : (step s e).1 = .refused c) : Effect.archive c ∈ (step s e).2 := by
-  obtain ⟨entry, a, gap, asked, rfl, rfl⟩ :=
-    settles_by_delivery s e h (by rw [h']; rfl)
-  exact delivered_refused gap asked a c h'
+  obtain ⟨entry, a, gap, rfl, rfl⟩ := settles_by_delivery s e h (by rw [h']; rfl)
+  cases entry <;> exact delivered_refused gap _ a c h'
 
 /-- No answer leaves a record unsettled and unheld: it settles, or waits queued to go again, or
 waits on its store's replay. -/
-theorem delivered_held (gap asked : Bool) (a : Answer) :
-    (delivered gap asked a).1.final = true ∨ (delivered gap asked a).1 = .queued ∨
-      (delivered gap asked a).1 = .forgotten := by
-  cases a with
-  | applied v => simp [delivered, State.final]
-  | refused c => cases c <;> simp [delivered, State.final]
-  | acked => simp [delivered, State.final]
-  | outOfOrder => cases gap <;> cases asked <;> simp [delivered]
-  | clock => cases asked <;> simp [delivered]
-  | unbound => cases asked <;> simp [delivered]
+theorem delivered_held (gap : Bool) (entry : Entry) (a : Answer) :
+    (delivered gap entry a).1.final = true ∨ (delivered gap entry a).1 = .queued ∨
+      (delivered gap entry a).1 = .forgotten := by
+  cases entry <;> cases a <;> (try rename_i c; cases c) <;> cases gap <;>
+    simp [delivered, State.final]
 
 /-- A run's answer, kept as its receipt, is the answer a resend of the same claim meets. -/
 def Ran.receipt : Ran → Receipt
   | .wrote v => .applied v
-  | .threw true => .rejected
-  | .threw false | .limit => .limitExceeded
+  | .threw => .rejected
+  | .oversized | .limit => .limitExceeded
 
 theorem resend_answers_first (r : Ran) (entry : Entry) :
-    admitted entry ⟨true, false, .receipted r.receipt, false, false⟩ =
-      (.wire entry (.answered r.answer), []) := by
-  cases r with
-  | wrote v => rfl
-  | threw fits => cases fits <;> rfl
-  | limit => rfl
+    admitted entry (.receipted r.receipt) = (.wire entry (.answered r.answer), [.receipted]) := by
+  cases entry <;> cases r <;> rfl
 
 /-- A record fails alone at most twice before its replication ends typed: once as itself, its
 stub taking its place, once as its stub. -/

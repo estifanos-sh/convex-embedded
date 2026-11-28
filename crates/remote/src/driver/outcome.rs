@@ -3,10 +3,11 @@
 //! (the deployment's is `packages/embedded/src/component/outcome.ts`), held to it by
 //! `node packages/embedded/bench/run.ts --race trace --domain outcome`.
 //!
-//! The device takes the answer (`Deliver`), the entry a record goes as (`Send`) and its call's
-//! untyped failure (`Fail`); the deployment's admission and run (`Admit`, `Ran`) and the store's
-//! replay and rotation are the model's, held here so the trace replays the whole machine. An
-//! event a state does not take changes nothing and does nothing.
+//! The device takes the entry a record goes as (`Send`, `Ask`, `Past`), the answer (`Deliver`), and
+//! its call's untyped failure or close (`Fail`, `Close`); the deployment's admission and run
+//! (`Admit`, `Ran`) and the store's replay and rotation are the model's, held here so the trace
+//! replays the whole machine. A caller performs the effects a step returns and decides nothing
+//! the step decided. An event a state does not take changes nothing and does nothing.
 
 use crate::push::RejectionCode;
 
@@ -42,52 +43,54 @@ pub enum Receipt {
     LimitExceeded,
 }
 
-/// Where a record's counter stands against its replica's admission row.
+/// What the deployment admits a record on, one variant for each case its facts decide, in their
+/// order (docs/spec/mutations/admission.yaml, Bound, Counter, Clock, Resend; docs/spec/sync/reclaim.yaml,
+/// Settled; docs/spec/fields/conflicts.yaml, Front).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Position {
+pub enum Admit {
+    /// Its push is under another identity than its replica's.
+    Unbound,
+    /// A record of its call before it was answered past it.
+    After,
+    /// Its counter is at or below the replica's `acked`, its receipt retired.
     Retired,
+    /// Its receipt holds another claim.
     Other,
     Receipted(Receipt),
-    Next,
+    /// Past the next counter.
     Past,
+    /// At the next counter, minting below its replica's clock.
+    Behind,
+    /// At the next counter, its stamp at or below its replica's low.
+    Stale,
+    Next,
 }
 
-/// What the deployment admits a record on: whether its push is under its replica's identity, it
-/// follows a record of its call answered past it, it mints below its replica's clock, or its frames
-/// went at or below its row's low (docs/spec/fields/conflicts.yaml, Front).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "the model's admission facts, each independent of the others"
-)]
-pub struct Admit {
-    pub bound: bool,
-    pub after: bool,
-    pub position: Position,
-    pub behind: bool,
-    pub stale: bool,
-}
-
-/// What the deployment's run of an admitted record did.
+/// What the deployment's run of an admitted record did: wrote, threw with data that fits its
+/// receipt, threw with data that does not (docs/spec/mutations/settlement.yaml, Oversized), or
+/// crossed a limit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ran {
     Wrote(Verdict),
-    Threw { fits: bool },
+    Threw,
+    Oversized,
     Limit,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Event {
-    Send {
-        over: bool,
-    },
+    /// The push lane takes the record into a call whole, or as its stub.
+    Send,
+    /// docs/spec/mutations/admission.yaml, Asked
+    Ask,
+    /// The record alone passes its call's argument bound (docs/spec/sync/push.yaml, Stub).
+    Past,
     Admit(Admit),
     Ran(Ran),
     /// `gap`: the record stands at its call's front and the answer's `readyThrough` is more than
-    /// one below its counter; `asked`: the call asked its answer.
+    /// one below its counter.
     Deliver {
         gap: bool,
-        asked: bool,
     },
     Lose,
     Fail {
@@ -100,11 +103,13 @@ pub enum Event {
     Rotate,
 }
 
-/// What a record goes as (docs/spec/sync/push.yaml, Stub, Untyped).
+/// What a record goes as (docs/spec/sync/push.yaml, Stub, Untyped;
+/// docs/spec/mutations/admission.yaml, Asked).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Entry {
     #[default]
     Pushed,
+    Asked,
     Stub,
     Oversize,
 }
@@ -129,7 +134,15 @@ pub enum State {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Effect {
+    /// The deployment answers it unrun.
+    Answer(Answer),
+    /// The deployment answers it from its receipt (docs/spec/sync/push.yaml, Lost).
+    Receipted,
+    /// The deployment answers it `clock`, with its replica's clock.
+    Clocked,
     Admitted,
+    /// The deployment refuses it unrun, spending its counter and writing its receipt.
+    Refuse(RejectionCode),
     Receipt,
     Apply(Verdict),
     /// Kept as a `rejected` revision with its code (docs/spec/mutations/revisions.yaml, Archive).
@@ -140,6 +153,7 @@ pub enum Effect {
     /// Settled).
     Reclaim,
     Reclock,
+    /// It goes again, and every record after it in its call.
     Resend,
     Unbind,
     /// docs/spec/mutations/admission.yaml, Asked
@@ -147,6 +161,7 @@ pub enum Effect {
     /// docs/spec/sync/reset.md, Forgotten
     Forget,
     Stubbed,
+    Asks,
     Oversize,
     Push,
     Halve,
@@ -171,11 +186,6 @@ impl Effects {
     pub fn iter(&self) -> impl Iterator<Item = Effect> + '_ {
         self.0.iter().flatten().copied()
     }
-
-    #[must_use]
-    pub fn contains(&self, effect: Effect) -> bool {
-        self.0.contains(&Some(effect))
-    }
 }
 
 impl Receipt {
@@ -193,8 +203,8 @@ impl Ran {
     const fn answer(self) -> Answer {
         match self {
             Self::Wrote(verdict) => Answer::Applied(verdict),
-            Self::Threw { fits: true } => Answer::Refused(RejectionCode::Rejected),
-            Self::Threw { fits: false } | Self::Limit => Answer::Refused(LIMIT),
+            Self::Threw => Answer::Refused(RejectionCode::Rejected),
+            Self::Oversized | Self::Limit => Answer::Refused(LIMIT),
         }
     }
 }
@@ -202,43 +212,46 @@ impl Ran {
 const LIMIT: RejectionCode = RejectionCode::Inadmissible(storage::Refusal::LimitExceeded);
 
 impl State {
-    /// What a record standing as `self` goes as, `over` when it passes its call's room: as itself
-    /// from a state that sends none.
+    /// What a record on the wire went as.
     #[must_use]
-    pub fn sends(self, over: bool) -> Entry {
-        match self.step(Event::Send { over }).0 {
-            Self::Wire(entry, _) => entry,
+    pub const fn entry(self) -> Option<Entry> {
+        match self {
+            Self::Wire(entry, _) => Some(entry),
             Self::Queued
             | Self::Stub
             | Self::Applied(_)
             | Self::Refused(_)
             | Self::Forgotten
-            | Self::Ended => Entry::Pushed,
+            | Self::Ended => None,
         }
     }
 
     #[must_use]
     pub fn step(self, event: Event) -> (Self, Effects) {
         match (self, event) {
-            (Self::Queued, Event::Send { over: true }) => (
-                Self::Wire(Entry::Oversize, Wire::Sent),
-                Effects::one(Effect::Oversize),
-            ),
-            (Self::Queued, Event::Send { over: false }) => (
+            (Self::Queued, Event::Send) => (
                 Self::Wire(Entry::Pushed, Wire::Sent),
                 Effects::one(Effect::Push),
             ),
-            (Self::Stub, Event::Send { .. }) => (
+            (Self::Queued, Event::Ask) => (
+                Self::Wire(Entry::Asked, Wire::Sent),
+                Effects::one(Effect::Asks),
+            ),
+            (Self::Stub, Event::Send | Event::Ask) => (
                 Self::Wire(Entry::Stub, Wire::Sent),
                 Effects::one(Effect::Stubbed),
+            ),
+            (Self::Wire(Entry::Pushed, Wire::Sent), Event::Past) => (
+                Self::Wire(Entry::Oversize, Wire::Sent),
+                Effects::one(Effect::Oversize),
             ),
             (Self::Wire(entry, Wire::Sent), Event::Admit(admit)) => admitted(entry, admit),
             (Self::Wire(entry, Wire::Running), Event::Ran(ran)) => (
                 Self::Wire(entry, Wire::Answered(ran.answer())),
                 Effects::one(Effect::Receipt),
             ),
-            (Self::Wire(_, Wire::Answered(answer)), Event::Deliver { gap, asked }) => {
-                delivered(answer, gap, asked)
+            (Self::Wire(entry, Wire::Answered(answer)), Event::Deliver { gap }) => {
+                delivered(entry, answer, gap)
             }
             (Self::Wire(entry, Wire::Answered(_)), Event::Lose) => {
                 (Self::Wire(entry, Wire::Sent), Effects::default())
@@ -246,17 +259,14 @@ impl State {
             (Self::Wire(Entry::Stub, _), Event::Fail { .. }) => {
                 (Self::Ended, Effects::one(Effect::End))
             }
-            (Self::Wire(Entry::Pushed | Entry::Oversize, _), Event::Fail { alone: true }) => {
+            (Self::Wire(_, _), Event::Fail { alone: true }) => {
                 (Self::Stub, Effects::one(Effect::Stubbed))
             }
-            (
-                Self::Wire(Entry::Pushed | Entry::Oversize, _),
-                Event::Fail { alone: false } | Event::Close { alone: false },
-            ) => (Self::Queued, Effects::one(Effect::Halve)),
             (Self::Wire(Entry::Stub, _), Event::Close { .. }) => (Self::Stub, Effects::default()),
-            (Self::Wire(Entry::Pushed | Entry::Oversize, _), Event::Close { alone: true }) => {
-                (Self::Queued, Effects::default())
+            (Self::Wire(_, _), Event::Fail { alone: false } | Event::Close { alone: false }) => {
+                (Self::Queued, Effects::one(Effect::Halve))
             }
+            (Self::Wire(_, _), Event::Close { alone: true }) => (Self::Queued, Effects::default()),
             (
                 Self::Queued | Self::Stub | Self::Wire(..) | Self::Forgotten | Self::Ended,
                 Event::Replay,
@@ -272,7 +282,9 @@ impl State {
                 | Self::Refused(_)
                 | Self::Forgotten
                 | Self::Ended,
-                Event::Send { .. }
+                Event::Send
+                | Event::Ask
+                | Event::Past
                 | Event::Admit(_)
                 | Event::Ran(_)
                 | Event::Deliver { .. }
@@ -286,67 +298,78 @@ impl State {
     }
 }
 
-/// docs/spec/mutations/admission.yaml, Bound, Counter, Clock, Resend; docs/spec/sync/reclaim.yaml,
-/// Settled; docs/spec/fields/conflicts.yaml, Front; docs/spec/sync/push.yaml, Stub, Untyped.
+/// docs/spec/mutations/admission.yaml, Bound, Counter, Clock, Resend, Asked;
+/// docs/spec/sync/reclaim.yaml, Settled; docs/spec/fields/conflicts.yaml, Front;
+/// docs/spec/sync/push.yaml, Stub, Untyped: an ask runs nothing and is answered past the counters
+/// admitted; a stub is refused unrun, spending its counter.
 fn admitted(entry: Entry, admit: Admit) -> (State, Effects) {
-    let answered = |answer| State::Wire(entry, Wire::Answered(answer));
-    let none = Effects::default();
-    match (admit.bound, admit.after, admit.position) {
-        (false, _, _) => (answered(Answer::Unbound), none),
-        (true, true, _) | (true, false, Position::Past) => (answered(Answer::OutOfOrder), none),
-        (true, false, Position::Retired) => (answered(Answer::Acked), none),
-        (true, false, Position::Other) => {
-            (answered(Answer::Refused(RejectionCode::Reclaimed)), none)
-        }
-        (true, false, Position::Receipted(receipt)) => (answered(receipt.answer()), none),
-        (true, false, Position::Next) => match (admit.behind, admit.stale, entry) {
-            (true, _, _) => (answered(Answer::Clock), none),
-            (false, true, _) => (answered(Answer::Refused(RejectionCode::Reclaimed)), none),
-            (false, false, Entry::Pushed) => (
-                State::Wire(entry, Wire::Running),
-                Effects::one(Effect::Admitted),
-            ),
-            (false, false, Entry::Stub) => (
-                answered(Answer::Refused(RejectionCode::Rejected)),
-                Effects::one(Effect::Receipt),
-            ),
-            (false, false, Entry::Oversize) => (
-                answered(Answer::Refused(LIMIT)),
-                Effects::one(Effect::Receipt),
-            ),
-        },
+    let told = |answer| {
+        (
+            State::Wire(entry, Wire::Answered(answer)),
+            Effects::one(Effect::Answer(answer)),
+        )
+    };
+    let refused = |code| {
+        (
+            State::Wire(entry, Wire::Answered(Answer::Refused(code))),
+            Effects::one(Effect::Refuse(code)),
+        )
+    };
+    match (entry, admit) {
+        (_, Admit::Unbound) => told(Answer::Unbound),
+        (_, Admit::After | Admit::Past)
+        | (Entry::Asked, Admit::Behind | Admit::Stale | Admit::Next) => told(Answer::OutOfOrder),
+        (_, Admit::Retired) => told(Answer::Acked),
+        (_, Admit::Other | Admit::Stale) => told(Answer::Refused(RejectionCode::Reclaimed)),
+        (_, Admit::Receipted(receipt)) => (
+            State::Wire(entry, Wire::Answered(receipt.answer())),
+            Effects::one(Effect::Receipted),
+        ),
+        (_, Admit::Behind) => (
+            State::Wire(entry, Wire::Answered(Answer::Clock)),
+            Effects::one(Effect::Clocked),
+        ),
+        (Entry::Pushed, Admit::Next) => (
+            State::Wire(entry, Wire::Running),
+            Effects::one(Effect::Admitted),
+        ),
+        (Entry::Stub, Admit::Next) => refused(RejectionCode::Rejected),
+        (Entry::Oversize, Admit::Next) => refused(LIMIT),
     }
 }
 
 /// docs/spec/sync/push.yaml, Settles; docs/spec/mutations/admission.yaml, Unbound, Asked;
-/// docs/spec/sync/reset.md, Forgotten; docs/spec/sync/reclaim.yaml, Reclaimed.
-fn delivered(answer: Answer, gap: bool, asked: bool) -> (State, Effects) {
-    match (answer, asked) {
-        (Answer::Applied(verdict), true) => (
+/// docs/spec/sync/reset.md, Forgotten; docs/spec/sync/reclaim.yaml, Reclaimed: an asked record
+/// registers nothing, an answer that does not admit it pushes it whole from then on, and a record
+/// the deployment did not settle goes again with every later one (`Resend`).
+const fn delivered(entry: Entry, answer: Answer, gap: bool) -> (State, Effects) {
+    const RECLAIMED: RejectionCode = RejectionCode::Reclaimed;
+    match (entry, answer, gap) {
+        (Entry::Asked, Answer::Applied(verdict), _) => (
             State::Applied(verdict),
             Effects::one(Effect::Apply(verdict)),
         ),
-        (Answer::Applied(verdict), false) => (
+        (_, Answer::Applied(verdict), _) => (
             State::Applied(verdict),
             Effects::two(Effect::Register, Effect::Apply(verdict)),
         ),
-        (Answer::Refused(RejectionCode::Reclaimed) | Answer::Acked, _) => (
-            State::Refused(RejectionCode::Reclaimed),
-            Effects::two(Effect::Archive(RejectionCode::Reclaimed), Effect::Reclaim),
+        (_, Answer::Refused(RECLAIMED) | Answer::Acked, _) => (
+            State::Refused(RECLAIMED),
+            Effects::two(Effect::Archive(RECLAIMED), Effect::Reclaim),
         ),
-        (Answer::Refused(code), true) => {
+        (Entry::Asked, Answer::Refused(code), _) => {
             (State::Refused(code), Effects::one(Effect::Archive(code)))
         }
-        (Answer::Refused(code), false) => (
+        (_, Answer::Refused(code), _) => (
             State::Refused(code),
             Effects::two(Effect::Register, Effect::Archive(code)),
         ),
-        (Answer::OutOfOrder | Answer::Clock | Answer::Unbound, true) => {
-            (State::Queued, Effects::one(Effect::Unask))
+        (Entry::Asked, Answer::OutOfOrder | Answer::Clock | Answer::Unbound, _) => {
+            (State::Queued, Effects::two(Effect::Unask, Effect::Resend))
         }
-        (Answer::OutOfOrder, false) if gap => (State::Forgotten, Effects::one(Effect::Forget)),
-        (Answer::OutOfOrder, false) => (State::Queued, Effects::one(Effect::Resend)),
-        (Answer::Clock, false) => (State::Queued, Effects::one(Effect::Reclock)),
-        (Answer::Unbound, false) => (State::Queued, Effects::one(Effect::Unbind)),
+        (_, Answer::OutOfOrder, true) => (State::Forgotten, Effects::one(Effect::Forget)),
+        (_, Answer::OutOfOrder, false) => (State::Queued, Effects::one(Effect::Resend)),
+        (_, Answer::Clock, _) => (State::Queued, Effects::two(Effect::Reclock, Effect::Resend)),
+        (_, Answer::Unbound, _) => (State::Queued, Effects::two(Effect::Unbind, Effect::Resend)),
     }
 }

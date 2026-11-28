@@ -751,9 +751,7 @@ export const refuse = mutation({
     const replicas = await admissions.next(args);
     const answered = replicas.answer();
     if (answered !== undefined) return { ...answered, admitted: false, admission };
-    const outcome = Outcome.ran(
-      args.error.code === "EMBEDDED_REJECTED" ? { kind: "threw", fits: true } : { kind: "limit" },
-    );
+    const outcome = Outcome.ran(Outcome.thrown(args.error));
     const settled = await replicas.settle(outcome, undefined, args.error, [], held);
     await admissions.close();
     return { ...settled, admitted: true, admission: admissions.admission };
