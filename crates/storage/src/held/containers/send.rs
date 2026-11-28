@@ -13,11 +13,35 @@ use super::{Containers, Docs, Draft, Traces};
 impl Containers {
     /// docs/spec/sync/peers.yaml, Indexed: member `place`'s writer holds `index` in the field's
     /// dictionary, so every record naming it by its member index names it by `index` instead,
-    /// as the deployment's chunks do, and the view folds again.
+    /// as the deployment's chunks do, and the view is renamed where it stands.
     pub fn index(&mut self, place: u32, index: u32) {
         if self.indexes.insert(place, index) == Some(index) {
             return;
         }
+        let ready = self.ready();
+        self.reindex(place, index);
+        self.rename(ready, session::index(place), index);
+    }
+
+    /// This writer holds `own` in the field's dictionary, given by its first landing: in a
+    /// session its member index is renamed where the view holds it (Indexed); with none its keys
+    /// and ids, minted under `Who::OWN`, fold again whole under it.
+    pub(super) fn owned(&mut self, own: u32) {
+        if let Some(me) = self.session {
+            let ready = self.ready();
+            self.own = Some(own);
+            self.indexes.insert(me, own);
+            self.reindex(me, own);
+            self.rename(ready, session::index(me), own);
+        } else {
+            self.own = Some(own);
+            self.stale = true;
+            self.naming = true;
+        }
+    }
+
+    /// Every record naming member `place` by its member index names it by `index`.
+    pub(super) fn reindex(&mut self, place: u32, index: u32) {
         for record in self.records.values_mut().chain(self.foreign.values_mut()) {
             let mut renamed = false;
             for edited in &mut record.edits {
@@ -25,9 +49,22 @@ impl Containers {
             }
             if renamed {
                 self.unsaved_records.insert(record.dot());
-                self.stale = true;
-                self.naming = true;
             }
+        }
+    }
+
+    /// Whether the view stands folded with every move under it, as a naming renames it; a stale
+    /// view folds every record again for its own cause.
+    pub(super) fn ready(&mut self) -> bool {
+        !self.stale && self.fresh().is_ok()
+    }
+
+    /// The view's writer index `from` put as `to` where it stands ([`Containers::renamed`]) when
+    /// it was `ready`; a rename that fails leaves it to fold every record again.
+    pub(super) fn rename(&mut self, ready: bool, from: u32, to: u32) {
+        if ready && self.renamed(from, to).is_err() {
+            self.stale = true;
+            self.naming = true;
         }
     }
 

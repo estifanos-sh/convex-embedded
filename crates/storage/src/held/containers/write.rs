@@ -108,12 +108,7 @@ impl Containers {
         if self.own.is_none()
             && let Some(own) = own
         {
-            self.own = Some(own);
-            self.stale = true;
-            self.naming = true;
-            if let Some(me) = self.session {
-                self.index(me, own);
-            }
+            self.owned(own);
         }
         self.sequence += 1;
         self.frames.absorb(&heads);

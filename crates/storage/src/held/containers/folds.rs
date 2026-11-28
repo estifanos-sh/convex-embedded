@@ -242,6 +242,9 @@ impl Containers {
             self.stale |= folded.is_err();
             folded?;
             self.folds.records += count;
+            if self.naming {
+                self.folds.named += count;
+            }
             self.folds.rebuilt += 1;
             for (dot, at, doc) in &traced.docs {
                 let doc = (*at, *doc);
@@ -257,6 +260,7 @@ impl Containers {
                 }
             }
             if seeds.is_empty() {
+                self.naming = false;
                 self.note(&traced);
                 self.folds.items.resets.clear();
                 self.folds.moved += moved.len() as u64;

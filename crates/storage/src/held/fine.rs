@@ -132,6 +132,30 @@ impl Fine {
         self.held.insert(dot, (rank, reads));
     }
 
+    /// Every item `id` renames put as the item it renames (docs/spec/sync/peers.yaml, Indexed).
+    pub(super) fn renamed(&mut self, id: &dyn Fn(ItemId) -> Option<ItemId>) {
+        let moved: Vec<(usize, ItemId)> = self
+            .items
+            .keys()
+            .filter(|(_, item)| id(*item).is_some())
+            .copied()
+            .collect();
+        for (at, item) in moved {
+            if let (Some(writers), Some(now)) = (self.items.remove(&(at, item)), id(item)) {
+                self.items.entry((at, now)).or_default().extend(writers);
+            }
+        }
+        for (_, reads) in self.held.values_mut() {
+            for (_, reading) in reads.iter_mut() {
+                if let Reading::Item(item) = reading
+                    && let Some(now) = id(*item)
+                {
+                    *item = now;
+                }
+            }
+        }
+    }
+
     pub(super) fn dots(&self) -> Vec<Dot> {
         self.held.keys().copied().collect()
     }

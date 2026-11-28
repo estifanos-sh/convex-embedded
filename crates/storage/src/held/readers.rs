@@ -268,6 +268,62 @@ impl Readers {
         }
     }
 
+    /// Every read of an item `id` renames put as the item it renames (docs/spec/sync/peers.yaml,
+    /// Indexed).
+    pub(super) fn renamed(&mut self, id: &dyn Fn(ItemId) -> Option<ItemId>) {
+        let Self {
+            docs,
+            placed,
+            held,
+            sequences,
+            ..
+        } = self;
+        for (dot, (rank, reads)) in held.iter_mut() {
+            for read in reads.iter_mut() {
+                let now = match read.1 {
+                    Doc::Entry(item) => id(item).map(Doc::Entry),
+                    Doc::Item(item) => id(item).map(Doc::Item),
+                    _ => None,
+                };
+                let Some(now) = now else {
+                    continue;
+                };
+                let (from, to) = (key(read), key(&(read.0, now)));
+                if docs.remove(&(from, *rank, *dot)) {
+                    docs.insert((to, *rank, *dot));
+                }
+                if let Some(sequence) = sequences.get(dot)
+                    && placed.remove(&(from, *sequence, *dot))
+                {
+                    placed.insert((to, *sequence, *dot));
+                }
+                read.1 = now;
+            }
+        }
+    }
+
+    /// Every record that read `doc` reads `read` too.
+    pub(super) fn also(&mut self, doc: &Read, read: Read) {
+        let to = key(&read);
+        let readers: Vec<(Rank, Dot)> = self
+            .readers(key(doc))
+            .map(|(_, rank, dot)| (*rank, *dot))
+            .collect();
+        for (rank, dot) in readers {
+            let Some((_, reads)) = self.held.get_mut(&dot) else {
+                continue;
+            };
+            if reads.contains(&read) {
+                continue;
+            }
+            reads.push(read);
+            self.docs.insert((to, rank, dot));
+            if let Some(sequence) = self.sequences.get(&dot) {
+                self.placed.insert((to, *sequence, dot));
+            }
+        }
+    }
+
     /// The records that read `doc`, no longer kept as its readers.
     pub(super) fn take(&mut self, doc: &Read) -> Vec<Dot> {
         let at = key(doc);

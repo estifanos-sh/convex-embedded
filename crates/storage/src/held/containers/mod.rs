@@ -50,6 +50,7 @@ use crate::held::view::{inc_of, lost};
 
 mod cut;
 mod folds;
+mod named;
 mod peer;
 mod read;
 mod send;

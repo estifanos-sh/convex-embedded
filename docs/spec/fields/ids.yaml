@@ -55,7 +55,8 @@ Named:
     one's own), which lists once each writer its rows name that the dictionary has not indexed; a view
     keeps a name as a name, ordered by its table, and the deployment's fold admits a row's names
     before the row's writer, so a store keys against writers it never indexed. A name past its
-    table is refused, written or read.
+    table is refused, written or read. A view that held a writer under no index puts it under
+    the index the dictionary gives it where its keys and ids stand (sync/peers.yaml, Indexed).
   from: [Owner, Writer]
 
 Expected:
