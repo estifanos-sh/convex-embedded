@@ -2,6 +2,7 @@ import { type Infer, v } from "convex/values";
 
 import { namedValidator } from "./lineage";
 import type { Bound, Resend, Verdict } from "../../../../../docs/spec/mutations/admission.yaml";
+import type { Held } from "../../../../../docs/spec/mutations/replay.yaml";
 import type {
   Answered as AnsweredLaw,
   Feed,
@@ -111,8 +112,6 @@ export const answerValidator = () =>
       v.literal("unbound"),
     ),
     readyThrough: v.number(),
-    /** The deployment's handle on a settled record. */
-    handle: v.optional(v.string()),
     clock: v.optional(v.number()),
     stamp: v.optional(v.number()),
     effects: v.optional(answeredEffectsValidator()),
@@ -122,9 +121,35 @@ export const answerValidator = () =>
   });
 export type Answered = Infer<ReturnType<typeof answerValidator>>;
 
-/** A refused record's answer, and whether its replica's admission row admitted it. */
+/**
+ * {@link Held}: a replica's admission row as a push call holds it, read once by the call's admit
+ * and handed to each settle after it, each answering the row as it leaves it; `null` while the
+ * replica has none.
+ */
+export const admissionValidator = () => v.union(v.null(), admissionRowValidator());
+
+/** {@link Held}: the row an {@link admissionValidator} holds, beside its id. */
+export const admissionRowValidator = () =>
+  v.object({
+    _id: v.id("admissions"),
+    writer: v.string(),
+    identity: v.optional(v.string()),
+    root: v.optional(v.string()),
+    readyThrough: v.number(),
+    chain: v.optional(v.bytes()),
+    clock: v.number(),
+    acked: v.optional(v.number()),
+    low: v.optional(v.number()),
+  });
+export type Admission = Infer<ReturnType<typeof admissionValidator>>;
+
+/** A refused record's answer, whether its replica's admission row admitted it, and the row it left. */
 export const admittedValidator = () =>
-  v.object({ ...answerValidator().fields, admitted: v.boolean() });
+  v.object({
+    ...answerValidator().fields,
+    admitted: v.boolean(),
+    admission: admissionValidator(),
+  });
 
 export const cursorValidator = () => v.object({ ts: v.int64(), seq: v.number() });
 

@@ -73,9 +73,11 @@ export const LIMITS_DECLARATION = {
   /**
    * What a push holds back for each record it runs (`component/meter.ts`, `SETTLE`):
    * `settle*`, what settling a refused record reads after its run, its one component call, of the
-   * module the call's admit loaded, so it starts free: the secret, the replica's admission row and
-   * the record's receipt, each a component row (`componentRowBytes`), read by reasoning from
-   * `component/sequenced/replicas.ts` `open` (2026-11-26, not yet counted on a deployment);
+   * module the call's admit loaded, so it starts free, on the admission row the call holds
+   * (`mutations/replay.yaml`, Held): a new replica's root's last ancestry row, which its settle
+   * files the replica beside, or a resent record's receipt, one component row
+   * (`componentRowBytes`), read by reasoning from `component/sequenced/replicas.ts` `open` and
+   * `settle` (2026-11-28, not yet counted on a deployment);
    * `staleIndexRanges`, what a stale read of the rows a refused record's fields name
    * costs the push (3 on a cloud deployment, 2026-11-25), each row read again besides as large as a
    * document may be; `callIndexRanges`, what the transaction holds free as a run's first nested
@@ -85,54 +87,55 @@ export const LIMITS_DECLARATION = {
    * checked as the call starts, never held to the end. A device's run of a record it will push,
    * and of a page, checks the same.
    */
-  settleDocumentsRead: 3,
-  settleBytesRead: 768,
-  settleIndexRanges: 3,
+  settleDocumentsRead: 1,
+  settleBytesRead: 256,
+  settleIndexRanges: 1,
   staleIndexRanges: 3,
   callIndexRanges: 17,
   /**
    * What the deployment's run of a page's query spends past its handler's reads, which a
    * replicated query's reads outside its paginated read are held to Convex's limits less, on the
    * device and on the deployment alike ({@link Query}, `server/query.ts` `PAGE_LIMITS`), so a
-   * query the deployment refuses `limitExceeded` is refused on the device too: the run's load and
-   * the secret it reads (17 index ranges and one document of 104 bytes on a cloud deployment, its
-   * first run, 2026-11-25), and the page call's own reads before its first run, counted from
-   * `server/pull.ts` rather than measured: the component's load (5) and its contract, epoch and
-   * admission rows, three ranges and documents of a component row's bytes (`componentRowBytes`)
-   * each. A nested call the handler makes checks a call's load free as it starts
-   * (`callIndexRanges`) and spends its own load, so none is reserved for it.
+   * query the deployment refuses `limitExceeded` is refused on the device too: the run's load (17
+   * index ranges on a cloud deployment, its first run, 2026-11-25), which reads no secret, for the
+   * page hands its run the keys (`server/page.ts`), and the page call's own reads before its first
+   * run, counted from `component/rows.ts` `page` rather than measured: the component's load (5),
+   * the `contracts` row its standing reads and the secret's `keys` row, a range and a document of
+   * a component row's bytes (`componentRowBytes`) each. A nested call the handler makes checks a
+   * call's load free as it starts (`callIndexRanges`) and spends its own load, so none is reserved
+   * for it.
    */
-  pageDocumentsRead: 4,
-  pageBytesRead: 1024,
-  pageIndexRanges: 25,
+  pageDocumentsRead: 2,
+  pageBytesRead: 512,
+  pageIndexRanges: 24,
   /**
    * What the deployment's push of a record spends beyond what its handler's own reads and writes
    * count (`server/call.ts`, `server/mutation.ts` `replay`), which a device's meter adds to its run
    * of a record it will push, so a run the replay would carry past a Convex limit is refused on the
    * device first; each counted on a cloud deployment with `getTransactionMetrics` (2026-11-26):
    * `start*`, what the call's admit, its first component call, pays once before any record runs:
-   * the component's load (15) and the replica's admission, counted 3 on a cloud deployment
-   * (2026-11-26) when the stamp and the epoch were two rows and now one (2, by reading), and the
-   * bind of a new replica, its root's last writer and that writer's admission (3, by reading); a
-   * replica admitted before is bound by its admission row's own `root`;
-   * `stamp*`, what it pays besides on the deployment's
-   * first push, which names no epoch since none was stamped before it: the stamp's read of each
-   * table a reset clears (29), and the 2 rows it writes, its secret and the `contracts` row naming
-   * the stamp and the first epoch; `replay*`,
-   * once a record: the admit's rows (the `contracts` row holding the stamp and the epoch, the
-   * secret, the admission row, and a new replica's bind, its root's last ancestry and admission, 5)
-   * and its settle after the handler, a component call of the
-   * module the admit loaded, so it starts free and loads nothing: the secret and the admission row
-   * it reads again (3 ranges with the record's receipt; 2 documents, and a new replica's ancestry
-   * filing 2), the 2 it writes, its receipt and the replica's admission row with
-   * its acknowledgement, and a new replica's ancestry besides, one row while no record of the
-   * replica was answered, within the bytes, and the one job it schedules to retire the receipts
-   * that acknowledgement passed (`stepArgumentBytes`); `insertBytesWritten`, the two rows each
+   * the component's load (15, counted on a cloud deployment, 2026-11-26) and its two rows, the
+   * `contracts` row holding the stamp and the epoch and the replica's admission row (by reading),
+   * which binds a replica admitted before by its own `root`; a new replica's bind reads besides
+   * its root's last ancestry row (`settle*`), which each settle of it, a replay's and a refusal's,
+   * reads again to file it, three reads while no record of the replica was answered;
+   * `stamp*`, what it pays besides on the deployment's first push, which names no epoch since
+   * none was stamped before it: the stamp's read of each table a reset clears (29), its secret
+   * and the `contracts` row it reads again (31), and the 2 rows it writes, its secret and the
+   * `contracts` row naming the stamp and the first epoch; `replay*`, once a record: the admit's
+   * two rows (`start*`), 2 documents of a component row's bytes each, its settle after the
+   * handler reading none, a component call of the module the admit loaded on the admission row
+   * the call holds (`mutations/replay.yaml`, Held), so it starts free and loads and reads nothing,
+   * the 2 rows it writes, its receipt and the replica's admission row with its acknowledgement,
+   * and a new replica's ancestry besides, one row while no record of the replica was answered,
+   * within the bytes, and the one job it schedules to retire the receipts that acknowledgement
+   * passed (`stepArgumentBytes`); `insertBytesWritten`, the two rows each
    * insert files (`insertions` and its `rendered` lineage), besides four copies of its table's
    * name; `mintBytes`, one whole `mints` page of 32 ids, read and written once for each page a
    * record's inserts reach, besides two copies of the table's name; `field*`, each collaborative
    * field a record writes: its `B` read in the run beyond the value the device counts, and its
-   * record and queue rows beyond the changes; `lineageBytesRead`, the lineage row read for each row
+   * record and queue rows beyond the changes, and the record's first besides the secret's `keys`
+   * row its settle reads to check a capability, a component row; `lineageBytesRead`, the lineage row read for each row
    * a lineage lookup sends (a row it reads, by `get` or a query, reads none: a
    * cloud deployment counts 1 a nested call that reads and writes its row, its point read, as the
    * device does); `componentRowBytes` the row a mutation of the component's reads and writes, a
@@ -159,13 +162,12 @@ export const LIMITS_DECLARATION = {
    * a field's reap, a pass's run), a `fieldRef` or a marker's id at most. `uploadBytesRead`: the upload row read for each file a record's run stores, which the
    * replay answers that file by (`component/uploads.ts`).
    */
-  startIndexRanges: 20,
-  stampIndexRanges: 29,
+  startIndexRanges: 17,
+  stampIndexRanges: 31,
   stampDocumentsWritten: 2,
   stampBytesWritten: 1024,
-  replayDocumentsRead: 7,
-  replayBytesRead: 1792,
-  replayIndexRanges: 3,
+  replayDocumentsRead: 2,
+  replayBytesRead: 512,
   replayDocumentsWritten: 2,
   replayBytesWritten: 4096,
   insertBytesWritten: 512,

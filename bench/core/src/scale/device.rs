@@ -1460,7 +1460,8 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         );
         // The floors are the cost research's of 2026-11-26, corrected past floors.md: a replay
         // reads the push's state row and the replica's admission row under Pushed and Epoch, and
-        // a page's call spends its own load and rows beside its run's. Each ceiling is 1.6x.
+        // a page's call spends its own load and its stamp's and secret's rows beside its run's
+        // load. Each ceiling is 1.6x.
         let predicted = kernel::meter_predicted()?;
         for (item, name, unit, ceiling, at) in [
             (
@@ -1493,16 +1494,16 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             ),
             (
                 "D9",
-                "page run index ranges reserved (floor 25)",
+                "page run index ranges reserved (floor 24)",
                 "ranges a page",
-                40,
+                38,
                 predicted.page[0],
             ),
             (
                 "D9",
-                "page run documents reserved (floor 4)",
+                "page run documents reserved (floor 2)",
                 "documents a page",
-                6,
+                3,
                 predicted.page[1],
             ),
             (

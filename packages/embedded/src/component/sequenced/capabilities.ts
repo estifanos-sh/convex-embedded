@@ -1,13 +1,10 @@
 import { ConvexError } from "convex/values";
 
 import { stateRefused } from "../../contract/wire";
-import { Hasher, Hex } from "../../lib/digest";
 import { Seal } from "../../lib/seal";
-import { Keyed } from "../../lib/domain";
 import { EmbeddedInvariantError } from "../../lib/error";
 import type { QueryCtx } from "../server";
 import { Stamp } from "../stamp";
-import { Bytes } from "./bytes";
 import { Secret } from "./secret";
 import type { Capability } from "../../../../../docs/spec/fields/disclosure.yaml";
 import type { Refused } from "../../../../../docs/spec/sync/reset.md";
@@ -45,16 +42,6 @@ export class Capabilities {
 
   cap(identity: string | undefined, field: string, upTo: bigint): string {
     return (this.#caps ??= new Seal(Secret.caps(this.#secret))).cap(identity, field, upTo);
-  }
-
-  handle(replicaId: string, counter: number): string {
-    return Hex.encode(
-      Hasher.keyed(Keyed.HANDLE, this.#secret)
-        .text(replicaId)
-        .fixed(Bytes.u64(counter))
-        .finish()
-        .subarray(0, Seal.BYTES),
-    );
   }
 
   refusal(

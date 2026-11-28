@@ -7,6 +7,7 @@ import { Writer } from "../../sequence/id";
 import { Stamp } from "../stamp";
 import type { Doc, MutationCtx, QueryCtx } from "../server";
 import type {
+  Admission,
   Answered,
   AnsweredEffects,
   Committed,
@@ -18,20 +19,18 @@ import type {
 } from "./answers";
 import { Ancestry } from "./ancestry";
 import { Bytes } from "./bytes";
-import { Capabilities } from "./capabilities";
 import { Claim, type Envelope } from "./claim";
-import { Secret } from "./secret";
 import type { Admissions } from "./admissions";
 import type { internal } from "../_generated/api";
 import { Reference } from "../../lib/reference";
 import type { Asked, Resend, Retired } from "../../../../../docs/spec/mutations/admission.yaml";
 import type { Oversized } from "../../../../../docs/spec/mutations/settlement.yaml";
 import type {
-  Admission,
+  Admission as AdmissionLaw,
   Bound,
   Writer as WriterLaw,
 } from "../../../../../docs/spec/mutations/admission.yaml";
-import type { Admitted } from "../../../../../docs/spec/mutations/replay.yaml";
+import type { Admitted, Held } from "../../../../../docs/spec/mutations/replay.yaml";
 import type { Pushed as PushedLaw } from "../../../../../docs/spec/sync/reset.md";
 import type { Signed } from "../../../../../docs/spec/sync/peers.yaml";
 import type { Answered as AnsweredPush } from "../../../../../docs/spec/sync/push.yaml";
@@ -58,22 +57,25 @@ export interface Claimed {
 const RETIRED = 2;
 const RETIRE = Reference.encode<typeof internal.steps.retire>("steps:retire");
 
-/** {@link Admission}, {@link WriterLaw} */
+/** {@link AdmissionLaw}, {@link WriterLaw} */
 export class Replicas {
   private constructor(
     private readonly db: MutationCtx["db"],
     private readonly scheduler: MutationCtx["scheduler"],
-    private readonly row: Doc<"admissions"> | null,
+    private readonly row: Admission,
     private readonly writer: Writer,
     private readonly claimed: Claimed,
     /** The record's receipt, when it is a resend of a counter its device has not acknowledged. */
     private readonly receipt: Receipt | null,
-    private readonly handle: (counter: number) => string,
-    readonly secret: Uint8Array,
     private readonly owner: Admissions,
   ) {}
 
-  #settled: Doc<"admissions"> | undefined;
+  #settled: NonNullable<Admission> | undefined;
+
+  /** {@link Held}: the admission row as the record leaves it. */
+  get admission(): Admission {
+    return this.#settled ?? this.row;
+  }
 
   next(claimed: Claimed): Replicas | undefined {
     const settled = this.#settled;
@@ -88,17 +90,7 @@ export class Replicas {
       claimed.envelope.mutationId !== settled.readyThrough + 1
     )
       return undefined;
-    return new Replicas(
-      this.db,
-      this.scheduler,
-      settled,
-      this.writer,
-      claimed,
-      null,
-      this.handle,
-      this.secret,
-      this.owner,
-    );
+    return new Replicas(this.db, this.scheduler, settled, this.writer, claimed, null, this.owner);
   }
 
   static async row(this: void, db: QueryCtx["db"], hex: string): Promise<Doc<"admissions"> | null> {
@@ -116,7 +108,11 @@ export class Replicas {
     return await Replicas.row(db, Writer.replica(replicaId).hex);
   }
 
-  /** Whether `identity` may push as the replica of `row` under `root` ({@link Bound}). */
+  /**
+   * Whether `identity` may push as the replica of `row` under `root` ({@link Bound}): a new
+   * replica by the identity the root's last writer was filed under, which a settle files beside
+   * its admission row and only a reset removes, with it.
+   */
   static async binds(
     this: void,
     db: QueryCtx["db"],
@@ -130,11 +126,10 @@ export class Replicas {
       .withIndex("by_root", (q) => q.eq("root", root))
       .order("desc")
       .first();
-    const held = last === null ? null : await Replicas.row(db, last.hex);
-    return held === null || held.identity === identity;
+    return last === null || last.identity === identity;
   }
 
-  /** {@link Admission}, {@link Asked}: a push call's admit, before any of its records runs. */
+  /** {@link AdmissionLaw}, {@link Asked}: a push call's admit, before any of its records runs. */
   static async admit(
     this: void,
     ctx: MutationCtx,
@@ -145,15 +140,16 @@ export class Replicas {
       epoch: string | null;
       records: readonly { counter: number; seed: string }[];
     },
-  ): Promise<{ bound: boolean; answers: Answered[] }> {
+  ): Promise<{ bound: boolean; answers: Answered[]; admission: Admission }> {
     const { db } = ctx;
     const writer = Writer.replica(asked.replicaId);
-    const [secret, row] = await Promise.all([
+    const [, row] = await Promise.all([
       Replicas.#stamped(ctx, asked.epoch),
       Replicas.row(db, writer.hex),
     ]);
+    const admission = row === null ? null : Replicas.#held(row);
     if (!(await Replicas.binds(db, row, asked.root, asked.identity)))
-      return { bound: false, answers: asked.records.map(() => Replicas.unbound()) };
+      return { bound: false, answers: asked.records.map(() => Replicas.unbound()), admission };
     let previous = -1;
     for (const { counter } of asked.records) {
       if (counter <= previous)
@@ -180,7 +176,6 @@ export class Replicas {
         )
       ).flatMap((receipt) => (receipt === null ? [] : [[receipt.counter, receipt] as const])),
     );
-    const capabilities = new Capabilities(secret);
     return {
       bound: true,
       answers: asked.records.map(({ counter, seed }): Answered => {
@@ -189,12 +184,25 @@ export class Replicas {
         if (receipt === undefined) return { outcome: "acked", readyThrough };
         if (Bytes.hex(Bytes.of(receipt.seed)) !== Bytes.hex(new TextEncoder().encode(seed)))
           return { outcome: "reclaimed", readyThrough };
-        return Replicas.#receipted(
-          receipt,
-          readyThrough,
-          capabilities.handle(asked.replicaId, counter),
-        );
+        return Replicas.#receipted(receipt, readyThrough);
       }),
+      admission,
+    };
+  }
+
+  /** {@link Held}: the fields of `row` a settle reads and writes. */
+  static #held(this: void, row: Doc<"admissions">): NonNullable<Admission> {
+    const { _id, writer, identity, root, readyThrough, chain, clock, acked, low } = row;
+    return {
+      _id,
+      writer,
+      readyThrough,
+      clock,
+      ...(identity === undefined ? {} : { identity }),
+      ...(root === undefined ? {} : { root }),
+      ...(chain === undefined ? {} : { chain }),
+      ...(acked === undefined ? {} : { acked }),
+      ...(low === undefined ? {} : { low }),
     };
   }
 
@@ -252,15 +260,16 @@ export class Replicas {
   }
 
   /**
-   * {@link Admitted}: a settle of a push call, which its admit preceded in the same transaction
-   * ({@link Replicas.admit}), so the stamp and the replica's bind it checked stand and only the secret and
-   * the admission row are read again.
+   * {@link Admitted}, {@link Held}: a settle of a push call, which its admit preceded in the same
+   * transaction ({@link Replicas.admit}), so the stamp and the replica's bind it checked stand,
+   * on the admission row the call holds; it reads only a resent record's receipt.
    */
   static async open(
     this: void,
     ctx: MutationCtx,
     claimed: Claimed,
     owner: Admissions,
+    row: Admission,
   ): Promise<Replicas> {
     const { db } = ctx;
     const { envelope } = claimed;
@@ -270,35 +279,12 @@ export class Replicas {
         code: "EMBEDDED_INVALID_ARGUMENT",
         message: "a push's writer is not the one its replica id derives",
       });
-    const [secret, admission] = await Promise.all([
-      Secret.open(db),
-      Replicas.#admission(db, writer, claimed),
-    ]);
-    const capabilities = new Capabilities(secret);
-    return new Replicas(
-      db,
-      ctx.scheduler,
-      admission.row,
-      writer,
-      claimed,
-      admission.receipt,
-      (counter) => capabilities.handle(envelope.replicaId, counter),
-      secret,
-      owner,
-    );
-  }
-
-  /** The state's epoch and stamp ({@link PushedLaw}), and then the secret, which a first push makes. */
-  static async #stamped(ctx: MutationCtx, epoch: string | null): Promise<Uint8Array> {
-    const row = await Stamp.row(ctx.db);
-    Stamp.pushed(row, epoch);
-    await Stamp.admit(ctx, row);
-    return await Secret.open(ctx.db);
-  }
-
-  static async #admission(db: MutationCtx["db"], writer: Writer, claimed: Claimed) {
-    const row = await Replicas.row(db, writer.hex);
-    const counter = claimed.envelope.mutationId;
+    if (row !== null && row.writer !== writer.hex)
+      throw new ConvexError({
+        code: "EMBEDDED_INVARIANT",
+        message: "a settle is handed another writer's admission row",
+      });
+    const counter = envelope.mutationId;
     const receipt =
       row === null || counter > row.readyThrough
         ? null
@@ -308,7 +294,14 @@ export class Replicas {
               q.eq("writer", row.writer).eq("counter", counter),
             )
             .unique();
-    return { row, receipt };
+    return new Replicas(db, ctx.scheduler, row, writer, claimed, receipt, owner);
+  }
+
+  /** The state's epoch and stamp ({@link PushedLaw}). */
+  static async #stamped(ctx: MutationCtx, epoch: string | null): Promise<void> {
+    const row = await Stamp.row(ctx.db);
+    Stamp.pushed(row, epoch);
+    await Stamp.admit(ctx, row);
   }
 
   answer(): Answered | undefined {
@@ -320,7 +313,7 @@ export class Replicas {
       if (this.receipt === null) return { outcome: "acked", readyThrough };
       if (this.receipt.claim !== Claim.of(envelope, rows))
         return { outcome: "reclaimed", readyThrough };
-      return Replicas.#receipted(this.receipt, readyThrough, this.handle(counter));
+      return Replicas.#receipted(this.receipt, readyThrough);
     }
     if (counter !== readyThrough + 1) return { outcome: "out-of-order", readyThrough };
     // A record minting below its replica's clock would reuse an id an earlier record minted.
@@ -334,11 +327,10 @@ export class Replicas {
     return undefined;
   }
 
-  static #receipted(this: void, receipt: Receipt, readyThrough: number, handle: string): Answered {
+  static #receipted(this: void, receipt: Receipt, readyThrough: number): Answered {
     return {
       outcome: receipt.outcome,
       readyThrough,
-      handle,
       ...Replicas.#effects(receipt.effects),
       ...(receipt.error === undefined ? {} : { error: receipt.error }),
       ...(receipt.fields === undefined ? {} : { fields: receipt.fields }),
@@ -389,7 +381,7 @@ export class Replicas {
       ...(retires ? { acked } : {}),
     };
     if (this.row === null) {
-      await this.db.insert("admissions", {
+      const inserted = {
         writer: hex,
         ...(identity === undefined ? {} : { identity }),
         root,
@@ -398,12 +390,13 @@ export class Replicas {
         ...(chain === undefined ? {} : { chain }),
         ...(low > 0 ? { low } : {}),
         ...(retires ? { acked } : {}),
-      });
+      };
+      this.#settled = { _id: await this.db.insert("admissions", inserted), ...inserted };
       await new Ancestry(this.db).file(root, this.writer, identity, this.claimed.low);
     } else this.#settled = this.owner.owe(this.row, held);
     if (retires) await this.scheduler.runAfter(0, RETIRE, { writer: hex, acked });
     await this.db.insert("receipts", { writer: hex, ...kept });
-    return Replicas.#receipted(kept, counter, this.handle(counter));
+    return Replicas.#receipted(kept, counter);
   }
 
   /**

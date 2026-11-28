@@ -185,6 +185,7 @@ class Model {
       answers.push({
         outcome: "merge",
         readyThrough: 0,
+        admission: null,
         rows: [],
         written: rendering
           ? record.pushed.fields.map(({ table, rowId }) => ({ table, rowId }))

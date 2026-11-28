@@ -942,7 +942,6 @@ impl RecordAnswer {
             &[
                 "outcome",
                 "readyThrough",
-                "handle",
                 "clock",
                 "stamp",
                 "effects",

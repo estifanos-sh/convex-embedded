@@ -157,7 +157,6 @@ export const DIGEST_DECLARATION = {
   },
   author: { path: "identity/author", hash: "sha256", about: "An author's id." },
   capability: { path: "identity/capability", hash: "hmac", about: "A capability's seal." },
-  handle: { path: "identity/handle", hash: "hmac", about: "A handle's seal." },
   span: {
     path: "sync/span",
     hash: "hmac",

@@ -19,6 +19,7 @@ import { Schema } from "../sequence/schema";
 import {
   type Batch,
   type BatchAnswer,
+  type HeldAdmission,
   type HeldAnswer,
   Envelopes,
   type Ran,
@@ -42,7 +43,7 @@ import type { Born, Collected, Delta, Snapshot, Tail } from "../../../../docs/sp
 import type { Verdicts } from "../../../../docs/spec/fields/merge.yaml";
 import type { Refused as Reclaimed } from "../../../../docs/spec/sync/reclaim.yaml";
 import type { Pushed } from "../../../../docs/spec/sync/reset.md";
-import type { Admitted, Run } from "../../../../docs/spec/mutations/replay.yaml";
+import type { Admitted, Held as HeldLaw, Run } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Carried } from "../../../../docs/spec/sync/push.yaml";
 import type { Partitioned } from "../../../../docs/spec/mutations/admission.yaml";
 import type {
@@ -111,6 +112,8 @@ export class Call {
   #reclaimed: number | undefined;
   /** {@link Admitted} */
   #through = -1;
+  /** {@link HeldLaw}: the replica's admission row as the call's last settle left it. */
+  #admission: HeldAdmission = null;
   #folds: Partial<Usage> = {};
   #hold: Partial<Usage> = {};
   #costliest = 0;
@@ -207,7 +210,7 @@ export class Call {
    */
   async #admit(): Promise<boolean> {
     const { request } = this;
-    const { bound, answers } = await this.#guarded.runMutation(
+    const { bound, answers, admission } = await this.#guarded.runMutation(
       this.installation.component.fields.admit,
       {
         replicaId: request.replicaId,
@@ -218,6 +221,8 @@ export class Call {
       },
     );
     if (!bound) return false;
+    this.#admission = admission;
+    this.#through = admission?.readyThrough ?? -1;
     for (const told of answers) {
       if (
         this.#answers.length > 0 &&
@@ -227,9 +232,12 @@ export class Call {
         break;
       }
       this.#answer({ ...told, rows: [] });
-      if (told.handle === undefined)
+      if (
+        told.outcome === "out-of-order" ||
+        told.outcome === "acked" ||
+        told.outcome === "reclaimed"
+      )
         this.#reclaimed = Math.max(this.#reclaimed ?? told.readyThrough, told.readyThrough);
-      else this.#through = Math.max(this.#through, told.readyThrough);
     }
     return true;
   }
@@ -365,6 +373,7 @@ export class Call {
                 unmetered: this.#unmetered,
                 ...(at === 0 ? {} : { room }),
                 ...(preparing === undefined ? {} : { heads: [...preparing.held] }),
+                admission: this.#admission,
               },
             },
           },
@@ -489,6 +498,7 @@ export class Call {
       tails: tailed(),
       chain: carrying(),
       records: [],
+      admission: this.#admission,
     };
     const sizes = new Map([
       ...run.rows.map(
@@ -692,7 +702,7 @@ export class Call {
     const { request } = this;
     const raw = recordOf(pushed.args) ?? {};
     const args = lookup ? await this.#lineages.bind(raw) : raw;
-    const { admitted, ...refused } = await this.#guarded.runMutation(
+    const { admitted, admission, ...refused } = await this.#guarded.runMutation(
       this.installation.component.fields.refuse,
       {
         writer: this.#writer,
@@ -713,8 +723,10 @@ export class Call {
         epoch: request.epoch,
         gone,
         ...(held === undefined ? {} : { held: [...held] }),
+        admission: this.#admission,
       },
     );
+    this.#admission = admission;
     this.#answer({ ...refused, rows: [] });
     if (admitted) return;
     this.#through = Math.max(this.#through, refused.readyThrough);
@@ -766,8 +778,10 @@ export class Call {
       numbers: _numbers,
       unmetered: _unmetered,
       contexts: _contexts,
+      admission,
       ...replied
     } = replayed;
+    this.#admission = admission;
     const named = Call.#refs(await this.#lineages.bindFields(pushed.fields));
     for (const row of wrote) this.#written.set(`${row.table}\u0000${row.rowId}`, row);
     for (const { field, tail } of read) {

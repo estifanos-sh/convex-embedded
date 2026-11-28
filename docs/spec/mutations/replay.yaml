@@ -53,6 +53,16 @@ Admitted:
   from: [Alone, mutations/admission.Verdict, principles.Cost]
   checked: [edited]
 
+Held:
+  rule: >-
+    A push call reads its replica's admission row once, in its admit, and holds it: each settle of
+    the call, a replay's or a refusal's, is handed the row as the call holds it and answers the row
+    as it leaves it, so no settle reads it again, and the call answers a record whose counter the
+    row's cursor passed from its receipt without running its handler. Only the call's own settles
+    write the row in its transaction, and a settle rolled back with its run leaves the call holding
+    the row as it was, so the row held is the row stored.
+  from: [Admitted, principles.Cost]
+
 Calls:
   rule: >-
     A write crosses from the application into the component as few times as Convex lets it. A hosted

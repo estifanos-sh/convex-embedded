@@ -19,6 +19,7 @@ import { internal } from "./_generated/api";
 import { Pass } from "./pass";
 import { Stamp } from "./stamp";
 import {
+  admissionValidator,
   admittedValidator,
   answerValidator,
   cursorValidator,
@@ -91,7 +92,7 @@ import type {
 import type { Capability } from "../../../../docs/spec/fields/disclosure.yaml";
 import type { Tail as TailLaw } from "../../../../docs/spec/fields/feeds.yaml";
 import type { Carried, Unhosted } from "../../../../docs/spec/fields/lineage.yaml";
-import type { Admitted, Calls, Runs } from "../../../../docs/spec/mutations/replay.yaml";
+import type { Admitted, Calls, Held, Runs } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Admission, Asked } from "../../../../docs/spec/mutations/admission.yaml";
 import type { Replay, Room } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 
@@ -519,15 +520,21 @@ const loggedAnswerValidator = () =>
     ),
     tails: v.array(v.object({ field: v.string(), tail: tailValidator() })),
     born: v.array(v.string()),
+    admission: admissionValidator(),
   });
 
 const logged = async (
   ctx: MutationCtx,
   args: Infer<ReturnType<typeof pushedValidator>>,
   tails: Map<string, Tail>,
-  { replicas, from, insertions }: { replicas: Replicas; from: number; insertions: Insertions },
+  {
+    replicas,
+    admissions,
+    insertions,
+  }: { replicas: Replicas; admissions: Admissions; insertions: Insertions },
   spent: Spent,
 ): Promise<Infer<ReturnType<typeof loggedAnswerValidator>>> => {
+  const from = admissions.from;
   const counter = args.envelope.mutationId;
   if (replicas.answer() !== undefined) throw Replicas.unadmitted(counter);
   const dot = counter + 1;
@@ -566,7 +573,6 @@ const logged = async (
     tails.set(field, held);
     return held;
   };
-  const capabilities = new Capabilities(replicas.secret);
   const admitted = (at: number): Row => {
     const bytes = args.rows[at];
     if (bytes === undefined)
@@ -591,8 +597,9 @@ const logged = async (
     upTo: bigint | undefined,
   ): Promise<void> => {
     committed.push({ field, row: Bytes.buffer(row.encode()) });
-    if (upTo === undefined || capabilities.refusal(args.identity, field, upTo, cap) !== undefined)
-      return;
+    if (upTo === undefined) return;
+    const capabilities = await admissions.capabilities();
+    if (capabilities.refusal(args.identity, field, upTo, cap) !== undefined) return;
     const state = View.decode(
       await ctx.runQuery(internal.fields.state, { field }, { useStaleSnapshot: true }),
     );
@@ -633,6 +640,7 @@ const logged = async (
         message: "a record's write names neither a row nor a value",
       });
     else if (refused === true) {
+      const capabilities = await admissions.capabilities();
       const disclosed = capabilities.refusal(args.identity, named.field, upTo, cap) === undefined;
       const row = await closed(at, named.field);
       await writing.refuse(named, row, args.seq, disclosed, tailed(named.field));
@@ -679,14 +687,16 @@ const logged = async (
     rendered,
     tails: [...tails].map(([field, tail]) => ({ field, tail: tail.fresh() })),
     born: [...writing.born],
+    admission: replicas.admission,
   };
 };
 
 /**
- * {@link Admission}, {@link Asked}, {@link Replay}: a push call's first component call, before any
- * record's handler runs: the state's epoch and stamp, the secret, the replica's admission row and
- * its bind, read once, and the answers the call asked for again. Every settle of the call after it
- * ({@link push}, {@link refuse}) stands on what it checked in the same transaction.
+ * {@link Admission}, {@link Asked}, {@link Replay}, {@link Held}: a push call's first component
+ * call, before any record's handler runs: the state's epoch and stamp, the replica's admission row
+ * and its bind, read once, the answers the call asked for again, and the admission row, which the
+ * call holds. Every settle of the call after it ({@link push}, {@link refuse}) stands on what it
+ * checked in the same transaction and is handed the row.
  */
 export const admit = mutation({
   get args() {
@@ -699,7 +709,11 @@ export const admit = mutation({
     };
   },
   get returns() {
-    return v.object({ bound: v.boolean(), answers: v.array(answerValidator()) });
+    return v.object({
+      bound: v.boolean(),
+      answers: v.array(answerValidator()),
+      admission: admissionValidator(),
+    });
   },
   handler: async (ctx, args) => await Replicas.admit(ctx, args),
 });
@@ -723,21 +737,22 @@ export const refuse = mutation({
       epoch: epochValidator(),
       gone: v.array(droppedValidator()),
       held: v.optional(v.array(heldAnswerValidator())),
+      admission: admissionValidator(),
     };
   },
   get returns() {
     return admittedValidator();
   },
-  handler: async (ctx, { gone, held, ...args }) => {
+  handler: async (ctx, { gone, held, admission, ...args }) => {
     await new Collect(ctx).start(new Pass(ctx), gone);
-    const admissions = new Admissions(ctx);
+    const admissions = new Admissions(ctx, admission);
     const replicas = await admissions.next(args);
     const answered = replicas.answer();
-    if (answered !== undefined) return { ...answered, admitted: false };
+    if (answered !== undefined) return { ...answered, admitted: false, admission };
     const outcome = args.error.code === "EMBEDDED_REJECTED" ? "rejected" : "limitExceeded";
     const settled = await replicas.settle(outcome, undefined, args.error, [], held);
     await admissions.close();
-    return { ...settled, admitted: true };
+    return { ...settled, admitted: true, admission: admissions.admission };
   },
 });
 
@@ -748,6 +763,7 @@ export const push = mutation({
       records: v.array(pushedValidator()),
       tails: tailsValidator(),
       marked: v.optional(v.boolean()),
+      admission: admissionValidator(),
     };
   },
   get returns() {
@@ -756,20 +772,18 @@ export const push = mutation({
       spent: v.optional(v.record(v.string(), v.number())),
     });
   },
-  handler: async (ctx, { records, tails: handed, marked }) => {
+  handler: async (ctx, { records, tails: handed, marked, admission }) => {
     const out: Infer<ReturnType<typeof loggedAnswerValidator>>[] = [];
     const spent = new Spent(marked === true);
     const snapshot = ctx.meta.getSnapshotTs();
     const tails = await Writing.handed(ctx.db, snapshot, handed);
-    const admissions = new Admissions(ctx);
+    const admissions = new Admissions(ctx, admission);
     const insertions = new Insertions(ctx.db);
     for (const record of records) {
       const admitting = spent.now();
       const replicas = await admissions.next(record);
       spent.add("admission", admitting);
-      out.push(
-        await logged(ctx, record, tails, { replicas, from: admissions.from, insertions }, spent),
-      );
+      out.push(await logged(ctx, record, tails, { replicas, admissions, insertions }, spent));
     }
     const closing = spent.now();
     await admissions.close();

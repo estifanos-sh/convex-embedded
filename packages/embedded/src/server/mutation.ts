@@ -574,7 +574,12 @@ export class Mutation {
     if (prepared?.defers === true && !rendering) return { deferred, ...(await left()) };
     const logged =
       log === undefined
-        ? (await ctx.runMutation(component.fields.push, Mutation.pushing([args]))).records[0]
+        ? (
+            await ctx.runMutation(component.fields.push, {
+              ...Mutation.pushing([args]),
+              admission: replay.admission,
+            })
+          ).records[0]
         : (await log(args)).logged;
     if (logged === undefined)
       throw hostedError("EMBEDDED_INVARIANT", "a field push answered no record");

@@ -81,9 +81,10 @@ export class Meter {
 
   /**
    * {@link Replay}: what a push reads after a replay to settle the record refused, a call of the
-   * component's module its admit loaded at the call's start, so it starts free ({@link Guarded}):
-   * the rows it reads. A refused replay's writes roll back and its reads stay counted, so only reads
-   * are reserved.
+   * component's module its admit loaded at the call's start, so it starts free ({@link Guarded}),
+   * on the admission row the call holds: a new replica's last ancestry row, or a resent record's
+   * receipt. A refused replay's writes roll back and its reads stay counted, so only reads are
+   * reserved.
    */
   static readonly SETTLE: Partial<Usage> = {
     documentsRead: LIMITS.settleDocumentsRead,

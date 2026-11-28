@@ -6,10 +6,10 @@ import type { Capability } from "../../../../../docs/spec/fields/disclosure.yaml
 import type { Sealed } from "../../../../../docs/spec/sync/pages.yaml";
 
 /**
- * The component's secret, which keys every seal it hands out (capabilities, handles, base
- * tokens, span bounds): the one `keys` row. The component's first stamp makes it, as does the
- * first mutation that settles a record or starts a field, so every field, receipt and seal finds
- * it, and a read before any finds none and seals nothing.
+ * The component's secret, which keys every seal it hands out (capabilities, base tokens, span
+ * bounds): the one `keys` row. The component's first stamp makes it, as does the first mutation
+ * that starts a field, so every field and seal finds it, and a read before any finds none and
+ * seals nothing.
  */
 export class Secret {
   /** Bytes of the deployment's secret. */

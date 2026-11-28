@@ -1,7 +1,12 @@
 import { type Infer, v } from "convex/values";
 
 import { Hex } from "../lib/digest";
-import { answerValidator, epochValidator, errorValidator } from "../component/sequenced/answers";
+import {
+  admissionRowValidator,
+  answerValidator,
+  epochValidator,
+  errorValidator,
+} from "../component/sequenced/answers";
 import type { Envelope } from "../component/sequenced/claim";
 import { readValidator } from "../component/meter";
 import { changeValidator } from "../component/model";
@@ -13,7 +18,7 @@ import { carriedValidator } from "../component/carried";
 import { pairValidator, versionValidator } from "../component/chunked/version";
 import type { Replayed as Files } from "../../../../docs/spec/files/storage.yaml";
 import type { Carried as CarriedLaw, Claim } from "../../../../docs/spec/mutations/admission.yaml";
-import type { Run, Runs } from "../../../../docs/spec/mutations/replay.yaml";
+import type { Held, Run, Runs } from "../../../../docs/spec/mutations/replay.yaml";
 import type {
   Answered,
   Carried,
@@ -248,12 +253,21 @@ const leftValidator = () => ({
   unmetered: readValidator(),
 });
 
+/**
+ * {@link Held}: the replica's admission row as a push call holds it and hands it to each settle,
+ * the component's id of it a string here.
+ */
+const heldValidator = () =>
+  v.union(v.null(), v.object({ ...admissionRowValidator().fields, _id: v.string() }));
+export type HeldAdmission = Infer<ReturnType<typeof heldValidator>>;
+
 const replayedValidator = () =>
   v.object({
     ...recordAnswerValidator().fields,
     ...leftValidator(),
     heads: v.optional(v.array(wroteValidator())),
     contexts: v.number(),
+    admission: heldValidator(),
   });
 export type Replayed = Infer<ReturnType<typeof replayedValidator>>;
 
@@ -346,6 +360,7 @@ export const replayValidator = () =>
     heads: v.optional(v.array(headValidator())),
     /** {@link CarriedLaw}: the record was pushed by another device than its author's. */
     carried: v.optional(v.literal(true)),
+    admission: heldValidator(),
   });
 export type Replay = Infer<ReturnType<typeof replayValidator>>;
 

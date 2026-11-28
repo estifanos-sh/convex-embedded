@@ -184,7 +184,6 @@ export default defineSchema({
     ts: v.optional(v.commitTs()),
   })
     .index("by_root", ["root"])
-    .index("by_hex", ["hex"])
     .index("by_identity", ["identity", "ts"]),
   /**
    * Each writer's admission: its cursor, its clock, the counter its device last acknowledged,

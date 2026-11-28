@@ -490,33 +490,36 @@ impl Meter {
     /// Holds the run to its record's replay from here on, starting with what the push spends and
     /// holds back for the record past its handler, each term the deployment's own
     /// (docs/spec/runtime/limits/transactions.yaml, Replay): the call's admit, its first component
-    /// call, before any handler, which loads the component and reads the replica's admission, and
-    /// stamps the state only while the device's pushes name no epoch; the load of the record's own
-    /// call; the replay's settle and what settling the record refused reads, calls of the module the
-    /// admit loaded, so neither holds a call's load; the stamp's writes, and a new replica's
-    /// ancestry only while no record of it was answered; then the binding of `args`. No call's load
-    /// is held to the end: each call checks it as it starts ([`Self::called`]).
+    /// call, before any handler, which loads the component and reads the stamp's row and the
+    /// replica's admission, and stamps the state only while the device's pushes name no epoch; the
+    /// load of the record's own call; the replay's settle and what settling the record refused
+    /// reads, calls of the module the admit loaded on the admission row the call holds
+    /// (docs/spec/mutations/replay.yaml, Held), so neither loads nor reads that row; while no
+    /// record of the replica was answered, its root's last ancestry row, which its bind and each
+    /// of the two settles read, and its ancestry's write; the stamp's writes; then the binding of
+    /// `args`. No call's load is held to the end: each call checks it as it starts
+    /// ([`Self::called`]).
     pub(crate) fn replays(&mut self, args: &Value, held: Held) -> Result<(), StorageError> {
         self.replay = Some(Replay::default());
         self.runs = vec![FxHashSet::default()];
         let stamped = usize::from(!held.epoch);
         let ancestry = usize::from(!held.answered);
+        let filed = 3 * ancestry;
         for (metric, reserved) in [
             (
                 Metric::DocumentsRead,
-                Limits::REPLAY_DOCUMENTS_READ + Limits::SETTLE_DOCUMENTS_READ,
+                Limits::REPLAY_DOCUMENTS_READ + filed * Limits::SETTLE_DOCUMENTS_READ,
             ),
             (
                 Metric::BytesRead,
-                Limits::REPLAY_BYTES_READ + Limits::SETTLE_BYTES_READ,
+                Limits::REPLAY_BYTES_READ + filed * Limits::SETTLE_BYTES_READ,
             ),
             (
                 Metric::DatabaseQueries,
                 Limits::START_INDEX_RANGES
                     + stamped * Limits::STAMP_INDEX_RANGES
                     + Limits::LOAD_INDEX_RANGES
-                    + Limits::REPLAY_INDEX_RANGES
-                    + Limits::SETTLE_INDEX_RANGES,
+                    + filed * Limits::SETTLE_INDEX_RANGES,
             ),
             (
                 Metric::DocumentsWritten,
@@ -776,16 +779,23 @@ impl Meter {
             replay.placed += 1;
             let fields = replay.placed;
             let born = Limits::BORN_INDEX_RANGES + containers * Limits::BORN_CONTAINER_INDEX_RANGES;
+            // The record's first field reads besides the secret its settle checks a capability
+            // against, one component row.
+            let first = usize::from(fields == 1);
             self.predict(&[
-                (Metric::DocumentsRead, Limits::FIELD_DOCUMENTS_READ + row),
+                (
+                    Metric::DocumentsRead,
+                    Limits::FIELD_DOCUMENTS_READ + row + first,
+                ),
                 (
                     Metric::BytesRead,
-                    Limits::FIELD_BYTES_READ + row * Limits::DOCUMENT_BYTES,
+                    Limits::FIELD_BYTES_READ
+                        + row * Limits::DOCUMENT_BYTES
+                        + first * Limits::COMPONENT_ROW_BYTES,
                 ),
                 (
                     Metric::DatabaseQueries,
-                    usize::from(fields == 1)
-                        * (Limits::FOLD_INDEX_RANGES + Limits::STALE_INDEX_RANGES)
+                    first * (Limits::FOLD_INDEX_RANGES + Limits::STALE_INDEX_RANGES + 1)
                         + row
                         + born
                         + Limits::VIEW_INDEX_RANGES
@@ -793,10 +803,10 @@ impl Meter {
                 ),
                 (Metric::DocumentsWritten, Limits::FIELD_DOCUMENTS_WRITTEN),
                 (Metric::BytesWritten, Limits::FIELD_BYTES_WRITTEN),
-                (Metric::FunctionsScheduled, usize::from(fields == 1)),
+                (Metric::FunctionsScheduled, first),
                 (
                     Metric::ScheduledFunctionArgsBytes,
-                    usize::from(fields == 1) * Limits::STEP_ARGUMENT_BYTES,
+                    first * Limits::STEP_ARGUMENT_BYTES,
                 ),
             ])?;
         }
