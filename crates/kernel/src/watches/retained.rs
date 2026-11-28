@@ -16,7 +16,7 @@ use storage::{
 use value::{Object, Tag, Value, Writer};
 
 use crate::handlers::rows;
-use crate::handlers::tracker::{Copied, ReadDocs};
+use crate::handlers::tracker::{Copied, Docs};
 
 /// The local row a hosted id names, and whether the device deleted it.
 #[derive(Clone)]
@@ -357,11 +357,11 @@ impl Edits {
     pub(super) fn read(
         &mut self,
         store: &EmbeddedStore,
-        docs: &[ReadDocs],
+        docs: &Docs,
     ) -> Result<(Hold, bool), StorageError> {
         let (mut held, mut archived) = (Hold::Free, false);
-        'reads: for read in docs {
-            for id in &read.ids {
+        'reads: for ids in docs.values() {
+            for id in ids {
                 match self.held(store, id, false)? {
                     Hold::Edit => {
                         held = Hold::Edit;

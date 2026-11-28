@@ -19,7 +19,7 @@ use super::meter::{End, Interval};
 #[derive(Clone, PartialEq)]
 pub(crate) struct ReadSet {
     pub(crate) whole: Vec<String>,
-    pub(crate) docs: Vec<ReadDocs>,
+    pub(crate) docs: Docs,
     pub(crate) disclosed: Vec<ReadFields>,
     pub(crate) points: Vec<ReadPoint>,
     pub(crate) windows: Vec<ReadWindow>,
@@ -31,7 +31,7 @@ impl ReadSet {
     pub(crate) const fn empty() -> Self {
         Self {
             whole: Vec::new(),
-            docs: Vec::new(),
+            docs: BTreeMap::new(),
             disclosed: Vec::new(),
             points: Vec::new(),
             windows: Vec::new(),
@@ -43,39 +43,25 @@ impl ReadSet {
     /// Whether it reads any of `tables`, by id, by point or by range.
     pub(crate) fn reaches(&self, tables: &BTreeSet<String>) -> bool {
         self.whole.iter().any(|table| tables.contains(table))
-            || self.docs.iter().any(|read| tables.contains(&read.table))
+            || self.docs.keys().any(|table| tables.contains(table))
             || self.points.iter().any(|read| tables.contains(&read.table))
             || self.windows.iter().any(|read| tables.contains(&read.table))
     }
 
     pub(crate) fn join(&mut self, copied: Copied) {
-        let mut tables: BTreeMap<String, Vec<Arc<str>>> = BTreeMap::new();
         for ((table, id), fields) in copied.rows {
-            tables
-                .entry(table.clone())
-                .or_default()
-                .push(Arc::clone(&id));
+            if let Some(ids) = self.docs.get_mut(&table) {
+                ids.insert(Arc::clone(&id));
+            } else {
+                self.docs
+                    .insert(table.clone(), BTreeSet::from([Arc::clone(&id)]));
+            }
             if !fields.is_empty() {
                 self.shown.push(ReadShown {
                     table,
                     id,
                     fields: fields.into_iter().collect(),
                 });
-            }
-        }
-        for (table, ids) in tables {
-            match self
-                .docs
-                .binary_search_by(|read| read.table.as_str().cmp(&table))
-            {
-                Ok(at) => {
-                    if let Some(read) = self.docs.get_mut(at) {
-                        read.ids.extend(ids);
-                        read.ids.sort_unstable();
-                        read.ids.dedup();
-                    }
-                }
-                Err(at) => self.docs.insert(at, ReadDocs { table, ids }),
             }
         }
     }
@@ -122,12 +108,9 @@ pub(crate) struct ReadMatch {
     pub(crate) bounds: Vec<binding::Bound>,
 }
 
-/// The rows read by id, in order: the watches' readers index holds the same ids.
-#[derive(Clone, PartialEq)]
-pub(crate) struct ReadDocs {
-    pub(crate) table: String,
-    pub(crate) ids: Vec<Arc<str>>,
-}
+/// The rows read by id, by table, each id once: the watches' readers index holds the same ids,
+/// and the evaluation's set is the read set's, never copied into another form.
+pub(crate) type Docs = BTreeMap<String, BTreeSet<Arc<str>>>;
 
 #[derive(Clone, PartialEq)]
 pub(crate) struct ReadFields {
@@ -262,7 +245,7 @@ pub(crate) struct Match {
 )]
 pub(crate) struct Tracker {
     whole: BTreeSet<String>,
-    docs: BTreeMap<String, BTreeSet<Arc<str>>>,
+    docs: Docs,
     points: Vec<(String, String, ColValue, Match)>,
     windows: Vec<(String, String, Vec<String>, Interval, Match)>,
     disclosed: BTreeMap<String, BTreeSet<String>>,
@@ -284,7 +267,7 @@ impl Tracker {
     }
 
     /// The rows read by id, by table, taken: a mutation's commit names them to its frame.
-    pub(crate) fn rows(&mut self) -> BTreeMap<String, BTreeSet<Arc<str>>> {
+    pub(crate) fn rows(&mut self) -> Docs {
         std::mem::take(&mut self.docs)
     }
 
@@ -389,14 +372,7 @@ impl Tracker {
         }
         let set = ReadSet {
             whole: whole.into_iter().collect(),
-            docs: self
-                .docs
-                .into_iter()
-                .map(|(table, ids)| ReadDocs {
-                    table,
-                    ids: ids.into_iter().collect(),
-                })
-                .collect(),
+            docs: self.docs,
             disclosed: self
                 .disclosed
                 .into_iter()

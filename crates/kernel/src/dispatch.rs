@@ -141,8 +141,15 @@ impl Core {
         {
             return self.hosted_mutation(call, request);
         }
-        let mut advanced =
-            self.start_call(now, call, &request, identity, partition, Pins::default());
+        let mut advanced = self.start_call(
+            now,
+            call,
+            &request,
+            identity,
+            partition,
+            Pins::default(),
+            None,
+        );
         if request.kind == CallKind::Mutation && self.waits() {
             let ran = advanced
                 .settled
@@ -332,6 +339,10 @@ impl Core {
     }
 
     /// Starts `request` as call `call` in the engine; an answer that cannot run it is its own.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "a call's request, the grant it runs under, and the arguments its watch decoded"
+    )]
     fn start_call(
         &mut self,
         now: Time,
@@ -340,6 +351,7 @@ impl Core {
         identity: Option<Value>,
         partition: String,
         pins: Pins,
+        given: Option<Value>,
     ) -> Advanced {
         let Some(handlers) = self.handlers.as_mut() else {
             return unready(call);
@@ -373,6 +385,7 @@ impl Core {
                 args: &request.args,
                 options,
             },
+            given,
         )
     }
 
@@ -509,8 +522,15 @@ impl Core {
             let outcome = if self.calls.serves(&due.request.stand) {
                 let identity = self.calls.identity();
                 let partition = self.calls.partition().to_owned();
-                let mut advanced =
-                    self.start_call(now, WATCH, &due.request, identity, partition, due.pins);
+                let mut advanced = self.start_call(
+                    now,
+                    WATCH,
+                    &due.request,
+                    identity,
+                    partition,
+                    due.pins,
+                    due.args,
+                );
                 advanced.settled.pop().map(|settled| {
                     let Ran {
                         done, reads, value, ..
@@ -585,7 +605,15 @@ impl Core {
         };
         let identity = self.calls.identity();
         self.running_job = Some((job_id, kind));
-        let advanced = self.start_call(now, JOB, &request, identity, partition, Pins::default());
+        let advanced = self.start_call(
+            now,
+            JOB,
+            &request,
+            identity,
+            partition,
+            Pins::default(),
+            None,
+        );
         self.absorb(now, advanced);
     }
 

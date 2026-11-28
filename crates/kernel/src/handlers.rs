@@ -800,14 +800,18 @@ impl Handlers {
         replicated: bool,
         declared: &Declared,
         call: &Call<'_>,
+        given: Option<Value>,
     ) -> Result<(Value, Vec<u8>), Refused> {
         let store = cx.store;
-        let mut args = Value::decode(call.args).map_err(|_| {
-            fault(
-                "EMBEDDED_INVALID_ARGUMENT",
-                "The arguments to a Convex function must be an object.",
-            )
-        })?;
+        let mut args = match given {
+            Some(args) => args,
+            None => Value::decode(call.args).map_err(|_| {
+                fault(
+                    "EMBEDDED_INVALID_ARGUMENT",
+                    "The arguments to a Convex function must be an object.",
+                )
+            })?,
+        };
         if !matches!(args, Value::Object(_)) {
             return Err(fault(
                 "EMBEDDED_INVALID_ARGUMENT",
@@ -880,13 +884,20 @@ impl Handlers {
     }
 
     /// Starts a call. A query or a mutation answers at once; an action answers once it ends,
-    /// and until then names what it awaits.
-    pub(crate) fn call(&mut self, cx: &mut Context<'_>, id: u32, call: &Call<'_>) -> Advanced {
+    /// and until then names what it awaits. `given` is its arguments already decoded, which the
+    /// run takes rather than decoding them again.
+    pub(crate) fn call(
+        &mut self,
+        cx: &mut Context<'_>,
+        id: u32,
+        call: &Call<'_>,
+        given: Option<Value>,
+    ) -> Advanced {
         let mut out = Advanced::default();
         if call.kind == Kind::Action {
             self.start_action(cx, id, call, &mut out);
         } else {
-            let ran = self.sync(cx, call);
+            let ran = self.sync(cx, call, given);
             out.settled.push(Settled { call: id, ran });
         }
         out
@@ -897,7 +908,7 @@ impl Handlers {
         clippy::unused_result_ok,
         reason = "the run failed with its own error, which the call is answered with"
     )]
-    fn sync(&mut self, cx: &mut Context<'_>, call: &Call<'_>) -> Ran {
+    fn sync(&mut self, cx: &mut Context<'_>, call: &Call<'_>, given: Option<Value>) -> Ran {
         let name = canonical(call.name).to_owned();
         let Some(function) = self.registry.get(&name) else {
             return Ran::failed(missing(&name));
@@ -911,7 +922,7 @@ impl Handlers {
             Err(error) => return Ran::failed(typed(error)),
         };
         let replicated = placement != Placement::Local;
-        let (args, bytes) = match Self::arguments(cx, true, replicated, declared, call) {
+        let (args, bytes) = match Self::arguments(cx, true, replicated, declared, call, given) {
             Ok(args) => args,
             Err(refused) => {
                 return Ran {
@@ -1508,7 +1519,7 @@ impl Handlers {
                 })
                 .and_then(|()| self.registry.declared(function).map_err(typed))
                 .and_then(|declared| {
-                    Self::arguments(cx, false, false, declared, call)
+                    Self::arguments(cx, false, false, declared, call, None)
                         .map_err(|refused| refused.fault)
                 })
                 .map(|args| (args, function.placement)),
@@ -1843,7 +1854,7 @@ impl Handlers {
             )
             .into());
         }
-        let mut ran = self.sync(cx, &call);
+        let mut ran = self.sync(cx, &call, None);
         if let Some(commit) = ran.commit.take() {
             out.commits.push(commit);
         }

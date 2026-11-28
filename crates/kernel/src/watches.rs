@@ -34,6 +34,8 @@ struct Watched {
     /// The token provider whose identity the watch reads as; zero for the store's own.
     provider: u32,
     request: CallRequest,
+    /// The arguments the watch decoded when it opened, which its first run takes.
+    args: Option<Value>,
     run: u32,
     reads: ReadSet,
     view: View,
@@ -92,6 +94,7 @@ pub(crate) struct Due {
     pub(crate) watch: Watch,
     pub(crate) run: u32,
     pub(crate) request: CallRequest,
+    pub(crate) args: Option<Value>,
     pub(crate) pins: Pins,
 }
 
@@ -135,15 +138,17 @@ impl Watches {
         if self.watched.contains_key(&watch) {
             return;
         }
-        let args = Value::decode(&request.args).unwrap_or(Value::Null);
+        let args = Value::decode(&request.args).ok();
+        let view = View::new(args.as_ref().unwrap_or(&Value::Null), hosted);
         self.watched.insert(
             watch,
             Box::new(Watched {
                 provider,
                 request,
+                args,
                 run: 0,
                 reads: ReadSet::empty(),
-                view: View::new(&args, hosted),
+                view,
                 kept: None,
             }),
         );
@@ -283,6 +288,7 @@ impl Watches {
             watch,
             run: entry.run,
             request: entry.request.clone(),
+            args: entry.args.take(),
             pins,
         })
     }

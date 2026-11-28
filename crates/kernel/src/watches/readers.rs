@@ -117,12 +117,18 @@ type Scans = BTreeMap<Vec<u8>, BTreeMap<Reader, Vec<Matcher>>>;
 
 #[derive(Default)]
 pub(crate) struct Readers {
-    tables: ByTable<Filers>,
+    /// The number of each table a reader read, given when first read and kept: `tables` and
+    /// `rows` hold a table's readers at its number, so filing a read never allocates its name
+    /// again, and the numbers count the tables the application reads, never its rows or readers.
+    numbers: ByTable<usize>,
+    tables: Vec<Filers>,
+    /// The tables a refile's old and new reads name, a buffer every refile reuses.
+    marks: Vec<(usize, bool)>,
     whole: ByTable<Filers>,
     /// The readers of each table read wholesale by each collaborative field they disclosed of it:
     /// a change to some of a row's collaborative fields moves no key, so only these see it.
     whole_fields: ByTable<ByTable<Filers>>,
-    rows: ByTable<ByRow<Filers>>,
+    rows: Vec<ByRow<Filers>>,
     /// The readers of each row by each collaborative field they disclosed of its table.
     fields: ByTable<ByRow<ByField>>,
     points: ByTable<ByTable<Scans>>,
@@ -143,9 +149,9 @@ impl Readers {
             self.enter_table(reader, table);
         }
         self.add_whole(reader, reads);
-        for read in &reads.docs {
-            let named = named(reads, &read.table);
-            self.add_rows(reader, &read.table, &read.ids, &named);
+        for (table, ids) in &reads.docs {
+            let named = named(reads, table);
+            self.add_rows(reader, table, ids.iter(), &named);
         }
         self.add_points(reader, reads);
         self.add_windows(reader, reads);
@@ -159,12 +165,12 @@ impl Readers {
 
     fn delete_read(&mut self, reader: Reader, reads: &ReadSet) {
         for table in tables(reads) {
-            leave(&mut self.tables, table, reader);
+            self.leave_table(reader, table);
         }
         self.delete_whole(reader, reads);
-        for read in &reads.docs {
-            let named = named(reads, &read.table);
-            self.delete_rows(reader, &read.table, &read.ids, &named);
+        for (table, ids) in &reads.docs {
+            let named = named(reads, table);
+            self.delete_rows(reader, table, ids.iter(), &named);
         }
         self.delete_points(reader, reads);
         self.delete_windows(reader, reads);
@@ -184,14 +190,7 @@ impl Readers {
             }
             return;
         }
-        let before: BTreeSet<&str> = tables(old).collect();
-        let after: BTreeSet<&str> = tables(new).collect();
-        for table in before.difference(&after) {
-            leave(&mut self.tables, table, reader);
-        }
-        for table in after.difference(&before) {
-            self.enter_table(reader, table);
-        }
+        self.refile_tables(reader, old, new);
         if old.whole != new.whole {
             self.delete_whole(reader, old);
             self.add_whole(reader, new);
@@ -203,30 +202,29 @@ impl Readers {
                 (None, None) => break,
                 (Some(_), None) => Ordering::Less,
                 (None, Some(_)) => Ordering::Greater,
-                (Some(left), Some(right)) => left.table.cmp(&right.table),
+                (Some(left), Some(right)) => left.0.cmp(right.0),
             };
             match order {
                 Ordering::Less => {
-                    if let Some(read) = olds.next() {
-                        let named = named(old, &read.table);
-                        self.delete_rows(reader, &read.table, &read.ids, &named);
+                    if let Some((table, ids)) = olds.next() {
+                        let named = named(old, table);
+                        self.delete_rows(reader, table, ids.iter(), &named);
                     }
                 }
                 Ordering::Greater => {
-                    if let Some(read) = news.next() {
-                        let named = named(new, &read.table);
-                        self.add_rows(reader, &read.table, &read.ids, &named);
+                    if let Some((table, ids)) = news.next() {
+                        let named = named(new, table);
+                        self.add_rows(reader, table, ids.iter(), &named);
                     }
                 }
                 Ordering::Equal => {
-                    let (Some(left), Some(right)) = (olds.next(), news.next()) else {
+                    let (Some((table, left)), Some((_, right))) = (olds.next(), news.next()) else {
                         break;
                     };
-                    if left.ids != right.ids {
-                        let named = named(new, &right.table);
-                        let (gone, came) = differ(&left.ids, &right.ids);
-                        self.delete_rows(reader, &left.table, &gone, &named);
-                        self.add_rows(reader, &right.table, &came, &named);
+                    if left != right {
+                        let named = named(new, table);
+                        self.delete_rows(reader, table, left.difference(right), &named);
+                        self.add_rows(reader, table, right.difference(left), &named);
                     }
                 }
             }
@@ -275,6 +273,29 @@ impl Readers {
             self.delete_shown(reader, &gone);
             self.add_shown(reader, &came);
         }
+    }
+
+    /// Moves `reader` from the tables `old` read to those `new` read, leaving only those `new`
+    /// does not read and entering only those `old` did not.
+    fn refile_tables(&mut self, reader: Reader, old: &ReadSet, new: &ReadSet) {
+        let mut marks = std::mem::take(&mut self.marks);
+        for (table, read) in tables(old)
+            .map(|table| (table, false))
+            .chain(tables(new).map(|table| (table, true)))
+        {
+            marks.push((self.number(table), read));
+        }
+        marks.sort_unstable();
+        marks.dedup();
+        for group in marks.chunk_by(|left, right| left.0 == right.0) {
+            match group {
+                [(number, false)] => self.leave_number(reader, *number),
+                [(number, true)] => self.enter_number(reader, *number),
+                _ => {}
+            }
+        }
+        marks.clear();
+        self.marks = marks;
     }
 
     #[cfg(feature = "counters")]
@@ -339,12 +360,53 @@ impl Readers {
         extend(into, self.unnamed.get(id));
     }
 
-    fn enter_table(&mut self, reader: Reader, table: &str) {
-        if let Some(readers) = self.tables.get_mut(table) {
-            readers.insert(reader);
-        } else {
-            self.tables.insert(table.to_owned(), Filers::one(reader));
+    /// The number of `table`, given it when first read.
+    fn number(&mut self, table: &str) -> usize {
+        if let Some(number) = self.numbers.get(table) {
+            return *number;
         }
+        let number = self.tables.len();
+        self.numbers.insert(table.to_owned(), number);
+        self.tables.push(Filers::default());
+        self.rows.push(ByRow::new());
+        number
+    }
+
+    fn enter_table(&mut self, reader: Reader, table: &str) {
+        let number = self.number(table);
+        self.enter_number(reader, number);
+    }
+
+    fn enter_number(&mut self, reader: Reader, number: usize) {
+        if let Some(readers) = self.tables.get_mut(number) {
+            readers.insert(reader);
+        }
+    }
+
+    fn leave_table(&mut self, reader: Reader, table: &str) {
+        if let Some(number) = self.numbers.get(table) {
+            self.leave_number(reader, *number);
+        }
+    }
+
+    fn leave_number(&mut self, reader: Reader, number: usize) {
+        if let Some(readers) = self.tables.get_mut(number) {
+            readers.remove(&reader);
+        }
+    }
+
+    /// The readers of anything in `table`.
+    fn table(&self, table: &str) -> Option<&Filers> {
+        self.numbers
+            .get(table)
+            .and_then(|number| self.tables.get(*number))
+    }
+
+    /// The readers of `table`'s rows by id.
+    fn rows_of(&self, table: &str) -> Option<&ByRow<Filers>> {
+        self.numbers
+            .get(table)
+            .and_then(|number| self.rows.get(*number))
     }
 
     fn add_whole(&mut self, reader: Reader, reads: &ReadSet) {
@@ -376,10 +438,18 @@ impl Readers {
         }
     }
 
-    fn add_rows(&mut self, reader: Reader, table: &str, ids: &[Arc<str>], named: &[&String]) {
-        let rows = self.rows.entry(table.to_owned()).or_default();
-        for id in ids {
-            rows.entry(Arc::clone(id)).or_default().insert(reader);
+    fn add_rows<'a>(
+        &mut self,
+        reader: Reader,
+        table: &str,
+        ids: impl Iterator<Item = &'a Arc<str>> + Clone,
+        named: &[&String],
+    ) {
+        let number = self.number(table);
+        if let Some(rows) = self.rows.get_mut(number) {
+            for id in ids.clone() {
+                rows.entry(Arc::clone(id)).or_default().insert(reader);
+            }
         }
         if named.is_empty() {
             return;
@@ -397,13 +467,18 @@ impl Readers {
         }
     }
 
-    fn delete_rows(&mut self, reader: Reader, table: &str, ids: &[Arc<str>], named: &[&String]) {
-        if let Some(rows) = self.rows.get_mut(table) {
-            for id in ids {
+    fn delete_rows<'a>(
+        &mut self,
+        reader: Reader,
+        table: &str,
+        ids: impl Iterator<Item = &'a Arc<str>> + Clone,
+        named: &[&String],
+    ) {
+        if let Some(number) = self.numbers.get(table)
+            && let Some(rows) = self.rows.get_mut(*number)
+        {
+            for id in ids.clone() {
                 leave(rows, id, reader);
-            }
-            if rows.is_empty() {
-                self.rows.remove(table);
             }
         }
         let Some(by_row) = self.fields.get_mut(table) else {
@@ -535,7 +610,7 @@ impl Readers {
     /// Adds to `into` every reader whose read set `change` hits.
     pub(crate) fn reach(&self, change: &WatchChange, into: &mut Set) {
         for table in &change.tables {
-            extend(into, self.tables.get(table));
+            extend(into, self.table(table));
         }
         let mut keyed: Vec<&str> = Vec::new();
         for row in &change.rows {
@@ -579,8 +654,7 @@ impl Readers {
             }
             extend(
                 into,
-                self.rows
-                    .get(table)
+                self.rows_of(table)
                     .and_then(|held| held.get(row.id.as_str())),
             );
             extend(into, self.unnamed.get(row.id.as_str()));
@@ -682,7 +756,7 @@ fn tables(reads: &ReadSet) -> impl Iterator<Item = &str> {
         .whole
         .iter()
         .map(String::as_str)
-        .chain(reads.docs.iter().map(|read| read.table.as_str()))
+        .chain(reads.docs.keys().map(String::as_str))
         .chain(reads.points.iter().map(|read| read.table.as_str()))
         .chain(reads.windows.iter().map(|read| read.table.as_str()))
 }
