@@ -10,7 +10,7 @@ use sequence::chunk::codec::Chunk;
 use sequence::chunk::fold::{self, Content, Doc as Read, Touch};
 use sequence::chunk::items::{Ids, Item, ItemId, Placed};
 use sequence::chunk::key::{Inc, Run};
-use sequence::chunk::keyed::Slots;
+use sequence::chunk::keyed::{Slot, Slots};
 use sequence::chunk::pages::Pages;
 use sequence::chunk::text::{Span, Text};
 use std::cmp::Ordering;
@@ -220,8 +220,8 @@ impl Containers {
         over: &[Docs],
         moved: [&FxHashSet<(usize, Read)>; 2],
         landing: &Landing<'_>,
-    ) -> Vec<(usize, Read)> {
-        let mut taken = Vec::new();
+    ) -> FxHashSet<(usize, Read)> {
+        let mut taken = FxHashSet::default();
         for at in 0..self.head.len() {
             let cut = was
                 .get(at)
@@ -586,35 +586,32 @@ impl Containers {
             rejoin(&mut cutting, held, name, value);
             true
         });
-        let mut cut: Vec<Slots> = Vec::new();
-        let mut rest = cutting.entries;
-        let parted = applied
-            && loop {
-                let Some(first) = rest.first() else {
+        let mut plan: Vec<(Inc, usize)> = Vec::new();
+        let rest = cutting.entries;
+        let parted = applied && {
+            let mut from = 0;
+            loop {
+                let Some(first) = rest.get(from) else {
                     break true;
                 };
                 let Ok(number) = heads.directory.find(&first.name) else {
                     break false;
                 };
-                let tail = match heads.directory.next(number) {
-                    Some(next) => {
-                        let at = rest.partition_point(|slot| *slot.name < *next.first);
-                        rest.split_off(at)
-                    }
-                    None => Pages::default(),
+                from = match heads.directory.next(number) {
+                    Some(next) => rest.partition_point(|slot| *slot.name < *next.first),
+                    None => rest.len(),
                 };
-                cut.push(Slots {
-                    number,
-                    entries: std::mem::replace(&mut rest, tail),
-                    marks: Vec::new(),
-                });
-            };
+                plan.push((number, from));
+            }
+        };
         if !parted {
             for slots in taken {
                 view.slots.insert(slots.number, slots);
             }
             return false;
         }
+        let mut cut: Vec<Slots> = Vec::with_capacity(plan.len());
+        parted_at(rest, &plan, 0, &mut cut);
         for slots in cut {
             view.slots.insert(slots.number, slots);
         }
@@ -1004,4 +1001,25 @@ fn ordered<'a>(
     held.into_iter()
         .flat_map(Slots::live)
         .filter_map(|slot| Some((&*slot.name, slot.value.as_ref()?)))
+}
+
+/// `rest`, whose first element is element `base` of the whole, cut into the documents `plan` ends
+/// at, halving so the pages are looked at once a level of the plan, not once a document.
+fn parted_at(rest: Pages<Slot>, plan: &[(Inc, usize)], base: usize, cut: &mut Vec<Slots>) {
+    match plan {
+        [] => {}
+        [(number, _)] => cut.push(Slots {
+            number: *number,
+            entries: rest,
+            marks: Vec::new(),
+        }),
+        _ => {
+            let (head, tail) = plan.split_at(plan.len() / 2);
+            let at = head.last().map_or_default(|(_, end)| end - base);
+            let mut left = rest;
+            let right = left.split_off(at);
+            parted_at(left, head, base, cut);
+            parted_at(right, tail, base + at, cut);
+        }
+    }
 }
