@@ -447,6 +447,7 @@ fn row(name: &str, writes: usize) -> Out<Value> {
     let (mut diff_bytes, mut write_bytes, mut fold_bytes, mut refold_bytes) =
         (0u64, 0u64, 0u64, 0u64);
     let (mut rekey_bytes, mut jump_bytes, mut lands) = (0u64, 0u64, 0usize);
+    let mut landed_bytes = 0usize;
     let (mut rebases, mut rebase_bytes, mut rebase_fold_bytes) = (0usize, 0u64, 0u64);
     let (mut laid_bytes, mut whole_bytes) = (0usize, 0usize);
     let mut flush = |field: &mut Containers, store: &EmbeddedStore| -> Out<()> {
@@ -524,6 +525,7 @@ fn row(name: &str, writes: usize) -> Out<Value> {
                 .collect();
             let rekeys = hosted.rekeys;
             let heads = hosted.fold(&records)?;
+            let carried = carried(&heads)?;
             field.jump(heads, Some(OWN)).map_err(held)?;
             for (counter, _) in &sent {
                 field.forget(Dot::own(*counter));
@@ -535,6 +537,7 @@ fn row(name: &str, writes: usize) -> Out<Value> {
                 rekey_bytes += refold.allocated;
             } else {
                 jump_bytes += refold.allocated;
+                landed_bytes += carried;
                 lands += 1;
             }
             jumps += 1;
@@ -596,6 +599,8 @@ fn row(name: &str, writes: usize) -> Out<Value> {
         "foldBytes/write": per(fold_bytes),
         "refoldBytes/write": per(refold_bytes),
         "landBytes/jump": ratio(usize::try_from(jump_bytes).unwrap_or(usize::MAX), lands),
+        "landedBytes/jump": ratio(landed_bytes, lands),
+        "landBytes/landedByte": ratio(usize::try_from(jump_bytes).unwrap_or(usize::MAX), landed_bytes),
         "refoldBytes/rekey": ratio(usize::try_from(rekey_bytes).unwrap_or(usize::MAX), hosted.rekeys),
         "rebaseBytes/call": ratio(usize::try_from(rebase_bytes).unwrap_or(usize::MAX), rebases),
         "rebaseFoldBytes/call": ratio(usize::try_from(rebase_fold_bytes).unwrap_or(usize::MAX), rebases),
@@ -607,6 +612,23 @@ fn row(name: &str, writes: usize) -> Out<Value> {
         "docsRead": stored.docs.len(),
         "residentBytes/write": ratio(usize::try_from(usage.live).unwrap_or(0), writes),
     }))
+}
+
+/// The encoded bytes of the documents `heads` carry: what a jump that lands them moved.
+fn carried(heads: &[(Vec<String>, Head)]) -> Out<usize> {
+    let mut bytes = 0;
+    for (_, head) in heads {
+        for chunk in &head.chunks {
+            bytes += chunk.encode().map_err(|error| error.to_string())?.len();
+        }
+        for ids in &head.ids {
+            bytes += ids.measured().map_err(|error| error.to_string())?;
+        }
+        for slots in &head.slots {
+            bytes += slots.encode().len();
+        }
+    }
+    Ok(bytes)
 }
 
 /// A text of kind `name` as its plain chars.
@@ -1599,8 +1621,10 @@ pub(super) fn run(red: &mut Vec<String>, only: Option<&str>) {
 
 /// A lone writer's rows of kind `name` at N and 10N: red where a count per write grows past 3x (the
 /// refold bytes counted on the writes, each jump's landing apart, a jump with no re-key's by the
-/// jump and one with a re-key's by the re-key, which [`rekeys`] bounds), a reopen reads another
-/// value, or a clean jump moved what the device wrote.
+/// bytes of the documents it landed, and one with a re-key's by the re-key, which [`rekeys`]
+/// bounds), a reopen reads another value, or a clean jump moved what the device wrote. A jump's
+/// landing is bounded by what it moved, not counted by the jump: the chunk a lone writer's jump
+/// lands grows with the field until the deployment's bound cuts it.
 fn alone(red: &mut Vec<String>, name: &str) {
     let rows = row(name, 1000).and_then(|small| Ok((small, row(name, 10_000)?)));
     let (small, large) = match rows {
@@ -1628,7 +1652,7 @@ fn alone(red: &mut Vec<String>, name: &str) {
             "folds/write",
             "foldBytes/write",
             "refoldBytes/write",
-            "landBytes/jump",
+            "landBytes/landedByte",
             "rebaseFoldBytes/call",
             "reopenFolds/write",
             "storedBytes/write",

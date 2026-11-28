@@ -194,15 +194,17 @@ impl Map {
     }
 }
 
-/// The maps a translation reads, each by the incarnation it replaced.
+/// The maps a translation reads, each by the incarnation it replaced. Shared, so a jump keeps the
+/// maps the view was folded through without copying them, and an insert copies only the table's
+/// pointers, never a map's entries.
 #[derive(Clone, Debug, Default)]
 pub struct Maps {
-    maps: FxHashMap<Inc, Map>,
+    maps: Rc<FxHashMap<Inc, Rc<Map>>>,
 }
 
 impl Maps {
     pub fn insert(&mut self, map: Map) {
-        self.maps.insert(map.inc, map);
+        Rc::make_mut(&mut self.maps).insert(map.inc, Rc::new(map));
     }
 
     /// The incarnations a span of `retired`, which one map retired, goes to, its first key's and
@@ -305,7 +307,10 @@ impl Maps {
     /// The map that retired `span`'s incarnation before version `upto`.
     fn retiring(&self, span: &Span, upto: u32) -> Option<&Map> {
         let inc = span.run.first().and_then(El::incarnation)?;
-        self.maps.get(&inc).filter(|map| map.at < upto)
+        self.maps
+            .get(&inc)
+            .map(Rc::as_ref)
+            .filter(|map| map.at < upto)
     }
 }
 
