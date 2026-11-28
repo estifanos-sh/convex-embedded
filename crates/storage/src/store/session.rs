@@ -150,14 +150,9 @@ impl<'f> Inserts<'f> {
     }
 }
 
-/// What a member decided of a record: whether a verdict named it rejected, the hosted id of
-/// each row its run inserted, `(table, minted, hosted)`, and the writer and record its author's
-/// rotation moved it to (docs/spec/sync/peers.yaml, Moved).
-pub(super) type Decided = (
-    bool,
-    Vec<(String, String, String)>,
-    Option<(sequence::Writer, u64)>,
-);
+/// What a member decided of a record: whether a verdict named it rejected, and the hosted id of
+/// each row its run inserted, `(table, minted, hosted)`.
+pub(super) type Decided = (bool, Vec<(String, String, String)>);
 
 /// The frame's held writes, each naming its row by the place of the image that writes it.
 /// Each held row of a frame as it carries it, `framed` giving each row's ops spelled
@@ -1705,12 +1700,10 @@ impl Txn<'_> {
         let identity = self.identity_key.read();
         self.driver.keys(&mut |keys| {
             if keys.session_rejected(&identity, frame.author, frame.counter)? {
-                return Ok(Some((true, Vec::new(), None)));
+                return Ok(Some((true, Vec::new())));
             }
-            let moved = keys.session_moved(&identity, frame.author, frame.counter)?;
-            let only = moved.map(|moved| (false, Vec::new(), Some(moved)));
             if frame.inserts.is_empty() {
-                return Ok(only);
+                return Ok(None);
             }
             let mut inserts = Vec::with_capacity(frame.inserts.len());
             for insert in &frame.inserts {
@@ -1721,68 +1714,12 @@ impl Txn<'_> {
                         _ => None,
                     });
                 let Some(hosted) = mapped else {
-                    return Ok(only);
+                    return Ok(None);
                 };
                 inserts.push((insert.table.clone(), insert.local_id.clone(), hosted));
             }
-            Ok(Some((false, inserts, moved)))
+            Ok(Some((false, inserts)))
         })
-    }
-
-    /// docs/spec/sync/peers.yaml, Moved: `author`'s rotation moved the record of its frame
-    /// `counter` to `moved`, a writer and its record: the frame keeps the move, and each held
-    /// record of it this member placed goes under that writer, pending on that record. Nothing
-    /// where the member holds no such frame.
-    pub(super) fn session_follow(
-        &self,
-        author: u32,
-        counter: u64,
-        moved: (sequence::Writer, u64),
-    ) -> Result<Vec<PlacedHeld>, StorageError> {
-        self.atomic(|| {
-            let identity = self.identity_key.read();
-            let frame = self.driver.keys(&mut |keys| {
-                if !keys.session_move(&identity, author, counter, moved)? {
-                    return Ok(None);
-                }
-                keys.session_frame(&identity, author, counter)
-            })?;
-            let Some(frame) = frame else {
-                return Ok(Vec::new());
-            };
-            self.held_follow(author, moved, &held_writes(&frame))
-        })
-    }
-
-    /// docs/spec/sync/peers.yaml, Moved: the store's rotation moved each own record of `moves`,
-    /// `(frame, record)`, to `writer`'s record: each frame this member holds keeps its move, and
-    /// its links announce it once ([`Self::session_announce`]).
-    pub(super) fn session_rotated(
-        &self,
-        moves: &[(u64, u64)],
-        writer: sequence::Writer,
-    ) -> Result<(), StorageError> {
-        let Some(head) = self.session_head()? else {
-            return Ok(());
-        };
-        let identity = self.identity_key.read();
-        let mut announced = Vec::with_capacity(moves.len());
-        self.driver.keys(&mut |keys| {
-            for &(frame, record) in moves {
-                if keys.session_move(&identity, head.me, frame, (writer, record))? {
-                    announced.push((frame, writer, record));
-                }
-            }
-            Ok(())
-        })?;
-        self.store().rotated.lock().extend(announced);
-        Ok(())
-    }
-
-    /// docs/spec/sync/peers.yaml, Moved: the own frames a rotation moved since this was last
-    /// asked, `(frame, writer, record)`.
-    pub(super) fn session_announce(&self) -> Vec<(u64, sequence::Writer, u64)> {
-        std::mem::take(&mut *self.store().rotated.lock())
     }
 
     /// docs/spec/sync/peers.yaml, Released: the records of other members whose cells this member

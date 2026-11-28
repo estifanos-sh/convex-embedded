@@ -1195,6 +1195,7 @@ impl PushLane {
             runtime: &session.config.runtime,
             acked: self.acked,
             low: Some(sequence::SAFE),
+            from: Some(sequence::SAFE),
             held: Some(&bound),
             asked: Some(Vec::new()),
             records: Vec::new(),
@@ -1230,6 +1231,7 @@ impl PushLane {
             runtime: &session.config.runtime,
             acked: self.acked,
             low,
+            from: succeeded(session, &ready)?,
             held: member.as_ref(),
             asked: (asked > 0).then(|| Ready::entries(&ready, true)),
             records: Ready::entries(&ready, false),
@@ -1585,6 +1587,15 @@ fn low(session: &Session, ready: &[Ready], cut: bool) -> RemoteResult<Option<u64
         None if cut => None,
         None => session.store.read(|store| Ok(store.session().stamp()?))?,
     })
+}
+
+/// docs/spec/sync/peers.yaml, Moved: what a batch carrying the replica's push 0 states of the
+/// retired writer's push it took over.
+fn succeeded(session: &Session, ready: &[Ready]) -> RemoteResult<Option<u64>> {
+    if !ready.iter().any(|ready| ready.envelope.counter == 0) {
+        return Ok(None);
+    }
+    session.store.read(|store| Ok(store.fields().succeeded()?))
 }
 
 /// The held member `call` carries: its writer, and the placed authors' writers whose indexes its

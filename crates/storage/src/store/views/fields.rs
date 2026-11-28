@@ -429,6 +429,12 @@ impl Fields<'_> {
         self.store.read(|txn| Ok(txn.fields_replica()?.reclaimed))
     }
 
+    /// docs/spec/sync/peers.yaml, Moved: the retired writer's counter the writer's push 0 is,
+    /// where its rotation moved records to it, which its push 0 states.
+    pub fn succeeded(&self) -> Result<Option<u64>, StorageError> {
+        self.store.read(|txn| Ok(txn.fields_replica()?.from))
+    }
+
     /// docs/spec/mutations/admission.yaml, Clock
     pub fn reclock(&self, counter: u64, clock: u64) -> Result<(), StorageError> {
         self.store

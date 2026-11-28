@@ -33,7 +33,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use remote::held::{Admission, Chunks, Fields, Held, Named, Page, Status, Transition};
+use remote::held::{Admission, Chunks, Fields, Held, Named, Next, Page, Status, Transition};
 use sequence::chunk::fold::Edited;
 use sequence::chunk::rank::Rank;
 use sequence::{Kind, Writer};
@@ -995,9 +995,12 @@ enum Case {
     /// and the record under it, and the retired writer's status still stands.
     RotatedBeforeFrame,
     /// Member 0's writer rotated after the frame went and before the push, which moved the
-    /// record to the fresh writer under another counter: its author's move reaches member 1
-    /// before the push lands (docs/spec/sync/peers.yaml, Moved).
+    /// record to the fresh writer under another counter: the retired writer's status names the
+    /// fresh one once it is admitted, before the fold (docs/spec/sync/peers.yaml, Moved).
     RotatedAfterFrame,
+    /// As `RotatedAfterFrame`, the fresh writer's push folded before any status named it: the
+    /// first answer naming the fresh writer comes with the chunks carrying its fold.
+    MovedLate,
     /// The deployment folded the record and member 1 landed the chunks before the frame
     /// arrived, member 1 having answered member 0's status at those chunks.
     FoldedBeforeFrame,
@@ -1010,11 +1013,12 @@ enum Case {
 }
 
 impl Case {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 8] = [
         Self::Folded,
         Self::Refused,
         Self::RotatedBeforeFrame,
         Self::RotatedAfterFrame,
+        Self::MovedLate,
         Self::FoldedBeforeFrame,
         Self::FoldedBeforeFrameUnanswered,
         Self::NamedByChunks,
@@ -1026,10 +1030,15 @@ impl Case {
             Self::Refused => "refused",
             Self::RotatedBeforeFrame => "rotated before the frame",
             Self::RotatedAfterFrame => "rotated after the frame, before the push",
+            Self::MovedLate => "rotated after the frame, its push folded before the move",
             Self::FoldedBeforeFrame => "folded before the frame, status answered",
             Self::FoldedBeforeFrameUnanswered => "folded before the frame, status unanswered",
             Self::NamedByChunks => "folded, its writer's index named by the chunks",
         }
+    }
+
+    const fn moved(self) -> bool {
+        matches!(self, Self::RotatedAfterFrame | Self::MovedLate)
     }
 
     const fn folded_first(self) -> bool {
@@ -1069,7 +1078,7 @@ fn release(name: &str, case: Case) -> Out<Json> {
         (retired, 5)
     };
     let (pusher, pushed_record) = match case {
-        Case::RotatedBeforeFrame | Case::RotatedAfterFrame => (fresh, 0),
+        Case::RotatedBeforeFrame | Case::RotatedAfterFrame | Case::MovedLate => (fresh, 0),
         _ => (retired, 5),
     };
     let mut scratch = Field::seed(&kind, None, "").map_err(held)?;
@@ -1170,7 +1179,6 @@ fn release(name: &str, case: Case) -> Out<Json> {
     let mut answer = |fields: &mut Fields,
                       device: &mut Held,
                       hosted: &Hosted,
-                      asked: Writer,
                       status: Option<Status>,
                       admission: Admission,
                       chunks: bool|
@@ -1189,6 +1197,7 @@ fn release(name: &str, case: Case) -> Out<Json> {
                         admission: Admission {
                             ready: Some(pushed_record),
                             index: Some(pusher_index),
+                            next: None,
                         },
                     });
                 }
@@ -1199,7 +1208,7 @@ fn release(name: &str, case: Case) -> Out<Json> {
             status: if chunks && case == Case::NamedByChunks {
                 Vec::new()
             } else {
-                vec![(asked, NAME.to_owned(), status, admission)]
+                vec![(framed, NAME.to_owned(), status, admission)]
             },
             current: if chunks {
                 Vec::new()
@@ -1220,59 +1229,60 @@ fn release(name: &str, case: Case) -> Out<Json> {
                 &mut fields,
                 &mut device,
                 &hosted,
-                framed,
                 None,
                 Admission {
                     ready: Some(pushed_record),
                     index: Some(pusher_index),
+                    next: None,
                 },
                 false,
             )?;
             shown.push(read(&mut fields)?);
         }
     } else {
-        let before = (case == Case::RotatedBeforeFrame).then_some(4);
+        let retired_ready = case.moved().then_some(record - 1);
+        let next = |status: Option<Status>, ready: u64, index: Option<u32>| Next {
+            writer: fresh,
+            from: record,
+            status,
+            ready: Some(ready),
+            index,
+        };
         answer(
             &mut fields,
             &mut device,
             &hosted,
-            framed,
             None,
             Admission {
-                ready: before.filter(|_| !framed_pushes),
+                ready: retired_ready,
                 index: None,
+                next: None,
             },
             false,
         )?;
         shown.push(read(&mut fields)?);
-        let status_of = if case == Case::RotatedAfterFrame {
-            let field = fields.get_mut(NAME).ok_or("a field")?;
-            if !field.follow(0, counter, pusher) {
-                return Err("the moved record is not placed".into());
-            }
-            device.placed(vec![PlacedHeld {
-                field: NAME.to_owned(),
-                author: 0,
-                counter,
-                writer: pusher,
-                record: pushed_record,
-            }]);
-            shown.push(read(&mut fields)?);
-            pusher
-        } else {
-            framed
-        };
-        let framed_pushes = status_of == pusher;
         answer(
             &mut fields,
             &mut device,
             &hosted,
-            status_of,
             framed_pushes.then_some(Status {
                 counter,
                 through: None,
             }),
-            Admission::default(),
+            Admission {
+                ready: retired_ready,
+                index: None,
+                next: (case == Case::RotatedAfterFrame).then(|| {
+                    next(
+                        Some(Status {
+                            counter,
+                            through: None,
+                        }),
+                        pushed_record,
+                        None,
+                    )
+                }),
+            },
             false,
         )?;
         shown.push(read(&mut fields)?);
@@ -1285,27 +1295,21 @@ fn release(name: &str, case: Case) -> Out<Json> {
         let admission = Admission {
             ready: decided.or(Some(4)),
             index,
+            next: case
+                .moved()
+                .then(|| next(None, pushed_record, Some(pusher_index))),
         };
         answer(
             &mut fields,
             &mut device,
             &hosted,
-            status_of,
             None,
             admission,
             case != Case::Refused,
         )?;
         shown.push(read(&mut fields)?);
         if case == Case::NamedByChunks {
-            answer(
-                &mut fields,
-                &mut device,
-                &hosted,
-                status_of,
-                None,
-                admission,
-                false,
-            )?;
+            answer(&mut fields, &mut device, &hosted, None, admission, false)?;
             shown.push(read(&mut fields)?);
         }
     }

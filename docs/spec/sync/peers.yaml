@@ -383,8 +383,8 @@ Released:
     placed; one past it is placed, for no chunks the member holds can carry it; and one whose
     author's status the member has not read is held out of the view until that status answers it,
     then placed or released by it. A record moved to a fresh writer after its frame went
-    (sync/reclaim.Rotate) is never decided under the writer its frame names: its author's move
-    re-keys it to the fresh writer and record (Moved).
+    (sync/reclaim.Rotate) is never decided under the writer its frame names: the deployment's
+    answer naming the writer that succeeded it re-keys it to the fresh writer and record (Moved).
   from:
     [
       Placed,
@@ -400,26 +400,36 @@ Released:
 Moved:
   rule: >-
     A record its author's rotation moves to a fresh writer under another record
-    (sync/reclaim.Rotate) keeps its frame, signed naming the retired writer, so its author names the
-    move: the rotation's commit marks each own frame of a moved record with the fresh writer and
-    the record it now goes in, and the author's links send the move round once as that record's
-    verdict (Released), beside its rejection and inserts. Each end keeps it with the frame it holds,
-    so it follows the frame on every stream and answers a link's `Undecided` as any verdict does, a
-    frame queued unsent at the rotation going out naming the retired writer with its move after it;
-    one heard before its frame is kept until the frame is placed. A member that hears it re-keys each
-    held record of the frame it placed to the fresh writer and record, whose status its reads ask
-    from then, so the fresh writer's push releases it in the transition whose chunks carry it: one
-    view of one write in every order in which the move reaches the member before the push lands,
-    where the old rule, keeping the frame's writer, showed it twice in every order
-    (`lean/Embedded/Moved.lean`, `moved_once`, `moved_ends`, `old_stuck`). The move travels over the
-    links and the push over the deployment, two channels no event orders: a member whose chunks
-    carry the fresh push before the move reaches it shows the record twice until the move arrives
-    (`moved_late`), and a held record no plain cell of the frame shows, which a link's `Undecided`
-    does not name, learns a move it missed only with the frame's next stream. Only the deployment
-    can close those orders, by answering the retired writer's status with the writer and record
-    that took its records over, which no push names yet.
+    (sync/reclaim.Rotate) keeps its frame, signed naming the retired writer, and the deployment
+    alone names the move, from what the fresh writer's push states. The rotation's commit keeps,
+    with the replica's writer, the retired writer's push the fresh writer's push 0 takes over (the
+    first it moved), and the batch carrying push 0 states it; the fresh writer's first admitted
+    push files it with the writer's ancestry beside the writer it succeeded (mutations/admission.Bound),
+    never changed after. A status read of a member's placed record answers, beside the writer's
+    own, the writer that succeeded it, that push, and the successor's status, decided push and
+    index on the same snapshot, and a push's answer names them of each member writer it carries.
+    A member re-keys each placed record pending under the retired writer at or past that push to
+    the successor and the push less it, in the transition whose answer names it, before that
+    transition's chunks land, so the successor's status releases it in the transition that lands
+    its fold, and its decided frames are the successor's decided push plus it: no order of the
+    frame, the successor's admission and the chunks carrying its fold shows the record twice, and
+    every order ends with one view of one write (`lean/Embedded/Moved.lean`, `succeeded_once`,
+    `succeeded_ends`, `admitted_once`, `admitted_ends`), where keeping the frame's writer showed it
+    twice in every order (`old_stuck`) and a move sent over the links, a channel no event orders
+    with the deployment's, showed it twice wherever the fold landed first (`moved_late`). The
+    retired writer counts as decided only below that push. A carried batch states none, so a
+    record moved and then carried by another store keeps the frame's writer; and a copy of the
+    store pushing under the retired writer past that push, an equivocation of its session, has its
+    placed records re-keyed with the moved ones.
   from:
-    [Released, sync/reclaim.Rotate, principles.Events, principles.Cost, principles.Deterministic]
+    [
+      Released,
+      sync/reclaim.Rotate,
+      mutations/admission.Bound,
+      principles.Events,
+      principles.Cost,
+      principles.Deterministic,
+    ]
 
 Closed:
   rule: >-

@@ -169,27 +169,8 @@ impl Session<'_> {
         self.store.read(|txn| txn.session_retract(author, counter))
     }
 
-    /// docs/spec/sync/peers.yaml, Moved: `author`'s rotation moved the record of its frame
-    /// `counter` to `moved`, a writer and its record: the held records of it placed here, each
-    /// now pending on that record.
-    pub fn follow(
-        &self,
-        author: u32,
-        counter: u64,
-        moved: (sequence::Writer, u64),
-    ) -> Result<Vec<crate::PlacedHeld>, StorageError> {
-        self.store
-            .read(|txn| txn.session_follow(author, counter, moved))
-    }
-
-    /// docs/spec/sync/peers.yaml, Moved: the own frames the store's rotation moved since this
-    /// was last asked, `(frame, writer, record)`, for the links to announce once.
-    pub fn rotated(&self) -> Result<Vec<(u64, sequence::Writer, u64)>, StorageError> {
-        self.store.read(|txn| Ok(txn.session_announce()))
-    }
-
     /// docs/spec/sync/peers.yaml, Released: the verdict this member holds of `frame`'s record,
-    /// `(rejected, inserts, moved)`.
+    /// `(rejected, inserts)`.
     pub fn verdict(&self, frame: &Frame) -> Result<Option<Decided>, StorageError> {
         self.store.read(|txn| txn.session_verdict(frame))
     }

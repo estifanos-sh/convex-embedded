@@ -32,7 +32,7 @@ import type {
 } from "../../../../../docs/spec/mutations/admission.yaml";
 import type { Admitted, Held } from "../../../../../docs/spec/mutations/replay.yaml";
 import type { Pushed as PushedLaw } from "../../../../../docs/spec/sync/reset.md";
-import type { Signed } from "../../../../../docs/spec/sync/peers.yaml";
+import type { Moved, Signed } from "../../../../../docs/spec/sync/peers.yaml";
 import type { Answered as AnsweredPush } from "../../../../../docs/spec/sync/push.yaml";
 import type { Front } from "../../../../../docs/spec/fields/conflicts.yaml";
 
@@ -50,6 +50,8 @@ export interface Claimed {
   /** {@link Front}: the least stamp the record's frames went with, and the low its push stated. */
   readonly stamp?: number | undefined;
   readonly low?: number | undefined;
+  /** {@link Moved}: the retired writer's counter this writer's push 0 took over. */
+  readonly from?: number | undefined;
   readonly rows: readonly ArrayBuffer[];
 }
 
@@ -392,7 +394,7 @@ export class Replicas {
         ...(retires ? { acked } : {}),
       };
       this.#settled = { _id: await this.db.insert("admissions", inserted), ...inserted };
-      await new Ancestry(this.db).file(root, this.writer, identity, this.claimed.low);
+      await new Ancestry(this.db).file(root, this.writer, identity, this.claimed);
     } else this.#settled = this.owner.owe(this.row, held);
     if (retires) await this.scheduler.runAfter(0, RETIRE, { writer: hex, acked });
     await this.db.insert("receipts", { writer: hex, ...kept });

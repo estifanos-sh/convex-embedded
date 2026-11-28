@@ -1344,6 +1344,7 @@ fn field_samples(keys: &mut Keys<'_>) -> Result<(), StorageError> {
             next: 1,
             clock: 1,
             reclaimed: None,
+            from: Some(1),
             landed: 1,
         },
     )

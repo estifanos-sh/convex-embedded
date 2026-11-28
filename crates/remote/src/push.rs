@@ -581,6 +581,9 @@ pub(crate) struct Batch<'a> {
     /// frames not yet admitted, its clock when none is; none for a store with no session, a
     /// carried batch, or a cut one that frames nothing.
     pub low: Option<u64>,
+    /// docs/spec/sync/peers.yaml, Moved: the retired writer's counter the replica's push 0 is,
+    /// stated by a batch carrying push 0 of a writer its rotation moved records to.
+    pub from: Option<u64>,
     pub held: Option<&'a HeldCall>,
     /// docs/spec/mutations/admission.yaml, Asked: the counters it asks the answers of, if any;
     /// an empty list measures what a call that asks will carry.
@@ -600,6 +603,9 @@ impl<'a> Batch<'a> {
         }
         request.push(("deployment", Json::Text(self.deployment)));
         request.push(("epoch", Json::Owned(epoch(self.epoch))));
+        if let Some(from) = self.from {
+            request.push(("from", Json::Owned(count(from))));
+        }
         if let Some(held) = self.held {
             request.push(("held", held.json()));
         }

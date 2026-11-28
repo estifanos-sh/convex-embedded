@@ -292,7 +292,6 @@ fn peered(dir: &Path, k: u64) -> Result<[i64; 5], String> {
         counter: 1,
         rejected: false,
         inserts: vec![("notes".to_owned(), minted, forged.clone())],
-        moved: None,
     })
     .encode();
     for _ in 0..k {

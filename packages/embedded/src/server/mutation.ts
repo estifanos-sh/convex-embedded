@@ -499,6 +499,7 @@ export class Mutation {
       ...(pushed.chain === undefined ? {} : { chain: pushed.chain }),
       ...Envelopes.stamped(pushed.held ?? []),
       ...(replay.low === undefined ? {} : { low: replay.low }),
+      ...(replay.from === undefined ? {} : { from: replay.from }),
       rows: pushed.fields.map(({ row }) => row),
       acked: replay.acked,
       epoch: replay.epoch,

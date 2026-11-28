@@ -28,7 +28,7 @@ import type {
 import type { Holding, Lowered, Unlanded, Written } from "../../../../docs/spec/fields/log.yaml";
 import type { Principal } from "../../../../docs/spec/sync/auth/partitions.yaml";
 import type { Framed, Seated as SeatedLaw } from "../../../../docs/spec/mutations/nested.yaml";
-import type { Indexed, Signed } from "../../../../docs/spec/sync/peers.yaml";
+import type { Indexed, Moved, Signed } from "../../../../docs/spec/sync/peers.yaml";
 import type { Front } from "../../../../docs/spec/fields/conflicts.yaml";
 import type { Room } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 
@@ -203,7 +203,8 @@ export function decodeSent(sent: SentRecord): Pushed {
  * A device's batch: its replica and the root that replica was first minted as, which a reclaim's
  * fresh replica keeps and every id prefix it inserts under belongs to, the newest counter whose
  * answer it holds, and its records; a device pushing another replica of its own principal's
- * records marks its batch `carried` ({@link CarriedLaw}).
+ * records marks its batch `carried` ({@link CarriedLaw}); one carrying push 0 of a writer its
+ * rotation moved records to states the retired writer's push it took over ({@link Moved}).
  */
 const batchValidator = () =>
   v.object({
@@ -218,6 +219,9 @@ const batchValidator = () =>
     /** {@link Front}: one less than the least stamp among the device's frames not yet admitted,
      * its clock when none is; absent for a store with no session, or a carried batch. */
     low: v.optional(v.number()),
+    /** {@link Moved}: the retired writer's counter this replica's push 0 took over, stated by the
+     * batch carrying push 0 of a writer its rotation moved records to. */
+    from: v.optional(v.number()),
     held: v.optional(heldCallValidator()),
     records: v.array(pushedValidator()),
     carried: v.optional(v.literal(true)),
@@ -348,6 +352,7 @@ export const replayValidator = () =>
     epoch: epochValidator(),
     acked: v.number(),
     low: v.optional(v.number()),
+    from: v.optional(v.number()),
     seq: v.number(),
     pushed: pushedValidator().omit("args"),
     written: leftValidator().written,

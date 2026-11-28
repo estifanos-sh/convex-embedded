@@ -4136,10 +4136,6 @@ impl Txn<'_> {
 
     /// docs/spec/sync/reclaim.yaml, Rotate: a fresh writer, every queued record moved to it,
     /// counted from zero, its rows renamed.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one transaction moves each record's rows and names its frame's move"
-    )]
     pub(crate) fn fields_rotate(&self, to: Writer) -> Result<(), StorageError> {
         self.store().custody.lock().clear();
         let identity = self.fields_identity();
@@ -4162,14 +4158,13 @@ impl Txn<'_> {
             pushes.push((id, push));
         }
         self.fields_kept_across(from)?;
+        let moved = pushes.first().map(|(_, push)| push.counter);
         let mut next = 0;
-        let mut framed = Vec::with_capacity(pushes.len());
         for (id, push) in &mut pushes {
             let old = push.counter + 1;
             push.counter = next;
             let new = next + 1;
             next = new;
-            framed.push((old, push.counter));
             for wrote in &mut push.fields {
                 let row = self.fields_row_now(&wrote.table, &wrote.row_id)?;
                 let place = (wrote.table.clone(), row, wrote.field.clone());
@@ -4237,10 +4232,10 @@ impl Txn<'_> {
             self.queued_push_held_write(id, push)?;
         }
         self.store().fields.lock().clear();
-        self.session_rotated(&framed, to)?;
         replica.writer = Some(to);
         replica.next = next;
         replica.reclaimed = None;
+        replica.from = moved;
         self.fields_replica_write(&replica)
     }
 

@@ -731,6 +731,7 @@ export const refuse = mutation({
       chain: v.optional(v.bytes()),
       stamp: v.optional(v.number()),
       low: v.optional(v.number()),
+      from: v.optional(v.number()),
       rows: v.array(v.bytes()),
       acked: v.number(),
       error: errorValidator(),

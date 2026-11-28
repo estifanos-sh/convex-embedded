@@ -9,7 +9,7 @@ import { type Infer, v } from "convex/values";
 
 import { internal } from "./_generated/api";
 import { EmbeddedInvariantError, hostedError } from "../lib/error";
-import { type Id, internalMutation, internalQuery, mutation, query } from "./server";
+import { type Id, internalMutation, internalQuery, mutation, query, type QueryCtx } from "./server";
 import { Answers, type Chunks } from "./chunked/answer";
 import { keptValidator } from "./chunked/applied";
 import { Check } from "./chunked/check";
@@ -24,12 +24,13 @@ import { ConvexStore, stored } from "./chunked/store";
 import { ensureKind, kindValidator } from "./chunked/kind";
 import { pairValidator, versionValidator } from "./chunked/version";
 import { heldAnswerValidator } from "./sequenced/answers";
+import { Ancestry } from "./sequenced/ancestry";
 import { Capabilities } from "./sequenced/capabilities";
 import { Replicas } from "./sequenced/replicas";
 import { Stamp } from "./stamp";
 import type { Holding, Isolated } from "../../../../docs/spec/fields/log.yaml";
 import type { Front } from "../../../../docs/spec/fields/conflicts.yaml";
-import type { Indexed, Released } from "../../../../docs/spec/sync/peers.yaml";
+import type { Indexed, Moved, Released } from "../../../../docs/spec/sync/peers.yaml";
 
 const rowValidator = () =>
   v.object({
@@ -59,6 +60,40 @@ const askedValidator = () => ({
 
 const statusValidator = () => v.object({ counter: v.number(), through: v.optional(v.number()) });
 
+/** {@link Moved}: the writer that succeeded a member's, the push of it its push 0 took over, and
+ * what its own status read answers. */
+const nextValidator = () =>
+  v.object({
+    writer: v.string(),
+    from: v.number(),
+    status: v.union(v.null(), statusValidator()),
+    ready: v.optional(v.number()),
+    index: v.optional(v.number()),
+  });
+
+/** {@link Moved}: what a status read of `writer`'s placed record answers of its successor, on the
+ * same snapshot, where one took over its pushes. */
+const succeeded = async (
+  db: QueryCtx["db"],
+  answers: Answers,
+  writer: string,
+  field: string,
+): Promise<Infer<ReturnType<typeof nextValidator>> | undefined> => {
+  const next = await Ancestry.next(db, writer);
+  if (next === undefined) return undefined;
+  const hex = next.writer.hex;
+  const status = (await answers.status(hex, field)) ?? null;
+  const ready = await answers.ready(hex);
+  const index = await answers.index(field, hex);
+  return {
+    writer: hex,
+    from: next.from,
+    status,
+    ...(ready === undefined ? {} : { ready }),
+    ...(index === undefined ? {} : { index }),
+  };
+};
+
 /** A held field's chunks as a device lands them (`Answers.chunks`). */
 const shippedValidator = () =>
   v.object({
@@ -84,6 +119,7 @@ const shippedValidator = () =>
           status: v.union(v.null(), statusValidator()),
           ready: v.optional(v.number()),
           index: v.optional(v.number()),
+          next: v.optional(nextValidator()),
         }),
       ),
     ),
@@ -363,9 +399,19 @@ export const hold = mutation({
             answer.members.map((writer) => ({ writer, ready: ready.get(writer) })),
           )
         : undefined;
+      if (chunks?.kind !== "started") {
+        answers.push({ folded });
+        continue;
+      }
+      const ship = shipped(chunks);
+      const members = [];
+      for (const member of ship.members ?? []) {
+        const next = await succeeded(ctx.db, reads, member.writer, asked.field);
+        members.push(next === undefined ? member : { ...member, next });
+      }
       answers.push({
         folded,
-        ...(chunks?.kind === "started" ? { chunks: shipped(chunks) } : {}),
+        chunks: ship.members === undefined ? ship : { ...ship, members },
       });
     }
     return answers;
@@ -500,8 +546,9 @@ export const chunks = query({
 });
 
 /** The writer's status of the field; asked for a member's placed record, the writer's index in
- * the field's dictionary ({@link Indexed}) and the push its admission is decided through
- * ({@link Released}). */
+ * the field's dictionary ({@link Indexed}), the push its admission is decided through
+ * ({@link Released}) and the writer that succeeded it, where one took over its pushes
+ * ({@link Moved}). */
 export const status = query({
   get args() {
     return { writer: v.string(), field: v.string(), record: v.optional(v.number()) };
@@ -511,6 +558,7 @@ export const status = query({
       status: v.union(v.null(), statusValidator()),
       ready: v.optional(v.number()),
       index: v.optional(v.number()),
+      next: v.optional(nextValidator()),
     });
   },
   handler: async (ctx, args) => {
@@ -519,10 +567,12 @@ export const status = query({
     if (args.record === undefined) return { status };
     const index = await answers.index(args.field, args.writer);
     const ready = await answers.ready(args.writer);
+    const next = await succeeded(ctx.db, answers, args.writer, args.field);
     return {
       status,
       ...(ready === undefined ? {} : { ready }),
       ...(index === undefined ? {} : { index }),
+      ...(next === undefined ? {} : { next }),
     };
   },
 });

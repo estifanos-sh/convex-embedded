@@ -563,40 +563,6 @@ impl Txn<'_> {
     /// chained `chain`, its held writes `held` as `(table, row, field, counter, rows)`, placed in their fields over
     /// each view, a field this device holds no state of seeded from its row as it stands. Answers
     /// the rows whose views moved, and each record placed as `(field, counter)`.
-    /// docs/spec/sync/peers.yaml, Moved: each of `held`, a frame's held writes, that member
-    /// `author`'s frame placed here goes under `writer`, pending on its record `record`.
-    pub(super) fn held_follow(
-        &self,
-        author: u32,
-        (writer, record): (sequence::Writer, u64),
-        held: &[(String, String, String, i64, Vec<u8>)],
-    ) -> Result<Vec<super::PlacedHeld>, StorageError> {
-        let names: Vec<String> = held
-            .iter()
-            .map(|(table, row, field, _, _)| super::reference(table, row, field))
-            .collect();
-        let mut followed = Vec::new();
-        self.held_with(&names, &mut |holds| {
-            for (name, (_, _, _, counter, _)) in names.iter().zip(held) {
-                if holds
-                    .fields
-                    .get_mut(name)
-                    .is_some_and(|field| field.follow(author, *counter, writer))
-                {
-                    followed.push(super::PlacedHeld {
-                        field: name.clone(),
-                        author,
-                        counter: *counter,
-                        writer,
-                        record,
-                    });
-                }
-            }
-            Ok(())
-        })?;
-        Ok(followed)
-    }
-
     pub(super) fn held_place(
         &self,
         me: u32,

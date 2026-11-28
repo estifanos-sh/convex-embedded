@@ -184,7 +184,6 @@ impl EmbeddedStore {
                 custody: Guarded::new(std::collections::BTreeSet::new()),
                 landed: Guarded::new(super::session::Landed::default()),
                 answered: Guarded::new(Vec::new()),
-                rotated: Guarded::new(Vec::new()),
                 entropy: Guarded::new(entropy),
                 driver,
                 identity_key: Guarded::new(identity_key.into()),

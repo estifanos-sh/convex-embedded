@@ -466,14 +466,17 @@ impl Logged {
 }
 
 /// The replica's writer and what its next record takes: its counter and its first clock, and the
-/// counter a reclaim named, past which it rotates (docs/spec/sync/reclaim.yaml, Rotate); and the
-/// last landing a row was filed at (docs/spec/fields/base.yaml, Landed).
+/// counter a reclaim named, past which it rotates (docs/spec/sync/reclaim.yaml, Rotate); the
+/// retired writer's counter the writer's push 0 is, where its rotation moved records to it
+/// (docs/spec/sync/peers.yaml, Moved); and the last landing a row was filed at
+/// (docs/spec/fields/base.yaml, Landed).
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Replica {
     pub(crate) writer: Option<Writer>,
     pub(crate) next: u64,
     pub(crate) clock: u64,
     pub(crate) reclaimed: Option<u64>,
+    pub(crate) from: Option<u64>,
     pub(crate) landed: u64,
 }
 
@@ -486,6 +489,7 @@ impl Replica {
         out.option(self.reclaimed.as_ref(), &mut |out, through| {
             out.u64(*through);
         });
+        out.option(self.from.as_ref(), &mut |out, from| out.u64(*from));
         out.u64(self.landed);
         out.finish()
     }
@@ -496,6 +500,7 @@ impl Replica {
         let next = reader.u64()?;
         let clock = reader.u64()?;
         let reclaimed = reader.option(&mut |reader| reader.u64())?;
+        let from = reader.option(&mut |reader| reader.u64())?;
         let landed = reader.u64()?;
         reader.finish()?;
         Ok(Self {
@@ -503,6 +508,7 @@ impl Replica {
             next,
             clock,
             reclaimed,
+            from,
             landed,
         })
     }

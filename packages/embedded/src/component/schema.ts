@@ -40,11 +40,11 @@ import type {
   Staged,
   Succeeded,
 } from "../../../../docs/spec/sync/keys.yaml";
-import type { Members, Signed } from "../../../../docs/spec/sync/peers.yaml";
+import type { Members, Moved, Signed } from "../../../../docs/spec/sync/peers.yaml";
 import { recipientValidator } from "./keyring";
 import { stagingStateValidator } from "./staged";
 
-/** {@link Protocol}, {@link Cursor}, {@link Root}, {@link Paged}, {@link Keyed}, {@link Whole}, {@link Rendered}, {@link Shown}, {@link Unwritten}, {@link Control}, {@link Fence}, {@link Counter}, {@link Clock}, {@link Bound}, {@link Resend}, {@link Carried}, {@link Appended}, {@link Retained}, {@link Sealer}, {@link Staged}, {@link Succeeded}, {@link Members}, {@link Signed}, {@link Retired}, {@link Front} */
+/** {@link Protocol}, {@link Cursor}, {@link Root}, {@link Paged}, {@link Keyed}, {@link Whole}, {@link Rendered}, {@link Shown}, {@link Unwritten}, {@link Control}, {@link Fence}, {@link Counter}, {@link Clock}, {@link Bound}, {@link Resend}, {@link Carried}, {@link Appended}, {@link Retained}, {@link Sealer}, {@link Staged}, {@link Succeeded}, {@link Members}, {@link Moved}, {@link Signed}, {@link Retired}, {@link Front} */
 export default defineSchema({
   fieldLog: defineTable({
     field: v.string(),
@@ -182,9 +182,12 @@ export default defineSchema({
     identity: v.optional(v.string()),
     base: v.optional(v.number()),
     ts: v.optional(v.commitTs()),
+    /** {@link Moved}: the push of `prior` its push 0 took over, where its rotation moved any. */
+    from: v.optional(v.number()),
   })
     .index("by_root", ["root"])
-    .index("by_identity", ["identity", "ts"]),
+    .index("by_identity", ["identity", "ts"])
+    .index("by_prior", ["prior"]),
   /**
    * Each writer's admission: its cursor, its clock, the counter its device last acknowledged,
    * and its session chain at its cursor. A replica's writer is its device's; a field's hosted

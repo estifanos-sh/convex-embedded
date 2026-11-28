@@ -219,24 +219,6 @@ impl Containers {
         self.enter(dot, record)
     }
 
-    /// docs/spec/sync/peers.yaml, Released: member `author`'s record `counter` goes under
-    /// `writer`, the fresh writer its author's rotation moved it to
-    /// (docs/spec/sync/reclaim.yaml, Rotate); whether this member holds it placed.
-    pub fn follow(&mut self, author: u32, counter: i64, writer: Writer) -> bool {
-        let dot = Dot {
-            place: Place::Member(author),
-            counter,
-        };
-        let Some(record) = self.foreign.get_mut(&dot) else {
-            return false;
-        };
-        if record.writer != Some(writer) {
-            record.writer = Some(writer);
-            self.unsaved_records.insert(dot);
-        }
-        true
-    }
-
     /// docs/spec/sync/peers.yaml, Waited: whether own record `counter` stands on a placed record
     /// it saw, one the deployment has not admitted, so that it goes after it.
     pub fn rests(&mut self, counter: i64) -> Result<bool, StorageError> {

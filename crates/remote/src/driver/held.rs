@@ -18,8 +18,8 @@ use crate::{
     codec::Object,
     fields::Spans,
     held::{
-        Admission, Chunks, Code, Held, Marker, Named, Page, Settled, Shape, Status, Transition,
-        Version, Wants,
+        Admission, Chunks, Code, Held, Marker, Named, Next, Page, Settled, Shape, Status,
+        Transition, Version, Wants,
     },
     protocol, pull,
     sync::{FunctionResult, QueryId, SubscriberId, Value},
@@ -644,7 +644,11 @@ fn members(wire: &Spans<'_>) -> RemoteResult<Vec<Named>> {
     let mut named = Vec::new();
     if wire.present("members").is_some() {
         for member in wire.array("members")? {
-            let member = Spans::exact(member, "member", &["writer", "status", "ready", "index"])?;
+            let member = Spans::exact(
+                member,
+                "member",
+                &["writer", "status", "ready", "index", "next"],
+            )?;
             let writer = member.string("writer")?;
             let (status, admission) = member_status(&member)?;
             named.push(Named {
@@ -667,12 +671,46 @@ fn shelves(value: &[u8]) -> RemoteResult<Vec<u8>> {
 /// A status answer: the writer's status of the field, and what it names of a member's placed
 /// record beside it.
 fn status(value: &[u8]) -> RemoteResult<(Option<Status>, Admission)> {
-    let wire = Spans::exact(value, "status answer", &["status", "ready", "index"])?;
+    let wire = Spans::exact(
+        value,
+        "status answer",
+        &["status", "ready", "index", "next"],
+    )?;
     member_status(&wire)
 }
 
-/// The status, push and index a status answer or a chunks answer's member names.
+/// The status, push and index a status answer or a chunks answer's member names, and the writer
+/// that succeeded it (docs/spec/sync/peers.yaml, Moved).
 fn member_status(wire: &Spans<'_>) -> RemoteResult<(Option<Status>, Admission)> {
+    let (ready, index) = admitted(wire)?;
+    let next = match wire.present("next") {
+        Some(next) => {
+            let next = Spans::exact(
+                next,
+                "successor",
+                &["writer", "from", "status", "ready", "index"],
+            )?;
+            let writer = Hex::array(&next.string("writer")?).ok_or_else(unsucceeded)?;
+            let from = u64::try_from(next.integer("from")?).map_err(|_| unsucceeded())?;
+            let (ready, index) = admitted(&next)?;
+            Some(Next {
+                writer: Writer(writer),
+                from,
+                status: next.present("status").map(counted).transpose()?.flatten(),
+                ready,
+                index,
+            })
+        }
+        None => None,
+    };
+    Ok((
+        wire.present("status").map(counted).transpose()?.flatten(),
+        Admission { ready, index, next },
+    ))
+}
+
+/// The push a status answer's writer is decided through and its index, each where it names one.
+fn admitted(wire: &Spans<'_>) -> RemoteResult<(Option<u64>, Option<u32>)> {
     let ready = if wire.present("ready").is_some() {
         Some(u64::try_from(wire.integer("ready")?).map_err(|_| unready())?)
     } else {
@@ -683,10 +721,7 @@ fn member_status(wire: &Spans<'_>) -> RemoteResult<(Option<Status>, Admission)> 
     } else {
         None
     };
-    Ok((
-        wire.present("status").map(counted).transpose()?.flatten(),
-        Admission { ready, index },
-    ))
+    Ok((ready, index))
 }
 
 /// A writer's first unfolded row of a field, none where it has none.
@@ -765,4 +800,11 @@ fn unindexed() -> RemoteError {
 #[inline(never)]
 fn unready() -> RemoteError {
     RemoteError::protocol("a status answer's ready")
+}
+
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn unsucceeded() -> RemoteError {
+    RemoteError::protocol("a status answer's successor")
 }
