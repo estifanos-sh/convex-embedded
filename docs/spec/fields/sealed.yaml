@@ -14,7 +14,7 @@ Envelope:
     under a key, as a device restored from a backup repeats a counter, leaks only whether two sealed
     pairs of additional data and plaintext are identical. An opener tries each admitted sender of the
     generation the envelope's handle names, in id order, and an envelope none of them authenticates
-    is refused, never shown. An envelope past a Convex document's bound is refused `limitExceeded`
+    is never shown: it waits for the record that could still open it (sync/keys.yaml, Sender). An envelope past a Convex document's bound is refused `limitExceeded`
     before anything is sealed.
   from: [sync/keys.Sender, principles.OnePath, principles.Typed]
   source:
@@ -99,9 +99,10 @@ Served:
     `last` holds once the file has landed, and until then loads (files/reads.yaml, Pending). The
     device opens it under the audience whose sender its header names: its own sender of that
     generation, or the audience a held row naming the file in a sealed field names. It opens one
-    chunk at a time as the URL is read, so a URL costs the chunks it reads and `last`; a file that
-    does not authenticate is refused `EMBEDDED_SEALED` `forged`, and one whose key the device does
-    not hold is Pending's. The deployment's copy of a query names its URL of the envelope, so a
+    chunk at a time as the URL is read, so a URL costs the chunks it reads and `last`; a file with
+    a chunk that does not authenticate under the key that opened its `last`, or whose header names
+    no generation of its keyring, is refused `EMBEDDED_SEALED` `forged`, and one whose key the
+    device does not hold, or that no held record of its handle opens, is Pending's. The deployment's copy of a query names its URL of the envelope, so a
     watch whose run read a sealed file's URL answers that run, its URL or its refusal, once the
     copy has landed, online as offline.
   from: [File, Blind, Pending, files/reads.Local, files/reads.Pending, principles.Deterministic]
@@ -186,10 +187,11 @@ Delivered:
     fields, has each sealed field opened before the application sees it, under the keyring its
     audience field's row roots, whether the answer is the deployment's copy online or the device's
     run offline; a sealed value an answer carries apart from its document is handed on as its
-    envelope's bytes. A value that does not authenticate, or whose sender no log can admit,
+    envelope's bytes. A value whose envelope is not one, or names no generation of its keyring,
     refuses the answer `EMBEDDED_SEALED` `forged`, and one whose plaintext its inner validator
-    refuses `EMBEDDED_SEALED` `shape`; a value whose key the device does not hold, or whose sender
-    record's signer the held logs do not yet cover, is Pending's (sync/keys.yaml, Sender).
+    refuses `EMBEDDED_SEALED` `shape`; a value whose key the device does not hold, whose sender
+    record's signer the held logs do not yet cover, or which no held record of its handle opens,
+    is Pending's, since a record that opens it could still arrive (sync/keys.yaml, Sender).
   from: [Envelope, sync/keys.Sender, principles.Deterministic, principles.Typed]
 
 Redacted:

@@ -2194,6 +2194,107 @@ fn arrived(seed: Digest, n: usize) -> Result<(u64, u64), String> {
     Ok((forged, opened))
 }
 
+/// What a reader did with a writer's value it met beside another member's sender record filed
+/// under an id it chose that begins with the writer's handle, in an audience of `n` members: the
+/// record decodes and its signer is admitted, but its signature names another id. In two orders:
+/// the deployment holding that record alone under an id below the writer's, the writer's record
+/// then coming by a link; and a link carrying that record under an id above the writer's, the
+/// deployment then holding both. The opens refused forged while the writer's record was still to
+/// come, and the values opened once it arrived (docs/spec/sync/keys.yaml, Sender).
+fn collided(seed: Digest, n: usize) -> Result<(u64, u64), String> {
+    let mut entropy = Entropy::new(seed);
+    let owner = Account::new(&mut entropy, "owner").map_err(fail)?;
+    let others: Vec<Account> = (0..n.max(2))
+        .map(|at| Account::new(&mut entropy, &format!("member{at}")))
+        .collect::<Result<_, _>>()
+        .map_err(fail)?;
+    let mut accounts: Vec<&Account> = vec![&owner];
+    accounts.extend(others.iter());
+    let mut held = KeyringsHeld::default();
+    for (at, each) in accounts.iter().enumerate() {
+        each.held(&mut entropy, at == 0, &mut held).map_err(fail)?;
+    }
+    let members: Vec<&Account> = others.iter().collect();
+    let (log, key) =
+        audience(&mut entropy, "collided", &owner, &members, &mut held).map_err(fail)?;
+    let root = log
+        .first()
+        .ok_or("an audience with no root")?
+        .digest()
+        .map_err(fail)?;
+    let [first, second, ..] = others.as_slice() else {
+        return Err("an audience of fewer than two members".to_owned());
+    };
+    let mut author = writer(
+        &mut entropy,
+        (first, "member0"),
+        &owner,
+        &accounts,
+        &held,
+        (root, &key),
+    )?;
+    let mut other = writer(
+        &mut entropy,
+        (second, "member1"),
+        &owner,
+        &accounts,
+        &held,
+        (root, &key),
+    )?;
+    let plain = Value::Null.encode();
+    let envelope = author.seal((TABLE, "collided"), FIELD, &plain)?;
+    other.seal((TABLE, "collided"), FIELD, &plain)?;
+    let record = records(&mut author);
+    let handle = record
+        .first()
+        .map(sender_id)
+        .and_then(|id| id.get(..2 * seal::HANDLE))
+        .ok_or("no writer's record")?;
+    let theirs = records(&mut other);
+    let bytes = theirs
+        .first()
+        .and_then(|row| row.get("bytes"))
+        .ok_or("no other member's record")?;
+    let (below, above) = (collider(handle, bytes, "0"), collider(handle, bytes, "f"));
+    let (mut forged, mut opened) = (0, 0);
+    for order in 0..2 {
+        let mut reader = Sealing::load(&owner.seed, "owner", copied(&held))?;
+        let met = reader.open_online((TABLE, "collided"), FIELD, &envelope);
+        let read = reader
+            .reads()
+            .into_keys()
+            .find(|key| key.starts_with("senders:"))
+            .ok_or_else(|| format!("no sender read after {met:?}"))?;
+        let refused = |reader: &mut Sealing| {
+            u64::from(
+                reader
+                    .open_online((TABLE, "collided"), FIELD, &envelope)
+                    .is_err_and(|error| error == "forged"),
+            )
+        };
+        if order == 0 {
+            senders(&mut reader, &below);
+            forged += refused(&mut reader);
+            senders(&mut reader, &below);
+            forged += refused(&mut reader);
+            reader.answer(vec![answered(read, Value::Array(record.clone()))]);
+        } else {
+            reader.answer(vec![answered(read, Value::Array(above.clone()))]);
+            forged += refused(&mut reader);
+            let mut both = above.clone();
+            both.extend(record.iter().cloned());
+            senders(&mut reader, &both);
+        }
+        opened += u64::from(
+            met.is_err_and(|error| error == "loading")
+                && reader
+                    .open_online((TABLE, "collided"), FIELD, &envelope)
+                    .is_ok_and(|opened| opened == plain),
+        );
+    }
+    Ok((forged, opened))
+}
+
 /// What a reader did with a value written by a device its member's account added after the
 /// reader last held that account's log, in an audience of `n` members, in every order of the
 /// value met, its sender record answered and the account's log landing: the reads refused forged
@@ -2362,6 +2463,35 @@ fn arrivals(lines: &mut Vec<String>) -> Result<bool, String> {
     ));
     lines.push(format!(
         "sealer: a value met before its sender record: opened once it arrived {} of 3 orders at n, {} at 10n (the deployment's read ended without it, then a link; then the deployment; a link first); refused forged while it was to come {} at n, {} at 10n",
+        small.1, large.1, small.0, large.0
+    ));
+    Ok(held)
+}
+
+/// A record of `bytes` filed under the id `handle` begins, the rest of it `fill`.
+fn collider(handle: &str, bytes: &Value, fill: &str) -> Vec<Value> {
+    let mut row = value::Object::with_capacity(2);
+    let rest = fill.repeat(2 * (seal::KEY_ID - seal::HANDLE));
+    row.insert("sender", Value::String(format!("{handle}{rest}")));
+    row.insert("bytes", bytes.clone());
+    vec![Value::Object(row)]
+}
+
+/// The colliding sender record row's gate and counted lines, and whether it holds.
+fn collisions(lines: &mut Vec<String>) -> Result<bool, String> {
+    let (small, large) = (collided([20; 32], 10)?, collided([21; 32], 100)?);
+    let held = small == (0, 2) && large == (0, 2);
+    lines.push(super::gate(
+        "sealer: a value beside another member's record under its handle opens once its writer's arrives",
+        "opened",
+        "values",
+        (10, 100),
+        (small.1, large.1),
+        "= 2, none refused forged on the way",
+        held,
+    ));
+    lines.push(format!(
+        "sealer: a value beside another member's record under its writer's handle: opened once the writer's arrived {} of 2 orders at n, {} at 10n (that record alone at the deployment below the writer's id, then a link; by a link above it, then the deployment); refused forged while the writer's was to come {} at n, {} at 10n",
         small.1, large.1, small.0, large.0
     ));
     Ok(held)
@@ -3183,7 +3313,7 @@ pub(crate) fn run() -> Result<Vec<String>, String> {
     pass &= kept(&mut lines)?;
     pass &= removed(&mut lines)?;
     pass &= follows(&mut lines)?;
-    pass &= ends(&mut lines)?;
+    pass &= ends(&mut lines)? & collisions(&mut lines)?;
     pass &= restarts(&mut lines)? & arrivals(&mut lines)? & coverage(&mut lines)?;
     pass &= pins(&mut lines)?;
     pass &= rotations(&mut lines)?;

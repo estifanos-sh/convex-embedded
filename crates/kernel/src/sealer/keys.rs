@@ -448,7 +448,8 @@ struct Audience {
     opened: BTreeMap<u32, (Key, Holder)>,
     /// Each generation's sender records, by sender id, as they arrived.
     records: BTreeMap<u32, BTreeMap<[u8; KEY_ID], Vec<u8>>>,
-    senders: BTreeMap<(u32, [u8; HANDLE]), Key>,
+    /// Each generation's verified sender keys, by sender id.
+    senders: BTreeMap<(u32, [u8; KEY_ID]), Key>,
     /// This device's sender key of the newest generation.
     own: Option<(u32, Key)>,
     /// The deployment refused this device's root of the row: it roots it no more until a `find`
@@ -462,6 +463,9 @@ struct Audience {
     /// waits on, whose read is held until a record opens it.
     exhausted: BTreeSet<(u32, [u8; HANDLE])>,
     missing: BTreeMap<u32, BTreeSet<[u8; HANDLE]>>,
+    /// The sender id a handle's read pages after while the records it prefixes fill whole pages;
+    /// absent, the read pages from the prefix.
+    paged: BTreeMap<(u32, [u8; HANDLE]), [u8; KEY_ID]>,
     /// A read of this keyring the deployment refused: what it waited on is not coming.
     failed: bool,
     /// docs/spec/sync/keys.yaml, Succeeded: the successor the deployment named, read and verified
@@ -483,6 +487,7 @@ impl Audience {
             }
         }
         self.exhausted.remove(&(at, handle));
+        self.paged.remove(&(at, handle));
     }
 
     fn new() -> Self {
@@ -498,6 +503,7 @@ impl Audience {
             refused: false,
             staging: None,
             exhausted: BTreeSet::new(),
+            paged: BTreeMap::new(),
             missing: BTreeMap::new(),
             failed: false,
             next: None,
@@ -2515,36 +2521,39 @@ impl Keys {
             });
         }
         let root = held.ring.root().ok_or(Unopened::Forged)?;
-        if let Some(key) = held.senders.get(&(at, handle)) {
-            return if opens(&root, key) {
-                Ok(())
-            } else {
-                Err(Unopened::Forged)
-            };
+        let (mut lower, mut upper) = ([0; KEY_ID], [u8::MAX; KEY_ID]);
+        lower[..HANDLE].copy_from_slice(&handle);
+        upper[..HANDLE].copy_from_slice(&handle);
+        if held
+            .senders
+            .range((at, lower)..=(at, upper))
+            .any(|(_, key)| opens(&root, key))
+        {
+            return Ok(());
         }
-        let generation = Self::generation(held, at).map(|(key, _)| key.clone());
-        let Some(generation_key) = generation else {
+        let Some(generation_key) = Self::generation(held, at).map(|(key, _)| key.clone()) else {
             return Err(Unopened::Pending("generation"));
         };
         let generation_holder = generation_key.holder().map_err(|_| Unopened::Forged)?;
-        let mut lower = [0; KEY_ID];
-        lower[..HANDLE].copy_from_slice(&handle);
         let log = held.ring.log.as_ref().ok_or(Unopened::Forged)?;
-        let mut named = false;
+        let mut opened = false;
         let mut uncovered = None;
         // docs/spec/sync/keys.yaml, Sender: every record whose id the handle prefixes, in id
-        // order, since any member may file one under a chosen id.
+        // order, since two writers' keys can share the handle and any member may file one under
+        // a chosen id; a verified key is kept by its whole id, so a value under another key of
+        // the handle still reaches its own record.
         for (id, bytes) in held
             .records
             .get(&at)
             .into_iter()
-            .flat_map(|records| records.range(lower..))
-            .take_while(|(id, _)| id[..HANDLE] == handle)
+            .flat_map(|records| records.range(lower..=upper))
         {
+            if held.senders.contains_key(&(at, *id)) {
+                continue;
+            }
             let Some(record) = sender_of(bytes) else {
                 continue;
             };
-            named = true;
             let key = match log.sender(
                 &self.holdings,
                 (&generation_key, &generation_holder),
@@ -2559,24 +2568,25 @@ impl Keys {
                 Err(_) => continue,
             };
             self.counted.unwrapped += 1;
-            if opens(&root, &key) {
-                held.senders.insert((at, handle), key);
-                held.settle(at, handle);
-                return Ok(());
+            opened = opens(&root, &key);
+            held.senders.insert((at, *id), key);
+            if opened {
+                break;
             }
         }
-        if named && uncovered.is_none() {
+        if opened {
             held.settle(at, handle);
-            return Err(Unopened::Forged);
+            return Ok(());
         }
         held.missing.entry(at).or_default().insert(handle);
         let exhausted = held.exhausted.contains(&(at, handle));
         if let Some(log) = uncovered {
             return Err(self.uncovered(audience, log, &root, asking));
         }
-        // docs/spec/sync/keys.yaml, Sender: a handle no record names waits, its read held, until
-        // a record arrives by the deployment or a link; once the read answered without one it is
-        // Pending, not loading.
+        // docs/spec/sync/keys.yaml, Sender: a handle no held record opens waits, its read held,
+        // until a record arrives by the deployment or a link, since a record held under it says
+        // nothing of another writer's not yet held; once the read answered without a new one it
+        // is Pending, not loading.
         Err(if exhausted {
             Unopened::Pending("sender record")
         } else {
@@ -4698,8 +4708,8 @@ impl Keys {
             self.read_log(audience, &hex, reads);
         }
         // docs/spec/sync/keys.yaml, Sender: a handle's read pages the records its handle
-        // prefixes, in id order from the prefix, so a record filed after the last one held
-        // under a lower id is read all the same.
+        // prefixes, in id order from the prefix, past each whole page of them, so a record filed
+        // after the last one held under a lower id is read all the same.
         for (at, handles) in &audience.missing {
             let Some((id, _)) = audience
                 .ring
@@ -4711,15 +4721,11 @@ impl Keys {
             };
             let id = Hex::encode(id);
             for handle in handles {
-                let (mut lower, mut upper) = ([0; KEY_ID], [u8::MAX; KEY_ID]);
-                lower[..HANDLE].copy_from_slice(handle);
-                upper[..HANDLE].copy_from_slice(handle);
                 let prefix = Hex::encode(handle);
                 let after = audience
-                    .records
-                    .get(at)
-                    .and_then(|records| records.range(lower..=upper).next_back())
-                    .map_or_else(|| prefix.clone(), |(last, _)| Hex::encode(last));
+                    .paged
+                    .get(&(*at, *handle))
+                    .map_or_else(|| prefix.clone(), |last| Hex::encode(last));
                 reads.insert(
                     format!("senders:{hex}:{id}:{prefix}"),
                     read(
@@ -5465,6 +5471,7 @@ impl Keys {
         };
         let mut moved = false;
         let mut named = false;
+        let mut last = None;
         for record in records {
             let sender = record
                 .get("sender")
@@ -5474,6 +5481,7 @@ impl Keys {
             let (Some(sender), Some(bytes)) = (sender, bytes) else {
                 continue;
             };
+            last = Some(sender);
             let held = audience.records.entry(at).or_default();
             if held.contains_key(&sender) {
                 continue;
@@ -5497,10 +5505,18 @@ impl Keys {
             .missing
             .get(&at)
             .is_some_and(|waiting| waiting.contains(&handle));
-        if !waiting || named {
-            return moved;
+        let whole = last.filter(|last| {
+            last[..HANDLE] == handle
+                && usize::try_from(PAGE).is_ok_and(|page| records.len() >= page)
+        });
+        let paged = match whole {
+            Some(last) if waiting => audience.paged.insert((at, handle), last) != Some(last),
+            _ => audience.paged.remove(&(at, handle)).is_some(),
+        };
+        if !waiting || named || whole.is_some() {
+            return moved || paged;
         }
-        audience.exhausted.insert((at, handle)) || moved
+        audience.exhausted.insert((at, handle)) || moved || paged
     }
 
     /// Keeps what was verified or signed since the last keep, in one commit.

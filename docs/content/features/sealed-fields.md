@@ -63,9 +63,10 @@ export const save = replicated.mutation({
 - **`local` functions** see plaintext. That is why a schema with a sealed field must be built
   with `pack: { signingKey }`; the bundler refuses it otherwise.
 
-A value that does not authenticate, or that no admitted member sealed, refuses the answer
+A value whose envelope is not one, or names no generation of its keyring, refuses the answer
 `EMBEDDED_SEALED` with `data.reason` `forged`. A plaintext its validator refuses gives `shape`. A
-value whose key the device does not hold loads until the deployment answers for it. Once the
+value whose key the device does not hold, or that no sender record it holds opens, loads until
+the deployment answers for it, since its writer's record may still be on its way. Once the
 deployment says no key is held for this device, the value is `EMBEDDED_PENDING`, online and
 offline alike.
 
