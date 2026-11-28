@@ -93,6 +93,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             maps: Array<ArrayBuffer>;
             members?: Array<{
               index?: number;
+              next?: {
+                from: number;
+                index?: number;
+                ready?: number;
+                status: null | { counter: number; through?: number };
+                writer: string;
+              };
               ready?: number;
               status: null | { counter: number; through?: number };
               writer: string;
@@ -194,6 +201,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             maps: Array<ArrayBuffer>;
             members?: Array<{
               index?: number;
+              next?: {
+                from: number;
+                index?: number;
+                ready?: number;
+                status: null | { counter: number; through?: number };
+                writer: string;
+              };
               ready?: number;
               status: null | { counter: number; through?: number };
               writer: string;
@@ -323,6 +337,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         { field: string; record?: number; writer: string },
         {
           index?: number;
+          next?: {
+            from: number;
+            index?: number;
+            ready?: number;
+            status: null | { counter: number; through?: number };
+            writer: string;
+          };
           ready?: number;
           status: null | { counter: number; through?: number };
         },
@@ -837,6 +858,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               upTo?: bigint;
               wake?: string;
             }>;
+            from?: number;
             identity?: string;
             inserted: Array<{
               id: string;
@@ -1081,6 +1103,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             reason?: string;
             refusal?: "limitExceeded";
           };
+          from?: number;
           gone: Array<{ fields: Array<string>; rowId: string; table: string }>;
           held?: Array<{
             code?: string;
