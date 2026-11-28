@@ -91,6 +91,12 @@ impl Map {
     /// unmapped stretch ends at the next entry of any run (k4fix.md, fix 1).
     pub fn moved(&self, span: &Span) -> Result<Vec<Span>, Error> {
         let mut out = Vec::new();
+        self.moved_into(span, &mut out)?;
+        Ok(out)
+    }
+
+    /// [`Map::moved`], each span pushed onto `out`.
+    fn moved_into(&self, span: &Span, out: &mut Vec<Span>) -> Result<(), Error> {
         let mut o = span.off;
         let end = span.off + count(span.len);
         let first = self.entries.first().ok_or_else(empty)?;
@@ -144,7 +150,7 @@ impl Map {
             });
             o += n;
         }
-        Ok(out)
+        Ok(())
     }
 
     /// The map's bytes: the incarnation replaced, its version, then each entry as a chunk spells
@@ -257,18 +263,49 @@ impl Maps {
         upto: u32,
         read: &mut FxHashSet<Inc>,
     ) -> Result<Vec<Span>, Error> {
-        let Some(inc) = span.run.first().and_then(El::incarnation) else {
+        if self.retiring(span, upto).is_none() {
             return Ok(vec![span.clone()]);
-        };
-        let Some(map) = self.maps.get(&inc).filter(|map| map.at < upto) else {
-            return Ok(vec![span.clone()]);
-        };
-        read.insert(inc);
-        let mut out = Vec::new();
-        for each in map.moved(span)? {
-            out.extend(self.current(&each, upto, read)?);
         }
+        let mut out = Vec::new();
+        self.current_into(span, upto, read, &mut out)?;
         Ok(out)
+    }
+
+    /// [`Maps::current`], each span pushed onto `out`, so a walk over many spans translates them
+    /// into one buffer.
+    pub fn current_into(
+        &self,
+        span: &Span,
+        upto: u32,
+        read: &mut FxHashSet<Inc>,
+        out: &mut Vec<Span>,
+    ) -> Result<(), Error> {
+        let Some(map) = self.retiring(span, upto) else {
+            out.push(span.clone());
+            return Ok(());
+        };
+        read.insert(map.inc);
+        let from = out.len();
+        map.moved_into(span, out)?;
+        if out
+            .get(from..)
+            .unwrap_or_default()
+            .iter()
+            .all(|each| self.retiring(each, upto).is_none())
+        {
+            return Ok(());
+        }
+        let moved: Vec<Span> = out.drain(from..).collect();
+        for each in &moved {
+            self.current_into(each, upto, read, out)?;
+        }
+        Ok(())
+    }
+
+    /// The map that retired `span`'s incarnation before version `upto`.
+    fn retiring(&self, span: &Span, upto: u32) -> Option<&Map> {
+        let inc = span.run.first().and_then(El::incarnation)?;
+        self.maps.get(&inc).filter(|map| map.at < upto)
     }
 }
 

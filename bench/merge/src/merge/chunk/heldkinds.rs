@@ -446,7 +446,7 @@ fn row(name: &str, writes: usize) -> Out<Value> {
     let (mut jumps, mut jumped_wrong, mut folded) = (0usize, 0usize, 0usize);
     let (mut diff_bytes, mut write_bytes, mut fold_bytes, mut refold_bytes) =
         (0u64, 0u64, 0u64, 0u64);
-    let mut rekey_bytes = 0u64;
+    let (mut rekey_bytes, mut jump_bytes, mut lands) = (0u64, 0u64, 0usize);
     let (mut rebases, mut rebase_bytes, mut rebase_fold_bytes) = (0usize, 0u64, 0u64);
     let (mut laid_bytes, mut whole_bytes) = (0usize, 0usize);
     let mut flush = |field: &mut Containers, store: &EmbeddedStore| -> Out<()> {
@@ -531,9 +531,11 @@ fn row(name: &str, writes: usize) -> Out<Value> {
             }
             let (refold, freshened) = crate::HEAP.measure(|| field.freshen());
             freshened.map_err(held)?;
-            refold_bytes += refold.allocated;
             if hosted.rekeys > rekeys {
                 rekey_bytes += refold.allocated;
+            } else {
+                jump_bytes += refold.allocated;
+                lands += 1;
             }
             jumps += 1;
             let now = field.read().map_err(held)?;
@@ -593,7 +595,8 @@ fn row(name: &str, writes: usize) -> Out<Value> {
         "writeBytes/write": per(write_bytes),
         "foldBytes/write": per(fold_bytes),
         "refoldBytes/write": per(refold_bytes),
-        "rekeyRefoldBytes/write": per(rekey_bytes),
+        "landBytes/jump": ratio(usize::try_from(jump_bytes).unwrap_or(usize::MAX), lands),
+        "refoldBytes/rekey": ratio(usize::try_from(rekey_bytes).unwrap_or(usize::MAX), hosted.rekeys),
         "rebaseBytes/call": ratio(usize::try_from(rebase_bytes).unwrap_or(usize::MAX), rebases),
         "rebaseFoldBytes/call": ratio(usize::try_from(rebase_fold_bytes).unwrap_or(usize::MAX), rebases),
         "rebuilt": live_folds.1,
@@ -1267,23 +1270,63 @@ fn crowded(red: &mut Vec<String>) {
 const BORN: usize = 3000;
 const GROWN: usize = 2000;
 
-/// A text of `BORN` chars the deployment holds, one record then adding `GROWN` more, which its fold
-/// cuts and re-keys, installed as a clean jump with `pending` small edits still pending after it:
-/// the refold the jump's re-key costs the next call, counted in bytes the allocator gave.
-fn rekeyed(name: &str, pending: usize) -> Out<Value> {
+/// A spread text's chars past the hot one, cut into chunks of their own by the deployment's first
+/// fold, and the pending edits of a spread row that land in the chunk the re-key cuts.
+const TAIL: usize = 30_000;
+const HOT: usize = 50;
+
+/// Where a rekey row's pending edits land: every one in the chunk the re-key cuts, or [`HOT`] of
+/// them there and the rest in the chunks past it, which the re-key leaves.
+#[derive(Clone, Copy)]
+enum Spread {
+    Hot,
+    Apart,
+}
+
+impl Spread {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Hot => "hot",
+            Self::Apart => "apart",
+        }
+    }
+}
+
+/// A text (or list) of `BORN` chars the deployment holds (and, `Apart`, [`TAIL`] more in chunks after it),
+/// one record then adding `GROWN` more amid its first chunk, which the deployment's fold cuts and
+/// re-keys, installed as a clean jump with `pending` small edits still pending after it, placed as
+/// `spread` says: the refold the jump's re-key costs the next call, counted in bytes the allocator
+/// gave, and the pending records that read the re-keyed chunk.
+fn rekeyed(name: &str, pending: usize, spread: Spread) -> Out<Value> {
     let mut random = Random::new(31);
     let mut field = Containers::empty(kind_of(name)).map_err(held)?;
     let mut hosted = Hosted::new(&field);
     let mut items: Vec<i64> = Vec::new();
+    let tail = match spread {
+        Spread::Hot => 0,
+        Spread::Apart => TAIL,
+    };
     let mut last = valued(name, &items);
-    for (grow, edits) in [(BORN, 0), (GROWN, pending)] {
-        items.extend((0..grow).map(|_| i64::try_from(random.below(1000)).unwrap_or(0)));
+    let mut rekeys = 0;
+    for (grow, edits) in [(BORN + tail, 0), (GROWN, pending)] {
+        let born: Vec<i64> = (0..grow)
+            .map(|_| i64::try_from(random.below(1000)).unwrap_or(0))
+            .collect();
+        let at = (BORN / 2).min(items.len());
+        items.splice(at..at, born);
         last = valued(name, &items);
         field
             .write(&last, field.sequence, 0, Mutation::default())
             .map_err(held)?;
         for index in 0..edits {
-            let written = next(name, &mut random, &mut items, &last, index);
+            let hot = BORN + GROWN;
+            let (from, to) = match spread {
+                Spread::Apart if index >= HOT => (hot + tail / 2, items.len()),
+                _ => (0, hot.min(items.len())),
+            };
+            let place = from + random.below(to - from + 1);
+            items.insert(place, i64::try_from(random.below(1000)).unwrap_or(0));
+            let written = valued(name, &items);
             field
                 .write(&written, field.sequence, 0, Mutation::default())
                 .map_err(held)?;
@@ -1295,6 +1338,7 @@ fn rekeyed(name: &str, pending: usize) -> Out<Value> {
             .iter()
             .map(|(counter, edits)| (OWN, *counter, edits.clone()))
             .collect();
+        rekeys = hosted.rekeys;
         let heads = hosted.fold(&records)?;
         field.jump(heads, Some(OWN)).map_err(held)?;
         for (counter, _) in &sent {
@@ -1304,55 +1348,77 @@ fn rekeyed(name: &str, pending: usize) -> Out<Value> {
             field.freshen().map_err(held)?;
         }
     }
+    let rekeys = hosted.rekeys - rekeys;
     let records = field.folds.records;
     let (refold, freshened) = crate::HEAP.measure(|| field.freshen());
     freshened.map_err(held)?;
     let refolded = field.folds.records - records;
     let again = field.read().map_err(held)?;
+    let readers = match spread {
+        Spread::Hot => pending,
+        Spread::Apart => HOT.min(pending),
+    };
+    let bytes = usize::try_from(refold.allocated).unwrap_or(usize::MAX);
     Ok(json!({
         "held": "rekey",
         "kind": name,
+        "spread": spread.name(),
         "pending": field.records.len(),
-        "rekeys": hosted.rekeys,
+        "readers": readers,
+        "rekeys": rekeys,
         "same": unnamed(&crate::nested::nested(&again)) == unnamed(&crate::nested::nested(&last)),
-        "refolded/rekey": ratio(usize::try_from(refolded).unwrap_or(usize::MAX), hosted.rekeys),
-        "refoldBytes/rekey": ratio(usize::try_from(refold.allocated).unwrap_or(usize::MAX), hosted.rekeys),
-        "refoldBytes/pending": ratio(usize::try_from(refold.allocated).unwrap_or(usize::MAX), pending),
+        "refolded/rekey": ratio(usize::try_from(refolded).unwrap_or(usize::MAX), rekeys),
+        "refoldBytes/rekey": ratio(bytes, rekeys),
+        "refoldBytes/reader": ratio(bytes, readers),
     }))
 }
 
-/// A re-key's refold of one text under 100 pending edits and under 1000: red where the jump re-keyed
-/// nothing, the value changed, or the records folded again by a re-key, or the bytes it allocates for
-/// each pending edit, grow past 3x with the edits pending (Principle 7).
+/// A re-key's refold of one text or list under 100 pending edits and under 1000. Red where the jump
+/// re-keyed nothing, the value changed, or the records a re-key folds again grow past 3x with the
+/// edits pending; where, every edit in the re-keyed chunk, the bytes it allocates for each grow past
+/// 3x; and where, [`HOT`] of them in it and the rest in chunks it leaves, the bytes of the re-key
+/// grow past 1.5x, for a re-key costs what it moved (Principle 7).
 fn rekeys(red: &mut Vec<String>, name: &str) {
-    let rows = rekeyed(name, 100).and_then(|small| Ok((small, rekeyed(name, 1000)?)));
-    let (small, large) = match rows {
-        Ok(rows) => rows,
-        Err(refused) => {
-            println!(
-                "{}",
-                json!({ "held": "rekey", "kind": name, "refused": refused })
-            );
-            red.push(format!("rekey {name}: {refused}"));
-            return;
+    for spread in [Spread::Hot, Spread::Apart] {
+        let rows =
+            rekeyed(name, 100, spread).and_then(|small| Ok((small, rekeyed(name, 1000, spread)?)));
+        let (small, large) = match rows {
+            Ok(rows) => rows,
+            Err(refused) => {
+                println!(
+                    "{}",
+                    json!({ "held": "rekey", "kind": name, "spread": spread.name(), "refused": refused })
+                );
+                red.push(format!("rekey {name} {}: {refused}", spread.name()));
+                return;
+            }
+        };
+        println!("{small}\n{large}");
+        let what = format!("rekey {name} {}", spread.name());
+        match spread {
+            Spread::Hot => super::held::grown(
+                red,
+                &what,
+                &small,
+                &large,
+                &["refolded/rekey", "refoldBytes/reader"],
+            ),
+            Spread::Apart => {
+                super::held::grown(red, &what, &small, &large, &["refolded/rekey"]);
+                let key = "refoldBytes/rekey";
+                let (few, many) = (super::ratio(&small, key), super::ratio(&large, key));
+                if many.is_nan() || few.is_nan() || many > few.max(1.0) * 1.5 {
+                    red.push(format!("{what} {key}: {many} at 10x against {few}"));
+                }
+            }
         }
-    };
-    println!("{small}\n{large}");
-    super::held::grown(
-        red,
-        &format!("rekey {name}"),
-        &small,
-        &large,
-        &["refolded/rekey", "refoldBytes/pending"],
-    );
-    for line in [&small, &large] {
-        if line.get("same") != Some(&Value::Bool(true)) {
-            red.push(format!(
-                "rekey {name}: the jump moved the value the device wrote"
-            ));
-        }
-        if line.get("rekeys").and_then(Value::as_u64) == Some(0) {
-            red.push(format!("rekey {name}: the jump re-keyed nothing"));
+        for line in [&small, &large] {
+            if line.get("same") != Some(&Value::Bool(true)) {
+                red.push(format!("{what}: the jump moved the value the device wrote"));
+            }
+            if line.get("rekeys").and_then(Value::as_u64) == Some(0) {
+                red.push(format!("{what}: the jump re-keyed nothing"));
+            }
         }
     }
 }
@@ -1470,7 +1536,7 @@ pub(super) fn run(red: &mut Vec<String>, only: Option<&str>) {
     if let Some(name) = only {
         isolate(red, &[name]);
         alone(red, name);
-        if matches!(name, "text" | "rich") {
+        if matches!(name, "text" | "rich" | "list") {
             rekeys(red, name);
         }
         return;
@@ -1526,13 +1592,15 @@ pub(super) fn run(red: &mut Vec<String>, only: Option<&str>) {
     for name in ["text", "rich", "list", "tree", "map", "set", "count"] {
         alone(red, name);
     }
-    for name in ["text", "rich"] {
+    for name in ["text", "rich", "list"] {
         rekeys(red, name);
     }
 }
 
-/// A lone writer's rows of kind `name` at N and 10N: red where a count per write grows past 3x,
-/// a reopen reads another value, or a clean jump moved what the device wrote.
+/// A lone writer's rows of kind `name` at N and 10N: red where a count per write grows past 3x (the
+/// refold bytes counted on the writes, each jump's landing apart, a jump with no re-key's by the
+/// jump and one with a re-key's by the re-key, which [`rekeys`] bounds), a reopen reads another
+/// value, or a clean jump moved what the device wrote.
 fn alone(red: &mut Vec<String>, name: &str) {
     let rows = row(name, 1000).and_then(|small| Ok((small, row(name, 10_000)?)));
     let (small, large) = match rows {
@@ -1560,6 +1628,7 @@ fn alone(red: &mut Vec<String>, name: &str) {
             "folds/write",
             "foldBytes/write",
             "refoldBytes/write",
+            "landBytes/jump",
             "rebaseFoldBytes/call",
             "reopenFolds/write",
             "storedBytes/write",

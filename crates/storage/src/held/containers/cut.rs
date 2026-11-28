@@ -17,7 +17,7 @@ use std::sync::Arc;
 use value::Value;
 
 use super::{
-    Adds, Containers, Docs, Move, Moved, Rank, Traces, keyed, layout, names, reached, rejoin,
+    Adds, Containers, Docs, Move, Moved, Rank, Traces, keyed, layout, names, reach, rejoin,
     rekeyed, routed, standing_key,
 };
 
@@ -771,24 +771,22 @@ impl Containers {
         let (Some(address), Some(head)) = (self.addresses.get(at), self.head.get(at)) else {
             return Err(lost("container"));
         };
+        let mut reached = Vec::new();
         for dot in readers {
-            let mut spans: Vec<Span> = Vec::new();
-            let mut whole = false;
-            let ops = self
-                .pending(dot)
-                .into_iter()
-                .flat_map(|record| record.edits.iter())
-                .filter(|edited| edited.address == *address)
-                .flat_map(|edited| edited.ops.iter());
-            for op in ops {
-                spans.extend(op.spans().iter().cloned());
-                whole |= names(op);
-            }
-            let reached = if whole {
-                incs.to_vec()
-            } else {
-                reached(&head.maps, inc, incs, spans, own)?
+            let ops = || {
+                self.pending(dot)
+                    .into_iter()
+                    .flat_map(|record| record.edits.iter())
+                    .filter(|edited| edited.address == *address)
+                    .flat_map(|edited| edited.ops.iter())
             };
+            reached.clear();
+            if ops().any(names) {
+                reached.extend_from_slice(incs);
+            } else {
+                let mut spans = ops().flat_map(|op| op.spans().iter());
+                reach(&head.maps, inc, incs, &mut spans, own, &mut reached)?;
+            }
             let rank = self.rank_of(dot);
             let placed = self.placed_at(dot);
             self.readers.replace(
@@ -796,7 +794,7 @@ impl Containers {
                 dot,
                 placed,
                 doc,
-                reached.into_iter().map(|part| (at, Read::Chunk(part))),
+                reached.iter().map(|part| (at, Read::Chunk(*part))),
             );
             if self.itemwise(at, &doc.1) {
                 self.folds.items.loose.insert(dot);

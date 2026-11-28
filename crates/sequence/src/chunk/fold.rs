@@ -860,22 +860,26 @@ pub fn cut(chunk: &Chunk, maps: &Maps, router: &Router) -> Result<Vec<Chunk>, Er
     let mut ranges: Vec<Option<(usize, usize)>> = vec![None; incs.len()];
     let (mut at, mut part) = (0, 0);
     let mut through = FxHashSet::default();
+    let mut pieces = Vec::new();
     for seg in &chunk.text.segs {
         let span = Span {
             run: Run::clone(&seg.run),
             off: seg.off,
             len: seg.len,
         };
-        let mut rest: &str = &seg.text;
+        let mut byte = 0;
         through.clear();
-        for piece in maps.current(&span, u32::MAX, &mut through)? {
+        pieces.clear();
+        maps.current_into(&span, u32::MAX, &mut through, &mut pieces)?;
+        for piece in &pieces {
             let inc = inc_of(&piece.run)?;
             part += incs
                 .get(part..)
                 .and_then(|later| later.iter().position(|each| *each == inc))
                 .ok_or_else(uncut)?;
-            let (text, after) = rest.split_at(super::text::byte(rest, piece.len));
-            rest = after;
+            let rest = seg.text.get(byte..).unwrap_or_default();
+            let end = byte + super::text::byte(rest, piece.len);
+            let text = seg.text.get(byte..end).unwrap_or_default();
             let to = made.get_mut(part).ok_or_else(uncut)?;
             let joined = to.text.segs.update_last(|last| {
                 let joins = last.run == piece.run && last.end() == piece.off;
@@ -887,12 +891,13 @@ pub fn cut(chunk: &Chunk, maps: &Maps, router: &Router) -> Result<Vec<Chunk>, Er
             });
             if joined != Some(true) {
                 to.text.segs.push(Seg {
-                    run: piece.run,
+                    run: Run::clone(&piece.run),
                     off: piece.off,
                     len: piece.len,
-                    text: text.into(),
+                    text: seg.text.slice(byte, end),
                 });
             }
+            byte = end;
             let range = ranges.get_mut(part).ok_or_else(uncut)?;
             range.get_or_insert((at, at)).1 = at + piece.len;
             at += piece.len;

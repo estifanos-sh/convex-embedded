@@ -995,52 +995,58 @@ fn rekeyed(maps: &Maps, was: &Placed, now: Option<&Placed>) -> Result<bool, Stor
 }
 
 /// The parts `incs` of retired chunk `inc` that a record's `spans`, keyed under its call's table
-/// of one place `own`, translate into through `maps`: a key that names a part already, a span's
-/// ends where `inc`'s map holds both, its every piece otherwise.
-fn reached(
+/// of one place `own`, translate into through `maps`, pushed onto `reached` in the order first
+/// reached: a key that names a part already, a span's ends where `inc`'s map holds both, its every
+/// piece otherwise.
+fn reach(
     maps: &Maps,
     inc: Inc,
     incs: &[Inc],
-    spans: Vec<Span>,
+    spans: &mut dyn Iterator<Item = &Span>,
     own: u32,
-) -> Result<Vec<Inc>, StorageError> {
-    let mut reached = Vec::new();
+    reached: &mut Vec<Inc>,
+) -> Result<(), StorageError> {
     let mut through = FxHashSet::default();
+    let mut pieces = Vec::new();
+    let add = |part: Inc, reached: &mut Vec<Inc>| {
+        if incs.contains(&part) && !reached.contains(&part) {
+            reached.push(part);
+        }
+    };
     for span in spans {
         let span = Span {
             run: resolve(&span.run, &[own]).map_err(crate::fields::engine)?,
-            ..span
+            ..span.clone()
         };
         let standing = inc_of(&span.run)?;
-        let parts = if incs.contains(&standing) {
-            vec![standing]
+        if incs.contains(&standing) {
+            add(standing, reached);
         } else if let Some((first, last)) = maps.ends(inc, &span).map_err(crate::fields::engine)? {
             let lo = incs.iter().position(|part| *part == first);
             let hi = incs.iter().position(|part| *part == last);
             let (Some(lo), Some(hi)) = (lo, hi) else {
-                return Ok(incs.to_vec());
+                reached.clear();
+                reached.extend_from_slice(incs);
+                return Ok(());
             };
-            incs.get(lo..=hi).unwrap_or_default().to_vec()
+            for part in incs.get(lo..=hi).unwrap_or_default() {
+                add(*part, reached);
+            }
         } else if maps.holds(standing) {
             through.clear();
-            let pieces = maps
-                .current(&span, u32::MAX, &mut through)
+            pieces.clear();
+            maps.current_into(&span, u32::MAX, &mut through, &mut pieces)
                 .map_err(crate::fields::engine)?;
-            let mut parts = Vec::with_capacity(pieces.len());
-            for piece in pieces {
-                parts.push(inc_of(&piece.run)?);
+            for piece in &pieces {
+                add(inc_of(&piece.run)?, reached);
             }
-            parts
         } else {
-            return Ok(incs.to_vec());
-        };
-        for part in parts {
-            if incs.contains(&part) && !reached.contains(&part) {
-                reached.push(part);
-            }
+            reached.clear();
+            reached.extend_from_slice(incs);
+            return Ok(());
         }
     }
-    Ok(reached)
+    Ok(())
 }
 
 /// The item key `placed` names through `maps`.

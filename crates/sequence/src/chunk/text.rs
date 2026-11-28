@@ -94,7 +94,7 @@ impl Chars {
     }
 
     /// Bytes `from..to` of it, sharing its text.
-    fn slice(&self, from: usize, to: usize) -> Self {
+    pub(crate) fn slice(&self, from: usize, to: usize) -> Self {
         match &self.text {
             Some(text) => Self::shared(text, self.from + from, self.from + to.min(self.len())),
             None => Self::default(),
