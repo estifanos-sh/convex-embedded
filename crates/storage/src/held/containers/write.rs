@@ -100,6 +100,10 @@ impl Containers {
     /// its maps join the head's, the records stay pending. `own` is this writer's index once
     /// the field's dictionary gave it one; a key or id the pending records minted under `Who::OWN`
     /// names it from then on.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one pass over the four kinds of document a head carries, each kept beside its twin"
+    )]
     pub fn jump(
         &mut self,
         heads: Vec<(Vec<String>, Head)>,
@@ -145,7 +149,9 @@ impl Containers {
                 self.unsaved_docs.insert((at, Doc::Chunk, chunk.inc));
                 let inc = chunk.inc;
                 if let Some(old) = docs.chunks.insert(inc, chunk) {
-                    before.chunks.entry(old.inc).or_insert_with(|| old.clone());
+                    if !self.added.contains(&(at, Read::Chunk(inc))) {
+                        before.chunks.entry(old.inc).or_insert_with(|| old.clone());
+                    }
                     was.chunks.insert(old.inc, old);
                 } else if !before.chunks.contains_key(&inc) {
                     self.added.insert((at, Read::Chunk(inc)));
@@ -156,7 +162,9 @@ impl Containers {
                 self.unsaved_docs.insert((at, Doc::Ids, ids.number));
                 let number = ids.number;
                 if let Some(old) = docs.ids.insert(number, ids) {
-                    before.ids.entry(old.number).or_insert_with(|| old.clone());
+                    if !self.added.contains(&(at, Read::Ids(number))) {
+                        before.ids.entry(old.number).or_insert_with(|| old.clone());
+                    }
                     was.ids.insert(old.number, old);
                 } else if !before.ids.contains_key(&number) {
                     self.added.insert((at, Read::Ids(number)));
@@ -167,10 +175,12 @@ impl Containers {
                 self.unsaved_docs.insert((at, Doc::Slots, slots.number));
                 let number = slots.number;
                 if let Some(old) = docs.slots.insert(number, slots) {
-                    before
-                        .slots
-                        .entry(old.number)
-                        .or_insert_with(|| old.clone());
+                    if !self.added.contains(&(at, Read::Slots(number))) {
+                        before
+                            .slots
+                            .entry(old.number)
+                            .or_insert_with(|| old.clone());
+                    }
                     was.slots.insert(old.number, old);
                 } else if !before.slots.contains_key(&number) {
                     self.added.insert((at, Read::Slots(number)));
@@ -181,7 +191,9 @@ impl Containers {
                 self.unsaved_docs.insert((at, Doc::Chunk, map.inc));
                 self.unsaved_maps.push((at, map.clone()));
                 if let Some(old) = docs.chunks.remove(&map.inc) {
-                    before.chunks.entry(old.inc).or_insert_with(|| old.clone());
+                    if !self.added.contains(&(at, Read::Chunk(map.inc))) {
+                        before.chunks.entry(old.inc).or_insert_with(|| old.clone());
+                    }
                     was.chunks.entry(old.inc).or_insert(old);
                 }
                 docs.maps.insert(map);
