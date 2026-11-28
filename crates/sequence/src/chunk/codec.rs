@@ -126,7 +126,7 @@ pub struct Names {
     /// reader reads place 0 as the pusher's index; a frame's keeps an index as an index, for a
     /// member reads its place 0 as the author's session place.
     renames: bool,
-    ties: FxHashMap<u32, Tie>,
+    ties: Ties,
     weighed: bool,
 }
 
@@ -138,7 +138,7 @@ impl Names {
             spelled: Spelled::Indexed,
             own: None,
             renames: true,
-            ties: FxHashMap::default(),
+            ties: Ties::default(),
             weighed: false,
         }
     }
@@ -151,7 +151,7 @@ impl Names {
             spelled: Spelled::Named(places),
             own,
             renames: true,
-            ties: FxHashMap::default(),
+            ties: Ties::default(),
             weighed: false,
         }
     }
@@ -174,7 +174,7 @@ impl Names {
             spelled: Spelled::Named(1),
             own: None,
             renames: true,
-            ties: FxHashMap::default(),
+            ties: Ties::default(),
             weighed: false,
         }
     }
@@ -214,7 +214,7 @@ impl Names {
         }
         let held = match self.own(writer) {
             Some(own) => Some(own),
-            None => self.ties.get(&writer).copied(),
+            None => self.ties.get(writer),
         };
         match held {
             Some(held) if held == tie => Ok(()),
@@ -231,12 +231,49 @@ impl Names {
         if let Some(own) = self.own(writer) {
             return Ok(own);
         }
-        if let Some(tie) = self.ties.get(&writer) {
-            return Ok(*tie);
+        if let Some(tie) = self.ties.get(writer) {
+            return Ok(tie);
         }
         let tie = u64::from_be_bytes(reader.array()?);
         self.ties.insert(writer, tie);
         Ok(tie)
+    }
+}
+
+/// The writers whose ties a section holds inline. A row names its author and the few writers its
+/// ops reach, so most sections allocate nothing for their ties; every section of the held trace
+/// named at most four. The ties past them go in a map.
+const NEAR: usize = 4;
+
+/// The ties a section has spelled, by the slot that names each writer.
+#[derive(Debug, Default)]
+struct Ties {
+    near: [(u32, Tie); NEAR],
+    held: usize,
+    far: FxHashMap<u32, Tie>,
+}
+
+impl Ties {
+    fn get(&self, writer: u32) -> Option<Tie> {
+        self.near
+            .get(..self.held)
+            .unwrap_or_default()
+            .iter()
+            .find(|(slot, _)| *slot == writer)
+            .map(|(_, tie)| *tie)
+            .or_else(|| self.far.get(&writer).copied())
+    }
+
+    fn insert(&mut self, writer: u32, tie: Tie) {
+        match self.near.get_mut(self.held) {
+            Some(slot) => {
+                *slot = (writer, tie);
+                self.held += 1;
+            }
+            None => {
+                self.far.insert(writer, tie);
+            }
+        }
     }
 }
 
