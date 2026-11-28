@@ -1178,6 +1178,93 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         null,
         Name
       >;
+      resent: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          admission: null | {
+            _id: string;
+            acked?: number;
+            chain?: ArrayBuffer;
+            clock: number;
+            identity?: string;
+            low?: number;
+            readyThrough: number;
+            root?: string;
+            writer: string;
+          };
+          records: Array<{
+            acked: number;
+            chain?: ArrayBuffer;
+            clock: number;
+            envelope: {
+              args: any;
+              deployment: string;
+              functionName: string;
+              idPaths: any;
+              inserts: any;
+              localSchedules: any;
+              logicalFingerprint: string;
+              mutationId: number;
+              mutationTime: number;
+              randomSeed: ArrayBuffer;
+              replicaId: string;
+              revisionCheckpoints: any;
+              runtime: string;
+              uploads: any;
+            };
+            epoch: string | null;
+            from?: number;
+            identity?: string;
+            low?: number;
+            minted: number;
+            root: string;
+            rows: Array<ArrayBuffer>;
+            stamp?: number;
+            writer: ArrayBuffer;
+          }>;
+        },
+        Array<{
+          clock?: number;
+          effects?: {
+            inserts?: Array<{ id: string; ordinal: number; table: string }>;
+            revisions?: Array<{ ordinal: number; revId: string }>;
+            schedules?: Array<{ id: string; ordinal: number }>;
+            uploads?: Array<{ ordinal: number; url: string }>;
+          };
+          error?: {
+            code: "EMBEDDED_REJECTED" | "EMBEDDED_INADMISSIBLE";
+            data?: any;
+            reason?: string;
+            refusal?: "limitExceeded";
+          };
+          fields?: Array<{
+            carried?: Array<ArrayBuffer>;
+            field: string;
+            row?: ArrayBuffer;
+            spent?: Array<{ counter: number; writer: ArrayBuffer }>;
+          }>;
+          held?: Array<{
+            code?: string;
+            correction?: ArrayBuffer;
+            verdict: "applied" | "replaced" | "refused";
+          }>;
+          outcome:
+            | "merge"
+            | "head"
+            | "none"
+            | "rejected"
+            | "limitExceeded"
+            | "reclaimed"
+            | "acked"
+            | "out-of-order"
+            | "clock"
+            | "unbound";
+          readyThrough: number;
+          stamp?: number;
+        }>,
+        Name
+      >;
       seed: FunctionReference<
         "mutation",
         "internal",

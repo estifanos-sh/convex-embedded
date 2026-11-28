@@ -87,6 +87,7 @@ import type * as sequenced_log from "../sequenced/log.js";
 import type * as sequenced_marks from "../sequenced/marks.js";
 import type * as sequenced_placing from "../sequenced/placing.js";
 import type * as sequenced_ranks from "../sequenced/ranks.js";
+import type * as sequenced_receipts from "../sequenced/receipts.js";
 import type * as sequenced_render from "../sequenced/render.js";
 import type * as sequenced_replicas from "../sequenced/replicas.js";
 import type * as sequenced_resumed from "../sequenced/resumed.js";
@@ -197,6 +198,7 @@ const fullApi: ApiFromModules<{
   "sequenced/marks": typeof sequenced_marks;
   "sequenced/placing": typeof sequenced_placing;
   "sequenced/ranks": typeof sequenced_ranks;
+  "sequenced/receipts": typeof sequenced_receipts;
   "sequenced/render": typeof sequenced_render;
   "sequenced/replicas": typeof sequenced_replicas;
   "sequenced/resumed": typeof sequenced_resumed;
