@@ -48,8 +48,10 @@ export class Recorded implements Reads {
     return this.#keep(this.held.heads, await this.reads.head(field));
   }
 
-  async body(field: string, inc: number): Promise<Doc<"chunkBodies"> | null> {
-    return this.#keep(this.held.bodies, await this.reads.body(field, inc));
+  async body(field: string, inc: number): Promise<Doc<"chunkBodies">[]> {
+    const docs = await this.reads.body(field, inc);
+    for (const doc of docs) this.#keep(this.held.bodies, doc);
+    return docs;
   }
 
   async map(field: string, inc: number): Promise<Doc<"chunkMaps"> | null> {

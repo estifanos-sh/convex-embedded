@@ -5,13 +5,16 @@ import { promisify } from "node:util";
 
 import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
-import type { GenericId } from "convex/values";
+import type { GenericId, Value } from "convex/values";
 
 import { Lineage } from "../src/component/sequenced/lineage";
+import { Values } from "../src/sequence/values";
+import { Large } from "./linear/large";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
 import { Verdict, type Row } from "./verdict";
 import type { Elsewhere, Raw } from "../../../docs/spec/sync/drift.yaml";
+import type { Parted } from "../../../docs/spec/fields/log.yaml";
 
 const seed = makeFunctionReference<"mutation">("notes:seed");
 const edit = makeFunctionReference<"mutation">("notes:edit");
@@ -20,6 +23,9 @@ const whole = makeFunctionReference<"query">("notes:whole");
 const archive = makeFunctionReference<"query">("notes:archive");
 const kept = makeFunctionReference<"query">("sequencer:kept");
 const kick = makeFunctionReference<"mutation">("fieldlog:kick");
+const adoption = makeFunctionReference<"mutation">("notes:adoption");
+const adoptions = makeFunctionReference<"query">("notes:adopted");
+const adopt = makeFunctionReference<"mutation">("notes:adopt");
 
 const FIELDS = ["body", "plain", "doc"];
 
@@ -42,8 +48,8 @@ interface Counted {
 }
 
 /**
- * The `raw` product check ({@link Raw}, {@link Elsewhere}), as `SPEC.md` states it: writes run with
- * the Convex CLI, as an operator runs them.
+ * The `raw` product check ({@link Raw}, {@link Elsewhere}, {@link Parted}), as `SPEC.md` states
+ * it: writes run with the Convex CLI, as an operator runs them.
  */
 export class RawCheck {
   constructor(private readonly setting: Setting) {}
@@ -127,6 +133,47 @@ export class RawCheck {
     const bare = await imported("bare", { run: `${run}-bare` });
     if (!bare.ok) failures.push(`import: a note of plain fields was refused: ${bare.out}`);
     if ((await count(`${run}-bare`)) !== 1) failures.push("import: the plain note was not stored");
+
+    stage = "large";
+    const larges: Record<string, { adopted: boolean; edited: boolean }> = {};
+    const lineup = new Replica(join(stores, `raw-large-${run}`, "store.db"), url);
+    await lineup.open(true);
+    for (const large of Large.all) {
+      stage = `large ${large.shape}`;
+      const id = (await hosted.mutation(adoption, {
+        run: `${run}-${large.shape}`,
+      })) as GenericId<"adoptions">;
+      const wrote = await RawCheck.convex([
+        "run",
+        "raw:large",
+        JSON.stringify({ id, shape: large.shape }),
+      ]);
+      if (!wrote.ok) failures.push(`${large.shape}: the plain write was refused: ${wrote.out}`);
+      await hosted.mutation(kick, {
+        table: "adoptions",
+        rowId: id,
+        field: large.column,
+        ref: Lineage.ref("adoptions", id, large.column),
+      });
+      const column = async (): Promise<Value | undefined> => {
+        const row: unknown = await hosted.query(adoptions, { id });
+        return typeof row === "object" && row !== null ? Reflect.get(row, large.column) : undefined;
+      };
+      const read = await column();
+      const adoptedBack = read !== undefined && Values.equal(read, large.value);
+      if (!adoptedBack) failures.push(`${large.shape}: the row read back apart from its write`);
+      await lineup.hold(adoptions, { id }, (row) => row !== null);
+      await lineup.mutation(adopt, { id, shape: large.shape });
+      if (!(await settles(lineup))) failures.push(`${large.shape}: the device never went idle`);
+      const expected = large.edited;
+      const edited = await within(async () => {
+        const now = await column();
+        return now !== undefined && Values.equal(now, expected);
+      });
+      if (!edited) failures.push(`${large.shape}: the device's next edit never folded`);
+      larges[large.shape] = { adopted: adoptedBack, edited };
+    }
+    await lineup.destroy();
 
     const cases: Record<string, Counted> = {};
     for (const name of ["unfollowed", "followed"] as const) {
@@ -221,6 +268,7 @@ export class RawCheck {
       },
       answered: { patch: patched.out, import: valued.out },
       raw: cases,
+      large: larges,
     };
     for (const failure of failures) console.error(`raw: ${failure}`);
     if (out !== undefined) {

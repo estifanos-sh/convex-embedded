@@ -1,6 +1,7 @@
 import { internalMutationGeneric, internalQueryGeneric } from "convex/server";
 import { v } from "convex/values";
 
+import { Large } from "../large";
 import type { Elsewhere, Raw } from "../../../../../docs/spec/sync/drift.yaml";
 
 /** A note's plain `run`, and its rich text's column when `body` is named ({@link Raw}). */
@@ -8,6 +9,18 @@ export const patch = internalMutationGeneric({
   args: { id: v.id("notes"), run: v.string(), body: v.optional(v.string()) },
   handler: async (ctx, { id, run, body }) => {
     await ctx.db.patch(id, body === undefined ? { run } : { run, body: { text: body, marks: [] } });
+    return null;
+  },
+});
+
+/** The column of `adoptions` row `id` that `shape` names, written plainly with its value past half a
+ * document (`Large`), which the field adopts whole ({@link Raw}). */
+export const large = internalMutationGeneric({
+  args: { id: v.id("adoptions"), shape: v.string() },
+  handler: async (ctx, { id, shape }) => {
+    const large = Large.decode(shape);
+    if (large === undefined) return null;
+    await ctx.db.patch(id, { [large.column]: large.value });
     return null;
   },
 });

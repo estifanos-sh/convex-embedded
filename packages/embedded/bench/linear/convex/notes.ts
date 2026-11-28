@@ -3,6 +3,7 @@ import { ConvexError, v } from "convex/values";
 
 import { e } from "@estifanos-sh/convex-embedded/values";
 
+import { Large } from "../large";
 import { replicated, revisions } from "./_embedded/notes";
 
 /**
@@ -465,6 +466,34 @@ export const dropBeside = replicated.mutation({
   handler: async (ctx, { id, plain, drop }) => {
     await ctx.db.patch(id, { plain });
     await ctx.db.delete(drop);
+    return null;
+  },
+});
+
+/** An `adoptions` row of `run`, its columns empty, which `raw:large` writes past half a document. */
+export const adoption = replicated.mutation({
+  args: { run: v.string() },
+  handler: async (ctx, { run }) =>
+    await ctx.db.insert("adoptions", { run, caption: { caption: "" }, items: [], members: [] }),
+});
+
+/** Row `id` whole. */
+export const adopted = replicated.query({
+  args: { id: v.id("adoptions") },
+  handler: async (ctx, { id }) => await ctx.db.get(id),
+});
+
+/** A device's edit of the column `shape` names, as `Large.next` spells it. */
+export const adopt = replicated.mutation({
+  args: { id: v.id("adoptions"), shape: v.string() },
+  handler: async (ctx, { id, shape }) => {
+    const large = Large.decode(shape);
+    const row = await ctx.db.get(id);
+    if (large === undefined || row === null) throw new ConvexError({ refused: "adopt" });
+    if (large.column === "caption")
+      await ctx.db.patch(id, { caption: { ...row.caption, note: "n" } });
+    else if (large.column === "items") await ctx.db.patch(id, { items: [...row.items, [[1n]]] });
+    else await ctx.db.patch(id, { members: [...row.members, "z"] });
     return null;
   },
 });

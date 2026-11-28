@@ -8,8 +8,11 @@ Raw:
     value (fields/log.yaml, Rendered): a write that sets the column without the replicated functions
     (a plain or internal mutation, a scheduled one, the dashboard, `convex import`) is a plain Convex
     write, checked by Convex's own schema, and the field adopts it at its next read at a push or a
-    settle (fields/log.yaml, Adopted). A device following the field receives it through its feed.
-  from: [principles.Convex, principles.OnePath, principles.NoLoss, fields/log.Rendered]
+    settle (fields/log.yaml, Adopted), whatever its size (fields/log.yaml, Parted), and whatever its
+    kind under `schemaValidation: false` (fields/log.yaml, Raw). A device following the field
+    receives it through its feed.
+  from:
+    [principles.Convex, principles.OnePath, principles.NoLoss, fields/log.Rendered, fields/log.Raw]
   checked: [raw]
 
 Elsewhere:

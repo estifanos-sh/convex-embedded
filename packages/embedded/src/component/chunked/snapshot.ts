@@ -47,7 +47,8 @@ export interface Held {
  * answers nothing. */
 export class Snapshot implements Reads {
   readonly #held: Held;
-  readonly #bodies = new Map<string, Doc<"chunkBodies">>();
+  /** Each document's parts, in order. */
+  readonly #bodies = new Map<string, Doc<"chunkBodies">[]>();
   readonly #maps = new Map<string, Doc<"chunkMaps">>();
   readonly snapshot: bigint;
   readonly #behind: boolean;
@@ -59,7 +60,14 @@ export class Snapshot implements Reads {
     this.#behind = snap.behind === true;
     this.kept = snap.kept === true;
     this.#held = { ...snap, counters: snap.counters ?? [], applied: snap.applied ?? [] };
-    for (const doc of this.#held.bodies) this.#bodies.set(`${doc.inc} ${doc.field}`, doc);
+    for (const doc of this.#held.bodies) {
+      const key = `${doc.inc} ${doc.field}`;
+      const parts = this.#bodies.get(key) ?? [];
+      parts.push(doc);
+      this.#bodies.set(key, parts);
+    }
+    for (const parts of this.#bodies.values())
+      parts.sort((a, b) => compare(a.part ?? 0, b.part ?? 0));
     for (const doc of this.#held.maps) this.#maps.set(`${doc.inc} ${doc.field}`, doc);
   }
 
@@ -67,8 +75,8 @@ export class Snapshot implements Reads {
     return Promise.resolve(this.#held.heads.find((doc) => doc.field === field) ?? null);
   }
 
-  body(field: string, inc: number): Promise<Doc<"chunkBodies"> | null> {
-    return Promise.resolve(this.#bodies.get(`${inc} ${field}`) ?? null);
+  body(field: string, inc: number): Promise<Doc<"chunkBodies">[]> {
+    return Promise.resolve(this.#bodies.get(`${inc} ${field}`) ?? []);
   }
 
   map(field: string, inc: number): Promise<Doc<"chunkMaps"> | null> {
@@ -88,7 +96,7 @@ export class Snapshot implements Reads {
   }
 
   bodies(field: string): Promise<Doc<"chunkBodies">[]> {
-    return Promise.resolve(this.#held.bodies.filter((doc) => doc.field === field));
+    return Promise.resolve(this.#held.bodies.filter((doc) => doc.field === field && doc.inc > 0));
   }
 
   maps(field: string): Promise<Doc<"chunkMaps">[]> {

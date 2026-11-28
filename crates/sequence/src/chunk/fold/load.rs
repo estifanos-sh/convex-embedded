@@ -6,7 +6,7 @@ use super::super::op::Op;
 use super::super::text::Span;
 use crate::error::Error;
 
-use super::{Content, Doc, Fold, Seen, inc_of, oversized};
+use super::{Content, Doc, Fold, Seen, inc_of};
 
 impl Fold<'_> {
     /// A chunk of the container, read once a fold.
@@ -119,12 +119,8 @@ impl Fold<'_> {
         self.maps.current(&span, u32::MAX, &mut self.translated)
     }
 
-    /// One record by a call whose table `names` gives each place its index, in commit order. One
-    /// that writes an entry past [`ENTRY`] folds nothing and is answered as its refusal.
+    /// One record by a call whose table `names` gives each place its index, in commit order.
     pub fn record(&mut self, ops: &[Op], names: &[u32]) -> Result<Option<Error>, Error> {
-        if let Some(over) = oversized(ops) {
-            return Ok(Some(over));
-        }
         self.owned.clear();
         for (at, op) in ops.iter().enumerate() {
             self.op = u32::try_from(at).unwrap_or(u32::MAX);

@@ -21,11 +21,10 @@
 import type { Value } from "convex/values";
 
 import {
-  EmbeddedInadmissibleError,
+  type EmbeddedInadmissibleError,
   EmbeddedInvalidArgumentError,
   EmbeddedInvariantError,
 } from "../../lib/error";
-import { LIMITS } from "../../lib/limits";
 import { type Kind, Schema } from "../schema";
 import { Flat } from "../flat";
 import { Values } from "../values";
@@ -466,11 +465,8 @@ export class Fold {
     );
   }
 
-  /** One record by a call whose table `names` gives each place its index, in commit order. One
-   * that writes an entry past {@link Fold.ENTRY} folds nothing and is answered as its refusal. */
+  /** One record by a call whose table `names` gives each place its index, in commit order. */
   record(ops: readonly Op[], names: readonly number[]): EmbeddedInadmissibleError | undefined {
-    const over = Fold.oversized(ops);
-    if (over !== undefined) return over;
     this.#last = undefined;
     this.#marked = false;
     this.#owned.clear();
@@ -1611,35 +1607,9 @@ export class Fold {
           : (Fold.reached(written, address) ?? Schema.empty(inner) ?? null);
       const view = views.view(address);
       const ops = Fold.ops(inner, view, now, author, tie, counter);
-      const over = Fold.oversized(ops);
-      if (over !== undefined) throw over;
       if (ops.length > 0) out.push({ address, ops });
     }
     return out;
-  }
-
-  /** The bound one entry of a chunk holds on its own, a chunk being a document of at most half
-   * Convex's limit ({@link Paged}): an item's or a keyed entry's value past it is refused, never
-   * split. */
-  static readonly ENTRY = LIMITS.documentBytes / 2;
-
-  /** The refusal of `ops` when one writes an entry past {@link ENTRY}: `limitExceeded`. */
-  static oversized(this: void, ops: readonly Op[]): EmbeddedInadmissibleError | undefined {
-    for (const op of ops) {
-      const values: Value[] = [];
-      if (op.kind === "put" || op.kind === "nest")
-        for (const item of op.items) values.push(item.value);
-      if (op.kind === "set" && op.value !== undefined) values.push(op.value);
-      if (op.kind === "keyed" && "value" in op.edit) values.push(op.edit.value);
-      for (const value of values) {
-        const bytes = Values.encode(value).length;
-        if (bytes > Fold.ENTRY)
-          return new EmbeddedInadmissibleError("limitExceeded", {
-            message: `an entry of ${bytes} bytes, past the ${Fold.ENTRY} a chunk holds`,
-          });
-      }
-    }
-    return undefined;
   }
 
   /** One container's ops ({@link Diff}): a text's window deleted and inserted, a rich text's then

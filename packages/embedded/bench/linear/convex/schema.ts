@@ -218,6 +218,14 @@ export default defineEmbeddedSchema({
     .index("by_run", ["run"])
     .index("by_amount", ["amount"])
     .index("by_note", ["note"]),
+  // The `raw` check's columns past half a document (`bench/raw.ts`, `bench/linear/large.ts`), each
+  // written plainly, adopted whole and then edited by a device.
+  adoptions: replicatedTable({
+    run: v.string(),
+    caption: e.object(v.object({ caption: v.optional(v.string()), note: v.optional(v.string()) })),
+    items: e.list(v.array(v.array(v.int64()))),
+    members: e.set(v.string()),
+  }).index("by_run", ["run"]),
   // One row holding every kind, which `kinds` edits as `bench/merge/src/merge/apps.rs` mixes them.
   kinds: replicatedTable({
     run: v.string(),

@@ -135,7 +135,7 @@ impl Containers {
                 Phase::Local => break,
                 Phase::Minted => {}
             }
-            let row = record.row(self.tie)?.len();
+            let row = record.row(self.tie)?.len() + crate::held::call::RECORD_FRAME;
             if bytes + row > bound {
                 if taken == 0 {
                     return Err(crate::held::call::oversized(row, bound));

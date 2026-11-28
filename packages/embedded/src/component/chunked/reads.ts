@@ -20,11 +20,11 @@ export class ConvexReads implements Reads {
       .first();
   }
 
-  body(field: string, inc: number): Promise<Doc<"chunkBodies"> | null> {
+  body(field: string, inc: number): Promise<Doc<"chunkBodies">[]> {
     return this.ctx.db
       .query("chunkBodies")
       .withIndex("by_inc", (q) => q.eq("field", field).eq("inc", inc))
-      .first();
+      .collect();
   }
 
   map(field: string, inc: number): Promise<Doc<"chunkMaps"> | null> {
@@ -51,7 +51,7 @@ export class ConvexReads implements Reads {
   bodies(field: string): Promise<Doc<"chunkBodies">[]> {
     return this.ctx.db
       .query("chunkBodies")
-      .withIndex("by_inc", (q) => q.eq("field", field))
+      .withIndex("by_inc", (q) => q.eq("field", field).gt("inc", 0))
       .collect();
   }
 

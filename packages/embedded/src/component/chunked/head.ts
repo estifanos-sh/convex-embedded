@@ -25,7 +25,7 @@ import type { Tie } from "../../sequence/chunk/tie";
 import { type Snap, Snapshot } from "./snapshot";
 import { type Pair, type Version, sameVersion } from "./version";
 import type { Versioned } from "../../../../../docs/spec/fields/merge.yaml";
-import type { Applied } from "../../../../../docs/spec/fields/log.yaml";
+import type { Applied, Raw } from "../../../../../docs/spec/fields/log.yaml";
 
 /** How a record of the call stands after its check. */
 export type Verdict =
@@ -142,8 +142,10 @@ export class Head {
    * device minted (C11), a place under a writer's index whose tie is not that writer's or whose
    * index the dictionary does not give, a tie another writer's holds ({@link Field.tied}), or at a
    * key `S` holds (build5.md §4.3), refuses it `EMBEDDED_INVARIANT`; one its fold refuses (a tree
-   * past its depth) refuses it with that refusal's code. */
+   * past its depth) refuses it with that refusal's code; and every record on a field whose row
+   * holds a value its kind does not take, `EMBEDDED_REJECTED` ({@link Raw}). */
   async admit(edits: readonly Edited[]): Promise<string | undefined> {
+    if (this.field.raw) return "EMBEDDED_REJECTED";
     const own = Author.device(this.own);
     for (const edited of edits)
       for (const op of edited.ops) {
@@ -215,10 +217,11 @@ export class Head {
   }
 
   /** What the call's log keeps of the writer's `S` once its records applied ({@link Applied}):
-   * none once an outside write's adoption moved it, or when its documents pass half a document. */
+   * none once an outside write's adoption moved it or left its row's value raw ({@link Raw}), or
+   * when its documents pass half a document. */
   get kept(): Kept | undefined {
     const field = this.field;
-    if (field.adopting) return undefined;
+    if (field.adopting || field.raw) return undefined;
     const docs = field.moved;
     let bytes = 0;
     for (const doc of docs) bytes += doc.bytes.byteLength;

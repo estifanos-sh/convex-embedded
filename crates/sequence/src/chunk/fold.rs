@@ -23,7 +23,7 @@ use super::codec::Chunk;
 use super::directory::Seats;
 use super::items::{Ids, Index, Item, ItemId, Items, Shelf};
 use super::key::{El, Inc, Key, Run};
-use super::keyed::{Directory, Edit, Slots};
+use super::keyed::{Directory, Slots};
 use super::list::{self, Identity};
 use super::map::{Map, Maps, Moved};
 use super::marks::{self, Frame, Marks, Shown, Stretch};
@@ -1151,57 +1151,11 @@ pub fn diff(
         };
         let view = views.view(&address)?;
         let ops = ops_of(inner, &view, now, author, counter)?;
-        if let Some(over) = oversized(&ops) {
-            return Err(over);
-        }
         if !ops.is_empty() {
             out.push(Edited { address, ops });
         }
     }
     Ok(out)
-}
-
-/// The bound one entry of a chunk holds on its own, a chunk being a document of at most half
-/// Convex's limit (docs/spec/fields/log.yaml, Paged): an item's or a keyed entry's value past it
-/// is refused, never split.
-pub const ENTRY: usize = value::Limits::DOCUMENT_BYTES / 2;
-
-/// The refusal of `ops` when one writes an entry past [`ENTRY`]: `limitExceeded`.
-#[must_use]
-pub fn oversized(ops: &[Op]) -> Option<Error> {
-    for op in ops {
-        let values: Vec<&Value> = match op {
-            Op::Put { items, .. } | Op::Nest { items, .. } => {
-                items.iter().map(|item| &item.value).collect()
-            }
-            Op::Set {
-                value: Some(value), ..
-            }
-            | Op::Keyed {
-                edit: Edit::Assign(value) | Edit::Add(value) | Edit::Remove(value),
-                ..
-            } => vec![value],
-            _ => Vec::new(),
-        };
-        for value in values {
-            let mut measured = value::Writer::measure();
-            value.write(&mut measured);
-            let bytes = measured.size();
-            if bytes > ENTRY {
-                return Some(over_entry(bytes));
-            }
-        }
-    }
-    None
-}
-
-#[cold]
-#[optimize(size)]
-#[inline(never)]
-fn over_entry(bytes: usize) -> Error {
-    Error::limit(format!(
-        "an entry of {bytes} bytes, past the {ENTRY} a chunk holds"
-    ))
 }
 
 /// One container's ops (docs/spec/fields/kinds.yaml, Diff): a text's window deleted and

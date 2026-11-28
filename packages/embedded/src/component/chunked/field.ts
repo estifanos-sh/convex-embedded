@@ -17,6 +17,7 @@ import type { Value } from "convex/values";
 
 import { EmbeddedInvalidArgumentError, EmbeddedInvariantError } from "../../lib/error";
 import { Reader } from "../../lib/reader";
+import { DocumentSize } from "../../lib/size";
 import { Writer as Bytes } from "../../lib/writer";
 import { Chunk } from "../../sequence/chunk/codec";
 import {
@@ -45,7 +46,10 @@ import type { Kept, Moved } from "./applied";
 import { Authors } from "./authors";
 import { BOUND, Container, type Holding } from "./container";
 import type { Further } from "./further";
+import type { Doc } from "../server";
 import { Part } from "./part";
+import { Parts } from "./parts";
+import { type Nested, State } from "./state";
 import { type Fields, type Reads, stored } from "./store";
 import { writerTie } from "./records";
 import { Subtrees } from "./subtrees";
@@ -53,7 +57,7 @@ import { FIRST, UNFOLDED, digest } from "./version";
 import type { Nesting, Plain } from "../../../../../docs/spec/fields/kinds.yaml";
 import type { Born } from "../../../../../docs/spec/fields/merge.yaml";
 import type { Depth } from "../../../../../docs/spec/runtime/limits/fields.yaml";
-import type { Adopted, Applied } from "../../../../../docs/spec/fields/log.yaml";
+import type { Adopted, Applied, Parted, Raw } from "../../../../../docs/spec/fields/log.yaml";
 import type { Indexed } from "../../../../../docs/spec/sync/peers.yaml";
 
 /** The index a reader gives a writer the field has not indexed yet: past every index a head holds,
@@ -63,12 +67,11 @@ export const PENDING = 2 ** 30;
 /** What {@link Field.tied} found: every tie its writer's, one not, or an index no writer holds. */
 export type Tied = "tied" | "untied" | "unnamed";
 
-/** An outside write's adoption: the value's digest, the writer it mints under and its ops. */
-interface Adoption {
-  readonly digest: string;
-  readonly writer: Writer;
-  readonly edits: Edited[];
-}
+/** An outside write's adoption: the value's digest, the writer it mints under and its ops; or,
+ * for a value its kind does not take, none ({@link Raw}). */
+type Adoption =
+  | { readonly digest: string; readonly writer: Writer; readonly edits: Edited[] }
+  | { readonly digest: string; readonly raw: true };
 
 /** The ops whose spans put a key into a chunk. */
 const PLACING: ReadonlySet<Op["kind"]> = new Set(["insert", "put", "nest", "move", "hang"]);
@@ -93,10 +96,11 @@ const utf8 = (text: string): number => {
   return n;
 };
 
-/** The bytes a value counts against its row's document bound: a text's UTF-8, any other kind's
- * one encoding. */
-const sized = (value: Value): number =>
-  typeof value === "string" ? utf8(value) : Values.encode(value).length;
+const EMPTY = DocumentSize.value("");
+
+/** The bytes a value counts against its row's document bound, as Convex measures it, past the
+ * empty string the row's rest counts in its place (`server/folds.ts`): a text's UTF-8. */
+const sized = (value: Value): number => DocumentSize.value(value) - EMPTY;
 
 const named = (address: Address): string => address.join("\u0000");
 
@@ -117,8 +121,9 @@ export interface Judged {
   readonly bytes: number;
 }
 
-/** A control as a reader holds it: stored, or an unstarted field's first state in memory. */
-export type Control = Fields<"chunkHeads">;
+/** A control as a reader holds it, stored or an unstarted field's first state in memory, but its
+ * containers' state, which a reader holds decoded. */
+export type Control = Omit<Fields<"chunkHeads">, "state" | "parts">;
 
 /** Where a field's value renders: its row and field name. */
 export interface Place {
@@ -135,11 +140,13 @@ export interface Body {
   readonly chunk: Uint8Array;
 }
 
-/** An unstarted field's first state: its control, the documents of its containers that are
- * not its head, and the maps of the re-keys its seed's finish made, which a device that seeded
- * from another value follows its keys of incarnation 1 through ({@link Born}). */
+/** An unstarted field's first state: its control and its containers' state, the documents of
+ * its containers that are not its head, and the maps of the re-keys its seed's finish made, which
+ * a device that seeded from another value follows its keys of incarnation 1 through
+ * ({@link Born}). */
 export interface First {
   readonly control: Control;
+  readonly state: State;
   readonly bodies: readonly Body[];
   readonly maps: readonly { readonly inc: Inc; readonly map: Uint8Array }[];
 }
@@ -164,41 +171,28 @@ export class Field {
   readonly #ties = new Map<number, Tie | undefined>();
   /** The adoption {@link Field.adopter} derived, which {@link Field.adopted} applies. */
   #adoption: Adoption | undefined;
+  /** {@link Raw}: the row holds a value its kind does not take, adopted whole. */
+  #raw: boolean;
   /** The next number, past every one a re-key or a split made. */
   next: number;
   bytes: number;
 
   private constructor(
     readonly control: Control,
+    state: State,
     readonly kind: Kind,
     private readonly store: Reads,
   ) {
-    const nested = new Map(
-      (control.nested ?? []).map((each) => [named(each.address), each] as const),
-    );
+    const nested = new Map(state.nested.map((each) => [named(each.address), each] as const));
     for (const address of Fold.addresses(kind)) {
       const at = declared(kind, address);
       const held = nested.get(named(address));
       const container =
         address.length === 0
-          ? Container.read(
-              at,
-              new Uint8Array(control.router),
-              control.directory === undefined ? undefined : new Uint8Array(control.directory),
-              new Uint8Array(control.head),
-              control.field,
-              store,
-            )
+          ? Container.read(at, state.router, state.directory, state.head, control.field, store)
           : held === undefined
             ? undefined
-            : Container.read(
-                at,
-                new Uint8Array(held.router),
-                held.directory === undefined ? undefined : new Uint8Array(held.directory),
-                undefined,
-                control.field,
-                store,
-              );
+            : Container.read(at, held.router, held.directory, undefined, control.field, store);
       if (container === undefined)
         throw new EmbeddedInvariantError("chunked: a nested container its control lacks");
       this.#parts.set(named(address), new Part(address, container, this.#maps));
@@ -206,6 +200,7 @@ export class Field {
     this.#root = this.#part([]);
     this.bytes = control.bytes;
     this.next = control.next;
+    this.#raw = control.raw === true;
   }
 
   #part(address: Address): Part {
@@ -223,6 +218,29 @@ export class Field {
     return this.#root.container.router;
   }
 
+  /** Its containers' state as they stand: the root's router, the directory beside it and the
+   * head chunk it holds inline, none for a keyed root, and each nested container's router and
+   * directory. */
+  get state(): State {
+    const [root, ...nested] = this.parts;
+    if (root === undefined) throw new EmbeddedInvariantError("chunked: a field with no root");
+    const container = root.container;
+    const first = container.router.first;
+    return new State(
+      container.routed(),
+      container.shelves,
+      first === undefined ? new Uint8Array() : container.bytes(first),
+      nested.map((part) => {
+        const shelves = part.container.shelves;
+        return {
+          address: [...part.address],
+          router: part.container.routed(),
+          ...(shelves === undefined ? {} : { directory: shelves }),
+        };
+      }),
+    );
+  }
+
   /** Whether the field is a text, whose readers read only what its ops reach. */
   get text(): boolean {
     return this.kind.kind === "text";
@@ -235,11 +253,16 @@ export class Field {
     return reads;
   }
 
-  /** The field's control and head, or none for an unstarted field. */
+  /** The field's control and its containers' state, its parts at number 0 joined when it has
+   * more than one ({@link Parted}), or none for an unstarted field. */
   static async open(store: Reads, field: string, kind: Kind): Promise<Field | undefined> {
     const control = await store.head(field);
     if (control === null) return undefined;
-    return new Field(control, kind, store);
+    const rest = control.parts === undefined ? [] : await store.body(field, 0);
+    if (rest.length !== (control.parts ?? 0))
+      throw new EmbeddedInvariantError("chunked: a control's state parts unstored");
+    const state = State.decode(Parts.decode([{ chunk: control.state }, ...rest]));
+    return new Field(control, state, kind, store);
   }
 
   /** The first state of an unstarted text, born under {@link BOUND} ({@link Born}): its value as
@@ -280,21 +303,14 @@ export class Field {
       cursor: UNFOLDED,
     };
     if (kind.kind === "text") {
-      if (typeof value !== "string")
-        throw new EmbeddedInvalidArgumentError("a text field's value is a string");
-      const { router, chunks, maps, next } = Field.seed(value);
+      const text = typeof value === "string" ? value : "";
+      const { router, chunks, maps, next } = Field.seed(text);
       const head = chunks.find((chunk) => chunk.inc === router.first);
       if (head === undefined)
         throw new EmbeddedInvariantError("chunked: a seed with no head chunk");
       return {
-        control: {
-          ...common,
-          digest: digest(value),
-          router: stored(Field.router(router)),
-          head: stored(head.encode()),
-          next,
-          bytes: utf8(value),
-        },
+        control: { ...common, digest: digest(text), next, bytes: utf8(text) },
+        state: new State(Field.router(router), undefined, head.encode(), []),
         bodies: chunks
           .filter((chunk) => chunk !== head)
           .map((chunk) => ({ inc: chunk.inc, holding: "chunk", chunk: chunk.encode() })),
@@ -307,37 +323,34 @@ export class Field {
     }
     const next = { inc: 0 };
     const bodies: Body[] = [];
-    const nested: { address: string[]; router: ArrayBuffer; directory?: ArrayBuffer }[] = [];
-    let root: { router: ArrayBuffer; head: ArrayBuffer; directory?: ArrayBuffer } | undefined;
+    const nested: Nested[] = [];
+    let root: State | undefined;
     for (const address of Fold.addresses(kind)) {
       const at = declared(kind, address);
       const empty = Container.empty(at, next);
-      const shelves = Container.shelved(Fold.content(at), empty.index, empty.directory);
-      const directory = shelves === undefined ? {} : { directory: stored(shelves) };
+      const directory = Container.shelved(Fold.content(at), empty.index, empty.directory);
       if (empty.ids !== undefined)
         bodies.push({ inc: empty.ids.number, holding: "ids", chunk: empty.ids.encode() });
       if (empty.slots !== undefined)
         bodies.push({ inc: empty.slots.number, holding: "slots", chunk: empty.slots.encode() });
-      const router = stored(Field.router(empty.router));
+      const router = Field.router(empty.router);
       if (address.length === 0) {
-        root = { router, head: stored(empty.chunk?.encode() ?? new Uint8Array()), ...directory };
+        root = new State(router, directory, empty.chunk?.encode() ?? new Uint8Array(), []);
         continue;
       }
       if (empty.chunk !== undefined)
         bodies.push({ inc: empty.chunk.inc, holding: "chunk", chunk: empty.chunk.encode() });
-      nested.push({ address: [...address], router, ...directory });
+      nested.push({
+        address: [...address],
+        router,
+        ...(directory === undefined ? {} : { directory }),
+      });
     }
     if (root === undefined) throw new EmbeddedInvariantError("chunked: a field with no root");
     const nothing = Schema.empty(kind) ?? null;
     return {
-      control: {
-        ...common,
-        ...root,
-        ...(nested.length === 0 ? {} : { nested }),
-        digest: digest(nothing),
-        next: next.inc,
-        bytes: sized(nothing),
-      },
+      control: { ...common, digest: digest(nothing), next: next.inc, bytes: sized(nothing) },
+      state: new State(root.router, root.directory, root.head, nested),
       bodies,
       maps: [],
     };
@@ -346,8 +359,8 @@ export class Field {
   /** An unstarted field as its first state stands, which a device keys against until a fold
    * starts it. */
   static seeded(this: void, store: Reads, place: Place, kind: Kind, value: Value): Field {
-    const { control, bodies } = Field.first(place, kind, value);
-    const field = new Field(control, kind, store);
+    const { control, state, bodies } = Field.first(place, kind, value);
+    const field = new Field(control, state, kind, store);
     for (const body of bodies) field.#holder(body.inc).hold(body.inc, body.holding, body.chunk);
     return field;
   }
@@ -447,17 +460,24 @@ export class Field {
     const unstored: Inc[] = [];
     for (const [number, holding] of wanted) {
       if (container.holds(number, holding)) continue;
-      const doc = await this.store.body(this.field, number);
-      if (doc === null) unstored.push(number);
-      else container.hold(number, holding, new Uint8Array(doc.chunk));
+      const parts = await this.store.body(this.field, number);
+      if (parts.length === 0) unstored.push(number);
+      else container.hold(number, holding, Parts.decode(parts));
     }
     if (unstored.length > 0) {
       if (further === undefined)
         throw new EmbeddedInvariantError(`chunked: documents ${unstored.join(", ")} unstored`);
       const docs = await further.bodies(this.field, unstored, this.control.version);
-      if (docs === undefined || docs.length < unstored.length) return false;
-      for (const doc of docs)
-        container.hold(doc.inc, wanted.get(doc.inc) ?? "chunk", new Uint8Array(doc.chunk));
+      if (docs === undefined) return false;
+      const answered = new Map<Inc, Doc<"chunkBodies">[]>();
+      for (const doc of docs) {
+        const parts = answered.get(doc.inc) ?? [];
+        parts.push(doc);
+        answered.set(doc.inc, parts);
+      }
+      if (answered.size < unstored.length) return false;
+      for (const [number, parts] of answered)
+        container.hold(number, wanted.get(number) ?? "chunk", Parts.decode(parts));
     }
     for (const [number, holding] of wanted)
       if (holding === "ids")
@@ -511,6 +531,7 @@ export class Field {
    * rendered from every document of its container. None when `further` answers no document the
    * splice needs. */
   async spliced(value: Value, further?: Further): Promise<Value | undefined> {
+    if (this.#raw) return value;
     if (this.#adopted) return Fold.render(this.kind, this.#views);
     const wholes = new Set<string>();
     for (;;) {
@@ -578,9 +599,17 @@ export class Field {
     return Fold.diff(this.kind, this.#views, written, author, tie, counter);
   }
 
-  /** {@link Field.adopted}'s writer, when the value is not the chunks'. */
+  /** {@link Field.adopted}'s writer, when the value is not the chunks' and is one its kind
+   * takes. */
   async adopter(value: Value): Promise<Writer | undefined> {
-    return (await this.#adopting(value))?.writer;
+    const adoption = await this.#adopting(value);
+    return adoption === undefined || "raw" in adoption ? undefined : adoption.writer;
+  }
+
+  /** {@link Raw}: whether the row holds a value its kind does not take, as the control holds it or
+   * as {@link Field.adopted} adopted it. */
+  get raw(): boolean {
+    return this.#raw;
   }
 
   /** {@link Adopted}: the adoption's writer and its ops, every document read: the first writer of
@@ -596,26 +625,49 @@ export class Field {
     let adoption: Adoption | undefined;
     for (let again = 0; adoption === undefined; again++) {
       const writer = authors.adopt(this.control.version, held, again);
-      const edits = this.diff(value, Author.device(own), writer.tie, { next: 0 });
-      if (!(await this.#loaded(() => this.#collides(edits, own, writer.tie))))
+      const edits = this.#taken(value, own, writer.tie);
+      if (edits === undefined) adoption = { digest: held, raw: true };
+      else if (!(await this.#loaded(() => this.#collides(edits, own, writer.tie))))
         adoption = { digest: held, writer, edits };
     }
     this.#adoption = adoption;
     return adoption;
   }
 
+  /** The ops that take every document's `S` to `value`, minted under the adoption's writer at
+   * index `own` with `tie`: none when its kind does not take `value` ({@link Raw}), its diff
+   * refusing it as an argument's form. */
+  #taken(value: Value, own: number, tie: Tie): Edited[] | undefined {
+    try {
+      return this.diff(value, Author.device(own), tie, { next: 0 });
+    } catch (error) {
+      if (error instanceof EmbeddedInvalidArgumentError) return undefined;
+      throw error;
+    }
+  }
+
   /** `adopt(control version, row value)`: the ops that take the chunks to `value`, applied, or
    * none when they agree. The adoption's writer takes the next dictionary index, which the fold
-   * that writes it gives first. */
+   * that writes it gives first. A value its kind does not take, or whose ops its fold refuses, is
+   * adopted whole, the chunks left as they stand ({@link Raw}); one of its kind ends that. */
   async adopted(value: Value): Promise<Edited[]> {
     const adoption = await this.#adopting(value);
     if (adoption === undefined) return [];
     this.#adoption = undefined;
+    this.bytes = sized(value);
+    if ("raw" in adoption) {
+      this.#raw = true;
+      return [];
+    }
     const own = this.control.writers;
     this.#ties.set(own, adoption.writer.tie);
     const refused = await this.#loaded(() => this.#record(adoption.edits, own));
-    if (refused !== undefined) throw refused;
-    this.bytes = sized(value);
+    if (refused !== undefined) {
+      this.#ties.delete(own);
+      this.#raw = true;
+      return [];
+    }
+    this.#raw = false;
     this.#adopted = true;
     return adoption.edits;
   }
@@ -792,15 +844,11 @@ export class Field {
     }
   }
 
-  /** A record applied to every container it reaches, or refused whole: one whose op writes an
-   * entry past the chunk bound before any applies, then its trees' first, so one past its
-   * {@link Depth} puts back only trees, and its texts' last, whose chunks {@link need} read. A record
-   * that stops at a document its reader has not read is put back from every container. */
+  /** A record applied to every container it reaches, or refused whole: its trees' first, so one
+   * past its {@link Depth} puts back only trees, and its texts' last, whose chunks {@link need}
+   * read. A record that stops at a document its reader has not read is put back from every
+   * container. */
   #record(edits: readonly Edited[], own: number, rank?: Rank): Error | undefined {
-    for (const edited of edits) {
-      const over = Fold.oversized(edited.ops);
-      if (over !== undefined) return over;
-    }
     const done: Part[] = [];
     try {
       for (const edited of this.#ordered(edits)) {
@@ -890,8 +938,6 @@ export class Field {
       const now = address.length === 0 ? written : (Fold.reached(written, address) ?? empty);
       const ops = await this.#corrected(part, row, now, author, tie, counter, further);
       if (ops === undefined) return undefined;
-      const over = Fold.oversized(ops);
-      if (over !== undefined) throw over;
       if (ops.length > 0) out.push({ address, ops });
     }
     return out;

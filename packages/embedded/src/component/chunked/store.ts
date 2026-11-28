@@ -12,6 +12,7 @@ import type { DataModel, Doc, Id, MutationCtx } from "../server";
 import { ConvexReads } from "./reads";
 import type { Cursor } from "./version";
 import type { Front } from "../../../../../docs/spec/fields/conflicts.yaml";
+import type { Parted } from "../../../../../docs/spec/fields/log.yaml";
 
 export type Chunked =
   | "chunkHeads"
@@ -37,12 +38,15 @@ export interface Reads {
   /** The snapshot this store reads at. */
   readonly snapshot: bigint;
   head(field: string): Promise<Doc<"chunkHeads"> | null>;
-  body(field: string, inc: number): Promise<Doc<"chunkBodies"> | null>;
+  /** Document `inc`'s parts in order, none when it is unstored ({@link Parted}); number 0 holds
+   * the control's state past its first part. */
+  body(field: string, inc: number): Promise<Doc<"chunkBodies">[]>;
   map(field: string, inc: number): Promise<Doc<"chunkMaps"> | null>;
   name(field: string, writer: string): Promise<Doc<"chunkNames"> | null>;
   /** The writer the field's dictionary gives index `index`. */
   named(field: string, index: number): Promise<Doc<"chunkNames"> | null>;
-  /** Every chunk of the field after the head's, by incarnation. */
+  /** Every part of every document of the field's containers, by number, the control's state's
+   * at number 0 left out. */
   bodies(field: string): Promise<Doc<"chunkBodies">[]>;
   /** Every re-key map of the field. */
   maps(field: string): Promise<Doc<"chunkMaps">[]>;

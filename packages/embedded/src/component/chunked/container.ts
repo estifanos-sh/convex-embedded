@@ -2,7 +2,8 @@
  * One container of a chunked field as a reader holds it (build2.md §5): its kind, its router, a
  * list's or tree's id index or a keyed container's directory, and the chunks, index chunks and
  * entry chunks it read. Each is a `chunkBodies` document by its number, which the field's one
- * `next` counter gives, so one index finds every one. A fold reads them through {@link reader}.
+ * `next` counter gives, so one index finds every one, its parts joined ({@link Parted}). A fold
+ * reads them through {@link reader}.
  */
 import { EmbeddedInvariantError } from "../../lib/error";
 import { Reader } from "../../lib/reader";
@@ -17,8 +18,9 @@ import { List } from "../../sequence/chunk/list";
 import { Router } from "../../sequence/chunk/router";
 import { Text } from "../../sequence/chunk/text";
 import type { Kind } from "../../sequence/schema";
+import { Parts } from "./parts";
 import type { Reads } from "./store";
-import type { Paged } from "../../../../../docs/spec/fields/log.yaml";
+import type { Paged, Parted } from "../../../../../docs/spec/fields/log.yaml";
 
 /** {@link Paged}: a chunk is written again past 4 KB (build2.md §5), or past its run bound. */
 export const BOUND: Bound = { bytes: 4096, chars: 4096, runs: Fold.RUNS };
@@ -182,10 +184,10 @@ export class Container {
     const unread = [...wanted].filter(([number, part]) => !this.holds(number, part));
     const docs = await Promise.all(unread.map(([number]) => this.store.body(this.field, number)));
     for (const [at, [number, part]] of unread.entries()) {
-      const doc = docs[at];
-      if (doc === null || doc === undefined)
+      const parts = docs[at];
+      if (parts === undefined || parts.length === 0)
         throw new EmbeddedInvariantError(`chunked: the container names ${part} ${number} unstored`);
-      this.hold(number, part, new Uint8Array(doc.chunk));
+      this.hold(number, part, Parts.decode(parts));
     }
   }
 

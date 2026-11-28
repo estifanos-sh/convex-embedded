@@ -313,11 +313,35 @@ Intervals:
 Paged:
   rule: >-
     A text's state is pages of runs in the engine's order, read by the interval a view names, each a
-    document of at most half Convex's limit, split as it grows: past 32,768 scalars or 256 runs into
+    document of at most half Convex's limit (Parted), split as it grows: past 32,768 scalars or 256 runs into
     pages of at most 16,384 scalars and 128 runs; a page holds its own writers, so a page costs what
     its runs hold. A page is filed under its field, its text's slot and its key in the tree, which it
     keeps for life (Split), so the pages of a text read in order from its index without the tree.
   from: [principles.Cost]
+
+Parted:
+  rule: >-
+    Every document a chunked field writes, a chunk, an index or keyed chunk, and its control's state
+    (the root's router, the directory beside it and its head chunk, and each nested container's
+    router and directory, framed as one byte string), holds at most half Convex's document limit of
+    its bytes, and the rest follow in order as parts at its field and number, the control's at
+    number 0, which no chunk takes. A part is a `chunkBodies` document under `["field", "inc",
+    "part"]`, the first without `part`, which Convex orders before every value, so a read of a
+    document is the one range of its field and number, collected and joined in order, and a control
+    whose state is one part names no count and reads no range more. A write patches its held parts,
+    inserts those past them and deletes those past its end. A document of at most half is one part
+    with the bytes it had, so only an entry past half costs more documents, ⌈bytes / half⌉ (three
+    for the largest a 1 MiB row holds, whose encoding can pass the row's own measure), and no entry a
+    row holds is refused for its size, the row's own document bound alone holding it (Bounded).
+    Parts are cut below the chunk codec: a reader, the wire and the device see the joined bytes.
+  from: [Paged, principles.Convex, principles.Cost, principles.OnePath]
+  checked: [raw]
+  source:
+    - name: Convex value order
+      what: >-
+        `makeComparable` in convex-js `values/compare.ts` (1.51.0) ranks `undefined` 0, below
+        `null` and every value, as an index orders a document missing the field
+      url: https://github.com/get-convex/convex-js/blob/main/src/values/compare.ts
 
 Repointed:
   rule: >-
@@ -736,7 +760,24 @@ Adopted:
     the value, for only the field's root, rendered row and log tail, which the fold reads, tell a
     moved row: a step carries bytes the settle already read with the row, and unhosts nothing
     unless the row moved.
-  from: [Hosted, Whole, Rendered, Shown]
+  from: [Hosted, Whole, Rendered, Shown, Parted]
+
+Raw:
+  rule: >-
+    A plain write under `schemaValidation: false` can set a collaborative field's column to a value
+    its kind does not take (`42` for a text): the field adopts it whole, its control marking it raw
+    and its containers standing as the last value of its kind left them, for the diff that would
+    take them there refuses it as an argument's form, or the fold refuses its ops (Depth), and
+    nothing but the control is written. Every reader, the push's check, a settle's fold, a hosted
+    run and the chunk answer on the deployment and the field's view on the device, reads it back as
+    the row holds it, as plain Convex does. While it stands raw, a device record's edit on the field
+    is refused `EMBEDDED_REJECTED`, at the push's check or flipped by the fold with its marker, and
+    kept on its device as a `rejected` revision (errors/codes.yaml, Settled). A later write of a
+    value its kind takes ends it: the next read adopts that value from the containers as they stand,
+    and the field folds again from it. No value Convex accepts in the row wedges the field or is
+    overwritten.
+  from: [Adopted, Bounded, principles.Convex, principles.NoLoss, errors/codes.Settled]
+  checked: [raw]
 
 Spent:
   rule: >-
@@ -908,8 +949,11 @@ Bounded:
     commands. The row's own document size is checked at the push; concurrent growth past it fails
     the fold, which Settled refuses. A row the deployment compiles, a Head, an adoption or a hosted
     write, is no record: only its value's bound holds it, as plain Convex's write, and a row past a
-    slice is a slice of its own.
-  from: [principles.OnePath, principles.Convex, runtime/limits/fields.Fits]
+    slice is a slice of its own. A record's row is bounded with the bytes its `chunkRows` document
+    holds beside its records' (its field key, writer, wake, pair, seed and principal at their
+    longest, and each record's framing), so a row the device admits is one the deployment's log
+    inserts.
+  from: [principles.OnePath, principles.Convex, runtime/limits/fields.Fits, Parted]
 
 Answered:
   rule: >-

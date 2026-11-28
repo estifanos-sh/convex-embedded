@@ -335,8 +335,7 @@ export default defineSchema({
     .index("by_table_and_rowid_and_revid", ["table", "rowId", "revId"])
     .index("by_table_and_rowid_and_status", ["table", "rowId", "status"])
     .index("by_table_and_rowid_and_createdat_and_revid", ["table", "rowId", "createdAt", "revId"]),
-  /** A field's control: its containers' routers, its root's head chunk, and its owner chain
-   * (`chunked/`). */
+  /** A field's control: its containers' state, and its owner chain (`chunked/`). */
   chunkHeads: defineTable({
     field: v.string(),
     table: v.string(),
@@ -347,21 +346,16 @@ export default defineSchema({
      * (docs/spec/fields/merge.yaml, Versioned). */
     row: v.optional(versionValidator()),
     digest: v.string(),
-    router: v.bytes(),
-    head: v.bytes(),
-    /** A list's or tree's id index, or a keyed root's directory, beside its router. */
-    directory: v.optional(v.bytes()),
-    /** Each container a declared map nests, by its address (docs/spec/fields/kinds.yaml,
-     * Nesting): its router and the directory beside it; its chunks are bodies. */
-    nested: v.optional(
-      v.array(
-        v.object({
-          address: v.array(v.string()),
-          router: v.bytes(),
-          directory: v.optional(v.bytes()),
-        }),
-      ),
-    ),
+    /** The first part of its containers' state (`chunked/state.ts`): the root's router, the
+     * directory beside it and its head chunk, and each nested container's router and directory
+     * (docs/spec/fields/kinds.yaml, Nesting); the rest are `chunkBodies` parts at number 0
+     * (docs/spec/fields/log.yaml, Parted). */
+    state: v.bytes(),
+    /** How many parts of `state` follow at number 0, absent for none. */
+    parts: v.optional(v.number()),
+    /** The row holds a value its kind does not take, adopted whole (docs/spec/fields/log.yaml,
+     * Raw): the containers stand as the last value of its kind left them. */
+    raw: v.optional(v.literal(true)),
     next: v.number(),
     writers: v.number(),
     bytes: v.number(),
@@ -372,10 +366,14 @@ export default defineSchema({
     narrowed: v.optional(v.number()),
     wedge: v.optional(v.object({ code: v.string(), digest: v.string() })),
   }).index("by_field", ["field"]),
-  chunkBodies: defineTable({ field: v.string(), inc: v.number(), chunk: v.bytes() }).index(
-    "by_inc",
-    ["field", "inc"],
-  ),
+  /** A document of a field's containers by its number, its first part without `part` and the
+   * rest in order after it (docs/spec/fields/log.yaml, Parted). */
+  chunkBodies: defineTable({
+    field: v.string(),
+    inc: v.number(),
+    part: v.optional(v.number()),
+    chunk: v.bytes(),
+  }).index("by_inc", ["field", "inc", "part"]),
   chunkMaps: defineTable({ field: v.string(), inc: v.number(), map: v.bytes() }).index("by_inc", [
     "field",
     "inc",
