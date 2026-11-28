@@ -21,6 +21,9 @@ export const { replicated, revisions } = new Module<typeof schema>({
   analysis,
   manifest: {
     notes: {
+      adopt: "mutation",
+      adopted: "query",
+      adoption: "mutation",
       append: "mutation",
       archive: "query",
       beside: "mutation",

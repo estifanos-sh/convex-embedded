@@ -6,6 +6,9 @@ import { Runs, Transport } from "@estifanos-sh/convex-embedded/internal/replicat
 import * as $app from "../../notes.js";
 
 const $transports = Transport.of($app, "notes", [
+  "adopt",
+  "adopted",
+  "adoption",
   "append",
   "archive",
   "beside",
@@ -38,6 +41,9 @@ const $transports = Transport.of($app, "notes", [
 ]);
 
 export const {
+  adopt,
+  adopted,
+  adoption,
   append,
   archive,
   beside,
