@@ -29,7 +29,7 @@ import { KeyMaps } from "../../src/sequence/chunk/map";
 import type { Counter } from "../../src/sequence/chunk/mint";
 import { type Op, Row } from "../../src/sequence/chunk/op";
 import { Router } from "../../src/sequence/chunk/router";
-import { type Standing, Tree, type Written } from "../../src/sequence/chunk/tree";
+import { type Standing, Tree } from "../../src/sequence/chunk/tree";
 import { Writers } from "../../src/sequence/chunk/writers";
 import { Seg, type Span, Text } from "../../src/sequence/chunk/text";
 import { Values } from "../../src/sequence/values";
@@ -585,19 +585,21 @@ class Drawn {
     return false;
   }
 
-  written(): Written[] {
+  /** The write as a read gives it, flat in pre-order: each node with its `_id`, when it has one,
+   * and its parent's place. */
+  written(): Value[] {
     const order = this.order();
     const place = new Map<number, number>();
     order.forEach(([at], index) => place.set(at, index));
-    const out: Written[] = [];
+    const out: Value[] = [];
     for (const [at, parent] of order) {
       const node = this.nodes[at];
       if (node === undefined) continue;
-      out.push({
-        id: node.id,
-        value: node.value,
-        parent: parent === undefined ? undefined : place.get(parent),
-      });
+      const fields: Record<string, Value | undefined> = { ...Values.object(node.value) };
+      if (node.id !== undefined) fields._id = node.id.text;
+      const index = parent === undefined ? undefined : place.get(parent);
+      if (index !== undefined) fields.parent = index;
+      out.push(fields);
     }
     return out;
   }
@@ -686,7 +688,8 @@ class Dev {
     let ops: Op[];
     try {
       ops = Tree.diff(
-        standing,
+        view.chunks(),
+        view.shelves(),
         drawn.written(),
         Author.device(this.own),
         this.writer.tie,

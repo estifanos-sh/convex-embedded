@@ -77,7 +77,10 @@ pub fn render<'a>(chunks: &[&'a Chunk]) -> Vec<&'a Item> {
 
 /// [`keyed`]'s items one at a time from the `start`-th, nothing collected: the chunks before it
 /// are passed by their counts and the segments before it by a descent, not walked.
-fn forward<'a>(chunks: &[&'a Chunk], mut start: usize) -> impl Iterator<Item = (Span, &'a Item)> {
+pub(super) fn forward<'a>(
+    chunks: &[&'a Chunk],
+    mut start: usize,
+) -> impl Iterator<Item = (Span, &'a Item)> {
     chunks
         .iter()
         .copied()
@@ -408,19 +411,24 @@ pub fn diff(
     counter: &mut i64,
     router: &Router,
 ) -> Result<Vec<Op>, Error> {
+    let ends = ends(chunks, written, identity);
+    let middle = written
+        .get(ends.prefix..written.len() - ends.suffix)
+        .unwrap_or_default();
+    let len = ends.held - ends.prefix - ends.suffix;
+    if let Some(turn) = rotation(chunks, middle, ends.prefix, len, identity) {
+        return turned(chunks, written, turn, ends, (author, tie), counter, router);
+    }
     let Ends {
         held,
         prefix,
         suffix,
         left,
         right,
-    } = ends(chunks, written, identity);
+    } = ends;
     let view: Vec<(Span, &Item)> = forward(chunks, prefix)
         .take(held - prefix - suffix)
         .collect();
-    let middle = written
-        .get(prefix..written.len() - suffix)
-        .unwrap_or_default();
     let matched = matched(&view, middle, identity).ok_or_else(|| refused(chunks, written))?;
     let kept = kept(&matched);
     let mut ops = drops(&view, &matched);
@@ -496,6 +504,129 @@ pub fn diff(
         }
     }
     Ok(ops)
+}
+
+/// The end of the middle a write moved one item of it to, across the rest, when that is all it
+/// changed of the order: the view's last item first, or its first last.
+#[derive(Clone, Copy)]
+enum Rotation {
+    Front,
+    Back,
+}
+
+/// The one move that is all a write of objects changed of the middle of `chunks` from its
+/// `from`-th item, `len` of them, to `middle`. Each other item of it keeps its key in the one
+/// longest run of view order, which the match of the whole middle would find, so the middle is
+/// compared where it stands and nothing is collected; a list of plain values matches by
+/// occurrence, so its middle is matched whole.
+fn rotation(
+    chunks: &[&Chunk],
+    middle: &[Value],
+    from: usize,
+    len: usize,
+    identity: Identity,
+) -> Option<Rotation> {
+    if identity != Identity::Id || len < 2 || middle.len() != len {
+        return None;
+    }
+    let (first, last) = (middle.first()?, middle.last()?);
+    let rest = |skip: usize, written: &[Value]| {
+        forward(chunks, from + skip)
+            .zip(written)
+            .all(|((_, item), each)| alike(item, each, identity))
+    };
+    let (_, moved) = forward(chunks, from + len - 1).next()?;
+    if alike(moved, first, identity) && rest(0, middle.get(1..)?) {
+        return Some(Rotation::Front);
+    }
+    let (_, moved) = forward(chunks, from).next()?;
+    if alike(moved, last, identity) && rest(1, middle.get(..len - 1)?) {
+        return Some(Rotation::Back);
+    }
+    None
+}
+
+/// The ops of a write whose middle is the one move `turn`: the move, minted between the moved
+/// item's new neighbours, then each key a matched item changed, in the write's order.
+fn turned(
+    chunks: &[&Chunk],
+    written: &[Value],
+    turn: Rotation,
+    ends: Ends,
+    (author, tie): (Author, Tie),
+    counter: &mut i64,
+    router: &Router,
+) -> Result<Vec<Op>, Error> {
+    let Ends {
+        held,
+        prefix,
+        suffix,
+        left,
+        right,
+    } = ends;
+    let len = held - prefix - suffix;
+    let first = forward(chunks, prefix).next().ok_or_else(unturned)?;
+    let last = forward(chunks, prefix + len - 1)
+        .next()
+        .ok_or_else(unturned)?;
+    let (moved, low, high) = match turn {
+        Rotation::Front => (last.1, left.as_ref(), Some(&first.0)),
+        Rotation::Back => (first.1, Some(&last.0), right.as_ref()),
+    };
+    let made = mint(
+        low.map(|key| Key::char(&key.run, key.off)).as_ref(),
+        high.map(|key| Key::char(&key.run, key.off)).as_ref(),
+        1,
+        (author, tie),
+        counter,
+        router,
+    )?;
+    let mut ops = vec![Op::Move {
+        id: moved.id,
+        span: Span {
+            run: Run::clone(&made.run),
+            off: made.off,
+            len: 1,
+        },
+    }];
+    let middle = written
+        .get(prefix..written.len() - suffix)
+        .unwrap_or_default();
+    for ((_, item), each) in forward(chunks, 0).zip(written).take(prefix) {
+        assigned(item, each, LISTED, &mut ops)?;
+    }
+    match turn {
+        Rotation::Front => {
+            if let Some(each) = middle.first() {
+                assigned(moved, each, LISTED, &mut ops)?;
+            }
+            let rest = middle.get(1..).unwrap_or_default();
+            for ((_, item), each) in forward(chunks, prefix).zip(rest) {
+                assigned(item, each, LISTED, &mut ops)?;
+            }
+        }
+        Rotation::Back => {
+            let rest = middle.get(..len - 1).unwrap_or_default();
+            for ((_, item), each) in forward(chunks, prefix + 1).zip(rest) {
+                assigned(item, each, LISTED, &mut ops)?;
+            }
+            if let Some(each) = middle.last() {
+                assigned(moved, each, LISTED, &mut ops)?;
+            }
+        }
+    }
+    let tail = written.get(written.len() - suffix..).unwrap_or_default();
+    for ((_, item), each) in forward(chunks, held - suffix).zip(tail) {
+        assigned(item, each, LISTED, &mut ops)?;
+    }
+    Ok(ops)
+}
+
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn unturned() -> Error {
+    Error::mismatch("a moved list's middle past its view")
 }
 
 #[cold]

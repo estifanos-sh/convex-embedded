@@ -68,7 +68,7 @@ pub(crate) fn preorder(written: &[Value]) -> Result<Vec<(&Value, Option<usize>)>
     clippy::cast_sign_loss,
     reason = "a whole index at or past 0, which saturates, then checked below the write's length"
 )]
-fn indexed(index: f64, len: usize) -> Result<usize, Error> {
+pub(crate) fn indexed(index: f64, len: usize) -> Result<usize, Error> {
     let at = index as usize;
     if index.fract() == 0.0 && index >= 0.0 && at < len {
         Ok(at)

@@ -39,6 +39,7 @@ import { Writer as Bytes } from "../../lib/writer";
 import { Key } from "../key";
 import { type Kind, Schema } from "../schema";
 import { Values } from "../values";
+import { Bits } from "./bits";
 import type { Edit } from "./edits";
 import type { Op } from "./op";
 import { type Slot, Slots } from "./slots";
@@ -62,10 +63,53 @@ export interface Plan {
     | { readonly kind: "none" };
 }
 
-/** The entries under one name, `slots[from..to]` in name order: every entry its first `prefix`
- * bytes open. */
+/** A container's entries in name order across its chunks, live and dead, numbered from the
+ * first. */
+class Entries {
+  /** The entries before each chunk. */
+  readonly #starts: number[] = [];
+
+  constructor(readonly slots: readonly Slots[]) {
+    let total = 0;
+    for (const chunk of slots) {
+      this.#starts.push(total);
+      total += chunk.entries.length;
+    }
+    this.#starts.push(total);
+  }
+
+  get length(): number {
+    return this.#starts[this.#starts.length - 1] ?? 0;
+  }
+
+  get(at: number): Slot | undefined {
+    const chunk =
+      Entries.#partition(0, this.#starts.length, (index) => (this.#starts[index] ?? 0) <= at) - 1;
+    return this.slots[chunk]?.entries[at - (this.#starts[chunk] ?? 0)];
+  }
+
+  /** The first of `lo..hi` at which `low` no longer holds, `low` holding for a prefix of them. */
+  partition(lo: number, hi: number, low: (slot: Slot) => boolean): number {
+    return Entries.#partition(lo, hi, (at) => {
+      const slot = this.get(at);
+      return slot !== undefined && low(slot);
+    });
+  }
+
+  static #partition(lo: number, hi: number, low: (at: number) => boolean): number {
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (low(mid)) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
+  }
+}
+
+/** The entries under one name, in name order: every entry of `from..to`, which its first `prefix`
+ * bytes open; a dead one is passed over. */
 interface Held {
-  readonly slots: readonly Slot[];
+  readonly entries: Entries;
   readonly from: number;
   readonly to: number;
   readonly prefix: number;
@@ -261,42 +305,66 @@ export class Keyeds {
    * `written`, in key order ({@link Diff}). The entries are read where they stand: no value is
    * rendered or spelled to compare, so a write costs the keys it walks and the edits it authors. */
   diff(slots: readonly Slots[], written: Value): Op[] {
-    const held = slots.flatMap((chunk) => chunk.live);
+    const entries = new Entries(slots);
     const out: [string[], Edit][] = [];
-    Keyeds.#at(this.kind, [], { slots: held, from: 0, to: held.length, prefix: 0 }, written, out);
+    Keyeds.#at(this.kind, [], { entries, from: 0, to: entries.length, prefix: 0 }, written, out);
     return out.map(([path, edit]) => ({ kind: "keyed", path, edit, spans: [] }));
+  }
+
+  /** Its live entries, each with its number. */
+  static *#live(held: Held): Generator<[number, Slot]> {
+    for (let at = held.from; at < held.to; at++) {
+      const slot = held.entries.get(at);
+      if (slot?.value !== undefined) yield [at, slot];
+    }
+  }
+
+  /** The first live entry and its number. */
+  static #first(held: Held): [number, Slot] | undefined {
+    for (const each of Keyeds.#live(held)) return each;
+    return undefined;
   }
 
   /** The entry named the prefix itself: a declared map's or set's head, a count's sum, a cell's
    * or a plain key's value. */
-  static #own(held: Held): Slot | undefined {
-    const first = held.from < held.to ? held.slots[held.from] : undefined;
-    return first?.name.length === held.prefix ? first : undefined;
+  static #own(held: Held): [number, Slot] | undefined {
+    const first = Keyeds.#first(held);
+    return first?.[1].name.length === held.prefix ? first : undefined;
+  }
+
+  /** The entries past the own one: a map's keys, a set's members. */
+  static #under(held: Held): Held {
+    const own = Keyeds.#own(held);
+    return { ...held, from: own === undefined ? held.from : own[0] + 1 };
   }
 
   /** A plain key's, a cell's or a count's entry, none where the root holds none. */
   static #value(held: Held): Value | undefined {
-    if (held.from === held.to) return undefined;
-    const own = Keyeds.#own(held);
-    if (own === undefined || held.to - held.from !== 1) return unkeyed("name past a plain key");
-    return own.value;
+    const live = Keyeds.#live(held);
+    const first = live.next();
+    if (first.done === true) return undefined;
+    const [, slot] = first.value;
+    if (live.next().done !== true || slot.name.length !== held.prefix)
+      return unkeyed("name past a plain key");
+    return slot.value;
   }
 
   /** A map's keys in UTF-8 order, each with the entries under it, which stand
    * together since no key's name is a prefix of another's. */
   static #keys(held: Held): [string, Held][] {
     const out: [string, Held][] = [];
-    let at = held.from + (Keyeds.#own(held) === undefined ? 0 : 1);
-    while (at < held.to) {
-      const first = held.slots[at] ?? unkeyed("entry");
-      const reader = new Reader(first.name.subarray(held.prefix));
+    const under = Keyeds.#under(held);
+    let at = under.from;
+    for (let first = Keyeds.#first({ ...under, from: at }); first !== undefined;) {
+      const [from, slot] = first;
+      const reader = new Reader(slot.name.subarray(held.prefix));
       const key = reader.str();
-      const prefix = first.name.length - reader.rest.length;
-      const named = first.name.subarray(0, prefix);
-      let to = at + 1;
-      while (to < held.to && Slots.opens(held.slots[to]?.name ?? new Uint8Array(), named)) to += 1;
-      out.push([key, { slots: held.slots, from: at, to, prefix }]);
+      const prefix = slot.name.length - reader.rest.length;
+      const named = slot.name.subarray(0, prefix);
+      const to = held.entries.partition(from, under.to, (each) => Slots.opens(each.name, named));
+      out.push([key, { entries: held.entries, from, to, prefix }]);
       at = to;
+      first = Keyeds.#first({ ...under, from: at });
     }
     return out.sort((a, b) => Values.compare(a[0], b[0]));
   }
@@ -364,42 +432,39 @@ export class Keyeds {
   ): void {
     if (!Array.isArray(written))
       throw new EmbeddedInvalidArgumentError("a set's value is an array");
-    const held = base ?? { slots: [], from: 0, to: 0, prefix: 0 };
-    const from = held.from + (Keyeds.#own(held) === undefined ? 0 : 1);
-    const kept = Array.from({ length: held.to - from }, () => false);
+    const held = base === undefined ? undefined : Keyeds.#under(base);
+    const [from, to, prefix] = held === undefined ? [0, 0, 0] : [held.from, held.to, held.prefix];
+    const kept = new Bits(to - from);
     const added: [Uint8Array, Value][] = [];
     for (const member of written) {
       if (Values.pending(member))
         throw new EmbeddedInvalidArgumentError("a set member is never a commit timestamp");
       const key = Key.of(member);
-      let [lo, hi] = [from, held.to];
-      while (lo < hi) {
-        const mid = (lo + hi) >>> 1;
-        const at = Slots.order(
-          (held.slots[mid] ?? unkeyed("member")).name.subarray(held.prefix),
-          key,
-        );
-        if (at === 0) {
-          kept[mid - from] = true;
-          break;
-        }
-        if (at < 0) lo = mid + 1;
-        else hi = mid;
-      }
-      if (lo >= hi) added.push([key, member]);
+      const at =
+        held === undefined
+          ? from
+          : held.entries.partition(
+              from,
+              to,
+              (slot) => Slots.order(slot.name.subarray(prefix), key) < 0,
+            );
+      const slot = at < to ? held?.entries.get(at) : undefined;
+      if (slot?.value !== undefined && Slots.order(slot.name.subarray(prefix), key) === 0)
+        kept.set(at - from);
+      else added.push([key, member]);
     }
-    kept.forEach((stands, at) => {
-      if (!stands)
-        out.push([
-          [...path],
-          {
-            kind: "remove",
-            value:
-              Key.decode((held.slots[from + at] ?? unkeyed("member")).name.subarray(held.prefix)) ??
-              unkeyed("set member that spells no value"),
-          },
-        ]);
-    });
+    if (held !== undefined)
+      for (const [at, slot] of Keyeds.#live(held))
+        if (!kept.get(at - from))
+          out.push([
+            [...path],
+            {
+              kind: "remove",
+              value:
+                Key.decode(slot.name.subarray(prefix)) ??
+                unkeyed("set member that spells no value"),
+            },
+          ]);
     added.sort((a, b) => Slots.order(a[0], b[0]));
     let last: Uint8Array | undefined;
     for (const [key, value] of added) {

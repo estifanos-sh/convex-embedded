@@ -26,7 +26,6 @@ import {
   EmbeddedInvariantError,
 } from "../../lib/error";
 import { type Kind, Schema } from "../schema";
-import { Flat } from "../flat";
 import { Values } from "../values";
 import { Chunk } from "./codec";
 import { type Hung, Ids, Index, type Item, type ItemId, type Kept, Node, type Then } from "./items";
@@ -44,7 +43,7 @@ import type { Op } from "./op";
 import type { Entry, Router } from "./router";
 import { Seats } from "./seats";
 import { Scalars, Seg, type Span, Text } from "./text";
-import { Tree, type Written as Nested } from "./tree";
+import { Tree } from "./tree";
 import type {
   Cycle,
   Framed,
@@ -1644,10 +1643,8 @@ export class Fold {
       }
       case "tree": {
         Fold.#identity(kind.item);
-        const standing = Tree.render(view.chunks, view.ids);
-        const ids = Fold.#named(standing.map((node) => node.item));
-        const out = Fold.#nodes(Fold.#items(written, "a tree's value is an array"), ids);
-        return Tree.diff(standing, out, author, tie, counter, view.router);
+        const items = Fold.#items(written, "a tree's value is an array");
+        return Tree.diff(view.chunks, view.ids, items, author, tie, counter, view.router);
       }
       case "map":
       case "set":
@@ -1667,41 +1664,6 @@ export class Fold {
   static #items(written: Value, refusal: string): readonly Value[] {
     if (!Array.isArray(written)) throw new EmbeddedInvalidArgumentError(refusal);
     return written;
-  }
-
-  /** The ids of `items` by their `_id`. */
-  static #named(items: readonly Item[]): Map<string, ItemId> {
-    const out = new Map<string, ItemId>();
-    for (const item of items) out.set(item.id.text, item.id);
-    return out;
-  }
-
-  /** A tree's written node: the id its `_id` names among `ids`, none for a new one, and its value
-   * without its `_id` and `parent`. */
-  static #listed(written: Value, ids: ReadonlyMap<string, ItemId>): Omit<Nested, "parent"> {
-    const fields = Values.object(written);
-    if (fields === undefined)
-      throw new EmbeddedInvalidArgumentError("an object list's item is an object");
-    const named = fields._id;
-    let id: ItemId | undefined;
-    if (typeof named === "string") {
-      id = ids.get(named);
-      if (id === undefined)
-        throw new EmbeddedInvalidArgumentError(`an _id the field does not hold: ${named}`);
-    } else if (named !== undefined)
-      throw new EmbeddedInvalidArgumentError("an _id is the string a read gave");
-    const value: Record<string, Value> = {};
-    for (const [key, held] of Object.entries(fields))
-      if (held !== undefined && key !== "_id" && key !== "parent") value[key] = held;
-    return { id, value };
-  }
-
-  /** A tree's written nodes in pre-order, each under the place of its parent. */
-  static #nodes(nodes: readonly Value[], ids: ReadonlyMap<string, ItemId>): Nested[] {
-    return Flat.decode(nodes).map(([node, parent]) => ({
-      ...Fold.#listed(node, ids),
-      parent,
-    }));
   }
 
   /** A text's diff and its frame: the chars between the common prefix and suffix deleted, and

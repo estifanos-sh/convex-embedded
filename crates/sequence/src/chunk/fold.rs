@@ -1194,12 +1194,8 @@ fn ops_of(
         }
         Kind::Tree(item) => {
             identity(item)?;
-            let standing = tree::render(view.chunks, view.ids)?;
-            let at = tree::placed(&standing);
-            let out = nodes(items(written, "a tree's value is an array")?, &|id| {
-                at.contains_key(id)
-            })?;
-            tree::diff(&standing, &at, &out, author, counter, view.router)
+            let written = items(written, "a tree's value is an array")?;
+            tree::diff(view.chunks, view.ids, written, author, counter, view.router)
         }
         Kind::Map(_) | Kind::Set | Kind::Count | Kind::Cell => {
             super::keyed::diff(kind, view.slots, written)
@@ -1232,23 +1228,6 @@ pub(super) fn listed(
             .ok_or_else(|| Error::invalid(format!("an _id the field does not hold: {named}"))),
         Some(_) => Err(Error::invalid("an _id is the string a read gave")),
     }
-}
-
-/// A tree's written nodes in pre-order, each under the place of its parent.
-fn nodes<'a>(
-    written: &'a [Value],
-    held: &dyn Fn(&ItemId) -> bool,
-) -> Result<Vec<tree::Written<'a>>, Error> {
-    crate::flat::preorder(written)?
-        .into_iter()
-        .map(|(node, parent)| {
-            Ok(tree::Written {
-                id: listed(node, held)?,
-                value: node,
-                parent,
-            })
-        })
-        .collect()
 }
 
 /// A text's diff and its frame: the chars between the common prefix and suffix deleted, and

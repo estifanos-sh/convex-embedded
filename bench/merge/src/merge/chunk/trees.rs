@@ -23,7 +23,7 @@ use sequence::chunk::map::Maps;
 use sequence::chunk::op::{Op, Row};
 use sequence::chunk::router::{Entry, Router};
 use sequence::chunk::text::{Chars, Seg, Span, Text};
-use sequence::chunk::tree::{self, Standing, Written};
+use sequence::chunk::tree::{self, Standing};
 use sequence::chunk::writers::Writers;
 use serde_json::json;
 use value::{Object, Value};
@@ -730,7 +730,9 @@ impl Drawn {
         }
     }
 
-    fn written(&self) -> Vec<Written<'_>> {
+    /// The write as an app writes it: each node in pre-order with its `_id` (none for a new one)
+    /// and its parent's index in the write.
+    fn written(&self) -> Vec<Value> {
         let order = self.order();
         let place: HashMap<usize, usize> = order
             .iter()
@@ -740,10 +742,22 @@ impl Drawn {
         order
             .iter()
             .filter_map(|(at, parent, _)| {
-                self.nodes.get(*at).map(|(id, value, _)| Written {
-                    id: *id,
-                    value,
-                    parent: parent.and_then(|parent| place.get(&parent).copied()),
+                self.nodes.get(*at).map(|(id, value, _)| {
+                    let mut node = match value {
+                        Value::Object(fields) => fields.clone(),
+                        _ => Object::new(),
+                    };
+                    if let Some(id) = id {
+                        node.insert("_id", Value::String(id.text()));
+                    }
+                    if let Some(parent) = parent.and_then(|parent| place.get(&parent)) {
+                        #[expect(
+                            clippy::cast_precision_loss,
+                            reason = "a write's index, far below 2^53"
+                        )]
+                        node.insert("parent", Value::Float64(*parent as f64));
+                    }
+                    Value::Object(node)
                 })
             })
             .collect()
@@ -868,8 +882,8 @@ impl Dev {
         world.writes += 1;
         let author = (Author::device(Who::Index(self.own)), self.writer.tie());
         let ops = match tree::diff(
-            &standing,
-            &tree::placed(&standing),
+            &view.chunks(),
+            &view.shelves(),
             &drawn.written(),
             author,
             &mut self.counter,
@@ -1273,8 +1287,8 @@ pub(super) fn cost(nodes: usize, writers: usize) -> Out<serde_json::Value> {
             world.writes += 1;
             let author = (Author::device(Who::Index(d.own)), d.writer.tie());
             let ops = match tree::diff(
-                &standing,
-                &tree::placed(&standing),
+                &world.tree.chunks(),
+                &world.tree.shelves(),
                 &drawn.written(),
                 author,
                 &mut d.counter,

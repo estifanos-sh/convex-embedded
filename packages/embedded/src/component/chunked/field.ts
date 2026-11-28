@@ -988,7 +988,14 @@ export class Field {
       const wanted = new Map<Inc, Holding>();
       for (const node of standing.value) wanted.set(incOf(node.key.run), "chunk");
       if (!(await this.#read(container, wanted, further))) return undefined;
-      return Tree.diff(standing.value, subtrees.written, author, tie, counter, part.fold.router);
+      return Tree.corrected(
+        standing.value,
+        subtrees.written,
+        author,
+        tie,
+        counter,
+        part.fold.router,
+      );
     }
     if (Values.equal(old, now)) return [];
     const units = Field.#units(container.content, old, now);

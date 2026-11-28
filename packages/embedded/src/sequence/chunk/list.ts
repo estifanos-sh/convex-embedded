@@ -34,6 +34,13 @@ import type { Values } from "../../../../../docs/spec/fields/kinds.yaml";
  * ({@link Values}). */
 export type Identity = "id" | "value";
 
+/** The keys of a written object item that name it rather than hold its value. */
+const LISTED: readonly string[] = ["_id"];
+
+/** The end of the middle a write moved one item of it to, across the rest, when that is all it
+ * changed of the order: the view's last item first, or its first last. */
+type Rotation = "front" | "back";
+
 const spelled = (value: Value): string => {
   const out = new Bytes();
   out.value(value);
@@ -80,6 +87,28 @@ export class List {
         }
     }
     return out;
+  }
+
+  /** {@link List.keyed}'s items one at a time from the `start`-th, nothing collected: the chunks
+   * before it are passed by their counts. */
+  static *forward(this: void, chunks: readonly Chunk[], start: number): Generator<[Span, Item]> {
+    let rest = start;
+    for (const chunk of chunks) {
+      const items = chunk.items;
+      if (items === undefined) continue;
+      const paired = Math.min(chunk.text.chars, items.length);
+      const skip = Math.min(rest, paired);
+      rest -= skip;
+      if (skip === paired) continue;
+      let base = 0;
+      for (const seg of chunk.text.segs) {
+        for (let at = Math.max(0, Math.min(seg.len, skip - base)); at < seg.len; at++) {
+          const item = base + at < paired ? items[base + at] : undefined;
+          if (item !== undefined) yield [{ run: seg.run, off: seg.off + at, len: 1 }, item];
+        }
+        base += seg.len;
+      }
+    }
   }
 
   /** A list's items in key order. */
@@ -223,8 +252,11 @@ export class List {
       )
     )
       suffix += 1;
-    const view = whole.slice(prefix, whole.length - suffix);
     const middle = written.slice(prefix, written.length - suffix);
+    const turn = List.#rotation(whole, middle, prefix, whole.length - prefix - suffix, identity);
+    if (turn !== undefined)
+      return List.#turned(whole, written, turn, prefix, suffix, author, tie, counter, router);
+    const view = whole.slice(prefix, whole.length - suffix);
     const matched = List.#matched(view, middle, identity);
     if (matched === null) throw List.#refused(whole, written);
     const order: [number, number][] = [];
@@ -299,15 +331,90 @@ export class List {
             : index >= written.length - suffix
               ? whole[index + whole.length - written.length]?.[1]
               : itemAt(index - prefix)?.[1];
-        if (item !== undefined) List.assigned(item, each, ops);
+        if (item !== undefined) List.assigned(item, each, LISTED, ops);
       });
     return ops;
   }
 
+  /** The one move that is all a write of objects changed of the middle of `whole` from its
+   * `from`-th item, `len` of them, to `middle`. Each other item of it keeps its key in the one
+   * longest run of view order, which the match of the whole middle would find, so the middle is
+   * compared where it stands; a list of plain values matches by occurrence, so its middle is
+   * matched whole. */
+  static #rotation(
+    whole: readonly [Span, Item][],
+    middle: readonly Value[],
+    from: number,
+    len: number,
+    identity: Identity,
+  ): Rotation | undefined {
+    if (identity !== "id" || len < 2 || middle.length !== len) return undefined;
+    const alike = (at: number, each: Value | undefined): boolean =>
+      List.#alike(whole[at]?.[1] ?? unitemed(), each ?? null, identity);
+    const rest = (skip: number, start: number): boolean => {
+      for (let at = 0; at < len - 1; at++)
+        if (!alike(from + skip + at, middle[start + at])) return false;
+      return true;
+    };
+    if (alike(from + len - 1, middle[0]) && rest(0, 1)) return "front";
+    if (alike(from, middle[len - 1]) && rest(1, 0)) return "back";
+    return undefined;
+  }
+
+  /** The ops of a write whose middle is the one move `turn`: the move, minted between the moved
+   * item's new neighbours, then each key a matched item changed, in the write's order. */
+  static #turned(
+    whole: readonly [Span, Item][],
+    written: readonly Value[],
+    turn: Rotation,
+    prefix: number,
+    suffix: number,
+    author: Author,
+    tie: Tie,
+    counter: Counter,
+    router: Router,
+  ): Op[] {
+    const len = whole.length - prefix - suffix;
+    const first = whole[prefix] ?? unturned();
+    const last = whole[prefix + len - 1] ?? unturned();
+    const [moved, low, high] =
+      turn === "front"
+        ? [last[1], whole[prefix - 1]?.[0], first[0]]
+        : [first[1], last[0], whole[whole.length - suffix]?.[0]];
+    const made = Mint.run(
+      low === undefined ? undefined : Key.char(low.run, low.off),
+      high === undefined ? undefined : Key.char(high.run, high.off),
+      1,
+      author,
+      tie,
+      counter,
+      router,
+    );
+    const ops: Op[] = [
+      { kind: "move", id: moved.id, spans: [{ run: made.run, off: made.off, len: 1 }] },
+    ];
+    const end = written.length - suffix;
+    written.forEach((each, index) => {
+      const item =
+        index < prefix || index >= end
+          ? whole[index < prefix ? index : index + whole.length - written.length]?.[1]
+          : turn === "front"
+            ? index === prefix
+              ? moved
+              : whole[index - 1]?.[1]
+            : index === end - 1
+              ? moved
+              : whole[index + 1]?.[1];
+      if (item !== undefined) List.assigned(item, each, LISTED, ops);
+    });
+    return ops;
+  }
+
   /** A set of each key `now` changed on `item`, by the object law of a map that declares no key
-   * (`keyed.ts`): assigned when its bytes changed, unset when `now` lacks it, in key order. `now`'s
-   * `_id` is the item's identity, not a key of it. */
-  static assigned(this: void, item: Item, now: Value, ops: Op[]): void {
+   * (`keyed.ts`): assigned when its bytes changed, unset when `now` lacks it, in key order. The
+   * keys of `now` that place it, `placing` (its `_id`, and a tree node's `parent`), are not keys
+   * of it. */
+  static assigned(this: void, item: Item, now: Value, placing: readonly string[], ops: Op[]): void {
     const was = Plain.object(item.value);
     const next = Plain.object(now);
     if (was === undefined || next === undefined) {
@@ -315,7 +422,10 @@ export class List {
       throw new EmbeddedInvalidArgumentError("a list item matched by _id that is not an object");
     }
     const keys = [
-      ...new Set([...Object.keys(was), ...Object.keys(next).filter((key) => key !== "_id")]),
+      ...new Set([
+        ...Object.keys(was),
+        ...Object.keys(next).filter((key) => !placing.includes(key)),
+      ]),
     ].sort(Plain.compare);
     for (const key of keys) {
       const [old, value] = [was[key], next[key]];
@@ -429,6 +539,10 @@ class Built {
 
 const itemless = (): never => {
   throw new EmbeddedInvariantError("sequence: a reset's ids for a chunk that holds no items");
+};
+
+const unturned = (): never => {
+  throw new EmbeddedInvariantError("sequence: a moved list's middle past its view");
 };
 
 const unitemed = (): never => {

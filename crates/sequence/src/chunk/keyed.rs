@@ -47,6 +47,7 @@ use crate::error::Error;
 use crate::key::Key;
 use crate::schema::Kind;
 
+use super::bits::Bits;
 use super::directory::{self, Edge, Shelf as Chunk};
 use super::key::Inc;
 use super::op::Op;
@@ -843,16 +844,17 @@ fn place(kind: &Kind, at: &mut Value, name: &[u8], value: &Value) -> Result<(), 
 
 /// The ops that take a container of `kind`, its entries as `slots` holds them in directory order,
 /// to `written`, in key order (docs/spec/fields/kinds.yaml, Diff). The entries are read where they
-/// stand: no value is rendered or encoded to compare, so a write costs the keys it walks and the
-/// edits it authors.
+/// stand, found by name through the chunks' pages: no value is rendered or encoded to compare, and
+/// no entry collected, so a write costs the keys it walks and the edits it authors.
 pub fn diff(kind: &Kind, slots: &[&Slots], written: &Value) -> Result<Vec<Op>, Error> {
-    let mut held = Vec::with_capacity(slots.iter().map(|chunk| chunk.entries.len()).sum());
-    held.extend(slots.iter().flat_map(|chunk| chunk.live()));
+    let entries = Entries::new(slots);
     let mut walk = Walk::default();
     walk.at(
         kind,
         Some(Held {
-            slots: &held,
+            entries: &entries,
+            lo: 0,
+            hi: narrow(entries.len()),
             prefix: 0,
         }),
         written,
@@ -867,34 +869,108 @@ pub fn diff(kind: &Kind, slots: &[&Slots], written: &Value) -> Result<Vec<Op>, E
 /// A cell's value where the root holds no entry: its render's null.
 static NULL: Value = Value::Null;
 
-/// The entries under one name, in name order: every entry its first `prefix` bytes open.
+/// A container's entries in name order across its chunks, live and dead, numbered from the first.
+struct Entries<'a> {
+    slots: &'a [&'a Slots],
+    /// The entries before each chunk.
+    starts: Vec<usize>,
+}
+
+impl<'a> Entries<'a> {
+    fn new(slots: &'a [&'a Slots]) -> Self {
+        let mut starts = Vec::with_capacity(slots.len() + 1);
+        let mut total = 0;
+        for chunk in slots {
+            starts.push(total);
+            total += chunk.entries.len();
+        }
+        starts.push(total);
+        Self { slots, starts }
+    }
+
+    fn len(&self) -> usize {
+        self.starts.last().copied().unwrap_or(0)
+    }
+
+    fn get(&self, at: usize) -> Option<&'a Slot> {
+        let chunk = self
+            .starts
+            .partition_point(|start| *start <= at)
+            .checked_sub(1)?;
+        let first = self.starts.get(chunk).copied()?;
+        self.slots.get(chunk)?.entries.get(at - first)
+    }
+
+    /// The first of `lo..hi` at which `low` no longer holds, `low` holding for a prefix of them.
+    fn partition_point(&self, lo: usize, hi: usize, low: &dyn Fn(&Slot) -> bool) -> usize {
+        let (mut lo, mut hi) = (lo, hi);
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            if self.get(mid).is_some_and(low) {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        lo
+    }
+}
+
+/// The entries under one name, in name order: every entry of `lo..hi`, which its first `prefix`
+/// bytes open; a dead one is passed over.
 #[derive(Clone, Copy)]
 struct Held<'h, 'a> {
-    slots: &'h [&'a Slot],
-    prefix: usize,
+    entries: &'h Entries<'a>,
+    lo: u32,
+    hi: u32,
+    prefix: u32,
+}
+
+/// A place or a length a [`Held`] keeps narrowed, so a map's keys hold half the words each: a
+/// container holds far fewer entries than `u32::MAX`.
+fn narrow(at: usize) -> u32 {
+    u32::try_from(at).unwrap_or(u32::MAX)
+}
+
+fn wide(at: u32) -> usize {
+    usize::try_from(at).unwrap_or(usize::MAX)
 }
 
 impl<'h, 'a> Held<'h, 'a> {
+    /// Its live entries, each with its number.
+    fn live(self) -> impl Iterator<Item = (usize, &'a Slot)> + 'h {
+        (wide(self.lo)..wide(self.hi)).filter_map(move |at| {
+            self.entries
+                .get(at)
+                .filter(|slot| slot.value.is_some())
+                .map(|slot| (at, slot))
+        })
+    }
+
     /// The entry named the prefix itself: a declared map's or set's head, a count's sum, a
     /// cell's or a plain key's value.
-    fn own(self) -> Option<&'a Slot> {
-        self.slots
-            .first()
-            .copied()
-            .filter(|slot| slot.name.len() == self.prefix)
+    fn own(self) -> Option<(usize, &'a Slot)> {
+        self.live()
+            .next()
+            .filter(|(_, slot)| slot.name.len() == wide(self.prefix))
     }
 
     /// The entries past the own one: a map's keys, a set's members.
-    fn under(self) -> &'h [&'a Slot] {
-        let own = usize::from(self.own().is_some());
-        self.slots.get(own..).unwrap_or_default()
+    fn under(self) -> Self {
+        Self {
+            lo: self.own().map_or(self.lo, |(at, _)| narrow(at + 1)),
+            ..self
+        }
     }
 
     /// A plain key's, a cell's or a count's entry, none where the root holds none.
     fn value(self) -> Result<Option<&'a Value>, Error> {
-        match (self.own(), self.slots.len()) {
-            (_, 0) => Ok(None),
-            (Some(slot), 1) => Ok(slot.value.as_ref()),
+        let mut live = self.live();
+        match (live.next(), live.next()) {
+            (None, _) => Ok(None),
+            (Some((_, slot)), None) if slot.name.len() == wide(self.prefix) => {
+                Ok(slot.value.as_ref())
+            }
             _ => Err(unkeyed("name past a plain key")),
         }
     }
@@ -903,18 +979,30 @@ impl<'h, 'a> Held<'h, 'a> {
     /// key's name is a prefix of another's.
     fn keys(self) -> Result<Vec<(&'a str, Self)>, Error> {
         let mut out = Vec::new();
-        let mut rest = self.under();
-        while let Some(first) = rest.first().copied() {
-            let mut reader = Reader::new(first.name.get(self.prefix..).unwrap_or_default());
+        let under = self.under();
+        let mut at = under.lo;
+        while let Some((first_at, first)) = (Self { lo: at, ..under }).live().next() {
+            let mut reader = Reader::new(first.name.get(wide(self.prefix)..).unwrap_or_default());
             let key = reader
                 .text()
                 .map_err(|_| unkeyed("name that spells no key"))?;
-            let prefix = self.prefix + reader.at();
+            let prefix = wide(self.prefix) + reader.at();
             let named = first.name.get(..prefix).unwrap_or_default();
-            let (slots, after) =
-                rest.split_at(rest.partition_point(|slot| slot.name.starts_with(named)));
-            out.push((key, Self { slots, prefix }));
-            rest = after;
+            let end = self
+                .entries
+                .partition_point(first_at, wide(under.hi), &|slot| {
+                    slot.name.starts_with(named)
+                });
+            out.push((
+                key,
+                Self {
+                    entries: self.entries,
+                    lo: narrow(first_at),
+                    hi: narrow(end),
+                    prefix: narrow(prefix),
+                },
+            ));
+            at = narrow(end);
         }
         out.sort_unstable_by(|a, b| a.0.cmp(b.0));
         Ok(out)
@@ -1008,8 +1096,11 @@ impl<'a> Walk<'a> {
         let Value::Array(items) = written else {
             return Err(Error::invalid("a set's value is an array"));
         };
-        let (held, prefix) = base.map_or((&[][..], 0), |base| (base.under(), base.prefix));
-        let mut kept = vec![false; held.len()];
+        let held = base.map(Held::under);
+        let (lo, hi, prefix) = held.map_or((0, 0, 0), |held| {
+            (wide(held.lo), wide(held.hi), wide(held.prefix))
+        });
+        let mut kept = Bits::new(hi - lo);
         let mut added: Vec<(usize, usize, &Value)> = Vec::new();
         for item in items {
             if Values::pending(item) {
@@ -1018,20 +1109,25 @@ impl<'a> Walk<'a> {
             let start = self.keys.len();
             Key::write(item, &mut self.keys);
             let spelled = self.keys.get(start..).unwrap_or_default();
-            match held
-                .binary_search_by(|slot| slot.name.get(prefix..).unwrap_or_default().cmp(spelled))
-            {
-                Ok(at) => {
-                    if let Some(kept) = kept.get_mut(at) {
-                        *kept = true;
-                    }
-                    self.keys.truncate(start);
-                }
-                Err(_) => added.push((start, self.keys.len(), item)),
+            let at = held.map_or(lo, |held| {
+                held.entries.partition_point(lo, hi, &|slot| {
+                    slot.name.get(prefix..).unwrap_or_default() < spelled
+                })
+            });
+            let found = held.and_then(|held| held.entries.get(at)).filter(|slot| {
+                at < hi
+                    && slot.value.is_some()
+                    && slot.name.get(prefix..).unwrap_or_default() == spelled
+            });
+            if found.is_some() {
+                kept.set(at - lo);
+                self.keys.truncate(start);
+            } else {
+                added.push((start, self.keys.len(), item));
             }
         }
-        for (slot, kept) in held.iter().zip(&kept) {
-            if !kept {
+        for (at, slot) in held.into_iter().flat_map(Held::live) {
+            if !kept.get(at - lo) {
                 let member = Key::decode(slot.name.get(prefix..).unwrap_or_default())
                     .ok_or_else(|| unkeyed("set member that spells no value"))?;
                 self.edit(Edit::Remove(member));
