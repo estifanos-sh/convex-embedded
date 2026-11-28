@@ -113,6 +113,7 @@ type Known = {
 const ZERO = "0".repeat(64);
 const HANDLE_DIGITS = 16;
 const SENDER_DIGITS = 32;
+const SENDER_ID = /^[0-9a-f]{32}$/;
 /** What an entry's signature covers before its body: `SIGNED_ENTRY` of `crates/seal/src/log.rs`. */
 const SIGNED_ENTRY = new TextEncoder().encode("convex-embedded/seal/signed-entry\0");
 const SIGNATURE = 64;
@@ -859,6 +860,7 @@ export class Keyrings {
     keyring: Id<"keyrings">,
     sender: Infer<ReturnType<typeof senderValidator>>,
   ): Promise<void> {
+    if (!SENDER_ID.test(sender.sender)) throw refused(`a sender record under no sender id`);
     Keyrings.#decoded(sender.bytes, readSender, "a sender record");
     const generation = await ctx.db
       .query("entries")
