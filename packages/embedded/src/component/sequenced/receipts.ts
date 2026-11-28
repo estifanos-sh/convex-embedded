@@ -73,10 +73,13 @@ export class Receipts {
   }
 
   async close(): Promise<void> {
-    const first = this.#filed[0];
-    const last = this.#filed.at(-1);
+    await this.#insert(this.#filed.splice(0));
+  }
+
+  async #insert(entries: Receipt[]): Promise<void> {
+    const first = entries[0];
+    const last = entries.at(-1);
     if (first === undefined || last === undefined) return;
-    const entries = this.#filed.splice(0);
     await this.db.insert("receipts", {
       writer: this.writer,
       from: first.counter,
@@ -109,12 +112,25 @@ export class Receipts {
     if (doc !== null) await this.#patch(doc, entries);
   }
 
+  /** `doc` holding `entries`, packed again as a call files them where they no longer fit it
+   * ({@link Resend}). */
   async #patch(doc: Doc<"receipts">, entries: Receipt[]): Promise<void> {
-    await this.db.patch("receipts", doc._id, { entries });
-    if (this.#read === doc) this.#read = { ...doc, entries };
+    if (DocumentSize.measure({ ...doc, entries }, LIMITS.longestId) <= LIMITS.documentBytes) {
+      await this.db.patch("receipts", doc._id, { entries });
+      if (this.#read === doc) this.#read = { ...doc, entries };
+      return;
+    }
+    await this.db.delete("receipts", doc._id);
+    this.#read = null;
+    const packed = new Receipts(this.db, this.writer);
+    for (const entry of entries) await packed.file(entry);
+    await packed.close();
   }
 
-  /** Names `field` among the fields `counter`'s receipt answers, where it is held. */
+  /** Names `field` among the fields `counter`'s receipt answers, where it is held, moving that
+   * receipt into a document of its own and halving the rest of its document around it, so the
+   * receipts of a call whose records flip one by one are each written again at most a logarithmic
+   * number of times ({@link Resend}). */
   async refuse(counter: number, field: string): Promise<void> {
     const doc = await this.#holding(counter);
     const at = doc === null ? -1 : counter - doc.from;
@@ -122,7 +138,22 @@ export class Receipts {
     if (doc === null || entry === undefined) return;
     const entries = [...doc.entries];
     entries[at] = { ...entry, fields: [...(entry.fields ?? []), { field }] };
-    await this.#patch(doc, entries);
+    if (entries.length === 1) return await this.#patch(doc, entries);
+    await this.db.delete("receipts", doc._id);
+    this.#read = null;
+    let low = 0;
+    let high = entries.length;
+    while (high - low > 1) {
+      const middle = (low + high) >>> 1;
+      if (at < middle) {
+        await this.#insert(entries.slice(middle, high));
+        high = middle;
+      } else {
+        await this.#insert(entries.slice(low, middle));
+        low = middle;
+      }
+    }
+    await this.#insert(entries.slice(low, high));
   }
 
   /** {@link Retired}: at most two of the writer's receipt documents `acked` passed whole. */

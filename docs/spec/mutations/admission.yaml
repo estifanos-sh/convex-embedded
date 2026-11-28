@@ -88,7 +88,13 @@ Resend:
     writes one receipt document however many records it settles; a counter's receipt is the one at
     its place in the first such document whose last counter is at or past it. A receipt keeps a
     record's held verdicts only up to the last that is not applied, as its answer names them
-    (fields/merge.yaml, Verdicts), so the call writes them on it only where one was replaced.
+    (fields/merge.yaml, Verdicts), so the call writes them on it only where one was replaced; held
+    verdicts that would carry their document past those bounds pack its receipts again as the call
+    packed them, so no push fails on them untyped. A flip that names a field on a receipt
+    (fields/log.yaml, Unshown) moves that receipt into a document of its own and halves the rest of
+    its document around it, so it never passes the bounds the document stood in, and a call whose
+    records flip one by one writes each of its receipts again at most a logarithmic number of
+    times, never its whole document a flip.
   from: [Claim, principles.NoLoss, principles.Cost]
 
 Asked:
