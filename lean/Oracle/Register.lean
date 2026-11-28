@@ -15,8 +15,10 @@ none and for a sum's), and its floor: the principal and the rank `[L, chain, op]
 Input, per sequence:
 - `name`;
 - `records`: `id`, `principal` (a string, or null for a plain record), `L`, `writer`, `frame`,
-  `chain`, `ops` and `before` (the ids of the records in its causal past), and `rotated`, the
-  `writer` and `frame` its push goes under once its author rotated
+  `chain` (below 2^53: a rank's chain is 8 bytes, `docs/spec/sync/peers.yaml, Chain`, and the
+  runner and the TypeScript port read the trace's numbers as doubles, so a wider one would part
+  them from the oracle on its rounding), `ops` and `before` (the ids of the records in its causal
+  past), and `rotated`, the `writer` and `frame` its push goes under once its author rotated
   (`docs/spec/sync/reclaim.yaml, Rotate`), which no rank reads;
 - `orders`: commit orders, as lists of ids;
 - `devices`: a device's arrival order, as a list of ids, by device name.
@@ -115,10 +117,12 @@ def parseInput (seq : Json) : Except String Input := do
       ops := ops.push op
     let bs ← (← r.getObjVal? "before").getArr?
     before := before.insert id (← bs.toList.mapM (·.getNat?))
+    let chain ← (← r.getObjVal? "chain").getNat?
+    if chain ≥ 2 ^ 53 then throw s!"record {id}: a chain of 2^53 or more"
     records := records.push {
       id, principal := p, L := ← (← r.getObjVal? "L").getNat?,
       writer := (ws.findIdx? (· == w)).getD 0, frame := ← (← r.getObjVal? "frame").getNat?,
-      chain := ← (← r.getObjVal? "chain").getNat?, ops := ops.toList }
+      chain, ops := ops.toList }
   return { table := t, records := records.toList, before, writers := ws, principals := ps }
 
 /-! ## Items (peers.yaml Ahead), executable only -/
