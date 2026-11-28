@@ -196,10 +196,11 @@ export class Folding {
     return control;
   }
 
-  /** `refused`: the flip the slice's one record takes unapplied, its isolated fold having failed
-   * on it ({@link Isolated}). */
-  async run(asked: Asked, refused?: Flip): Promise<Answer> {
-    let control = await this.store.head(asked.field);
+  /** `read`: the field's control as this transaction read it, read here when not given; one read
+   * before a failed isolated fold still stands, for that fold rolled back. `refused`: the flip the
+   * slice's one record takes unapplied, its isolated fold having failed on it ({@link Isolated}). */
+  async run(asked: Asked, read?: Doc<"chunkHeads"> | null, refused?: Flip): Promise<Answer> {
+    let control = read === undefined ? await this.store.head(asked.field) : read;
     if (control === null) {
       if (asked.value === undefined) return await this.#orphans(asked, null);
       if ((await this.store.oldest(asked.field, UNFOLDED)) === null) return { kind: "idle" };
@@ -441,12 +442,6 @@ export class Folding {
       case "hang":
         return false;
     }
-  }
-
-  /** Whether the field's next slice is one record, which its fold attempts isolated
-   * ({@link Isolated}). */
-  async isolated(field: string): Promise<boolean> {
-    return (await this.store.head(field))?.narrowed === 1;
   }
 
   /** {@link Isolated}: the invariant an isolated fold's nested call broke, as it crossed it. */

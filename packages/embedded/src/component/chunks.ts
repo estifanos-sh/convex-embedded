@@ -273,15 +273,17 @@ export const fold = mutation({
   },
   handler: async (ctx, args): Promise<Answer> => {
     const asked = { ...args, kind: ensureKind(args.kind) };
-    const folding = new Folding(new ConvexStore(ctx));
-    if (!(await folding.isolated(asked.field))) return await folding.run(asked);
+    const store = new ConvexStore(ctx);
+    const control = await store.head(asked.field);
+    const folding = new Folding(store);
+    if (control?.narrowed !== 1) return await folding.run(asked, control);
     const attempted: Answer | undefined = await ctx
       .runMutation(internal.chunks.attempt, args)
       .catch((error: unknown) => {
         if (Folding.broken(error) === undefined) throw error;
         return undefined;
       });
-    return attempted ?? (await folding.run(asked, "invariant"));
+    return attempted ?? (await folding.run(asked, control, "invariant"));
   },
 });
 
