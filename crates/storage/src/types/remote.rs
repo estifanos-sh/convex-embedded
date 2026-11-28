@@ -940,7 +940,7 @@ impl Rejection {
             ),
             ("data", value::Value::Null),
         ]);
-        super::DocumentSize::refusal(super::DocumentSize::sized(
+        value::Large::refusal(super::DocumentSize::sized(
             receipt.size() - value::Value::Null.size() + data.size(),
             value::Limits::SHORTEST_ID,
         ))

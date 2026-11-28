@@ -706,9 +706,8 @@ impl Meter {
     }
 
     /// A patch or replace of a row `read` bytes long, which the replay reads again unless its run
-    /// holds the row, leaving it `size` bytes and setting the collaborative fields of `merged` to
-    /// values of their JSON's lengths; `deferred` when it set collaborative fields alone, which
-    /// the row's seat writes.
+    /// holds the row, leaving it `size` bytes and setting the collaborative fields of `merged`;
+    /// `deferred` when it set collaborative fields alone, which the row's seat writes.
     pub(crate) fn rewritten(
         &mut self,
         table: &str,
@@ -740,8 +739,7 @@ impl Meter {
         replay.frames.last_mut().ok_or_else(missing)
     }
 
-    /// The collaborative fields of `merged` set, each to a value of its JSON's length, in a row
-    /// `size` bytes long: the binding's lookup of the row, its record and queue rows, its `B` and
+    /// The collaborative fields of `merged` set in a row `size` bytes long: the binding's lookup of the row, its record and queue rows, its `B` and
     /// its view once a record, what the push holds back to fold it, each by the lists and trees its
     /// kind declares, what settling the record refused reads of the row (a stale read once a record
     /// and, of a row the run did not insert, the row again, as `Meter.gone` holds it back), and the
@@ -757,12 +755,7 @@ impl Meter {
         if !merged.is_empty() {
             self.bound(&mut |pages, added| Self::minted(id, pages, added))?;
         }
-        for RunMerged {
-            field,
-            json: _,
-            containers,
-        } in merged
-        {
+        for RunMerged { field, containers } in merged {
             let Some(replay) = &mut self.replay else {
                 return Ok(());
             };

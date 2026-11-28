@@ -40,8 +40,7 @@ use crate::schema::Kind;
 use crate::values::Values;
 
 /// A text's base against its written value: their lengths in scalars, the scalars they share at
-/// either end, the written window between, as byte offsets into the written text, and the
-/// written text's JSON length (`Fits`). Read off the base's chunks and the written text as they
+/// either end, and the written window between, as byte offsets into the written text. Read off the base's chunks and the written text as they
 /// stand, so the write law copies neither, and the written text is walked once.
 struct Trim {
     old: usize,
@@ -50,7 +49,6 @@ struct Trim {
     suffix: usize,
     from: usize,
     to: usize,
-    json: usize,
 }
 
 impl Trim {
@@ -64,14 +62,13 @@ impl Trim {
         ),
         written: &str,
     ) -> Self {
-        let (mut prefix, mut from, mut json) = (0, 0, 2);
+        let (mut prefix, mut from) = (0, 0);
         let mut wanted = written.char_indices();
         for ch in ahead {
             match wanted.next() {
                 Some((at, held)) if held == ch => {
                     prefix += 1;
                     from = at + held.len_utf8();
-                    json += Fits::scalar(held);
                 }
                 _ => break,
             }
@@ -84,21 +81,14 @@ impl Trim {
             }
             suffix += 1;
             to = from + at;
-            json += Fits::scalar(new);
-        }
-        let mut new = prefix + suffix;
-        for ch in written[from..to].chars() {
-            new += 1;
-            json += Fits::scalar(ch);
         }
         Self {
             old,
-            new,
+            new: prefix + suffix + written[from..to].chars().count(),
             prefix,
             suffix,
             from,
             to,
-            json,
         }
     }
 
@@ -602,8 +592,8 @@ impl<'a> Diff<'a> {
         ),
         written: &str,
     ) -> Result<Vec<Change>, Error> {
+        Fits::text(written)?;
         let trim = Trim::chunked(base, written);
-        Fits::text(trim.json)?;
         Ok(trim.changes(written))
     }
 

@@ -2,14 +2,30 @@
 
 Fits:
   rule: >-
-    A value a write leaves holds at most 1024 fields an object, 8192 items an array and 1 MiB of
-    JSON as rendered (items and nodes with `_id`, nodes with `parent`), measured in both languages as
-    `JSON.stringify(convexToJson(value))`, on the deployment the value as the run's handler wrote
-    it, its ids hosted; a write past one is `limitExceeded` and lands nothing, on
-    the device and in the deployment's compile. Every write is measured whole, a device's record's
-    as any other, as Convex measures a document whatever part of it a write changed. Only writes
-    are measured, so a merge past a bound renders.
-  from: [principles.OnePath, runtime/limits/documents.Document]
+    A value a write leaves holds at most 1024 fields an object, 8192 items an array and 1 MiB as
+    rendered (items and nodes with `_id`, nodes with `parent`), measured in both languages as Convex
+    measures a document (`Document`): a null or a boolean 1 byte, a number or an int64 9, a string
+    or bytes 2 and their UTF-8 or byte length, an array 2 and its items, an object 2 and each
+    present field's name, 1 and its value; on the deployment the value as the run's handler wrote it,
+    its ids hosted. A write past one is `limitExceeded` in Convex's text (`Array length is too long`,
+    `Object has too many fields`, `Value is too large` with the whole value's size) and lands
+    nothing, on the device and in the deployment's compile. Every write is measured whole, a
+    device's record's as any other, as Convex measures a document whatever part of it a write
+    changed. Only writes are measured, so a merge past a bound renders.
+  from: [principles.OnePath, principles.Convex, runtime/limits/documents.Document]
+  source:
+    - name: convex-backend crates/value/src/size.rs
+      what: "`ConvexValue::size`, `array_size` and `object_size`, the measure every value takes"
+      url: https://github.com/get-convex/convex-backend/blob/e3eedcd47a1269b50f0dcf50df7ccf6b0fb884de/crates/value/src/size.rs
+    - name: convex-backend crates/common/src/document.rs
+      what: "`check_user_size` and its refusal, `MAX_USER_SIZE`"
+      url: https://github.com/get-convex/convex-backend/blob/e3eedcd47a1269b50f0dcf50df7ccf6b0fb884de/crates/common/src/document.rs
+    - name: convex-backend crates/value/src/array.rs and object.rs
+      what: "`check_array_len` and `check_field_count` and their refusals"
+      url: https://github.com/get-convex/convex-backend/blob/e3eedcd47a1269b50f0dcf50df7ccf6b0fb884de/crates/value/src/array.rs
+    - name: convex npm 1.51.0 values/size.ts
+      what: "`getConvexSize` and `getDocumentSize`, the same measure in the client"
+      url: https://github.com/get-convex/convex-js/blob/main/src/values/size.ts
 
 Counter:
   rule: A record whose counter or clock would pass 2^53 − 1 is `limitExceeded`.

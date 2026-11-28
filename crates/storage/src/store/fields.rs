@@ -25,9 +25,6 @@ use crate::types::{
     RemoteMember, RetainedRevision, RowKey, SettledRows, WriteBatch,
 };
 
-/// docs/spec/fields/log.yaml, Bounded
-const VALUE_BYTES: usize = value::Limits::DOCUMENT_BYTES;
-
 /// The folds the device holds in memory, what a rolled-back transaction leaves ahead of the store
 /// dropped; the fields a run met that the device has not landed, which the driver follows; and
 /// the fields whose feed moved since the driver last read them.
@@ -199,14 +196,12 @@ fn unfolded() -> StorageError {
     )
 }
 
+/// docs/spec/fields/log.yaml, Bounded
 #[cold]
 #[optimize(size)]
 #[inline(never)]
-fn too_large() -> StorageError {
-    StorageError::Inadmissible(
-        crate::types::Refusal::LimitExceeded,
-        "a collaborative value larger than 1 MiB".to_owned(),
-    )
+fn too_large(refusal: String) -> StorageError {
+    StorageError::Inadmissible(crate::types::Refusal::LimitExceeded, refusal)
 }
 
 /// docs/spec/fields/kinds.yaml, Commands
@@ -632,8 +627,8 @@ impl Txn<'_> {
             let FieldWrite { row, field, value } = write;
             let place = (row.table, row.document_id, field);
             let at = at_place(&identity, &place);
-            if value.size() > VALUE_BYTES {
-                return Err(too_large());
+            if let Some(refusal) = value::Large::refusal(value.size()) {
+                return Err(too_large(refusal));
             }
             let stored = self.driver.keys(&mut |keys| keys.field_meta_read(at))?;
             let starts = stored.is_none()
@@ -744,8 +739,8 @@ impl Txn<'_> {
             let FieldWrite { row, field, value } = write;
             let place = (row.table, row.document_id, field);
             let at = at_place(&identity, &place);
-            if value.size() > VALUE_BYTES {
-                return Err(too_large());
+            if let Some(refusal) = value::Large::refusal(value.size()) {
+                return Err(too_large(refusal));
             }
             let stored = self.driver.keys(&mut |keys| keys.field_meta_read(at))?;
             let starts = stored.is_none()

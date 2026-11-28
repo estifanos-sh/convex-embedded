@@ -466,9 +466,8 @@ class Trim {
 /**
  * A text's base against its written value by UTF-16 units, as the deployment's compile reads them:
  * the units they share at either end, stepped back off a split surrogate pair; the scalars before
- * the window, in the base's window, in the written window and after it; and the written text's JSON
- * length (`Fits`). Each shared end is read once, the JSON measured as it is, and only the windows
- * counted.
+ * the window, in the base's window, in the written window and after it. Each shared end is read
+ * once, and only the windows counted.
  */
 class Hunk {
   private constructor(
@@ -478,11 +477,9 @@ class Hunk {
     readonly removed: number,
     readonly inserted: number,
     readonly after: number,
-    readonly json: number,
   ) {}
 
   static of(this: void, base: string, written: string): Hunk {
-    let json = 2;
     let prefix = 0;
     let rank = 0;
     let previous = NaN;
@@ -490,7 +487,6 @@ class Hunk {
     let unit = written.length > 0 ? written.charCodeAt(0) : NaN;
     while (prefix < base.length && prefix < written.length && base.charCodeAt(prefix) === unit) {
       const next = prefix + 1 < written.length ? written.charCodeAt(prefix + 1) : NaN;
-      json += Fits.unit(unit, previous, next);
       if (!(trailing(unit) && leading(previous))) rank++;
       ahead = previous;
       previous = unit;
@@ -498,7 +494,6 @@ class Hunk {
       prefix++;
     }
     if (prefix > 0 && leading(previous)) {
-      json -= Fits.unit(previous, ahead, unit);
       rank--;
       prefix--;
       unit = previous;
@@ -516,7 +511,6 @@ class Hunk {
     ) {
       const at = written.length - 2 - suffix;
       const next = at >= 0 ? written.charCodeAt(at) : NaN;
-      json += Fits.unit(last, next, following);
       if (!(trailing(last) && leading(next))) after++;
       behind = following;
       following = last;
@@ -524,7 +518,6 @@ class Hunk {
       suffix++;
     }
     if (suffix > 0 && trailing(following)) {
-      json -= Fits.unit(following, last, behind);
       if (!leading(last)) after--;
       suffix--;
       last = following;
@@ -534,7 +527,6 @@ class Hunk {
     let inserted = 0;
     for (let at = prefix, prior = previous, held = unit; at < to; at++) {
       const next = at + 1 < to ? written.charCodeAt(at + 1) : following;
-      json += Fits.unit(held, prior, next);
       if (!(trailing(held) && leading(prior) && at > prefix)) inserted++;
       prior = held;
       held = next;
@@ -546,7 +538,6 @@ class Hunk {
       scalars(base, prefix, base.length - suffix),
       inserted,
       after,
-      json,
     );
   }
 
@@ -693,9 +684,8 @@ export class Diff {
    * pair, so it allocates only the window.
    */
   static textChanges(base: string, written: string): Text[] {
-    const hunk = Hunk.of(base, written);
-    Fits.text(hunk.json);
-    return hunk.changes(written);
+    Fits.text(written);
+    return Hunk.of(base, written).changes(written);
   }
 
   /**

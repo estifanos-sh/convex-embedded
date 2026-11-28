@@ -93,7 +93,7 @@ pub struct RunRoom {
 }
 
 /// What a write costs as Convex counts it: the row it read, and the row it left; and each
-/// collaborative field it set, with the length of its value's Convex JSON.
+/// collaborative field it set.
 #[derive(Debug, Clone)]
 pub struct RunWritten {
     pub read: usize,
@@ -101,12 +101,10 @@ pub struct RunWritten {
     pub merged: Vec<RunMerged>,
 }
 
-/// A collaborative field a write sets: its value's JSON length and the lists and trees its kind
-/// declares.
+/// A collaborative field a write sets, and the lists and trees its kind declares.
 #[derive(Debug, Clone)]
 pub struct RunMerged {
     pub field: Arc<str>,
-    pub json: usize,
     pub containers: usize,
 }
 
