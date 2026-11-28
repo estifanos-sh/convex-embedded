@@ -93,8 +93,8 @@ if (process.argv[3] === "answered" && process.argv[4] !== undefined) {
   const digests = new Digests(
     undefined,
     new Map(
-      fixture.rows.flatMap(({ table, rowId, minted }) =>
-        minted === undefined ? [] : [[`${table}\u0000${rowId}`, minted] as const],
+      fixture.rows.flatMap(({ rowId, minted }) =>
+        minted === undefined ? [] : [[rowId, minted] as const],
       ),
     ),
   );

@@ -18,9 +18,8 @@ export type Change = Infer<ReturnType<typeof changeValidator>>;
  */
 export class Digests {
   readonly #at = new Map<string, number>();
-  /** The id the device minted for each row the call's records inserted so far, by its hosted id. */
-  readonly #named = new Map<string, string>();
 
+  /** `minted`, the call's own map, is read in place: copying it for each record is quadratic. */
   constructor(
     rows: ArrayBuffer | undefined,
     private readonly minted: ReadonlyMap<string, string>,
@@ -28,7 +27,6 @@ export class Digests {
     const bytes = new Uint8Array(rows ?? new ArrayBuffer(0));
     for (let at = 0; at * 8 < bytes.length; at += 1)
       this.#at.set(Hex.encode(bytes.subarray(at * 8, at * 8 + 8)), at);
-    for (const [key, local] of minted) this.#named.set(key.slice(key.indexOf("\u0000") + 1), local);
   }
 
   /**
@@ -45,8 +43,8 @@ export class Digests {
     const plain =
       row === null
         ? hashValue(Domain.PLAIN, null)
-        : hashDocument(this.#named.size === 0 ? row : this.#local(row), merged);
-    const named = this.minted.get(`${table}\u0000${rowId}`) ?? rowId;
+        : hashDocument(this.minted.size === 0 ? row : this.#local(row), merged);
+    const named = this.minted.get(rowId) ?? rowId;
     return { plain, print: fingerprint(table, named, plain, [], []) };
   }
 
@@ -55,13 +53,13 @@ export class Digests {
    * spelled as the id its device minted, as the device's image holds it until its answer binds it.
    */
   #local(value: unknown): unknown {
-    if (typeof value === "string") return this.#named.get(value) ?? value;
+    if (typeof value === "string") return this.minted.get(value) ?? value;
     if (Array.isArray(value)) return value.map((item) => this.#local(item));
     const fields = value instanceof ArrayBuffer ? undefined : record(value);
     if (fields === undefined) return value;
     const local: Record<string, unknown> = {};
     for (const [name, field] of Object.entries(fields))
-      Value.put(local, this.#named.get(name) ?? name, this.#local(field));
+      Value.put(local, this.minted.get(name) ?? name, this.#local(field));
     return local;
   }
 

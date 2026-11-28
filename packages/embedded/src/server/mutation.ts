@@ -557,8 +557,8 @@ export class Mutation {
         new Digests(
           pushed.rows,
           new Map(
-            inserts.taken.flatMap(({ table, id, localId }) =>
-              localId === undefined ? [] : [[`${table}\u0000${id}`, localId] as const],
+            inserts.taken.flatMap(({ id, localId }) =>
+              localId === undefined ? [] : [[id, localId] as const],
             ),
           ),
         ),

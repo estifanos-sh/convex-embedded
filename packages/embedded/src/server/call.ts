@@ -105,7 +105,7 @@ export class Call {
   readonly #tails = new Map<string, Handed>();
   readonly #woken = new Map<string, string>();
   readonly #born = new Map<string, unknown>();
-  /** {@link Answered}: each row this call's records inserted, by table and hosted id, to the id its device minted. */
+  /** {@link Answered}: each row this call's records inserted, by hosted id, to the id its device minted. */
   readonly #minted = new Map<string, string>();
   readonly #carried = new Map<number, NonNullable<Ran["refused"]>>();
   readonly #unnamed = new Set<string>();
@@ -808,11 +808,11 @@ export class Call {
   #digested(pushed: Entry, answered: Pick<RecordAnswer, "rows" | "effects">): RecordAnswer["rows"] {
     const inserts = answered.effects?.inserts ?? [];
     const taken = new Set<string>();
-    for (const { ordinal, table, id } of inserts) {
+    for (const { ordinal, id } of inserts) {
       const localId = pushed.inserts.find((insert) => insert.ordinal === ordinal)?.localId;
       if (localId === undefined) continue;
-      taken.add(`${table}\u0000${id}`);
-      this.#minted.set(`${table}\u0000${id}`, localId);
+      taken.add(id);
+      this.#minted.set(id, localId);
     }
     if (this.#minted.size === 0) return answered.rows;
     const digests = new Digests(pushed.rows, this.#minted);
@@ -823,7 +823,7 @@ export class Call {
         change.table,
         change.rowId,
         change.fields ?? null,
-        taken.has(`${change.table}\u0000${change.rowId}`),
+        taken.has(change.rowId),
       );
     });
   }
