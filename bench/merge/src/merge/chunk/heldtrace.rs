@@ -358,6 +358,7 @@ impl Session {
         let member = self.members.get_mut(me).ok_or("a member")?;
         let stamp = member.stamp + 1;
         member.field.frame_as(PRINCIPAL, Some(writer), stamp);
+        member.field.write_as(writer);
         let version = member.field.sequence();
         let (usage, counter) = bench_trace::HEAP.measure(|| {
             member

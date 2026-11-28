@@ -19,7 +19,7 @@ use sequence::Writer;
 use sequence::chunk::codec::Chunk;
 use sequence::chunk::fold::{Bound, Chunks, Content, Fold};
 use sequence::chunk::items::{Ids, Index, Item, ItemId, Items};
-use sequence::chunk::key::{Author, El, Inc, Run, Who, resolve};
+use sequence::chunk::key::{Author, El, Inc, Run, Tie, Who, resolve};
 use sequence::chunk::list::{self, Identity};
 use sequence::chunk::map::Maps;
 use sequence::chunk::op::{Op, Row};
@@ -29,7 +29,7 @@ use sequence::chunk::writers::Writers;
 use serde_json::json;
 use value::{Object, Value};
 
-use super::world::{Out, Random, fault, ratio, writer};
+use super::world::{Out, Random, TIE, fault, ratio, writer};
 
 /// One item of a whole-array write as the harness edits it, owned.
 #[derive(Clone)]
@@ -43,7 +43,7 @@ fn diffed(
     chunks: &[&Chunk],
     written: &[Wrote],
     identity: Identity,
-    author: Author,
+    author: (Author, Tie),
     counter: &mut i64,
     router: &Router,
 ) -> Result<Vec<Op>, sequence::Error> {
@@ -152,7 +152,7 @@ impl List {
         let mut chunks = Vec::new();
         for (at, group) in values.chunks(per.max(1)).enumerate() {
             let inc = u32::try_from(at + 1).unwrap_or(u32::MAX);
-            let run: Run = Rc::from([El::Inc(inc)].as_slice());
+            let run: Run = Rc::from([El::inc(inc)].as_slice());
             let items: Vec<Item> = group
                 .iter()
                 .map(|value| Item {
@@ -632,11 +632,11 @@ impl World {
             let bytes = Row {
                 ops: rec.ops.clone(),
             }
-            .encode(Row::OWN)
+            .encode(Row::OWN, Some(rec.writer.tie()))
             .map_err(fault)?;
-            if Row::decode(&bytes, Row::OWN)
+            if Row::decode(&bytes, Row::OWN, Some(rec.writer.tie()))
                 .map_err(|error| error.to_string())?
-                .encode(Row::OWN)
+                .encode(Row::OWN, Some(rec.writer.tie()))
                 .map_err(fault)?
                 != bytes
             {
@@ -892,11 +892,14 @@ impl Dev {
         }
     }
 
-    const fn author(&self) -> Author {
-        Author::device(match self.index {
-            Some(index) => Who::Index(index),
-            None => Who::OWN,
-        })
+    const fn author(&self) -> (Author, Tie) {
+        (
+            Author::device(match self.index {
+                Some(index) => Who::Index(index),
+                None => Who::OWN,
+            }),
+            self.writer.tie(),
+        )
     }
 
     pub(super) fn view(&self, world: &World) -> Out<Chunk> {
@@ -1486,7 +1489,7 @@ pub(super) fn cost(items0: usize, writers: usize) -> Out<serde_json::Value> {
                 }
                 rows += 1;
                 row_bytes += Row { ops: ops.clone() }
-                    .encode(Row::OWN)
+                    .encode(Row::OWN, Some(TIE))
                     .map_err(fault)?
                     .len();
                 let id = world.next_rec;

@@ -17,6 +17,7 @@ import { EmbeddedInvariantError } from "../../lib/error";
 import type { Chunk } from "./codec";
 import { type Ids, type Item, ItemId } from "./items";
 import { type Author, Key, type Run } from "./key";
+import type { Tie } from "./tie";
 import { List } from "./list";
 import { type Counter, Mint } from "./mint";
 import type { Op } from "./op";
@@ -59,6 +60,7 @@ class Placing {
     readonly matched: readonly (number | undefined)[],
     readonly ids: (ItemId | undefined)[],
     readonly author: Author,
+    readonly tie: Tie,
     readonly counter: Counter,
     readonly router: Router,
   ) {}
@@ -104,6 +106,7 @@ class Placing {
         right === undefined ? undefined : Key.char(right.run, right.off),
         end - rank,
         this.author,
+        this.tie,
         this.counter,
         this.router,
       );
@@ -187,6 +190,7 @@ export class Tree {
     view: readonly Standing[],
     written: readonly Written[],
     author: Author,
+    tie: Tie,
     counter: Counter,
     router: Router,
   ): Op[] {
@@ -208,7 +212,7 @@ export class Tree {
       arrays[each.parent === undefined ? 0 : each.parent + 1]?.push(index),
     );
     const ids = matched.map((viewAt) => (viewAt === undefined ? undefined : view[viewAt]?.item.id));
-    const placing = new Placing(view, written, matched, ids, author, counter, router);
+    const placing = new Placing(view, written, matched, ids, author, tie, counter, router);
     arrays.forEach((array, slot) => {
       const parent = slot === 0 ? undefined : placing.ids[slot - 1];
       if (slot > 0 && parent === undefined)

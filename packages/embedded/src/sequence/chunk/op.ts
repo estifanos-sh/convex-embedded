@@ -31,7 +31,9 @@ import type { Value } from "convex/values";
 import { Reader } from "../../lib/reader";
 import { Writer as Bytes } from "../../lib/writer";
 import { Codec } from "../codec";
-import { type Names, Spelling } from "./codec";
+import { Spelling } from "./codec";
+import type { Names } from "./names";
+import type { Tie } from "./tie";
 import { type Item, ItemId, Items } from "./items";
 import type { OWN } from "./key";
 import { type Edit, Edits } from "./edits";
@@ -259,16 +261,17 @@ export class Row {
 
   constructor(readonly ops: readonly Op[]) {}
 
-  /** Its bytes against a table of `places` names; a name past them is refused. */
-  encode(places: number): Uint8Array {
+  /** Its bytes against a table of `places` names, its writer's tie `own`, which its own places
+   * spell as name place 0 and which no byte of it spells; a name past them is refused. */
+  encode(places: number, own: Tie): Uint8Array {
     const out = new Bytes();
-    write(out, this.ops, Spelling.table(places));
+    write(out, this.ops, Spelling.table(places, own));
     return out.finish();
   }
 
-  static decode(this: void, bytes: Uint8Array, places: number): Row {
+  static decode(this: void, bytes: Uint8Array, places: number, own: Tie): Row {
     const reader = new Reader(bytes);
-    const ops = read(reader, Spelling.table(places));
+    const ops = read(reader, Spelling.table(places, own));
     reader.finish();
     return new Row(ops);
   }
@@ -281,25 +284,28 @@ export class Answer {
     readonly router: readonly Entry[],
   ) {}
 
-  /** Its bytes, each record's ops against its push's table of its own writer alone. */
-  encode(): Uint8Array {
+  /** Its bytes, each record's ops against its push's table of its own writer alone, whose tie is
+   * `own`, one spelling through every record. */
+  encode(own: Tie): Uint8Array {
     const out = new Bytes();
     out.count(this.logged.length);
+    const names = Spelling.table(Row.OWN, own);
     for (const logged of this.logged) {
       out.i64(logged.counter);
-      write(out, logged.ops, Spelling.table(Row.OWN));
+      write(out, logged.ops, names);
     }
     new Router(this.router).write(out);
     return out.finish();
   }
 
-  static decode(this: void, bytes: Uint8Array): Answer {
+  static decode(this: void, bytes: Uint8Array, own: Tie): Answer {
     const reader = new Reader(bytes);
     const n = reader.count();
     const logged: Logged[] = [];
+    const names = Spelling.table(Row.OWN, own);
     for (let at = 0; at < n; at++) {
       const counter = reader.i64();
-      logged.push({ counter, ops: read(reader, Spelling.table(Row.OWN)) });
+      logged.push({ counter, ops: read(reader, names) });
     }
     const router = Router.read(reader).entries;
     reader.finish();

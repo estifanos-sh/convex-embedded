@@ -20,7 +20,8 @@ import type { Asked } from "./check";
 import { Field, PENDING } from "./field";
 import type { Further } from "./further";
 import { Own } from "./own";
-import type { Logged } from "./records";
+import { type Logged, writerTie } from "./records";
+import type { Tie } from "../../sequence/chunk/tie";
 import { type Snap, Snapshot } from "./snapshot";
 import { type Pair, type Version, sameVersion } from "./version";
 import type { Versioned } from "../../../../../docs/spec/fields/merge.yaml";
@@ -39,6 +40,8 @@ export type Verdict =
  * moves on. */
 export class Head {
   #counter: number;
+  /** The pusher's tie, derived from its writer: a row spells none for its own places. */
+  readonly tie: Tie;
 
   private constructor(
     readonly field: Field,
@@ -54,6 +57,7 @@ export class Head {
     private readonly further: Further | undefined,
   ) {
     this.#counter = counter;
+    this.tie = writerTie(writer);
   }
 
   get counter(): number {
@@ -135,8 +139,10 @@ export class Head {
   }
 
   /** A record's ops checked and applied to `S`: a char, item or node any author but the pusher's
-   * device minted (C11), or at a key `S` holds (build5.md §4.3), refuses it `EMBEDDED_INVARIANT`;
-   * one its fold refuses (a tree past its depth) refuses it with that refusal's code. */
+   * device minted (C11), a char minted under any tie but the pusher's, a place under another
+   * writer's index whose tie its chunk does not hold for it, or at a key `S` holds (build5.md
+   * §4.3), refuses it `EMBEDDED_INVARIANT`; one its fold refuses (a tree past its depth) refuses
+   * it with that refusal's code. */
   async admit(edits: readonly Edited[]): Promise<string | undefined> {
     const own = Author.device(this.own);
     for (const edited of edits)
@@ -145,6 +151,7 @@ export class Head {
         for (const span of op.spans) {
           const author = Runs.author(span.run);
           if (author?.resolved([this.own]).order(own) !== 0) return "EMBEDDED_INVARIANT";
+          if (Runs.tie(span.run)?.equal(this.tie) !== true) return "EMBEDDED_INVARIANT";
         }
         if (op.kind !== "insert")
           for (const item of op.items)
@@ -152,6 +159,7 @@ export class Head {
       }
     const field = this.field;
     await field.need(edits, this.own);
+    if (!(await field.tied(edits, this.own))) return "EMBEDDED_INVARIANT";
     const judged = await field.judge(edits, this.own);
     if (judged.held) return "EMBEDDED_INVARIANT";
     const refused = await field.apply(edits, this.own, judged);
@@ -171,7 +179,14 @@ export class Head {
     const field = this.field;
     const counter = { next: this.#counter };
     const author = Author.deployment(this.own);
-    const edits = await field.correction(this.value, written, author, counter, this.further);
+    const edits = await field.correction(
+      this.value,
+      written,
+      author,
+      this.tie,
+      counter,
+      this.further,
+    );
     if (edits === undefined) return undefined;
     this.#counter = counter.next;
     const refused = await field.apply(edits, this.own, await field.judge(edits, this.own));

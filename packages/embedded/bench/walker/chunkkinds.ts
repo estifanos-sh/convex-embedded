@@ -36,7 +36,8 @@ import { Slots } from "../../src/sequence/chunk/slots";
 import { Scalars, Text } from "../../src/sequence/chunk/text";
 import { type Kind, Schema } from "../../src/sequence/schema";
 import { Values } from "../../src/sequence/values";
-import { Random } from "./chunk";
+import { Random, TIE } from "./chunk";
+import { Tie } from "../../src/sequence/chunk/tie";
 import { DEPLOYMENT, fnv, hex } from "./chunklists";
 import { Nested } from "./nested";
 
@@ -550,8 +551,9 @@ const search = (config: Config, seeds: number): Record<string, unknown> => {
         for (let writer = 0; writer < config.writers; writer++) {
           const written = write(config.name, random, copy(head), fresh);
           const author = Author.device(writer + 1);
+          const tie = new Tie(TIE.hi, (TIE.lo ^ (writer + 1)) >>> 0);
           const counter = counters[writer] ?? { next: 0 };
-          const edited = Fold.diff(kind, field, written, author, counter);
+          const edited = Fold.diff(kind, field, written, author, tie, counter);
           edits += 1;
           records.push([writer + 1, edited, written]);
         }
@@ -566,11 +568,11 @@ const search = (config: Config, seeds: number): Record<string, unknown> => {
             const [own, edited] = records[at] ?? [0, []];
             for (const each of edited) {
               if (each.address.join("\u0000") !== key) continue;
-              const bytes = new Row(each.ops).encode(Row.OWN);
+              const bytes = new Row(each.ops).encode(Row.OWN, TIE);
               hash.value = fnv(hash.value, bytes);
               rows += bytes.length;
-              const again = Row.decode(bytes, Row.OWN);
-              if (!same(again.encode(Row.OWN), bytes))
+              const again = Row.decode(bytes, Row.OWN, TIE);
+              if (!same(again.encode(Row.OWN, TIE), bytes))
                 throw new EmbeddedInvariantError("a row read apart");
               ops += again.ops.length;
               folded.push([own, [...again.ops]]);

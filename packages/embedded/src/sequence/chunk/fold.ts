@@ -33,6 +33,7 @@ import { Chunk } from "./codec";
 import { type Hung, Ids, Index, type Item, type ItemId, type Kept, Node, type Then } from "./items";
 import { type Identity, List } from "./list";
 import { type Author, Element, type Inc, Key, type Run, Runs } from "./key";
+import type { Tie } from "./tie";
 import { Keyeds, type Plan } from "./keyed";
 import type { Rank } from "./rank";
 import { Directory } from "./shelves";
@@ -1598,6 +1599,7 @@ export class Fold {
     views: Views,
     written: Value,
     author: Author,
+    tie: Tie,
     counter: Counter,
   ): Edited[] {
     const out: Edited[] = [];
@@ -1608,7 +1610,7 @@ export class Fold {
           ? written
           : (Fold.reached(written, address) ?? Schema.empty(inner) ?? null);
       const view = views.view(address);
-      const ops = Fold.ops(inner, view, now, author, counter);
+      const ops = Fold.ops(inner, view, now, author, tie, counter);
       const over = Fold.oversized(ops);
       if (over !== undefined) throw over;
       if (ops.length > 0) out.push({ address, ops });
@@ -1642,30 +1644,37 @@ export class Fold {
 
   /** One container's ops ({@link Diff}): a text's window deleted and inserted, a rich text's then
    * its marks, a list's and a tree's by `_id` or value, a keyed container's by key. */
-  static ops(kind: Kind, view: View, written: Value, author: Author, counter: Counter): Op[] {
+  static ops(
+    kind: Kind,
+    view: View,
+    written: Value,
+    author: Author,
+    tie: Tie,
+    counter: Counter,
+  ): Op[] {
     switch (kind.kind) {
       case "text": {
         if (typeof written !== "string")
           throw new EmbeddedInvalidArgumentError("a text's value is a string");
-        return Fold.#text(Fold.#joined(view), written, author, counter, view.router)[0];
+        return Fold.#text(Fold.#joined(view), written, author, tie, counter, view.router)[0];
       }
       case "rich": {
         const [text, marks] = Marks.written(written);
         const joined = Fold.#joined(view);
-        const [ops, frame] = Fold.#text(joined, text, author, counter, view.router);
+        const [ops, frame] = Fold.#text(joined, text, author, tie, counter, view.router);
         return [...ops, ...Marks.diff(joined, Marks.shown(view.chunks), frame, marks)];
       }
       case "list": {
         const identity = Fold.#identity(kind.item);
         const items = Fold.#items(written, "a list's value is an array");
-        return List.diff(view.chunks, items, identity, author, counter, view.router);
+        return List.diff(view.chunks, items, identity, author, tie, counter, view.router);
       }
       case "tree": {
         Fold.#identity(kind.item);
         const standing = Tree.render(view.chunks, view.ids);
         const ids = Fold.#named(standing.map((node) => node.item));
         const out = Fold.#nodes(Fold.#items(written, "a tree's value is an array"), ids);
-        return Tree.diff(standing, out, author, counter, view.router);
+        return Tree.diff(standing, out, author, tie, counter, view.router);
       }
       case "map":
       case "set":
@@ -1728,6 +1737,7 @@ export class Fold {
     view: Text,
     written: string,
     author: Author,
+    tie: Tie,
     counter: Counter,
     router: Router,
   ): [Op[], Frame] {
@@ -1750,6 +1760,7 @@ export class Fold {
         right === undefined ? undefined : Key.char(right.run, right.off),
         len,
         author,
+        tie,
         counter,
         router,
       );

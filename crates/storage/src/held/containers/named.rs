@@ -4,7 +4,7 @@ use std::cmp::Ordering;
 
 use sequence::chunk::codec::Chunk;
 use sequence::chunk::fold::Doc as Read;
-use sequence::chunk::items::{Assigned, Hung, Ids, Index, Item, ItemId, Kept, Placed, Then};
+use sequence::chunk::items::{Assigned, Hung, Ids, Index, ItemId, Kept, Placed, Then};
 use sequence::chunk::key::{El, Inc, Key, Run, Who};
 use sequence::chunk::pages::Pages;
 use sequence::chunk::router::Router;
@@ -43,8 +43,11 @@ impl Rename {
     }
 
     fn names(self, run: &[El]) -> bool {
-        run.iter()
-            .any(|element| matches!(element, El::At(_, author) if author.who == self.from))
+        run.iter().any(|element| {
+            element
+                .author()
+                .is_some_and(|author| author.who == self.from)
+        })
     }
 
     fn run(self, run: &mut Run) {
@@ -53,13 +56,9 @@ impl Rename {
         }
         *run = run
             .iter()
-            .map(|element| match element {
-                El::At(position, author) if author.who == self.from => {
-                    let mut author = *author;
-                    author.who = self.to;
-                    El::At(*position, author)
-                }
-                other => other.clone(),
+            .map(|element| match element.author() {
+                Some(author) if author.who == self.from => element.named(self.to),
+                _ => element.clone(),
             })
             .collect();
     }
@@ -86,11 +85,16 @@ impl Rename {
         Ok((true, ordered))
     }
 
-    /// `chunk` renamed and put back in key order, whether it named the writer, and whether it
-    /// stands out of order: a chunk holding marks, whose stretches count chars in key order.
-    fn chunk(self, chunk: &mut Chunk, router: &Router) -> Result<(bool, bool), StorageError> {
+    /// `chunk` renamed where it stands, and whether it named the writer. A key's name is read
+    /// only once the rest of it is equal (`lean/Embedded/Named.lean`, `last_keeps`), so a chunk
+    /// left out of key order is two writers' ties colliding, refused for the view to fold every
+    /// record again.
+    fn chunk(self, chunk: &mut Chunk, router: &Router) -> Result<bool, StorageError> {
         let (text, ordered) = self.text(&mut chunk.text, router)?;
         let (ahead, ahead_ordered) = self.text(&mut chunk.ahead, router)?;
+        if !(ordered && ahead_ordered) {
+            return Err(unordered());
+        }
         let mut items = false;
         if let Some(held) = chunk.items.as_mut()
             && held.list.iter().any(|item| self.named(&item.id))
@@ -100,20 +104,7 @@ impl Rename {
             });
             items = true;
         }
-        if !ahead_ordered {
-            sorted(&mut chunk.ahead, None, router)?;
-        }
-        if !ordered {
-            if !chunk.marks.stretches.is_empty() {
-                return Ok((true, true));
-            }
-            sorted(
-                &mut chunk.text,
-                chunk.items.as_mut().map(|items| &mut items.list),
-                router,
-            )?;
-        }
-        Ok((text || ahead || items, false))
+        Ok(text || ahead || items)
     }
 
     /// `ids` renamed and put back in id order, whether it named the writer, and what it renamed
@@ -193,52 +184,26 @@ impl Rename {
     }
 }
 
-/// `text`'s segments in key order, each segment's items, one a char, moved with it: a rename
-/// moves whole segments, every key under a char of a run moving with the run.
-fn sorted(
-    text: &mut Text,
-    items: Option<&mut Pages<Item>>,
-    router: &Router,
-) -> Result<(), StorageError> {
-    let mut held = items.as_deref().into_iter().flat_map(Pages::iter);
-    let mut segs: Vec<(Seg, Vec<Item>)> = text
-        .segs
-        .iter()
-        .map(|seg| (seg.clone(), held.by_ref().take(seg.len).cloned().collect()))
-        .collect();
-    let mut failed = None;
-    segs.sort_by(|(a, _), (b, _)| {
-        router.cmp(&a.key(), &b.key()).unwrap_or_else(|refused| {
-            failed.get_or_insert(refused);
-            Ordering::Equal
-        })
-    });
-    if let Some(refused) = failed {
-        return Err(crate::fields::engine(refused));
-    }
-    let (segs, parts): (Vec<Seg>, Vec<Vec<Item>>) = segs.into_iter().unzip();
-    text.segs = Pages::from(segs);
-    if let Some(items) = items {
-        *items = Pages::from(parts.into_iter().flatten().collect::<Vec<Item>>());
-    }
-    Ok(())
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn unordered() -> StorageError {
+    StorageError::Invariant("a naming left a chunk out of key order".to_owned())
 }
 
 impl Containers {
     /// docs/spec/sync/peers.yaml, Indexed: every key and id the view and its reads hold under
     /// writer index `from` put as `to` where they stand, which equals a fold of every pending
-    /// record again with its ops renamed wherever the rename keeps the order of what the view
-    /// holds (`lean/Embedded/Named.lean`, `rename_fold`, `indexed_keeps`). Where it does not, two
-    /// writers' keys tied at one position (`tie_moves`), the chunk is put back in key order and
-    /// each id is moved to the index chunk it now routes to, which its readers read too; a rich
-    /// text's chunk, whose marks count its chars in order, folds again from the head with the
-    /// records that read it.
+    /// record again with its ops renamed (`lean/Embedded/Named.lean`, `tied_fold`): a key's name
+    /// is read last, so the rename keeps the order of every key the view holds (`last_keeps`).
+    /// Each id is moved to the index chunk it now routes to, which its readers read too, for ids
+    /// stand in id order, which reads the name. A chunk the scan finds out of key order, two
+    /// writers' ties colliding, refuses the rename, and the view folds every record again.
     pub(super) fn renamed(&mut self, from: u32, to: u32) -> Result<(), StorageError> {
         let rename = Rename {
             from: Who::Index(from),
             to: Who::Index(to),
         };
-        let mut apart = Vec::new();
         let mut rereads = Vec::new();
         let mut changed = false;
         let mut walked = 0;
@@ -249,17 +214,13 @@ impl Containers {
             } else {
                 &view.router
             };
-            for (inc, chunk) in &mut view.chunks {
+            for chunk in view.chunks.values_mut() {
                 walked += 1 + chunk.text.segs.len() + chunk.ahead.segs.len();
                 walked += chunk
                     .items
                     .as_ref()
                     .map_or_default(|items| items.list.len());
-                let (renamed, out) = rename.chunk(chunk, router)?;
-                changed |= renamed;
-                if out {
-                    apart.push((at, Read::Chunk(*inc)));
-                }
+                changed |= rename.chunk(chunk, router)?;
             }
             let index = if view.index.shelves().is_empty() {
                 &head.index
@@ -302,10 +263,6 @@ impl Containers {
         }
         if changed {
             self.shifted.set(true);
-        }
-        if !apart.is_empty() {
-            self.naming = true;
-            self.dirty.extend(apart);
         }
         Ok(())
     }

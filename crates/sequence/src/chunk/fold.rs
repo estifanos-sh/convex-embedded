@@ -735,10 +735,9 @@ fn unread() -> Error {
 }
 
 fn inc_of(run: &[El]) -> Result<Inc, Error> {
-    match run.first() {
-        Some(El::Inc(inc)) => Ok(*inc),
-        _ => Err(Error::mismatch("a key with no incarnation")),
-    }
+    run.first()
+        .and_then(El::incarnation)
+        .ok_or_else(|| Error::mismatch("a key with no incarnation"))
 }
 
 /// A chunk written again as `parts` runs of new incarnations, offsets 0 to n - 1 each, and the map
@@ -796,7 +795,7 @@ fn rekey(
     }
     let mut made = Vec::with_capacity(parts);
     for (index, ((inc, text), len)) in incs.iter().zip(texts).zip(lens).enumerate() {
-        let run: Run = std::rc::Rc::from([El::Inc(*inc)].as_slice());
+        let run: Run = std::rc::Rc::from([El::inc(*inc)].as_slice());
         let segs = if len == 0 {
             Vec::new()
         } else {
@@ -1124,12 +1123,13 @@ fn shown(item: &Item, parent: Option<ItemId>) -> Result<Value, Error> {
 }
 
 /// The ops that take a field of `kind`, its containers as `views` holds them, to `written`,
-/// minted under `author`'s `counter`, one entry a container they change.
+/// minted under `author`'s `counter`, its places carrying the author's writer's tie, one entry a
+/// container they change.
 pub fn diff(
     kind: &Kind,
     views: &dyn Views,
     written: &Value,
-    author: super::key::Author,
+    author: (super::key::Author, super::key::Tie),
     counter: &mut i64,
 ) -> Result<Vec<Edited>, Error> {
     let mut out = Vec::new();
@@ -1206,7 +1206,7 @@ fn ops_of(
     kind: &Kind,
     view: &View<'_>,
     written: &Value,
-    author: super::key::Author,
+    author: (super::key::Author, super::key::Tie),
     counter: &mut i64,
 ) -> Result<Vec<Op>, Error> {
     match kind {
@@ -1297,7 +1297,7 @@ fn nodes<'a>(
 fn text_diff(
     view: &Text,
     written: &str,
-    author: super::key::Author,
+    author: (super::key::Author, super::key::Tie),
     counter: &mut i64,
     router: &Router,
 ) -> Result<(Vec<Op>, Frame), Error> {

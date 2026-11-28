@@ -12,7 +12,7 @@ use rustc_hash::FxHashSet;
 use sequence::Writer;
 use sequence::chunk::codec::Chunk;
 use sequence::chunk::fold::{Bound, Chunks, Content, Fold};
-use sequence::chunk::key::{Author, El, Inc, Key, Run, Who, levels, resolve};
+use sequence::chunk::key::{Author, El, Inc, Key, Run, Tie, Who, levels, resolve};
 use sequence::chunk::map::Maps;
 use sequence::chunk::marks::{Marks, Stretch};
 use sequence::chunk::mint::mint;
@@ -94,6 +94,9 @@ pub(super) fn writer(index: usize) -> Writer {
     Writer::replica(&format!("chunk writer {index}"))
 }
 
+/// The tie of the writer a check mints under where it names no device of its own.
+pub(super) const TIE: Tie = 0x5eed_7e1e_0000_0001;
+
 /// A mark as its author saw it: the identities of the chars it named.
 #[derive(Clone)]
 pub(super) struct Marked {
@@ -161,7 +164,7 @@ impl Container {
     /// The text `seed` as its first state, born under `bound` (docs/spec/fields/merge.yaml,
     /// Born): one chunk of incarnation 1 cut by the fold's own re-key.
     pub(super) fn new(seed: &str, bound: Bound) -> Out<Self> {
-        let run: Run = Rc::from([El::Inc(1)].as_slice());
+        let run: Run = Rc::from([El::inc(1)].as_slice());
         let segs = if seed.is_empty() {
             Vec::new()
         } else {
@@ -573,11 +576,14 @@ impl Dev {
         }
     }
 
-    pub(super) const fn author(&self) -> Author {
-        Author::device(match self.index {
-            Some(index) => Who::Index(index),
-            None => Who::OWN,
-        })
+    pub(super) const fn author(&self) -> (Author, Tie) {
+        (
+            Author::device(match self.index {
+                Some(index) => Who::Index(index),
+                None => Who::OWN,
+            }),
+            self.writer.tie(),
+        )
     }
 
     pub(super) fn view(&mut self, world: &World) -> Out<&Chunk> {

@@ -17,7 +17,7 @@ use sequence::chunk::router::Router;
 use sequence::chunk::writers::Writers;
 use storage::held::{Cell, Chars, Saved, State};
 
-use super::world::{Container, Out, Random, char_id, fault, id_char, writer};
+use super::world::{Container, Out, Random, TIE, char_id, fault, id_char, writer};
 
 pub(super) fn held(error: &storage::StorageError) -> String {
     error.to_string()
@@ -94,7 +94,7 @@ impl Deployment {
     pub(super) fn check(&mut self, pusher: Writer, ops: &[Op]) -> Out<bool> {
         let own = self.writers.get(&pusher);
         let bytes = Row { ops: ops.to_vec() }
-            .encode(Row::OWN)
+            .encode(Row::OWN, Some(pusher.tie()))
             .map_err(fault)?
             .len();
         self.largest_row = self.largest_row.max(bytes);
@@ -615,7 +615,7 @@ impl Contract {
         for (counter, ops) in rows {
             self.counts.records += 1;
             self.counts.row_bytes += Row { ops: ops.clone() }
-                .encode(Row::OWN)
+                .encode(Row::OWN, Some(TIE))
                 .map_err(fault)?
                 .len();
             let refused = self.random.next() < refuse;

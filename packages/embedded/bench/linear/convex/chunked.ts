@@ -27,7 +27,7 @@ import type { Driving } from "../../../src/component/chunked/answer";
 import { Chain } from "../../../src/component/chunked/chain";
 import type { Further } from "../../../src/component/chunked/further";
 import { Head } from "../../../src/component/chunked/head";
-import { type Logged, Records } from "../../../src/component/chunked/records";
+import { type Logged, Records, writerTie } from "../../../src/component/chunked/records";
 import { type Snap, Snapshot } from "../../../src/component/chunked/snapshot";
 import { type Version, digest, versionValidator } from "../../../src/component/chunked/version";
 import type { Doc } from "../../../src/component/server";
@@ -175,7 +175,7 @@ export const push = mutation({
       for (const [at, bytes] of records.entries()) {
         const verdict = await head.verdict(
           counter + at,
-          Addressed.decode(new Uint8Array(bytes)),
+          Addressed.decode(new Uint8Array(bytes), writerTie(writer)),
           (argument) => argument,
         );
         if (verdict.kind === "unread") return undefined;
@@ -199,7 +199,7 @@ export const push = mutation({
       rows: [
         {
           field: note,
-          records: stored(new Records(logged).encode()),
+          records: stored(new Records(logged).encode(writer)),
           last: last.counter,
           wake,
         },

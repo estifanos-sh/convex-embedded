@@ -13,7 +13,7 @@ use value::{Reader, Refusal, Writer as Bytes};
 
 use crate::error::Error;
 
-use super::key::{El, Inc, Key, Run};
+use super::key::{El, Inc, Key, Part, Run};
 use super::text::{Chars, Seg, Span, count};
 
 /// One span of the old incarnation's chars, and where its first char went.
@@ -52,7 +52,7 @@ fn below(seg: &Seg, key: &Key<'_>) -> usize {
             0
         };
     }
-    let Some(El::Off(x)) = key.at(seg.run.len()) else {
+    let Some(Part::Off(x)) = key.at(seg.run.len()).as_ref().map(El::part) else {
         return 0;
     };
     let most = if key.len() > seg.run.len() + 1 {
@@ -112,7 +112,7 @@ impl Map {
             if let Some(at) = at.filter(|at| at.run == span.run && o < at.off + count(at.len)) {
                 let n = (end.min(at.off + count(at.len))) - o;
                 out.push(Span {
-                    run: Rc::from([El::Inc(at.inc)].as_slice()),
+                    run: Rc::from([El::inc(at.inc)].as_slice()),
                     off: at.to + o - at.off,
                     len: usize::try_from(n).unwrap_or(0),
                 });
@@ -133,7 +133,7 @@ impl Map {
                 None => (first.inc, -1),
                 Some(at) => (at.inc, at.to + count(at.below(&key)) - 1),
             };
-            let run: Run = [El::Inc(inc), El::Off(under), El::Escape(self.inc)]
+            let run: Run = [El::inc(inc), El::off(under), El::escape(self.inc)]
                 .into_iter()
                 .chain(span.run.iter().skip(1).cloned())
                 .collect();
@@ -203,10 +203,13 @@ impl Maps {
     /// its last's, read without translating it; none when the span names another incarnation or
     /// a part it goes to was retired since.
     pub fn ends(&self, retired: Inc, span: &Span) -> Result<Option<(Inc, Inc)>, Error> {
-        let (Some(El::Inc(inc)), Some(map)) = (span.run.first(), self.maps.get(&retired)) else {
+        let (Some(inc), Some(map)) = (
+            span.run.first().and_then(El::incarnation),
+            self.maps.get(&retired),
+        ) else {
             return Ok(None);
         };
-        if *inc != retired || span.len == 0 {
+        if inc != retired || span.len == 0 {
             return Ok(None);
         }
         let first = map.part(&Key::char(&span.run, span.off))?;
@@ -254,9 +257,8 @@ impl Maps {
         upto: u32,
         read: &mut FxHashSet<Inc>,
     ) -> Result<Vec<Span>, Error> {
-        let inc = match span.run.first() {
-            Some(El::Inc(inc)) => *inc,
-            _ => return Ok(vec![span.clone()]),
+        let Some(inc) = span.run.first().and_then(El::incarnation) else {
+            return Ok(vec![span.clone()]);
         };
         let Some(map) = self.maps.get(&inc).filter(|map| map.at < upto) else {
             return Ok(vec![span.clone()]);

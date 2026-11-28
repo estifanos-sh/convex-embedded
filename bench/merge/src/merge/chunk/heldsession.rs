@@ -98,7 +98,7 @@ pub(super) fn opened(name: &str, kind: &Kind) -> Out<Field> {
             Containers::empty(kind.clone()).map_err(held)?,
         )));
     }
-    Field::seed(kind, None).map_err(held)
+    Field::seed(kind, None, "").map_err(held)
 }
 
 /// One record on its way: the stamp it went with, the field's counter, its rows as the frame
@@ -664,6 +664,7 @@ fn row(name: &str, members: usize, records: usize, start: u32) -> Out<Json> {
         let member = peers.get_mut(me).ok_or("a member")?;
         let stamp = member.stamp + 1;
         member.field.frame_as(PRINCIPAL, Some(writer(me)), stamp);
+        member.field.write_as(writer(me));
         let counter = author(name, &mut member.field, &mut random, unique)?;
         if let Some(counter) = counter {
             member.stamp = stamp;
@@ -1047,9 +1048,10 @@ impl Case {
 fn release(name: &str, case: Case) -> Out<Json> {
     const NAME: &str = "f";
     let kind = kind_of(name);
-    let mut author = Field::seed(&kind, None).map_err(held)?;
+    let mut author = Field::seed(&kind, None, "").map_err(held)?;
     author.name(Some(0));
     author.frame_as(PRINCIPAL, Some(writer(0)), 1);
+    author.write_as(writer(0));
     let mut random = Random::new(7);
     let counter = self::author(name, &mut author, &mut random, 1)?;
     let counter = counter.ok_or("a record")?;
@@ -1069,7 +1071,7 @@ fn release(name: &str, case: Case) -> Out<Json> {
         Case::RotatedBeforeFrame | Case::RotatedAfterFrame => (fresh, 0),
         _ => (retired, 5),
     };
-    let mut scratch = Field::seed(&kind, None).map_err(held)?;
+    let mut scratch = Field::seed(&kind, None, "").map_err(held)?;
     scratch.name(Some(1));
     scratch.decide(0, None).map_err(held)?;
     scratch
@@ -1089,7 +1091,7 @@ fn release(name: &str, case: Case) -> Out<Json> {
         .next()
         .map(|record| record.edits.clone())
         .ok_or("a placed record")?;
-    let mut field = Field::seed(&kind, None).map_err(held)?;
+    let mut field = Field::seed(&kind, None, "").map_err(held)?;
     field.name(Some(1));
     let mut hosted = Hosted::new(field.containers_mut().ok_or("a kind")?);
     let empty = field.read().map_err(held)?;
@@ -1446,9 +1448,10 @@ pub(super) fn run(
 /// shows), refused with its typed refusal, or dropped with no refusal, the items differing.
 fn dangling(name: &str) -> Out<Json> {
     let kind = kind_of(name);
-    let mut author = Field::seed(&kind, None).map_err(held)?;
+    let mut author = Field::seed(&kind, None, "").map_err(held)?;
     author.name(Some(0));
     author.frame_as(PRINCIPAL, Some(writer(0)), 1);
+    author.write_as(writer(0));
     let mut random = Random::new(11);
     let counter = self::author(name, &mut author, &mut random, 1)?;
     let counter = counter.ok_or("a record")?;
@@ -1457,7 +1460,7 @@ fn dangling(name: &str) -> Out<Json> {
         .map_err(held)?
         .ok_or("a framed record")?;
     author.chained(counter, chained(0, counter)).map_err(held)?;
-    let mut field = Field::seed(&kind, None).map_err(held)?;
+    let mut field = Field::seed(&kind, None, "").map_err(held)?;
     field.name(Some(1));
     field.decide(0, None).map_err(held)?;
     field
@@ -1513,7 +1516,7 @@ fn dangling(name: &str) -> Out<Json> {
     };
     let unindexed = format!("{sent:?}").contains(&format!("Index({})", 1_u32 << 31));
     let mut hosted = Hosted::new(
-        Field::seed(&kind, None)
+        Field::seed(&kind, None, "")
             .map_err(held)?
             .containers_mut()
             .ok_or("a kind")?,
@@ -1532,7 +1535,7 @@ fn dangling(name: &str) -> Out<Json> {
             Err(error) if error.contains("refused") => ("refused", None),
             Err(error) => return Err(error),
             Ok(heads) => {
-                let mut observer = Field::seed(&kind, None).map_err(held)?;
+                let mut observer = Field::seed(&kind, None, "").map_err(held)?;
                 observer.name(Some(2));
                 let containers = observer.containers_mut().ok_or("a kind")?;
                 containers.jump(heads, None).map_err(held)?;
@@ -1588,7 +1591,7 @@ fn rebased(name: &str, left: Left) -> Out<Json> {
     } else {
         Value::Array(vec![Value::Int64(9)])
     };
-    let mut field = Field::seed(&kind, Some(&start)).map_err(held)?;
+    let mut field = Field::seed(&kind, Some(&start), "").map_err(held)?;
     field.name(Some(1));
     let add = |field: &mut Field| -> Out<i64> {
         let written = match field.read().map_err(held)? {
@@ -1608,9 +1611,10 @@ fn rebased(name: &str, left: Left) -> Out<Json> {
     let dot = if left == Left::OwnRefused {
         Dot::own(add(&mut field)?)
     } else {
-        let mut by = Field::seed(&kind, Some(&start)).map_err(held)?;
+        let mut by = Field::seed(&kind, Some(&start), "").map_err(held)?;
         by.name(Some(0));
         by.frame_as(PRINCIPAL, Some(writer(0)), 1);
+        by.write_as(writer(0));
         let counter = add(&mut by)?;
         let rows = by
             .framed(counter, 0)
@@ -1758,7 +1762,7 @@ fn late_row(name: &str) -> Out<Json> {
     let kind = kind_of(name);
     let mut peers = Vec::with_capacity(members);
     for me in 0..members {
-        let mut field = Field::seed(&kind, None).map_err(held)?;
+        let mut field = Field::seed(&kind, None, "").map_err(held)?;
         field.name(Some(u32::try_from(me).map_err(|_| "member")?));
         peers.push(Member {
             field,
@@ -1774,6 +1778,7 @@ fn late_row(name: &str) -> Out<Json> {
     for (who, stamp, unique) in [(0usize, 1u64, 1u32), (3, 2, 2), (2, 3, 3)] {
         let member = peers.get_mut(who).ok_or("a member")?;
         member.field.frame_as(PRINCIPAL, Some(writer(who)), stamp);
+        member.field.write_as(writer(who));
         let counter = author(name, &mut member.field, &mut random, unique)?.ok_or("a record")?;
         let rows = member
             .field
@@ -1870,7 +1875,7 @@ fn window_row(name: &str) -> Out<Json> {
     } else {
         Kind::List(Box::new(Kind::Map(Vec::new())))
     };
-    let mut field = Field::seed(&kind, None).map_err(held)?;
+    let mut field = Field::seed(&kind, None, "").map_err(held)?;
     field.name(Some(0));
     let mut hosted = Hosted::new(field.containers_mut().ok_or("a kind")?);
     let item = |v: i64| {
@@ -2001,7 +2006,7 @@ fn offline_row(name: &str) -> Out<Json> {
     let kind = kind_of(name);
     let mut peers = Vec::with_capacity(members);
     for me in 0..members {
-        let mut field = Field::seed(&kind, None).map_err(held)?;
+        let mut field = Field::seed(&kind, None, "").map_err(held)?;
         field.name(Some(u32::try_from(me).map_err(|_| "member")?));
         peers.push(Member {
             field,
@@ -2017,6 +2022,7 @@ fn offline_row(name: &str) -> Out<Json> {
     for (who, stamp, unique) in [(0usize, 1u64, 1u32), (2, 2, 2)] {
         let member = peers.get_mut(who).ok_or("a member")?;
         member.field.frame_as(PRINCIPAL, Some(writer(who)), stamp);
+        member.field.write_as(writer(who));
         let counter = author(name, &mut member.field, &mut random, unique)?.ok_or("a record")?;
         let rows = member
             .field
@@ -2142,7 +2148,7 @@ fn collided(name: &str) -> Out<Json> {
     let members = 3usize;
     let mut peers = Vec::with_capacity(members);
     for me in 0..members {
-        let mut field = Field::seed(&kind, None).map_err(held)?;
+        let mut field = Field::seed(&kind, None, "").map_err(held)?;
         field.name(Some(u32::try_from(me).map_err(|_| "member")?));
         peers.push(Member {
             field,
@@ -2174,6 +2180,7 @@ fn collided(name: &str) -> Out<Json> {
         let member = peers.get_mut(who).ok_or("a member")?;
         let at = u32::try_from(who).map_err(|_| "member")?;
         member.field.frame_as(PRINCIPAL, Some(writer(who)), stamp);
+        member.field.write_as(writer(who));
         let counter = put(member, other, i64::from(at) + 1)?;
         let rows = member
             .field
@@ -2266,7 +2273,7 @@ pub(super) fn collide(red: &mut Vec<String>) -> Out<()> {
 /// lookup looks at must not grow with the pending records that read the parent.
 fn hot(records: usize) -> Out<Json> {
     let kind = kind_of("tree");
-    let mut field = Field::seed(&kind, None).map_err(held)?;
+    let mut field = Field::seed(&kind, None, "").map_err(held)?;
     field.name(Some(0));
     let mut hosted = Hosted::new(field.containers_mut().ok_or("a kind")?);
     let node = |v: i64, children: Vec<Value>| {

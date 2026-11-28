@@ -185,7 +185,7 @@ export class Answers {
   async status(writer: string, field: string): Promise<Status | undefined> {
     const row = await this.reads.status(field, writer);
     if (row === null) return undefined;
-    const counter = Records.decode(row.records).first;
+    const counter = Records.decode(row.records, row.writer).first;
     return row.through === undefined ? { counter } : { counter, through: row.through };
   }
 

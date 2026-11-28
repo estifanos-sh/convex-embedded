@@ -8,7 +8,7 @@ use std::rc::Rc;
 use sequence::chunk::codec::Chunk;
 use sequence::chunk::fold::{Bound, Content, Fold};
 use sequence::chunk::items::{Index, Item, ItemId, Items, Node, Placed};
-use sequence::chunk::key::{Author, El, Inc, Minter, Run, Who};
+use sequence::chunk::key::{Author, El, Inc, Minter, Run, Tie, Who};
 use sequence::chunk::list;
 use sequence::chunk::map::Maps;
 use sequence::chunk::op::Op;
@@ -24,6 +24,10 @@ use super::world::{Out, fault};
 const OWN: u32 = 1000;
 const MEMBER: u32 = 2000;
 
+const fn tied(place: u32) -> Tie {
+    0x5eed_0000_0000_0000 | place as Tie
+}
+
 fn named(place: u32) -> Author {
     Author {
         who: Who::Named(place),
@@ -32,13 +36,20 @@ fn named(place: u32) -> Author {
 }
 
 fn under(off: i64, position: u32, place: u32) -> Run {
-    Rc::from([El::Inc(1), El::Off(off), El::At(position, named(place))].as_slice())
+    Rc::from(
+        [
+            El::inc(1),
+            El::off(off),
+            El::at(position, named(place), tied(place)),
+        ]
+        .as_slice(),
+    )
 }
 
 fn below(run: &Run, off: i64, position: u32, place: u32) -> Run {
     let mut elements = run.to_vec();
-    elements.push(El::Off(off));
-    elements.push(El::At(position, named(place)));
+    elements.push(El::off(off));
+    elements.push(El::at(position, named(place), tied(place)));
     Rc::from(elements)
 }
 
@@ -94,7 +105,7 @@ impl Field {
             chars,
             runs: usize::MAX,
         };
-        let run: Run = Rc::from([El::Inc(1)].as_slice());
+        let run: Run = Rc::from([El::inc(1)].as_slice());
         let mut store = Store::default();
         let mut next = 1;
         let mut index = Index::default();

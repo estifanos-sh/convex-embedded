@@ -59,7 +59,7 @@ fn row(world: &mut World, op: &Op) -> serde_json::Value {
 
 pub(super) fn run() -> Out<serde_json::Value> {
     let span = Span {
-        run: Rc::from([El::Inc(1)].as_slice()),
+        run: Rc::from([El::inc(1)].as_slice()),
         off: 0,
         len: LENGTH,
     };

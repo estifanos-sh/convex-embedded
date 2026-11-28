@@ -9,7 +9,7 @@ import { Addressed } from "./addressed";
 import { Field, PENDING } from "./field";
 import type { Head } from "./head";
 import { Own } from "./own";
-import { Records } from "./records";
+import { Records, writerTie } from "./records";
 import { Recorded } from "./recorded";
 import type { Snap } from "./snapshot";
 import type { Reads } from "./store";
@@ -54,10 +54,10 @@ export class Check {
     if (asked.whole === true || asked.digest !== field.control.digest) {
       await field.all();
       for (const row of await recorded.own(asked.field, asked.writer))
-        for (const record of Records.decode(row.records).records)
+        for (const record of Records.decode(row.records, row.writer).records)
           await field.need([...record.ops, ...(record.correction ?? [])], own);
       for (const bytes of asked.ops) {
-        const ops = Addressed.decode(new Uint8Array(bytes));
+        const ops = Addressed.decode(new Uint8Array(bytes), writerTie(asked.writer));
         if (!(await field.knows(ops, own))) return { ...recorded.snap, behind: true };
       }
       return recorded.snap;
@@ -67,7 +67,7 @@ export class Check {
     recorded.kept = kept !== undefined;
     await owned.apply(field, asked.writer, own, kept);
     for (const bytes of asked.ops) {
-      const ops = Addressed.decode(new Uint8Array(bytes));
+      const ops = Addressed.decode(new Uint8Array(bytes), writerTie(asked.writer));
       if (!(await field.knows(ops, own))) return { ...recorded.snap, behind: true };
       await field.need(ops, own);
       const judged = await field.judge(ops, own);

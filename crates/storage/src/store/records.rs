@@ -1367,7 +1367,7 @@ fn held_samples(keys: &mut Keys<'_>) -> Result<(), StorageError> {
         inc: 1,
         at: 1,
         entries: vec![Moved {
-            run: Rc::from([sequence::chunk::key::El::Inc(1)].as_slice()),
+            run: Rc::from([sequence::chunk::key::El::inc(1)].as_slice()),
             off: 0,
             len: 3,
             inc: 2,
@@ -1394,7 +1394,7 @@ fn held_samples(keys: &mut Keys<'_>) -> Result<(), StorageError> {
                 author: sequence::chunk::key::Author::device(sequence::chunk::key::Who::Index(0)),
                 counter: 1,
             },
-            run: Rc::from([sequence::chunk::key::El::Inc(1)].as_slice()),
+            run: Rc::from([sequence::chunk::key::El::inc(1)].as_slice()),
             off: 0,
             node: None,
             floor: None,

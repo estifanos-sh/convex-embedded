@@ -21,7 +21,9 @@ import type { Bound, Next } from "./fold";
 import { Ids, Index, type Item, ItemId, type Placed, type Shelf } from "./items";
 import { Values as Plain } from "../values";
 import { type Author, Key } from "./key";
+import type { Tie } from "./tie";
 import { type Counter, Mint } from "./mint";
+import { Names } from "./names";
 import type { Op } from "./op";
 import type { Router } from "./router";
 import type { Span } from "./text";
@@ -198,6 +200,7 @@ export class List {
     written: readonly Value[],
     identity: Identity,
     author: Author,
+    tie: Tie,
     counter: Counter,
     router: Router,
   ): Op[] {
@@ -258,6 +261,7 @@ export class List {
         right === undefined ? undefined : Key.char(right.run, right.off),
         end - at,
         author,
+        tie,
         counter,
         router,
       );
@@ -417,7 +421,7 @@ class Built {
 
   static #spelled(this: void, placed: Placed, prev: Placed | undefined): number {
     const out = new Bytes();
-    Ids.place(out, placed, prev);
+    Ids.place(out, placed, prev, new Names(0, 1, undefined, true));
     return out.finish().length;
   }
 }

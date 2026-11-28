@@ -24,7 +24,7 @@ use sequence::chunk::fold::{
     self, Bound, Chunks, Content, Doc as Read, Edited, Fold, Names, Touch, Unchanged, View, Views,
 };
 use sequence::chunk::items::{Ids, Index, Item, ItemId, Items, Placed};
-use sequence::chunk::key::{Author, Inc, Run, Who, resolve};
+use sequence::chunk::key::{Author, Inc, Run, Tie, Who, resolve};
 use sequence::chunk::keyed::{Directory, Slot, Slots};
 use sequence::chunk::list;
 use sequence::chunk::map::{Map, Maps};
@@ -621,6 +621,8 @@ pub struct Containers {
     /// refused.
     landed: Vec<Rc<Draft>>,
     pub own: Option<u32>,
+    /// The tie of the writer this device mints under ([`sequence::Writer::tie`]).
+    pub tie: Tie,
     pub counter: i64,
     /// The writer's key counter: the next key or id a diff mints.
     pub offs: i64,
@@ -755,6 +757,7 @@ impl Containers {
             was: vec![None; head_len],
             landed: Vec::new(),
             own: None,
+            tie: 0,
             counter: 0,
             offs: 1,
             records: BTreeMap::new(),
@@ -786,8 +789,11 @@ impl Containers {
             && matches!(self.contents.get(at), Some(Content::List | Content::Tree))
     }
 
-    pub(super) fn author(&self) -> Author {
-        Author::device(self.own.map_or(Who::OWN, Who::Index))
+    pub(super) fn author(&self) -> (Author, Tie) {
+        (
+            Author::device(self.own.map_or(Who::OWN, Who::Index)),
+            self.tie,
+        )
     }
 
     pub(super) fn own_index(&self) -> u32 {
@@ -1160,12 +1166,13 @@ impl Draft {
         }
     }
 
-    /// Its ops as the call's row carries them, each container's at its address.
-    pub fn row(&self) -> Result<Vec<u8>, StorageError> {
+    /// Its ops as the call's row carries them, each container's at its address, its writer's
+    /// tie `own`.
+    pub fn row(&self, own: Tie) -> Result<Vec<u8>, StorageError> {
         sequence::chunk::op::Addressed {
             edits: self.edits.clone(),
         }
-        .encode()
+        .encode(own)
         .map_err(crate::fields::engine)
     }
 
@@ -1189,6 +1196,7 @@ impl Draft {
         out.raw(&session::written(
             &self.edits,
             self.author.unwrap_or(UNINDEXED),
+            None,
         )?);
         if self.phase == Phase::Local {
             out.bool(false);
@@ -1223,7 +1231,7 @@ impl Draft {
         let stamp = reader.u64()?;
         let frame = reader.u64()?;
         let chain = reader.array::<CHAIN>()?;
-        let mut edits = session::read_from(&mut reader)?;
+        let mut edits = session::read_from(&mut reader, None)?;
         for edited in &mut edits {
             session::unspell(&mut edited.ops, author)
                 .map_err(|_| reader.refusal_at(0, "a held record's writers"))?;

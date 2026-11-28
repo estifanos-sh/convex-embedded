@@ -508,8 +508,9 @@ class World {
     const owns = rows.map((rec) => this.writers.admit(rec.writer));
     rows.forEach((rec, at) => {
       const own = owns[at] ?? 0;
-      const bytes = new Row(rec.ops).encode(Row.OWN);
-      if (!sameBytes(new Row(Row.decode(bytes, Row.OWN).ops).encode(Row.OWN), bytes))
+      const tie = rec.writer.tie;
+      const bytes = new Row(rec.ops).encode(Row.OWN, tie);
+      if (!sameBytes(new Row(Row.decode(bytes, Row.OWN, tie).ops).encode(Row.OWN, tie), bytes))
         throw new EmbeddedInvariantError("a row read back apart");
       this.rowsHash = fnv(this.rowsHash, bytes);
       for (const op of rec.ops) {
@@ -555,6 +556,7 @@ class World {
             lent(rec.written, this.identity),
             this.identity,
             d.author,
+            d.writer.tie,
             d.counter,
             d.router,
           );
@@ -654,6 +656,7 @@ class Dev {
       lent(written, world.identity),
       world.identity,
       this.author,
+      this.writer.tie,
       this.counter,
       this.router,
     );

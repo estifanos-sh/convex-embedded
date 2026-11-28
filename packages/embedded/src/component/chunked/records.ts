@@ -12,15 +12,27 @@
  * `ops` and `correction` are each a record's ops by container ({@link Addressed}). A replaced record is
  * logged as two entries under its own counter, its ops as sent and then the deployment's
  * correction minted under `Author { writer: pusher, minter: Deployment }`, so a flip removes both
- * (build5.md §4.1, wmint2.md C10).
+ * (build5.md §4.1, wmint2.md C10). Both spell the row's writer's places under its tie, which the
+ * row's `writer` names.
  */
 import { Reader } from "../../lib/reader";
 import { Writer as Bytes } from "../../lib/writer";
 import type { Edited } from "../../sequence/chunk/fold";
 import { Addressed } from "./addressed";
+import { Hex } from "../../lib/digest";
+import { EmbeddedInvariantError } from "../../lib/error";
+import { Tie } from "../../sequence/chunk/tie";
 import type { Framed } from "../../../../../docs/spec/fields/conflicts.yaml";
 import type { Chain } from "../../../../../docs/spec/sync/peers.yaml";
 import { CHAIN } from "../../sequence/chunk/rank";
+
+/** The tie of the writer `writer` (hex) names, which its rows' own places carry. */
+export const writerTie = (writer: string): Tie => {
+  const bytes = Hex.decode(writer);
+  if (bytes === undefined || bytes.length < 9)
+    throw new EmbeddedInvariantError("chunked: a log row's writer is not a writer");
+  return Tie.decode(bytes, 1);
+};
 
 export interface Logged {
   readonly counter: number;
@@ -41,14 +53,16 @@ export class Records {
     return this.records[this.records.length - 1]?.counter ?? 0;
   }
 
-  encode(): Uint8Array {
+  /** Its bytes as writer `writer` (hex) logs them. */
+  encode(writer: string): Uint8Array {
+    const own = writerTie(writer);
     const out = new Bytes();
     out.count(this.records.length);
     for (const record of this.records) {
       out.i64(record.counter);
-      out.bytes(Addressed.encode(record.ops));
+      out.bytes(Addressed.encode(record.ops, own));
       out.bool(record.correction !== undefined);
-      if (record.correction !== undefined) out.bytes(Addressed.encode(record.correction));
+      if (record.correction !== undefined) out.bytes(Addressed.encode(record.correction, own));
       out.bool(record.stamp !== undefined);
       if (record.stamp !== undefined) {
         out.count(record.stamp);
@@ -58,7 +72,9 @@ export class Records {
     return out.finish();
   }
 
-  static decode(this: void, bytes: Uint8Array | ArrayBuffer): Records {
+  /** The records writer `writer` (hex) logged as `bytes`. */
+  static decode(this: void, bytes: Uint8Array | ArrayBuffer, writer: string): Records {
+    const own = writerTie(writer);
     const reader = new Reader(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes));
     const n = reader.count();
     const records: Logged[] = [];
@@ -67,8 +83,8 @@ export class Records {
       const counter = reader.i64();
       if (counter <= before) reader.refuse("records in counter order");
       before = counter;
-      const ops = Addressed.decode(reader.bytes());
-      const correction = reader.bool() ? Addressed.decode(reader.bytes()) : undefined;
+      const ops = Addressed.decode(reader.bytes(), own);
+      const correction = reader.bool() ? Addressed.decode(reader.bytes(), own) : undefined;
       const stamp = reader.bool() ? Records.#stamp(reader) : undefined;
       const chain = stamp === undefined ? undefined : reader.take(CHAIN).slice();
       records.push({

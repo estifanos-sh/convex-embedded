@@ -13,10 +13,12 @@
  *
  * A segment spells only the elements its run does not share with the run before it; a run's
  * incarnation is the chunk's and is not spelled. A place is `uv(0) uv(inc)` for an escape or
- * `uv(position + 1) uv(writer << 1 | deployment)`, its writer the place of a name (`key.ts`, Who)
- * below the call's table's length and the index in the field's dictionary past it
- * (`writers.ts`, {@link Table}). A chunk, an index or a map names no writer by name and spells an
- * index plus one, as a call whose table holds its own writer alone does. Its offset is the
+ * `uv(position + 1) uv(writer << 1 | deployment) [raw(tie 8)]`, its writer the place of a name
+ * (`key.ts`, Who) below the call's table's length and the index in the field's dictionary past it
+ * (`writers.ts`, {@link Table}), its writer's tie spelled the first time its section names the
+ * writer and never for a row's own (`names.ts`). A position is below 2^28. A chunk, an index or a
+ * map names no writer by name and spells an index plus one, as a call whose table holds its own
+ * writer alone does; a row names its own writer place 0, every place of its writer's tie. Its offset is the
  * gap from the segment before when the run is the same. A span is spelled by the same element
  * codec, its incarnation included and its offset whole, so spans stand in any offset order
  * (spikes-review F12). `crates/sequence/src/chunk/codec.rs` is the same.
@@ -27,28 +29,22 @@ import { Reader } from "../../lib/reader";
 import { Writer as Bytes } from "../../lib/writer";
 import { EmbeddedInvariantError } from "../../lib/error";
 import { type Item, Items } from "./items";
-import { Author, type El, Element, type Inc, type Run, Runs, type Who } from "./key";
+import { Author, type El, Element, type Inc, OWN, type Run, Runs, type Who } from "./key";
 import { Marks } from "./marks";
+import { indexed, Names } from "./names";
+import type { Tie } from "./tie";
 import type { Router } from "./router";
 import { Scalars, Seg, type Span, Text } from "./text";
 import type { Named as Table } from "../../../../../docs/spec/fields/ids.yaml";
 import type { Ahead } from "../../../../../docs/spec/sync/peers.yaml";
 
-/** How a run names its writers: a record's by name below its call's table of `names` places and
- * by index past them ({@link Table}); a chunk's, an index's or a map's by index alone, past one
- * place, as a call of one place spells an index. */
-export interface Names {
-  readonly names: number;
-  readonly past: number;
-}
-
-/** A chunk's, an index's or a map's: no name. */
-export const INDEXED: Names = { names: 0, past: 1 };
+/** Positions a place may take: 7 bits a level to 28 (`mint.ts`). */
+const POSITIONS = 2 ** 28;
 
 export class Spelling {
-  /** A record's, against a call's table of `places` names. */
-  static table(this: void, places: number): Names {
-    return { names: places, past: places };
+  /** A record's, against a call's table of `places` names, its writer's tie `own`. */
+  static table(this: void, places: number, own: Tie): Names {
+    return new Names(places, places, own);
   }
 
   static #element(out: Bytes, element: El, names: Names): void {
@@ -63,10 +59,20 @@ export class Spelling {
         out.u32(0);
         out.u32(element.inc);
         return;
-      case "at":
+      case "at": {
         out.u32(element.position + 1);
-        Spelling.slot(out, element.author, names);
+        const author =
+          names.own?.equal(element.tie) === true && names.names > 0
+            ? new Author(OWN, element.author.minter)
+            : element.author;
+        Spelling.slot(out, author, names);
+        names.write(out, Spelling.#writer(author.who, names), element.tie);
+      }
     }
+  }
+
+  static #writer(who: Who, names: Names): number {
+    return typeof who === "number" ? who + names.past : who.named;
   }
 
   /** An author as a place spells it: `writer << 1 | deployment`, its writer the place of a name
@@ -78,8 +84,7 @@ export class Spelling {
       throw new EmbeddedInvariantError(
         `sequence: a name at place ${who.named}, past the table its bytes name`,
       );
-    const writer = typeof who === "number" ? who + names.past : who.named;
-    out.u32(writer * 2 + (author.minter === "deployment" ? 1 : 0));
+    out.u32(Spelling.#writer(who, names) * 2 + (author.minter === "deployment" ? 1 : 0));
   }
 
   static readSlot(this: void, reader: Reader, names: Names): Author {
@@ -96,7 +101,10 @@ export class Spelling {
     if (index % 2 === 1) return Element.off(reader.i64());
     const place = reader.u32();
     if (place === 0) return { kind: "escape", inc: reader.u32() };
-    return { kind: "at", position: place - 1, author: Spelling.readSlot(reader, names) };
+    if (place > POSITIONS) reader.refuse("a position below 2^28");
+    const author = Spelling.readSlot(reader, names);
+    const tie = names.read(reader, Spelling.#writer(author.who, names));
+    return { kind: "at", position: place - 1, author, tie };
   }
 
   /** A run against the one before it, from element `from`. */
@@ -142,12 +150,12 @@ export class Spelling {
     return [run, false];
   }
 
-  /** A chunk's or a map's segments, its incarnation not spelled. */
-  static segments(this: void, out: Bytes, segs: readonly Seg[]): void {
+  /** A chunk's or a map's segments, its incarnation not spelled, each tie once through `names`. */
+  static segments(this: void, out: Bytes, segs: readonly Seg[], names = indexed()): void {
     out.count(segs.length);
     let prev: Seg | undefined;
     for (const seg of segs) {
-      const same = Spelling.run(out, seg.run, prev?.run, 1, INDEXED);
+      const same = Spelling.run(out, seg.run, prev?.run, 1, names);
       out.i64(same && prev !== undefined ? seg.off - prev.end : seg.off);
       out.count(seg.len);
       prev = seg;
@@ -155,13 +163,13 @@ export class Spelling {
   }
 
   /** Segments {@link segments} wrote, their text empty. */
-  static readSegments(this: void, reader: Reader, inc: Inc): Seg[] {
+  static readSegments(this: void, reader: Reader, inc: Inc, names = indexed()): Seg[] {
     const n = reader.count();
     const head = [Element.inc(inc)];
     const segs: Seg[] = [];
     for (let at = 0; at < n; at++) {
       const prev = segs[segs.length - 1];
-      const [run, same] = Spelling.readRun(reader, prev?.run, head, INDEXED);
+      const [run, same] = Spelling.readRun(reader, prev?.run, head, names);
       const raw = reader.i64();
       const off = same && prev !== undefined ? prev.end + raw : raw;
       // A length, not a count of items after it: a map's segments carry no text.
@@ -341,12 +349,13 @@ export class Chunk {
 
   /** Its bytes; a mark section that names a char it does not hold is refused. */
   write(out: Bytes): void {
-    Spelling.segments(out, this.text.segs);
+    const names = indexed();
+    Spelling.segments(out, this.text.segs, names);
     if (this.items !== undefined) {
-      for (const item of this.items) Items.write(out, item, INDEXED);
+      for (const item of this.items) Items.write(out, item, indexed());
       return;
     }
-    Spelling.segments(out, this.ahead.segs);
+    Spelling.segments(out, this.ahead.segs, names);
     this.marks.write(out, this.text.chars);
     out.str(this.text.render());
   }
@@ -360,10 +369,11 @@ export class Chunk {
   /** A chunk {@link write} wrote, of incarnation `inc`; it reads alone, and what follows it is the
    * caller's. */
   static read(this: void, reader: Reader, inc: Inc): Chunk {
-    const segs = Spelling.readSegments(reader, inc);
+    const names = indexed();
+    const segs = Spelling.readSegments(reader, inc, names);
     let chars = 0;
     for (const seg of segs) chars += seg.len;
-    const ahead = new Text(Spelling.readSegments(reader, inc));
+    const ahead = new Text(Spelling.readSegments(reader, inc, names));
     const marks = Marks.read(reader, chars);
     let rest = reader.str();
     for (const seg of segs) {
@@ -389,7 +399,7 @@ export class Chunk {
     let n = 0;
     for (const seg of segs) n += seg.len;
     const items: Item[] = [];
-    for (let at = 0; at < n; at++) items.push(Items.read(reader, INDEXED));
+    for (let at = 0; at < n; at++) items.push(Items.read(reader, indexed()));
     return Chunk.list(inc, new Text(segs), items);
   }
 

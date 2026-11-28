@@ -305,10 +305,9 @@ fn scalars(text: &str, from: usize, len: usize) -> &str {
 }
 
 pub(super) fn inc_of(run: &[El]) -> Result<Inc, StorageError> {
-    match run.first() {
-        Some(El::Inc(inc)) => Ok(*inc),
-        _ => Err(lost("incarnation of a key")),
-    }
+    run.first()
+        .and_then(El::incarnation)
+        .ok_or_else(|| lost("incarnation of a key"))
 }
 
 impl View {
@@ -658,7 +657,7 @@ impl View {
     /// The keyed cells of incarnation `inc` in key order, a piece's cells at a time: each one's
     /// first handle, key and length.
     pub fn of(&mut self, inc: Inc) -> Result<Vec<(Handle, Run, i64, u32)>, StorageError> {
-        let run: Run = Rc::from([El::Inc(inc)].as_slice());
+        let run: Run = Rc::from([El::inc(inc)].as_slice());
         let (mut index, _) = self.lower(&Key {
             run: &run,
             off: None,

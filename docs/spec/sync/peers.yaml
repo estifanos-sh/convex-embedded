@@ -622,19 +622,21 @@ Indexed:
     once the deployment folded a record of it in the field, and the member's own chunks name its
     own; from then on every record the member holds names that writer by that index, as the
     deployment's chunks do, and its view is renamed where it stands, every key and id it holds
-    and every read its index keeps put under that index, with no record folded again: once every
-    move under the view has folded, the member holds no indexed writer the deployment admitted
-    after this one (an answer carrying one names this one too) and every other unindexed writer
-    sorts above it, so the rename keeps the order of what the view holds and equals a fold of
-    every record again (`lean/Embedded/Named.lean`, `rename_fold`, `indexed_keeps`). An index
-    chunk is put back in id order, and an id it renamed that the index routes to another chunk
-    moves there, every record that read the one reading the other too. The one key order a
-    rename turns is two writers' keys tied at one position, on a member two members still
-    unindexed, the one of the higher place indexed first (`tie_moves`): the chunk is put back in
-    key order, its items with their keys, which is the fold of every record again
-    (`tie_sorted`), the order the deployment's fold gives once it indexes both; a rich text's
-    chunk so turned, whose marks count its chars in key order, folds again from the head with
-    the records that read it, and nothing else does. A push names the writers of the
+    and every read its index keeps put under that index, with no record folded again. A place
+    orders by its position, then its writer's tie (the first 8 bytes of the writer's digest,
+    which no naming changes), then its minter, and a key reads its names only once every other
+    element of it and its length are equal, which is one writer under its two names: two
+    writers' keys are ordered alike whichever names a member knows them by
+    (`lean/Embedded/Named.lean`, `who_free`), so every rename keeps the order of what the view
+    holds and equals a fold of every record again (`last_keeps`, `tied_fold`), and two namings
+    commute (`ren_comm`). A chunk spells each writer's tie once beside its index; a row spells
+    none for its own writer, whose tie every reader derives from the row's writer, and spells
+    one for each other indexed writer it names, which the deployment's fold checks against the
+    tie the chunk it reaches holds for that index and refuses `EMBEDDED_INVARIANT` where they
+    differ, as it refuses a char its pusher did not mint. A view that finds two writers' keys
+    out of order after a rename, two ties colliding, folds every record again. An index chunk is
+    put back in id order, and an id it renamed that the index routes to another chunk moves
+    there, every record that read the one reading the other too. A push names the writers of the
     placed records its member holds under no index, and its chunks answer carries what a status
     read of each would answer on the chunks' own snapshot, its index among it, as it carries the
     own index: the chunks land with those records named by the index, and those the status shows

@@ -15,7 +15,7 @@ use sequence::chunk::text::{Seg, Span, Text};
 use serde_json::json;
 use value::Value;
 
-use super::world::{Out, Random, fault};
+use super::world::{Out, Random, TIE, fault};
 
 const SEEDS: u32 = 64;
 const KEYS: [&str; 3] = ["bold", "italic", "link"];
@@ -42,7 +42,7 @@ fn shuffle<T>(r: &mut Random, items: &mut [T]) {
 }
 
 fn typed(r: &mut Random, router: &Router) -> Out<Text> {
-    let run: Run = Rc::from([El::Inc(1)].as_slice());
+    let run: Run = Rc::from([El::inc(1)].as_slice());
     let mut text = Text::new(vec![Seg::new(run, 0, "seed".to_owned())]);
     let mut counters = [1i64; 8];
     for _ in 0..r.below(24) {
@@ -64,7 +64,7 @@ fn typed(r: &mut Random, router: &Router) -> Out<Text> {
             left.as_ref().map(|s| Key::char(&s.run, s.off)).as_ref(),
             right.as_ref().map(|s| Key::char(&s.run, s.off)).as_ref(),
             len,
-            author,
+            (author, TIE ^ u64::try_from(who).unwrap_or_default()),
             counter,
             router,
         )
@@ -179,7 +179,7 @@ fn line(seed: u32) -> Out<serde_json::Value> {
         left.as_ref().map(|s| Key::char(&s.run, s.off)).as_ref(),
         right.as_ref().map(|s| Key::char(&s.run, s.off)).as_ref(),
         len,
-        Author::device(Who::OWN),
+        (Author::device(Who::OWN), TIE),
         &mut 1,
         &router,
     )
@@ -207,8 +207,10 @@ fn line(seed: u32) -> Out<serde_json::Value> {
             spans: inserted,
         },
     ];
-    let row = Row { ops: ops.clone() }.encode(Row::OWN).map_err(fault)?;
-    if Row::decode(&row, Row::OWN)
+    let row = Row { ops: ops.clone() }
+        .encode(Row::OWN, Some(TIE))
+        .map_err(fault)?;
+    if Row::decode(&row, Row::OWN, Some(TIE))
         .map_err(|refusal| format!("seed {seed}: {refusal}"))?
         .ops
         != ops
@@ -239,11 +241,11 @@ fn line(seed: u32) -> Out<serde_json::Value> {
             },
         ],
     }
-    .encode()
+    .encode(TIE)
     .map_err(fault)?;
-    if Answer::decode(&answer)
+    if Answer::decode(&answer, TIE)
         .map_err(|refusal| format!("seed {seed}: {refusal}"))?
-        .encode()
+        .encode(TIE)
         .map_err(fault)?
         != answer
     {
@@ -265,7 +267,7 @@ fn line(seed: u32) -> Out<serde_json::Value> {
 /// A chunk of two chars whose second holds six marks: its last stretch names entry 5 with 3 bytes
 /// left, so an entry read as a count of what follows is refused.
 fn short() -> Out<serde_json::Value> {
-    let run: Run = Rc::from([El::Inc(1)].as_slice());
+    let run: Run = Rc::from([El::inc(1)].as_slice());
     let mut chunk = Chunk::new(1, Text::new(vec![Seg::new(run, 0, "ab".to_owned())]));
     chunk.marks = Marks::new(
         (0..6)

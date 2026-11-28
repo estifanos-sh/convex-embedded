@@ -27,7 +27,7 @@ use sequence::{Key, Kind};
 use serde_json::json;
 use value::{Object, Value};
 
-use super::world::{Out, Random, fault, ratio};
+use super::world::{Out, Random, TIE, fault, ratio};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Root {
@@ -611,8 +611,12 @@ fn run(config: &Config, seed: u32) -> Out<(Run, Option<String>)> {
             let (value, intent) = author.write(config.root, &view);
             let ops = container.diff(&slots, &value)?;
             let row = Row { ops };
-            let again = Row::decode(&row.encode(Row::OWN).map_err(fault)?, Row::OWN)
-                .map_err(|error| error.to_string())?;
+            let again = Row::decode(
+                &row.encode(Row::OWN, Some(TIE)).map_err(fault)?,
+                Row::OWN,
+                Some(TIE),
+            )
+            .map_err(|error| error.to_string())?;
             if again != row {
                 return Ok((
                     Run {
@@ -785,7 +789,7 @@ pub(super) fn cost(members: usize, writers: usize) -> Out<serde_json::Value> {
             object.insert("a", a);
             let ops = container.diff(&slots, &Value::Object(object))?;
             let row = Row { ops };
-            row_bytes += row.encode(Row::OWN).map_err(fault)?.len();
+            row_bytes += row.encode(Row::OWN, Some(TIE)).map_err(fault)?.len();
             written.push((row, intent));
         }
         let mut order: Vec<usize> = (0..written.len()).collect();

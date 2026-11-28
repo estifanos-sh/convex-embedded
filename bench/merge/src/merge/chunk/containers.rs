@@ -102,6 +102,7 @@ pub(super) fn containers(nodes0: usize, writers: usize, ops_each: usize) -> Out<
             let mut docs = 1;
             let me = *ids_of.get(w).ok_or("a writer")?;
             let author = Author::device(dictionary.get(&me).map_or(Who::OWN, Who::Index));
+            let tie = me.tie();
             if author.who == Who::OWN {
                 docs += 1;
                 looked += 1;
@@ -136,7 +137,7 @@ pub(super) fn containers(nodes0: usize, writers: usize, ops_each: usize) -> Out<
                             left.as_ref().map(|s| Key::char(&s.run, s.off)).as_ref(),
                             right.as_ref().map(|s| Key::char(&s.run, s.off)).as_ref(),
                             1,
-                            author,
+                            (author, tie),
                             counter,
                             &node.content.router,
                         )

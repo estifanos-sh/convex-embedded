@@ -47,7 +47,7 @@ export class Hosting {
     const own = (await recorded.name(field, writer))?.index ?? PENDING;
     await held.all();
     for (const row of await recorded.own(field, writer))
-      for (const record of Records.decode(row.records).records)
+      for (const record of Records.decode(row.records, row.writer).records)
         await held.need([...record.ops, ...(record.correction ?? [])], own);
     return recorded.snap;
   }
@@ -61,19 +61,20 @@ export class Hosting {
       stale !== undefined && (await Hosting.#trusts(stale, hosted, counter)) ? stale : this.store;
     const field = await Field.open(reads, hosted.field, hosted.kind);
     if (field === undefined || Values.equal(hosted.value, hosted.written)) return null;
-    const writer = new Authors(hosted.field).hosted.hex;
+    const hoster = new Authors(hosted.field).hosted;
+    const writer = hoster.hex;
     const named = await reads.name(hosted.field, writer);
     const own = named?.index ?? PENDING;
     await field.adopted(hosted.value);
     for (const row of await reads.own(hosted.field, writer))
-      for (const record of Records.decode(row.records).records) {
+      for (const record of Records.decode(row.records, row.writer).records) {
         const ops = [...record.ops, ...(record.correction ?? [])];
         await field.need(ops, own);
         await field.apply(ops, own, await field.judge(ops, own));
       }
     await field.all();
     const next = { next: counter?.counter ?? 0 };
-    const ops = Field.spell(field.diff(hosted.written, Author.device(own), next), own);
+    const ops = Field.spell(field.diff(hosted.written, Author.device(own), hoster.tie, next), own);
     if (ops.length === 0) return null;
     if (counter === null)
       await this.store.insert("chunkHosted", { field: hosted.field, counter: next.next });
@@ -84,7 +85,7 @@ export class Hosting {
       ts: this.store.commit,
       seq: at,
       writer,
-      records: stored(new Records([{ counter: at, ops }]).encode()),
+      records: stored(new Records([{ counter: at, ops }]).encode(writer)),
       hosted: hosted.table,
     });
   }

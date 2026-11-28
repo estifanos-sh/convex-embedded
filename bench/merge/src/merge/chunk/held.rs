@@ -28,7 +28,7 @@ use storage::held::{Cell, Chars, ROW_BOUND, State};
 use storage::{EmbeddedStore, FieldAt, StoreSchema};
 
 use super::replica::Deployment;
-use super::world::{Container, Out, Random, fault, ratio, writer};
+use super::world::{Container, Out, Random, TIE, fault, ratio, writer};
 use crate::HEAP;
 
 const BOUND: Bound = Bound {
@@ -68,7 +68,7 @@ fn typed(chars: usize, random: &mut Random) -> Out<Container> {
                 left_key.as_ref(),
                 right_key.as_ref(),
                 5,
-                Author::device(Who::OWN),
+                (Author::device(Who::OWN), TIE),
                 counter,
                 &field.router,
             )
@@ -490,7 +490,7 @@ fn feed(chars: usize) -> Out<Value> {
                 left_key.as_ref(),
                 right_key.as_ref(),
                 5,
-                Author::device(Who::OWN),
+                (Author::device(Who::OWN), TIE),
                 &mut counter,
                 &deployment.field.router,
             )
@@ -549,7 +549,7 @@ fn nest(writes: usize, authoring: bool) -> Out<Value> {
                 Row {
                     ops: record.row().to_vec(),
                 }
-                .encode(Row::OWN)
+                .encode(Row::OWN, Some(TIE))
                 .map_or_default(|bytes| bytes.len())
             } else {
                 field.encode(record).map_or_default(|bytes| bytes.len())
@@ -570,7 +570,7 @@ fn nest(writes: usize, authoring: bool) -> Out<Value> {
         calls += 1;
         for (counter, ops) in rows {
             sent += Row { ops: ops.clone() }
-                .encode(Row::OWN)
+                .encode(Row::OWN, Some(TIE))
                 .map_err(fault)?
                 .len();
             for op in &ops {
@@ -649,7 +649,7 @@ fn drain(writes: usize, count: bool) -> Out<Value> {
         let mut call = 0;
         for (_, ops) in &rows {
             let bytes = Row { ops: ops.clone() }
-                .encode(Row::OWN)
+                .encode(Row::OWN, Some(TIE))
                 .map_err(fault)?
                 .len();
             call += bytes;

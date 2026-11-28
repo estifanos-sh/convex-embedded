@@ -13,7 +13,7 @@ import { Addressed } from "../component/chunked/addressed";
 import type { Kept } from "../component/chunked/applied";
 import type { Further } from "../component/chunked/further";
 import { Head } from "../component/chunked/head";
-import { type Logged, Records } from "../component/chunked/records";
+import { type Logged, Records, writerTie } from "../component/chunked/records";
 import { type Snap, Snapshot } from "../component/chunked/snapshot";
 import { type Pair, type Version, digest } from "../component/chunked/version";
 import type { Edited } from "../sequence/chunk/fold";
@@ -101,15 +101,16 @@ export class Heads {
     private readonly places: readonly Place[],
     held: readonly (readonly HeldField[])[],
   ) {
+    const own = writerTie(call.writer);
     for (const entries of held)
       for (const entry of entries) {
         const edits = entry.rows.map(({ address, row }) => ({
           address,
-          ops: Row.decode(new Uint8Array(row), Row.OWN).ops,
+          ops: Row.decode(new Uint8Array(row), Row.OWN, own).ops,
         }));
         this.#edits.set(Heads.#key(entry.field, entry.counter), edits);
         const ops = this.#ops.get(entry.field) ?? [];
-        ops.push(stored(Addressed.encode(edits)));
+        ops.push(stored(Addressed.encode(edits, own)));
         this.#ops.set(entry.field, ops);
       }
   }
@@ -418,7 +419,7 @@ export class Heads {
       holding.logged.push({ counter: held.counter, ops, correction, ...stamped });
       answers.push({
         verdict: "replaced",
-        correction: stored(Addressed.encode(correction)),
+        correction: stored(Addressed.encode(correction, writerTie(this.call.writer))),
       });
     }
     if (answers.length > 0) this.#verdicts.push({ counter: record.counter, held: answers });
@@ -455,7 +456,7 @@ export class Heads {
         holding.pending.length === 0 && !holds(holding.place) ? holding.head.kept : undefined;
       rows.push({
         field: holding.place.field,
-        records: stored(new Records(holding.logged).encode()),
+        records: stored(new Records(holding.logged).encode(this.call.writer)),
         last: last.counter,
         wake,
         ...(identity === undefined ? {} : { principal: identity }),

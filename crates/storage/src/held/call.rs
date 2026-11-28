@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 #[cfg(feature = "counters")]
 use sequence::chunk::key::El;
-use sequence::chunk::key::{Author, Key, Run, Who};
+use sequence::chunk::key::{Author, Key, Run, Tie, Who};
 use sequence::chunk::mint::mint;
 use sequence::chunk::op::{Op, Row};
 use sequence::chunk::text::Span;
@@ -63,8 +63,11 @@ pub(super) fn oversized(bytes: usize, bound: usize) -> StorageError {
 }
 
 impl Chars {
-    fn author(&self) -> Author {
-        Author::device(self.own.map_or(Who::OWN, Who::Index))
+    fn author(&self) -> (Author, Tie) {
+        (
+            Author::device(self.own.map_or(Who::OWN, Who::Index)),
+            self.tie,
+        )
     }
 
     /// C2: keys the local records among the first `limit` unsent ones, in counter order. Each gap
@@ -160,7 +163,7 @@ impl Chars {
         if self.controls.root && alone {
             let mut run: Vec<El> = made.run.to_vec();
             if let Some(first) = run.first_mut() {
-                *first = El::Inc(1);
+                *first = El::inc(1);
             }
             made.run = run.into();
         }
@@ -282,7 +285,7 @@ impl Chars {
             let row = Row {
                 ops: record.row().to_vec(),
             }
-            .encode(Row::OWN)
+            .encode(Row::OWN, Some(self.tie))
             .map_err(crate::fields::engine)?
             .len();
             if bytes + row > bound {

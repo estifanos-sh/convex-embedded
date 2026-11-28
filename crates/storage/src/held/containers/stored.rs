@@ -7,41 +7,47 @@ use crate::held::flush::{
 use crate::held::record::{Dot, Mutation};
 use crate::held::view::lost;
 use rustc_hash::FxHashMap;
-use sequence::Kind;
 use sequence::chunk::codec::Chunk;
 use sequence::chunk::fold::{self, Content};
 use sequence::chunk::key::{Author, Inc, Who};
 use sequence::chunk::keyed::Slots;
-use value::{Refusal, Value};
+use sequence::{Kind, Writer};
+use value::{Domain, Hasher, Hex, Refusal, Value};
 
 use super::{Containers, Docs, Draft, Landed, Traces, ordinal};
 use sequence::chunk::fold::Doc as Read;
 
 impl Containers {
-    /// The first state of a field no answer holds yet: each container empty, the row's `value`
-    /// then adopted into them as an outside write, as the deployment's first state adopts it
-    /// (build5.md §2.2), under the outside writer's author at the dictionary's first index.
-    pub fn seed(kind: Kind, value: &Value) -> Result<Self, StorageError> {
+    /// The first state of field `field` no answer holds yet: each container empty, the row's
+    /// `value` then adopted into them as an outside write, as the deployment's first state adopts
+    /// it (build5.md §2.2), under the outside writer's author at the dictionary's first index and
+    /// the tie of the writer the deployment adopts it as (`Authors.adopt` of the first version and
+    /// the value's digest).
+    pub fn seed(kind: Kind, value: &Value, field: &str) -> Result<Self, StorageError> {
         let mut next = 0;
-        let mut field = Self::first(kind, &mut next)?;
+        let mut seeded = Self::first(kind, &mut next)?;
         let mut counter = 0;
+        let mut hasher = Hasher::new(Domain::PLAIN);
+        hasher.value(value);
+        let digest = Hex::encode(&hasher.finish());
+        let adopter = Writer::adopt(field, (0, ""), digest.get(..32).unwrap_or(&digest));
         let edits = fold::diff(
-            &field.kind,
-            &field.shown(&[]),
+            &seeded.kind,
+            &seeded.shown(&[]),
             value,
-            Author::device(Who::Index(0)),
+            (Author::device(Who::Index(0)), adopter.tie()),
             &mut counter,
         )
         .map_err(crate::fields::engine)?;
         if !edits.is_empty() {
-            field.headed(
+            seeded.headed(
                 &Draft::new(0, Mutation::default(), 0, 0, edits),
                 Some(&mut next),
             )?;
         }
-        field.unsaved_shapes = (0..field.head.len()).collect();
-        field.unsaved_directories = (0..field.head.len()).collect();
-        Ok(field)
+        seeded.unsaved_shapes = (0..seeded.head.len()).collect();
+        seeded.unsaved_directories = (0..seeded.head.len()).collect();
+        Ok(seeded)
     }
 
     /// `record` folded into the head as a fold of the deployment's would: each document it moved

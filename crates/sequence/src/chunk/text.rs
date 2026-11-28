@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 use crate::error::Error;
 
-use super::key::{El, Key, Run, within};
+use super::key::{El, Key, Part, Run, within};
 use super::pages::Pages;
 use super::router::Router;
 
@@ -199,7 +199,7 @@ impl Seg {
             let before = router.cmp(&self.key(), key)? == Ordering::Less;
             return Ok(if before { self.len } else { 0 });
         }
-        let Some(El::Off(x)) = key.at(self.run.len()) else {
+        let Some(Part::Off(x)) = key.at(self.run.len()).as_ref().map(El::part) else {
             return Ok(0);
         };
         let most = if key.len() > self.run.len() + 1 {

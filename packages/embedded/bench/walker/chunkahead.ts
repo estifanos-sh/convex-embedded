@@ -13,6 +13,7 @@ import { List } from "../../src/sequence/chunk/list";
 import { KeyMaps } from "../../src/sequence/chunk/map";
 import type { Op } from "../../src/sequence/chunk/op";
 import { Router } from "../../src/sequence/chunk/router";
+import { Tie } from "../../src/sequence/chunk/tie";
 import { Seg, type Span, Text } from "../../src/sequence/chunk/text";
 import { Tree } from "../../src/sequence/chunk/tree";
 import type { Ahead } from "../../../../docs/spec/sync/peers.yaml";
@@ -24,16 +25,18 @@ const NONE = Number.MAX_SAFE_INTEGER;
 
 const named = (place: number): Author => Author.device({ named: place });
 
+const tied = (place: number): Tie => new Tie(0x5eed0000, place);
+
 const under = (off: number, position: number, place: number): Run => [
   Element.inc(1),
   Element.off(off),
-  { kind: "at", position, author: named(place) },
+  { kind: "at", position, author: named(place), tie: tied(place) },
 ];
 
 const below = (run: Run, off: number, position: number, place: number): Run => [
   ...run,
   Element.off(off),
-  { kind: "at", position, author: named(place) },
+  { kind: "at", position, author: named(place), tie: tied(place) },
 ];
 
 const span = (run: Run, off: number, len: number): Span => ({ run, off, len });

@@ -192,9 +192,9 @@ pub struct Call {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Verdict {
     Applied,
-    /// Logged as its ops and then a correction under the deployment author (C10), each
-    /// container's at its address.
-    Replaced(Vec<Edited>),
+    /// Logged as its ops and then a correction under the deployment author (C10), which the
+    /// chunks the answer carries hold.
+    Replaced,
     Refused(Code),
     /// Room ended the call before it, or a resend's receipts ended before it: it goes first in
     /// the next call as minted (§1).
@@ -999,7 +999,7 @@ impl Held {
                             tail += 1;
                             field(fields, name)?.keep(*counter);
                         }
-                        Verdict::Applied | Verdict::Replaced(_) => {
+                        Verdict::Applied | Verdict::Replaced => {
                             self.order.remove(seq);
                             let holding = self.holding(name)?;
                             let landed = holding.landed.is_some_and(|(asked, landed, status)| {
@@ -1251,7 +1251,7 @@ impl Held {
             for counter in minted {
                 held.release(counter)?;
             }
-            held.disown();
+            held.disown(fresh);
         }
         self.parts.clear();
         self.retired.push(self.writer);

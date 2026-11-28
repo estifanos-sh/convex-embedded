@@ -32,6 +32,7 @@ use crate::codec::{opt_value, read_opt_value};
 use super::codec::{self, Names};
 use super::fold::Edited;
 use super::items::{Item, ItemId};
+use super::key::Tie;
 use super::keyed::Edit;
 use super::router::{Entry, Router};
 use super::text::Span;
@@ -111,8 +112,8 @@ impl Op {
         }
     }
 
-    fn write(&self, out: &mut Bytes, names: Names) -> Result<(), crate::Error> {
-        let parent = |out: &mut Bytes, parent: Option<&ItemId>| -> Result<(), crate::Error> {
+    fn write(&self, out: &mut Bytes, names: &mut Names) -> Result<(), crate::Error> {
+        let parent = |out: &mut Bytes, parent: Option<&ItemId>, names: &Names| {
             out.bool(parent.is_some());
             match parent {
                 Some(parent) => parent.write(out, names),
@@ -163,7 +164,7 @@ impl Op {
                 items,
             } => {
                 out.u32(7);
-                parent(out, under.as_ref())?;
+                parent(out, under.as_ref(), names)?;
                 codec::spans(out, spans, names)?;
                 for item in items {
                     item.write(out, names)?;
@@ -176,7 +177,7 @@ impl Op {
             } => {
                 out.u32(8);
                 id.write(out, names)?;
-                parent(out, under.as_ref())?;
+                parent(out, under.as_ref(), names)?;
                 codec::spans(out, std::slice::from_ref(span), names)?;
             }
             Self::Keyed { path, edit } => {
@@ -195,7 +196,7 @@ impl Op {
         Ok(())
     }
 
-    fn read(reader: &mut Reader<'_>, names: Names) -> Result<Self, Refusal> {
+    fn read(reader: &mut Reader<'_>, names: &mut Names) -> Result<Self, Refusal> {
         match reader.tag(11)? {
             0 => {
                 let spans = codec::read_spans(reader, names)?;
@@ -281,7 +282,7 @@ impl Op {
 }
 
 /// A put's spans and its items, one a key.
-fn put(reader: &mut Reader<'_>, names: Names) -> Result<(Vec<Span>, Vec<Item>), Refusal> {
+fn put(reader: &mut Reader<'_>, names: &mut Names) -> Result<(Vec<Span>, Vec<Item>), Refusal> {
     let at = reader.at();
     let spans = codec::read_spans(reader, names)?;
     let n = length(&spans).ok_or_else(|| reader.refusal_at(at, "a put's spans within a length"))?;
@@ -293,7 +294,7 @@ fn put(reader: &mut Reader<'_>, names: Names) -> Result<(Vec<Span>, Vec<Item>), 
 }
 
 /// A move's one key.
-fn one(reader: &mut Reader<'_>, names: Names) -> Result<Span, Refusal> {
+fn one(reader: &mut Reader<'_>, names: &mut Names) -> Result<Span, Refusal> {
     let at = reader.at();
     let mut spans = codec::read_spans(reader, names)?;
     match (spans.pop(), spans.is_empty()) {
@@ -302,7 +303,7 @@ fn one(reader: &mut Reader<'_>, names: Names) -> Result<Span, Refusal> {
     }
 }
 
-fn parent(reader: &mut Reader<'_>, names: Names) -> Result<Option<ItemId>, Refusal> {
+fn parent(reader: &mut Reader<'_>, names: &mut Names) -> Result<Option<ItemId>, Refusal> {
     if reader.bool()? {
         Ok(Some(ItemId::read(reader, names)?))
     } else {
@@ -310,7 +311,7 @@ fn parent(reader: &mut Reader<'_>, names: Names) -> Result<Option<ItemId>, Refus
     }
 }
 
-fn ops(out: &mut Bytes, ops: &[Op], names: Names) -> Result<(), crate::Error> {
+fn ops(out: &mut Bytes, ops: &[Op], names: &mut Names) -> Result<(), crate::Error> {
     out.count(ops.len());
     for op in ops {
         op.write(out, names)?;
@@ -318,7 +319,7 @@ fn ops(out: &mut Bytes, ops: &[Op], names: Names) -> Result<(), crate::Error> {
     Ok(())
 }
 
-fn read_ops(reader: &mut Reader<'_>, names: Names) -> Result<Vec<Op>, Refusal> {
+fn read_ops(reader: &mut Reader<'_>, names: &mut Names) -> Result<Vec<Op>, Refusal> {
     let n = reader.count()?;
     let mut out = Vec::with_capacity(n);
     for _ in 0..n {
@@ -340,16 +341,28 @@ impl Row {
     /// until a session's rows name other writers.
     pub const OWN: u32 = 1;
 
-    /// Its bytes against a table of `places` names; a name past them is refused.
-    pub fn encode(&self, places: u32) -> Result<Vec<u8>, crate::Error> {
+    /// Its bytes against a table of `places` names, its writer's tie `own`, which its own places
+    /// spell as name place 0 and which no byte of it spells, or every tie spelled where `own` is
+    /// none, as a device's store keeps a row; a name past them is refused.
+    pub fn encode(&self, places: u32, own: Option<Tie>) -> Result<Vec<u8>, crate::Error> {
         let mut out = Bytes::new();
-        ops(&mut out, &self.ops, Names::Named(places))?;
+        ops(&mut out, &self.ops, &mut Names::named(places, own))?;
         Ok(out.finish())
     }
 
-    pub fn decode(bytes: &[u8], places: u32) -> Result<Self, Refusal> {
+    /// Its bytes as a session frame carries it, its author's tie `own` ([`Names::framed`]); it
+    /// reads back by [`Self::decode`].
+    pub fn frame(&self, places: u32, own: Tie) -> Result<Vec<u8>, crate::Error> {
+        let mut out = Bytes::new();
+        ops(&mut out, &self.ops, &mut Names::framed(places, own))?;
+        Ok(out.finish())
+    }
+
+    /// A row [`Self::encode`] wrote of the writer whose tie is `own`: the reader derives the tie of
+    /// the row's own places from its writer, never from its bytes.
+    pub fn decode(bytes: &[u8], places: u32, own: Option<Tie>) -> Result<Self, Refusal> {
         let mut reader = Reader::new(bytes);
-        let ops = read_ops(&mut reader, Names::Named(places))?;
+        let ops = read_ops(&mut reader, &mut Names::named(places, own))?;
         reader.finish()?;
         Ok(Self { ops })
     }
@@ -363,8 +376,8 @@ pub struct Addressed {
 }
 
 impl Addressed {
-    /// Its bytes, each row against its push's table of its own writer alone.
-    pub fn encode(&self) -> Result<Vec<u8>, crate::Error> {
+    /// Its bytes, each row against its push's table of its own writer alone, whose tie is `own`.
+    pub fn encode(&self, own: Tie) -> Result<Vec<u8>, crate::Error> {
         let mut out = Bytes::new();
         out.count(self.edits.len());
         for edited in &self.edits {
@@ -373,13 +386,17 @@ impl Addressed {
                 out.str(key);
             }
             let mut row = Bytes::new();
-            ops(&mut row, &edited.ops, Names::Named(Row::OWN))?;
+            ops(
+                &mut row,
+                &edited.ops,
+                &mut Names::named(Row::OWN, Some(own)),
+            )?;
             out.bytes(&row.finish());
         }
         Ok(out.finish())
     }
 
-    pub fn decode(bytes: &[u8]) -> Result<Self, Refusal> {
+    pub fn decode(bytes: &[u8], own: Tie) -> Result<Self, Refusal> {
         let mut reader = Reader::new(bytes);
         let n = reader.count()?;
         let mut edits = Vec::with_capacity(n.min(bytes.len()));
@@ -389,7 +406,7 @@ impl Addressed {
             for _ in 0..keys {
                 address.push(reader.str()?);
             }
-            let ops = Row::decode(&reader.bytes()?, Row::OWN)?.ops;
+            let ops = Row::decode(&reader.bytes()?, Row::OWN, Some(own))?.ops;
             edits.push(Edited { address, ops });
         }
         reader.finish()?;
@@ -412,27 +429,30 @@ pub struct Answer {
 }
 
 impl Answer {
-    /// Its bytes, each record's ops against its push's table of its own writer alone.
-    pub fn encode(&self) -> Result<Vec<u8>, crate::Error> {
+    /// Its bytes, each record's ops against its push's table of its own writer alone, whose tie is
+    /// `own`, one spelling through every record.
+    pub fn encode(&self, own: Tie) -> Result<Vec<u8>, crate::Error> {
         let mut out = Bytes::new();
         out.count(self.logged.len());
+        let names = &mut Names::named(Row::OWN, Some(own));
         for logged in &self.logged {
             out.i64(logged.counter);
-            ops(&mut out, &logged.ops, Names::Named(Row::OWN))?;
+            ops(&mut out, &logged.ops, names)?;
         }
         Router::new(self.router.clone()).write(&mut out);
         Ok(out.finish())
     }
 
-    pub fn decode(bytes: &[u8]) -> Result<Self, Refusal> {
+    pub fn decode(bytes: &[u8], own: Tie) -> Result<Self, Refusal> {
         let mut reader = Reader::new(bytes);
         let n = reader.count()?;
         let mut logged = Vec::with_capacity(n);
+        let names = &mut Names::named(Row::OWN, Some(own));
         for _ in 0..n {
             let counter = reader.i64()?;
             logged.push(Logged {
                 counter,
-                ops: read_ops(&mut reader, Names::Named(Row::OWN))?,
+                ops: read_ops(&mut reader, names)?,
             });
         }
         let router = Router::read(&mut reader)?

@@ -16,7 +16,7 @@ use sequence::Kind;
 use sequence::chunk::codec::Chunk;
 use sequence::chunk::fold::{self, Bound, Chunks, Content, Edited, Fold, View};
 use sequence::chunk::items::{Ids, Index, ItemId, Items};
-use sequence::chunk::key::{Author, Inc, Who};
+use sequence::chunk::key::{Author, Inc, Tie, Who};
 use sequence::chunk::keyed::{Directory, Slots};
 use sequence::chunk::list;
 use sequence::chunk::map::Maps;
@@ -26,7 +26,7 @@ use sequence::chunk::text::Text;
 use serde_json::json;
 use value::{Object, Value};
 
-use super::world::{Out, Random, fault};
+use super::world::{Out, Random, TIE, fault};
 
 /// Small, so chunks re-key and split and keyed chunks split.
 const BOUND: Bound = Bound {
@@ -391,7 +391,7 @@ impl Field {
         fold::render(&self.kind, &views).map_err(fault)
     }
 
-    fn diff(&self, written: &Value, author: Author, counter: &mut i64) -> Out<Vec<Edited>> {
+    fn diff(&self, written: &Value, author: (Author, Tie), counter: &mut i64) -> Out<Vec<Edited>> {
         let held: Vec<(Vec<String>, Held<'_>)> = self
             .containers
             .iter()
@@ -867,7 +867,11 @@ fn rounds(
         for (writer, counter) in counters.iter_mut().enumerate() {
             let written = write(name, random, &head, &mut fresh)?;
             let own = u32::try_from(writer + 1).unwrap_or(u32::MAX);
-            let edited = field.diff(&written, Author::device(Who::Index(own)), counter)?;
+            let edited = field.diff(
+                &written,
+                (Author::device(Who::Index(own)), TIE ^ u64::from(own)),
+                counter,
+            )?;
             tally.edits += 1;
             records.push((own, edited, written));
         }
@@ -890,12 +894,13 @@ fn rounds(
                     let bytes = Row {
                         ops: each.ops.clone(),
                     }
-                    .encode(Row::OWN)
+                    .encode(Row::OWN, Some(TIE))
                     .map_err(fault)?;
                     fnv(&mut tally.hash, &bytes);
                     tally.rows += bytes.len();
-                    let again = Row::decode(&bytes, Row::OWN).map_err(|error| error.to_string())?;
-                    if again.encode(Row::OWN).map_err(fault)? != bytes {
+                    let again = Row::decode(&bytes, Row::OWN, Some(TIE))
+                        .map_err(|error| error.to_string())?;
+                    if again.encode(Row::OWN, Some(TIE)).map_err(fault)? != bytes {
                         return Err("a row read apart".to_owned());
                     }
                     tally.ops += again.ops.len();

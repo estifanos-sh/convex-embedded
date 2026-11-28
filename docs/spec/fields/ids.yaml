@@ -53,8 +53,10 @@ Named:
     A key names a writer as `Index(n)`, its field's dictionary index, or `Named(k)`, place `k` of
     the name table of what carries the key (place 0 the call's own writer, so no second form for
     one's own), which lists once each writer its rows name that the dictionary has not indexed; a view
-    keeps a name as a name, ordered by its table, and the deployment's fold admits a row's names
-    before the row's writer, so a store keys against writers it never indexed. A name past its
+    keeps a name as a name, and the deployment's fold admits a row's names before the row's
+    writer, so a store keys against writers it never indexed. A key's place carries its writer's
+    tie, which orders two writers' keys at one position, so a name orders only one writer's two
+    names, its index before its name (sync/peers.yaml, Indexed). A name past its
     table is refused, written or read. A view that held a writer under no index puts it under
     the index the dictionary gives it where its keys and ids stand (sync/peers.yaml, Indexed).
   from: [Owner, Writer]

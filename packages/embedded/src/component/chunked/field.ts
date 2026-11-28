@@ -37,6 +37,7 @@ import type { Rank } from "../../sequence/chunk/rank";
 import type { Front } from "../../sequence/chunk/slots";
 import { Router } from "../../sequence/chunk/router";
 import { Seg, type Span, Text } from "../../sequence/chunk/text";
+import type { Tie } from "../../sequence/chunk/tie";
 import { type Kind, Schema } from "../../sequence/schema";
 import { Values } from "../../sequence/values";
 import type { Writer } from "../../sequence/id";
@@ -552,9 +553,9 @@ export class Field {
   }
 
   /** The ops that take `S`, every document read, to `written`, minted under `author`'s
-   * `counter`. */
-  diff(written: Value, author: Author, counter: { next: number }): Edited[] {
-    return Fold.diff(this.kind, this.#views, written, author, counter);
+   * `counter` and its writer's tie `tie`. */
+  diff(written: Value, author: Author, tie: Tie, counter: { next: number }): Edited[] {
+    return Fold.diff(this.kind, this.#views, written, author, tie, counter);
   }
 
   /** {@link Field.adopted}'s writer, when the value is not the chunks'. */
@@ -569,9 +570,10 @@ export class Field {
    * none when they agree. The adoption's writer takes the next dictionary index, which the fold
    * that writes it gives first. */
   async adopted(value: Value): Promise<Edited[]> {
-    if (this.adopter(value) === undefined) return [];
+    const adopter = this.adopter(value);
+    if (adopter === undefined) return [];
     await this.all();
-    const edits = this.diff(value, Author.device(this.control.writers), { next: 0 });
+    const edits = this.diff(value, Author.device(this.control.writers), adopter.tie, { next: 0 });
     const refused = await this.#loaded(() => this.#record(edits, this.control.writers));
     if (refused !== undefined) throw refused;
     this.bytes = sized(value);
@@ -614,6 +616,49 @@ export class Field {
   /** A record's ops judged on the state before they apply: no op is applied. */
   async judge(edits: readonly Edited[], own: number): Promise<Judged> {
     return await this.#loaded(() => this.#judged(edits, own));
+  }
+
+  /** Whether every place `edits` insert under another writer's index carries the tie the chunk
+   * its span reaches holds for that index: a row spells those ties, which the fold checks and
+   * never trusts ({@link Indexed}). */
+  async tied(edits: readonly Edited[], own: number): Promise<boolean> {
+    return await this.#loaded(() => this.#tied(edits, own));
+  }
+
+  #tied(edits: readonly Edited[], own: number): boolean {
+    const tables = new Map<Inc, Map<number, Tie>>();
+    for (const edited of edits) {
+      const fold = this.#part(edited.address).fold;
+      for (const op of edited.ops) {
+        if (op.kind !== "insert" && op.kind !== "put" && op.kind !== "nest") continue;
+        for (const span of op.spans)
+          for (const piece of fold.current(span, [own])) {
+            const inc = incOf(piece.run);
+            let table = tables.get(inc);
+            if (table === undefined) {
+              table = Field.#ties(fold.chunk(inc).text);
+              tables.set(inc, table);
+            }
+            for (const element of span.run) {
+              if (element.kind !== "at" || typeof element.author.who !== "number") continue;
+              if (element.author.who === own) continue;
+              const held = table.get(element.author.who);
+              if (held !== undefined && !held.equal(element.tie)) return false;
+            }
+          }
+      }
+    }
+    return true;
+  }
+
+  /** The tie each writer index a chunk's keys name carries there. */
+  static #ties(this: void, text: Text): Map<number, Tie> {
+    const ties = new Map<number, Tie>();
+    for (const seg of text.segs)
+      for (const element of seg.run)
+        if (element.kind === "at" && typeof element.author.who === "number")
+          ties.set(element.author.who, element.tie);
+    return ties;
   }
 
   #judged(edits: readonly Edited[], own: number): Judged {
@@ -744,6 +789,7 @@ export class Field {
     value: Value,
     written: Value,
     author: Author,
+    tie: Tie,
     counter: { next: number },
     further?: Further,
   ): Promise<Edited[] | undefined> {
@@ -753,7 +799,7 @@ export class Field {
       const empty = Schema.empty(part.container.kind) ?? null;
       const row = address.length === 0 ? value : (Fold.reached(value, address) ?? empty);
       const now = address.length === 0 ? written : (Fold.reached(written, address) ?? empty);
-      const ops = await this.#corrected(part, row, now, author, counter, further);
+      const ops = await this.#corrected(part, row, now, author, tie, counter, further);
       if (ops === undefined) return undefined;
       const over = Fold.oversized(ops);
       if (over !== undefined) throw over;
@@ -767,6 +813,7 @@ export class Field {
     row: Value,
     now: Value,
     author: Author,
+    tie: Tie,
     counter: { next: number },
     further?: Further,
   ): Promise<Op[] | undefined> {
@@ -790,7 +837,7 @@ export class Field {
       const wanted = new Map<Inc, Holding>();
       for (const node of standing.value) wanted.set(incOf(node.key.run), "chunk");
       if (!(await this.#read(container, wanted, further))) return undefined;
-      return Tree.diff(standing.value, subtrees.written, author, counter, part.fold.router);
+      return Tree.diff(standing.value, subtrees.written, author, tie, counter, part.fold.router);
     }
     if (Values.equal(old, now)) return [];
     const units = Field.#units(container.content, old, now);
@@ -814,7 +861,14 @@ export class Field {
     const last = covering.entries[covering.entries.length - 1];
     if (last !== undefined) end = last.at + part.fold.chunk(last.inc).text.chars;
     const view = { router: part.fold.router, chunks, ids: [], slots: [] };
-    return Fold.ops(kind, view, units.part(start, units.now - (units.old - end)), author, counter);
+    return Fold.ops(
+      kind,
+      view,
+      units.part(start, units.now - (units.old - end)),
+      author,
+      tie,
+      counter,
+    );
   }
 
   /** A text's, rich text's or list's value and its written one as units: chars, chars with the

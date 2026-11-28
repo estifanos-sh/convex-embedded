@@ -12,10 +12,13 @@
 //!
 //! A segment spells only the elements its run does not share with the run before it; a run's
 //! incarnation is the chunk's and is not spelled. A place is `uv(0) uv(inc)` for an escape or
-//! `uv(position + 1) uv(writer << 1 | deployment)`, its writer the place of a name (`key::Who`)
-//! below the call's table's length and the index in the field's dictionary past it
-//! (`writers.rs`). A call's table holds one place, its own writer, so a record spells `0` for it
-//! and an index plus one, as a chunk does, which names no writer by name. Its offset is the
+//! `uv(position + 1) uv(writer << 1 | deployment) [raw(tie 8)]`, its writer the place of a name
+//! (`key::Who`) below the call's table's length and the index in the field's dictionary past it
+//! (`writers.rs`), its writer's tie spelled the first time its section ([`Names`]) names the
+//! writer and never for a row's own, which every reader of the row knows
+//! (docs/spec/sync/peers.yaml, Indexed). A position is below 2^28. A call's table holds one place,
+//! its own writer, so a record spells `0` for it and for every place of its writer's tie, and an
+//! index plus one, as a chunk does, which names no writer by name. Its offset is the
 //! gap from the segment before when the run is the same. A span (an insert's place, a delete's or a
 //! mark's target) is spelled by the same element codec, its incarnation included and its offset
 //! whole, so spans stand in any offset order (spikes-review F12).
@@ -25,43 +28,62 @@ use std::rc::Rc;
 use value::{Reader, Refusal, Value, Writer as Bytes};
 
 use super::items::{Item, Items};
-use super::key::{Author, El, Inc, Minter, Run, Who};
+use rustc_hash::FxHashMap;
+
+use super::key::{Author, El, Inc, Minter, POSITIONS, Part, Run, Tie, Who};
 use super::marks::Marks;
 use super::pages::Weighed;
 use super::router::Router;
 use super::text::{Chars, Seg, Span, Text};
 
-fn element(out: &mut Bytes, element: &El, names: Names) -> Result<(), crate::Error> {
-    match element {
-        El::Inc(inc) => out.u32(*inc),
-        El::Off(off) => out.i64(*off),
-        El::Escape(inc) => {
+fn element(out: &mut Bytes, element: &El, names: &mut Names) -> Result<(), crate::Error> {
+    match element.part() {
+        Part::Inc(inc) => out.u32(inc),
+        Part::Off(off) => out.i64(off),
+        Part::Escape(inc) => {
             out.u32(0);
-            out.u32(*inc);
+            out.u32(inc);
         }
-        El::At(position, author) => {
+        Part::At(position, author, tie) => {
             out.u32(position.saturating_add(1));
-            slot(out, author, names)?;
+            let author = match names.own {
+                Some(own) if own == tie && names.renames => Author {
+                    who: Who::OWN,
+                    minter: author.minter,
+                },
+                _ => author,
+            };
+            let writer = spelled(&author, names)?;
+            slot_as(out, writer, &author);
+            names.tie(out, writer, tie)?;
         }
     }
     Ok(())
 }
 
-/// An author as a place spells it: `writer << 1 | deployment`, its writer the place of a name
-/// below the table `names` holds and an index past it. A name the table does not hold is refused,
-/// for its place would read back as an index.
-pub(super) fn slot(out: &mut Bytes, author: &Author, names: Names) -> Result<(), crate::Error> {
-    let writer = match author.who {
-        Who::Named(place) if place < names.names() => place,
-        Who::Named(place) => return Err(unspelled(place)),
-        Who::Index(index) => index.saturating_add(names.past()),
-    };
+/// The writer a slot spells for `author`: the place of a name below the table `names` holds and
+/// an index past it. A name the table does not hold is refused, for its place would read back as
+/// an index.
+fn spelled(author: &Author, names: &Names) -> Result<u32, crate::Error> {
+    match author.who {
+        Who::Named(place) if place < names.names() => Ok(place),
+        Who::Named(place) => Err(unspelled(place)),
+        Who::Index(index) => Ok(index.saturating_add(names.past())),
+    }
+}
+
+fn slot_as(out: &mut Bytes, writer: u32, author: &Author) {
     let deployed = u32::from(author.minter == Minter::Deployment);
     out.u32(writer << 1 | deployed);
+}
+
+/// An author as an id spells it: `writer << 1 | deployment` ([`spelled`]). An id carries no tie.
+pub(super) fn slot(out: &mut Bytes, author: &Author, names: &Names) -> Result<(), crate::Error> {
+    slot_as(out, spelled(author, names)?, author);
     Ok(())
 }
 
-pub(super) fn read_slot(reader: &mut Reader<'_>, names: Names) -> Result<Author, Refusal> {
+pub(super) fn read_slot(reader: &mut Reader<'_>, names: &Names) -> Result<Author, Refusal> {
     let at = reader.at();
     let slot = reader.u32()?;
     let writer = slot >> 1;
@@ -85,26 +107,136 @@ pub(super) fn read_slot(reader: &mut Reader<'_>, names: Names) -> Result<Author,
 /// index past them (`Named(n)`, docs/spec/fields/ids.yaml, Named); a chunk's, an index's or a
 /// map's by index alone, past one place, as a call of one place spells an index.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Names {
+enum Spelled {
     Named(u32),
     Indexed,
 }
 
+/// The spelling of the bytes being written or read: how a slot names its writers, and the ties
+/// spelled so far (docs/spec/sync/peers.yaml, Indexed). A place spells its writer's tie once, as
+/// `u64be(tie)` after its slot, at the first place of that slot in the bytes; a row's own
+/// writer's places, those that carry the tie `own`, are spelled as name place 0 and spell none,
+/// for every reader of a row knows its writer. A tie is never read from a row's author for its
+/// own places.
+#[derive(Debug)]
+pub struct Names {
+    spelled: Spelled,
+    own: Option<Tie>,
+    /// Whether a place of the tie `own` under any name is spelled as place 0: a push's, whose
+    /// reader reads place 0 as the pusher's index; a frame's keeps an index as an index, for a
+    /// member reads its place 0 as the author's session place.
+    renames: bool,
+    ties: FxHashMap<u32, Tie>,
+    weighed: bool,
+}
+
 impl Names {
+    /// A chunk's, an index's or a map's: every writer by index, every tie spelled.
+    #[must_use]
+    pub fn indexed() -> Self {
+        Self {
+            spelled: Spelled::Indexed,
+            own: None,
+            renames: true,
+            ties: FxHashMap::default(),
+            weighed: false,
+        }
+    }
+
+    /// A record's, against a call's table of `places` names, its writer's tie `own`: none where
+    /// a device keeps it in its own store, which spells every tie.
+    #[must_use]
+    pub fn named(places: u32, own: Option<Tie>) -> Self {
+        Self {
+            spelled: Spelled::Named(places),
+            own,
+            renames: true,
+            ties: FxHashMap::default(),
+            weighed: false,
+        }
+    }
+
+    /// A session frame's, against a table of `places` names, its author's tie `own`: its places
+    /// named place 0 spell no tie, and an index stays an index.
+    #[must_use]
+    pub fn framed(places: u32, own: Tie) -> Self {
+        Self {
+            renames: false,
+            ..Self::named(places, Some(own))
+        }
+    }
+
+    /// A device store's: its own writer by name place 0 until the field indexes it, every tie
+    /// spelled (docs/spec/mutations/scheduler.yaml, Unreplicated).
+    #[must_use]
+    pub fn stored() -> Self {
+        Self {
+            spelled: Spelled::Named(1),
+            own: None,
+            renames: true,
+            ties: FxHashMap::default(),
+            weighed: false,
+        }
+    }
+
+    /// A segment's weight: a chunk's spelling with no tie counted, which its chunk spells once.
+    pub(super) fn weighed() -> Self {
+        Self {
+            weighed: true,
+            ..Self::indexed()
+        }
+    }
+
     /// The places a name may take.
-    const fn names(self) -> u32 {
-        match self {
-            Self::Named(places) => places,
-            Self::Indexed => 0,
+    const fn names(&self) -> u32 {
+        match self.spelled {
+            Spelled::Named(places) => places,
+            Spelled::Indexed => 0,
         }
     }
 
     /// What an index is spelled past.
-    const fn past(self) -> u32 {
-        match self {
-            Self::Named(places) => places,
-            Self::Indexed => 1,
+    const fn past(&self) -> u32 {
+        match self.spelled {
+            Spelled::Named(places) => places,
+            Spelled::Indexed => 1,
         }
+    }
+
+    /// Whether `writer`'s places are its row's own, which spell no tie.
+    fn own(&self, writer: u32) -> Option<Tie> {
+        self.own.filter(|_| writer == 0 && self.names() > 0)
+    }
+
+    fn tie(&mut self, out: &mut Bytes, writer: u32, tie: Tie) -> Result<(), crate::Error> {
+        if self.weighed {
+            return Ok(());
+        }
+        let held = match self.own(writer) {
+            Some(own) => Some(own),
+            None => self.ties.get(&writer).copied(),
+        };
+        match held {
+            Some(held) if held == tie => Ok(()),
+            Some(_) => Err(crate::Error::mismatch("one writer's places under two ties")),
+            None => {
+                self.ties.insert(writer, tie);
+                out.raw(&tie.to_be_bytes());
+                Ok(())
+            }
+        }
+    }
+
+    fn read_tie(&mut self, reader: &mut Reader<'_>, writer: u32) -> Result<Tie, Refusal> {
+        if let Some(own) = self.own(writer) {
+            return Ok(own);
+        }
+        if let Some(tie) = self.ties.get(&writer) {
+            return Ok(*tie);
+        }
+        let tie = u64::from_be_bytes(reader.array()?);
+        self.ties.insert(writer, tie);
+        Ok(tie)
     }
 }
 
@@ -117,16 +249,29 @@ fn unspelled(place: u32) -> crate::Error {
     ))
 }
 
-fn read_element(reader: &mut Reader<'_>, index: usize, names: Names) -> Result<El, Refusal> {
+fn read_element(reader: &mut Reader<'_>, index: usize, names: &mut Names) -> Result<El, Refusal> {
     if index == 0 {
-        return Ok(El::Inc(reader.u32()?));
+        return Ok(El::inc(reader.u32()?));
     }
     if index % 2 == 1 {
-        return Ok(El::Off(reader.i64()?));
+        return Ok(El::off(reader.i64()?));
     }
+    let at = reader.at();
     match reader.u32()? {
-        0 => Ok(El::Escape(reader.u32()?)),
-        place => Ok(El::At(place - 1, read_slot(reader, names)?)),
+        0 => Ok(El::escape(reader.u32()?)),
+        place if place > POSITIONS => Err(reader.refusal_at(at, "a position below 2^28")),
+        place => {
+            let slot = reader.at();
+            let author = read_slot(reader, names)?;
+            let writer = match author.who {
+                Who::Named(place) => place,
+                Who::Index(index) => index
+                    .checked_add(names.past())
+                    .ok_or_else(|| reader.refusal_at(slot, "a writer's slot"))?,
+            };
+            let tie = names.read_tie(reader, writer)?;
+            Ok(El::at(place - 1, author, tie))
+        }
     }
 }
 
@@ -136,7 +281,7 @@ pub(super) fn run(
     run: &[El],
     prev: Option<&[El]>,
     from: usize,
-    names: Names,
+    names: &mut Names,
 ) -> Result<bool, crate::Error> {
     let tail = run.get(from..).unwrap_or_default();
     let before = prev.and_then(|prev| prev.get(from..)).unwrap_or_default();
@@ -153,7 +298,7 @@ pub(super) fn read_run(
     reader: &mut Reader<'_>,
     prev: Option<&Run>,
     head: &[El],
-    names: Names,
+    names: &mut Names,
 ) -> Result<(Run, bool), Refusal> {
     let at = reader.at();
     // An element count, not bytes: a run sharing its whole prefix spells none of it.
@@ -182,7 +327,7 @@ pub(super) fn read_run(
 
 /// A chunk's or a map's segments, its incarnation not spelled.
 pub fn segments(out: &mut Bytes, segs: &[Seg]) -> Result<(), crate::Error> {
-    segments_as(out, segs.len(), segs.iter(), Names::Indexed)
+    segments_as(out, segs.len(), segs.iter(), &mut Names::indexed())
 }
 
 /// `count` segments in order.
@@ -190,7 +335,7 @@ fn segments_as<'a>(
     out: &mut Bytes,
     count: usize,
     segs: impl Iterator<Item = &'a Seg>,
-    names: Names,
+    names: &mut Names,
 ) -> Result<(), crate::Error> {
     out.count(count);
     let mut prev: Option<&Seg> = None;
@@ -208,12 +353,16 @@ fn segments_as<'a>(
 
 /// Segments [`segments`] wrote, their text empty.
 pub fn read_segments(reader: &mut Reader<'_>, inc: Inc) -> Result<Vec<Seg>, Refusal> {
-    read_segments_as(reader, inc, Names::Indexed)
+    read_segments_as(reader, inc, &mut Names::indexed())
 }
 
-fn read_segments_as(reader: &mut Reader<'_>, inc: Inc, names: Names) -> Result<Vec<Seg>, Refusal> {
+fn read_segments_as(
+    reader: &mut Reader<'_>,
+    inc: Inc,
+    names: &mut Names,
+) -> Result<Vec<Seg>, Refusal> {
     let n = reader.count()?;
-    let head = [El::Inc(inc)];
+    let head = [El::inc(inc)];
     let mut segs: Vec<Seg> = Vec::with_capacity(n);
     for _ in 0..n {
         let prev = segs.last();
@@ -235,7 +384,7 @@ fn read_segments_as(reader: &mut Reader<'_>, inc: Inc, names: Names) -> Result<V
     Ok(segs)
 }
 
-pub fn spans(out: &mut Bytes, spans: &[Span], names: Names) -> Result<(), crate::Error> {
+pub fn spans(out: &mut Bytes, spans: &[Span], names: &mut Names) -> Result<(), crate::Error> {
     out.count(spans.len());
     let mut prev: Option<&Span> = None;
     for span in spans {
@@ -247,7 +396,7 @@ pub fn spans(out: &mut Bytes, spans: &[Span], names: Names) -> Result<(), crate:
     Ok(())
 }
 
-pub fn read_spans(reader: &mut Reader<'_>, names: Names) -> Result<Vec<Span>, Refusal> {
+pub fn read_spans(reader: &mut Reader<'_>, names: &mut Names) -> Result<Vec<Span>, Refusal> {
     let n = reader.count()?;
     let mut spans: Vec<Span> = Vec::with_capacity(n);
     for _ in 0..n {
@@ -491,10 +640,10 @@ impl Chunk {
 
     /// Its bytes; a mark section that names a char it does not hold is refused.
     pub fn write(&self, out: &mut Bytes) -> Result<(), crate::Error> {
-        self.write_spelled(out, Names::Indexed)
+        self.write_spelled(out, &mut Names::indexed())
     }
 
-    fn write_spelled(&self, out: &mut Bytes, names: Names) -> Result<(), crate::Error> {
+    fn write_spelled(&self, out: &mut Bytes, names: &mut Names) -> Result<(), crate::Error> {
         segments_as(out, self.text.segs.len(), self.text.segs.iter(), names)?;
         if let Some(items) = &self.items {
             return items.write(out);
@@ -526,14 +675,14 @@ impl Chunk {
     /// spelled as [`Self::encode`] spells it (docs/spec/mutations/scheduler.yaml, Unreplicated).
     pub fn store(&self) -> Result<Vec<u8>, crate::Error> {
         let mut out = Bytes::new();
-        self.write_spelled(&mut out, Names::Named(1))?;
+        self.write_spelled(&mut out, &mut Names::stored())?;
         Ok(out.finish())
     }
 
     /// A chunk [`Self::store`] wrote, of incarnation `inc`.
     pub fn stored(bytes: &[u8], inc: Inc) -> Result<Self, Refusal> {
         let mut reader = Reader::new(bytes);
-        let chunk = Self::read_spelled(&mut reader, inc, Names::Named(1))?;
+        let chunk = Self::read_spelled(&mut reader, inc, &mut Names::stored())?;
         reader.finish()?;
         Ok(chunk)
     }
@@ -541,10 +690,10 @@ impl Chunk {
     /// A chunk [`Self::write`] wrote, of incarnation `inc`; it reads alone, and what follows it
     /// is the caller's.
     pub fn read(reader: &mut Reader<'_>, inc: Inc) -> Result<Self, Refusal> {
-        Self::read_spelled(reader, inc, Names::Indexed)
+        Self::read_spelled(reader, inc, &mut Names::indexed())
     }
 
-    fn read_spelled(reader: &mut Reader<'_>, inc: Inc, names: Names) -> Result<Self, Refusal> {
+    fn read_spelled(reader: &mut Reader<'_>, inc: Inc, names: &mut Names) -> Result<Self, Refusal> {
         let mut segs = read_segments_as(reader, inc, names)?;
         let chars: usize = segs.iter().map(|seg| seg.len).sum();
         let ahead = Text::new(read_segments_as(reader, inc, names)?);
@@ -628,7 +777,7 @@ impl Weighed for Seg {
             &self.run,
             prev.map(|prev| &*prev.run),
             1,
-            Names::Indexed,
+            &mut Names::weighed(),
         )
         .map_or_default(|same| {
             match prev.filter(|_| same) {

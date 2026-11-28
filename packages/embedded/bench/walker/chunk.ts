@@ -26,6 +26,7 @@ import { type Counter, Mint } from "../../src/sequence/chunk/mint";
 import { Answer, type Op, Row } from "../../src/sequence/chunk/op";
 import { type Entry, Router } from "../../src/sequence/chunk/router";
 import { Writers } from "../../src/sequence/chunk/writers";
+import { Tie } from "../../src/sequence/chunk/tie";
 import { Scalars, Seg, type Span, Text } from "../../src/sequence/chunk/text";
 import { Aheads } from "./chunkahead";
 import { Keyed } from "./chunkkeyed";
@@ -62,6 +63,9 @@ const charId = (c: string): number => {
 };
 
 export const writer = (index: number): Writer => Writer.replica(`chunk writer ${index}`);
+
+/** The tie of the writer a check mints under where it names no device of its own. */
+export const TIE = new Tie(0x5eed7e1e, 1);
 
 const runKey = (run: Run): string =>
   run
@@ -438,7 +442,15 @@ class Dev {
       text += idChar(world.nextId);
       world.nextId += 1;
     }
-    const made = Mint.run(keyOf(left), keyOf(right), len, this.author, this.chars, this.router);
+    const made = Mint.run(
+      keyOf(left),
+      keyOf(right),
+      len,
+      this.author,
+      this.writer.tie,
+      this.chars,
+      this.router,
+    );
     this.pending.push({
       id: world.nextRec++,
       writer: this.writer,
@@ -583,7 +595,15 @@ class Dev {
         const len = Scalars.count(text);
         const left = at > 0 ? fresh.text.at(at - 1) : undefined;
         const right = fresh.text.at(at);
-        const made = Mint.run(keyOf(left), keyOf(right), len, this.author, this.chars, this.router);
+        const made = Mint.run(
+          keyOf(left),
+          keyOf(right),
+          len,
+          this.author,
+          this.writer.tie,
+          this.chars,
+          this.router,
+        );
         fresh.place(this.router, Seg.of(made.run, made.off, text));
         let k = 0;
         for (const seg of ins)
@@ -924,7 +944,8 @@ const typed = (r: Random, router: Router): Text => {
     const pos = r.below(n + 1);
     const len = 1 + r.below(3);
     const left = pos > 0 ? text.at(pos - 1) : undefined;
-    const made = Mint.run(keyOf(left), keyOf(text.at(pos)), len, author, counter, router);
+    const tie = new Tie(TIE.hi, (TIE.lo ^ who) >>> 0);
+    const made = Mint.run(keyOf(left), keyOf(text.at(pos)), len, author, tie, counter, router);
     let letters = "";
     for (let at = 0; at < len; at++) letters += String.fromCharCode(97 + ((pos + at) % 26));
     text.place(router, Seg.of(made.run, made.off, letters));
@@ -997,6 +1018,7 @@ const codecLine = (seed: number): Record<string, unknown> => {
     keyOf(text.at(at)),
     len,
     Author.device(OWN),
+    TIE,
     { next: 1 },
     router,
   );
@@ -1011,8 +1033,8 @@ const codecLine = (seed: number): Record<string, unknown> => {
       spans: inserted,
     },
   ];
-  const row = new Row(ops).encode(Row.OWN);
-  if (!same(new Row(Row.decode(row, Row.OWN).ops).encode(Row.OWN), row))
+  const row = new Row(ops).encode(Row.OWN, TIE);
+  if (!same(new Row(Row.decode(row, Row.OWN, TIE).ops).encode(Row.OWN, TIE), row))
     throw new EmbeddedInvariantError(`seed ${seed}: a row read back apart`);
   const entries: Entry[] = [
     { inc: 1, version: seed, chars: text.chars },
@@ -1024,8 +1046,8 @@ const codecLine = (seed: number): Record<string, unknown> => {
       { counter: -seed, ops: [] },
     ],
     entries,
-  ).encode();
-  if (!same(Answer.decode(answer).encode(), answer))
+  ).encode(TIE);
+  if (!same(Answer.decode(answer, TIE).encode(TIE), answer))
     throw new EmbeddedInvariantError(`seed ${seed}: an answer read back apart`);
   return {
     codec: seed,

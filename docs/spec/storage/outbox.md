@@ -523,4 +523,7 @@ by mutation id.
 Not carried: device-only mutations, collaborative values (a replay's run decides what it writes,
 Decided, and a refusal keeps its plain values, Rejected), read state, and files a run stored (the
 replay stores its own, so an uploaded file is kept twice: files/storage.yaml, Replayed); from a store
-this build cannot read, nothing but the calls (Kept).
+this build cannot read, nothing but the calls (Kept). A collaborative field's keyed rows ride in its
+queued push and its held store, not here, so a change to how a key orders or spells its places
+(the writer's tie, docs/spec/sync/peers.yaml, Indexed) rotates the wire and the store and leaves
+every format of this file as it is.

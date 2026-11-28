@@ -32,7 +32,8 @@ import type { Value } from "convex/values";
 
 import { Reader } from "../../lib/reader";
 import { Writer as Bytes } from "../../lib/writer";
-import { INDEXED, type Names, Spelling } from "./codec";
+import { Spelling } from "./codec";
+import { indexed, type Names } from "./names";
 import { Directory, type Edge, type Shelf as Chunked } from "./directory";
 import { Author, type Inc, type Run } from "./key";
 import { Rank } from "./rank";
@@ -125,11 +126,11 @@ export class Node {
 
   write(out: Bytes): void {
     out.bool(this.parent !== undefined);
-    this.parent?.write(out, INDEXED);
+    this.parent?.write(out, indexed());
   }
 
   static read(this: void, reader: Reader): Node {
-    return new Node(reader.bool() ? ItemId.read(reader, INDEXED) : undefined);
+    return new Node(reader.bool() ? ItemId.read(reader, indexed()) : undefined);
   }
 }
 
@@ -278,38 +279,47 @@ export class Ids {
     out.bool(this.entries[0]?.node !== undefined);
     out.count(this.entries.length);
     let prev: Placed | undefined;
+    const placed = indexed();
     for (const entry of this.entries) {
-      Ids.place(out, entry, prev);
+      Ids.place(out, entry, prev, placed);
       prev = entry;
     }
     out.count(this.kept.length);
+    const moved = indexed();
     for (const kept of this.kept) {
-      kept.id.write(out, INDEXED);
+      kept.id.write(out, indexed());
       const then = kept.after;
       if (then.kind === "drop") out.u32(0);
       if (then.kind === "move") {
         out.u32(then.parent.kind === "list" ? 1 : 2);
-        Spelling.run(out, then.run, undefined, 0, INDEXED);
+        Spelling.run(out, then.run, undefined, 0, moved);
         out.i64(then.off);
         if (then.parent.kind !== "list") {
           out.bool(then.parent.kind === "under");
-          if (then.parent.kind === "under") then.parent.id.write(out, INDEXED);
+          if (then.parent.kind === "under") then.parent.id.write(out, indexed());
         }
       }
       Ids.#floor(out, kept.rank);
     }
     out.count(this.sets.length);
     for (const set of this.sets) {
-      set.id.write(out, INDEXED);
+      set.id.write(out, indexed());
       out.str(set.key);
       set.rank.write(out);
     }
   }
 
-  /** One entry spelled against the one before it in its index chunk. */
-  static place(this: void, out: Bytes, entry: Placed, prev: Placed | undefined): void {
-    entry.id.write(out, INDEXED);
-    Spelling.run(out, entry.run, prev?.run, 0, INDEXED);
+  /** One entry spelled against the one before it in its index chunk, each tie once through
+   * `names`. */
+  static place(
+    this: void,
+    out: Bytes,
+    entry: Placed,
+    prev: Placed | undefined,
+    names: Names,
+  ): void {
+    entry.id.write(out, names);
+    Spelling.run(out, entry.run, prev?.run, 0, names);
     out.i64(entry.off);
     entry.node?.write(out);
     Ids.#floor(out, entry.floor);
@@ -345,9 +355,10 @@ export class Ids {
     const tree = reader.bool();
     const n = reader.count();
     const entries: Placed[] = [];
+    const placed = indexed();
     for (let at = 0; at < n; at++) {
-      const id = ItemId.read(reader, INDEXED);
-      const [run] = Spelling.readRun(reader, entries[entries.length - 1]?.run, [], INDEXED);
+      const id = ItemId.read(reader, placed);
+      const [run] = Spelling.readRun(reader, entries[entries.length - 1]?.run, [], placed);
       const off = reader.i64();
       const node = tree ? Node.read(reader) : undefined;
       const floor = Ids.#floored(reader);
@@ -355,8 +366,9 @@ export class Ids {
     }
     const held = reader.count();
     const kept: Kept[] = [];
+    const moved = indexed();
     for (let at = 0; at < held; at++) {
-      const id = ItemId.read(reader, INDEXED);
+      const id = ItemId.read(reader, indexed());
       const tag = reader.tag(3);
       if (tag === 0) {
         const rank = Ids.#floored(reader);
@@ -367,13 +379,13 @@ export class Ids {
         );
         continue;
       }
-      const [run] = Spelling.readRun(reader, undefined, [], INDEXED);
+      const [run] = Spelling.readRun(reader, undefined, [], moved);
       const off = reader.i64();
       const parent: Hung =
         tag !== 2
           ? { kind: "list" }
           : reader.bool()
-            ? { kind: "under", id: ItemId.read(reader, INDEXED) }
+            ? { kind: "under", id: ItemId.read(reader, indexed()) }
             : { kind: "root" };
       const rank = Ids.#floored(reader);
       const after: Then = { kind: "move", run, off, parent };
@@ -382,7 +394,7 @@ export class Ids {
     const assigned = reader.count();
     const sets: Assigned[] = [];
     for (let at = 0; at < assigned; at++) {
-      const id = ItemId.read(reader, INDEXED);
+      const id = ItemId.read(reader, indexed());
       const key = reader.str();
       sets.push({ id, key, rank: Rank.read(reader) });
     }
@@ -399,8 +411,8 @@ export class Ids {
 
 const names: Edge<ItemId, ItemId> = {
   order: (first, id) => first.order(id),
-  write: (out, first) => first.write(out, INDEXED),
-  read: (reader) => ItemId.read(reader, INDEXED),
+  write: (out, first) => first.write(out, indexed()),
+  read: (reader) => ItemId.read(reader, indexed()),
 };
 
 export type Shelf = Chunked<ItemId>;

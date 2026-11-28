@@ -6,6 +6,7 @@
  */
 import { Hasher, Hex } from "../lib/digest";
 import { Domain } from "../lib/domain";
+import { Tie } from "./chunk/tie";
 import type {
   Counter,
   Deployed,
@@ -27,9 +28,17 @@ for (let at = 0; at < URL.length; at++) DIGITS[URL.charCodeAt(at)] = at;
 
 export class Writer {
   readonly hex: string;
+  #tie: Tie | undefined;
 
   constructor(readonly bytes: Uint8Array) {
     this.hex = Hex.encode(bytes);
+  }
+
+  /** Its tie, which every place it mints carries, one value however often it is read
+   * (`chunk/tie.ts`). */
+  get tie(): Tie {
+    this.#tie ??= Tie.decode(this.bytes, 1);
+    return this.#tie;
   }
 
   /**

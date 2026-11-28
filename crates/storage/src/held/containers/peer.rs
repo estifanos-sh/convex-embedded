@@ -162,7 +162,7 @@ impl Containers {
     pub fn framed(&self, counter: i64, me: u32) -> Result<Option<Vec<u8>>, StorageError> {
         self.records
             .get(&counter)
-            .map(|record| session::written(&record.edits, me))
+            .map(|record| session::written(&record.edits, me, Some(self.tie)))
             .transpose()
     }
 

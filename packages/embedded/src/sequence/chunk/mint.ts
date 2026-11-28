@@ -10,6 +10,7 @@
 import { EmbeddedInvariantError } from "../../lib/error";
 import { type Author, type El, Element, Key, type Run, Runs } from "./key";
 import type { Router } from "./router";
+import type { Tie } from "./tie";
 
 /** The offset a mint with no left neighbour hangs its run under, before every char of its
  * incarnation. */
@@ -27,17 +28,6 @@ export interface Counter {
   next: number;
 }
 
-const raw = (a: readonly El[], b: readonly El[]): number => {
-  for (let index = 0; index < Math.min(a.length, b.length); index++) {
-    const x = a[index];
-    const y = b[index];
-    if (x === undefined || y === undefined) break;
-    const order = Element.order(x, y);
-    if (order !== 0) return order;
-  }
-  return a.length - b.length;
-};
-
 const elements = (key: Key, from: number, to: number): El[] => {
   const out: El[] = [];
   for (let index = from; index < to; index++) {
@@ -54,16 +44,22 @@ export class Mint {
   }
 
   /** A position strictly between `lo` and `hi`, near alternating ends, jittered by its author. */
-  static #dense(lo: number, hi: number, level: number, author: Author): number {
+  static #dense(lo: number, hi: number, level: number, tie: Tie): number {
     const mixed =
-      (Math.imul(author.seed, 0x9e3779b1) + Math.imul((level + 1) >>> 0, 0x85ebca6b)) >>> 0;
+      (Math.imul(tie.seed, 0x9e3779b1) + Math.imul((level + 1) >>> 0, 0x85ebca6b)) >>> 0;
     const jitter = mixed % Math.min(BOUNDARY, hi - lo - 1);
     return level % 2 === 0 ? lo + 1 + jitter : hi - 1 - jitter;
   }
 
   /** A run strictly between two char keys: the shallowest level with room, else under the left
    * key. */
-  static #between(router: Router, left: Key, right: Key | undefined, author: Author): Run {
+  static #between(
+    router: Router,
+    left: Key,
+    right: Key | undefined,
+    author: Author,
+    tie: Tie,
+  ): Run {
     const prefix = elements(left, 0, 2);
     let bounded = right !== undefined;
     if (right !== undefined) {
@@ -77,26 +73,27 @@ export class Mint {
       const lo = Element.position(l) ?? -1;
       const hi = Element.position(r) ?? Mint.#max(level);
       if (hi - lo >= 2) {
-        prefix.push({ kind: "at", position: Mint.#dense(lo, hi, level, author), author });
+        prefix.push({ kind: "at", position: Mint.#dense(lo, hi, level, tie), author, tie });
         return prefix;
       }
       const down: El[] =
         l === undefined ? [{ kind: "escape", inc: 0 }, Element.off(0)] : elements(left, at, at + 2);
       if (bounded && right !== undefined && r !== undefined) {
-        if (raw(down, elements(right, at, at + 2)) < 0) bounded = false;
+        if (Element.raw(down, elements(right, at, at + 2)) < 0) bounded = false;
       }
       prefix.push(...down);
     }
   }
 
   /** Mints `len` chars between the chars `left` and `right` its minter sees under `author`'s
-   * `counter`, which advances by `len`. */
+   * `counter`, which advances by `len`, its writer's tie `tie`. */
   static run(
     this: void,
     left: Key | undefined,
     right: Key | undefined,
     len: number,
     author: Author,
+    tie: Tie,
     counter: Counter,
     router: Router,
   ): Minted {
@@ -104,12 +101,12 @@ export class Mint {
     counter.next += len;
     if (left !== undefined) {
       const fits = right === undefined || router.cmp(Key.char(left.run, n), right) < 0;
-      if (fits && Mint.#same(Runs.author(left.run), author)) return { run: left.run, off: n };
+      if (fits && Mint.#same(left.run, author, tie)) return { run: left.run, off: n };
     }
     const first = -(n + len - 1);
     if (right !== undefined) {
       const fits = left === undefined || router.cmp(left, Key.char(right.run, first)) < 0;
-      if (fits && Mint.#same(Runs.author(right.run), author)) return { run: right.run, off: first };
+      if (fits && Mint.#same(right.run, author, tie)) return { run: right.run, off: first };
     }
     let from = left;
     if (from === undefined) {
@@ -118,10 +115,11 @@ export class Mint {
         throw new EmbeddedInvariantError("sequence: a mint into a router with no incarnation");
       from = Key.char([Element.inc(inc)], MIN);
     }
-    return { run: Mint.#between(router, from, right, author), off: n };
+    return { run: Mint.#between(router, from, right, author, tie), off: n };
   }
 
-  static #same(a: Author | undefined, b: Author): boolean {
-    return a !== undefined && a.order(b) === 0;
+  static #same(run: Run, author: Author, tie: Tie): boolean {
+    const own = Runs.author(run);
+    return own !== undefined && own.order(author) === 0 && Runs.tie(run)?.equal(tie) === true;
   }
 }

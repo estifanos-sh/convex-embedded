@@ -97,7 +97,7 @@ impl Tree {
         let ids: Vec<usize> = (0..n).collect();
         for (at, group) in ids.chunks(per.max(1)).enumerate() {
             let inc = u32::try_from(at + 1).unwrap_or(u32::MAX);
-            let run: Run = Rc::from([El::Inc(inc)].as_slice());
+            let run: Run = Rc::from([El::inc(inc)].as_slice());
             for (off, node) in group.iter().enumerate() {
                 entries.push(Placed {
                     id: id(*node),
@@ -615,11 +615,11 @@ impl World {
             let bytes = Row {
                 ops: rec.ops.clone(),
             }
-            .encode(Row::OWN)
+            .encode(Row::OWN, Some(rec.writer.tie()))
             .map_err(fault)?;
-            if Row::decode(&bytes, Row::OWN)
+            if Row::decode(&bytes, Row::OWN, Some(rec.writer.tie()))
                 .map_err(|error| error.to_string())?
-                .encode(Row::OWN)
+                .encode(Row::OWN, Some(rec.writer.tie()))
                 .map_err(fault)?
                 != bytes
             {
@@ -866,7 +866,7 @@ impl Dev {
             }
         }
         world.writes += 1;
-        let author = Author::device(Who::Index(self.own));
+        let author = (Author::device(Who::Index(self.own)), self.writer.tie());
         let ops = match tree::diff(
             &standing,
             &tree::placed(&standing),
@@ -1271,7 +1271,7 @@ pub(super) fn cost(nodes: usize, writers: usize) -> Out<serde_json::Value> {
                 object.insert("a", Value::Float64(1.5));
             }
             world.writes += 1;
-            let author = Author::device(Who::Index(d.own));
+            let author = (Author::device(Who::Index(d.own)), d.writer.tie());
             let ops = match tree::diff(
                 &standing,
                 &tree::placed(&standing),

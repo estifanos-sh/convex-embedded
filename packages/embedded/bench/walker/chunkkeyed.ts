@@ -26,7 +26,7 @@ import { Slots } from "../../src/sequence/chunk/slots";
 import { Key } from "../../src/sequence/key";
 import type { Kind } from "../../src/sequence/schema";
 import { EmbeddedInvariantError } from "../../src/lib/error";
-import { Random } from "./chunk";
+import { Random, TIE } from "./chunk";
 import { fnv, hex } from "./chunklists";
 
 type Root = "object" | "count" | "set" | "cell";
@@ -447,7 +447,12 @@ const run = (config: Config, seed: number): Run => {
       const [view, slots] = heads[heads.length - 1 - lag] ?? [null, []];
       const [value, meant] = new Author(random, fresh).write(config.root, view);
       const row = new Row(new Keyeds(container.kind).diff(slots, value));
-      if (!same(Row.decode(row.encode(Row.OWN), Row.OWN).encode(Row.OWN), row.encode(Row.OWN)))
+      if (
+        !same(
+          Row.decode(row.encode(Row.OWN, TIE), Row.OWN, TIE).encode(Row.OWN, TIE),
+          row.encode(Row.OWN, TIE),
+        )
+      )
         return {
           records,
           increments: expected.increments,

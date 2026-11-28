@@ -132,7 +132,9 @@ def ren (src dst : Nat) (k : Key) : Key := (k.1, if k.2.1 = src then dst else k.
 /-- What Indexed's landing order leaves the member holding when it names `src` as `dst`: every
 other author is below `dst` (indexed before it) or above `src` (unindexed, a member of higher
 place or the own unindexed writer), and where `dst`'s landed chars and `src`'s pending ones share
-a position they are one run, the landed first. -/
+a position they are one run, the landed first. That last clause fails on a prepend: text typed
+before the writer's own char takes a negative offset (`chunk/mint.rs`), below its landed ones,
+which is why the tie-keyed order reads the name last. -/
 def Landed (src dst : Nat) (s : List Key) : Prop :=
   dst < src ∧
   (∀ a ∈ s, a.2.1 ≠ src → a.2.1 ≠ dst → a.2.1 < dst ∨ src < a.2.1) ∧
@@ -191,13 +193,15 @@ theorem own_run :
       fold lt ([(5, 100, 3)].map (ren 100 2)) ([(5, 2, 0), (5, 2, 1)].map (ren 100 2)) := by
   decide
 
-/-! ## A tie the naming cannot move
+/-! ## A tie the naming cannot move (`docs/spec/sync/peers.yaml, Indexed`)
 
 A place breaks a position tie by its writer's tie, bytes of the writer's own 17 (a digest, the
-same on every device and the deployment, fixed when the writer is made), then by its minter, and
-only then by the name the key holds it under. A naming changes the name alone, so it reaches the
-order only where two keys tie at a position, a tie and a minter: one writer, under its index and
-its unindexed name. -/
+same on every device and the deployment, fixed when the writer is made), then by its minter and
+its offset, and only then by the name the key holds it under. A naming changes the name alone, so
+it reaches the order only where two keys are equal in all of position, tie, minter and offset: one
+char held under two names, which a fold never holds. The model is one level, but a real key is
+`inc (off place)*`; reading the name only once the whole name-free key is equal is the premise
+that covers every level. -/
 
 /-- A key of the tie-keyed format: position, tie, minter, the name its writer is held under,
 offset. -/
@@ -211,19 +215,50 @@ deriving DecidableEq, Repr
 
 namespace Tied
 
-def lt (a b : Tied) : Bool :=
+/-- Name `src` put as `dst`. -/
+def ren (src dst : Nat) (k : Tied) : Tied := { k with who := if k.who = src then dst else k.who }
+
+/-! ### The name before the offset
+
+The order this format first read: position, tie, minter, name, offset. It is kept only as the
+reason the name is read last. -/
+
+def whoFirst (a b : Tied) : Bool :=
   a.pos < b.pos || (a.pos == b.pos && (a.tie < b.tie || (a.tie == b.tie &&
     (a.minter < b.minter || (a.minter == b.minter &&
       (a.who < b.who || (a.who == b.who && a.off < b.off)))))))
 
-/-- Name `src` put as `dst`. -/
-def ren (src dst : Nat) (k : Tied) : Tied := { k with who := if k.who = src then dst else k.who }
+/-- A pending prepend to the writer's own landed run: text typed before the writer's own char
+takes a negative offset (`chunk/mint.rs`, `-(n + len - 1)`; shifted into `Nat` here), below the
+landed ones. Read before the offset, the name puts it after them until the naming, and the rename
+in place is not the fold again. -/
+theorem prepend_breaks :
+    (fold whoFirst [⟨5, 9, 0, 100, 1⟩] [⟨5, 9, 0, 2, 5⟩, ⟨5, 9, 0, 2, 6⟩]).map (ren 100 2) ≠
+      fold whoFirst ([⟨5, 9, 0, 100, 1⟩].map (ren 100 2))
+        ([⟨5, 9, 0, 2, 5⟩, ⟨5, 9, 0, 2, 6⟩].map (ren 100 2)) := by
+  decide
 
-/-- The order of two keys at different positions, ties or minters reads neither name: two
-devices holding the writers under any names order them alike, whichever names each has
-learned and in whatever order it learned them. -/
+/-- A device's run and the deployment's of one writer at one position (minter 0 and 1): what the
+first order had right, the minter before the name, so naming the device's pending run does not
+carry it past the deployment's. -/
+theorem minter_first :
+    (fold whoFirst [⟨5, 9, 0, 100, 4⟩] [⟨5, 9, 0, 2, 0⟩, ⟨5, 9, 1, 2, 1⟩]).map (ren 100 2) =
+      fold whoFirst ([⟨5, 9, 0, 100, 4⟩].map (ren 100 2))
+        ([⟨5, 9, 0, 2, 0⟩, ⟨5, 9, 1, 2, 1⟩].map (ren 100 2)) := by
+  decide
+
+/-! ### The name last -/
+
+def lt (a b : Tied) : Bool :=
+  a.pos < b.pos || (a.pos == b.pos && (a.tie < b.tie || (a.tie == b.tie &&
+    (a.minter < b.minter || (a.minter == b.minter &&
+      (a.off < b.off || (a.off == b.off && a.who < b.who)))))))
+
+/-- docs/spec/sync/peers.yaml, Indexed: the order of two keys at different positions, ties,
+minters or offsets reads neither name: two devices holding the writers under any names order them
+alike, whichever names each has learned and in whatever order it learned them. -/
 theorem who_free (a b : Tied) (x y : Nat)
-    (h : a.pos ≠ b.pos ∨ a.tie ≠ b.tie ∨ a.minter ≠ b.minter) :
+    (h : a.pos ≠ b.pos ∨ a.tie ≠ b.tie ∨ a.minter ≠ b.minter ∨ a.off ≠ b.off) :
     lt a b = lt { a with who := x } { b with who := y } := by
   obtain ⟨p, t, m, w, o⟩ := a
   obtain ⟨q, u, n, v, r⟩ := b
@@ -233,29 +268,21 @@ theorem who_free (a b : Tied) (x y : Nat)
   simp only [Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq]
   omega
 
-/-- What a member holds when it names `src` as `dst`: an unindexed name past every index, one
-writer to a tie (two names at one tie are the renamed writer's two), and that writer's landed
-chars before its pending ones where they share a place, its counter being one. Nothing about any
-other writer's name: `Landed`'s clause on them is gone. -/
-def One (src dst : Nat) (s : List Tied) : Prop :=
-  dst < src ∧
-  (∀ a ∈ s, ∀ b ∈ s, a.tie = b.tie → a.who ≠ b.who →
-    (a.who = src ∨ a.who = dst) ∧ (b.who = src ∨ b.who = dst)) ∧
-  ∀ a ∈ s, ∀ b ∈ s, a.who = dst → b.who = src → a.pos = b.pos → a.tie = b.tie →
-    a.minter = b.minter → a.off < b.off
+/-- A char held once: two keys held equal in all but the name hold it under one name. No premise
+on the names' order, nor on which writers share a tie. -/
+def Once (s : List Tied) : Prop :=
+  ∀ a ∈ s, ∀ b ∈ s, a.pos = b.pos → a.tie = b.tie → a.minter = b.minter → a.off = b.off →
+    a.who = b.who
 
-/-- docs/spec/sync/peers.yaml, Indexed: with the tie, every naming keeps the order of every pair
-of keys the member holds, so `rename_fold` holds of every naming in any order. -/
-theorem tied_keeps (src dst : Nat) (s : List Tied) (h : One src dst s) :
+/-- docs/spec/sync/peers.yaml, Indexed: with the name last, every naming keeps the order of every
+pair of keys the member holds, so `rename_fold` holds of every naming in any order. -/
+theorem last_keeps (src dst : Nat) (s : List Tied) (h : Once s) :
     Keeps lt (ren src dst) s := by
-  obtain ⟨lo, one, run⟩ := h
   intro a ha b hb
-  have ab := one _ ha _ hb
-  have ab' := run _ ha _ hb
-  have ba' := run _ hb _ ha
+  have eq := h _ ha _ hb
   obtain ⟨p, t, m, w, o⟩ := a
   obtain ⟨q, u, n, v, r⟩ := b
-  simp only at ab ab' ba'
+  simp only at eq
   simp only [lt, ren]
   apply Bool.eq_iff_iff.mpr
   simp only [Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq]
@@ -263,9 +290,9 @@ theorem tied_keeps (src dst : Nat) (s : List Tied) (h : One src dst s) :
 
 /-- The renamed view is the fold of every record again with its keys renamed: no chunk is put
 back in order, none folds again. -/
-theorem tied_fold (src dst : Nat) (ks v : List Tied) (h : One src dst (ks ++ v)) :
+theorem tied_fold (src dst : Nat) (ks v : List Tied) (h : Once (ks ++ v)) :
     (fold lt ks v).map (ren src dst) = fold lt (ks.map (ren src dst)) (v.map (ren src dst)) :=
-  rename_fold _ ks v (tied_keeps src dst _ h)
+  rename_fold _ ks v (last_keeps src dst _ h)
 
 /-- Two writers' namings commute: a device that learns them in either order holds one view. -/
 theorem ren_comm (s₁ d₁ s₂ d₂ : Nat) (h₁ : s₁ ≠ s₂) (h₂ : d₁ ≠ s₂) (h₃ : d₂ ≠ s₁) (k : Tied) :
@@ -280,6 +307,28 @@ theorem ren_comm (s₁ d₁ s₂ d₂ : Nat) (h₁ : s₁ ≠ s₂) (h₂ : d₁
     · subst b
       simp [h₁, h₂]
     · simp [a, b]
+
+/-- The prepend of `prepend_breaks`, with the name last: the rename in place is the fold again. -/
+theorem prepend_kept :
+    (fold lt [⟨5, 9, 0, 100, 1⟩] [⟨5, 9, 0, 2, 5⟩, ⟨5, 9, 0, 2, 6⟩]).map (ren 100 2) =
+      fold lt ([⟨5, 9, 0, 100, 1⟩].map (ren 100 2))
+        ([⟨5, 9, 0, 2, 5⟩, ⟨5, 9, 0, 2, 6⟩].map (ren 100 2)) := by
+  decide
+
+/-- The runs of `minter_first`, with the name last: the minter still sorts before the name. -/
+theorem minter_last :
+    (fold lt [⟨5, 9, 0, 100, 4⟩] [⟨5, 9, 0, 2, 0⟩, ⟨5, 9, 1, 2, 1⟩]).map (ren 100 2) =
+      fold lt ([⟨5, 9, 0, 100, 4⟩].map (ren 100 2))
+        ([⟨5, 9, 0, 2, 0⟩, ⟨5, 9, 1, 2, 1⟩].map (ren 100 2)) := by
+  decide
+
+/-- One writer under two names, its landed chars indexed 2 and a pending one still named 100 at
+the same place: the naming joins them in one run, in offset order. -/
+theorem own_run_tied :
+    (fold lt [⟨5, 9, 0, 100, 3⟩] [⟨5, 9, 0, 2, 0⟩, ⟨5, 9, 0, 2, 1⟩]).map (ren 100 2) =
+      fold lt ([⟨5, 9, 0, 100, 3⟩].map (ren 100 2))
+        ([⟨5, 9, 0, 2, 0⟩, ⟨5, 9, 0, 2, 1⟩].map (ren 100 2)) := by
+  decide
 
 /-! ### `tie_moves` again, with the tie
 
@@ -299,23 +348,6 @@ theorem tie_holds :
       ((fold lt raced []).map (ren 101 4)).map (ren 102 3) ∧
     ((fold lt raced []).map (ren 102 3)).map (ren 101 4) = [⟨5, 3, 0, 3, 0⟩, ⟨5, 7, 0, 4, 0⟩] ∧
     fold lt (raced.map (ren 101 3 ∘ ren 102 4)) [] = [⟨5, 3, 0, 4, 0⟩, ⟨5, 7, 0, 3, 0⟩] := by
-  decide
-
-/-- One writer under two names, its landed chars indexed 2 and a pending one still named 100 at
-the same place: the naming joins them in one run, in counter order. -/
-theorem own_run_tied :
-    (fold lt [⟨5, 9, 0, 100, 3⟩] [⟨5, 9, 0, 2, 0⟩, ⟨5, 9, 0, 2, 1⟩]).map (ren 100 2) =
-      fold lt ([⟨5, 9, 0, 100, 3⟩].map (ren 100 2))
-        ([⟨5, 9, 0, 2, 0⟩, ⟨5, 9, 0, 2, 1⟩].map (ren 100 2)) := by
-  decide
-
-/-- A device's run and the deployment's of one writer at one position (minter 0 and 1): the
-minter sorts before the name, so naming the device's pending run does not carry it past the
-deployment's, as ordering the name first would. -/
-theorem minter_first :
-    (fold lt [⟨5, 9, 0, 100, 4⟩] [⟨5, 9, 0, 2, 0⟩, ⟨5, 9, 1, 2, 1⟩]).map (ren 100 2) =
-      fold lt ([⟨5, 9, 0, 100, 4⟩].map (ren 100 2))
-        ([⟨5, 9, 0, 2, 0⟩, ⟨5, 9, 1, 2, 1⟩].map (ren 100 2)) := by
   decide
 
 end Tied

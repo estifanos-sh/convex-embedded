@@ -99,13 +99,13 @@ impl ItemId {
         })
     }
 
-    pub fn write(&self, out: &mut Bytes, names: Names) -> Result<(), Error> {
+    pub fn write(&self, out: &mut Bytes, names: &Names) -> Result<(), Error> {
         slot(out, &self.author, names)?;
         out.i64(self.counter);
         Ok(())
     }
 
-    pub(super) fn read(reader: &mut Reader<'_>, names: Names) -> Result<Self, Refusal> {
+    pub(super) fn read(reader: &mut Reader<'_>, names: &Names) -> Result<Self, Refusal> {
         Ok(Self {
             author: read_slot(reader, names)?,
             counter: reader.i64()?,
@@ -120,13 +120,13 @@ pub struct Item {
 }
 
 impl Item {
-    pub fn write(&self, out: &mut Bytes, names: Names) -> Result<(), Error> {
+    pub fn write(&self, out: &mut Bytes, names: &Names) -> Result<(), Error> {
         self.id.write(out, names)?;
         self.value.write(out);
         Ok(())
     }
 
-    pub(super) fn read(reader: &mut Reader<'_>, names: Names) -> Result<Self, Refusal> {
+    pub(super) fn read(reader: &mut Reader<'_>, names: &Names) -> Result<Self, Refusal> {
         Ok(Self {
             id: ItemId::read(reader, names)?,
             value: Value::read(reader)?,
@@ -143,7 +143,7 @@ pub struct Items {
 impl Items {
     pub fn write(&self, out: &mut Bytes) -> Result<(), Error> {
         for item in &self.list {
-            item.write(out, Names::Indexed)?;
+            item.write(out, &Names::indexed())?;
         }
         Ok(())
     }
@@ -179,14 +179,14 @@ impl Node {
     fn write(&self, out: &mut Bytes) -> Result<(), Error> {
         out.bool(self.parent.is_some());
         if let Some(parent) = &self.parent {
-            parent.write(out, Names::Indexed)?;
+            parent.write(out, &Names::indexed())?;
         }
         Ok(())
     }
 
     fn read(reader: &mut Reader<'_>) -> Result<Self, Refusal> {
         let parent = if reader.bool()? {
-            Some(ItemId::read(reader, Names::Indexed)?)
+            Some(ItemId::read(reader, &Names::indexed())?)
         } else {
             None
         };
@@ -195,16 +195,16 @@ impl Node {
 }
 
 impl Placed {
-    /// The entry spelled against the one before it in its index chunk.
-    pub fn write(&self, out: &mut Bytes, prev: Option<&Self>) -> Result<(), Error> {
-        self.id.write(out, Names::Indexed)?;
-        run(
-            out,
-            &self.run,
-            prev.map(|prev| &*prev.run),
-            0,
-            Names::Indexed,
-        )?;
+    /// The entry spelled against the one before it in its index chunk, under the spelling of the
+    /// entries before it.
+    pub fn write(
+        &self,
+        out: &mut Bytes,
+        prev: Option<&Self>,
+        names: &mut Names,
+    ) -> Result<(), Error> {
+        self.id.write(out, names)?;
+        run(out, &self.run, prev.map(|prev| &*prev.run), 0, names)?;
         out.i64(self.off);
         if let Some(node) = &self.node {
             node.write(out)?;
@@ -394,7 +394,7 @@ impl Ids {
         self.write_kept(out)?;
         out.count(self.sets.len());
         for set in &self.sets {
-            set.id.write(out, Names::Indexed)?;
+            set.id.write(out, &Names::indexed())?;
             out.str(&set.key);
             set.rank.write(out);
         }
@@ -412,8 +412,9 @@ impl Ids {
     /// What it keeps for items not put yet.
     pub fn write_kept(&self, out: &mut Bytes) -> Result<(), Error> {
         out.count(self.kept.len());
+        let names = &mut Names::indexed();
         for kept in &self.kept {
-            kept.id.write(out, Names::Indexed)?;
+            kept.id.write(out, &Names::indexed())?;
             match &kept.then {
                 Then::Drop => out.u32(0),
                 Then::Move {
@@ -422,14 +423,14 @@ impl Ids {
                     parent,
                 } => {
                     out.u32(if *parent == Hung::List { 1 } else { 2 });
-                    run(out, to, None, 0, Names::Indexed)?;
+                    run(out, to, None, 0, names)?;
                     out.i64(*off);
                     match parent {
                         Hung::List => {}
                         Hung::Root => out.bool(false),
                         Hung::Under(parent) => {
                             out.bool(true);
-                            parent.write(out, Names::Indexed)?;
+                            parent.write(out, &Names::indexed())?;
                         }
                     }
                 }
@@ -461,7 +462,7 @@ impl Ids {
         let mut sets = Vec::with_capacity(n.min(reader.rest().len()));
         for _ in 0..n {
             sets.push(Assigned {
-                id: ItemId::read(reader, Names::Indexed)?,
+                id: ItemId::read(reader, &Names::indexed())?,
                 key: reader.str()?,
                 rank: Rank::read(reader)?,
             });
@@ -478,17 +479,18 @@ impl Ids {
     pub fn read_kept(reader: &mut Reader<'_>) -> Result<Vec<Kept>, Refusal> {
         let n = reader.count()?;
         let mut kept: Vec<Kept> = Vec::with_capacity(n.min(reader.rest().len()));
+        let names = &mut Names::indexed();
         for _ in 0..n {
-            let id = ItemId::read(reader, Names::Indexed)?;
+            let id = ItemId::read(reader, &Names::indexed())?;
             let then = match reader.tag(3)? {
                 0 => Then::Drop,
                 tag => {
-                    let (run, _) = read_run(reader, None, &[], Names::Indexed)?;
+                    let (run, _) = read_run(reader, None, &[], names)?;
                     let off = reader.i64()?;
                     let parent = if tag != 2 {
                         Hung::List
                     } else if reader.bool()? {
-                        Hung::Under(ItemId::read(reader, Names::Indexed)?)
+                        Hung::Under(ItemId::read(reader, &Names::indexed())?)
                     } else {
                         Hung::Root
                     };
@@ -517,11 +519,11 @@ impl Edge for ItemId {
     }
 
     fn write(&self, out: &mut Bytes) -> Result<(), Error> {
-        Self::write(self, out, Names::Indexed)
+        Self::write(self, out, &Names::indexed())
     }
 
     fn read(reader: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Self::read(reader, Names::Indexed)
+        Self::read(reader, &Names::indexed())
     }
 }
 
@@ -543,7 +545,7 @@ fn decimal(text: &str) -> Option<u64> {
 impl Weighed for Item {
     fn bytes(&self, _: Option<&Self>) -> usize {
         let mut out = Bytes::measure();
-        self.write(&mut out, Names::Indexed)
+        self.write(&mut out, &Names::indexed())
             .map_or_default(|()| out.size())
     }
 }
@@ -551,7 +553,8 @@ impl Weighed for Item {
 impl Weighed for Placed {
     fn bytes(&self, prev: Option<&Self>) -> usize {
         let mut out = Bytes::measure();
-        self.write(&mut out, prev).map_or_default(|()| out.size())
+        self.write(&mut out, prev, &mut Names::weighed())
+            .map_or_default(|()| out.size())
     }
 }
 
@@ -561,8 +564,9 @@ pub fn entries<'a>(
     entries: impl Iterator<Item = &'a Placed>,
 ) -> Result<(), Error> {
     let mut prev: Option<&Placed> = None;
+    let names = &mut Names::indexed();
     for entry in entries {
-        entry.write(out, prev)?;
+        entry.write(out, prev, names)?;
         prev = Some(entry);
     }
     Ok(())
@@ -571,14 +575,10 @@ pub fn entries<'a>(
 /// `n` entries [`entries`] wrote, a tree's with their nodes.
 pub fn read_entries(reader: &mut Reader<'_>, n: usize, tree: bool) -> Result<Vec<Placed>, Refusal> {
     let mut entries: Vec<Placed> = Vec::with_capacity(n.min(reader.rest().len()));
+    let names = &mut Names::indexed();
     for _ in 0..n {
-        let id = ItemId::read(reader, Names::Indexed)?;
-        let (run, _) = read_run(
-            reader,
-            entries.last().map(|prev| &prev.run),
-            &[],
-            Names::Indexed,
-        )?;
+        let id = ItemId::read(reader, names)?;
+        let (run, _) = read_run(reader, entries.last().map(|prev| &prev.run), &[], names)?;
         let off = reader.i64()?;
         let node = if tree {
             Some(Node::read(reader)?)
@@ -615,7 +615,7 @@ fn read_floor(reader: &mut Reader<'_>) -> Result<Option<Rank>, Refusal> {
 /// Items in order, as a list chunk spells them.
 pub fn items<'a>(out: &mut Bytes, items: impl Iterator<Item = &'a Item>) -> Result<(), Error> {
     for item in items {
-        item.write(out, Names::Indexed)?;
+        item.write(out, &Names::indexed())?;
     }
     Ok(())
 }
@@ -624,7 +624,7 @@ pub fn items<'a>(out: &mut Bytes, items: impl Iterator<Item = &'a Item>) -> Resu
 pub fn read_items(reader: &mut Reader<'_>, n: usize) -> Result<Vec<Item>, Refusal> {
     let mut list = Vec::with_capacity(n.min(reader.rest().len()));
     for _ in 0..n {
-        list.push(Item::read(reader, Names::Indexed)?);
+        list.push(Item::read(reader, &Names::indexed())?);
     }
     Ok(list)
 }

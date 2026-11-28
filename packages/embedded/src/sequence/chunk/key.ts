@@ -7,6 +7,7 @@
  * `crates/sequence/src/chunk/key.rs` is the same.
  */
 import { EmbeddedInvariantError } from "../../lib/error";
+import type { Tie } from "./tie";
 import type { Named as Table } from "../../../../../docs/spec/fields/ids.yaml";
 
 /** A chunk's incarnation, a counter of its field. 0 is never minted: it names the floor a run
@@ -14,15 +15,17 @@ import type { Named as Table } from "../../../../../docs/spec/fields/ids.yaml";
 export type Inc = number;
 
 /** Who minted a run: its writer under its own counter, or the deployment for that writer
- * (spikes-review F2). A device's run sorts before the deployment's at one writer and position. */
+ * (spikes-review F2). A device's run sorts before the deployment's at one writer's position. */
 export type Minter = "device" | "deployment";
 
 /** A writer as a key names it: its index in the field's dictionary (`writers.ts`), or a name,
  * place `named` of the name table of the call that carries the key, a writer the field had not
  * indexed when the call's author minted it (arch/p2p-h/design.md §2). Place 0 is the call's own
  * writer ({@link OWN}), the push's; the places past it are the other writers its rows name, which
- * a session's rows do ({@link Table}). A name sorts after every index, the index a fold gives
- * being past every index a head the writer minted against holds, and names sort by place. */
+ * a session's rows do ({@link Table}). A key reads its names only once every other element of it
+ * is equal (`lean/Embedded/Named.lean`, `who_free`), which is one writer under its two names:
+ * there an index sorts before a name, its landed chars before its pending ones, and names sort by
+ * place. */
 export type Who = number | Named;
 
 export interface Named {
@@ -48,11 +51,7 @@ export class Author {
     return new Author(who, "deployment");
   }
 
-  /** The jitter a dense position takes from its writer. */
-  get seed(): number {
-    return typeof this.who === "number" ? (this.who + 1) >>> 0 : 0;
-  }
-
+  /** The order of ids: name, then minter. */
   order(other: Author): number {
     const a = this.who;
     const b = other.who;
@@ -82,20 +81,31 @@ export class Author {
 }
 
 /** One element of a key. Index 0 is an `inc`, odd indices an `off`, even ones a place: `at` a
- * position and its author, or `escape`, the place under which a re-key keeps a key of the old
- * incarnation it replaced, sorting before every position. */
+ * position, its author and its writer's tie, or `escape`, the place under which a re-key keeps a
+ * key of the old incarnation it replaced, sorting before every position. */
 export type El =
   | { readonly kind: "inc"; readonly inc: Inc }
   | { readonly kind: "off"; readonly off: number }
   | { readonly kind: "escape"; readonly inc: Inc }
-  | { readonly kind: "at"; readonly position: number; readonly author: Author };
+  | {
+      readonly kind: "at";
+      readonly position: number;
+      readonly author: Author;
+      readonly tie: Tie;
+    };
 
 /** A run: shared by every segment and map entry that holds its chars. */
 export type Run = readonly El[];
 
 const RANK = { inc: 0, off: 1, escape: 2, at: 3 } as const;
+const MINTERS = { device: 0, deployment: 1 } as const;
 
 const sign = (a: number, b: number): number => (a < b ? -1 : a > b ? 1 : 0);
+
+const who = (a: Who, b: Who): number => {
+  if (typeof a === "number") return typeof b === "number" ? sign(a, b) : -1;
+  return typeof b === "number" ? 1 : sign(a.named, b.named);
+};
 
 export class Element {
   static inc(this: void, inc: Inc): El {
@@ -112,18 +122,50 @@ export class Element {
     return element?.kind === "escape" ? -1 : undefined;
   }
 
-  /** Two elements at one index, the first excepted. */
+  /** Two elements at one index, the first excepted, without their names: a place by position,
+   * tie, then minter. */
   static order(this: void, a: El, b: El): number {
     if (a.kind === "off" && b.kind === "off") return sign(a.off, b.off);
     if ((a.kind === "inc" && b.kind === "inc") || (a.kind === "escape" && b.kind === "escape"))
       return sign(a.inc, b.inc);
     if (a.kind === "at" && b.kind === "at")
-      return sign(a.position, b.position) || a.author.order(b.author);
+      return (
+        sign(a.position, b.position) ||
+        a.tie.order(b.tie) ||
+        sign(MINTERS[a.author.minter], MINTERS[b.author.minter])
+      );
     return sign(RANK[a.kind], RANK[b.kind]);
   }
 
+  /** Two places' names, read only once every element of two keys is equal without them. */
+  static names(this: void, a: El, b: El): number {
+    return a.kind === "at" && b.kind === "at" ? who(a.author.who, b.author.who) : 0;
+  }
+
   static equal(this: void, a: El, b: El): boolean {
-    return a.kind === b.kind && Element.order(a, b) === 0;
+    return a.kind === b.kind && Element.order(a, b) === 0 && Element.names(a, b) === 0;
+  }
+
+  /** Two element sequences in key order: without names, then by length, a prefix before its
+   * extensions, then by their names in order (`lean/Embedded/Named.lean`, `last_keeps`). */
+  static raw(this: void, a: readonly (El | undefined)[], b: readonly (El | undefined)[]): number {
+    const n = Math.min(a.length, b.length);
+    for (let index = 0; index < n; index++) {
+      const x = a[index];
+      const y = b[index];
+      if (x === undefined || y === undefined) break;
+      const order = Element.order(x, y);
+      if (order !== 0) return order;
+    }
+    if (a.length !== b.length) return sign(a.length, b.length);
+    for (let index = 0; index < n; index++) {
+      const x = a[index];
+      const y = b[index];
+      if (x === undefined || y === undefined) break;
+      const order = Element.names(x, y);
+      if (order !== 0) return order;
+    }
+    return 0;
   }
 }
 
@@ -154,7 +196,7 @@ export class Key {
     return first?.kind === "inc" ? first.inc : undefined;
   }
 
-  /** The two keys element by element past the first, a prefix before its extensions: their
+  /** The two keys element by element past the first, names last (`Element.raw`): their
    * incarnations are equal, or the caller ranked them already. */
   raw(other: Key): number {
     const n = Math.min(this.length, other.length);
@@ -165,7 +207,15 @@ export class Key {
       const order = Element.order(a, b);
       if (order !== 0) return order;
     }
-    return sign(this.length, other.length);
+    if (this.length !== other.length) return sign(this.length, other.length);
+    for (let index = 1; index < n; index++) {
+      const a = this.at(index);
+      const b = other.at(index);
+      if (a === undefined || b === undefined) break;
+      const order = Element.names(a, b);
+      if (order !== 0) return order;
+    }
+    return 0;
   }
 }
 
@@ -187,6 +237,12 @@ export class Runs {
     return last?.kind === "at" && run.length >= 3 ? last.author : undefined;
   }
 
+  /** The tie of a run's last level's writer, where {@link Runs.author} names one. */
+  static tie(this: void, run: Run): Tie | undefined {
+    const last = run[run.length - 1];
+    return last?.kind === "at" && run.length >= 3 ? last.tie : undefined;
+  }
+
   /** A run's levels: 1 for an incarnation's own run, and one for each place under it. */
   static levels(this: void, run: Run): number {
     return 1 + Math.floor(run.length / 2);
@@ -199,7 +255,12 @@ export class Runs {
       return run;
     return run.map((element) =>
       element.kind === "at"
-        ? { kind: "at", position: element.position, author: element.author.resolved(names) }
+        ? {
+            kind: "at",
+            position: element.position,
+            author: element.author.resolved(names),
+            tie: element.tie,
+          }
         : element,
     );
   }

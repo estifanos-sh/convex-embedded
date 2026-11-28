@@ -6,6 +6,7 @@ use crate::held::session;
 use crate::held::view::lost;
 use sequence::Writer;
 use sequence::chunk::fold::{self, Edited};
+use sequence::chunk::key::Tie;
 use value::Value;
 
 use super::{Containers, Docs, Draft, Traces, UNINDEXED};
@@ -134,7 +135,7 @@ impl Containers {
                 Phase::Local => break,
                 Phase::Minted => {}
             }
-            let row = record.row()?.len();
+            let row = record.row(self.tie)?.len();
             if bytes + row > bound {
                 if taken == 0 {
                     return Err(crate::held::call::oversized(row, bound));
@@ -188,6 +189,29 @@ impl Containers {
             record.pair = Pair::default();
             self.unsaved_records.insert(Dot::own(counter));
         }
+    }
+
+    /// docs/spec/sync/reclaim.yaml, Rotate: the own records go on under a writer of tie `fresh`,
+    /// every key they minted under the writer's name moved to it, and the view folds every record
+    /// again rather than renaming in place, for the moved keys order by the fresh tie.
+    pub fn retie(&mut self, fresh: Tie) {
+        if std::mem::replace(&mut self.tie, fresh) == fresh {
+            return;
+        }
+        let mut moved = false;
+        for record in self.records.values_mut() {
+            let mut retied = false;
+            for edited in &mut record.edits {
+                for op in &mut edited.ops {
+                    retied |= session::retie(op, fresh);
+                }
+            }
+            if retied {
+                self.unsaved_records.insert(Dot::own(record.counter));
+            }
+            moved |= retied;
+        }
+        self.stale |= moved;
     }
 
     /// The view as it showed once the record `counter` was written: head ⊕ the pending records

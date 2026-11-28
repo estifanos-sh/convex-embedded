@@ -29,17 +29,18 @@ pub struct Recorded<'a> {
 }
 
 impl Field {
-    /// The field of `kind` as its seed, the row's `value` before any answer (none for a row
-    /// without it): a text's one
-    /// incarnation, every other kind's containers with the value adopted (build4.md §8,
-    /// build5.md §2.2), as the deployment's first state builds it.
-    pub fn seed(kind: &Kind, value: Option<&Value>) -> Result<Self, StorageError> {
+    /// The field `field` (its lineage key) of `kind` as its seed, the row's `value` before any
+    /// answer (none for a row without it): a text's one incarnation, every other kind's
+    /// containers with the value adopted (build4.md §8, build5.md §2.2), as the deployment's
+    /// first state builds it.
+    pub fn seed(kind: &Kind, value: Option<&Value>, field: &str) -> Result<Self, StorageError> {
         match (kind, value) {
             (Kind::Text, Some(Value::String(text))) => Ok(Self::Text(Box::new(Chars::seed(text)?))),
             (Kind::Text, _) => Ok(Self::Text(Box::new(Chars::seed("")?))),
             (_, Some(value)) => Ok(Self::Kinds(Box::new(Containers::seed(
                 kind.clone(),
                 value,
+                field,
             )?))),
             (_, None) => Ok(Self::Kinds(Box::new(Containers::empty(kind.clone())?))),
         }
@@ -108,10 +109,24 @@ impl Field {
 
     /// The writer changed (docs/spec/sync/reclaim.yaml, Rotate): the dictionary names the fresh
     /// one apart.
-    pub const fn disown(&mut self) {
+    pub fn disown(&mut self, fresh: Writer) {
         match self {
-            Self::Text(chars) => chars.own = None,
-            Self::Kinds(containers) => containers.own = None,
+            Self::Text(chars) => {
+                chars.own = None;
+                chars.tie = fresh.tie();
+            }
+            Self::Kinds(containers) => {
+                containers.own = None;
+                containers.retie(fresh.tie());
+            }
+        }
+    }
+
+    /// The writer this device writes under from now on, whose tie its keys take.
+    pub fn write_as(&mut self, writer: Writer) {
+        match self {
+            Self::Text(chars) => chars.tie = writer.tie(),
+            Self::Kinds(containers) => containers.retie(writer.tie()),
         }
     }
 
@@ -293,6 +308,7 @@ impl Field {
         writer: Writer,
         pair: Pair,
     ) -> Result<Vec<i64>, StorageError> {
+        self.write_as(writer);
         let minted = match self {
             Self::Text(chars) => chars.mint(limit)?.minted,
             Self::Kinds(containers) => containers.mint(limit),
@@ -466,7 +482,7 @@ impl Field {
         let Self::Kinds(containers) = self else {
             return Ok(false);
         };
-        let edits = super::session::read(rows)
+        let edits = super::session::read(rows, Some(author.1.tie()))
             .map_err(|refusal| super::flush::unread("a frame's held rows", &refusal))?;
         containers.place(author, counter, (stamp, frame, chain), edits, principal)
     }

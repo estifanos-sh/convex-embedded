@@ -18,7 +18,7 @@ use crate::flat::{group, grouped};
 
 use super::codec::Chunk;
 use super::items::{Ids, Item, ItemId};
-use super::key::{Author, Key, Run};
+use super::key::{Author, Key, Run, Tie};
 use super::list::{Lis, assigned, keyed, unheld};
 use super::mint::mint;
 use super::op::Op;
@@ -108,7 +108,8 @@ pub fn render<'a>(chunks: &[&'a Chunk], ids: &[&Ids]) -> Result<Vec<Standing<'a>
 }
 
 /// The ops that take the tree of `view` (in `router`'s keys, its nodes by id as [`placed`] holds
-/// them) to `written`, minted under `author`'s `counter`: each sibling array's moves and puts, the
+/// them) to `written`, minted under `author`'s `counter`, its keys carrying the author's writer's
+/// tie: each sibling array's moves and puts, the
 /// write's arrays in order, then drops, then sets.
 #[expect(
     clippy::implicit_hasher,
@@ -118,7 +119,7 @@ pub fn diff(
     view: &[Standing<'_>],
     at: &FxHashMap<ItemId, usize>,
     written: &[Written<'_>],
-    author: Author,
+    (author, tie): (Author, Tie),
     counter: &mut i64,
     router: &Router,
 ) -> Result<Vec<Op>, Error> {
@@ -153,6 +154,7 @@ pub fn diff(
         matched: &matched,
         ids: &mut ids,
         author,
+        tie,
         counter,
         router,
         ops: Vec::new(),
@@ -206,6 +208,7 @@ struct Placing<'a, 'v, 'w> {
     matched: &'a [Option<usize>],
     ids: &'a mut [Option<ItemId>],
     author: Author,
+    tie: Tie,
     counter: &'a mut i64,
     router: &'a Router,
     ops: Vec<Op>,
@@ -288,7 +291,7 @@ impl Placing<'_, '_, '_> {
                     .map(|key| Key::char(&key.run, key.off))
                     .as_ref(),
                 end - rank,
-                self.author,
+                (self.author, self.tie),
                 self.counter,
                 self.router,
             )?;

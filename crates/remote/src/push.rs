@@ -1193,13 +1193,12 @@ fn held_verdict(value: Value) -> RemoteResult<crate::held::Verdict> {
         "applied" => crate::held::Verdict::Applied,
         "replaced" => {
             let bytes = entry.bytes("correction")?;
-            crate::held::Verdict::Replaced(
-                sequence::chunk::op::Addressed::decode(&bytes)
-                    .map_err(|_| {
-                        RemoteError::protocol("embedded:push held correction is unaddressed")
-                    })?
-                    .edits,
-            )
+            // Checked, not kept: the chunks the answer carries hold the correction, and the tie a
+            // row derives for its own places reads no byte of it.
+            sequence::chunk::op::Addressed::decode(&bytes, 0).map_err(|_| {
+                RemoteError::protocol("embedded:push held correction is unaddressed")
+            })?;
+            crate::held::Verdict::Replaced
         }
         "refused" => crate::held::Verdict::Refused(
             entry

@@ -23,6 +23,34 @@ const TEXT: usize = 34;
 pub struct Writer(pub [u8; WRITER]);
 
 impl Writer {
+    /// Its tie: the first 8 bytes of its digest, big-endian, which a key's place breaks a
+    /// position's tie by (docs/spec/sync/peers.yaml, Indexed). The deployment's writer's is 0.
+    #[must_use]
+    pub const fn tie(&self) -> u64 {
+        let [_, bytes @ .., _, _, _, _, _, _, _, _] = self.0;
+        u64::from_be_bytes(bytes)
+    }
+
+    /// The writer an outside write's adoption into field `field` mints under, from counter 0, at
+    /// the control's version `(counter, nonce)` and the row value's 16 B digest `digest` in hex:
+    /// `0x02 ‖ H(author, lp("adopt") ‖ lp(field) ‖ lp(counter) ‖ lp(nonce) ‖ lp(digest))[..16]`,
+    /// as the deployment's `Authors.adopt` derives it (docs/spec/fields/ids.yaml, Deployed).
+    #[must_use]
+    pub fn adopt(field: &str, (counter, nonce): (u64, &str), digest: &str) -> Self {
+        let mut hasher = Hasher::new(Domain::AUTHOR);
+        hasher
+            .bytes(b"adopt")
+            .bytes(field.as_bytes())
+            .bytes(counter.to_string().as_bytes())
+            .bytes(nonce.as_bytes())
+            .bytes(digest.as_bytes());
+        let digest = hasher.finish();
+        let mut bytes = [0u8; WRITER];
+        bytes[0] = DEPLOYMENT;
+        bytes[1..].copy_from_slice(&digest[..16]);
+        Self(bytes)
+    }
+
     /// A replica's writer: `0x03 ‖ H(author, lp(replicaId))[..16]`. It names no deployment, so a
     /// store authors before it learns which one it replicates with.
     #[must_use]

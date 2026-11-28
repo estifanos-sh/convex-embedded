@@ -110,7 +110,7 @@ pub(super) fn typists(run: &Typists) -> Out<serde_json::Value> {
                 let bytes = Row {
                     ops: rec.ops.clone(),
                 }
-                .encode(Row::OWN)
+                .encode(Row::OWN, Some(rec.writer.tie()))
                 .map_err(fault)?
                 .len();
                 row += bytes;
@@ -124,9 +124,9 @@ pub(super) fn typists(run: &Typists) -> Out<serde_json::Value> {
                             .current(span, u32::MAX, &mut read)
                             .map_err(super::world::fault)?
                         {
-                            if let Some(El::Inc(inc)) = piece.run.first() {
-                                routed.insert(*inc);
-                                own.insert(*inc);
+                            if let Some(inc) = piece.run.first().and_then(El::incarnation) {
+                                routed.insert(inc);
+                                own.insert(inc);
                             }
                         }
                     }

@@ -6,7 +6,7 @@
 
 use sequence::chunk::fold::Edited;
 use sequence::chunk::items::ItemId;
-use sequence::chunk::key::{Author, El, Run, Who};
+use sequence::chunk::key::{Author, El, Part, Run, Tie, Who};
 use sequence::chunk::op::{Op, Row};
 use sequence::chunk::text::Span;
 use value::{Reader, Refusal, Writer as Bytes};
@@ -82,8 +82,13 @@ pub(super) fn unspell(ops: &mut [Op], author: Option<u32>) -> Result<(), Storage
 
 /// `edits` as a frame of member `me` carries them, and as a held record keeps them, `me` the
 /// record's author: `uv(edits) (uv(address) str* u32(places) lp(row))*`, each row spelling its
-/// writers against a table of `places` names.
-pub(super) fn written(edits: &[Edited], me: u32) -> Result<Vec<u8>, StorageError> {
+/// writers against a table of `places` names, its author's places under its writer's tie `own`
+/// in a frame and every tie spelled where a store keeps it (none).
+pub(super) fn written(
+    edits: &[Edited],
+    me: u32,
+    own: Option<Tie>,
+) -> Result<Vec<u8>, StorageError> {
     let mut out = Bytes::new();
     out.count(edits.len());
     for edited in edits {
@@ -93,20 +98,25 @@ pub(super) fn written(edits: &[Edited], me: u32) -> Result<Vec<u8>, StorageError
         }
         let (ops, places) = spelled(&edited.ops, me);
         out.u32(places);
-        out.bytes(&Row { ops }.encode(places).map_err(crate::fields::engine)?);
+        let row = Row { ops };
+        let row = match own {
+            Some(own) => row.frame(places, own),
+            None => row.encode(places, None),
+        };
+        out.bytes(&row.map_err(crate::fields::engine)?);
     }
     Ok(out.finish())
 }
 
-/// The edits [`written`] wrote, still spelled.
-pub(super) fn read(bytes: &[u8]) -> Result<Vec<Edited>, Refusal> {
+/// The edits [`written`] wrote under `own`, still spelled.
+pub(super) fn read(bytes: &[u8], own: Option<Tie>) -> Result<Vec<Edited>, Refusal> {
     let mut reader = Reader::new(bytes);
-    let edits = read_from(&mut reader)?;
+    let edits = read_from(&mut reader, own)?;
     reader.finish()?;
     Ok(edits)
 }
 
-pub(super) fn read_from(reader: &mut Reader<'_>) -> Result<Vec<Edited>, Refusal> {
+pub(super) fn read_from(reader: &mut Reader<'_>, own: Option<Tie>) -> Result<Vec<Edited>, Refusal> {
     let n = reader.count()?;
     let mut edits = Vec::with_capacity(n.min(reader.rest().len()));
     for _ in 0..n {
@@ -116,7 +126,7 @@ pub(super) fn read_from(reader: &mut Reader<'_>) -> Result<Vec<Edited>, Refusal>
             address.push(reader.str()?);
         }
         let places = reader.u32()?;
-        let ops = Row::decode(reader.slice()?, places)?.ops;
+        let ops = Row::decode(reader.slice()?, places, own)?.ops;
         edits.push(Edited { address, ops });
     }
     Ok(edits)
@@ -203,6 +213,43 @@ pub(super) fn rename(op: &mut Op, who: &mut dyn FnMut(Who) -> Who) {
     }
 }
 
+/// `op` with every place its own writer's name (`Who::OWN`) holds put under tie `to`, and whether
+/// one moved: the name always stands for the writer the device writes under, a rotation's fresh
+/// one too (docs/spec/sync/reclaim.yaml, Rotate). An item's id carries no tie.
+pub(super) fn retie(op: &mut Op, to: Tie) -> bool {
+    let own = |element: &El| {
+        element
+            .author()
+            .is_some_and(|author| author.who == Who::OWN && element.tie() != Some(to))
+    };
+    let spans = match op {
+        Op::Insert { spans, .. }
+        | Op::Delete { spans }
+        | Op::Mark { spans, .. }
+        | Op::Put { spans, .. }
+        | Op::Nest { spans, .. } => spans.as_mut_slice(),
+        Op::Move { span, .. } | Op::Hang { span, .. } => std::slice::from_mut(span),
+        Op::Drop { .. } | Op::Set { .. } | Op::Keyed { .. } => &mut [],
+        Op::Ahead(inner) => return retie(inner, to),
+    };
+    let mut moved = false;
+    for span in spans {
+        if !span.run.iter().any(own) {
+            continue;
+        }
+        moved = true;
+        span.run = span
+            .run
+            .iter()
+            .map(|element| match element.part() {
+                Part::At(position, author, _) if own(element) => El::at(position, author, to),
+                _ => element.clone(),
+            })
+            .collect();
+    }
+    moved
+}
+
 /// `span`'s run with each author put through `who`, by way of an item id's author.
 fn run(span: &mut Span, who: &mut dyn FnMut(&mut ItemId)) {
     let mut renamed = |author: &Author| {
@@ -215,8 +262,8 @@ fn run(span: &mut Span, who: &mut dyn FnMut(&mut ItemId)) {
     };
     let mut changed = false;
     for element in span.run.iter() {
-        if let El::At(_, author) = element {
-            changed |= renamed(author) != *author;
+        if let Some(author) = element.author() {
+            changed |= renamed(&author) != author;
         }
     }
     if !changed {
@@ -225,9 +272,9 @@ fn run(span: &mut Span, who: &mut dyn FnMut(&mut ItemId)) {
     let run: Run = span
         .run
         .iter()
-        .map(|element| match element {
-            El::At(position, author) => El::At(*position, renamed(author)),
-            other => other.clone(),
+        .map(|element| match element.author() {
+            Some(author) => element.named(renamed(&author).who),
+            None => element.clone(),
         })
         .collect();
     span.run = run;

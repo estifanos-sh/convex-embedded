@@ -417,7 +417,7 @@ impl Kept {
                 out.bool(true);
                 out.bytes(
                     &Row { ops: ops.clone() }
-                        .encode(Row::OWN)
+                        .encode(Row::OWN, None)
                         .map_err(crate::fields::engine)?,
                 );
                 match &self.writer {
@@ -484,7 +484,7 @@ impl Kept {
             });
         }
         let (row, writer, pair) = if reader.bool()? {
-            let row = Row::decode(reader.slice()?, Row::OWN)?.ops;
+            let row = Row::decode(reader.slice()?, Row::OWN, None)?.ops;
             let writer = if reader.bool()? {
                 Some(Writer(reader.array()?))
             } else {
@@ -544,7 +544,7 @@ fn version(reader: &mut Reader<'_>) -> Result<Option<Version>, Refusal> {
 
 fn read_key(reader: &mut Reader<'_>) -> Result<Span, Refusal> {
     let at = reader.at();
-    codec::read_spans(reader, Names::Named(Row::OWN))?
+    codec::read_spans(reader, &mut Names::stored())?
         .pop()
         .ok_or_else(|| reader.refusal_at(at, "a kept key"))
 }
@@ -557,7 +557,7 @@ fn key(out: &mut Bytes, run: &Run, off: i64, len: u64) -> Result<(), StorageErro
             off,
             len: usize::try_from(len).unwrap_or(usize::MAX),
         }],
-        Names::Named(Row::OWN),
+        &mut Names::stored(),
     )
     .map_err(crate::fields::engine)
 }

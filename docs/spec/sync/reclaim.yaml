@@ -45,7 +45,13 @@ Rotate:
     retired writer with the last of its rows the feed passed, while a held or refused row at or
     below that counter remains; a later rotation keeps every retired writer and moves the counter to its own
     last. The rotation keeps every page the store holds and opens none again, for no open names a
-    replica (sync/pages.yaml, Stateless).
+    replica (sync/pages.yaml, Stateless). A held field's moved records take the fresh writer's
+    tie: every key they minted under the device's own name moves to it, and the field folds every
+    pending record again under it, never renaming in place, so at a position two writers tie the
+    order the view showed under the retired writer's tie can change, as the deployment orders the
+    fresh writer's keys (sync/peers.yaml, Indexed); a record minted under the retired writer's
+    index keeps that writer's tie with it. No second tie is kept: a member or the deployment derives
+    a writer's tie from the writer alone.
   from:
     [
       Settled,

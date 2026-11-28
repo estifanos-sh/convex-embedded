@@ -11,7 +11,7 @@ use std::rc::Rc;
 
 use crate::error::Error;
 
-use super::key::{Author, El, Key, Run, author};
+use super::key::{Author, El, Key, Run, Tie, author};
 use super::router::Router;
 
 /// The offset a mint with no left neighbour hangs its run under, before every char of its
@@ -32,11 +32,20 @@ const fn max(level: usize) -> i64 {
     1 << bits
 }
 
-/// A position strictly between `lo` and `hi`, near alternating ends, jittered by its author.
-fn dense(lo: i64, hi: i64, level: usize, author: &Author) -> i64 {
+/// The jitter a dense position takes from its writer's tie: its two halves mixed, so two writers
+/// pick one position only as often as their ties' halves agree.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "the tie's two 32-bit halves"
+)]
+const fn seed(tie: Tie) -> u32 {
+    (tie >> 32) as u32 ^ tie as u32
+}
+
+/// A position strictly between `lo` and `hi`, near alternating ends, jittered by its writer's tie.
+fn dense(lo: i64, hi: i64, level: usize, tie: Tie) -> i64 {
     let level32 = u32::try_from(level).unwrap_or(u32::MAX);
-    let mixed = author
-        .seed()
+    let mixed = seed(tie)
         .wrapping_mul(0x9e37_79b1)
         .wrapping_add(level32.wrapping_add(1).wrapping_mul(0x85eb_ca6b));
     let jitter = i64::from(mixed) % BOUNDARY.min(hi - lo - 1);
@@ -52,7 +61,7 @@ fn between(
     router: &Router,
     left: &Key<'_>,
     right: Option<&Key<'_>>,
-    author: Author,
+    (author, tie): (Author, Tie),
 ) -> Result<Run, Error> {
     let mut prefix: Vec<El> = (0..2).filter_map(|index| left.at(index)).collect();
     let mut bounded = right.is_some();
@@ -80,12 +89,12 @@ fn between(
             .and_then(El::position)
             .unwrap_or_else(|| max(level));
         if hi - lo >= 2 {
-            let position = u32::try_from(dense(lo, hi, level, &author)).unwrap_or(u32::MAX);
-            prefix.push(El::At(position, author));
+            let position = u32::try_from(dense(lo, hi, level, tie)).unwrap_or(u32::MAX);
+            prefix.push(El::at(position, author, tie));
             return Ok(Rc::from(prefix));
         }
         let down: Vec<El> = if l.is_none() {
-            vec![El::Escape(0), El::Off(0)]
+            vec![El::escape(0), El::off(0)]
         } else {
             (at..at + 2).filter_map(|index| left.at(index)).collect()
         };
@@ -101,22 +110,17 @@ fn between(
 }
 
 fn raw(a: &[El], b: &[El]) -> Ordering {
-    for (x, y) in a.iter().zip(b) {
-        let order = x.order(y);
-        if order != Ordering::Equal {
-            return order;
-        }
-    }
-    a.len().cmp(&b.len())
+    super::key::raw(a.iter(), b.iter(), a.len().cmp(&b.len()))
 }
 
 /// Mints `len` chars between the chars `left` and `right` its minter sees, with neither in the
-/// router's first incarnation, under `author`'s `counter`, which advances by `len`.
+/// router's first incarnation, under `author`'s `counter`, which advances by `len`, its places
+/// carrying the author's writer's `tie`.
 pub fn mint(
     left: Option<&Key<'_>>,
     right: Option<&Key<'_>>,
     len: usize,
-    author: Author,
+    (author, tie): (Author, Tie),
     counter: &mut i64,
     router: &Router,
 ) -> Result<Minted, Error> {
@@ -128,7 +132,8 @@ pub fn mint(
             None => true,
             Some(right) => router.cmp(&Key::char(left.run, n), right)? == Ordering::Less,
         };
-        if fits && self::author(left.run) == Some(author) {
+        if fits && self::author(left.run) == Some(author) && super::key::tie(left.run) == Some(tie)
+        {
             return Ok(Minted {
                 run: Run::from(left.run),
                 off: n,
@@ -141,7 +146,10 @@ pub fn mint(
             None => true,
             Some(left) => router.cmp(left, &Key::char(right.run, first))? == Ordering::Less,
         };
-        if fits && self::author(right.run) == Some(author) {
+        if fits
+            && self::author(right.run) == Some(author)
+            && super::key::tie(right.run) == Some(tie)
+        {
             return Ok(Minted {
                 run: Run::from(right.run),
                 off: first,
@@ -156,11 +164,11 @@ pub fn mint(
             .and_then(Key::inc)
             .or_else(|| router.first())
             .ok_or_else(|| Error::mismatch("a mint into a router with no incarnation"))?;
-        start = [El::Inc(inc)];
+        start = [El::inc(inc)];
         Key::char(&start, MIN)
     };
     Ok(Minted {
-        run: between(router, &left, right, author)?,
+        run: between(router, &left, right, (author, tie))?,
         off: n,
     })
 }

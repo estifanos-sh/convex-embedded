@@ -263,6 +263,7 @@ impl Txn<'_> {
         let mut rendered = Vec::new();
         let session = self.session_member()?;
         let (principal, own) = self.held_frames()?;
+        let replica = (*self.store().replica_id.lock()).map(|id| own_writer(&id));
         let mut holds = self.holds()?;
         let mut before = BTreeMap::new();
         let mut commands = 0;
@@ -285,7 +286,7 @@ impl Txn<'_> {
                     .and_then(|mut doc| doc.remove(&field));
                 holds
                     .fields
-                    .insert(name.clone(), Field::seed(&kind, seed.as_ref())?);
+                    .insert(name.clone(), Field::seed(&kind, seed.as_ref(), &name)?);
                 holds.places.insert(
                     name.clone(),
                     HeldPlace {
@@ -305,6 +306,9 @@ impl Txn<'_> {
             };
             held.name(session);
             held.frame_as(principal, own, stamp);
+            if let Some(replica) = replica {
+                held.write_as(replica);
+            }
             let counter = held.write(&value, version, 0, mutation.cloned().unwrap_or_default())?;
             if let Some(counter) = counter {
                 commands += held.commands(counter);
@@ -576,7 +580,7 @@ impl Txn<'_> {
                         .and_then(|mut doc| doc.remove(field));
                     holds
                         .fields
-                        .insert(name.clone(), Field::seed(&kind, seed.as_ref())?);
+                        .insert(name.clone(), Field::seed(&kind, seed.as_ref(), &name)?);
                     holds.places.insert(
                         name.clone(),
                         HeldPlace {

@@ -188,9 +188,10 @@ impl Minting {
                 self.cursors.insert(entry.held.clone(), at);
             }
             let mut rows = Vec::with_capacity(ops.len());
+            let own = held.writer.tie();
             for edited in ops {
                 let row = sequence::chunk::op::Row { ops: edited.ops }
-                    .encode(sequence::chunk::op::Row::OWN)
+                    .encode(sequence::chunk::op::Row::OWN, Some(own))
                     .map_err(|error| storage::StorageError::Invariant(error.to_string()))?;
                 rows.push((edited.address, row));
             }

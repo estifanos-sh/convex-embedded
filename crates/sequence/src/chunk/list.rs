@@ -18,7 +18,7 @@ use crate::error::Error;
 use super::codec::Chunk;
 use super::fold::Bound;
 use super::items::{Ids, Index, Item, ItemId, Placed, Shelf};
-use super::key::{Author, Inc, Key, Run};
+use super::key::{Author, Inc, Key, Run, Tie};
 use super::mint::mint;
 use super::op::Op;
 use super::router::Router;
@@ -396,7 +396,7 @@ fn minted(values: Vec<Value>, author: Author, counter: &mut i64) -> Vec<Item> {
 }
 
 /// The ops that take the list of `chunks` (a view, in `router`'s keys) to `written`, minted
-/// under `author`'s `counter`: drops, then each stretch between two kept items as its moves and
+/// under `author`'s `counter`, its keys carrying the author's writer's `tie`: drops, then each stretch between two kept items as its moves and
 /// one put, then sets. The items the view and the write hold alike from either end match in place
 /// and stay, walked where they stand; only those between are collected and matched, so a write
 /// allocates for what it changed, not for the field (docs/spec/principles.yaml, Cost).
@@ -404,7 +404,7 @@ pub fn diff(
     chunks: &[&Chunk],
     written: &[Value],
     identity: Identity,
-    author: Author,
+    (author, tie): (Author, Tie),
     counter: &mut i64,
     router: &Router,
 ) -> Result<Vec<Op>, Error> {
@@ -448,7 +448,7 @@ pub fn diff(
             left.map(|key| Key::char(&key.run, key.off)).as_ref(),
             right.map(|key| Key::char(&key.run, key.off)).as_ref(),
             end - at,
-            author,
+            (author, tie),
             counter,
             router,
         )?;
@@ -693,7 +693,7 @@ impl Built {
 
 fn spelled(placed: &Placed, prev: Option<&Placed>) -> Result<usize, Error> {
     let mut out = Bytes::measure();
-    placed.write(&mut out, prev)?;
+    placed.write(&mut out, prev, &mut super::codec::Names::weighed())?;
     Ok(out.size())
 }
 

@@ -160,7 +160,7 @@ export class Folding {
     }
     const rows = await this.store.rows(asked.field, UNFOLDED, this.store.snapshot, ROWS);
     for (const row of rows) {
-      const records = Records.decode(row.records).records;
+      const records = Records.decode(row.records, row.writer).records;
       await this.#mark(
         row,
         records.map((record) => ({ counter: record.counter, code: FLIPS.collected })),
@@ -232,7 +232,7 @@ export class Folding {
     const bound = LIMITS.documentBytes - asked.rest;
     for (const row of rows) {
       const own = await this.#index(field, row.writer, given);
-      const decoded = Records.decode(row.records);
+      const decoded = Records.decode(row.records, row.writer);
       const records = decoded.records;
       const resumed = row.ts === control.cursor.ts && row.seq === control.cursor.seq + 1;
       const through = (resumed ? control.cursor.through : undefined) ?? Number.NEGATIVE_INFINITY;
@@ -334,7 +334,7 @@ export class Folding {
     seed: string | undefined,
   ): Promise<void> {
     if (row.seed !== undefined && row.seed !== seed) throw new ConvexError({ code: FLIPS.seed });
-    const records = Records.decode(row.records).records;
+    const records = Records.decode(row.records, row.writer).records;
     const own = await this.#index(field, row.writer, given);
     for (const record of records) {
       const ops: Edited[] = [...record.ops, ...(record.correction ?? [])];
@@ -401,7 +401,7 @@ export class Folding {
    * holding another folds after every row committed before it ({@link Last}): its slice reads
    * the log past the snapshot, so a row a concurrent push commits there conflicts this one. */
   static #commutes(this: void, kind: Kind, row: Doc<"chunkRows">): boolean {
-    return Records.decode(row.records).records.every((record) =>
+    return Records.decode(row.records, row.writer).records.every((record) =>
       [...record.ops, ...(record.correction ?? [])].every((edited) =>
         edited.ops.every((op) => Folding.#commuting(kind, op)),
       ),
@@ -447,7 +447,7 @@ export class Folding {
       tried = 0;
       const rows = await this.store.rows(field, control.cursor, this.store.snapshot, ROWS);
       for (const row of rows) {
-        const records = Records.decode(row.records);
+        const records = Records.decode(row.records, row.writer);
         tried += records.last - records.first + 1;
       }
       if (tried === 0) tried = undefined;

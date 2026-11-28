@@ -27,7 +27,7 @@ use std::rc::Rc;
 use rustc_hash::{FxHashMap, FxHashSet};
 use sequence::chunk::codec::Chunk;
 use sequence::chunk::fold::{Bound, Chunks, Content, Fold};
-use sequence::chunk::key::{El, Inc, Run, Who, author, resolve};
+use sequence::chunk::key::{El, Inc, Run, Tie, Who, author, resolve};
 use sequence::chunk::map::{Map, Maps};
 use sequence::chunk::op::Op;
 use sequence::chunk::router::{Entry, Router};
@@ -99,6 +99,8 @@ pub struct Chars {
     pub maps: Maps,
     /// The writer index the field's dictionary gave this device, once an answer named it.
     pub own: Option<u32>,
+    /// The tie of the writer this device mints under ([`sequence::Writer::tie`]).
+    pub tie: Tie,
     /// The device's last record counter.
     pub counter: i64,
     /// The writer's key counter: the offset its next minted run starts at.
@@ -134,7 +136,7 @@ impl Chars {
 
     /// [`Chars::seed`] under the bound the deployment's first state is cut by.
     pub fn born(value: &str, bound: &Bound) -> Result<Self, StorageError> {
-        let run: Run = Rc::from([El::Inc(1)].as_slice());
+        let run: Run = Rc::from([El::inc(1)].as_slice());
         let segs = if value.is_empty() {
             Vec::new()
         } else {
@@ -166,6 +168,7 @@ impl Chars {
             view: View::new(router),
             maps,
             own: None,
+            tie: 0,
             counter: 0,
             offs: 1,
             records: Records::default(),
@@ -657,8 +660,11 @@ impl Chars {
     /// the rows minted but not sent.
     fn resolve(&mut self, own: u32) -> Result<(), StorageError> {
         let names = |run: &Run| {
-            run.iter()
-                .any(|element| matches!(element, El::At(_, author) if author.who == Who::OWN))
+            run.iter().any(|element| {
+                element
+                    .author()
+                    .is_some_and(|author| author.who == Who::OWN)
+            })
         };
         let pieces: Vec<(Handle, u32, Run, i64)> = self
             .view

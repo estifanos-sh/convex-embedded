@@ -60,7 +60,7 @@ use std::rc::Rc;
 use sequence::Kind;
 use sequence::chunk::codec::Chunk;
 use sequence::chunk::fold::{Bound, Chunks, Content, Fold};
-use sequence::chunk::key::{Author, El, Inc, Key, Minter, Run, Who, levels};
+use sequence::chunk::key::{Author, El, Inc, Key, Minter, Part, Run, Who, levels};
 use sequence::chunk::map::Maps;
 use sequence::chunk::mint::mint;
 use sequence::chunk::op::Op;
@@ -71,7 +71,7 @@ use value::{Object, Value};
 
 use super::heldkinds::Hosted;
 use super::replica::Deployment;
-use super::world::{Out, Random, fault, writer};
+use super::world::{Out, Random, TIE, fault, writer};
 use crate::HEAP;
 use crate::scale::gate;
 
@@ -100,7 +100,7 @@ fn wide(value: usize) -> u64 {
 /// A field of `kind` seeded with `value`, its view folded and its seed's documents flushed, so a
 /// count after it is the write's alone.
 fn seeded(kind: Kind, value: &Value) -> Out<Containers> {
-    let mut field = Containers::seed(kind, value).map_err(held)?;
+    let mut field = Containers::seed(kind, value, "").map_err(held)?;
     field.freshen().map_err(held)?;
     field.read().map_err(held)?;
     field.flush().map_err(held)?;
@@ -457,7 +457,7 @@ impl Keys {
         let mut places = 0;
         for each in tail.iter().skip(shared) {
             self.bytes += spelling(each);
-            places += u64::from(matches!(each, El::At(..) | El::Escape(_)));
+            places += u64::from(matches!(each.part(), Part::At(..) | Part::Escape(_)));
         }
         self.pieces += 1;
         self.levels += levels;
@@ -494,14 +494,15 @@ const fn real(count: u64) -> f64 {
 /// The bytes an element of a run costs where a segment spells it (`codec::element`).
 fn spelling(element: &El) -> u64 {
     let mut out = value::Writer::measure();
-    match element {
-        El::Inc(inc) => out.u32(*inc),
-        El::Off(off) => out.i64(*off),
-        El::Escape(inc) => {
+    // A writer's tie is spelled once a section, not once a place, so a place costs without it.
+    match element.part() {
+        Part::Inc(inc) => out.u32(inc),
+        Part::Off(off) => out.i64(off),
+        Part::Escape(inc) => {
             out.u32(0);
-            out.u32(*inc);
+            out.u32(inc);
         }
-        El::At(position, author) => {
+        Part::At(position, author, _) => {
             out.u32(position.saturating_add(1));
             let writer = match author.who {
                 Who::Named(place) => place,
@@ -657,7 +658,7 @@ fn inserted(deployment: &Deployment, at: usize, counter: &mut i64) -> Out<Vec<Op
         left.as_ref(),
         right.as_ref(),
         1,
-        Author::device(Who::OWN),
+        (Author::device(Who::OWN), TIE),
         counter,
         &deployment.field.router,
     )
@@ -872,7 +873,7 @@ impl Chunks for Seed {
 /// seeds at (`Chars::seed`): its chunks, and the router entries the cut seated and the
 /// allocations it made, a chunk.
 fn cut(n: usize) -> Out<(u64, u64, u64)> {
-    let run: Run = Rc::from([El::Inc(1)].as_slice());
+    let run: Run = Rc::from([El::inc(1)].as_slice());
     let chunk = Chunk::new(1, Text::new(vec![Seg::new(run, 0, ".".repeat(n))]));
     let router = Router::new(vec![Entry {
         inc: 1,

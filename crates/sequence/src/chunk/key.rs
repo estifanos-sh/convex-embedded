@@ -26,9 +26,10 @@ pub enum Minter {
 /// `Named(k)`, place `k` of the name table of the call that carries the key, a writer the field
 /// had not indexed when the call's author minted it (arch/p2p-h/design.md §2). Place 0 is the
 /// call's own writer ([`Who::OWN`]), the push's; the places past it are the other writers its rows
-/// name, which a session's rows do (docs/spec/fields/ids.yaml, Named). A name sorts after every
-/// index, the index a fold gives being past every index a head the writer minted against holds,
-/// and names sort by place.
+/// name, which a session's rows do (docs/spec/fields/ids.yaml, Named). A key reads its names
+/// only once every other element of it is equal (`lean/Embedded/Named.lean`, `who_free`), which
+/// is one writer under its two names: there an index sorts before a name, its landed chars before
+/// its pending ones, and names sort by place.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum Who {
     Index(u32),
@@ -39,7 +40,7 @@ impl Who {
     /// The call's own writer before the field gave it an index.
     pub const OWN: Self = Self::Named(0);
 
-    fn order(self, other: Self) -> Ordering {
+    pub(crate) fn order(self, other: Self) -> Ordering {
         match (self, other) {
             (Self::Index(a), Self::Index(b)) | (Self::Named(a), Self::Named(b)) => a.cmp(&b),
             (Self::Index(_), Self::Named(_)) => Ordering::Less,
@@ -71,14 +72,7 @@ impl Author {
         }
     }
 
-    /// The jitter a dense position takes from its writer.
-    pub(crate) const fn seed(&self) -> u32 {
-        match self.who {
-            Who::Index(index) => index.wrapping_add(1),
-            Who::Named(_) => 0,
-        }
-    }
-
+    /// The order of ids: by name, then minter. A key's place never reads it (`El::order`).
     pub(crate) fn order(&self, other: &Self) -> Ordering {
         self.who
             .order(other.who)
@@ -104,45 +98,223 @@ impl Author {
     }
 }
 
+/// A writer's tie: the first 8 bytes of its digest, big-endian ([`crate::id::Writer::tie`]). A
+/// place at a position breaks the tie between two writers by it, so the order of two writers' keys
+/// is the same whichever names they are known by (docs/spec/sync/peers.yaml, Indexed).
+pub type Tie = u64;
+
+/// The positions a place holds, below 2^28 (`mint.rs`), which leaves an element's word 4 bits.
+pub const POSITIONS: u32 = 1 << 28;
+
 /// One element of a key. Index 0 is an `Inc`, odd indices an `Off`, even ones a place: `At` a
-/// position and its author, or `Escape`, the place under which a re-key keeps a key of the old
-/// incarnation it replaced, sorting before every position.
-#[derive(Clone, Debug, Eq, PartialEq, Hash)]
-pub enum El {
+/// position, its author and its writer's tie, or `Escape`, the place under which a re-key keeps a
+/// key of the old incarnation it replaced, sorting before every position.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub enum Part {
     Inc(Inc),
     Off(i64),
-    At(u32, Author),
+    At(u32, Author, Tie),
     Escape(Inc),
 }
 
+/// An element packed in 16 bytes, as [`Part`] would not be with a tie: `word` holds the kind (2
+/// bits), the minter (1), whether the writer is named (1) and the position (28); `name` the
+/// writer's index or place, or an incarnation; `wide` the tie, or an offset. Every unused field is
+/// zero, so equality and hashing read the fields.
+#[derive(Clone, Debug, Eq, PartialEq, Hash)]
+pub struct El {
+    word: u32,
+    name: u32,
+    wide: u64,
+}
+
+const INC: u32 = 0;
+const OFF: u32 = 1;
+const ESCAPE: u32 = 2;
+const AT: u32 = 3;
+
+const _: () = assert!(size_of::<El>() == 16);
+
 impl El {
+    #[must_use]
+    pub const fn inc(inc: Inc) -> Self {
+        Self {
+            word: INC,
+            name: inc,
+            wide: 0,
+        }
+    }
+
+    #[must_use]
+    pub const fn off(off: i64) -> Self {
+        Self {
+            word: OFF,
+            name: 0,
+            wide: off.cast_unsigned(),
+        }
+    }
+
+    #[must_use]
+    pub const fn escape(inc: Inc) -> Self {
+        Self {
+            word: ESCAPE,
+            name: inc,
+            wide: 0,
+        }
+    }
+
+    /// A place; a position past [`POSITIONS`] keeps its low 28 bits, which no mint or decode
+    /// makes.
+    #[must_use]
+    pub const fn at(position: u32, author: Author, tie: Tie) -> Self {
+        let (named, name) = match author.who {
+            Who::Index(index) => (0, index),
+            Who::Named(place) => (1, place),
+        };
+        let deployed = match author.minter {
+            Minter::Device => 0,
+            Minter::Deployment => 1,
+        };
+        Self {
+            word: AT | deployed << 2 | named << 3 | (position & (POSITIONS - 1)) << 4,
+            name,
+            wide: tie,
+        }
+    }
+
+    #[must_use]
+    pub const fn part(&self) -> Part {
+        match self.word & 3 {
+            INC => Part::Inc(self.name),
+            OFF => Part::Off(self.wide.cast_signed()),
+            ESCAPE => Part::Escape(self.name),
+            _ => {
+                let who = if self.word & 8 == 0 {
+                    Who::Index(self.name)
+                } else {
+                    Who::Named(self.name)
+                };
+                let minter = if self.word & 4 == 0 {
+                    Minter::Device
+                } else {
+                    Minter::Deployment
+                };
+                Part::At(self.word >> 4, Author { who, minter }, self.wide)
+            }
+        }
+    }
+
+    /// The incarnation an `Inc` names, none for any other element.
+    #[must_use]
+    pub const fn incarnation(&self) -> Option<Inc> {
+        match self.word & 3 {
+            INC => Some(self.name),
+            _ => None,
+        }
+    }
+
+    /// The place's author, none for any other element.
+    #[must_use]
+    pub const fn author(&self) -> Option<Author> {
+        match self.part() {
+            Part::At(_, author, _) => Some(author),
+            Part::Inc(_) | Part::Off(_) | Part::Escape(_) => None,
+        }
+    }
+
+    /// The place's writer's tie, none for any other element.
+    #[must_use]
+    pub const fn tie(&self) -> Option<Tie> {
+        match self.word & 3 {
+            AT => Some(self.wide),
+            _ => None,
+        }
+    }
+
+    /// The place with its writer named `who`, its position, minter and tie kept; any other
+    /// element as it is.
+    #[must_use]
+    pub const fn named(&self, who: Who) -> Self {
+        match self.part() {
+            Part::At(position, author, tie) => Self::at(
+                position,
+                Author {
+                    who,
+                    minter: author.minter,
+                },
+                tie,
+            ),
+            Part::Inc(_) | Part::Off(_) | Part::Escape(_) => Self {
+                word: self.word,
+                name: self.name,
+                wide: self.wide,
+            },
+        }
+    }
+
     /// A place as the position the allocation reads: an escape is -1, below every position.
     pub(crate) const fn position(&self) -> Option<i64> {
-        match self {
-            Self::At(position, _) => Some(*position as i64),
-            Self::Escape(_) => Some(-1),
-            Self::Inc(_) | Self::Off(_) => None,
+        match self.word & 3 {
+            AT => Some((self.word >> 4) as i64),
+            ESCAPE => Some(-1),
+            _ => None,
         }
     }
 
-    const fn kind(&self) -> u8 {
-        match self {
-            Self::Inc(_) => 0,
-            Self::Off(_) => 1,
-            Self::Escape(_) => 2,
-            Self::At(..) => 3,
+    const fn kind(&self) -> u32 {
+        match self.word & 3 {
+            ESCAPE => 2,
+            AT => 3,
+            kind => kind,
         }
     }
 
-    /// Two elements at one index, the first excepted.
+    /// Two elements at one index, the first excepted, without their names: a place by position,
+    /// tie and minter (docs/spec/sync/peers.yaml, Indexed).
     pub(crate) fn order(&self, other: &Self) -> Ordering {
-        match (self, other) {
-            (Self::Off(a), Self::Off(b)) => a.cmp(b),
-            (Self::Escape(a), Self::Escape(b)) | (Self::Inc(a), Self::Inc(b)) => a.cmp(b),
-            (Self::At(a, x), Self::At(b, y)) => a.cmp(b).then_with(|| x.order(y)),
+        match (self.part(), other.part()) {
+            (Part::Off(a), Part::Off(b)) => a.cmp(&b),
+            (Part::Escape(a), Part::Escape(b)) | (Part::Inc(a), Part::Inc(b)) => a.cmp(&b),
+            (Part::At(position, author, tie), Part::At(other, theirs, their)) => position
+                .cmp(&other)
+                .then(tie.cmp(&their))
+                .then(author.minter.cmp(&theirs.minter)),
             _ => self.kind().cmp(&other.kind()),
         }
     }
+
+    /// Two places' names, read only once every element of two keys is equal without them.
+    pub(crate) fn names(&self, other: &Self) -> Ordering {
+        match (self.part(), other.part()) {
+            (Part::At(_, x, _), Part::At(_, y, _)) => x.who.order(y.who),
+            _ => Ordering::Equal,
+        }
+    }
+}
+
+/// Two element sequences in key order: without names, then by length, a prefix before its
+/// extensions, then by their names in order (`lean/Embedded/Named.lean`, `last_keeps`).
+pub(crate) fn raw<'a>(
+    a: impl Iterator<Item = &'a El> + Clone,
+    b: impl Iterator<Item = &'a El> + Clone,
+    lengths: Ordering,
+) -> Ordering {
+    for (x, y) in a.clone().zip(b.clone()) {
+        let order = x.order(y);
+        if order != Ordering::Equal {
+            return order;
+        }
+    }
+    if lengths != Ordering::Equal {
+        return lengths;
+    }
+    for (x, y) in a.zip(b) {
+        let order = x.names(y);
+        if order != Ordering::Equal {
+            return order;
+        }
+    }
+    Ordering::Equal
 }
 
 /// A run: shared by every segment and map entry that holds its chars.
@@ -181,19 +353,17 @@ impl<'a> Key<'a> {
         self.run
             .get(index)
             .cloned()
-            .or_else(|| self.off.filter(|_| index == self.run.len()).map(El::Off))
+            .or_else(|| self.off.filter(|_| index == self.run.len()).map(El::off))
     }
 
     #[must_use]
     pub fn inc(&self) -> Option<Inc> {
-        match self.run.first() {
-            Some(El::Inc(inc)) => Some(*inc),
-            _ => None,
-        }
+        self.run.first().and_then(El::incarnation)
     }
 
-    /// The two keys element by element past the first, a prefix before its extensions: their
-    /// incarnations are equal, or the caller ranked them already.
+    /// The two keys element by element past the first, a prefix before its extensions, their
+    /// names read only once the rest is equal ([`raw`]): their incarnations are equal, or the
+    /// caller ranked them already.
     #[must_use]
     pub fn raw(&self, other: &Self) -> Ordering {
         let n = self.len().min(other.len());
@@ -206,7 +376,20 @@ impl<'a> Key<'a> {
                 return order;
             }
         }
-        self.len().cmp(&other.len())
+        let lengths = self.len().cmp(&other.len());
+        if lengths != Ordering::Equal {
+            return lengths;
+        }
+        for index in 1..n {
+            let (Some(a), Some(b)) = (self.at(index), other.at(index)) else {
+                break;
+            };
+            let order = a.names(&b);
+            if order != Ordering::Equal {
+                return order;
+            }
+        }
+        Ordering::Equal
     }
 }
 
@@ -214,10 +397,13 @@ impl<'a> Key<'a> {
 /// escape.
 #[must_use]
 pub fn author(run: &[El]) -> Option<Author> {
-    match run.last() {
-        Some(El::At(_, author)) if run.len() >= 3 => Some(*author),
-        _ => None,
-    }
+    run.last().filter(|_| run.len() >= 3).and_then(El::author)
+}
+
+/// The tie of a run's last level's writer, as [`author`] names it.
+#[must_use]
+pub fn tie(run: &[El]) -> Option<Tie> {
+    run.last().filter(|_| run.len() >= 3).and_then(El::tie)
 }
 
 /// A run's levels: 1 for an incarnation's own run, and one for each place under it.
@@ -235,16 +421,21 @@ pub fn within(key: &Key<'_>, run: &[El]) -> bool {
 /// `run` with each name read as the index `names` gives its place ([`Author::resolved`]); the run
 /// itself when it names none.
 pub fn resolve(run: &Run, names: &[u32]) -> Result<Run, Error> {
-    if !run
-        .iter()
-        .any(|element| matches!(element, El::At(_, author) if matches!(author.who, Who::Named(_))))
-    {
+    if !run.iter().any(|element| {
+        matches!(
+            element.author(),
+            Some(Author {
+                who: Who::Named(_),
+                ..
+            })
+        )
+    }) {
         return Ok(Run::clone(run));
     }
     run.iter()
-        .map(|element| match element {
-            El::At(position, author) => Ok(El::At(*position, author.resolved(names)?)),
-            other => Ok(other.clone()),
+        .map(|element| match element.author() {
+            Some(author) => Ok(element.named(author.resolved(names)?.who)),
+            None => Ok(element.clone()),
         })
         .collect()
 }
@@ -253,14 +444,11 @@ pub fn resolve(run: &Run, names: &[u32]) -> Result<Run, Error> {
 #[must_use]
 pub fn places(run: &[El]) -> u32 {
     run.iter()
-        .filter_map(|element| match element {
-            El::At(
-                _,
-                Author {
-                    who: Who::Named(place),
-                    ..
-                },
-            ) => Some(place.saturating_add(1)),
+        .filter_map(|element| match element.author() {
+            Some(Author {
+                who: Who::Named(place),
+                ..
+            }) => Some(place.saturating_add(1)),
             _ => None,
         })
         .max()
