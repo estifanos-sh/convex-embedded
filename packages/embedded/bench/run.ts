@@ -976,6 +976,7 @@ const heldCosts = [
   ["blocks allocated/placement", "placedBlocks", "placements", 1],
   ["named refolds/placement", "placedNamed", "placements", 1],
   ["named refolds/landed", "named", "landings", 1],
+  ["H6 naming walk/naming", "renamed", "namings", 1],
   ["bytes allocated/local write", "localBytes", "localWrites", 1],
   ["blocks allocated/local write", "localBlocks", "localWrites", 1],
 ] as const;

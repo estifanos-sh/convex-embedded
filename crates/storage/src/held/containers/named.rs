@@ -241,6 +241,7 @@ impl Containers {
         let mut apart = Vec::new();
         let mut rereads = Vec::new();
         let mut changed = false;
+        let mut walked = 0;
         for (at, view) in self.view.iter_mut().enumerate() {
             let head = self.head.get(at).ok_or_else(|| lost("container"))?;
             let router = if view.router.entries().is_empty() {
@@ -249,6 +250,11 @@ impl Containers {
                 &view.router
             };
             for (inc, chunk) in &mut view.chunks {
+                walked += 1 + chunk.text.segs.len() + chunk.ahead.segs.len();
+                walked += chunk
+                    .items
+                    .as_ref()
+                    .map_or_default(|items| items.list.len());
                 let (renamed, out) = rename.chunk(chunk, router)?;
                 changed |= renamed;
                 if out {
@@ -262,6 +268,7 @@ impl Containers {
             };
             let mut taken = Vec::new();
             for (number, ids) in &mut view.ids {
+                walked += 1 + ids.entries.len() + ids.kept.len() + ids.sets.len();
                 let (renamed, moved) = rename.ids(ids, index)?;
                 changed |= renamed;
                 taken.extend(moved.into_iter().map(|(to, moved)| (*number, to, moved)));
@@ -288,8 +295,8 @@ impl Containers {
             let mut id = id;
             rename.id(&mut id).then_some(id)
         };
-        self.readers.renamed(&id);
-        self.fine.renamed(&id);
+        walked += self.readers.renamed(&id) + self.fine.renamed(&id);
+        self.folds.renamed += walked as u64;
         for (was, now) in rereads {
             self.readers.also(&was, now);
         }

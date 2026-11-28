@@ -43,7 +43,7 @@ use super::world::{Out, writer};
 
 /// The fold counters a landing's `cost` carries, as the oracle's race names them; a placement's
 /// carries the last three.
-const FOLDS: [&str; 13] = [
+const FOLDS: [&str; 14] = [
     "changed",
     "resets",
     "walked",
@@ -57,6 +57,7 @@ const FOLDS: [&str; 13] = [
     "rebuilt",
     "tightened",
     "named",
+    "renamed",
 ];
 
 /// The fold counters a placement's `cost` carries, by the names the race reads them under.
@@ -547,6 +548,7 @@ impl Session {
                 folds.rebuilt,
                 folds.tightened,
                 folds.named,
+                folds.renamed,
             ]) {
                 *sum += each;
             }

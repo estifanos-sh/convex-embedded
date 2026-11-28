@@ -617,7 +617,8 @@ Indexed:
   rule: >-
     A member's writer the field's dictionary has not indexed is held under one index past every
     index the dictionary gives, `2^31 + m` for member `m`, on every member alike, its own
-    included. The status a member reads for a placed record names its author's writer's index
+    included, and with no session open the device's own writer under `2^32 - 1`, past every
+    member's. The status a member reads for a placed record names its author's writer's index
     once the deployment folded a record of it in the field, and the member's own chunks name its
     own; from then on every record the member holds names that writer by that index, as the
     deployment's chunks do, and its view is renamed where it stands, every key and id it holds

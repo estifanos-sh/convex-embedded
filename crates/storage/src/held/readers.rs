@@ -269,8 +269,8 @@ impl Readers {
     }
 
     /// Every read of an item `id` renames put as the item it renames (docs/spec/sync/peers.yaml,
-    /// Indexed).
-    pub(super) fn renamed(&mut self, id: &dyn Fn(ItemId) -> Option<ItemId>) {
+    /// Indexed); answers the reads it walked.
+    pub(super) fn renamed(&mut self, id: &dyn Fn(ItemId) -> Option<ItemId>) -> usize {
         let Self {
             docs,
             placed,
@@ -278,7 +278,9 @@ impl Readers {
             sequences,
             ..
         } = self;
+        let mut walked = 0;
         for (dot, (rank, reads)) in held.iter_mut() {
+            walked += reads.len();
             for read in reads.iter_mut() {
                 let now = match read.1 {
                     Doc::Entry(item) => id(item).map(Doc::Entry),
@@ -300,6 +302,7 @@ impl Readers {
                 read.1 = now;
             }
         }
+        walked
     }
 
     /// Every record that read `doc` reads `read` too.

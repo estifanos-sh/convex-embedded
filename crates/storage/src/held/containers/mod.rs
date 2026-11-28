@@ -399,9 +399,12 @@ pub struct Folds {
     /// them (flat-tree.md §4.3).
     pub unwritten: u64,
     /// Records folded by a fold of every record again that a writer's naming caused (Indexed),
-    /// the records a status or a first landing named a writer's index under, and the placed
+    /// the records a status or a landing named a writer's index under, and the placed
     /// readers below the asking record that `stands` looked at, over the documents it read.
     pub named: u64,
+    /// The documents, the segments and entries in them, and the pending records' reads a
+    /// naming walked to rename the view where it stands (Indexed).
+    pub renamed: u64,
     /// List and tree chunks a re-cut of the deployment's made the view cut again, and items a
     /// landing took from one chunk of the view and put in another.
     pub recut: u64,
@@ -586,8 +589,8 @@ pub struct Containers {
     pub kinds: Vec<Kind>,
     pub head: Vec<Docs>,
     view: Vec<Docs>,
-    /// Whether the view folds every pending record again: none folded since the field opened,
-    /// or the writer's index resolved under the keys its records name as its own.
+    /// Whether the view folds every pending record again: none folded since the field opened or
+    /// its head was laid again, an unindexed writer's session changed, or a fold failed part way.
     stale: bool,
     /// Whether the fold of every record again `stale` calls for is a writer's naming's (Indexed).
     naming: bool,

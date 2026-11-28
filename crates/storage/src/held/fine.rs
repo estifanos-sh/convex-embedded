@@ -132,8 +132,10 @@ impl Fine {
         self.held.insert(dot, (rank, reads));
     }
 
-    /// Every item `id` renames put as the item it renames (docs/spec/sync/peers.yaml, Indexed).
-    pub(super) fn renamed(&mut self, id: &dyn Fn(ItemId) -> Option<ItemId>) {
+    /// Every item `id` renames put as the item it renames (docs/spec/sync/peers.yaml, Indexed);
+    /// answers the items and reads it walked.
+    pub(super) fn renamed(&mut self, id: &dyn Fn(ItemId) -> Option<ItemId>) -> usize {
+        let mut walked = self.items.len();
         let moved: Vec<(usize, ItemId)> = self
             .items
             .keys()
@@ -146,6 +148,7 @@ impl Fine {
             }
         }
         for (_, reads) in self.held.values_mut() {
+            walked += reads.len();
             for (_, reading) in reads.iter_mut() {
                 if let Reading::Item(item) = reading
                     && let Some(now) = id(*item)
@@ -154,6 +157,7 @@ impl Fine {
                 }
             }
         }
+        walked
     }
 
     pub(super) fn dots(&self) -> Vec<Dot> {

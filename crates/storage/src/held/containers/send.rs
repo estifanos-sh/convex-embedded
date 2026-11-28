@@ -8,7 +8,7 @@ use sequence::Writer;
 use sequence::chunk::fold::{self, Edited};
 use value::Value;
 
-use super::{Containers, Docs, Draft, Traces};
+use super::{Containers, Docs, Draft, Traces, UNINDEXED};
 
 impl Containers {
     /// docs/spec/sync/peers.yaml, Indexed: member `place`'s writer holds `index` in the field's
@@ -23,21 +23,21 @@ impl Containers {
         self.rename(ready, session::index(place), index);
     }
 
-    /// This writer holds `own` in the field's dictionary, given by its first landing: in a
-    /// session its member index is renamed where the view holds it (Indexed); with none its keys
-    /// and ids, minted under `Who::OWN`, fold again whole under it.
+    /// This writer holds `own` in the field's dictionary, given by its first landing: the index
+    /// the view held its keys and ids under, its member index in a session or `UNINDEXED` with
+    /// none, is renamed where the view holds it (Indexed).
     pub(super) fn owned(&mut self, own: u32) {
-        if let Some(me) = self.session {
-            let ready = self.ready();
-            self.own = Some(own);
-            self.indexes.insert(me, own);
-            self.reindex(me, own);
-            self.rename(ready, session::index(me), own);
-        } else {
-            self.own = Some(own);
-            self.stale = true;
-            self.naming = true;
-        }
+        let ready = self.ready();
+        self.own = Some(own);
+        let from = match self.session {
+            Some(me) => {
+                self.indexes.insert(me, own);
+                self.reindex(me, own);
+                session::index(me)
+            }
+            None => UNINDEXED,
+        };
+        self.rename(ready, from, own);
     }
 
     /// Every record naming member `place` by its member index names it by `index`.

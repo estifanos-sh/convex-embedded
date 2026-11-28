@@ -6,10 +6,12 @@ use crate::held::fine::Reading;
 use crate::held::record::Dot;
 use crate::held::view::{inc_of, lost};
 use rustc_hash::{FxHashMap, FxHashSet};
+use sequence::chunk::codec::Chunk;
 use sequence::chunk::fold::{Content, Doc as Read, Fold, Folded};
-use sequence::chunk::items::ItemId;
+use sequence::chunk::items::{Ids, ItemId};
 use sequence::chunk::key::Inc;
-use sequence::chunk::text::{Chars, Seg};
+use sequence::chunk::keyed::Slots;
+use sequence::chunk::text::{Chars, Seg, Text};
 use std::collections::BTreeSet;
 
 use super::{Containers, Docs, Draft, Over, Rank, Traces, UNBOUNDED, holds, item_at, standing_key};
@@ -401,10 +403,9 @@ impl Containers {
     }
 
     /// What the jumps since the view's last fold moved under it. The records that left pending
-    /// since, folded or refused, are folded again over the head as it stood then (`was`): a
-    /// document they
-    /// read or a jump replaced that they leave as the head holds it now, which no pending record
-    /// before one of them read, stands in the view as it is (every pending record that read it
+    /// since, folded or refused, are folded again over the head as it stood then (`was`, each
+    /// document a jump added read as absent): a document they read or a jump replaced that they
+    /// leave as the head holds it now, which no pending record before one of them read, stands in the view as it is (every pending record that read it
     /// folded after them already); any other folds again. An index is compared entry by entry,
     /// and the view's index chunks a jump replaced are cut again at the head's. With no jump and
     /// no record left since, nothing moved, and it touches nothing.
@@ -430,7 +431,8 @@ impl Containers {
         records.sort_by_key(|record| self.rank(record));
         let mut traced = Traces::default();
         if !records.is_empty() {
-            self.fold_into(&was, &[], &mut over, &records, &mut traced)?;
+            let absent = absent(&added, self.head.len());
+            self.fold_into(&was, &absent, &mut over, &records, &mut traced)?;
             self.folds.records += records.len() as u64;
         }
         let moved = self.items_changed(&was, &over, &replaced)?;
@@ -533,6 +535,29 @@ impl Joins {
             seeds.push((at, Read::Entry(id)));
         }
     }
+}
+
+/// Each document a jump added, as the head held it before the jump: absent, read empty.
+fn absent(added: &FxHashSet<(usize, Read)>, containers: usize) -> Vec<Docs> {
+    let mut absent = vec![Docs::default(); containers];
+    for &(at, doc) in added {
+        let Some(docs) = absent.get_mut(at) else {
+            continue;
+        };
+        match doc {
+            Read::Chunk(inc) => {
+                docs.chunks.insert(inc, Chunk::new(inc, Text::default()));
+            }
+            Read::Ids(number) => {
+                docs.ids.insert(number, Ids::new(number, Vec::new()));
+            }
+            Read::Slots(number) => {
+                docs.slots.insert(number, Slots::new(number, Vec::new()));
+            }
+            Read::Map(_) | Read::Entry(_) | Read::Scan | Read::Item(_) => {}
+        }
+    }
+    absent
 }
 
 /// `folded` written into container `at`'s `docs`, each document it wrote named in `written`.
