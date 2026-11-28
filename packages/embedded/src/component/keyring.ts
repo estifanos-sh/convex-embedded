@@ -25,6 +25,7 @@ import type {
   Paged,
   Retained,
   Sealer,
+  Sender,
   Staged as Staging,
   Strict,
   Succeeded,
@@ -110,6 +111,8 @@ type Known = {
 };
 
 const ZERO = "0".repeat(64);
+const HANDLE_DIGITS = 16;
+const SENDER_DIGITS = 32;
 /** What an entry's signature covers before its body: `SIGNED_ENTRY` of `crates/seal/src/log.rs`. */
 const SIGNED_ENTRY = new TextEncoder().encode("convex-embedded/seal/signed-entry\0");
 const SIGNATURE = 64;
@@ -522,7 +525,11 @@ export class Keyrings {
     return wrap === null ? null : { key, recipient: wrap.recipient, bytes: wrap.bytes };
   }
 
-  /** {@link Appended}: a generation's sender records after the sender id `after`, at most `count`. */
+  /**
+   * {@link Sender}: a generation's sender records under the handle `after` begins with (its first
+   * 8 bytes, in hex), after the sender id `after`, at most `count`: the index range ends at the
+   * handle's last id, so a flood of other handles' records never fills the page.
+   */
   async senders(
     principal: string,
     root: string,
@@ -531,10 +538,15 @@ export class Keyrings {
     count: number,
   ): Promise<Array<{ sender: string; bytes: ArrayBuffer }>> {
     const head = await this.#member(principal, root);
+    const handle = after.slice(0, HANDLE_DIGITS);
     const rows = await this.ctx.db
       .query("senders")
       .withIndex("by_keyring_and_key_and_sender", (q) =>
-        q.eq("keyring", head._id).eq("key", key).gt("sender", after),
+        q
+          .eq("keyring", head._id)
+          .eq("key", key)
+          .gt("sender", after)
+          .lte("sender", handle.padEnd(SENDER_DIGITS, "f")),
       )
       .take(count);
     return rows.map(({ sender, bytes }) => ({ sender, bytes }));

@@ -555,7 +555,8 @@ impl Sealer {
         Ok(audiences)
     }
 
-    /// The envelope opened under the first of `audiences`' places whose `last` authenticates.
+    /// The envelope opened under the first of `audiences`' places whose `last` authenticates; it
+    /// waits only when no audience opens it and one could still.
     fn under(
         &mut self,
         store: &EmbeddedStore,
@@ -577,6 +578,8 @@ impl Sealer {
         let mut last = Vec::new();
         let mut opened = None;
         let mut failed = None;
+        let mut loading = false;
+        let mut waiting = None;
         for ((table, row), places) in audiences {
             let mut opens = |root: &Digest, key: &Key| {
                 for (table, field) in places {
@@ -632,17 +635,23 @@ impl Sealer {
             }
             match found {
                 Ok(()) => return Ok(opened),
-                Err(Unopened::Loading) => {
-                    self.file_waited = true;
-                    return Err(Unread::Loading);
-                }
+                Err(Unopened::Loading) => loading = true,
                 Err(Unopened::Pending(what)) => {
-                    return Err(Unread::Refused(pending(&format!(
-                        "this device holds no {what} of audience {table}.{row}"
-                    ))));
+                    if waiting.is_none() {
+                        waiting = Some(format!(
+                            "this device holds no {what} of audience {table}.{row}"
+                        ));
+                    }
                 }
                 Err(Unopened::Forged) => {}
             }
+        }
+        if loading {
+            self.file_waited = true;
+            return Err(Unread::Loading);
+        }
+        if let Some(what) = waiting {
+            return Err(Unread::Refused(pending(&what)));
         }
         Ok(None)
     }

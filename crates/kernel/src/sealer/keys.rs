@@ -5514,13 +5514,11 @@ impl Keys {
             .missing
             .get(&at)
             .is_some_and(|waiting| waiting.contains(&handle));
-        let whole = last.filter(|last| {
-            last[..HANDLE] == handle
-                && usize::try_from(PAGE).is_ok_and(|page| records.len() >= page)
-        });
+        let whole = last.filter(|_| usize::try_from(PAGE).is_ok_and(|page| records.len() >= page));
         let paged = match whole {
             Some(last) if waiting => audience.paged.insert((at, handle), last) != Some(last),
-            _ => audience.paged.remove(&(at, handle)).is_some(),
+            Some(_) => audience.paged.remove(&(at, handle)).is_some(),
+            None => false,
         };
         if !waiting || whole.is_some() {
             return moved || paged;

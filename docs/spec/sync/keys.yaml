@@ -109,13 +109,16 @@ Sender:
     value can reach a device by a link before its writer's record reaches the deployment
     (sync/peers.yaml, Sealed): online it loads until a read of the records its handle prefixes,
     asked after the value was met and paged in id order from the prefix, answers, whatever
-    records it brought that open nothing, and is then Pending (fields/sealed.yaml, Delivered); offline it is Pending at once. That
-    read pages from the prefix, past each whole page of records the handle prefixes, and stays
-    held from the prefix while the value waits, so a record the deployment files later, or a link
+    records it brought that open nothing, and is then Pending (fields/sealed.yaml, Delivered);
+    offline it is Pending at once. That read is bounded to the records the handle prefixes, an
+    index range from the handle's lowest id to its highest, so no other handle's records fill its
+    page, and pages from the prefix, past each whole page of them, however many a member files
+    under the handle: the records under it times a logarithm. It stays held at the cursor of the
+    last page while the value waits, so a record the deployment files later past it, or a link
     carries, ends the wait as one answer: a read that ended before the value was met says nothing
-    of it, a record filed under a lower id than one already held is read all the same, and the
-    value opens whichever of it and its record arrived first (`lean/Embedded/Sender.lean`,
-    `opens_after`, `unnamed_waits`).
+    of it, a record filed under a lower id than one already held, within the last page, is read
+    all the same, and the value opens whichever of it and its record arrived first
+    (`lean/Embedded/Sender.lean`, `opens_after`, `unnamed_waits`).
   from: [Keyring, Generation, principles.Authorization, principles.NoLoss, principles.Events]
   source:
     - name: Signal, Sender Keys (Sesame)

@@ -1999,7 +1999,8 @@ fn sender_id(record: &Value) -> &str {
 }
 
 /// Answers each sender-record read `device` holds as the deployment does from `filed`: the
-/// records after the read's `after`, in sender id order, a page of its `count`.
+/// records after the read's `after` under the handle `after` begins with, in sender id order, a
+/// page of its `count`.
 fn senders(device: &mut Sealing, filed: &[Value]) {
     let mut filed = filed.to_vec();
     filed.sort_by(|a, b| sender_id(a).cmp(sender_id(b)));
@@ -2017,9 +2018,10 @@ fn senders(device: &mut Sealing, filed: &[Value]) {
                 Some(Value::Float64(count)) => count.to_string().parse().unwrap_or(0),
                 _ => 0,
             };
+            let handle = after.get(..2 * seal::HANDLE).unwrap_or(after);
             let page = filed
                 .iter()
-                .filter(|record| sender_id(record) > after)
+                .filter(|record| sender_id(record) > after && sender_id(record).starts_with(handle))
                 .take(count)
                 .cloned()
                 .collect();
@@ -2475,6 +2477,129 @@ fn collider(handle: &str, bytes: &Value, fill: &str) -> Vec<Value> {
     row.insert("sender", Value::String(format!("{handle}{rest}")));
     row.insert("bytes", bytes.clone());
     vec![Value::Object(row)]
+}
+
+/// `count` records of `bytes` filed under ids `handle` begins, the rest counting up from zero.
+fn flood(handle: &str, bytes: &Value, count: usize) -> Vec<Value> {
+    (0..count)
+        .map(|at| {
+            let mut row = value::Object::with_capacity(2);
+            row.insert("sender", Value::String(format!("{handle}{at:016x}")));
+            row.insert("bytes", bytes.clone());
+            Value::Object(row)
+        })
+        .collect()
+}
+
+/// What a reader did with a writer's value it met beside `30 n` records of another member filed
+/// under its handle, in an audience of `n` members, the writer's record filed above them all
+/// after the reader had read them to their end: the reads the deployment answered before the
+/// value waited Pending, and whether it opened once the record was filed
+/// (docs/spec/sync/keys.yaml, Sender).
+fn flooded(seed: Digest, n: usize) -> Result<(u64, u64), String> {
+    let mut entropy = Entropy::new(seed);
+    let owner = Account::new(&mut entropy, "owner").map_err(fail)?;
+    let others: Vec<Account> = (0..n.max(2))
+        .map(|at| Account::new(&mut entropy, &format!("member{at}")))
+        .collect::<Result<_, _>>()
+        .map_err(fail)?;
+    let mut accounts: Vec<&Account> = vec![&owner];
+    accounts.extend(others.iter());
+    let mut held = KeyringsHeld::default();
+    for (at, each) in accounts.iter().enumerate() {
+        each.held(&mut entropy, at == 0, &mut held).map_err(fail)?;
+    }
+    let members: Vec<&Account> = others.iter().collect();
+    let (log, key) =
+        audience(&mut entropy, "flooded", &owner, &members, &mut held).map_err(fail)?;
+    let root = log
+        .first()
+        .ok_or("an audience with no root")?
+        .digest()
+        .map_err(fail)?;
+    let [first, second, ..] = others.as_slice() else {
+        return Err("an audience of fewer than two members".to_owned());
+    };
+    let mut author = writer(
+        &mut entropy,
+        (first, "member0"),
+        &owner,
+        &accounts,
+        &held,
+        (root, &key),
+    )?;
+    let mut other = writer(
+        &mut entropy,
+        (second, "member1"),
+        &owner,
+        &accounts,
+        &held,
+        (root, &key),
+    )?;
+    let plain = Value::Null.encode();
+    let envelope = author.seal((TABLE, "flooded"), FIELD, &plain)?;
+    other.seal((TABLE, "flooded"), FIELD, &plain)?;
+    let record = records(&mut author);
+    let handle = record
+        .first()
+        .map(sender_id)
+        .and_then(|id| id.get(..2 * seal::HANDLE))
+        .ok_or("no writer's record")?;
+    let theirs = records(&mut other);
+    let bytes = theirs
+        .first()
+        .and_then(|row| row.get("bytes"))
+        .ok_or("no other member's record")?;
+    let mut filed = flood(handle, bytes, 30 * n);
+    let mut reader = Sealing::load(&owner.seed, "owner", held)?;
+    let met = reader.open_online((TABLE, "flooded"), FIELD, &envelope);
+    let mut rounds = 0u64;
+    while reader.reads().keys().any(|key| key.starts_with("senders:"))
+        && reader
+            .open_online((TABLE, "flooded"), FIELD, &envelope)
+            .is_err_and(|error| error == "loading")
+    {
+        senders(&mut reader, &filed);
+        rounds += 1;
+        if rounds > 60 * n as u64 {
+            return Err("a sender read that never ends".to_owned());
+        }
+    }
+    filed.extend(record);
+    senders(&mut reader, &filed);
+    let opened = u64::from(
+        met.is_err_and(|error| error == "loading")
+            && reader
+                .open_online((TABLE, "flooded"), FIELD, &envelope)
+                .is_ok_and(|opened| opened == plain),
+    );
+    Ok((opened, rounds))
+}
+
+/// The flooded handle row's gate and counted lines, and whether it holds.
+fn floods(lines: &mut Vec<String>) -> Result<bool, String> {
+    let (small, large) = (flooded([22; 32], 10)?, flooded([23; 32], 100)?);
+    let pages = |n: usize| (30 * n / 256 + 2) as u64;
+    let held = small == (1, pages(10)) && large == (1, pages(100));
+    lines.push(super::gate(
+        "sealer: a value beside 30 n records of another member under its handle opens once its writer's, filed above them, arrives",
+        "opened",
+        "values",
+        (10, 100),
+        (small.0, large.0),
+        "= 1",
+        held,
+    ));
+    lines.push(format!(
+        "sealer: a value beside a flood of another member's records under its handle: the reads to the flood's end {} at n (300 records), {} at 10n (3000), a page of 256 each and one read of the last page again that held nothing new, expected {} and {}; opened once its writer's record was filed above it {} at n, {} at 10n",
+        small.1,
+        large.1,
+        pages(10),
+        pages(100),
+        small.0,
+        large.0
+    ));
+    Ok(held)
 }
 
 /// The colliding sender record row's gate and counted lines, and whether it holds.
@@ -3313,7 +3438,7 @@ pub(crate) fn run() -> Result<Vec<String>, String> {
     pass &= kept(&mut lines)?;
     pass &= removed(&mut lines)?;
     pass &= follows(&mut lines)?;
-    pass &= ends(&mut lines)? & collisions(&mut lines)?;
+    pass &= ends(&mut lines)? & collisions(&mut lines)? & floods(&mut lines)?;
     pass &= restarts(&mut lines)? & arrivals(&mut lines)? & coverage(&mut lines)?;
     pass &= pins(&mut lines)?;
     pass &= rotations(&mut lines)?;

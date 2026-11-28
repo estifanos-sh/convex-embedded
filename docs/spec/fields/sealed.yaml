@@ -98,7 +98,9 @@ Served:
     device-local URL (files/reads.yaml, Local), which serves the opened bytes under the content type
     `last` holds once the file has landed, and until then loads (files/reads.yaml, Pending). The
     device opens it under the audience whose sender its header names: its own sender of that
-    generation, or the audience a held row naming the file in a sealed field names. It opens one
+    generation, or the audience a held row naming the file in a sealed field names, trying every
+    such audience: one that opens it decides, and the read waits only when none does and one could
+    still. It opens one
     chunk at a time as the URL is read, so a URL costs the chunks it reads and `last`; a file with
     a chunk that does not authenticate under the key that opened its `last`, or whose header names
     no generation of its keyring, is refused `EMBEDDED_SEALED` `forged`, and one whose key the
