@@ -351,7 +351,11 @@ Repointed:
     part for a record that names an item by id, whose fold may read the chunk the item's entry
     stands in. A record whose fold of the chunk as the deployment cut it differs from the head's
     parts folds again, except in a list or a tree, whose records fold again only when asked
-    whether they stand (Itemized).
+    whether they stand (Itemized). A keyed document the deployment's fold split is cut the same
+    way, whether or not the landing's records left pending: the view's copy at the head's
+    documents, each pending record that read it reading the documents its names stand in, so a
+    split costs the entries it moved and their readers, and folds no record again but where a
+    name the landing moved under it calls for one.
   from: [Paged]
 
 Itemized:

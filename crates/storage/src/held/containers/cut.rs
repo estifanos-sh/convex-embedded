@@ -2,6 +2,7 @@
 
 use crate::error::StorageError;
 use crate::held::fine::Standing;
+use crate::held::flush::relaid;
 use crate::held::record::Dot;
 use crate::held::view::lost;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -9,7 +10,8 @@ use sequence::chunk::codec::Chunk;
 use sequence::chunk::fold::{self, Content, Doc as Read, Touch};
 use sequence::chunk::items::{Ids, Item, ItemId, Placed};
 use sequence::chunk::key::{Inc, Run};
-use sequence::chunk::keyed::{Slot, Slots};
+use sequence::chunk::keyed::Slots;
+use sequence::chunk::pages::Pages;
 use sequence::chunk::text::{Span, Text};
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
@@ -17,7 +19,7 @@ use std::sync::Arc;
 use value::Value;
 
 use super::{
-    Adds, Containers, Docs, Move, Moved, Rank, Traces, keyed, layout, names, reach, rejoin,
+    Adds, Containers, Docs, Landing, Move, Moved, Rank, Traces, keyed, names, reach, rejoin,
     rekeyed, routed, standing_key,
 };
 
@@ -208,36 +210,61 @@ impl Containers {
     }
 
     /// The containers whose keyed documents the jump cut, each [`Containers::split`] the view
-    /// takes up leaving its documents out of `replaced` and `added`.
+    /// takes up where every pending record that read one folded after the landed records
+    /// ([`Containers::after`]), whether or not records left pending: the documents it took of
+    /// those the jump replaced or added (`moved`), which leave the landing's candidates
+    /// (docs/spec/fields/log.yaml, Repointed).
     pub(super) fn resplit(
         &mut self,
         was: &[Option<Docs>],
         over: &[Docs],
-        replaced: &mut FxHashSet<(usize, Read)>,
-        added: &mut FxHashSet<(usize, Read)>,
-    ) {
+        moved: [&FxHashSet<(usize, Read)>; 2],
+        landing: &Landing<'_>,
+    ) -> Vec<(usize, Read)> {
+        let mut taken = Vec::new();
         for at in 0..self.head.len() {
             let cut = was
                 .get(at)
                 .and_then(Option::as_ref)
                 .zip(self.head.get(at))
-                .is_some_and(|(before, now)| layout(&before.directory) != layout(&now.directory));
+                .is_some_and(|(before, now)| relaid(&before.directory, &now.directory));
             if !cut {
                 continue;
             }
-            let group: BTreeSet<Inc> = replaced
+            let group: BTreeSet<Inc> = moved
                 .iter()
-                .chain(added.iter())
+                .flat_map(|docs| docs.iter())
                 .filter_map(|doc| match doc {
                     (held, Read::Slots(number)) if *held == at => Some(*number),
                     _ => None,
                 })
                 .collect();
-            if self.split(was, over, at, &group) {
-                for number in group {
-                    replaced.remove(&(at, Read::Slots(number)));
-                    added.remove(&(at, Read::Slots(number)));
-                }
+            let after = group.iter().all(|number| {
+                let doc = (at, Read::Slots(*number));
+                !self.readers.read(&doc) || self.after(landing, doc)
+            });
+            if after && self.split(was, over, at, &group, landing) {
+                taken.extend(group.into_iter().map(|number| (at, Read::Slots(number))));
+            }
+        }
+        taken
+    }
+
+    /// Whether every pending record that read `doc` folded after each landed record that touched
+    /// it: by container where the landed records touched its items or names, none clashing, else
+    /// by the rank of the last landed record that read it.
+    pub(super) fn after(&self, landing: &Landing<'_>, doc: (usize, Read)) -> bool {
+        match doc {
+            (at, Read::Chunk(_)) if landing.itemized.contains(&at) => {
+                !landing.clashed.contains(&at)
+            }
+            (at, Read::Slots(_)) if landing.named.contains(&at) => !landing.clashed.contains(&at),
+            _ => {
+                let first = self.readers.first(&doc);
+                landing
+                    .last
+                    .get(&doc)
+                    .is_none_or(|landed| first.is_some_and(|reader| reader > *landed))
             }
         }
     }
@@ -271,6 +298,45 @@ impl Containers {
             }
             _ => Moved::Fold,
         }
+    }
+
+    /// What a landing does to name `name` of container `at`, which the landed records' fold
+    /// (`now`) leaves apart from the head's (`then`): with no record leaving, as
+    /// [`Containers::jumped`] says; with records leaving, the view's sum moved by the difference
+    /// where the landed records only added to it and the pending ones only add to it, the view's
+    /// entry kept where a pending record above every landed one overwrites it, else the head's
+    /// entry where no pending record read it. Any other name folds its readers again.
+    fn landed(
+        &self,
+        at: usize,
+        name: &[u8],
+        now: Option<&Value>,
+        then: Option<&Value>,
+        landing: &Landing<'_>,
+    ) -> Moved {
+        if !landing.leaving {
+            return self.jumped(at, name, now, then);
+        }
+        let top = landing.adds.get(&at).and_then(|names| names.get(name));
+        if let (Some((true, _)), Some(Value::Int64(now)), Some(Value::Int64(then))) =
+            (top, now, then)
+            && self.fine.sums(at, name)
+        {
+            return now
+                .checked_sub(*then)
+                .map_or(Moved::Fold, |difference| Moved::Put(None, difference));
+        }
+        if !self.fine.whole(at) {
+            return Moved::Fold;
+        }
+        let rank = top.map_or_else(Rank::default, |(_, rank)| *rank);
+        if then.is_some() && self.fine.shadowed(at, name, rank) {
+            return Moved::Keep;
+        }
+        if self.fine.read(at, name) {
+            return Moved::Fold;
+        }
+        Moved::Put(then.cloned(), 0)
     }
 
     /// docs/spec/fields/conflicts.yaml, Framed: whether the last pending record to overwrite
@@ -337,6 +403,7 @@ impl Containers {
         over: &[Docs],
         at: usize,
         group: &BTreeSet<Inc>,
+        landing: &Landing<'_>,
     ) -> bool {
         let Some(Some(before)) = was.get(at) else {
             return false;
@@ -369,7 +436,7 @@ impl Containers {
                         .is_some_and(|docs| docs.slots.contains_key(number))
             })
             .collect();
-        let Some(moves) = self.cut_moves(before, over, at, group, &stood) else {
+        let Some(moves) = self.cut_moves(before, over, at, group, &stood, landing) else {
             return false;
         };
         let Some(reads) = self.cut_reads(before, at, group) else {
@@ -402,26 +469,14 @@ impl Containers {
         at: usize,
         group: &BTreeSet<Inc>,
         stood: &[Inc],
+        landing: &Landing<'_>,
     ) -> Option<Vec<Move>> {
         let (now_docs, folded) = (self.head.get(at)?, over.get(at)?);
-        let mut then: Vec<(&[u8], &Value)> = Vec::new();
-        let mut now: Vec<(&[u8], &Value)> = Vec::new();
-        for number in group {
-            for slot in now_docs.slots.get(number).into_iter().flat_map(Slots::live) {
-                if let Some(value) = &slot.value {
-                    then.push((&*slot.name, value));
-                }
-            }
-            for slot in folded.slots.get(number).into_iter().flat_map(Slots::live) {
-                if let Some(value) = &slot.value {
-                    now.push((&*slot.name, value));
-                }
-            }
-        }
-        then.sort_by(|a, b| a.0.cmp(b.0));
-        now.sort_by(|a, b| a.0.cmp(b.0));
         let mut moves = Vec::new();
-        let (mut left, mut right) = (now.iter().peekable(), then.iter().peekable());
+        let (mut left, mut right) = (
+            ordered(folded, group).peekable(),
+            ordered(now_docs, group).peekable(),
+        );
         loop {
             let order = match (left.peek(), right.peek()) {
                 (None, None) => break,
@@ -441,7 +496,7 @@ impl Containers {
             if a == b || !stood.contains(&before.directory.find(name).ok()?) {
                 continue;
             }
-            match self.jumped(at, name, a, b) {
+            match self.landed(at, name, a, b, landing) {
                 Moved::Fold => return None,
                 Moved::Keep => {}
                 Moved::Put(value, difference) => moves.push((Arc::from(name), value, difference)),
@@ -492,22 +547,25 @@ impl Containers {
     }
 
     /// The view's copies of the old documents `stood` with `moves` applied, cut at the head's
-    /// directory; they are left as they were when a sum cannot move.
+    /// directory, their pages shared with the cut parts but for the one page each cut falls in;
+    /// they are left as they were when a sum cannot move.
     pub(super) fn cut_view(&mut self, at: usize, stood: &[Inc], moves: Vec<Move>) -> bool {
         let (Some(view), Some(heads)) = (self.view.get_mut(at), self.head.get(at)) else {
             return false;
         };
-        let taken: Vec<Slots> = stood
+        let mut taken: Vec<Slots> = stood
             .iter()
             .filter_map(|number| view.slots.remove(number))
             .collect();
-        let mut entries: Vec<Slot> = taken
-            .iter()
-            .flat_map(|slots| slots.entries.iter().cloned())
-            .collect();
-        entries.sort_by(|a, b| a.name.cmp(&b.name));
-        let mut cutting = Slots::new(0, entries);
-        let mut cut: FxHashMap<Inc, Vec<Slot>> = FxHashMap::default();
+        taken.sort_by(|a, b| {
+            let (a, b) = (a.entries.first(), b.entries.first());
+            a.map(|slot| &slot.name).cmp(&b.map(|slot| &slot.name))
+        });
+        let mut cutting = Slots {
+            number: 0,
+            entries: Pages::joined(taken.iter().map(|slots| &slots.entries)),
+            marks: Vec::new(),
+        };
         let applied = moves.into_iter().all(|(name, value, difference)| {
             let value = match (value, cutting.get(&name)) {
                 (None, Some(Value::Int64(standing))) if difference != 0 => {
@@ -527,23 +585,38 @@ impl Containers {
                 .and_then(|slots| slots.slot(&name));
             rejoin(&mut cutting, held, name, value);
             true
-        }) && std::mem::take(&mut cutting.entries).into_iter().all(
-            |slot| match heads.directory.find(&slot.name) {
-                Ok(number) => {
-                    cut.entry(number).or_default().push(slot);
-                    true
-                }
-                Err(_) => false,
-            },
-        );
-        if !applied {
+        });
+        let mut cut: Vec<Slots> = Vec::new();
+        let mut rest = cutting.entries;
+        let parted = applied
+            && loop {
+                let Some(first) = rest.first() else {
+                    break true;
+                };
+                let Ok(number) = heads.directory.find(&first.name) else {
+                    break false;
+                };
+                let tail = match heads.directory.next(number) {
+                    Some(next) => {
+                        let at = rest.partition_point(|slot| *slot.name < *next.first);
+                        rest.split_off(at)
+                    }
+                    None => Pages::default(),
+                };
+                cut.push(Slots {
+                    number,
+                    entries: std::mem::replace(&mut rest, tail),
+                    marks: Vec::new(),
+                });
+            };
+        if !parted {
             for slots in taken {
                 view.slots.insert(slots.number, slots);
             }
             return false;
         }
-        for (number, entries) in cut {
-            view.slots.insert(number, Slots::new(number, entries));
+        for slots in cut {
+            view.slots.insert(slots.number, slots);
         }
         true
     }
@@ -562,8 +635,7 @@ impl Containers {
         over: &[Docs],
         at: usize,
         number: Inc,
-        landed: &Adds<'_>,
-        leaving: bool,
+        landing: &Landing<'_>,
     ) -> bool {
         let (Some(head), Some(folded)) = (
             self.head.get(at).and_then(|docs| docs.slots.get(&number)),
@@ -575,7 +647,7 @@ impl Containers {
             .get(at)
             .and_then(Option::as_ref)
             .zip(self.head.get(at))
-            .is_some_and(|(before, now)| layout(&before.directory) != layout(&now.directory));
+            .is_some_and(|(before, now)| relaid(&before.directory, &now.directory));
         if cut {
             return false;
         }
@@ -607,33 +679,7 @@ impl Containers {
         }
         let mut moves: Vec<Move> = Vec::with_capacity(apart.len());
         for (name, now, then) in apart {
-            if leaving {
-                let top = landed.get(&at).and_then(|names| names.get(name));
-                if let (Some((true, _)), Some(Value::Int64(now)), Some(Value::Int64(then))) =
-                    (top, now, then)
-                    && self.fine.sums(at, name)
-                {
-                    let Some(difference) = now.checked_sub(*then) else {
-                        return false;
-                    };
-                    moves.push((Arc::from(name), None, difference));
-                } else if !self.fine.whole(at) {
-                    return false;
-                } else if then.is_none()
-                    || !self.fine.shadowed(
-                        at,
-                        name,
-                        top.map_or_else(Rank::default, |(_, rank)| *rank),
-                    )
-                {
-                    if self.fine.read(at, name) {
-                        return false;
-                    }
-                    moves.push((Arc::from(name), then.cloned(), 0));
-                }
-                continue;
-            }
-            match self.jumped(at, name, now, then) {
+            match self.landed(at, name, now, then, landing) {
                 Moved::Fold => return false,
                 Moved::Keep => {}
                 Moved::Put(value, difference) => moves.push((Arc::from(name), value, difference)),
@@ -939,4 +985,23 @@ impl Containers {
             Read::Map(_) | Read::Entry(_) | Read::Scan | Read::Item(_) => true,
         })
     }
+}
+
+/// The live entries of `group`'s documents in `docs`, in name order: the documents hold ranges
+/// of names apart, so they are read one after another by their first.
+fn ordered<'a>(
+    docs: &'a Docs,
+    group: &BTreeSet<Inc>,
+) -> impl Iterator<Item = (&'a [u8], &'a Value)> {
+    let mut held: Vec<&Slots> = group
+        .iter()
+        .filter_map(|number| docs.slots.get(number))
+        .collect();
+    held.sort_by(|a, b| {
+        let first = |slots: &&'a Slots| slots.entries.first().map(|slot| &*slot.name);
+        first(a).cmp(&first(b))
+    });
+    held.into_iter()
+        .flat_map(Slots::live)
+        .filter_map(|slot| Some((&*slot.name, slot.value.as_ref()?)))
 }

@@ -1445,6 +1445,170 @@ fn rekeys(red: &mut Vec<String>, name: &str) {
     }
 }
 
+/// The members a set holds in the deployment's first slots document, those a record adds amid
+/// them to push it past the bound, and a spread set's members past them, cut into documents of
+/// their own by the deployment's first fold; a spread row's adds past [`HOT`] name members from
+/// [`LATE`] on, past every member the first document holds.
+const MEMBERS: usize = 200;
+const JOINED: usize = 400;
+const PAST: usize = 3000;
+const LATE: usize = 500_000;
+
+/// A set of `members`, each member named under `prefix` by its number.
+fn membered(members: &BTreeSet<(char, u32)>) -> value::Value {
+    value::Value::Array(
+        members
+            .iter()
+            .map(|(prefix, number)| value::Value::String(format!("{prefix}{number:06}")))
+            .collect(),
+    )
+}
+
+/// The keyed counterpart of [`rekeyed`]: a set of [`MEMBERS`] the deployment holds in its first
+/// slots document (and, `Apart`, [`PAST`] more after them in documents of their own), one record
+/// then adding [`JOINED`] more amid the first, which the deployment's fold splits, installed as a
+/// clean jump with `pending` one-member adds still pending after it, placed as `spread` says: the
+/// refold the split costs the next call, counted in bytes the allocator gave, and the pending
+/// records that read the split document.
+fn split(pending: usize, spread: Spread) -> Out<Value> {
+    let mut random = Random::new(37);
+    let mut field = Containers::empty(Kind::Set).map_err(held)?;
+    let mut hosted = Hosted::new(&field);
+    let mut members: BTreeSet<(char, u32)> = BTreeSet::new();
+    let mut add = |members: &mut BTreeSet<(char, u32)>, prefix: char, from: usize| loop {
+        let number = u32::try_from(from + random.below(1_000_000 - from)).unwrap_or(0);
+        if members.insert((prefix, number)) {
+            break;
+        }
+    };
+    let past = match spread {
+        Spread::Hot => 0,
+        Spread::Apart => PAST,
+    };
+    let mut last = membered(&members);
+    let mut shelves = 0;
+    for (round, (joined, edits)) in [(MEMBERS, 0), (JOINED, pending)].into_iter().enumerate() {
+        for _ in 0..joined {
+            add(&mut members, 'a', 0);
+        }
+        if round == 0 {
+            for _ in 0..past {
+                add(&mut members, 'z', 0);
+            }
+        }
+        last = membered(&members);
+        field
+            .write(&last, field.sequence, 0, Mutation::default())
+            .map_err(held)?;
+        for index in 0..edits {
+            let (prefix, from) = match spread {
+                Spread::Apart if index >= HOT => ('z', LATE),
+                _ => ('a', 0),
+            };
+            add(&mut members, prefix, from);
+            last = membered(&members);
+            field
+                .write(&last, field.sequence, 0, Mutation::default())
+                .map_err(held)?;
+        }
+        field.mint(1);
+        let sent = field.send(1);
+        let records: Vec<(u32, i64, Vec<Edited>)> = sent
+            .iter()
+            .map(|(counter, edits)| (OWN, *counter, edits.clone()))
+            .collect();
+        shelves = field
+            .head
+            .first()
+            .map_or(0, |docs| docs.directory.shelves().len());
+        let heads = hosted.fold(&records)?;
+        field.jump(heads, Some(OWN)).map_err(held)?;
+        for (counter, _) in &sent {
+            field.forget(Dot::own(*counter));
+        }
+        if edits == 0 {
+            field.freshen().map_err(held)?;
+        }
+    }
+    let splits = field
+        .head
+        .first()
+        .map_or(0, |docs| docs.directory.shelves().len())
+        .saturating_sub(shelves);
+    let records = field.folds.records;
+    let (refold, freshened) = crate::HEAP.measure(|| field.freshen());
+    freshened.map_err(held)?;
+    let refolded = field.folds.records - records;
+    let again = field.read().map_err(held)?;
+    let readers = match spread {
+        Spread::Hot => pending,
+        Spread::Apart => HOT.min(pending),
+    };
+    let bytes = usize::try_from(refold.allocated).unwrap_or(usize::MAX);
+    Ok(json!({
+        "held": "split",
+        "kind": "set",
+        "spread": spread.name(),
+        "pending": field.records.len(),
+        "readers": readers,
+        "shelves": shelves,
+        "splits": splits,
+        "same": again == last,
+        "refolded/split": ratio(usize::try_from(refolded).unwrap_or(usize::MAX), splits),
+        "refoldBytes/split": ratio(bytes, splits),
+        "refoldBytes/reader": ratio(bytes, readers),
+    }))
+}
+
+/// [`split`] under 100 pending adds and under 1000, bounded as [`rekeys`] bounds a re-key: red
+/// where the deployment split nothing, the value changed, or the records a split folds again grow
+/// past 3x with the adds pending; where, every add in the split document, the bytes it allocates
+/// for each grow past 3x; and where, [`HOT`] of them in it and the rest in documents it leaves,
+/// the bytes of the split grow past 1.5x, for a split costs what it moved (Principle 7).
+fn splits(red: &mut Vec<String>) {
+    for spread in [Spread::Hot, Spread::Apart] {
+        let rows = split(100, spread).and_then(|small| Ok((small, split(1000, spread)?)));
+        let (small, large) = match rows {
+            Ok(rows) => rows,
+            Err(refused) => {
+                println!(
+                    "{}",
+                    json!({ "held": "split", "kind": "set", "spread": spread.name(), "refused": refused })
+                );
+                red.push(format!("split set {}: {refused}", spread.name()));
+                return;
+            }
+        };
+        println!("{small}\n{large}");
+        let what = format!("split set {}", spread.name());
+        match spread {
+            Spread::Hot => super::held::grown(
+                red,
+                &what,
+                &small,
+                &large,
+                &["refolded/split", "refoldBytes/reader"],
+            ),
+            Spread::Apart => {
+                super::held::grown(red, &what, &small, &large, &["refolded/split"]);
+                let key = "refoldBytes/split";
+                let (few, many) = (super::ratio(&small, key), super::ratio(&large, key));
+                if many.is_nan() || few.is_nan() || many > few.max(1.0) * 1.5 {
+                    red.push(format!("{what} {key}: {many} at 10x against {few}"));
+                }
+            }
+        }
+        for line in [&small, &large] {
+            if line.get("same") != Some(&Value::Bool(true)) {
+                red.push(format!("{what}: the jump moved the value the device wrote"));
+            }
+            if line.get("splits").and_then(Value::as_u64) == Some(0) {
+                red.push(format!("{what}: the jump split nothing"));
+            }
+        }
+    }
+}
+
 /// docs/spec/fields/log.yaml, Isolated: a field of kind `name` written 64 times offline and sent
 /// as one call, its middle record breaking an invariant in the deployment's fold; the device lands
 /// the chunks, forgets what folded and keeps the refused record's write as its `rejected`
@@ -1561,6 +1725,9 @@ pub(super) fn run(red: &mut Vec<String>, only: Option<&str>) {
         if matches!(name, "text" | "rich" | "list") {
             rekeys(red, name);
         }
+        if name == "set" {
+            splits(red);
+        }
         return;
     }
     for landing in [
@@ -1617,6 +1784,7 @@ pub(super) fn run(red: &mut Vec<String>, only: Option<&str>) {
     for name in ["text", "rich", "list"] {
         rekeys(red, name);
     }
+    splits(red);
 }
 
 /// A lone writer's rows of kind `name` at N and 10N: red where a count per write grows past 3x (the

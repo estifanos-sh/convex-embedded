@@ -14,7 +14,9 @@ use sequence::chunk::keyed::Slots;
 use sequence::chunk::text::{Chars, Seg, Text};
 use std::collections::BTreeSet;
 
-use super::{Containers, Docs, Draft, Over, Rank, Traces, UNBOUNDED, holds, item_at, standing_key};
+use super::{
+    Containers, Docs, Draft, Landing, Over, Rank, Traces, UNBOUNDED, holds, item_at, standing_key,
+};
 
 impl Containers {
     /// Folds `records` into `over`, the containers' overlay of `ground` (none, or the view a fold
@@ -407,7 +409,8 @@ impl Containers {
     /// document a jump added read as absent): a document they read or a jump replaced that they
     /// leave as the head holds it now, which no pending record before one of them read, stands in the view as it is (every pending record that read it
     /// folded after them already); any other folds again. An index is compared entry by entry,
-    /// and the view's index chunks a jump replaced are cut again at the head's. With no jump and
+    /// the view's index chunks a jump replaced are cut again at the head's, and so are its keyed
+    /// documents a jump split ([`Containers::resplit`]). With no jump and
     /// no record left since, nothing moved, and it touches nothing.
     pub(super) fn land(&mut self) -> Result<(), StorageError> {
         if self.landed.is_empty()
@@ -422,7 +425,7 @@ impl Containers {
         let landed = std::mem::take(&mut self.landed);
         let leaving = !landed.is_empty();
         let mut replaced = std::mem::take(&mut self.replaced);
-        let mut added = std::mem::take(&mut self.added);
+        let added = std::mem::take(&mut self.added);
         let mut over: Vec<Docs> = was
             .iter()
             .map(|before| before.clone().unwrap_or_default())
@@ -469,37 +472,35 @@ impl Containers {
         let itemized = self.itemized(&last, &named_items, &mut clashed);
         let retired = std::mem::take(&mut self.retired);
         self.retire(&was, &mut over, &mut last, retired)?;
-        if !leaving {
-            self.resplit(&was, &over, &mut replaced, &mut added);
-        }
+        let landing = Landing {
+            last: &last,
+            named: &named,
+            clashed: &clashed,
+            itemized: &itemized,
+            adds: &adds,
+            leaving,
+        };
+        let split = self.resplit(&was, &over, [&replaced, &added], &landing);
         let candidates: Vec<(usize, Read)> = replaced
             .into_iter()
             .chain(last.keys().copied())
             .chain(changed.iter().map(|(at, id)| (*at, Read::Entry(*id))))
             .collect();
         for doc in candidates {
-            if self.itemwise(doc.0, &doc.1) {
+            if self.itemwise(doc.0, &doc.1) || split.contains(&doc) {
                 continue;
             }
             if !self.readers.read(&doc) {
                 self.dirty.insert(doc);
                 continue;
             }
-            let after = match doc {
-                (at, Read::Chunk(_)) if itemized.contains(&at) => !clashed.contains(&at),
-                (at, Read::Slots(_)) if named.contains(&at) => !clashed.contains(&at),
-                _ => {
-                    let first = self.readers.first(&doc);
-                    last.get(&doc)
-                        .is_none_or(|landed| first.is_some_and(|reader| reader > *landed))
-                }
-            };
+            let after = self.after(&landing, doc);
             let mut alike = match doc {
                 (at, Read::Entry(id)) => !changed.contains(&(at, id)),
                 _ => (!added.contains(&doc) || holds(&over, doc)) && self.alike(&over, doc)?,
             };
             if let (false, true, (at, Read::Slots(number))) = (alike, after, doc) {
-                alike = self.settled(&was, &over, at, number, &adds, leaving);
+                alike = self.settled(&was, &over, at, number, &landing);
             }
             if !(after && alike) {
                 self.dirty.insert(doc);

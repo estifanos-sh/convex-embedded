@@ -283,15 +283,6 @@ pub struct Draft {
 /// record past every stamp (docs/spec/sync/peers.yaml, Placed).
 pub(super) type Rank = (u64, u32, i64);
 
-/// A directory's shelves by number and least name.
-fn layout(directory: &Directory) -> Vec<(Inc, Vec<u8>)> {
-    directory
-        .shelves()
-        .iter()
-        .map(|shelf| (shelf.number, shelf.first.clone()))
-        .collect()
-}
-
 /// A name a jump moves in the view: the entry it takes (none when it is a sum) and the difference
 /// its sum moves by.
 type Move = (Arc<[u8]>, Option<Value>, i64);
@@ -450,6 +441,19 @@ impl Traces {
 /// What the landed records did to each name of a container: whether they only added to it, and
 /// the rank of the last.
 type Adds<'a> = FxHashMap<usize, FxHashMap<&'a [u8], (bool, Rank)>>;
+
+/// What a landing's records did, as the view's comparison with the head reads it: the rank of
+/// the last that read each document, the containers whose names and whose items they touched,
+/// those where a pending record below one of them read what it touched, what they did to each
+/// name, and whether any left pending.
+struct Landing<'a> {
+    last: &'a FxHashMap<(usize, Read), Rank>,
+    named: &'a FxHashSet<usize>,
+    clashed: &'a FxHashSet<usize>,
+    itemized: &'a FxHashSet<usize>,
+    adds: &'a Adds<'a>,
+    leaving: bool,
+}
 
 /// What the view follows a list's or a tree's items by.
 #[derive(Debug, Default)]
