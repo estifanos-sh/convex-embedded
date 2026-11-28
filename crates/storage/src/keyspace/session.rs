@@ -273,15 +273,22 @@ const REJECTED: u8 = 2;
 const SIGNED: u8 = 4;
 /// A frame record's first byte: the frame's mutation id follows it.
 const CALLED: u8 = 8;
-/// The bytes a frame record's chain and signature take at its end, by its flags.
+/// A frame record's first byte: its author's rotation moved its record to the writer and record
+/// at its end (docs/spec/sync/peers.yaml, Moved).
+const MOVED: u8 = 16;
+/// The bytes a frame record's move takes at its very end: the writer and the record.
+const MOVE: usize = sequence::WRITER + 8;
+/// The bytes a frame record's chain, signature and move take at its end, by its flags.
 const fn trailing(flags: u8) -> usize {
-    (if flags & KNOWN == 0 { 0 } else { 8 }) + if flags & SIGNED == 0 { 0 } else { 64 }
+    (if flags & KNOWN == 0 { 0 } else { 8 })
+        + (if flags & SIGNED == 0 { 0 } else { 64 })
+        + if flags & MOVED == 0 { 0 } else { MOVE }
 }
 
 /// A frame record's flags, and its bytes past them less the chain and signature at its end.
 fn opened(bytes: &[u8]) -> Result<(u8, &[u8]), StorageError> {
     let (&flags, rest) = bytes.split_first().ok_or_else(|| corrupt("a chain"))?;
-    if flags & !(KNOWN | REJECTED | SIGNED | CALLED) != 0 {
+    if flags & !(KNOWN | REJECTED | SIGNED | CALLED | MOVED) != 0 {
         return Err(corrupt("a chain"));
     }
     let body = rest
@@ -318,10 +325,27 @@ fn signed(bytes: &[u8]) -> Result<Option<Signature>, StorageError> {
     if flags & SIGNED == 0 {
         return Ok(None);
     }
-    let at = bytes.len() - 64;
+    let end = bytes.len() - if flags & MOVED == 0 { 0 } else { MOVE };
     Ok(Some(
-        bytes[at..].try_into().map_err(|_| corrupt("a signature"))?,
+        bytes[end - 64..end]
+            .try_into()
+            .map_err(|_| corrupt("a signature"))?,
     ))
+}
+
+fn moved(bytes: &[u8]) -> Result<Option<(sequence::Writer, u64)>, StorageError> {
+    let (flags, _) = opened(bytes)?;
+    if flags & MOVED == 0 {
+        return Ok(None);
+    }
+    let at = bytes.len() - MOVE;
+    let writer = bytes[at..at + sequence::WRITER]
+        .try_into()
+        .map_err(|_| corrupt("a move"))?;
+    let record = bytes[at + sequence::WRITER..]
+        .try_into()
+        .map_err(|_| corrupt("a move"))?;
+    Ok(Some((sequence::Writer(writer), u64::from_le_bytes(record))))
 }
 
 #[cold]
@@ -541,6 +565,13 @@ impl Keys<'_> {
         let framed = bytes.get(1..=length).unwrap_or_default();
         let chain = prior.map(|prior| prior.chain(framed));
         let signature = sign(framed);
+        let mut held = Ok(None);
+        self.read_with(
+            self.frame_key(identity, frame.author, frame.counter)?,
+            &mut |bytes| {
+                held = moved(bytes);
+            },
+        )?;
         let mut flags = 0;
         if let Some(chain) = chain {
             flags |= KNOWN;
@@ -549,6 +580,11 @@ impl Keys<'_> {
         if let Some(signature) = signature {
             flags |= SIGNED;
             bytes.extend_from_slice(&signature);
+        }
+        if let Some((writer, record)) = held? {
+            flags |= MOVED;
+            bytes.extend_from_slice(&writer.0);
+            bytes.extend_from_slice(&record.to_le_bytes());
         }
         if let Some(head) = bytes.first_mut() {
             *head |= flags;
@@ -606,6 +642,49 @@ impl Keys<'_> {
         let key = self.frame_key(identity, author, counter)?.into_bytes();
         self.write(key, bytes);
         Ok(())
+    }
+
+    /// docs/spec/sync/peers.yaml, Moved: `author`'s rotation moved the record of its frame
+    /// `counter` to `writer`'s record `record`; whether the member holds the frame.
+    pub(crate) fn session_move(
+        &mut self,
+        identity: &str,
+        author: u32,
+        counter: u64,
+        (writer, record): (sequence::Writer, u64),
+    ) -> Result<bool, StorageError> {
+        let key = self.frame_key(identity, author, counter)?;
+        let Some(mut bytes) = self.read(key.clone())? else {
+            return Ok(false);
+        };
+        let Some(&flags) = bytes.first() else {
+            return Err(corrupt("a chain"));
+        };
+        if flags & MOVED != 0 {
+            bytes.truncate(bytes.len() - MOVE);
+        }
+        bytes.extend_from_slice(&writer.0);
+        bytes.extend_from_slice(&record.to_le_bytes());
+        if let Some(head) = bytes.first_mut() {
+            *head |= MOVED;
+        }
+        self.write(key.into_bytes(), bytes);
+        Ok(true)
+    }
+
+    /// docs/spec/sync/peers.yaml, Moved: the writer and record `author`'s rotation moved the
+    /// record of its frame `counter` to, where it moved it: one point read.
+    pub(crate) fn session_moved(
+        &self,
+        identity: &str,
+        author: u32,
+        counter: u64,
+    ) -> Result<Option<(sequence::Writer, u64)>, StorageError> {
+        let mut found = Ok(None);
+        self.read_with(self.frame_key(identity, author, counter)?, &mut |bytes| {
+            found = moved(bytes);
+        })?;
+        found
     }
 
     /// Whether a verdict named `author`'s record `counter` rejected here: one point read.

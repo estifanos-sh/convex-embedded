@@ -29,13 +29,15 @@ pub struct Note {
 }
 
 /// The author's verdict on one of its records, with the hosted id its run gave each row it
-/// inserted, `(table, minted, hosted)` (docs/spec/sync/peers.yaml, Placed, Released).
+/// inserted, `(table, minted, hosted)` (docs/spec/sync/peers.yaml, Placed, Released), and the
+/// writer and record its rotation moved it to (docs/spec/sync/peers.yaml, Moved).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Verdict {
     pub author: u32,
     pub counter: u64,
     pub rejected: bool,
     pub inserts: Vec<(String, String, String)>,
+    pub moved: Option<(sequence::Writer, u64)>,
 }
 
 /// The replica an author's records are pushed as and the root it was first minted as
@@ -221,6 +223,10 @@ impl Message {
                     out.id(minted);
                     out.id(hosted);
                 });
+                out.option(verdict.moved.as_ref(), &mut |out, (writer, record)| {
+                    out.raw(&writer.0);
+                    out.u64(*record);
+                });
             }
             Self::Lane(takes) => {
                 out.u64(3);
@@ -313,6 +319,8 @@ impl Message {
                 counter: input.u64()?,
                 rejected: input.bool()?,
                 inserts: input.list(&mut |input| Ok((input.str()?, input.id()?, input.id()?)))?,
+                moved: input
+                    .option(&mut |input| Ok((sequence::Writer(input.array()?), input.u64()?)))?,
             }),
             3 => Self::Lane(input.bool()?),
             4 => Self::Note(decode_note(&mut input)?),

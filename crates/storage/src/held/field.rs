@@ -487,6 +487,15 @@ impl Field {
         containers.place(author, counter, (stamp, frame, chain), edits, principal)
     }
 
+    /// docs/spec/sync/peers.yaml, Released: member `author`'s placed record `counter` goes under
+    /// the fresh writer its author's rotation moved it to; whether this member holds it placed.
+    pub fn follow(&mut self, author: u32, counter: i64, writer: Writer) -> bool {
+        match self {
+            Self::Text(_) => false,
+            Self::Kinds(containers) => containers.follow(author, counter, writer),
+        }
+    }
+
     /// docs/spec/sync/peers.yaml, Chain: own record `counter`'s frame went out chained `chain`.
     pub fn chained(
         &mut self,

@@ -549,6 +549,7 @@ impl Links {
             counter,
             rejected: true,
             inserts: Vec::new(),
+            moved: None,
         };
         self.verdict(store, verdict, None)
     }
@@ -566,7 +567,7 @@ impl Links {
             && store
                 .session()
                 .verdict(&held)?
-                .is_some_and(|(rejected, _)| rejected)
+                .is_some_and(|(rejected, _, _)| rejected)
         {
             return Ok(());
         }
@@ -847,8 +848,19 @@ impl Links {
     }
 
     /// docs/spec/sync/peers.yaml, Return: the store answered rows of other members, so each own
-    /// record that stood on one it no longer holds unanswered may go.
+    /// record that stood on one it no longer holds unanswered may go; and its rotation moved own
+    /// framed records, whose moves go round once (docs/spec/sync/peers.yaml, Moved).
     pub fn answered(&mut self, store: &EmbeddedStore) -> Result<(), StorageError> {
+        for (counter, writer, record) in store.session().rotated()? {
+            let verdict = Verdict {
+                author: self.me,
+                counter,
+                rejected: false,
+                inserts: Vec::new(),
+                moved: Some((writer, record)),
+            };
+            self.verdict(store, verdict, None)?;
+        }
         let answers = store.fields().answers()?;
         let due: BTreeSet<u64> = if std::mem::take(&mut self.restand) {
             self.standing.clone()
@@ -962,6 +974,7 @@ impl Links {
             counter,
             rejected,
             inserts,
+            moved: None,
         };
         self.verdict(store, verdict, None)?;
         self.admitted(self.me, counter);
@@ -1393,6 +1406,16 @@ impl Links {
     /// whose answer alone files them (docs/spec/sync/pages.yaml, Echo). A verdict that arrives before
     /// its frame is held and taken when the frame is placed.
     fn decide(&mut self, store: &EmbeddedStore, verdict: &Verdict) -> Result<(), StorageError> {
+        if let Some(moved) = verdict.moved
+            && verdict.author != self.me
+        {
+            let held = store
+                .session()
+                .follow(verdict.author, verdict.counter, moved)?;
+            if !held.is_empty() {
+                self.effects.push(Effect::Pending { held });
+            }
+        }
         let (commit, rows) = if verdict.rejected {
             let rows = store
                 .session()
@@ -1580,7 +1603,7 @@ impl Links {
             let Some(frame) = store.session().frame(author, counter)? else {
                 continue;
             };
-            let Some((rejected, inserts)) = store.session().verdict(&frame)? else {
+            let Some((rejected, inserts, moved)) = store.session().verdict(&frame)? else {
                 continue;
             };
             let bytes = Message::Verdict(Verdict {
@@ -1588,6 +1611,7 @@ impl Links {
                 counter,
                 rejected,
                 inserts,
+                moved,
             })
             .encode();
             self.counts.answered += 1;
@@ -1751,12 +1775,15 @@ impl Links {
         let frame = store.session().frame(verdict.author, verdict.counter)?;
         if let Some(frame) = &frame
             && from.is_some()
-            && store.session().verdict(frame)?.is_some()
+            && store
+                .session()
+                .verdict(frame)?
+                .is_some_and(|(_, _, moved)| verdict.moved.is_none() || moved == verdict.moved)
         {
             return Ok(());
         }
         self.decide(store, &verdict)?;
-        if !verdict.rejected && verdict.inserts.is_empty() {
+        if !verdict.rejected && verdict.inserts.is_empty() && verdict.moved.is_none() {
             return Ok(());
         }
         let bytes = Message::Verdict(verdict.clone()).encode();
@@ -1959,7 +1986,7 @@ impl Links {
             self.counts.frames += 1;
             self.counts.frame_bytes += bytes.len() as u64;
             out.extend_from_slice(&bytes);
-            if let Some((rejected, inserts)) = decided {
+            if let Some((rejected, inserts, moved)) = decided {
                 self.counts.verdicts += 1;
                 out.extend_from_slice(
                     &Message::Verdict(Verdict {
@@ -1967,6 +1994,7 @@ impl Links {
                         counter,
                         rejected,
                         inserts,
+                        moved,
                     })
                     .encode(),
                 );

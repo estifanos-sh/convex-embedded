@@ -995,7 +995,8 @@ enum Case {
     /// and the record under it, and the retired writer's status still stands.
     RotatedBeforeFrame,
     /// Member 0's writer rotated after the frame went and before the push, which moved the
-    /// record to the fresh writer under another counter.
+    /// record to the fresh writer under another counter: its author's move reaches member 1
+    /// before the push lands (docs/spec/sync/peers.yaml, Moved).
     RotatedAfterFrame,
     /// The deployment folded the record and member 1 landed the chunks before the frame
     /// arrived, member 1 having answered member 0's status at those chunks.
@@ -1169,6 +1170,7 @@ fn release(name: &str, case: Case) -> Out<Json> {
     let mut answer = |fields: &mut Fields,
                       device: &mut Held,
                       hosted: &Hosted,
+                      asked: Writer,
                       status: Option<Status>,
                       admission: Admission,
                       chunks: bool|
@@ -1197,7 +1199,7 @@ fn release(name: &str, case: Case) -> Out<Json> {
             status: if chunks && case == Case::NamedByChunks {
                 Vec::new()
             } else {
-                vec![(framed, NAME.to_owned(), status, admission)]
+                vec![(asked, NAME.to_owned(), status, admission)]
             },
             current: if chunks {
                 Vec::new()
@@ -1218,6 +1220,7 @@ fn release(name: &str, case: Case) -> Out<Json> {
                 &mut fields,
                 &mut device,
                 &hosted,
+                framed,
                 None,
                 Admission {
                     ready: Some(pushed_record),
@@ -1233,6 +1236,7 @@ fn release(name: &str, case: Case) -> Out<Json> {
             &mut fields,
             &mut device,
             &hosted,
+            framed,
             None,
             Admission {
                 ready: before.filter(|_| !framed_pushes),
@@ -1241,10 +1245,29 @@ fn release(name: &str, case: Case) -> Out<Json> {
             false,
         )?;
         shown.push(read(&mut fields)?);
+        let status_of = if case == Case::RotatedAfterFrame {
+            let field = fields.get_mut(NAME).ok_or("a field")?;
+            if !field.follow(0, counter, pusher) {
+                return Err("the moved record is not placed".into());
+            }
+            device.placed(vec![PlacedHeld {
+                field: NAME.to_owned(),
+                author: 0,
+                counter,
+                writer: pusher,
+                record: pushed_record,
+            }]);
+            shown.push(read(&mut fields)?);
+            pusher
+        } else {
+            framed
+        };
+        let framed_pushes = status_of == pusher;
         answer(
             &mut fields,
             &mut device,
             &hosted,
+            status_of,
             framed_pushes.then_some(Status {
                 counter,
                 through: None,
@@ -1267,13 +1290,22 @@ fn release(name: &str, case: Case) -> Out<Json> {
             &mut fields,
             &mut device,
             &hosted,
+            status_of,
             None,
             admission,
             case != Case::Refused,
         )?;
         shown.push(read(&mut fields)?);
         if case == Case::NamedByChunks {
-            answer(&mut fields, &mut device, &hosted, None, admission, false)?;
+            answer(
+                &mut fields,
+                &mut device,
+                &hosted,
+                status_of,
+                None,
+                admission,
+                false,
+            )?;
             shown.push(read(&mut fields)?);
         }
     }
@@ -1731,9 +1763,6 @@ pub(super) fn released(red: &mut Vec<String>) -> Out<()> {
         for case in Case::ALL {
             let line = release(name, case)?;
             println!("{line}");
-            if case == Case::RotatedAfterFrame {
-                continue;
-            }
             let label = case.name();
             for key in ["doubleRenders", "gaps", "wrongAfter"] {
                 if line[key] != json!(0) {

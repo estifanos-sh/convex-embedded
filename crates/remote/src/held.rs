@@ -657,13 +657,14 @@ impl Held {
     }
 
     /// docs/spec/sync/peers.yaml, Released: the records placement filed, each pending until its
-    /// author's push is decided, under the writer its frame named.
+    /// author's push is decided, under the writer its frame named, or the push its author's
+    /// rotation moved it to (Moved), which it waits on from then.
     pub fn placed(&mut self, held: Vec<storage::PlacedHeld>) {
         for placed in held {
             self.hold(&placed.field);
             mark(&mut self.dirty, &placed.field);
             if let Some(holding) = self.fields.get_mut(&placed.field) {
-                holding
+                let pending = holding
                     .pending
                     .entry(Dot::member(placed.author, placed.counter))
                     .or_insert(Pending {
@@ -672,6 +673,14 @@ impl Held {
                         folded: None,
                         record: placed.record,
                     });
+                if (pending.writer, pending.record) != (placed.writer, placed.record) {
+                    *pending = Pending {
+                        writer: placed.writer,
+                        ts: None,
+                        folded: None,
+                        record: placed.record,
+                    };
+                }
             }
         }
     }
