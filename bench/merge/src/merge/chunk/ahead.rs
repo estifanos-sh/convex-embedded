@@ -24,8 +24,9 @@ use super::world::{Out, fault};
 const OWN: u32 = 1000;
 const MEMBER: u32 = 2000;
 
-const fn tied(place: u32) -> Tie {
-    0x5eed_0000_0000_0000 | place as Tie
+/// The tie of `writer`, one of [`OWN`] and [`MEMBER`], whichever place names it in a record.
+const fn tied(writer: u32) -> Tie {
+    0x5eed_0000_0000_0000 | writer as Tie
 }
 
 fn named(place: u32) -> Author {
@@ -35,21 +36,21 @@ fn named(place: u32) -> Author {
     }
 }
 
-fn under(off: i64, position: u32, place: u32) -> Run {
+fn under(off: i64, position: u32, (place, writer): (u32, u32)) -> Run {
     Rc::from(
         [
             El::inc(1),
             El::off(off),
-            El::at(position, named(place), tied(place)),
+            El::at(position, named(place), tied(writer)),
         ]
         .as_slice(),
     )
 }
 
-fn below(run: &Run, off: i64, position: u32, place: u32) -> Run {
+fn below(run: &Run, off: i64, position: u32, (place, writer): (u32, u32)) -> Run {
     let mut elements = run.to_vec();
     elements.push(El::off(off));
-    elements.push(El::at(position, named(place), tied(place)));
+    elements.push(El::at(position, named(place), tied(writer)));
     Rc::from(elements)
 }
 
@@ -273,8 +274,8 @@ impl Field {
 
 fn text() -> Out<bool> {
     let mut field = Field::new(Content::Text, 4)?;
-    let first = under(1, 7, 1);
-    let second = under(3, 7, 1);
+    let first = under(1, 7, (1, MEMBER));
+    let second = under(3, 7, (1, MEMBER));
     field.fold(&[(
         &[OWN, MEMBER],
         vec![
@@ -282,11 +283,11 @@ fn text() -> Out<bool> {
                 spans: vec![span(Rc::clone(&first), 1, 1)],
             })),
             Op::Insert {
-                spans: vec![span(below(&first, 1, 5, 0), 0, 1)],
+                spans: vec![span(below(&first, 1, 5, (0, OWN)), 0, 1)],
                 text: "k".to_owned(),
             },
             Op::Insert {
-                spans: vec![span(below(&second, 1, 5, 0), 0, 1)],
+                spans: vec![span(below(&second, 1, 5, (0, OWN)), 0, 1)],
                 text: "j".to_owned(),
             },
         ],
@@ -295,11 +296,11 @@ fn text() -> Out<bool> {
         &[MEMBER],
         vec![
             Op::Insert {
-                spans: vec![span(under(1, 7, 0), 0, 3)],
+                spans: vec![span(under(1, 7, (0, MEMBER)), 0, 3)],
                 text: "xyz".to_owned(),
             },
             Op::Insert {
-                spans: vec![span(under(3, 7, 0), 0, 3)],
+                spans: vec![span(under(3, 7, (0, MEMBER)), 0, 3)],
                 text: "pqr".to_owned(),
             },
         ],
@@ -316,7 +317,7 @@ fn text() -> Out<bool> {
 fn items(content: Content, again: bool) -> Out<bool> {
     let tree = content == Content::Tree;
     let mut field = Field::new(content, 3)?;
-    let moved = under(2, 9, 0);
+    let moved = under(2, 9, (0, OWN));
     let mut ahead = vec![Op::Ahead(Box::new(Op::Drop { id: member(1, 0) }))];
     ahead.push(Op::Ahead(Box::new(if tree {
         Op::Hang {
@@ -334,12 +335,12 @@ fn items(content: Content, again: bool) -> Out<bool> {
         ahead.push(Op::Ahead(Box::new(Op::Hang {
             id: member(1, 3),
             parent: Some(seeded(99)),
-            span: span(under(3, 9, 0), 0, 1),
+            span: span(under(3, 9, (0, OWN)), 0, 1),
         })));
     }
     field.fold(&[(&[OWN, MEMBER], ahead)])?;
     let len = if tree { 4 } else { 3 };
-    let spans = vec![span(under(1, 7, 0), 0, len)];
+    let spans = vec![span(under(1, 7, (0, MEMBER)), 0, len)];
     let items = (0..i64::try_from(len).unwrap_or(0))
         .map(|at| item(member(0, at)))
         .collect();

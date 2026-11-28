@@ -787,6 +787,7 @@ fn crowd(name: &str, writers: usize, keystrokes: usize) -> Out<Value> {
     let mut typists = Vec::with_capacity(writers);
     for writer in (1_u32..).take(writers) {
         let mut device = Containers::empty(kind_of(name)).map_err(held)?;
+        device.retie(super::world::TIE ^ u64::from(writer));
         device.ack(0, 0);
         typists.push(Typist {
             device,
@@ -903,7 +904,8 @@ fn shared(name: &str, keystrokes: usize, late: bool, lazy: bool) -> Out<Value> {
         Containers::empty(kind_of(name)).map_err(held)?,
     ];
     let mut hosted = Hosted::new(&devices[0]);
-    for device in &mut devices {
+    for (writer, device) in (1_u64..).zip(devices.iter_mut()) {
+        device.retie(super::world::TIE ^ writer);
         device.ack(0, 0);
     }
     let mut typed: [Typed; 2] = [Vec::new(), Vec::new()];
