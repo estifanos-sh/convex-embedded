@@ -20,7 +20,7 @@ use sequence::chunk::codec::Chunk;
 use sequence::chunk::fold::{Bound, Chunks, Content, Fold};
 use sequence::chunk::items::{Ids, Index, Item, ItemId, Items};
 use sequence::chunk::key::{Author, El, Inc, Run, Who, resolve};
-use sequence::chunk::list::{self, Identity, Written};
+use sequence::chunk::list::{self, Identity};
 use sequence::chunk::map::Maps;
 use sequence::chunk::op::{Op, Row};
 use sequence::chunk::router::{Entry, Router};
@@ -38,7 +38,7 @@ struct Wrote {
     value: Value,
 }
 
-/// [`list::diff`] of `written`, each item lent as it was edited.
+/// [`list::diff`] of `written`, each object item naming its id by its `_id` as a read gives it.
 fn diffed(
     chunks: &[&Chunk],
     written: &[Wrote],
@@ -47,11 +47,15 @@ fn diffed(
     counter: &mut i64,
     router: &Router,
 ) -> Result<Vec<Op>, sequence::Error> {
-    let lent: Vec<Written<'_>> = written
+    let lent: Vec<Value> = written
         .iter()
-        .map(|each| Written {
-            id: each.id,
-            value: &each.value,
+        .map(|each| match (each.id, &each.value) {
+            (Some(id), Value::Object(fields)) => {
+                let mut fields = fields.clone();
+                fields.insert("_id", Value::String(id.text()));
+                Value::Object(fields)
+            }
+            (_, value) => value.clone(),
         })
         .collect();
     list::diff(chunks, &lent, identity, author, counter, router)

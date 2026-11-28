@@ -14,11 +14,12 @@ use rustc_hash::FxHashMap;
 use value::Value;
 
 use crate::error::Error;
+use crate::flat::{group, grouped};
 
 use super::codec::Chunk;
 use super::items::{Ids, Item, ItemId};
 use super::key::{Author, Key, Run};
-use super::list::{assigned, increasing, keyed, unheld};
+use super::list::{Lis, assigned, keyed, unheld};
 use super::mint::mint;
 use super::op::Op;
 use super::router::Router;
@@ -33,12 +34,28 @@ pub struct Standing<'a> {
 }
 
 /// One node of a whole-tree write, in pre-order: the id it was read with (none for a new node),
-/// its value without its children, and its parent's place in the write (none: a root).
+/// the node as written, whose `_id` and `parent` are its place and no keys of it ([`NODE`]), and
+/// its parent's place in the write (none: a root).
 #[derive(Clone, Debug, PartialEq)]
-pub struct Written {
+pub struct Written<'a> {
     pub id: Option<ItemId>,
-    pub value: Value,
+    pub value: &'a Value,
     pub parent: Option<usize>,
+}
+
+/// The keys of a written node that place it rather than hold its value.
+const NODE: &[&str] = &["_id", "parent"];
+
+/// The view's nodes by id, each at its place in the view: what a write's nodes are matched
+/// through.
+#[must_use]
+pub fn placed(view: &[Standing<'_>]) -> FxHashMap<ItemId, usize> {
+    let mut at = FxHashMap::default();
+    at.reserve(view.len());
+    for (index, node) in view.iter().enumerate() {
+        at.insert(node.item.id, index);
+    }
+    at
 }
 
 #[cold]
@@ -53,6 +70,7 @@ fn unentered() -> Error {
 /// nowhere.
 pub fn render<'a>(chunks: &[&'a Chunk], ids: &[&Ids]) -> Result<Vec<Standing<'a>>, Error> {
     let mut parents: FxHashMap<ItemId, Option<ItemId>> = FxHashMap::default();
+    parents.reserve(ids.iter().map(|each| each.entries.len()).sum());
     for each in ids {
         for entry in &each.entries {
             let node = entry.node.as_ref().ok_or_else(unentered)?;
@@ -60,21 +78,23 @@ pub fn render<'a>(chunks: &[&'a Chunk], ids: &[&Ids]) -> Result<Vec<Standing<'a>
         }
     }
     let keyed = keyed(chunks);
-    let mut children: FxHashMap<Option<ItemId>, Vec<usize>> = FxHashMap::default();
-    for (at, (_, item)) in keyed.iter().enumerate() {
-        let parent = parents.get(&item.id).ok_or_else(unentered)?;
-        children.entry(*parent).or_default().push(at);
+    let mut at: FxHashMap<ItemId, usize> = FxHashMap::default();
+    at.reserve(keyed.len());
+    for (index, (_, item)) in keyed.iter().enumerate() {
+        at.insert(item.id, index);
     }
+    let (root, unheld) = (keyed.len(), keyed.len() + 1);
+    let mut slots = Vec::with_capacity(keyed.len());
+    for (_, item) in &keyed {
+        let parent = parents.get(&item.id).ok_or_else(unentered)?;
+        slots.push(parent.map_or(root, |parent| at.get(&parent).copied().unwrap_or(unheld)));
+    }
+    let (places, starts) = grouped(&slots, unheld + 1);
     let mut out = Vec::with_capacity(keyed.len());
     let mut stack: Vec<usize> = Vec::new();
-    let push = |stack: &mut Vec<usize>, parent: Option<ItemId>| {
-        if let Some(kids) = children.get(&parent) {
-            stack.extend(kids.iter().rev());
-        }
-    };
-    push(&mut stack, None);
-    while let Some(at) = stack.pop() {
-        let Some((key, item)) = keyed.get(at) else {
+    stack.extend(group(&places, &starts, root).iter().rev());
+    while let Some(index) = stack.pop() {
+        let Some((key, item)) = keyed.get(index) else {
             continue;
         };
         out.push(Standing {
@@ -82,38 +102,47 @@ pub fn render<'a>(chunks: &[&'a Chunk], ids: &[&Ids]) -> Result<Vec<Standing<'a>
             item,
             parent: parents.get(&item.id).copied().flatten(),
         });
-        push(&mut stack, Some(item.id));
+        stack.extend(group(&places, &starts, index).iter().rev());
     }
     Ok(out)
 }
 
-/// The ops that take the tree of `view` (in `router`'s keys) to `written`, minted under
-/// `author`'s `counter`: each sibling array's moves and puts, the write's arrays in order, then
-/// drops, then sets.
+/// The ops that take the tree of `view` (in `router`'s keys, its nodes by id as [`placed`] holds
+/// them) to `written`, minted under `author`'s `counter`: each sibling array's moves and puts, the
+/// write's arrays in order, then drops, then sets.
+#[expect(
+    clippy::implicit_hasher,
+    reason = "the map [`placed`] builds, under the one hasher the crate keys ids by"
+)]
 pub fn diff(
     view: &[Standing<'_>],
-    written: &[Written],
+    at: &FxHashMap<ItemId, usize>,
+    written: &[Written<'_>],
     author: Author,
     counter: &mut i64,
     router: &Router,
 ) -> Result<Vec<Op>, Error> {
-    let mut at: FxHashMap<ItemId, usize> = FxHashMap::default();
-    for (index, node) in view.iter().enumerate() {
-        at.insert(node.item.id, index);
-    }
+    let mut held = vec![false; view.len()];
     let mut matched: Vec<Option<usize>> = Vec::with_capacity(written.len());
     for each in written {
         matched.push(match each.id {
             None => None,
-            Some(id) => Some(at.remove(&id).ok_or_else(|| unheld(&id))?),
+            Some(id) => {
+                let index = at.get(&id).copied().ok_or_else(|| unheld(&id))?;
+                let taken = held.get_mut(index).ok_or_else(|| unheld(&id))?;
+                if *taken {
+                    return Err(unheld(&id));
+                }
+                *taken = true;
+                Some(index)
+            }
         });
     }
-    let mut arrays: Vec<Vec<usize>> = vec![Vec::new(); written.len() + 1];
-    for (index, each) in written.iter().enumerate() {
-        if let Some(array) = arrays.get_mut(each.parent.map_or_default(|parent| parent + 1)) {
-            array.push(index);
-        }
-    }
+    let parents: Vec<usize> = written
+        .iter()
+        .map(|each| each.parent.map_or_default(|parent| parent + 1))
+        .collect();
+    let (places, starts) = grouped(&parents, written.len() + 1);
     let mut ids: Vec<Option<ItemId>> = matched
         .iter()
         .map(|view_at| view_at.and_then(|at| view.get(at)).map(|node| node.item.id))
@@ -127,8 +156,12 @@ pub fn diff(
         counter,
         router,
         ops: Vec::new(),
+        stays: Vec::new(),
+        seq: Vec::new(),
+        kept: Vec::new(),
+        lis: Lis::default(),
     };
-    for (slot, array) in arrays.iter().enumerate() {
+    for slot in 0..=written.len() {
         let parent =
             match slot.checked_sub(1) {
                 None => None,
@@ -138,25 +171,17 @@ pub fn diff(
                     })?)
                 }
             };
-        placing.array(array, parent)?;
+        placing.array(group(&places, &starts, slot), parent)?;
     }
     let mut ops = placing.ops;
-    let mut held = vec![false; view.len()];
-    for view_at in matched.iter().flatten() {
-        if let Some(slot) = held.get_mut(*view_at) {
-            *slot = true;
-        }
-    }
-    let kept: FxHashMap<ItemId, bool> = view
-        .iter()
-        .zip(&held)
-        .map(|(node, held)| (node.item.id, *held))
-        .collect();
-    for (node, held) in view.iter().zip(&held) {
-        let parent_kept = node
-            .parent
-            .is_none_or(|parent| kept.get(&parent).copied().unwrap_or(false));
-        if !held && parent_kept {
+    for (node, held_here) in view.iter().zip(&held) {
+        let parent_kept = node.parent.is_none_or(|parent| {
+            at.get(&parent)
+                .and_then(|index| held.get(*index))
+                .copied()
+                .unwrap_or(false)
+        });
+        if !held_here && parent_kept {
             ops.push(Op::Drop { id: node.item.id });
         }
     }
@@ -167,7 +192,7 @@ pub fn diff(
             .flatten()
             .and_then(|at| view.get(at))
         {
-            assigned(node.item, &each.value, &mut ops)?;
+            assigned(node.item, each.value, NODE, &mut ops)?;
         }
     }
     Ok(ops)
@@ -175,18 +200,23 @@ pub fn diff(
 
 /// What a diff's placements read and mint: the view, the write, each written node's view node
 /// and id, the writer's counter and the ops so far.
-struct Placing<'a, 'v> {
+struct Placing<'a, 'v, 'w> {
     view: &'a [Standing<'v>],
-    written: &'a [Written],
+    written: &'a [Written<'w>],
     matched: &'a [Option<usize>],
     ids: &'a mut [Option<ItemId>],
     author: Author,
     counter: &'a mut i64,
     router: &'a Router,
     ops: Vec<Op>,
+    /// Each array's scratch, kept from one array to the next so the arrays allocate once.
+    stays: Vec<(usize, usize)>,
+    seq: Vec<usize>,
+    kept: Vec<bool>,
+    lis: Lis,
 }
 
-impl Placing<'_, '_> {
+impl Placing<'_, '_, '_> {
     /// The view node a written node matched, and its place in the view.
     fn standing(&self, index: usize) -> Option<(usize, &Standing<'_>)> {
         self.matched
@@ -200,22 +230,36 @@ impl Placing<'_, '_> {
     /// in one longest run of their view order keep their keys; every other one is moved there or
     /// put, each stretch between two kept nodes minted between their keys.
     fn array(&mut self, array: &[usize], parent: Option<ItemId>) -> Result<(), Error> {
-        let stays: Vec<(usize, usize)> = array
-            .iter()
-            .enumerate()
-            .filter_map(|(rank, index)| {
-                self.standing(*index)
-                    .filter(|(_, node)| node.parent == parent)
-                    .map(|(at, _)| (rank, at))
-            })
-            .collect();
-        let seq: Vec<usize> = stays.iter().map(|(_, at)| *at).collect();
-        let mut kept = vec![false; array.len()];
-        for index in increasing(&seq) {
-            if let Some(slot) = stays.get(index).and_then(|(rank, _)| kept.get_mut(*rank)) {
+        let mut stays = std::mem::take(&mut self.stays);
+        stays.clear();
+        stays.extend(array.iter().enumerate().filter_map(|(rank, index)| {
+            self.standing(*index)
+                .filter(|(_, node)| node.parent == parent)
+                .map(|(at, _)| (rank, at))
+        }));
+        let mut seq = std::mem::take(&mut self.seq);
+        seq.clear();
+        seq.extend(stays.iter().map(|(_, at)| *at));
+        let mut kept = std::mem::take(&mut self.kept);
+        kept.clear();
+        kept.resize(array.len(), false);
+        for index in self.lis.increasing(&seq) {
+            if let Some(slot) = stays.get(*index).and_then(|(rank, _)| kept.get_mut(*rank)) {
                 *slot = true;
             }
         }
+        let placed = self.place(array, parent, &kept);
+        (self.stays, self.seq, self.kept) = (stays, seq, kept);
+        placed
+    }
+
+    /// Array `array`'s stretches between the nodes `kept` names, each minted between their keys.
+    fn place(
+        &mut self,
+        array: &[usize],
+        parent: Option<ItemId>,
+        kept: &[bool],
+    ) -> Result<(), Error> {
         let is_kept = |rank: usize| kept.get(rank).copied().unwrap_or(false);
         let key_at = |placing: &Self, rank: usize| {
             array
@@ -301,12 +345,12 @@ impl Placing<'_, '_> {
             if let Some(slot) = self.ids.get_mut(index) {
                 *slot = Some(id);
             }
-            let value = self
-                .written
-                .get(index)
-                .ok_or_else(|| Error::mismatch("a written node past the write"))?
-                .value
-                .clone();
+            let value = stored(
+                self.written
+                    .get(index)
+                    .ok_or_else(|| Error::mismatch("a written node past the write"))?
+                    .value,
+            );
             items.push(Item { id, value });
         }
         self.ops.push(Op::Nest {
@@ -316,4 +360,15 @@ impl Placing<'_, '_> {
         });
         Ok(())
     }
+}
+
+/// A new node as the tree holds it: as written, without the keys that place it.
+fn stored(node: &Value) -> Value {
+    let mut value = node.clone();
+    if let Value::Object(fields) = &mut value {
+        for key in NODE {
+            fields.remove(key);
+        }
+    }
+    value
 }

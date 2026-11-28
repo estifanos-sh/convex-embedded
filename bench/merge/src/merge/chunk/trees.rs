@@ -730,7 +730,7 @@ impl Drawn {
         }
     }
 
-    fn written(&self) -> Vec<Written> {
+    fn written(&self) -> Vec<Written<'_>> {
         let order = self.order();
         let place: HashMap<usize, usize> = order
             .iter()
@@ -742,7 +742,7 @@ impl Drawn {
             .filter_map(|(at, parent, _)| {
                 self.nodes.get(*at).map(|(id, value, _)| Written {
                     id: *id,
-                    value: value.clone(),
+                    value,
                     parent: parent.and_then(|parent| place.get(&parent).copied()),
                 })
             })
@@ -869,6 +869,7 @@ impl Dev {
         let author = Author::device(Who::Index(self.own));
         let ops = match tree::diff(
             &standing,
+            &tree::placed(&standing),
             &drawn.written(),
             author,
             &mut self.counter,
@@ -1273,6 +1274,7 @@ pub(super) fn cost(nodes: usize, writers: usize) -> Out<serde_json::Value> {
             let author = Author::device(Who::Index(d.own));
             let ops = match tree::diff(
                 &standing,
+                &tree::placed(&standing),
                 &drawn.written(),
                 author,
                 &mut d.counter,

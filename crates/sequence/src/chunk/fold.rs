@@ -1231,28 +1231,16 @@ fn ops_of(
         Kind::List(item) => {
             let identity = identity(item)?;
             let items = items(written, "a list's value is an array")?;
-            let ids = match identity {
-                Identity::Id => named(list::render(view.chunks).into_iter()),
-                Identity::Value => FxHashSet::default(),
-            };
-            let out = items
-                .iter()
-                .map(|each| {
-                    let id = match identity {
-                        Identity::Value => None,
-                        Identity::Id => listed(each, &ids)?,
-                    };
-                    Ok(list::Written { id, value: each })
-                })
-                .collect::<Result<Vec<_>, Error>>()?;
-            list::diff(view.chunks, &out, identity, author, counter, view.router)
+            list::diff(view.chunks, items, identity, author, counter, view.router)
         }
         Kind::Tree(item) => {
             identity(item)?;
             let standing = tree::render(view.chunks, view.ids)?;
-            let ids = named(standing.iter().map(|node| node.item));
-            let out = nodes(items(written, "a tree's value is an array")?, &ids)?;
-            tree::diff(&standing, &out, author, counter, view.router)
+            let at = tree::placed(&standing);
+            let out = nodes(items(written, "a tree's value is an array")?, &|id| {
+                at.contains_key(id)
+            })?;
+            tree::diff(&standing, &at, &out, author, counter, view.router)
         }
         Kind::Map(_) | Kind::Set | Kind::Count | Kind::Cell => {
             super::keyed::diff(kind, view.slots, written)
@@ -1268,39 +1256,38 @@ fn items<'a>(written: &'a Value, refusal: &str) -> Result<&'a [Value], Error> {
     }
 }
 
-/// The ids of `items`.
-fn named<'a>(items: impl Iterator<Item = &'a Item>) -> FxHashSet<ItemId> {
-    items.map(|item| item.id).collect()
-}
-
-/// The id an object item of a write names by its `_id` among `ids`, none for a new one.
-fn listed(written: &Value, ids: &FxHashSet<ItemId>) -> Result<Option<ItemId>, Error> {
+/// The id an object item of a write names by its `_id` among those `held` holds, none for a new
+/// one.
+pub(super) fn listed(
+    written: &Value,
+    held: &dyn Fn(&ItemId) -> bool,
+) -> Result<Option<ItemId>, Error> {
     let Value::Object(fields) = written else {
         return Err(Error::invalid("an object list's item is an object"));
     };
     match fields.get("_id") {
         None => Ok(None),
         Some(Value::String(named)) => ItemId::decode(named)
-            .filter(|id| ids.contains(id))
+            .filter(|id| held(id))
             .map(Some)
             .ok_or_else(|| Error::invalid(format!("an _id the field does not hold: {named}"))),
         Some(_) => Err(Error::invalid("an _id is the string a read gave")),
     }
 }
 
-/// A tree's written nodes in pre-order, each under the place of its parent, its value without
-/// its `_id` and `parent`.
-fn nodes(written: &[Value], ids: &FxHashSet<ItemId>) -> Result<Vec<tree::Written>, Error> {
+/// A tree's written nodes in pre-order, each under the place of its parent.
+fn nodes<'a>(
+    written: &'a [Value],
+    held: &dyn Fn(&ItemId) -> bool,
+) -> Result<Vec<tree::Written<'a>>, Error> {
     crate::flat::preorder(written)?
         .into_iter()
         .map(|(node, parent)| {
-            let id = listed(node, ids)?;
-            let mut value = node.clone();
-            if let Value::Object(fields) = &mut value {
-                fields.remove("_id");
-                fields.remove("parent");
-            }
-            Ok(tree::Written { id, value, parent })
+            Ok(tree::Written {
+                id: listed(node, held)?,
+                value: node,
+                parent,
+            })
         })
         .collect()
 }

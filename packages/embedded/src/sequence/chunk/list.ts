@@ -31,12 +31,6 @@ import type { Values } from "../../../../../docs/spec/fields/kinds.yaml";
  * ({@link Values}). */
 export type Identity = "id" | "value";
 
-/** One item of a whole-array write: the id it was read with, none for a new item. */
-export interface Written {
-  readonly id: ItemId | undefined;
-  readonly value: Value;
-}
-
 const spelled = (value: Value): string => {
   const out = new Bytes();
   out.value(value);
@@ -92,85 +86,148 @@ export class List {
     return out;
   }
 
-  /** The view position each written item matches, none for a new one: a plain value by value and
-   * occurrence, past the prefix and suffix the view and the write hold alike, which match in place
-   * ({@link Values}). Values compare where they stand, and only those between the prefix and the
-   * suffix are spelled, to be found by their bytes. */
+  /** The id text a written object item names by its `_id`, `undefined` for a new one; `null` for an
+   * item a read could not have given, which {@link List.refused} spells. */
+  static #named(this: void, written: Value): string | undefined | null {
+    const fields = Plain.object(written);
+    if (fields === undefined) return null;
+    const named = fields._id;
+    if (named === undefined) return undefined;
+    return typeof named === "string" ? named : null;
+  }
+
+  static #alike(this: void, item: Item, each: Value, identity: Identity): boolean {
+    return identity === "value"
+      ? Plain.equal(item.value, each)
+      : List.#named(each) === item.id.text;
+  }
+
+  /** The position in `view` each written item matches, none for a new one: an object by its
+   * `_id`, a plain value by its bytes and occurrence ({@link Values}). `view` and `written` are what
+   * lies between the prefix and the suffix the two hold alike, which {@link List.diff} matched in
+   * place; `null` where an `_id` none of `view` holds, or one written twice, is the caller's to
+   * refuse. */
   static #matched(
     view: readonly [Span, Item][],
-    written: readonly Written[],
+    written: readonly Value[],
     identity: Identity,
-  ): (number | undefined)[] {
+  ): (number | undefined)[] | null {
     const out: (number | undefined)[] = [];
     if (identity === "id") {
       const at = new Map<string, number>();
-      view.forEach(([, item], index) => at.set(item.id.name, index));
+      view.forEach(([, item], index) => at.set(item.id.text, index));
       for (const each of written) {
-        if (each.id === undefined) {
+        const named = List.#named(each);
+        if (named === null) return null;
+        if (named === undefined) {
           out.push(undefined);
           continue;
         }
-        const index = at.get(each.id.name);
-        if (index === undefined) throw List.unheld(each.id);
-        at.delete(each.id.name);
+        const index = at.get(named);
+        if (index === undefined) return null;
+        at.delete(named);
         out.push(index);
       }
       return out;
     }
-    const alike = (held: number, wrote: number): boolean => {
-      const item = view[held]?.[1];
-      const each = written[wrote];
-      return item !== undefined && each !== undefined && Plain.equal(item.value, each.value);
-    };
-    let prefix = 0;
-    while (prefix < view.length && prefix < written.length && alike(prefix, prefix)) prefix += 1;
-    let suffix = 0;
-    while (
-      suffix < Math.min(view.length, written.length) - prefix &&
-      alike(view.length - 1 - suffix, written.length - 1 - suffix)
-    )
-      suffix += 1;
     const at = new Map<string, number[]>();
-    for (let index = prefix; index < view.length - suffix; index++) {
-      const name = spelled(view[index]?.[1].value ?? null);
+    view.forEach(([, item], index) => {
+      const name = spelled(item.value);
       const named = at.get(name);
       if (named === undefined) at.set(name, [index]);
       else named.push(index);
-    }
-    const taken = new Map<string, number>();
-    written.forEach((each, index) => {
-      if (index < prefix) out.push(index);
-      else if (index >= written.length - suffix) out.push(index + view.length - written.length);
-      else {
-        const name = spelled(each.value);
-        const next = taken.get(name) ?? 0;
-        const found = at.get(name)?.[next];
-        if (found !== undefined) taken.set(name, next + 1);
-        out.push(found);
-      }
     });
+    const taken = new Map<string, number>();
+    for (const each of written) {
+      const name = spelled(each);
+      const next = taken.get(name) ?? 0;
+      const found = at.get(name)?.[next];
+      if (found !== undefined) taken.set(name, next + 1);
+      out.push(found);
+    }
     return out;
+  }
+
+  /** The refusal of a write of objects whose `_id`s {@link List.#matched} could not take, as a
+   * whole-field match spells it: the first item that is no object, names an `_id` no read gave or
+   * one the field does not hold, then the first `_id` written twice. */
+  static #refused(view: readonly [Span, Item][], written: readonly Value[]): Error {
+    const ids = new Map<string, ItemId>();
+    for (const [, item] of view) ids.set(item.id.text, item.id);
+    const named: ItemId[] = [];
+    for (const each of written) {
+      const fields = Plain.object(each);
+      if (fields === undefined)
+        return new EmbeddedInvalidArgumentError("an object list's item is an object");
+      const text = fields._id;
+      if (text === undefined) continue;
+      if (typeof text !== "string")
+        return new EmbeddedInvalidArgumentError("an _id is the string a read gave");
+      const id = ids.get(text);
+      if (id === undefined)
+        return new EmbeddedInvalidArgumentError(`an _id the field does not hold: ${text}`);
+      named.push(id);
+    }
+    const seen = new Set<string>();
+    for (const id of named) {
+      if (seen.has(id.text)) return List.unheld(id);
+      seen.add(id.text);
+    }
+    return new EmbeddedInvariantError(
+      "sequence: a write of objects its match refused that a whole-field match takes",
+    );
+  }
+
+  /** A written item as the list holds it: a plain value whole, an object without its `_id`. */
+  static #stored(this: void, written: Value, identity: Identity): Value {
+    const fields = Plain.object(written);
+    if (identity === "value" || fields === undefined) return written;
+    const value: Record<string, Value> = {};
+    for (const [key, held] of Object.entries(fields))
+      if (held !== undefined && key !== "_id") value[key] = held;
+    return value;
   }
 
   /** The ops that take the list of `chunks` (a view, in `router`'s keys) to `written`, minted
    * under `author`'s `counter`: drops, then each stretch between two kept items as its moves and
-   * one put, then sets. */
+   * one put, then sets. The items the view and the write hold alike from either end match in place
+   * and stay; only those between are matched. */
   static diff(
     this: void,
     chunks: readonly Chunk[],
-    written: readonly Written[],
+    written: readonly Value[],
     identity: Identity,
     author: Author,
     counter: Counter,
     router: Router,
   ): Op[] {
-    const view = List.keyed(chunks);
-    const matched = List.#matched(view, written, identity);
+    const whole = List.keyed(chunks);
+    let prefix = 0;
+    while (
+      prefix < whole.length &&
+      prefix < written.length &&
+      List.#alike(whole[prefix]?.[1] ?? unitemed(), written[prefix] ?? null, identity)
+    )
+      prefix += 1;
+    let suffix = 0;
+    while (
+      suffix < Math.min(whole.length, written.length) - prefix &&
+      List.#alike(
+        whole[whole.length - 1 - suffix]?.[1] ?? unitemed(),
+        written[written.length - 1 - suffix] ?? null,
+        identity,
+      )
+    )
+      suffix += 1;
+    const view = whole.slice(prefix, whole.length - suffix);
+    const middle = written.slice(prefix, written.length - suffix);
+    const matched = List.#matched(view, middle, identity);
+    if (matched === null) throw List.#refused(whole, written);
     const order: [number, number][] = [];
     matched.forEach((index, at) => {
       if (index !== undefined) order.push([at, index]);
     });
-    const kept = written.map(() => false);
+    const kept = middle.map(() => false);
     for (const index of List.increasing(order.map(([, index]) => index))) {
       const at = order[index]?.[0];
       if (at !== undefined) kept[at] = true;
@@ -185,17 +242,17 @@ export class List {
       const at = matched[index];
       return at === undefined ? undefined : view[at];
     };
-    let left: Span | undefined;
+    let left: Span | undefined = whole[prefix - 1]?.[0];
     let at = 0;
-    while (at < written.length) {
+    while (at < middle.length) {
       if (kept[at]) {
         left = itemAt(at)?.[0];
         at += 1;
         continue;
       }
       let end = at;
-      while (end < written.length && !kept[end]) end += 1;
-      const right = itemAt(end)?.[0];
+      while (end < middle.length && !kept[end]) end += 1;
+      const right = end < middle.length ? itemAt(end)?.[0] : whole[whole.length - suffix]?.[0];
       const made = Mint.run(
         left === undefined ? undefined : Key.char(left.run, left.off),
         right === undefined ? undefined : Key.char(right.run, right.off),
@@ -217,8 +274,8 @@ export class List {
         if (last !== undefined && last.off + last.len === key.off)
           spans[spans.length - 1] = { run: last.run, off: last.off, len: last.len + 1 };
         else spans.push(key);
-        const each = written[index];
-        if (each !== undefined) values.push(each.value);
+        const each = middle[index];
+        if (each !== undefined) values.push(List.#stored(each, identity));
       }
       if (values.length > 0) {
         const items: Item[] = values.map((value) => ({
@@ -231,14 +288,20 @@ export class List {
     }
     if (identity === "id")
       written.forEach((each, index) => {
-        const item = itemAt(index)?.[1];
-        if (item !== undefined) List.assigned(item, each.value, ops);
+        const item =
+          index < prefix
+            ? whole[index]?.[1]
+            : index >= written.length - suffix
+              ? whole[index + whole.length - written.length]?.[1]
+              : itemAt(index - prefix)?.[1];
+        if (item !== undefined) List.assigned(item, each, ops);
       });
     return ops;
   }
 
   /** A set of each key `now` changed on `item`, by the object law of a map that declares no key
-   * (`keyed.ts`): assigned when its bytes changed, unset when `now` lacks it, in key order. */
+   * (`keyed.ts`): assigned when its bytes changed, unset when `now` lacks it, in key order. `now`'s
+   * `_id` is the item's identity, not a key of it. */
   static assigned(this: void, item: Item, now: Value, ops: Op[]): void {
     const was = Plain.object(item.value);
     const next = Plain.object(now);
@@ -246,7 +309,9 @@ export class List {
       if (Plain.equal(item.value, now)) return;
       throw new EmbeddedInvalidArgumentError("a list item matched by _id that is not an object");
     }
-    const keys = [...new Set([...Object.keys(was), ...Object.keys(next)])].sort(Plain.compare);
+    const keys = [
+      ...new Set([...Object.keys(was), ...Object.keys(next).filter((key) => key !== "_id")]),
+    ].sort(Plain.compare);
     for (const key of keys) {
       const [old, value] = [was[key], next[key]];
       if (value !== undefined) {

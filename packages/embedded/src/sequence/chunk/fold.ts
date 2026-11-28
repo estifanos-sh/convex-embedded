@@ -31,7 +31,7 @@ import { Flat } from "../flat";
 import { Values } from "../values";
 import { Chunk } from "./codec";
 import { type Hung, Ids, Index, type Item, type ItemId, type Kept, Node, type Then } from "./items";
-import { type Identity, List, type Written as Listed } from "./list";
+import { type Identity, List } from "./list";
 import { type Author, Element, type Inc, Key, type Run, Runs } from "./key";
 import { Keyeds, type Plan } from "./keyed";
 import type { Rank } from "./rank";
@@ -1657,13 +1657,8 @@ export class Fold {
       }
       case "list": {
         const identity = Fold.#identity(kind.item);
-        const held = List.render(view.chunks);
         const items = Fold.#items(written, "a list's value is an array");
-        const ids = identity === "id" ? Fold.#named(held) : new Map<string, ItemId>();
-        const out = items.map((each): Listed =>
-          identity === "value" ? { id: undefined, value: each } : Fold.#listed(each, ids, false),
-        );
-        return List.diff(view.chunks, out, identity, author, counter, view.router);
+        return List.diff(view.chunks, items, identity, author, counter, view.router);
       }
       case "tree": {
         Fold.#identity(kind.item);
@@ -1699,9 +1694,9 @@ export class Fold {
     return out;
   }
 
-  /** An object item of a write: the id its `_id` names among `ids`, none for a new one, and its
-   * value without its `_id` (and a node's `parent`). */
-  static #listed(written: Value, ids: ReadonlyMap<string, ItemId>, node: boolean): Listed {
+  /** A tree's written node: the id its `_id` names among `ids`, none for a new one, and its value
+   * without its `_id` and `parent`. */
+  static #listed(written: Value, ids: ReadonlyMap<string, ItemId>): Omit<Nested, "parent"> {
     const fields = Values.object(written);
     if (fields === undefined)
       throw new EmbeddedInvalidArgumentError("an object list's item is an object");
@@ -1715,14 +1710,14 @@ export class Fold {
       throw new EmbeddedInvalidArgumentError("an _id is the string a read gave");
     const value: Record<string, Value> = {};
     for (const [key, held] of Object.entries(fields))
-      if (held !== undefined && key !== "_id" && !(node && key === "parent")) value[key] = held;
+      if (held !== undefined && key !== "_id" && key !== "parent") value[key] = held;
     return { id, value };
   }
 
   /** A tree's written nodes in pre-order, each under the place of its parent. */
   static #nodes(nodes: readonly Value[], ids: ReadonlyMap<string, ItemId>): Nested[] {
     return Flat.decode(nodes).map(([node, parent]) => ({
-      ...Fold.#listed(node, ids, true),
+      ...Fold.#listed(node, ids),
       parent,
     }));
   }

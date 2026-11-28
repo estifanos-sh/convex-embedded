@@ -9,7 +9,7 @@
 //! key, by the object law a keyed map holds (`keyed.rs`; docs/spec/fields/kinds.yaml, Diff: other
 //! keys as a map).
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use value::{Value, Writer as Bytes};
 
 use crate::Values;
@@ -32,14 +32,6 @@ pub enum Identity {
     Id,
     /// By value and occurrence (docs/spec/fields/kinds.yaml, Values).
     Value,
-}
-
-/// One item of a whole-array write: the id it was read with, none for a new item, and the value
-/// as written, an object item's `_id` beside its keys.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Written<'a> {
-    pub id: Option<ItemId>,
-    pub value: &'a Value,
 }
 
 /// A list's items in key order, each with its key, from its chunks in router order.
@@ -83,30 +75,147 @@ pub fn render<'a>(chunks: &[&'a Chunk]) -> Vec<&'a Item> {
         .collect()
 }
 
-/// The indices of `seq` in one longest strictly increasing subsequence, the leftmost tails.
-pub(super) fn increasing(seq: &[usize]) -> Vec<usize> {
-    let mut tails: Vec<usize> = Vec::new();
-    let mut back: Vec<Option<usize>> = Vec::with_capacity(seq.len());
-    for (index, value) in seq.iter().enumerate() {
-        let at = tails.partition_point(|&tail| seq.get(tail).is_some_and(|tail| tail < value));
-        back.push(
-            at.checked_sub(1)
-                .and_then(|before| tails.get(before).copied()),
-        );
-        if at == tails.len() {
-            tails.push(index);
-        } else if let Some(tail) = tails.get_mut(at) {
-            *tail = index;
+/// [`keyed`]'s items one at a time from the `start`-th, nothing collected: the chunks before it
+/// are passed by their counts and the segments before it by a descent, not walked.
+fn forward<'a>(chunks: &[&'a Chunk], mut start: usize) -> impl Iterator<Item = (Span, &'a Item)> {
+    chunks
+        .iter()
+        .copied()
+        .filter_map(|chunk| chunk.items.as_ref().map(|items| (chunk, items)))
+        .flat_map(move |(chunk, items)| {
+            let paired = chunk.text.chars().min(items.list.len());
+            let skip = start.min(paired);
+            start -= skip;
+            let segs = &chunk.text.segs;
+            let from = if skip == paired {
+                segs.len()
+            } else {
+                let (mut low, mut high) = (0, segs.len());
+                while low < high {
+                    let mid = low + (high - low) / 2;
+                    if segs.chars_before(mid + 1) <= skip {
+                        low = mid + 1;
+                    } else {
+                        high = mid;
+                    }
+                }
+                low
+            };
+            let mut first = segs.chars_before(from);
+            segs.range(from..segs.len()).flat_map(move |seg| {
+                let base = first;
+                first += seg.len;
+                (skip.saturating_sub(base).min(seg.len)..seg.len).filter_map(move |at| {
+                    let item = items.list.get(base + at).filter(|_| base + at < paired)?;
+                    let key = Span {
+                        run: Run::clone(&seg.run),
+                        off: seg.off + count(at),
+                        len: 1,
+                    };
+                    Some((key, item))
+                })
+            })
+        })
+}
+
+/// [`keyed`]'s items one at a time from the last, nothing collected: each chunk's keys from its
+/// last segment, its `q`-th key paired with its `q`-th item as [`keyed`] pairs them.
+fn backward<'a>(chunks: &[&'a Chunk]) -> impl Iterator<Item = (Span, &'a Item)> {
+    chunks
+        .iter()
+        .copied()
+        .rev()
+        .filter_map(|chunk| chunk.items.as_ref().map(|items| (chunk, items)))
+        .flat_map(|(chunk, items)| {
+            let segs = &chunk.text.segs;
+            let paired = chunk.text.chars().min(items.list.len());
+            let mut end = chunk.text.chars();
+            (0..segs.len())
+                .rev()
+                .filter_map(move |index| segs.get(index))
+                .flat_map(move |seg| {
+                    end -= seg.len;
+                    let from = end;
+                    (0..seg.len).rev().filter_map(move |at| {
+                        let item = items.list.get(from + at).filter(|_| from + at < paired)?;
+                        let key = Span {
+                            run: Run::clone(&seg.run),
+                            off: seg.off + count(at),
+                            len: 1,
+                        };
+                        Some((key, item))
+                    })
+                })
+        })
+}
+
+/// What a written object item's `_id` names.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Named {
+    /// No `_id`: a new item.
+    New,
+    Id(ItemId),
+    /// An item a read could not have given, which [`refused`] spells.
+    Unread,
+}
+
+fn named(written: &Value) -> Named {
+    let Value::Object(fields) = written else {
+        return Named::Unread;
+    };
+    match fields.get("_id") {
+        None => Named::New,
+        Some(Value::String(named)) => ItemId::decode(named).map_or(Named::Unread, Named::Id),
+        Some(_) => Named::Unread,
+    }
+}
+
+/// Whether the view's `item` and the written `each` match in place.
+fn alike(item: &Item, each: &Value, identity: Identity) -> bool {
+    match identity {
+        Identity::Value => Values::same(&item.value, each),
+        Identity::Id => named(each) == Named::Id(item.id),
+    }
+}
+
+/// The scratch of one longest strictly increasing subsequence, kept between the sequences it is
+/// asked of.
+#[derive(Default)]
+pub(super) struct Lis {
+    tails: Vec<usize>,
+    back: Vec<Option<usize>>,
+    out: Vec<usize>,
+}
+
+impl Lis {
+    /// The indices of `seq` in one longest strictly increasing subsequence, the leftmost tails.
+    pub(super) fn increasing(&mut self, seq: &[usize]) -> &[usize] {
+        let Self { tails, back, out } = self;
+        tails.clear();
+        back.clear();
+        out.clear();
+        back.reserve(seq.len());
+        for (index, value) in seq.iter().enumerate() {
+            let at = tails.partition_point(|&tail| seq.get(tail).is_some_and(|tail| tail < value));
+            back.push(
+                at.checked_sub(1)
+                    .and_then(|before| tails.get(before).copied()),
+            );
+            if at == tails.len() {
+                tails.push(index);
+            } else if let Some(tail) = tails.get_mut(at) {
+                *tail = index;
+            }
         }
+        out.reserve(tails.len());
+        let mut at = tails.last().copied();
+        while let Some(index) = at {
+            out.push(index);
+            at = back.get(index).copied().flatten();
+        }
+        out.reverse();
+        out
     }
-    let mut out = Vec::with_capacity(tails.len());
-    let mut at = tails.last().copied();
-    while let Some(index) = at {
-        out.push(index);
-        at = back.get(index).copied().flatten();
-    }
-    out.reverse();
-    out
 }
 
 #[cold]
@@ -119,15 +228,16 @@ pub(super) fn unheld(id: &ItemId) -> Error {
     ))
 }
 
-/// The view position each written item matches, none for a new one: a plain value by value and
-/// occurrence, past the prefix and suffix the view and the write hold alike, which match in place
-/// (docs/spec/fields/kinds.yaml, Values). Values compare where they stand, and only those between
-/// the prefix and the suffix are digested, to be found by their digest.
+/// The position in `view` each written item matches, none for a new one: an object by its `_id`,
+/// a plain value by its digest and occurrence (docs/spec/fields/kinds.yaml, Values). `view` and
+/// `written` are what lies between the prefix and the suffix the two hold alike, which [`diff`]
+/// matched in place; an `_id` none of `view` holds, or one written twice, is the caller's to
+/// refuse.
 fn matched(
     view: &[(Span, &Item)],
-    written: &[Written<'_>],
+    written: &[Value],
     identity: Identity,
-) -> Result<Vec<Option<usize>>, Error> {
+) -> Option<Vec<Option<usize>>> {
     let mut out = Vec::with_capacity(written.len());
     match identity {
         Identity::Id => {
@@ -137,57 +247,57 @@ fn matched(
                 at.insert(item.id, index);
             }
             for each in written {
-                let Some(id) = each.id else {
-                    out.push(None);
-                    continue;
-                };
-                out.push(Some(at.remove(&id).ok_or_else(|| unheld(&id))?));
-            }
-        }
-        Identity::Value => {
-            let alike = |(held, wrote): (&(Span, &Item), &Written<'_>)| {
-                Values::same(&held.1.value, wrote.value)
-            };
-            let prefix = view
-                .iter()
-                .zip(written)
-                .take_while(|pair| alike(*pair))
-                .count();
-            let suffix = view
-                .iter()
-                .skip(prefix)
-                .rev()
-                .zip(written.iter().skip(prefix).rev())
-                .take_while(|pair| alike(*pair))
-                .count();
-            let middle = view.get(prefix..view.len() - suffix).unwrap_or_default();
-            let mut digests: Vec<([u8; 32], usize)> = middle
-                .iter()
-                .enumerate()
-                .map(|(at, (_, item))| (Values::digest(&item.value), prefix + at))
-                .collect();
-            digests.sort_unstable();
-            let mut taken = vec![0usize; digests.len()];
-            for (index, each) in written.iter().enumerate() {
-                out.push(if index < prefix {
-                    Some(index)
-                } else if index >= written.len() - suffix {
-                    Some(index + view.len() - written.len())
-                } else {
-                    let digest = Values::digest(each.value);
-                    let from = digests.partition_point(|(held, _)| *held < digest);
-                    taken.get_mut(from).and_then(|taken| {
-                        let (held, at) = digests.get(from + *taken)?;
-                        (*held == digest).then(|| {
-                            *taken += 1;
-                            *at
-                        })
-                    })
+                out.push(match named(each) {
+                    Named::New => None,
+                    Named::Id(id) => Some(at.remove(&id)?),
+                    Named::Unread => return None,
                 });
             }
         }
+        Identity::Value => {
+            let mut digests: Vec<([u8; 32], usize)> = view
+                .iter()
+                .enumerate()
+                .map(|(at, (_, item))| (Values::digest(&item.value), at))
+                .collect();
+            digests.sort_unstable();
+            let mut taken = vec![0usize; digests.len()];
+            for each in written {
+                let digest = Values::digest(each);
+                let from = digests.partition_point(|(held, _)| *held < digest);
+                out.push(taken.get_mut(from).and_then(|taken| {
+                    let (held, at) = digests.get(from + *taken)?;
+                    (*held == digest).then(|| {
+                        *taken += 1;
+                        *at
+                    })
+                }));
+            }
+        }
     }
-    Ok(out)
+    Some(out)
+}
+
+/// The refusal of a write of objects whose `_id`s [`matched`] could not take, as a whole-field
+/// match spells it: the first item that is no object, names an `_id` no read gave or one the
+/// field does not hold, then the first `_id` written twice.
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn refused(chunks: &[&Chunk], written: &[Value]) -> Error {
+    let ids: FxHashSet<ItemId> = forward(chunks, 0).map(|(_, item)| item.id).collect();
+    let mut named = Vec::with_capacity(written.len());
+    for each in written {
+        match super::fold::listed(each, &|id| ids.contains(id)) {
+            Err(error) => return error,
+            Ok(id) => named.push(id),
+        }
+    }
+    let mut seen = FxHashSet::default();
+    if let Some(id) = named.into_iter().flatten().find(|id| !seen.insert(*id)) {
+        return unheld(&id);
+    }
+    Error::mismatch("a write of objects its match refused that a whole-field match takes")
 }
 
 /// A drop of every item of `view` no written item matched, in view order.
@@ -205,31 +315,114 @@ fn drops(view: &[(Span, &Item)], matched: &[Option<usize>]) -> Vec<Op> {
         .collect()
 }
 
-/// The ops that take the list of `chunks` (a view, in `router`'s keys) to `written`, minted
-/// under `author`'s `counter`: drops, then each stretch between two kept items as its moves and
-/// one put, then sets.
-pub fn diff(
-    chunks: &[&Chunk],
-    written: &[Written<'_>],
-    identity: Identity,
-    author: Author,
-    counter: &mut i64,
-    router: &Router,
-) -> Result<Vec<Op>, Error> {
-    let view = keyed(chunks);
-    let matched = matched(&view, written, identity)?;
+/// The items a view and a write hold alike from either end: the view's length, how many match
+/// from the first and from the last, and the keys either side of what lies between.
+struct Ends {
+    held: usize,
+    prefix: usize,
+    suffix: usize,
+    left: Option<Span>,
+    right: Option<Span>,
+}
+
+fn ends(chunks: &[&Chunk], written: &[Value], identity: Identity) -> Ends {
+    let held: usize = chunks
+        .iter()
+        .filter_map(|chunk| {
+            chunk
+                .items
+                .as_ref()
+                .map(|items| chunk.text.chars().min(items.list.len()))
+        })
+        .sum();
+    let (mut prefix, mut left) = (0, None);
+    for ((key, item), each) in forward(chunks, 0).zip(written) {
+        if !alike(item, each, identity) {
+            break;
+        }
+        prefix += 1;
+        left = Some(key);
+    }
+    let (mut suffix, mut right) = (0, None);
+    for ((key, item), each) in backward(chunks)
+        .zip(written.iter().rev())
+        .take(held.min(written.len()) - prefix)
+    {
+        if !alike(item, each, identity) {
+            break;
+        }
+        suffix += 1;
+        right = Some(key);
+    }
+    Ends {
+        held,
+        prefix,
+        suffix,
+        left,
+        right,
+    }
+}
+
+/// Which written items keep their keys: those matched in one longest run of view order.
+fn kept(matched: &[Option<usize>]) -> Vec<bool> {
     let order: Vec<(usize, usize)> = matched
         .iter()
         .enumerate()
         .filter_map(|(at, view)| view.map(|view| (at, view)))
         .collect();
     let seq: Vec<usize> = order.iter().map(|(_, view)| *view).collect();
-    let mut kept = vec![false; written.len()];
-    for index in increasing(&seq) {
-        if let Some(slot) = order.get(index).and_then(|(at, _)| kept.get_mut(*at)) {
+    let mut kept = vec![false; matched.len()];
+    for index in Lis::default().increasing(&seq) {
+        if let Some(slot) = order.get(*index).and_then(|(at, _)| kept.get_mut(*at)) {
             *slot = true;
         }
     }
+    kept
+}
+
+/// `values` as new items, each id minted under `author`'s `counter` in turn.
+fn minted(values: Vec<Value>, author: Author, counter: &mut i64) -> Vec<Item> {
+    values
+        .into_iter()
+        .map(|value| {
+            let id = ItemId {
+                author,
+                counter: *counter,
+            };
+            *counter += 1;
+            Item { id, value }
+        })
+        .collect()
+}
+
+/// The ops that take the list of `chunks` (a view, in `router`'s keys) to `written`, minted
+/// under `author`'s `counter`: drops, then each stretch between two kept items as its moves and
+/// one put, then sets. The items the view and the write hold alike from either end match in place
+/// and stay, walked where they stand; only those between are collected and matched, so a write
+/// allocates for what it changed, not for the field (docs/spec/principles.yaml, Cost).
+pub fn diff(
+    chunks: &[&Chunk],
+    written: &[Value],
+    identity: Identity,
+    author: Author,
+    counter: &mut i64,
+    router: &Router,
+) -> Result<Vec<Op>, Error> {
+    let Ends {
+        held,
+        prefix,
+        suffix,
+        left,
+        right,
+    } = ends(chunks, written, identity);
+    let view: Vec<(Span, &Item)> = forward(chunks, prefix)
+        .take(held - prefix - suffix)
+        .collect();
+    let middle = written
+        .get(prefix..written.len() - suffix)
+        .unwrap_or_default();
+    let matched = matched(&view, middle, identity).ok_or_else(|| refused(chunks, written))?;
+    let kept = kept(&matched);
     let mut ops = drops(&view, &matched);
     let item_at = |index: usize| {
         matched
@@ -239,18 +432,18 @@ pub fn diff(
             .and_then(|at| view.get(at))
     };
     let is_kept = |index: usize| kept.get(index).copied().unwrap_or(false);
-    let mut left: Option<&Span> = None;
+    let mut left: Option<&Span> = left.as_ref();
     let mut at = 0;
-    while at < written.len() {
+    while at < middle.len() {
         if is_kept(at) {
             left = item_at(at).map(|(key, _)| key);
             at += 1;
             continue;
         }
-        let end = (at..written.len())
+        let end = (at..middle.len())
             .find(|&index| is_kept(index))
-            .unwrap_or(written.len());
-        let right = item_at(end).map(|(key, _)| key);
+            .unwrap_or(middle.len());
+        let right = item_at(end).map(|(key, _)| key).or(right.as_ref());
         let made = mint(
             left.map(|key| Key::char(&key.run, key.off)).as_ref(),
             right.map(|key| Key::char(&key.run, key.off)).as_ref(),
@@ -278,31 +471,28 @@ pub fn diff(
                 Some(last) if last.off + count(last.len) == key.off => last.len += 1,
                 _ => spans.push(key),
             }
-            if let Some(each) = written.get(index) {
-                values.push(stored(each.value, identity)?);
+            if let Some(each) = middle.get(index) {
+                values.push(stored(each, identity)?);
             }
         }
         if !values.is_empty() {
-            let items = values
-                .into_iter()
-                .map(|value| {
-                    let id = ItemId {
-                        author,
-                        counter: *counter,
-                    };
-                    *counter += 1;
-                    Item { id, value }
-                })
-                .collect();
+            let items = minted(values, author, counter);
             ops.push(Op::Put { spans, items });
         }
         at = end;
     }
     if identity == Identity::Id {
-        for (index, each) in written.iter().enumerate() {
+        for ((_, item), each) in forward(chunks, 0).zip(written).take(prefix) {
+            assigned(item, each, LISTED, &mut ops)?;
+        }
+        for (index, each) in middle.iter().enumerate() {
             if let Some((_, item)) = item_at(index) {
-                assigned(item, each.value, &mut ops)?;
+                assigned(item, each, LISTED, &mut ops)?;
             }
+        }
+        let tail = written.get(written.len() - suffix..).unwrap_or_default();
+        for ((_, item), each) in forward(chunks, held - suffix).zip(tail) {
+            assigned(item, each, LISTED, &mut ops)?;
         }
     }
     Ok(ops)
@@ -328,10 +518,18 @@ fn stored(value: &Value, identity: Identity) -> Result<Value, Error> {
     }
 }
 
+/// The keys of a written object item that name it rather than hold its value.
+const LISTED: &[&str] = &["_id"];
+
 /// A set of each key `now` changed on `item`, by the object law of a map that declares no key
-/// (`keyed.rs`): assigned when its bytes changed, unset when `now` lacks it, in key order. `now`'s
-/// `_id` is the item's identity, not a key of it.
-pub(super) fn assigned(item: &Item, now: &Value, ops: &mut Vec<Op>) -> Result<(), Error> {
+/// (`keyed.rs`): assigned when its bytes changed, unset when `now` lacks it, in key order. The
+/// `ignored` keys of `now` are its identity or place, not keys of it.
+pub(super) fn assigned(
+    item: &Item,
+    now: &Value,
+    ignored: &[&str],
+    ops: &mut Vec<Op>,
+) -> Result<(), Error> {
     let (Value::Object(was), Value::Object(now)) = (&item.value, now) else {
         return if Values::same(&item.value, now) {
             Ok(())
@@ -340,7 +538,10 @@ pub(super) fn assigned(item: &Item, now: &Value, ops: &mut Vec<Op>) -> Result<()
         };
     };
     let mut was = was.iter().peekable();
-    let mut now = now.iter().filter(|(key, _)| *key != "_id").peekable();
+    let mut now = now
+        .iter()
+        .filter(|(key, _)| !ignored.contains(key))
+        .peekable();
     loop {
         let (key, value) = match (was.peek().copied(), now.peek().copied()) {
             (None, None) => break,

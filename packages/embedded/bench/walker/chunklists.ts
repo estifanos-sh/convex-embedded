@@ -17,7 +17,7 @@ import { Chunk } from "../../src/sequence/chunk/codec";
 import { type Bound, type Chunks, Fold, type Next } from "../../src/sequence/chunk/fold";
 import { Ids, Index, type Item, ItemId } from "../../src/sequence/chunk/items";
 import { Author, Element, type Inc, OWN, type Run, Runs } from "../../src/sequence/chunk/key";
-import { type Identity, List, type Written } from "../../src/sequence/chunk/list";
+import { type Identity, List } from "../../src/sequence/chunk/list";
 import { KeyMaps } from "../../src/sequence/chunk/map";
 import type { Counter } from "../../src/sequence/chunk/mint";
 import { type Op, Row } from "../../src/sequence/chunk/op";
@@ -66,6 +66,21 @@ const valued = (identity: number, pad: number): Value => ({
 });
 
 const objectOf = (value: Value): Fields | undefined => Values.object(value);
+
+/** One item of a whole-array write: the id it was read with, none for a new item. */
+interface Written {
+  readonly id: ItemId | undefined;
+  readonly value: Value;
+}
+
+/** `written` as an app writes it: an object read by its id names it in its `_id`. */
+const lent = (written: readonly Written[], identity: Identity): Value[] =>
+  written.map(({ id, value }) => {
+    const object = objectOf(value);
+    return identity === "value" || id === undefined || object === undefined
+      ? value
+      : { ...object, _id: id.text };
+  });
 
 const identity = (value: Value): number | undefined => {
   const n = objectOf(value)?.n;
@@ -535,7 +550,14 @@ class World {
         const view = d.view(this);
         let ops: Op[];
         try {
-          ops = List.diff([view], rec.written, this.identity, d.author, d.counter, d.router);
+          ops = List.diff(
+            [view],
+            lent(rec.written, this.identity),
+            this.identity,
+            d.author,
+            d.counter,
+            d.router,
+          );
         } catch {
           this.refusedAtReset += 1;
           continue;
@@ -627,7 +649,14 @@ class Dev {
       }
     }
     const intent = intended(view, written);
-    const ops = List.diff([view], written, world.identity, this.author, this.counter, this.router);
+    const ops = List.diff(
+      [view],
+      lent(written, world.identity),
+      world.identity,
+      this.author,
+      this.counter,
+      this.router,
+    );
     world.writes += 1;
     if (edits === 1 && moved) {
       world.movedWrites += 1;
