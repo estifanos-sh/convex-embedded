@@ -271,38 +271,41 @@ class Viewed implements Standings {
   }
 
   /** A drop of each standing node the write leaves out whose parent it keeps, or a root, in the
-   * view's pre-order. */
+   * view's pre-order: each drop and its ancestors are climbed once, and the pre-order is read off
+   * the nodes climbed, children in key order, so the drops cost the nodes above them. */
   drops(marked: Bits, ops: Op[]): void {
-    const dropped: [number[], ItemId][] = [];
+    const dropped = new Bits(this.entries.length);
+    const climbed = new Bits(this.entries.length);
+    const nodes: [number, number, number][] = [];
     for (let entry = 0; entry < this.entries.length; entry++) {
-      const placed = this.entries.get(entry);
-      if (placed === undefined || marked.get(entry) || this.place(entry) === undefined) continue;
+      if (marked.get(entry) || this.place(entry) === undefined) continue;
       const parent = this.parent(entry);
       const at = parent === undefined ? undefined : this.entries.find(parent);
-      if (parent === undefined || (at !== undefined && marked.get(at)))
-        dropped.push([this.path(entry), placed.id]);
-    }
-    dropped.sort(([a], [b]) => {
-      for (let at = 0; at < Math.min(a.length, b.length); at++) {
-        const order = (a[at] ?? 0) - (b[at] ?? 0);
-        if (order !== 0) return order;
+      if (parent !== undefined && (at === undefined || !marked.get(at))) continue;
+      dropped.set(entry);
+      for (let climb = entry; !climbed.set(climb);) {
+        const named = this.parent(climb);
+        const up = named === undefined ? undefined : this.entries.find(named);
+        nodes.push([up === undefined ? 0 : up + 1, this.place(climb) ?? NOWHERE, climb]);
+        if (up === undefined) break;
+        climb = up;
       }
-      return a.length - b.length;
-    });
-    for (const [, id] of dropped) ops.push({ kind: "drop", id, spans: [] });
-  }
-
-  /** A standing node's places from its root down to it, which order nodes as the view's
-   * pre-order does. */
-  path(entry: number): number[] {
-    const out: number[] = [];
-    for (let at: number | undefined = entry; at !== undefined;) {
-      out.push(this.place(at) ?? NOWHERE);
-      const parent = this.parent(at);
-      at = parent === undefined ? undefined : this.entries.find(parent);
-      if (out.length > this.entries.length) break;
     }
-    return out.reverse();
+    nodes.sort((a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2]);
+    const under = (slot: number): [number, number, number][] =>
+      nodes.slice(
+        partition(0, nodes.length, (at) => (nodes[at]?.[0] ?? 0) < slot),
+        partition(0, nodes.length, (at) => (nodes[at]?.[0] ?? 0) <= slot),
+      );
+    const stack = under(0)
+      .reverse()
+      .map(([, , entry]) => entry);
+    for (let entry = stack.pop(); entry !== undefined; entry = stack.pop()) {
+      const placed = this.entries.get(entry);
+      if (dropped.get(entry) && placed !== undefined)
+        ops.push({ kind: "drop", id: placed.id, spans: [] });
+      for (const [, , child] of under(entry + 1).reverse()) stack.push(child);
+    }
   }
 }
 
@@ -366,7 +369,7 @@ class Order {
   /** The write as written, when every node's parent is a node its walk holds open. */
   static decode(this: void, written: readonly Value[]): Order | undefined {
     const order = new Order(written);
-    const walk = new Walk(order, undefined, undefined);
+    const walk = new Walk(order, undefined);
     while (walk.next() !== undefined) walk.push(undefined);
     return walk.unordered ? undefined : order;
   }
@@ -396,10 +399,10 @@ class Order {
   }
 }
 
-/** A walk of a write in pre-order from the first node or from a node's first child, holding the
- * nodes it is under open with a frame each: what the walker keeps of each sibling array. */
+/** A walk of a write in pre-order from its first node, holding the nodes it is under open with a
+ * frame each: what the walker keeps of each sibling array. */
 class Walk<F> {
-  #next: number;
+  #next = 0;
   readonly #open: [number, F][] = [];
   /** The parent's place of the node {@link next} answered last. */
   parent: number | undefined;
@@ -409,15 +412,10 @@ class Walk<F> {
 
   constructor(
     readonly order: Order,
-    /** The node whose subtree the walk is, none for the whole write. */
-    readonly from: number | undefined,
     readonly root: F,
-  ) {
-    this.#next = from === undefined ? 0 : from + 1;
-  }
+  ) {}
 
-  /** The next node's place, the nodes it is not under closed; none past the last node or the
-   * first outside the subtree the walk began in. */
+  /** The next node's place, the nodes it is not under closed; none past the last node. */
   next(): number | undefined {
     const at = this.#next;
     if (this.order.node(at) === undefined) return undefined;
@@ -425,7 +423,7 @@ class Walk<F> {
       const names = this.order.names(at, this.#top);
       if (names === true) break;
       if (names === undefined || this.#open.pop() === undefined) {
-        this.unordered = names === undefined || this.from === undefined;
+        this.unordered = true;
         return undefined;
       }
     }
@@ -435,8 +433,7 @@ class Walk<F> {
   }
 
   get #top(): number | undefined {
-    const open = this.#open[this.#open.length - 1];
-    return open === undefined ? this.from : open[0];
+    return this.#open[this.#open.length - 1]?.[0];
   }
 
   /** The frame of the array the last node stands in. */
@@ -497,31 +494,28 @@ class Placing {
     return id;
   }
 
-  /** The array of `slot` as `each` meets it: where each node of it stands when it stays under
+  /** The nodes of an array as `each` meets them: where each stands when it stays under
    * `parent`. */
   members(
-    slot: number,
+    array: readonly (readonly [number, number])[],
     parent: ItemId | undefined,
     each: (place: number | undefined) => void,
   ): void {
     const under = parent ?? "root";
-    const from = slot === 0 ? undefined : slot - 1;
-    const walk = new Walk(this.order, from, undefined);
-    for (let at = walk.next(); at !== undefined; at = walk.next()) {
-      walk.push(undefined);
+    for (const [, at] of array) {
       const node = this.order.node(at);
-      if (walk.parent === from && node !== undefined) each(this.view.stays(node, under));
+      each(node === undefined ? undefined : this.view.stays(node, under));
     }
   }
 
   /** The array's stays matched from either end. */
-  ends(slot: number, parent: ItemId | undefined): Ends {
+  ends(array: readonly (readonly [number, number])[], parent: ItemId | undefined): Ends {
     let [stays, lead, sorted] = [0, 0, true];
     let last: number | undefined;
     let after = NOWHERE;
     let before: number | undefined;
     let above: number | undefined;
-    this.members(slot, parent, (place) => {
+    this.members(array, parent, (place) => {
       if (place === undefined) return;
       const rising = last === undefined || last < place;
       if (sorted && rising) lead += 1;
@@ -541,7 +535,7 @@ class Placing {
     let prefix = 0;
     if (!sorted) {
       let seen = 0;
-      this.members(slot, parent, (place) => {
+      this.members(array, parent, (place) => {
         if (place === undefined) return;
         if (seen < lead && place < after && seen === prefix) prefix += 1;
         seen += 1;
@@ -550,18 +544,19 @@ class Placing {
     return { stays, prefix, suffix, sorted };
   }
 
-  /** One sibling array of the write, under the parent its slot names: its nodes that kept their
-   * parent and stand in one longest run of their view order keep their keys; every other one is
-   * moved there or put, each stretch between two kept nodes minted between their keys. */
-  array(slot: number): void {
-    const parent = this.under(slot);
-    const ends = this.ends(slot, parent);
+  /** One sibling array of the write, its nodes each beside the slot naming its parent: its nodes
+   * that kept their parent and stand in one longest run of their view order keep their keys;
+   * every other one is moved there or put, each stretch between two kept nodes minted between
+   * their keys. */
+  array(array: readonly (readonly [number, number])[]): void {
+    const parent = this.under(array[0]?.[0] ?? 0);
+    const ends = this.ends(array, parent);
     const middle: boolean[] = [];
     if (!ends.sorted) {
       const [from, to] = [ends.prefix, ends.stays - ends.suffix];
       const seq: number[] = [];
       let seen = 0;
-      this.members(slot, parent, (place) => {
+      this.members(array, parent, (place) => {
         if (place === undefined) return;
         if (seen >= from && seen < to) seq.push(place);
         seen += 1;
@@ -574,12 +569,9 @@ class Placing {
     let left: Span | undefined;
     let seen = 0;
     const under = parent ?? "root";
-    const from = slot === 0 ? undefined : slot - 1;
-    const walk = new Walk(this.order, from, undefined);
-    for (let at = walk.next(); at !== undefined; at = walk.next()) {
-      walk.push(undefined);
+    for (const [, at] of array) {
       const node = this.order.node(at);
-      if (walk.parent !== from || node === undefined) continue;
+      if (node === undefined) continue;
       const place = this.view.stays(node, under);
       let kept = false;
       if (place !== undefined) {
@@ -732,10 +724,17 @@ export class Tree {
       throw Tree.#refused(written, view) ?? error;
     }
     const placing = new Placing(view, order, author, tie, counter, router);
-    for (const slot of Tree.#dirty(order, view)) placing.array(slot);
+    const arrays = Tree.#arrays(order, Tree.#dirty(order, view));
+    for (let from = 0; from < arrays.length;) {
+      const slot = arrays[from]?.[0];
+      let to = from + 1;
+      while (to < arrays.length && arrays[to]?.[0] === slot) to++;
+      placing.array(arrays.slice(from, to));
+      from = to;
+    }
     const ops = placing.ops;
     view.drops(marked, ops);
-    const walk = new Walk(order, undefined, undefined);
+    const walk = new Walk(order, undefined);
     for (let at = walk.next(); at !== undefined; at = walk.next()) {
       walk.push(undefined);
       const node = order.node(at);
@@ -751,7 +750,7 @@ export class Tree {
   static #matched(order: Order, view: Standings): Bits {
     const marked = new Bits(view.length);
     let twice: ItemId | undefined;
-    const walk = new Walk(order, undefined, undefined);
+    const walk = new Walk(order, undefined);
     for (let at = walk.next(); at !== undefined; at = walk.next()) {
       walk.push(undefined);
       const node = order.node(at) ?? null;
@@ -785,7 +784,7 @@ export class Tree {
    * keys and authors nothing. */
   static #dirty(order: Order, view: Standings): number[] {
     const out: number[] = [];
-    const walk = new Walk<Array>(order, undefined, {
+    const walk = new Walk<Array>(order, {
       under: "root",
       last: undefined,
       dirty: false,
@@ -804,5 +803,21 @@ export class Tree {
       walk.push({ under: named(node) ?? "new", last: undefined, dirty: false });
     }
     return out.sort((a, b) => a - b);
+  }
+
+  /** The nodes of the sibling arrays `dirty` names, each beside its array's slot: grouped by slot
+   * in the order of `dirty`, each array in the write's order. One walk of the write gathers them,
+   * so an array is read once however deep its parent stands. */
+  static #arrays(order: Order, dirty: readonly number[]): [number, number][] {
+    const wanted = new Bits((dirty[dirty.length - 1] ?? -1) + 1);
+    for (const slot of dirty) wanted.set(slot);
+    const out: [number, number][] = [];
+    const walk = new Walk(order, undefined);
+    for (let at = walk.next(); at !== undefined; at = walk.next()) {
+      walk.push(undefined);
+      const slot = walk.parent === undefined ? 0 : walk.parent + 1;
+      if (wanted.get(slot)) out.push([slot, at]);
+    }
+    return out.sort((a, b) => a[0] - b[0]);
   }
 }

@@ -127,12 +127,13 @@ pub fn diff(
         stretch: Vec::new(),
         lis: Lis::default(),
     };
-    for slot in dirty(&order, &view) {
-        placing.array(slot)?;
+    let arrays = arrays(&order, &dirty(&order, &view));
+    for array in arrays.chunk_by(|a, b| a.0 == b.0) {
+        placing.array(array)?;
     }
     let mut ops = placing.ops;
     view.drops(&marked, &mut ops);
-    let mut walk = Walk::new(&order, None, ());
+    let mut walk = Walk::new(&order, ());
     while let Step::Node(_, node, _) = walk.next() {
         walk.push(());
         if let Some((_, item)) = named(node).and_then(|id| view.found(&id)) {
@@ -147,7 +148,7 @@ pub fn diff(
 fn matched(order: &Order<'_>, view: &mut Viewed<'_>) -> Result<Bits, Error> {
     let mut marked = Bits::new(view.entries.len());
     let mut twice = None;
-    let mut walk = Walk::new(order, None, ());
+    let mut walk = Walk::new(order, ());
     while let Step::Node(_, node, _) = walk.next() {
         walk.push(());
         let Some(id) = super::fold::listed(node, &|_| true)? else {
@@ -193,7 +194,7 @@ fn named(node: &Value) -> Option<ItemId> {
 /// authors nothing.
 fn dirty(order: &Order<'_>, view: &Viewed<'_>) -> Vec<usize> {
     let mut out = Vec::new();
-    let mut walk = Walk::new(order, None, Array::default());
+    let mut walk = Walk::new(order, Array::default());
     while let Step::Node(_, node, parent) = walk.next() {
         let slot = parent.map_or_default(|parent| parent + 1);
         let stays = view.stays(node, walk.frame().under);
@@ -215,6 +216,27 @@ fn dirty(order: &Order<'_>, view: &Viewed<'_>) -> Vec<usize> {
         });
     }
     out.sort_unstable();
+    out
+}
+
+/// The nodes of the sibling arrays `dirty` names, each beside its array's slot: grouped by slot in
+/// the order of `dirty`, each array in the write's order. One walk of the write gathers them, so
+/// an array is read once however deep its parent stands.
+fn arrays(order: &Order<'_>, dirty: &[usize]) -> Vec<(usize, usize)> {
+    let mut wanted = Bits::new(dirty.last().map_or_default(|last| last + 1));
+    for slot in dirty {
+        wanted.set(*slot);
+    }
+    let mut out = Vec::new();
+    let mut walk = Walk::new(order, ());
+    while let Step::Node(at, _, parent) = walk.next() {
+        walk.push(());
+        let slot = parent.map_or_default(|parent| parent + 1);
+        if wanted.get(slot) {
+            out.push((slot, at));
+        }
+    }
+    out.sort_by_key(|(slot, _)| *slot);
     out
 }
 
@@ -369,43 +391,54 @@ impl<'a> Viewed<'a> {
     }
 
     /// A drop of each standing node the write leaves out whose parent it keeps, or a root, in the
-    /// view's pre-order.
+    /// view's pre-order: each drop and its ancestors are climbed once, and the pre-order is read
+    /// off the nodes climbed, children in key order, so the drops cost the nodes above them.
     fn drops(&self, marked: &Bits, ops: &mut Vec<Op>) {
-        let mut dropped: Vec<(Vec<u32>, ItemId)> = Vec::new();
+        let mut dropped = Bits::new(self.entries.len());
+        let mut climbed = Bits::new(self.entries.len());
+        let mut nodes: Vec<(usize, u32, usize)> = Vec::new();
         for entry in 0..self.entries.len() {
-            let Some(placed) = self.entries.get(entry) else {
-                continue;
-            };
             if marked.get(entry) || self.place(entry).is_none() {
                 continue;
             }
             let kept = self
                 .parent(entry)
                 .is_none_or(|parent| self.entries.find(&parent).is_some_and(|at| marked.get(at)));
-            if kept {
-                dropped.push((self.path(entry), placed.id));
+            if !kept {
+                continue;
+            }
+            dropped.set(entry);
+            let mut at = entry;
+            while !climbed.set(at) {
+                let up = self
+                    .parent(at)
+                    .and_then(|parent| self.entries.find(&parent));
+                nodes.push((
+                    up.map_or_default(|up| up + 1),
+                    self.place(at).unwrap_or(NOWHERE),
+                    at,
+                ));
+                match up {
+                    Some(up) => at = up,
+                    None => break,
+                }
             }
         }
-        dropped.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-        ops.extend(dropped.into_iter().map(|(_, id)| Op::Drop { id }));
-    }
-
-    /// A standing node's places from its root down to it, which order nodes as the view's
-    /// pre-order does.
-    fn path(&self, entry: usize) -> Vec<u32> {
-        let mut out = Vec::new();
-        let mut at = Some(entry);
-        while let Some(entry) = at {
-            out.push(self.place(entry).unwrap_or(NOWHERE));
-            at = self
-                .parent(entry)
-                .and_then(|parent| self.entries.find(&parent));
-            if out.len() > self.entries.len() {
-                break;
+        nodes.sort_unstable();
+        let under = |slot: usize| {
+            let from = nodes.partition_point(|node| node.0 < slot);
+            let to = nodes.partition_point(|node| node.0 <= slot);
+            nodes.get(from..to).unwrap_or_default()
+        };
+        let mut stack: Vec<usize> = under(0).iter().rev().map(|node| node.2).collect();
+        while let Some(entry) = stack.pop() {
+            if dropped.get(entry)
+                && let Some(placed) = self.entries.get(entry)
+            {
+                ops.push(Op::Drop { id: placed.id });
             }
+            stack.extend(under(entry + 1).iter().rev().map(|node| node.2));
         }
-        out.reverse();
-        out
     }
 }
 
@@ -467,7 +500,7 @@ impl<'a> Order<'a> {
     /// The write as written, when every node's parent is a node its walk holds open.
     fn checked(written: &'a [Value]) -> Option<Self> {
         let order = Order::Written(written);
-        let mut walk = Walk::new(&order, None, ());
+        let mut walk = Walk::new(&order, ());
         loop {
             match walk.next() {
                 Step::Node(..) => walk.push(()),
@@ -516,32 +549,29 @@ impl<'a> Order<'a> {
 enum Step<'a> {
     /// A node, its place in pre-order and its parent's.
     Node(usize, &'a Value, Option<usize>),
-    /// Past the last node, or the first outside the subtree the walk began in.
+    /// Past the last node.
     End,
     /// A node naming a parent none of the nodes the walk holds open is: the write is not in
     /// pre-order.
     Unordered,
 }
 
-/// A walk of a write in pre-order from the first node or from a node's first child, holding the
-/// nodes it is under open with a frame each: what the walker keeps of each sibling array.
+/// A walk of a write in pre-order from its first node, holding the nodes it is under open with a
+/// frame each: what the walker keeps of each sibling array.
 struct Walk<'o, 'a, F> {
     order: &'o Order<'a>,
     next: usize,
     root: F,
     open: Vec<(usize, F)>,
-    /// The node whose subtree the walk is, none for the whole write.
-    from: Option<usize>,
 }
 
 impl<'o, 'a, F> Walk<'o, 'a, F> {
-    fn new(order: &'o Order<'a>, from: Option<usize>, root: F) -> Self {
+    const fn new(order: &'o Order<'a>, root: F) -> Self {
         Self {
             order,
-            next: from.map_or_default(|from| from + 1),
+            next: 0,
             root,
             open: Vec::new(),
-            from,
         }
     }
 
@@ -552,23 +582,19 @@ impl<'o, 'a, F> Walk<'o, 'a, F> {
             return Step::End;
         };
         loop {
-            let parent = self.open.last().map(|(open, _)| *open).or(self.from);
+            let parent = self.open.last().map(|(open, _)| *open);
             match self.order.names(at, parent) {
                 Some(true) => break,
                 None => return Step::Unordered,
                 Some(false) => {
                     if self.open.pop().is_none() {
-                        return if self.from.is_some() {
-                            Step::End
-                        } else {
-                            Step::Unordered
-                        };
+                        return Step::Unordered;
                     }
                 }
             }
         }
         self.next += 1;
-        let parent = self.open.last().map(|(open, _)| *open).or(self.from);
+        let parent = self.open.last().map(|(open, _)| *open);
         Step::Node(at, node, parent)
     }
 
@@ -627,28 +653,31 @@ impl Placing<'_, '_, '_> {
             .ok_or_else(|| Error::mismatch("a tree's parent placed before its children"))
     }
 
-    /// The array of `slot` as `each` meets it: each node of it with its place in pre-order and
-    /// where it stands when it stays under `parent`.
-    fn members(&self, slot: usize, parent: Option<ItemId>, each: &mut dyn FnMut(Option<u32>)) {
+    /// The nodes of an array as `each` meets them: where each stands when it stays under `parent`.
+    fn members(
+        &self,
+        array: &[(usize, usize)],
+        parent: Option<ItemId>,
+        each: &mut dyn FnMut(Option<u32>),
+    ) {
         let under = parent.map_or(Under::Root, Under::Held);
-        let from = slot.checked_sub(1);
-        let mut walk = Walk::new(self.order, from, ());
-        while let Step::Node(_, node, of) = walk.next() {
-            walk.push(());
-            if of == from {
-                each(self.view.stays(node, under));
-            }
+        for (_, at) in array {
+            each(
+                self.order
+                    .node(*at)
+                    .and_then(|node| self.view.stays(node, under)),
+            );
         }
     }
 
     /// The array's stays matched from either end.
-    fn ends(&self, slot: usize, parent: Option<ItemId>) -> Ends {
+    fn ends(&self, array: &[(usize, usize)], parent: Option<ItemId>) -> Ends {
         let (mut stays, mut lead, mut sorted) = (0, 0, true);
         let mut last: Option<u32> = None;
         let mut after = u32::MAX;
         let mut before: Option<u32> = None;
         let mut above: Option<usize> = None;
-        self.members(slot, parent, &mut |place| {
+        self.members(array, parent, &mut |place| {
             let Some(place) = place else {
                 return;
             };
@@ -673,7 +702,7 @@ impl Placing<'_, '_, '_> {
         let mut prefix = 0;
         if !sorted {
             let mut seen = 0;
-            self.members(slot, parent, &mut |place| {
+            self.members(array, parent, &mut |place| {
                 if let Some(place) = place {
                     if seen < lead && place < after && seen == prefix {
                         prefix += 1;
@@ -690,19 +719,20 @@ impl Placing<'_, '_, '_> {
         }
     }
 
-    /// One sibling array of the write, under the parent its slot names: its nodes that kept their
-    /// parent and stand in one longest run of their view order keep their keys; every other one
-    /// is moved there or put, each stretch between two kept nodes minted between their keys.
-    fn array(&mut self, slot: usize) -> Result<(), Error> {
-        let parent = self.under(slot)?;
-        let ends = self.ends(slot, parent);
+    /// One sibling array of the write, its nodes each beside the slot naming its parent: its nodes
+    /// that kept their parent and stand in one longest run of their view order keep their keys;
+    /// every other one is moved there or put, each stretch between two kept nodes minted between
+    /// their keys.
+    fn array(&mut self, array: &[(usize, usize)]) -> Result<(), Error> {
+        let parent = self.under(array.first().map_or_default(|(slot, _)| *slot))?;
+        let ends = self.ends(array, parent);
         let middle = if ends.sorted {
             Vec::new()
         } else {
             let (from, to) = (ends.prefix, ends.stays - ends.suffix);
             let mut seq = Vec::with_capacity(to.saturating_sub(from));
             let mut seen = 0;
-            self.members(slot, parent, &mut |place| {
+            self.members(array, parent, &mut |place| {
                 if let Some(place) = place {
                     if (from..to).contains(&seen) {
                         seq.push(usize::try_from(place).unwrap_or(usize::MAX));
@@ -724,13 +754,10 @@ impl Placing<'_, '_, '_> {
         let mut seen = 0;
         let (view, order) = (self.view, self.order);
         let under = parent.map_or(Under::Root, Under::Held);
-        let from = slot.checked_sub(1);
-        let mut walk = Walk::new(order, from, ());
-        while let Step::Node(at, node, of) = walk.next() {
-            walk.push(());
-            if of != from {
+        for (_, at) in array {
+            let (at, Some(node)) = (*at, order.node(*at)) else {
                 continue;
-            }
+            };
             let place = view.stays(node, under);
             let kept = place.is_some_and(|_| {
                 let rank = seen;
