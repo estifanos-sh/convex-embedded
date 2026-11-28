@@ -323,7 +323,9 @@ Parted:
   rule: >-
     Every document a chunked field writes, a chunk, an index or keyed chunk, and its control's state
     (the root's router, the directory beside it and its head chunk, and each nested container's
-    router and directory, framed as one byte string), holds at most half Convex's document limit of
+    router and directory, framed as one byte string; the head chunk inline only while the whole
+    state fits one part, and otherwise a document of its own as every other chunk is, so a push
+    whose ops land elsewhere never reads it), holds at most half Convex's document limit of
     its bytes, and the rest follow in order as parts at its field and number, the control's at
     number 0, which no chunk takes. A part is a `chunkBodies` document under `["field", "inc",
     "part"]`, the first without `part`, which Convex orders before every value, so a read of a
@@ -334,6 +336,10 @@ Parted:
     for the largest a 1 MiB row holds, whose encoding can pass the row's own measure), and no entry a
     row holds is refused for its size, the row's own document bound alone holding it (Bounded).
     Parts are cut below the chunk codec: a reader, the wire and the device see the joined bytes.
+    A list chunk frames each item's value by its length, read only when a fold or a render asks
+    for it, and a keyed chunk past the first is named in its directory by the shortest name that
+    parts it from the chunk below, so a record placing a key beside a large entry neither decodes
+    its value nor reads its name twice.
   from: [Paged, principles.Convex, principles.Cost, principles.OnePath]
   checked: [raw]
   source:

@@ -10,7 +10,7 @@
 //! fold moves the entries it holds through the re-keys it made.
 //!
 //! ```text
-//! items     = (slot zig(counter) value)*        -- one a position, in key order
+//! items     = (slot zig(counter) lp(value))*    -- one a position, in key order
 //! ids       = bool(tree) uv(n) (slot zig(counter) uv(shared) uv(more) element* zig(offset) node?
 //!             floor)* uv(kept) (slot zig(counter) then floor)* uv(sets) (slot zig(counter)
 //!             str(key) rank)*
@@ -142,10 +142,7 @@ pub struct Items {
 
 impl Items {
     pub fn write(&self, out: &mut Bytes) -> Result<(), Error> {
-        for item in &self.list {
-            item.write(out, &Names::indexed())?;
-        }
-        Ok(())
+        items(out, self.list.iter())
     }
 
     /// The items of a chunk whose segments hold `n` keys.
@@ -612,19 +609,31 @@ fn read_floor(reader: &mut Reader<'_>) -> Result<Option<Rank>, Refusal> {
     }
 }
 
-/// Items in order, as a list chunk spells them.
+/// Items in order, as a list chunk spells them: each value framed by its length, so a reader
+/// takes an item's value bytes without decoding them.
 pub fn items<'a>(out: &mut Bytes, items: impl Iterator<Item = &'a Item>) -> Result<(), Error> {
+    let names = Names::indexed();
     for item in items {
-        item.write(out, &Names::indexed())?;
+        item.id.write(out, &names)?;
+        let mut measured = Bytes::measure();
+        item.value.write(&mut measured);
+        out.count(measured.size());
+        item.value.write(out);
     }
     Ok(())
 }
 
 /// `n` items [`items`] wrote.
 pub fn read_items(reader: &mut Reader<'_>, n: usize) -> Result<Vec<Item>, Refusal> {
+    let names = Names::indexed();
     let mut list = Vec::with_capacity(n.min(reader.rest().len()));
     for _ in 0..n {
-        list.push(Item::read(reader, &Names::indexed())?);
+        let id = ItemId::read(reader, &names)?;
+        let length = reader.count()?;
+        let mut value = Reader::new(reader.take(length)?);
+        let read = Value::read(&mut value)?;
+        value.finish()?;
+        list.push(Item { id, value: read });
     }
     Ok(list)
 }

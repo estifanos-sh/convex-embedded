@@ -3,7 +3,7 @@
  *
  * ```text
  * chunk    = segments | ahead | marks | text
- *          | segments | items                     -- a list's (`items.ts`)
+ *          | segments | items                     -- a list's (`items.ts`, `parcel.ts`)
  * ahead    = segments                            -- keys kept ahead of their insert; 0: none, 1 B
  * segments = uv(n) segment*
  * segment  = uv(shared) uv(more) element* zig(offset) uv(length)
@@ -28,12 +28,13 @@ import type { Value } from "convex/values";
 import { Reader } from "../../lib/reader";
 import { Writer as Bytes } from "../../lib/writer";
 import { EmbeddedInvariantError } from "../../lib/error";
-import { type Item, Items } from "./items";
+import type { Item } from "./items";
 import { Author, type El, Element, type Inc, OWN, type Run, Runs, type Who } from "./key";
 import { Marks } from "./marks";
 import { indexed, Names } from "./names";
 import type { Tie } from "./tie";
 import type { Router } from "./router";
+import { Parcel } from "./parcel";
 import { Scalars, Seg, type Span, Text } from "./text";
 import type { Named as Table } from "../../../../../docs/spec/fields/ids.yaml";
 import type { Ahead } from "../../../../../docs/spec/sync/peers.yaml";
@@ -235,7 +236,7 @@ export class Chunk {
     if (at > list.length)
       throw new EmbeddedInvariantError("sequence: a chunk's items as many as its keys");
     const after = list.splice(at);
-    for (const item of items) list.push(item);
+    for (const item of items) list.push(item instanceof Parcel ? item : new Parcel(item.id, item));
     for (const item of after) list.push(item);
     return true;
   }
@@ -352,7 +353,8 @@ export class Chunk {
     const names = indexed();
     Spelling.segments(out, this.text.segs, names);
     if (this.items !== undefined) {
-      for (const item of this.items) Items.write(out, item, indexed());
+      for (const item of this.items)
+        (item instanceof Parcel ? item : new Parcel(item.id, item)).write(out);
       return;
     }
     Spelling.segments(out, this.ahead.segs, names);
@@ -399,7 +401,7 @@ export class Chunk {
     let n = 0;
     for (const seg of segs) n += seg.len;
     const items: Item[] = [];
-    for (let at = 0; at < n; at++) items.push(Items.read(reader, indexed()));
+    for (let at = 0; at < n; at++) items.push(Parcel.read(reader));
     return Chunk.list(inc, new Text(segs), items);
   }
 
@@ -422,7 +424,9 @@ export class Chunk {
       this.inc,
       this.text.clone(),
       this.marks,
-      this.items?.map((item) => ({ id: item.id, value: item.value })),
+      this.items?.map((item) =>
+        item instanceof Parcel ? item.named(item.id) : { id: item.id, value: item.value },
+      ),
       this.ahead.clone(),
     );
   }

@@ -26,6 +26,7 @@ import { type Counter, Mint } from "./mint";
 import { Names } from "./names";
 import type { Op } from "./op";
 import type { Router } from "./router";
+import { Parcel } from "./parcel";
 import type { Span } from "./text";
 import type { Values } from "../../../../../docs/spec/fields/kinds.yaml";
 
@@ -352,7 +353,7 @@ export class List {
         for (let at = 0; at < seg.len; at++) {
           const item = items[index] ?? unitemed();
           const id = new ItemId(author, counter.next++);
-          items[index++] = { id, value: item.value };
+          items[index++] = item instanceof Parcel ? item.named(id) : { id, value: item.value };
           entries.push({ id, run: seg.run, off: seg.off + at, node: undefined });
         }
       if (index !== items.length) unitemed();

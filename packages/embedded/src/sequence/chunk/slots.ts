@@ -64,6 +64,15 @@ export class Slots {
     return left.length - right.length;
   }
 
+  /** The least name above `low` that `high`, the least name above it, opens: its shortest prefix
+   * past where the two part, which names a split's upper chunk, so a directory holds no entry's
+   * name whole. */
+  static least(this: void, low: Uint8Array, high: Uint8Array): Uint8Array {
+    let shared = 0;
+    while (shared < low.length && shared < high.length && low[shared] === high[shared]) shared += 1;
+    return high.slice(0, shared + 1);
+  }
+
   /** Whether `prefix` opens `name`. */
   static opens(this: void, name: Uint8Array, prefix: Uint8Array): boolean {
     return name.length >= prefix.length && prefix.every((byte, at) => name[at] === byte);

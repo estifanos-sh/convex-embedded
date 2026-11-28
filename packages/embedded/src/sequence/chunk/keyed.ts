@@ -2,8 +2,9 @@
  * Keyed values (build2.md §6: an object, a set and a count keep their representation, the last
  * folded standing and a count a sum of differences): a map's keys, a set's members, a count and a
  * cell, at any depth of declared maps, are the entries of one container ordered by their names, in
- * chunks a directory finds by their first name, so an op reads the entries it names, whatever else
- * the container holds.
+ * chunks a directory finds by the least name each may hold, the shortest that parts it from the
+ * chunk below (`Slots.least`), so an op reads the entries it names, whatever else the container
+ * holds.
  *
  * A name spells a path, `lp(key)` a step, so no name of one key is a prefix of another's; a set's
  * member adds its index key (`../key.ts`), so a set's members follow its own name in Convex's value

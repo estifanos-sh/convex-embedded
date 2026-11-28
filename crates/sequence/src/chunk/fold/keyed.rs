@@ -8,7 +8,7 @@ use value::Value;
 use crate::error::Error;
 
 use super::super::directory::Seats;
-use super::super::keyed::{Act, Plan, Shelf, Slots, plan};
+use super::super::keyed::{Act, Plan, Shelf, Slots, least, plan};
 use super::super::op::Op;
 use super::super::rank::Rank;
 use super::{Bound, Doc, Fold, Inc, Touch, Touched, unkinded};
@@ -203,10 +203,9 @@ impl Fold<'_> {
             slots.collect(&self.fronts);
             if slots.entries.len() >= 2 && bound.passed(|| Ok(slots.measured()))? {
                 let half = slots.entries.split_off(slots.entries.len() / 2);
-                let first = half
-                    .first()
-                    .map(|slot| slot.name.to_vec())
-                    .ok_or_else(unfiled)?;
+                let low = slots.entries.last().ok_or_else(unfiled)?;
+                let high = half.first().ok_or_else(unfiled)?;
+                let first = least(&low.name, &high.name);
                 *next += 1;
                 seats.split(
                     number,

@@ -11,7 +11,7 @@
  * moves the entries it holds through the re-keys it made.
  *
  * ```text
- * items     = (slot zig(counter) value)*        -- one a position, in key order
+ * items     = (slot zig(counter) lp(value))*    -- one a position, in key order (`parcel.ts`)
  * ids       = bool(tree) uv(n) (slot zig(counter) uv(shared) uv(more) element* zig(offset) node?
  *             floor)* uv(kept) (slot zig(counter) then floor)* uv(sets) (slot zig(counter)
  *             str(key) rank)*

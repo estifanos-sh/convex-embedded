@@ -1,8 +1,8 @@
 //! Keyed values (build2.md §6: an object, a set and a count keep their representation, the last
 //! folded standing and a count a sum of differences): a map's keys, a set's members, a count and a
 //! cell, at any depth of declared maps, are the entries of one container ordered by their names,
-//! in chunks a directory finds by their first name, so an op reads the entries it names, whatever
-//! else the container holds.
+//! in chunks a directory finds by the least name each may hold, the shortest that parts it from the
+//! chunk below ([`least`]), so an op reads the entries it names, whatever else the container holds.
 //!
 //! A name spells a path, `lp(key)` a step, so no name of one key is a prefix of another's; a set's
 //! member adds its index key (`crate::key`), so a set's members follow its own name in Convex's
@@ -612,6 +612,15 @@ impl Directory {
             .filter(|shelf| shelf.first.starts_with(prefix))
             .map(|shelf| shelf.number)
     }
+}
+
+/// The least name above `low` that `high`, the least name above it, opens: its shortest prefix
+/// past where the two part, which names a split's upper chunk, so a directory holds no entry's
+/// name whole.
+#[must_use]
+pub fn least(low: &[u8], high: &[u8]) -> Vec<u8> {
+    let shared = low.iter().zip(high).take_while(|(a, b)| a == b).count();
+    high.iter().take(shared + 1).copied().collect()
 }
 
 #[cold]

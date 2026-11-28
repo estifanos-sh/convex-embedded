@@ -779,7 +779,10 @@ export class Fold {
       const bytes = slots.entries.length >= 2 ? slots.encode() : undefined;
       if (bytes !== undefined && bytes.length > bound.bytes) {
         const half = slots.entries.splice(Math.floor(slots.entries.length / 2));
-        const first = half[0]?.name ?? unread();
+        const first = Slots.least(
+          slots.entries[slots.entries.length - 1]?.name ?? unread(),
+          half[0]?.name ?? unread(),
+        );
         next.inc += 1;
         seats.split(number, { number: next.inc, first, version, entries: 0 });
         splits += 1;

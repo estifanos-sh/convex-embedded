@@ -224,7 +224,7 @@ export class Folding {
     if (adopter !== undefined) {
       await this.#index(field, adopter.hex, given);
       await field.adopted(asked.value);
-      await this.#write(field, field.finish(counter));
+      await this.#write(field, field.finish(counter), field.state.head !== undefined);
       changed = true;
     } else {
       await field.adopted(asked.value);
@@ -314,11 +314,9 @@ export class Folding {
     const folded = field.finish(counter, drained ? await this.#fronts([...rows, ...own]) : []);
     const version: Version = { counter, nonce: this.store.nonce() };
     const shown = outside || digest(value) !== digest(asked.value);
-    await this.#write(field, folded);
-    const state = await new Bodies(this.store, asked.field).state(
-      field.state.encode(),
-      control.parts,
-    );
+    const placed = field.state;
+    await this.#write(field, folded, placed.head !== undefined);
+    const state = await new Bodies(this.store, asked.field).state(placed.encode(), control.parts);
     await this.store.patch("chunkHeads", control._id, {
       version,
       ...(shown ? { row: version } : {}),
@@ -489,17 +487,22 @@ export class Folding {
     return narrowed;
   }
 
-  /** The documents and maps a fold wrote: the root's head chunk goes into the control's state,
-   * every other chunk, index chunk and keyed chunk into its own document's parts ({@link Parted}),
-   * and a chunk a re-key replaced is deleted. */
-  async #write(field: Field, written: readonly Written[]): Promise<void> {
+  /** The documents and maps a fold wrote: the root's head chunk into the control's state when
+   * `inline`, its document then deleted where it had one, and otherwise into its own document, as
+   * every other chunk, index chunk and keyed chunk goes into its own document's parts
+   * ({@link Parted}); a chunk a re-key replaced is deleted. */
+  async #write(field: Field, written: readonly Written[], inline: boolean): Promise<void> {
     const head = field.router.first;
     const name = field.field;
     const bodies = new Bodies(this.store, name);
+    let wrote = false;
     for (const { address, folded, container } of written) {
-      for (const chunk of folded.chunks)
-        if (address.length > 0 || chunk.inc !== head)
-          await bodies.write(chunk.inc, container.bytes(chunk.inc));
+      for (const chunk of folded.chunks) {
+        const headed = address.length === 0 && chunk.inc === head;
+        if (headed && inline) continue;
+        await bodies.write(chunk.inc, container.bytes(chunk.inc));
+        wrote ||= headed;
+      }
       for (const ids of folded.ids) await bodies.write(ids.number, container.bytes(ids.number));
       for (const slots of folded.slots)
         await bodies.write(slots.number, container.bytes(slots.number));
@@ -514,5 +517,12 @@ export class Folding {
         await bodies.delete(map.inc);
       }
     }
+    if (head === undefined) return;
+    if (inline && field.inlined !== head) await bodies.delete(head);
+    else if (!inline && !wrote && field.inlined === head) {
+      const root = field.parts[0]?.container;
+      if (root !== undefined) await bodies.write(head, root.bytes(head));
+    }
+    field.inlined = inline ? head : undefined;
   }
 }

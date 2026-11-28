@@ -1,6 +1,6 @@
 /**
- * A keyed container's directory (`keyed.ts`): its chunks in name order, each found by its first
- * name.
+ * A keyed container's directory (`keyed.ts`): its chunks in name order, each found by the least
+ * name it may hold (`Slots.least`).
  *
  * ```text
  * directory = uv(n) (u32(chunk) lp(first) u32(version) u32(entries))*
