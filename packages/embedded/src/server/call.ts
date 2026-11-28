@@ -388,7 +388,6 @@ export class Call {
     const lineages = this.#lineages;
     const records: RunRequest["records"] = [];
     const held: Held[] = [];
-    const shown = new Set<string>();
     let unheld: Extract<Preparing, { kind: "refused" }> | undefined;
     for (let next = at; next < this.#bound; next += 1) {
       const record = request.records[next];
@@ -402,12 +401,7 @@ export class Call {
       const { args: given, ...other } = record;
       const fields = next === at ? first.fields : await lineages.bindFields(record.fields);
       const rows = next === at ? first.rows : this.#rows(record);
-      const heads = preparing?.held.map(({ read, ...head }) => {
-        const field = `${head.table}\u0000${head.rowId}\u0000${head.name}`;
-        if (shown.has(field)) return head;
-        shown.add(field);
-        return { ...head, read };
-      });
+      const heads = preparing?.held;
       const entry: RunRequest["records"][number] = {
         functionName: record.functionName,
         args: next === at ? first.authored : await lineages.bind(recordOf(given) ?? {}),
@@ -419,7 +413,7 @@ export class Call {
         ),
         rows,
         seen: [...seen],
-        ...(heads === undefined ? {} : { heads }),
+        ...(heads === undefined ? {} : { heads: [...heads] }),
       };
       records.push(entry);
       const refs = Call.#refs(fields);
@@ -748,12 +742,10 @@ export class Call {
   async #judged(record: Entry, replayed: Replayed): Promise<HeldAnswer[] | undefined> {
     return this.#heads === undefined || record.held === undefined
       ? undefined
-      : await this.#heads.judge(
-          record,
-          ({ table, rowId, name }) =>
-            replayed.heads?.find(
-              (entry) => entry.table === table && entry.rowId === rowId && entry.name === name,
-            )?.written,
+      : await this.#heads.judge(record, ({ table, rowId, name }) =>
+          replayed.heads?.find(
+            (entry) => entry.table === table && entry.rowId === rowId && entry.name === name,
+          ),
         );
   }
 

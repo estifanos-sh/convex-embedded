@@ -18,33 +18,46 @@ import { type Snap, Snapshot } from "../component/chunked/snapshot";
 import { type Pair, type Version, digest } from "../component/chunked/version";
 import type { Edited } from "../sequence/chunk/fold";
 import { Row } from "../sequence/chunk/op";
+import { Values } from "../sequence/values";
 import type { Kind } from "../sequence/schema";
 import { hostedError, inadmissible } from "../lib/error";
 import { LIMITS } from "../lib/limits";
 import type { Refused } from "../component/sequenced/answers";
-import type { HeldAnswer, HeldCall, HeldField, Pushed } from "./batch";
+import type { HeldAnswer, HeldCall, HeldField, Pushed, Wrote } from "./batch";
 import type { Landed } from "./batch";
 import { type Checked, Folds, type Place, type Wake } from "./folds";
 import { HeldKind } from "./held";
 import { Transport } from "./transport";
 import type { Installation } from "./installation";
-import type { Applied, Behind, Holding, Unlanded } from "../../../../docs/spec/fields/log.yaml";
+import type {
+  Applied,
+  Behind,
+  Holding,
+  Prepared as Carried,
+  Unlanded,
+} from "../../../../docs/spec/fields/log.yaml";
 import type { Turn } from "../../../../docs/spec/fields/merge.yaml";
 import type { Commands } from "../../../../docs/spec/fields/kinds.yaml";
 
 type Ctx = GenericMutationCtx<GenericDataModel>;
 
-/** What a record's handler runs with for one held field it names. */
+/** What a record's handler runs with for one held field it names: each value at most once, and
+ * only where the handler reads it ({@link Carried}). */
 export interface Prepared {
   readonly table: string;
   readonly rowId: string;
   readonly name: string;
-  /** `render(S)`: what a read of the field answers. */
-  readonly read: Value;
+  /** `render(S)`: what a read of the field answers; none where that is the row's value as the
+   * call's check read it on the call's own snapshot, which the handler reads from its row. */
+  readonly read?: Value;
   /** The argument the handler takes as its declared whole value, `expected`. */
   readonly argument?: string;
-  /** `render(S + ops)`: the write that applies the record as authored. */
-  readonly expected: Value;
+  /** `render(S + ops)`, the write that applies the record as authored: only as `argument`. */
+  readonly expected?: Value;
+  /** `expected`'s digest, by which the record's judge compares what the handler wrote. */
+  readonly digest: string;
+  /** `expected` is not `read`, so a handler that writes none of the field leaves it apart. */
+  readonly moved?: true;
 }
 
 export type Preparing =
@@ -56,6 +69,8 @@ interface Held {
   readonly place: Place;
   readonly kind: Kind;
   readonly checked: { readonly value: Value; readonly entry?: Version; readonly snap: Snap };
+  /** `checked.value` is the row's value as the call's check read it on the call's own snapshot. */
+  readonly stored?: true;
   head: Head;
   /** `head`'s render, from the last admit until a rebuild moves it. */
   shown?: Value;
@@ -66,6 +81,8 @@ interface Held {
     readonly counter: number;
     readonly ops: readonly Edited[];
     readonly prepared: Prepared;
+    /** `render(S)` as `prepared` read it, which a judge takes where the handler kept it. */
+    readonly read: Value;
   }[];
   /** The last of `pending` that did not run: `S` holds their ops, and the call prepares each again
    * from what it was prepared while the records before it are the call's records before it. */
@@ -90,6 +107,8 @@ export class Heads {
   readonly #ops = new Map<string, ArrayBuffer[]>();
   readonly #verdicts: { counter: number; held: HeldAnswer[] }[] = [];
   #viewed: Map<string, Checked["fields"][number]> | undefined;
+  /** The view read the call's own snapshot, the one its records' replays read their rows on. */
+  #current = false;
   #trusted: { logged: number | null; stamp: string } | undefined;
   #refused = false;
 
@@ -157,6 +176,7 @@ export class Heads {
         stamp: checked.stamp,
       };
     else if (!this.call.whole) checked = await this.ctx.runQuery(Folds.CHECK, asking);
+    this.#current = checked.at === this.ctx.meta.getSnapshotTs();
     this.#viewed = new Map(
       this.places.flatMap(({ field }, at) => {
         const viewed = checked.fields[at];
@@ -188,6 +208,7 @@ export class Heads {
       place,
       kind,
       checked: { ...checked, value: at },
+      ...(written === undefined && this.#current ? { stored: true as const } : {}),
       head,
       started: checked.snap.heads.length > 0,
       logged: [],
@@ -316,11 +337,12 @@ export class Heads {
         table: held.table,
         rowId: held.rowId,
         name: held.name,
-        read,
-        ...(held.argument === undefined ? {} : { argument: held.argument }),
-        expected,
+        ...(holding.stored === true && Values.equal(read, holding.checked.value) ? {} : { read }),
+        ...(held.argument === undefined ? {} : { argument: held.argument, expected }),
+        digest: digest(expected),
+        ...(Values.equal(read, expected) ? {} : { moved: true as const }),
       };
-      pending.push([holding, { counter: held.counter, ops: edits, prepared }]);
+      pending.push([holding, { counter: held.counter, ops: edits, prepared, read }]);
       out.push(prepared);
     }
     for (const [holding, prepared] of pending) holding.pending.push(prepared);
@@ -379,7 +401,7 @@ export class Heads {
   /** The record ran and left `written` of each held field it names where that is not the record's
    * `expected`: applied, or replaced and the call goes on ({@link Turn}). A correction whose chunks no snapshot at `S`'s control version answered
    * rolls the call back whole, for the device to send it again reading every chunk. */
-  async judge(record: Pushed, written: (place: Place) => Value | undefined): Promise<HeldAnswer[]> {
+  async judge(record: Pushed, written: (place: Place) => Wrote | undefined): Promise<HeldAnswer[]> {
     const answers: HeldAnswer[] = [];
     for (const held of record.held ?? []) {
       const holding = this.#fields.get(held.field);
@@ -393,7 +415,8 @@ export class Heads {
       if (prepared?.counter !== held.counter)
         throw hostedError("EMBEDDED_INVARIANT", "a held record judged out of its order");
       const { ops } = prepared;
-      const wrote = written(holding.place);
+      const left = written(holding.place);
+      const wrote = left?.kept === true ? prepared.read : left?.written;
       if (held.stamp !== undefined && !(Number.isSafeInteger(held.stamp) && held.stamp > 0))
         throw inadmissible("limitExceeded", "a frame stamped past 2^53 - 1");
       const stamped =

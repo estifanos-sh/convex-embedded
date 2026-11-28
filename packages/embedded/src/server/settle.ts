@@ -109,24 +109,29 @@ const FLIP = 0;
 export class Settle {
   static readonly ROWS = makeFunctionReference<
     "query",
-    { rows: { table: string; id: string }[] },
+    { rows: { table: string; id: string }[]; standing?: true },
     { rows: (GenericDocument | null)[]; at: bigint }
   >(`${MODULE}:rows`);
 
-  /** {@link Stale}: the rows a record named, in one read ({@link Room}). */
+  /** {@link Stale}: the rows a record named, in one read ({@link Room}); under `standing`, only
+   * each row's `_id`, for a caller that asks only whether it stands. */
   readonly rows: RegisteredQuery<
     "internal",
-    { rows: { table: string; id: string }[] },
+    { rows: { table: string; id: string }[]; standing?: true },
     Promise<{ rows: (GenericDocument | null)[]; at: bigint }>
   > = internalQueryGeneric({
     get args() {
-      return { rows: v.array(v.object({ table: v.string(), id: v.string() })) };
+      return {
+        rows: v.array(v.object({ table: v.string(), id: v.string() })),
+        standing: v.optional(v.literal(true)),
+      };
     },
-    handler: async (ctx: GenericQueryCtx<GenericDataModel>, { rows }) => ({
+    handler: async (ctx: GenericQueryCtx<GenericDataModel>, { rows, standing }) => ({
       rows: await Promise.all(
         rows.map(async ({ table, id }) => {
           const held = ctx.db.normalizeId(table, id);
-          return held === null ? null : await ctx.db.get(table, held);
+          const row = held === null ? null : await ctx.db.get(table, held);
+          return row === null || standing !== true ? row : { _id: row._id };
         }),
       ),
       at: ctx.meta.getSnapshotTs(),
@@ -141,7 +146,7 @@ export class Settle {
     if (rows.length === 0) return [];
     const { rows: read, at } = await ctx.runQuery(
       Settle.ROWS,
-      { rows: rows.map(({ table, rowId }) => ({ table, id: rowId })) },
+      { rows: rows.map(({ table, rowId }) => ({ table, id: rowId })), standing: true },
       { useStaleSnapshot: true },
     );
     const current = at === ctx.meta.getSnapshotTs();

@@ -1,4 +1,4 @@
-import { ConvexError, type Value, v } from "convex/values";
+import { ConvexError, v } from "convex/values";
 import {
   internalMutationGeneric,
   type GenericDataModel,
@@ -129,7 +129,6 @@ export class Runs {
       return { handed, ...(answer === undefined ? {} : { logged: answer }) };
     };
     const chain = new Chain(carried);
-    const shown = new Map<string, Value>();
     const marks = new Marks();
     const began = marks.now();
     let ran = 0;
@@ -165,14 +164,6 @@ export class Runs {
       const own = record.pushed.fields.map((field) => read.get(Runs.#key(field)));
       const holds = (record.pushed.held ?? []).map((held) => read.get(Runs.#key(held)));
       const from = chain.bases(record, own);
-      const heads = record.heads?.map((head) => {
-        const held = `${Runs.#key(head)}\u0000${head.name}`;
-        const read = head.read === undefined ? shown.get(held) : head.read;
-        if (read === undefined)
-          throw hostedError("EMBEDDED_INVARIANT", "a run's held field unread");
-        shown.set(held, head.expected);
-        return { ...head, read };
-      });
       try {
         const validating = marks.now();
         validateJson(record.args, target.args, "args", {
@@ -193,7 +184,7 @@ export class Runs {
             unmetered,
             seq: record.seq,
             pushed: record.pushed,
-            ...(heads === undefined ? {} : { heads }),
+            ...(record.heads === undefined ? {} : { heads: record.heads }),
             tails: refs.flatMap((field) => {
               const tail = handed.get(field);
               return tail === undefined ? [] : [{ field, tail: tail.wire }];
@@ -280,7 +271,7 @@ export class Runs {
    * deployment replaces it and the run ends after it, for the records after it were prepared on
    * the field as its ops left it; the call prepares them again ({@link Turn}). */
   static #replaced(this: void, wrote: readonly Wrote[] | undefined): boolean {
-    return (wrote ?? []).some(({ written }) => written !== undefined);
+    return (wrote ?? []).some(({ written, kept }) => written !== undefined || kept === true);
   }
 
   static #writes(this: void, metrics: TransactionMetrics): number {

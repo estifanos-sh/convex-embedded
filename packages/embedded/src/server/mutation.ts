@@ -57,7 +57,7 @@ import { Settle } from "./settle";
 import { Schema } from "../sequence/schema";
 import { entryOf, Folds, valueOf, type Wake } from "./folds";
 import { HeldKind } from "./held";
-import { Values } from "../sequence/values";
+import { digest } from "../component/chunked/version";
 import { Transport } from "./transport";
 import type { Marks } from "./marks";
 import { type Hosting, type Verdict, Writes } from "./writes";
@@ -68,6 +68,7 @@ import type {
   Delta,
   Fence,
   Lowered,
+  Prepared as Carried,
   Rendered,
   Snapshot,
   Written,
@@ -401,6 +402,19 @@ export class Mutation {
     }
   }
 
+  /** {@link Carried}: the held field's value as the record's row holds it, `render(S)` as the
+   * push's check read it on this transaction's snapshot. */
+  async #stored(
+    ctx: Ctx,
+    capture: Capture,
+    { table, rowId, name }: { table: string; rowId: string; name: string },
+  ): Promise<Value> {
+    const kind = this.installation.kinds.get(table)?.get(name);
+    if (kind === undefined) throw hostedError("EMBEDDED_INVARIANT", `${table}.${name} is held`);
+    const id = ctx.db.normalizeId(table, rowId);
+    return valueOf(id === null ? null : await capture.row(table, id), name, kind);
+  }
+
   /** {@link Admitted}, {@link Deferred}, {@link Rendered}, {@link Fence}, {@link Born} */
   async replay(
     ctx: Ctx,
@@ -437,7 +451,12 @@ export class Mutation {
       opened,
     );
     for (const head of replay.heads ?? [])
-      run.capture.head(head.table, head.rowId, head.name, head.read);
+      run.capture.head(
+        head.table,
+        head.rowId,
+        head.name,
+        head.read === undefined ? await this.#stored(ctx, run.capture, head) : head.read,
+      );
     const handed = this.handed(authored, replay.heads, pushed.fields);
     if (handed !== authored)
       validateJson(handed, this.args, "args", {
@@ -547,10 +566,22 @@ export class Mutation {
         tail: tail.wire,
       })),
     };
-    const heads = (replay.heads ?? []).map(({ table, rowId, name, read, expected }) => {
+    const heads = (replay.heads ?? []).map(({ table, rowId, name, digest: expected, moved }) => {
       const written = [...capture.ledger.written(table, rowId)].find(([field]) => field === name);
-      const left = written?.[1] ?? read;
-      return { table, rowId, name, ...(Values.equal(left, expected) ? {} : { written: left }) };
+      const left = written?.[1];
+      if (left === undefined || left === null)
+        return {
+          table,
+          rowId,
+          name,
+          ...(moved === true ? { kept: true as const } : {}),
+        };
+      return {
+        table,
+        rowId,
+        name,
+        ...(digest(left) === expected ? {} : { written: left }),
+      };
     });
     const left = async () => ({
       ...(replay.heads === undefined ? {} : { heads }),

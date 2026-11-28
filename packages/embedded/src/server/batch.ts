@@ -86,22 +86,22 @@ export const headValidator = () =>
     table: v.string(),
     rowId: v.string(),
     name: v.string(),
-    read: v.any(),
+    read: v.optional(v.any()),
     argument: v.optional(v.string()),
-    expected: v.any(),
+    expected: v.optional(v.any()),
+    digest: v.string(),
+    moved: v.optional(v.literal(true)),
   });
 
-/** A run's record's held field: `read` absent where the run's record before it named the field,
- * whose `expected` it reads ({@link Runs}). */
-const ranHeadValidator = () => v.object({ ...headValidator().fields, read: v.optional(v.any()) });
-
-/** What a record's handler left of a field held as chunks, absent when that is its `expected`. */
+/** What a record's handler left of a field held as chunks, absent when that is its `expected`:
+ * `kept` where it left the value it read. */
 export const wroteValidator = () =>
   v.object({
     table: v.string(),
     rowId: v.string(),
     name: v.string(),
     written: v.optional(v.any()),
+    kept: v.optional(v.literal(true)),
   });
 export type Wrote = Infer<ReturnType<typeof wroteValidator>>;
 
@@ -412,7 +412,7 @@ const runValidator = () =>
         need: usageValidator(),
         rows: usageValidator(),
         seen: preparedValidator().fields.seen,
-        heads: v.optional(v.array(ranHeadValidator())),
+        heads: v.optional(v.array(headValidator())),
       }),
     ),
   });
