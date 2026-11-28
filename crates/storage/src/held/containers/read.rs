@@ -19,7 +19,7 @@ use sequence::chunk::op::Op;
 use sequence::chunk::router::Router;
 use value::Value;
 
-use super::{Containers, Docs, Draft, Traces, merge};
+use super::{Containers, Docs, Draft, Rank, Traces, merge};
 
 impl Containers {
     /// The documents each record's fold read, kept beside it.
@@ -28,13 +28,19 @@ impl Containers {
             let Some(&(dot, _, _)) = run.first() else {
                 continue;
             };
-            let reads = run
+            let readings = run
                 .iter()
-                .filter(|(_, _, doc)| Reading::decode(doc).is_none())
+                .filter(|(_, _, doc)| Reading::decode(doc).is_some())
                 .count();
             let rank = self.rank_of(dot);
             let placed = self.placed_at(dot);
-            self.readers.reserve(rank, dot, reads);
+            let reads = run.len() - readings;
+            let readings = if self.pending(dot).is_some() {
+                readings
+            } else {
+                0
+            };
+            self.readers.reserve(rank, dot, reads, readings);
             for &(_, at, doc) in run {
                 match Reading::decode(&doc) {
                     Some(reading) => self.note_reading(dot, at, reading),
@@ -42,9 +48,16 @@ impl Containers {
                 }
             }
         }
+        for (dot, _, range) in &traced.spans {
+            if self.pending(*dot).is_some() {
+                let rank = self.rank_of(*dot);
+                self.readers.reserve(rank, *dot, 0, range.len());
+            }
+        }
         for (dot, at, name, touch) in traced.each() {
-            if let Some(rank) = self.pending(dot).map(|record| self.rank(record)) {
-                self.fine.note_name(rank, dot, at, name, touch);
+            if self.pending(dot).is_some() {
+                let name = self.fine.shared(at, name);
+                self.note_reading(dot, at, Reading::Name(name, touch));
             }
         }
     }
@@ -60,16 +73,33 @@ impl Containers {
     }
 
     pub(super) fn note_reading(&mut self, dot: Dot, at: usize, reading: Reading) {
-        if let Some(rank) = self.pending(dot).map(|record| self.rank(record)) {
-            self.fine.note(rank, dot, at, reading);
+        if let Some(rank) = self.pending(dot).map(|record| self.rank(record))
+            && let Some((rank, (at, reading))) = self.readers.note_reading(rank, dot, at, reading)
+        {
+            self.fine.file(rank, dot, *at, reading);
         }
     }
 
     /// The documents a record's fold read, no longer kept beside it.
     pub(super) fn unnote(&mut self, dot: Dot) -> Vec<(usize, Read)> {
         self.folds.items.loose.remove(&dot);
-        self.fine.unnote(dot);
-        self.readers.unnote(dot)
+        let Some((rank, reads, readings)) = self.readers.unnote(dot) else {
+            return Vec::new();
+        };
+        for (at, reading) in &readings {
+            self.fine.unfile(rank, dot, *at, reading);
+        }
+        reads
+    }
+
+    /// Record `dot` ranks `rank` from now on, in the read index and the fine one alike.
+    pub(super) fn refile(&mut self, dot: Dot, rank: Rank) {
+        if let Some((was, readings)) = self.readers.refile(dot, rank) {
+            for (at, reading) in readings {
+                self.fine.unfile(was, dot, *at, reading);
+                self.fine.file(rank, dot, *at, reading);
+            }
+        }
     }
 
     /// Container `at`'s router, index and directory in the view: the head's, each entry of a

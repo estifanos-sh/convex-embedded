@@ -418,6 +418,9 @@ struct Traces {
     names: Names,
     /// The documents the folds wrote, by container.
     written: Vec<(usize, Read)>,
+    /// The documents a fold moved out of the view, empty between folds: kept so a fold allocates
+    /// none for them.
+    moved: FxHashSet<Read>,
 }
 
 impl Traces {

@@ -10,9 +10,9 @@ use std::collections::BTreeSet;
 use rustc_hash::FxHashMap;
 use sequence::chunk::fold::Doc;
 use sequence::chunk::items::ItemId;
-use sequence::chunk::key::{Minter, Who};
 
 use super::containers::Rank;
+use super::fine::{Reading, item_key};
 use super::record::Dot;
 
 type Read = (usize, Doc);
@@ -23,38 +23,57 @@ type Key = (usize, u8, u64, i64);
 
 fn key((at, doc): &Read) -> Key {
     let item = |tag: u8, id: &ItemId| {
-        let (named, who) = match id.author.who {
-            Who::Index(index) => (0, index),
-            Who::Named(place) => (1, place),
-        };
-        let minter = u64::from(id.author.minter == Minter::Deployment);
-        (
-            *at,
-            tag,
-            (minter << 33) | (named << 32) | u64::from(who),
-            id.counter,
-        )
+        let (who, counter) = item_key(id);
+        (*at, tag, who, counter)
     };
     match doc {
         Doc::Chunk(inc) => (*at, 0, u64::from(*inc), 0),
         Doc::Ids(inc) => (*at, 1, u64::from(*inc), 0),
         Doc::Map(inc) => (*at, 2, u64::from(*inc), 0),
         Doc::Slots(inc) => (*at, 3, u64::from(*inc), 0),
-        Doc::Entry(id) => item(4, id),
+        Doc::Entry(id) => item(ENTRY, id),
         Doc::Item(id) => item(5, id),
         Doc::Scan => (*at, 6, 0, 0),
     }
 }
 
-const FIRST_RANK: Rank = (0, 0, i64::MIN);
-const FIRST_DOT: Dot = Dot::own(i64::MIN);
+/// The kind of an item's entry read in a [`Key`]: the one read a placed record's sequence is
+/// looked up by ([`Readers::placed_below`]).
+const ENTRY: u8 = 4;
 
+pub(super) const FIRST_RANK: Rank = (0, 0, i64::MIN);
+pub(super) const FIRST_DOT: Dot = Dot::own(i64::MIN);
+
+/// One record's reads: the rank it holds, the sequence another member's frame placed it at, the
+/// documents it read, and the reads of its keyed names and items the fine index files.
+struct Held {
+    rank: Rank,
+    placed: Option<u64>,
+    reads: Vec<Read>,
+    readings: Vec<(usize, Reading)>,
+}
+
+impl Held {
+    const fn new(rank: Rank) -> Self {
+        Self {
+            rank,
+            placed: None,
+            reads: Vec::new(),
+            readings: Vec::new(),
+        }
+    }
+}
+
+/// What a record read, no longer kept: the rank its reads were filed at, its documents, and its
+/// fine index's reads.
+pub(super) type Unnoted = (Rank, Vec<Read>, Vec<(usize, Reading)>);
+
+/// `placed` keys only item entries: the one read [`Readers::placed_below`] answers for.
 #[derive(Default)]
 pub(super) struct Readers {
     docs: BTreeSet<(Key, Rank, Dot)>,
     placed: BTreeSet<(Key, u64, Dot)>,
-    held: FxHashMap<Dot, (Rank, Vec<Read>)>,
-    sequences: FxHashMap<Dot, u64>,
+    held: FxHashMap<Dot, Held>,
     widest: Cell<u64>,
 }
 
@@ -63,7 +82,6 @@ impl Readers {
         self.docs.clear();
         self.placed.clear();
         self.held.clear();
-        self.sequences.clear();
     }
 
     fn readers(&self, at: Key) -> impl Iterator<Item = &(Key, Rank, Dot)> + '_ {
@@ -78,65 +96,79 @@ impl Readers {
             .take_while(move |(of, _, _)| *of == at)
     }
 
-    /// Room for `reads` more reads of record `dot`, ranked `rank` when it read nothing yet, so its
-    /// reads take one exact allocation.
-    pub(super) fn reserve(&mut self, rank: Rank, dot: Dot, reads: usize) {
-        if reads > 0 {
-            self.held
-                .entry(dot)
-                .or_insert_with(|| (rank, Vec::new()))
-                .1
-                .reserve_exact(reads);
+    /// Room for `reads` more documents and `readings` more fine reads of record `dot`, ranked
+    /// `rank` when it read nothing yet, so its reads take one exact allocation each.
+    pub(super) fn reserve(&mut self, rank: Rank, dot: Dot, reads: usize, readings: usize) {
+        if reads + readings > 0 {
+            let held = self.held.entry(dot).or_insert_with(|| Held::new(rank));
+            held.reads.reserve_exact(reads);
+            held.readings.reserve_exact(readings);
         }
+    }
+
+    /// Record `dot`, ranked `rank` when it read nothing yet, read `reading` of container `at`;
+    /// answers the rank the fine index files it at.
+    pub(super) fn note_reading(
+        &mut self,
+        rank: Rank,
+        dot: Dot,
+        at: usize,
+        reading: Reading,
+    ) -> Option<(Rank, &(usize, Reading))> {
+        let held = self.held.entry(dot).or_insert_with(|| Held::new(rank));
+        held.readings.push((at, reading));
+        let rank = held.rank;
+        held.readings.last().map(|read| (rank, read))
     }
 
     /// Record `dot`, ranked `rank`, read `doc`; `placed` is the sequence of a record another
     /// member's frame placed.
     pub(super) fn note(&mut self, rank: Rank, dot: Dot, doc: Read, placed: Option<u64>) {
         let at = key(&doc);
-        self.held
-            .entry(dot)
-            .or_insert_with(|| (rank, Vec::new()))
-            .1
-            .push(doc);
+        let held = self.held.entry(dot).or_insert_with(|| Held::new(rank));
+        held.reads.push(doc);
         self.docs.insert((at, rank, dot));
         if let Some(sequence) = placed {
-            self.sequences.insert(dot, sequence);
-            self.placed.insert((at, sequence, dot));
+            held.placed = Some(sequence);
+            if at.1 == ENTRY {
+                self.placed.insert((at, sequence, dot));
+            }
         }
     }
 
     /// What `dot` read, no longer kept.
-    pub(super) fn unnote(&mut self, dot: Dot) -> Vec<Read> {
-        let Some((rank, reads)) = self.held.remove(&dot) else {
-            return Vec::new();
-        };
-        let sequence = self.sequences.remove(&dot);
+    pub(super) fn unnote(&mut self, dot: Dot) -> Option<Unnoted> {
+        let Held {
+            rank,
+            placed,
+            reads,
+            readings,
+        } = self.held.remove(&dot)?;
         for doc in &reads {
             let at = key(doc);
             self.docs.remove(&(at, rank, dot));
-            if let Some(sequence) = sequence {
+            if let Some(sequence) = placed {
                 self.placed.remove(&(at, sequence, dot));
             }
         }
-        reads
+        Some((rank, reads, readings))
     }
 
-    /// `dot` ranks `rank` from now on.
-    pub(super) fn refile(&mut self, dot: Dot, rank: Rank) {
-        let Some((was, reads)) = self.held.get_mut(&dot) else {
-            return;
-        };
-        if *was == rank {
-            return;
+    /// `dot` ranks `rank` from now on; answers the rank it held and its fine reads, which the fine
+    /// index files again, when it moved.
+    pub(super) fn refile(&mut self, dot: Dot, rank: Rank) -> Option<(Rank, &[(usize, Reading)])> {
+        let held = self.held.get_mut(&dot)?;
+        if held.rank == rank {
+            return None;
         }
-        let from = std::mem::replace(was, rank);
-        for doc in reads.iter() {
+        let from = std::mem::replace(&mut held.rank, rank);
+        for doc in &held.reads {
             let at = key(doc);
             if self.docs.remove(&(at, from, dot)) {
                 self.docs.insert((at, rank, dot));
             }
         }
+        Some((from, held.readings.as_slice()))
     }
 
     pub(super) fn dots(&self) -> Vec<Dot> {
@@ -167,8 +199,8 @@ impl Readers {
             .map(|(_, _, dot)| *dot)
     }
 
-    /// The records another member's frame placed that read `doc`, below sequence `seen`, in the
-    /// order of their sequences: a false answer looks at none.
+    /// The records another member's frame placed that read item entry `doc`, below sequence
+    /// `seen`, in the order of their sequences: a false answer looks at none.
     pub(super) fn placed_below<'a>(
         &'a self,
         doc: &Read,
@@ -193,7 +225,19 @@ impl Readers {
 
     /// What `dot` read.
     pub(super) fn reads(&self, dot: Dot) -> Option<&[Read]> {
-        self.held.get(&dot).map(|(_, reads)| reads.as_slice())
+        self.held.get(&dot).map(|held| held.reads.as_slice())
+    }
+
+    /// The item entries record `dot`'s fold wrote, by container, at the rank it holds.
+    pub(super) fn wrote(&self, dot: Dot) -> impl Iterator<Item = (Rank, usize, ItemId)> + '_ {
+        self.held.get(&dot).into_iter().flat_map(|held| {
+            held.readings
+                .iter()
+                .filter_map(move |(at, reading)| match reading {
+                    Reading::Item(id) => Some((held.rank, *at, *id)),
+                    Reading::Name(..) | Reading::Scan => None,
+                })
+        })
     }
 
     /// `dot`, which `rank` ranks when it read nothing yet, reads each of `now` in place of `was`.
@@ -205,27 +249,31 @@ impl Readers {
         was: Read,
         now: impl IntoIterator<Item = Read>,
     ) {
+        let Self {
+            docs,
+            placed: placings,
+            held,
+            ..
+        } = self;
         let from = key(&was);
-        self.docs.remove(&(
-            from,
-            self.held.get(&dot).map_or(rank, |(held, _)| *held),
-            dot,
-        ));
-        let sequence = self.sequences.get(&dot).copied().or(placed);
+        let held = held.entry(dot).or_insert_with(|| Held::new(rank));
+        docs.remove(&(from, held.rank, dot));
+        let sequence = held.placed.or(placed);
+        held.placed = sequence;
         if let Some(sequence) = sequence {
-            self.placed.remove(&(from, sequence, dot));
-            self.sequences.insert(dot, sequence);
+            placings.remove(&(from, sequence, dot));
         }
-        let (rank, reads) = self.held.entry(dot).or_insert((rank, Vec::new()));
-        reads.retain(|read| *read != was);
+        held.reads.retain(|read| *read != was);
         for read in now {
             let at = key(&read);
-            if !reads.contains(&read) {
-                reads.push(read);
+            if !held.reads.contains(&read) {
+                held.reads.push(read);
             }
-            self.docs.insert((at, *rank, dot));
-            if let Some(sequence) = sequence {
-                self.placed.insert((at, sequence, dot));
+            docs.insert((at, held.rank, dot));
+            if let Some(sequence) = sequence
+                && at.1 == ENTRY
+            {
+                placings.insert((at, sequence, dot));
             }
         }
     }
@@ -242,9 +290,10 @@ impl Readers {
         }
         for (rank, dot) in &readers {
             self.docs.remove(&(from, *rank, *dot));
-            let Some((_, reads)) = self.held.get_mut(dot) else {
+            let Some(held) = self.held.get_mut(dot) else {
                 continue;
             };
+            let reads = &mut held.reads;
             let present = reads.contains(&read);
             if let Some(i) = reads.iter().position(|each| each == doc) {
                 if present {
@@ -264,7 +313,9 @@ impl Readers {
             .collect();
         for (sequence, dot) in placed {
             self.placed.remove(&(from, sequence, dot));
-            self.placed.insert((to, sequence, dot));
+            if to.1 == ENTRY {
+                self.placed.insert((to, sequence, dot));
+            }
         }
     }
 
@@ -272,16 +323,19 @@ impl Readers {
     /// Indexed); answers the reads it walked.
     pub(super) fn renamed(&mut self, id: &dyn Fn(ItemId) -> Option<ItemId>) -> usize {
         let Self {
-            docs,
-            placed,
-            held,
-            sequences,
-            ..
+            docs, placed, held, ..
         } = self;
         let mut walked = 0;
-        for (dot, (rank, reads)) in held.iter_mut() {
-            walked += reads.len();
-            for read in reads.iter_mut() {
+        for (dot, held) in held.iter_mut() {
+            walked += held.reads.len() + held.readings.len();
+            for (_, reading) in &mut held.readings {
+                if let Reading::Item(item) = reading
+                    && let Some(now) = id(*item)
+                {
+                    *item = now;
+                }
+            }
+            for read in &mut held.reads {
                 let now = match read.1 {
                     Doc::Entry(item) => id(item).map(Doc::Entry),
                     Doc::Item(item) => id(item).map(Doc::Item),
@@ -291,13 +345,13 @@ impl Readers {
                     continue;
                 };
                 let (from, to) = (key(read), key(&(read.0, now)));
-                if docs.remove(&(from, *rank, *dot)) {
-                    docs.insert((to, *rank, *dot));
+                if docs.remove(&(from, held.rank, *dot)) {
+                    docs.insert((to, held.rank, *dot));
                 }
-                if let Some(sequence) = sequences.get(dot)
-                    && placed.remove(&(from, *sequence, *dot))
+                if let Some(sequence) = held.placed
+                    && placed.remove(&(from, sequence, *dot))
                 {
-                    placed.insert((to, *sequence, *dot));
+                    placed.insert((to, sequence, *dot));
                 }
                 read.1 = now;
             }
@@ -313,16 +367,18 @@ impl Readers {
             .map(|(_, rank, dot)| (*rank, *dot))
             .collect();
         for (rank, dot) in readers {
-            let Some((_, reads)) = self.held.get_mut(&dot) else {
+            let Some(held) = self.held.get_mut(&dot) else {
                 continue;
             };
-            if reads.contains(&read) {
+            if held.reads.contains(&read) {
                 continue;
             }
-            reads.push(read);
+            held.reads.push(read);
             self.docs.insert((to, rank, dot));
-            if let Some(sequence) = self.sequences.get(&dot) {
-                self.placed.insert((to, *sequence, dot));
+            if let Some(sequence) = held.placed
+                && to.1 == ENTRY
+            {
+                self.placed.insert((to, sequence, dot));
             }
         }
     }

@@ -99,7 +99,7 @@ impl Containers {
                 view: docs,
                 ground: under,
                 head,
-                moved: FxHashSet::default(),
+                moved: std::mem::take(&mut traced.moved),
             };
             let mut fold = Fold::new(content, router, maps, &mut reader)
                 .tracing(std::mem::take(&mut traced.names));
@@ -125,6 +125,8 @@ impl Containers {
             let folded = fold
                 .finish(bound, counter, 0)
                 .map_err(crate::fields::engine)?;
+            traced.moved = reader.moved;
+            traced.moved.clear();
             if !(folded.chunks.is_empty() && folded.ids.is_empty() && folded.slots.is_empty()) {
                 self.shifted.set(true);
             }
@@ -283,7 +285,7 @@ impl Containers {
         seeds: &mut Vec<(usize, Read)>,
         joins: &mut Joins,
     ) {
-        for (rank, at, id) in self.fine.wrote(dot) {
+        for (rank, at, id) in self.readers.wrote(dot) {
             joins.wrote(at, id, rank, seeds);
         }
         for read in self.unnote(dot) {

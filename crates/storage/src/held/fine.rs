@@ -8,11 +8,57 @@ use std::sync::Arc;
 use rustc_hash::FxHashMap;
 use sequence::chunk::fold::{Doc, Touch};
 use sequence::chunk::items::ItemId;
+use sequence::chunk::key::{Author, Minter, Who};
 
 use super::containers::Rank;
-use super::record::Dot;
+use super::readers::{FIRST_DOT, FIRST_RANK};
+use super::record::{Dot, Place};
 
 type Readers = BTreeSet<(Rank, Dot)>;
+
+/// An item's id as the ordered sets key it: its minter and its writer's kind and number, then its
+/// counter. Every id has one key and every key one id.
+pub(super) type ItemKey = (u64, i64);
+
+const MINTED: u64 = 1 << 33;
+const NAMED: u64 = 1 << 32;
+const LAST_RANK: Rank = (u64::MAX, u32::MAX, i64::MAX);
+const LAST_DOT: Dot = Dot {
+    place: Place::Member(u32::MAX),
+    counter: i64::MAX,
+};
+
+pub(super) fn item_key(id: &ItemId) -> ItemKey {
+    let who = match id.author.who {
+        Who::Index(index) => u64::from(index),
+        Who::Named(place) => NAMED | u64::from(place),
+    };
+    let minter = if id.author.minter == Minter::Deployment {
+        MINTED
+    } else {
+        0
+    };
+    (minter | who, id.counter)
+}
+
+fn item_id((who, counter): ItemKey) -> ItemId {
+    let number = u32::try_from(who & u64::from(u32::MAX)).unwrap_or_default();
+    ItemId {
+        author: Author {
+            who: if who & NAMED == 0 {
+                Who::Index(number)
+            } else {
+                Who::Named(number)
+            },
+            minter: if who & MINTED == 0 {
+                Minter::Device
+            } else {
+                Minter::Deployment
+            },
+        },
+        counter,
+    }
+}
 
 #[derive(Default)]
 struct Named {
@@ -62,11 +108,12 @@ pub(super) struct Fine {
     names: FxHashMap<usize, FxHashMap<Arc<[u8]>, Named>>,
     /// The records that stripped a prefix, by container.
     scans: FxHashMap<usize, Readers>,
-    /// The records that wrote an item's entry, by container.
-    items: FxHashMap<(usize, ItemId), Readers>,
+    /// The records that wrote an item's entry: one ordered set of `(container, item, rank,
+    /// record)`, so an item's writers are one range of it and a writer costs one entry, not a set
+    /// of its own.
+    items: BTreeSet<(usize, ItemKey, Rank, Dot)>,
     /// Every record that read a name or a prefix, by container.
     all: FxHashMap<usize, Readers>,
-    held: FxHashMap<Dot, (Rank, Vec<(usize, Reading)>)>,
 }
 
 impl Fine {
@@ -75,96 +122,43 @@ impl Fine {
         self.scans.clear();
         self.items.clear();
         self.all.clear();
-        self.held.clear();
     }
 
-    pub(super) fn note(&mut self, rank: Rank, dot: Dot, at: usize, doc: Reading) {
-        self.file(rank, dot, at, &doc);
-        self.held
-            .entry(dot)
-            .or_insert((rank, Vec::new()))
-            .1
-            .push((at, doc));
-    }
-
-    /// `dot`, ranked `rank`, touched `name` in container `at`: the name is shared with every
-    /// record that touched it before, kept once.
-    pub(super) fn note_name(
-        &mut self,
-        rank: Rank,
-        dot: Dot,
-        at: usize,
-        name: &Arc<[u8]>,
-        touch: Touch,
-    ) {
+    /// `name` of container `at` as this index keeps it, shared with every record that touched it
+    /// before, kept once.
+    pub(super) fn shared(&mut self, at: usize, name: &Arc<[u8]>) -> Arc<[u8]> {
         let names = self.names.entry(at).or_default();
-        let shared = if let Some((held, _)) = names.get_key_value(&**name) {
+        if let Some((held, _)) = names.get_key_value(&**name) {
             Arc::clone(held)
         } else {
             names.insert(Arc::clone(name), Named::default());
             Arc::clone(name)
-        };
-        self.note(rank, dot, at, Reading::Name(shared, touch));
-    }
-
-    pub(super) fn unnote(&mut self, dot: Dot) {
-        let Some((rank, reads)) = self.held.remove(&dot) else {
-            return;
-        };
-        for (at, doc) in &reads {
-            self.unfile(rank, dot, *at, doc);
         }
-    }
-
-    /// `dot` ranks `rank` from now on.
-    pub(super) fn refile(&mut self, dot: Dot, rank: Rank) {
-        let Some((was, reads)) = self.held.remove(&dot) else {
-            return;
-        };
-        if was == rank {
-            self.held.insert(dot, (was, reads));
-            return;
-        }
-        for (at, doc) in &reads {
-            self.unfile(was, dot, *at, doc);
-            self.file(rank, dot, *at, doc);
-        }
-        self.held.insert(dot, (rank, reads));
     }
 
     /// Every item `id` renames put as the item it renames (docs/spec/sync/peers.yaml, Indexed);
-    /// answers the items and reads it walked.
+    /// answers the items it walked.
     pub(super) fn renamed(&mut self, id: &dyn Fn(ItemId) -> Option<ItemId>) -> usize {
-        let mut walked = self.items.len();
-        let moved: Vec<(usize, ItemId)> = self
-            .items
-            .keys()
-            .filter(|(_, item)| id(*item).is_some())
-            .copied()
-            .collect();
-        for (at, item) in moved {
-            if let (Some(writers), Some(now)) = (self.items.remove(&(at, item)), id(item)) {
-                self.items.entry((at, now)).or_default().extend(writers);
+        let mut walked = 0;
+        let mut last = None;
+        let mut moved = Vec::new();
+        for &(at, item, rank, dot) in &self.items {
+            if last != Some((at, item)) {
+                walked += 1;
+                last = Some((at, item));
+            }
+            if let Some(now) = id(item_id(item)) {
+                moved.push(((at, item, rank, dot), item_key(&now)));
             }
         }
-        for (_, reads) in self.held.values_mut() {
-            walked += reads.len();
-            for (_, reading) in reads.iter_mut() {
-                if let Reading::Item(item) = reading
-                    && let Some(now) = id(*item)
-                {
-                    *item = now;
-                }
-            }
+        for (was, now) in moved {
+            self.items.remove(&was);
+            self.items.insert((was.0, now, was.2, was.3));
         }
         walked
     }
 
-    pub(super) fn dots(&self) -> Vec<Dot> {
-        self.held.keys().copied().collect()
-    }
-
-    fn file(&mut self, rank: Rank, dot: Dot, at: usize, doc: &Reading) {
+    pub(super) fn file(&mut self, rank: Rank, dot: Dot, at: usize, doc: &Reading) {
         match doc {
             Reading::Name(name, touch) => {
                 let named = self
@@ -183,14 +177,14 @@ impl Fine {
                 self.scans.entry(at).or_default().insert((rank, dot));
             }
             Reading::Item(id) => {
-                self.items.entry((at, *id)).or_default().insert((rank, dot));
+                self.items.insert((at, item_key(id), rank, dot));
                 return;
             }
         }
         self.all.entry(at).or_default().insert((rank, dot));
     }
 
-    fn unfile(&mut self, rank: Rank, dot: Dot, at: usize, doc: &Reading) {
+    pub(super) fn unfile(&mut self, rank: Rank, dot: Dot, at: usize, doc: &Reading) {
         match doc {
             Reading::Name(name, touch) => {
                 if let Some(names) = self.names.get_mut(&at) {
@@ -216,12 +210,7 @@ impl Fine {
                 }
             }
             Reading::Item(id) => {
-                if let Some(writers) = self.items.get_mut(&(at, *id)) {
-                    writers.remove(&(rank, dot));
-                    if writers.is_empty() {
-                        self.items.remove(&(at, *id));
-                    }
-                }
+                self.items.remove(&(at, item_key(id), rank, dot));
                 return;
             }
         }
@@ -230,42 +219,37 @@ impl Fine {
         }
     }
 
-    /// The item entries pending record `dot`'s fold wrote, by container, at the rank it holds.
-    pub(super) fn wrote(&self, dot: Dot) -> impl Iterator<Item = (Rank, usize, ItemId)> + '_ {
-        self.held.get(&dot).into_iter().flat_map(|(rank, reads)| {
-            reads.iter().filter_map(move |(at, doc)| match doc {
-                Reading::Item(id) => Some((*rank, *at, *id)),
-                Reading::Name(..) | Reading::Scan => None,
-            })
-        })
+    fn entries(
+        &self,
+        at: usize,
+        id: &ItemId,
+    ) -> std::collections::btree_set::Range<'_, (usize, ItemKey, Rank, Dot)> {
+        let item = item_key(id);
+        self.items
+            .range((at, item, FIRST_RANK, FIRST_DOT)..=(at, item, LAST_RANK, LAST_DOT))
     }
 
-    /// Whether a pending record below `rank` wrote item `id`'s entry in container `at`.
     /// The pending records that wrote `id`'s entry in container `at`, least rank first.
     pub(super) fn writers(&self, at: usize, id: &ItemId) -> impl Iterator<Item = (Rank, Dot)> + '_ {
-        self.items.get(&(at, *id)).into_iter().flatten().copied()
+        self.entries(at, id).map(|&(_, _, rank, dot)| (rank, dot))
     }
 
     /// Whether pending record `ranked` wrote item `id`'s entry in container `at`.
-    pub(super) fn wrote_entry(&self, at: usize, id: &ItemId, ranked: (Rank, Dot)) -> bool {
-        self.items
-            .get(&(at, *id))
-            .is_some_and(|writers| writers.contains(&ranked))
+    pub(super) fn wrote_entry(&self, at: usize, id: &ItemId, (rank, dot): (Rank, Dot)) -> bool {
+        self.items.contains(&(at, item_key(id), rank, dot))
     }
 
     /// Whether a pending record above `rank` wrote item `id`'s entry in container `at`.
     pub(super) fn written_above(&self, at: usize, id: &ItemId, rank: Rank) -> bool {
-        self.items
-            .get(&(at, *id))
-            .and_then(BTreeSet::last)
-            .is_some_and(|(held, _)| *held > rank)
+        self.entries(at, id)
+            .next_back()
+            .is_some_and(|(_, _, held, _)| *held > rank)
     }
 
     pub(super) fn written(&self, at: usize, id: ItemId, rank: Rank) -> bool {
-        self.items
-            .get(&(at, id))
-            .and_then(Readers::first)
-            .is_some_and(|(held, _)| *held < rank)
+        self.entries(at, &id)
+            .next()
+            .is_some_and(|(_, _, held, _)| *held < rank)
     }
 
     fn named(&self, at: usize, name: &[u8]) -> Option<&Named> {

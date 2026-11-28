@@ -69,10 +69,9 @@ impl Containers {
             .map(|record| (self.rank(record), record.dot()))
             .collect();
         self.ranks = ranks;
-        for dot in self.fine.dots().into_iter().chain(self.readers.dots()) {
+        for dot in self.readers.dots() {
             if let Some(rank) = self.pending(dot).map(|record| self.rank(record)) {
-                self.fine.refile(dot, rank);
-                self.readers.refile(dot, rank);
+                self.refile(dot, rank);
             }
         }
     }
@@ -136,8 +135,7 @@ impl Containers {
         if self.ranks.remove(&was).is_some() {
             self.ranks.insert(rank, dot);
         }
-        self.fine.refile(dot, rank);
-        self.readers.refile(dot, rank);
+        self.refile(dot, rank);
         self.unsaved_records.insert(dot);
         if refolds {
             self.folds.items.tighten.insert(dot);
