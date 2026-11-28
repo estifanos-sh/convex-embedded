@@ -7,7 +7,8 @@
  * on some line, or the comparison would hold for a port that ranks nothing; the held domain's
  * (no own record waits) likewise, and its first parted line must be a landing, the only op a push
  * to the deployment is, or it would hold for a port that never waits; the outbox domain's (no
- * carried call replayed) at a rot, the one fault whose reopen empties the store. A port that
+ * carried call replayed) at a rot, the one fault whose reopen empties the store; the outcome
+ * domain's (every run applied) at a run, the one op that decides what a record settles as. A port that
  * stops on an error parts at every line it did not print. A held port's landing line, and every
  * outbox line, also carries its `cost`, counters the oracle has no model of: the comparison drops
  * it and sums it by field (the outbox's under its domain). A red also carries the trace
@@ -22,12 +23,23 @@ import { join } from "node:path";
 import { type Json, record, records } from "./json.ts";
 import type { Workspace } from "./workspace.ts";
 
-export type Domain = "register" | "staging" | "held" | "outbox";
+export type Domain = "register" | "staging" | "held" | "outbox" | "outcome";
 
 export const decodeDomain = (input: string | undefined): Domain | undefined =>
-  input === "register" || input === "staging" || input === "held" || input === "outbox"
+  input === "register" ||
+  input === "staging" ||
+  input === "held" ||
+  input === "outbox" ||
+  input === "outcome"
     ? input
     : undefined;
+
+/** The op a domain's plain control must first part at, and its name in a red. */
+const PLAIN: Partial<Record<Domain, readonly [op: string, name: string]>> = {
+  held: ["land", "landing"],
+  outbox: ["rot", "rot"],
+  outcome: ["ran", "run"],
+};
 
 /** A program printing a domain's lines for the trace path after `args`, then `plain` for its
  * control. */
@@ -195,14 +207,14 @@ export class Oracle {
       );
     if (plainParted === 0)
       red.push(`${this.domain} ${trace} ${port.name}: the plain control parted from no line`);
-    else if (this.domain === "held" || this.domain === "outbox") {
+    else if (PLAIN[this.domain] !== undefined) {
+      const [want, name] = PLAIN[this.domain] ?? ["", ""];
       const index = plainParts[0] ?? 0;
       const op = this.op(path, index);
-      const want = this.domain === "held" ? "land" : "rot";
       if (!Array.isArray(op) || op[0] !== want)
         red.push(
           `${this.domain} ${trace} ${port.name}: the plain control first parts at line ${index + 1}, ` +
-            `op ${JSON.stringify(op)}, not a ${want === "land" ? "landing" : "rot"}`,
+            `op ${JSON.stringify(op)}, not a ${name}`,
         );
     }
     return { trace, port: port.name, lines, parted, plainParted, uncovered, red, costs };

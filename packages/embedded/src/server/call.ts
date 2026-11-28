@@ -3,6 +3,7 @@ import type { GenericDataModel, GenericMutationCtx } from "convex/server";
 
 import { ReplicaId } from "../component/replicaid";
 import { Meter, type Opened } from "../component/meter";
+import { Outcome } from "../component/outcome";
 import type { Dropped } from "../component/sequenced/collect";
 import { Lineage } from "../component/sequenced/lineage";
 import { Handed } from "../component/sequenced/handed";
@@ -235,11 +236,7 @@ export class Call {
         break;
       }
       this.#answer({ ...told, rows: [] });
-      if (
-        told.outcome === "out-of-order" ||
-        told.outcome === "acked" ||
-        told.outcome === "reclaimed"
-      )
+      if (Outcome.cuts(told.outcome, true))
         this.#reclaimed = Math.max(this.#reclaimed ?? told.readyThrough, told.readyThrough);
     }
     return true;
@@ -258,7 +255,11 @@ export class Call {
     if (this.#ran !== undefined) this.#most = Meter.most(this.#most, this.#ran, used);
     this.#ran = used;
     if (this.#reclaimed !== undefined) {
-      this.#answer({ outcome: "out-of-order", readyThrough: this.#reclaimed, rows: [] });
+      this.#answer({
+        outcome: Outcome.told(Outcome.AFTER),
+        readyThrough: this.#reclaimed,
+        rows: [],
+      });
       return 0;
     }
     const began = this.#opened.count;
@@ -738,7 +739,7 @@ export class Call {
     this.#answer({ ...refused, rows: [] });
     if (admitted) return;
     this.#through = Math.max(this.#through, refused.readyThrough);
-    if (refused.outcome === "reclaimed" || refused.outcome === "acked")
+    if (Outcome.cuts(refused.outcome, false))
       this.#reclaimed = Math.max(this.#reclaimed ?? refused.readyThrough, refused.readyThrough);
   }
 
@@ -944,7 +945,7 @@ export class Call {
 
   /** {@link Partitioned} */
   static #unbound(this: void): RecordAnswer {
-    return { outcome: "unbound", readyThrough: -1, rows: [] };
+    return { outcome: Outcome.told(Outcome.UNBOUND), readyThrough: -1, rows: [] };
   }
 
   /** A record's answer as its replicated mutation returned it. */

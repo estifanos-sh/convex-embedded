@@ -47,6 +47,7 @@ mod held;
 mod hosted;
 mod keyrings;
 mod ops;
+pub mod outcome;
 mod owed;
 pub(crate) mod rows;
 mod scope;

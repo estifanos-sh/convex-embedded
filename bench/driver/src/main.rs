@@ -1,19 +1,22 @@
-//! `bench-driver scale <measure>`: the replication driver's gates (`scale.rs`), driven by
+//! `bench-driver scale <measure>`: the replication driver's gates (`scale.rs`), and
+//! `bench-driver trace`, the outcome domain's port of the Lean oracle (`trace.rs`), driven by
 //! `packages/embedded/bench/run.ts`. Never shipped.
 #![expect(clippy::print_stderr, reason = "a harness: its output is its report")]
 
 use std::process::ExitCode;
 
 use bench_driver::scale::{counter, driver, edge, fielded, fold, peered};
+use bench_driver::trace;
 use bench_trace::{stores, verdict};
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.split_first() {
         Some((measure, rest)) if measure == "scale" => scale(rest),
+        Some((measure, rest)) if measure == "trace" => trace::run(rest),
         _ => {
             eprintln!(
-                "usage: bench-driver scale fielded | peered | fold | rich | driver | edge | counter"
+                "usage: bench-driver scale fielded | peered | fold | rich | driver | edge | counter | bench-driver trace <trace.json> [plain]"
             );
             ExitCode::FAILURE
         }

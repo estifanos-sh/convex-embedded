@@ -60,7 +60,9 @@
  * - `cuts [n]` counts what a list's cut allocates, removes and places between two renderings of
  *   `n` and `10n` items, as `walker/cuts.ts` does;
  * - `block <dir>` writes the inputs `Block.encode` packs, which `bench/store/src/scale/block.rs`
- *   unpacks as a device does (`walker/block.ts`).
+ *   unpacks as a device does (`walker/block.ts`);
+ * - `outcome <trace> [plain]` replays an outcome trace through the deployment's step, the
+ *   outcome domain's TypeScript port (`walker/outcome.ts`).
  */
 import { FenceGate } from "./walker/fence";
 import { FieldLog } from "./walker/fieldlog";
@@ -98,12 +100,15 @@ import { AddressCost } from "./walker/addressed";
 import { Scale } from "./walker/scale";
 import { UnplacedRun } from "./walker/unplaced";
 import { NamedSpell } from "./walker/named";
+import { OutcomeTrace } from "./walker/outcome";
 
 const [command, ...rest] = process.argv.slice(2);
 if (command === "scale") {
   const { lines, flat } = await Scale.run();
   for (const line of lines) process.stdout.write(`${line}\n`);
   if (!flat) process.exitCode = 1;
+} else if (command === "outcome" && rest[0] !== undefined) {
+  OutcomeTrace.run(rest[0], rest[1] === "plain");
 } else if (command === "chunk") {
   if (!ChunkParity.run(rest)) process.exitCode = 1;
 } else if (command === "named" && rest[0] !== undefined) {

@@ -11,6 +11,7 @@ use value::{Limits, Value};
 use super::{
     held::Taken,
     ops::Waiter,
+    outcome::{Effect, Entry, Event, State, Wire},
     session::{Session, function_result_error},
     settle::Settlement,
 };
@@ -19,10 +20,7 @@ use crate::{
     held::{Answer, Code, Held, Resumed, Settled, Verdict},
     json::Json,
     protocol,
-    push::{
-        Batch, Batched, HeldCall, Outcome, PushEnvelope, RecordAnswer, RejectionCode, ReplicaId,
-        RuntimeWireIdentity,
-    },
+    push::{Batch, Batched, HeldCall, PushEnvelope, RecordAnswer, ReplicaId, RuntimeWireIdentity},
     sync::{FunctionResult, SessionRequestSeqNumber, Timestamp},
 };
 
@@ -49,18 +47,26 @@ struct Call {
     /// docs/spec/mutations/admission.yaml, Asked: how many of the front records the call asked
     /// the answers of.
     asked: usize,
+    /// What the call's front record went as.
+    went: Entry,
 }
 
 impl Call {
     fn new(
         request: SessionRequestSeqNumber,
-        sent: VecDeque<Arc<PushEnvelope>>,
+        ready: Vec<Ready>,
         sent_at: u64,
         held: Option<&HeldCall>,
         asked: usize,
     ) -> Self {
+        let went = ready.first().map_or_default(|ready| ready.went);
+        let sent = ready
+            .into_iter()
+            .map(|ready| ready.envelope)
+            .collect::<VecDeque<_>>();
         Self {
             asked,
+            went,
             born: Born::of(&sent),
             request,
             carried: sent.len(),
@@ -142,6 +148,8 @@ impl Echo<'_> {
 struct Ready {
     envelope: Arc<PushEnvelope>,
     entry: String,
+    /// What the record goes as.
+    went: Entry,
     /// docs/spec/mutations/admission.yaml, Asked
     asked: bool,
 }
@@ -272,27 +280,31 @@ impl Failed {
         }
     }
 
-    fn entry<'a>(&'a self, envelope: &'a PushEnvelope) -> Json<'a> {
+    /// What `envelope` stands as before it goes: the stub of its call's failure, or queued.
+    fn state(&self, envelope: &PushEnvelope) -> State {
         match self {
-            Self::Refuse {
-                counter, reason, ..
-            } if *counter == envelope.counter => envelope.failed(reason),
-            Self::None | Self::Halved { .. } | Self::Refuse { .. } => envelope.pushed(),
+            Self::Refuse { counter, .. } if *counter == envelope.counter => State::Stub,
+            Self::None | Self::Halved { .. } | Self::Refuse { .. } => State::Queued,
         }
     }
 
-    /// docs/spec/sync/push.yaml, Untyped
-    fn spent(&self, sent: &VecDeque<Arc<PushEnvelope>>) -> bool {
-        let Some(front) = sent.front() else {
-            return true;
-        };
-        matches!(self, Self::Refuse { counter, .. } if *counter == front.counter)
+    /// The entry `envelope`, standing as `state`, goes as, which its outcome's step chose: its
+    /// ask (docs/spec/mutations/admission.yaml, Asked), its stub naming its call's failure, or
+    /// itself. A stub is its counter, clock, mutation, size and a bounded cause, far below the
+    /// argument bound, so it goes as itself whatever room is left.
+    fn entry<'a>(&'a self, envelope: &'a PushEnvelope, state: State, asked: bool) -> Json<'a> {
+        match (self, asked, state.sends(false)) {
+            (_, true, _) => envelope.asked(),
+            (Self::Refuse { reason, .. }, false, Entry::Stub) => envelope.failed(reason),
+            (Self::None | Self::Halved { .. } | Self::Refuse { .. }, false, _) => envelope.pushed(),
+        }
     }
 
-    /// docs/spec/sync/push.yaml, Untyped
-    fn failed(&mut self, sent: &VecDeque<Arc<PushEnvelope>>, reason: String) {
+    /// docs/spec/sync/push.yaml, Untyped: the call's record goes as its stub (`stubbed`), or its
+    /// records in halved calls.
+    fn failed(&mut self, sent: &VecDeque<Arc<PushEnvelope>>, reason: String, stubbed: bool) {
         match sent.front() {
-            Some(front) if sent.len() == 1 => {
+            Some(front) if stubbed => {
                 let (through, carries) = match self {
                     Self::None => (front.counter, 1),
                     Self::Halved {
@@ -554,7 +566,13 @@ impl PushLane {
             self.crossed.get_or_insert_with(Born::default).join(born);
         }
         let Some(call) = self.call.take_if(|call| {
-            call.sent.len() > 1
+            !call.sent.is_empty()
+                && State::Wire(call.went, Wire::Sent)
+                    .step(Event::Close {
+                        alone: call.sent.len() == 1,
+                    })
+                    .1
+                    .contains(Effect::Halve)
                 && call.result.is_none()
                 && call.answers.is_none()
                 && session.base.handed(call.request)
@@ -765,6 +783,10 @@ impl PushLane {
     /// Settle what the call on the wire answered, in counter order. A settlement the store could
     /// not write leaves its answer at the front for the next turn, so a record the deployment
     /// answered is never sent again for want of a local write.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "each answer's outcome taken up in counter order, one effect at a time"
+    )]
     pub(crate) fn settle(&mut self, session: &mut Session) -> RemoteResult<RemoteTick> {
         #[cfg(feature = "counters")]
         let _dispatch = storage::Phase::enter("dispatch");
@@ -789,56 +811,78 @@ impl PushLane {
                 break;
             };
             let wire = sent.counter;
-            if call.asked > 0 && Self::unasked(&mut self.unasked, &answer, wire) {
+            // A counter past the next the deployment admits, at the front of a call: the device
+            // holds a record for every counter and sends the first it holds unsettled, so the
+            // deployment holds no admission of records it answered.
+            let gap = first
+                && i64::try_from(wire).is_ok_and(|counter| counter > answer.ready_through + 1);
+            let (_, effects) =
+                State::Wire(Entry::Pushed, Wire::Answered(answer.outcome)).step(Event::Deliver {
+                    gap,
+                    asked: call.asked > 0,
+                });
+            let mut settled = None;
+            for effect in effects.iter() {
+                match effect {
+                    Effect::Apply(verdict) => settled = Some(Ok(verdict)),
+                    Effect::Archive(code) => settled = Some(Err(code)),
+                    Effect::Reclaim => {
+                        reclaimed =
+                            reclaimed.max(Some(u64::try_from(answer.ready_through).unwrap_or(0)));
+                    }
+                    Effect::Unask => {
+                        self.unasked = Some(self.unasked.map_or(wire, |at| at.min(wire)));
+                    }
+                    Effect::Forget => return Err(RemoteError::Epoch),
+                    Effect::Unbind => self.unbound = true,
+                    Effect::Reclock => {
+                        let clock = answer.clock.unwrap_or(0);
+                        if let Err(error) = session
+                            .store
+                            .write(move |store| Ok(store.fields().reclock(wire, clock)?))
+                        {
+                            call.answers
+                                .get_or_insert_with(VecDeque::new)
+                                .push_front(answer);
+                            return self.failed(tick, error);
+                        }
+                        self.answered = self.answered.wrapping_add(1);
+                    }
+                    Effect::Resend
+                    | Effect::Register
+                    | Effect::Admitted
+                    | Effect::Receipt
+                    | Effect::Stubbed
+                    | Effect::Oversize
+                    | Effect::Push
+                    | Effect::Halve
+                    | Effect::End
+                    | Effect::Replayed
+                    | Effect::Renamed => {}
+                }
+            }
+            // docs/spec/mutations/admission.yaml, Counter, Clock, Unbound, Asked: the deployment
+            // admits nothing past a record it did not settle, and the device sends it and every
+            // later one again.
+            let Some(settled) = settled else {
                 self.crossed = None;
                 stopped = true;
                 break;
-            }
-            let written = match answer.outcome {
-                // A counter past the next the deployment admits, at the front of a call: the
-                // device holds a record for every counter and sends the first it holds unsettled,
-                // so the deployment holds no admission of records it answered, and its state is
-                // not the one the store replicated (docs/spec/sync/reset.md, Forgotten).
-                Outcome::OutOfOrder
-                    if first
-                        && i64::try_from(wire)
-                            .is_ok_and(|counter| counter > answer.ready_through + 1) =>
-                {
-                    return Err(RemoteError::Epoch);
-                }
-                // The deployment admits nothing past a counter it did not admit: every later
-                // answer of the call is the same, and the device sends them all again.
-                Outcome::OutOfOrder | Outcome::Unbound => {
-                    self.unbound |= answer.outcome == Outcome::Unbound;
-                    self.crossed = None;
-                    stopped = true;
-                    break;
-                }
-                Outcome::Clock => {
-                    let clock = answer.clock.unwrap_or(0);
-                    session
-                        .store
-                        .write(move |store| Ok(store.fields().reclock(wire, clock)?))
-                        .map(|()| RemoteTick::default())
-                }
-                Outcome::Merge
-                | Outcome::Head
-                | Outcome::None
-                | Outcome::Rejected(_)
-                | Outcome::Acked => Settlement {
-                    envelope: sent,
-                    answer: &answer,
-                    hosted_ms,
-                    committed_at,
-                }
-                .write(session),
             };
+            let written = Settlement {
+                envelope: sent,
+                answer: &answer,
+                settled,
+                hosted_ms,
+                committed_at,
+            }
+            .write(session);
             match written {
                 Ok(written) => {
                     self.answered = self.answered.wrapping_add(1);
                     tick.merge(written);
                     if let Some(verdicts) = call.held.as_mut() {
-                        verdicts.extend(held_verdicts(sent, &answer));
+                        verdicts.extend(held_verdicts(sent, &answer, settled.is_err()));
                     }
                 }
                 Err(error) => {
@@ -848,11 +892,6 @@ impl PushLane {
                     return self.failed(tick, error);
                 }
             }
-            if answer.outcome == Outcome::Clock {
-                stopped = true;
-                break;
-            }
-            reclaimed = reclaimed.max(Self::through(&answer));
             first = false;
             ran += 1;
             self.failure.settled(wire, ran);
@@ -872,27 +911,6 @@ impl PushLane {
             Ok(()) => Ok(tick),
             Err(error) => self.failed(tick, error),
         }
-    }
-
-    /// docs/spec/mutations/admission.yaml, Asked: an asked record its answer does not admit is
-    /// pushed whole from then on.
-    fn unasked(unasked: &mut Option<u64>, answer: &RecordAnswer, wire: u64) -> bool {
-        if !matches!(
-            answer.outcome,
-            Outcome::OutOfOrder | Outcome::Unbound | Outcome::Clock
-        ) {
-            return false;
-        }
-        *unasked = Some(unasked.map_or(wire, |at| at.min(wire)));
-        true
-    }
-
-    fn through(answer: &RecordAnswer) -> Option<u64> {
-        matches!(
-            answer.outcome,
-            Outcome::Acked | Outcome::Rejected(RejectionCode::Reclaimed)
-        )
-        .then(|| u64::try_from(answer.ready_through).unwrap_or(0))
     }
 
     /// The call's answers are settled, and a reclaimed or acked answer marks the replica.
@@ -976,7 +994,12 @@ impl PushLane {
             told(tick, self.held_answer(session, true, Answer::Unread)?);
             return Ok(false);
         }
-        if self.failure.state.spent(&call.sent) {
+        // docs/spec/sync/push.yaml, Untyped: a failure answering the stub, or a call of no
+        // record, blames none.
+        let (_, effects) = State::Wire(call.went, Wire::Sent).step(Event::Fail {
+            alone: call.sent.len() == 1,
+        });
+        if call.sent.is_empty() || effects.contains(Effect::End) {
             return Err(function_result_error(WIRE_ENDPOINT_PUSH, &failed));
         }
         let message = match failed {
@@ -991,7 +1014,9 @@ impl PushLane {
         };
         let reason = crate::tick::bounded_cause(&message);
         tick.push_error(format!("{WIRE_ENDPOINT_PUSH} failed: {reason}"));
-        self.failure.state.failed(&call.sent, reason);
+        self.failure
+            .state
+            .failed(&call.sent, reason, effects.contains(Effect::Stubbed));
         self.call = None;
         told(tick, self.held_answer(session, carried, Answer::Kept)?);
         Ok(false)
@@ -1028,14 +1053,15 @@ impl PushLane {
         }
         // docs/spec/fields/conflicts.yaml, Front: a record settled by this commit or before it
         // registered the store at or before it.
-        let settled = answers
-            .iter()
-            .skip(call.asked)
-            .any(|answer| match &answer.outcome {
-                Outcome::Merge | Outcome::Head | Outcome::None => true,
-                Outcome::Rejected(code) => *code != RejectionCode::Reclaimed,
-                _ => false,
-            });
+        let settled = answers.iter().skip(call.asked).any(|answer| {
+            State::Wire(Entry::Pushed, Wire::Answered(answer.outcome))
+                .step(Event::Deliver {
+                    gap: false,
+                    asked: false,
+                })
+                .1
+                .contains(Effect::Register)
+        });
         if settled && let Some(ts) = committed_at.and_then(|at| u64::try_from(at.nanos()).ok()) {
             session
                 .store
@@ -1243,13 +1269,9 @@ impl PushLane {
         }
         .args();
         let request = session.mutation_args(Waiter::Push, protocol::push_function()?, args)?;
-        let sent = ready
-            .into_iter()
-            .map(|ready| ready.envelope)
-            .collect::<VecDeque<_>>();
         self.call = Some(Call::new(
             request,
-            sent,
+            ready,
             session.clock.monotonic_ms(),
             member.as_ref(),
             asked,
@@ -1324,22 +1346,22 @@ impl PushLane {
             } else {
                 minting.mint(store, held, &mut envelope)?
             };
-            let entry = if asked {
-                envelope.asked()
-            } else {
-                failed.entry(&envelope)
-            };
+            let state = failed.state(&envelope);
+            let entry = failed.entry(&envelope, state, asked);
             let mut bytes = entry.measure();
-            let entry = if used + bytes > room {
-                if !ready.is_empty() {
-                    cut = true;
-                    break;
+            let over = used + bytes > room;
+            if over && !ready.is_empty() {
+                cut = true;
+                break;
+            }
+            let went = state.sends(over);
+            let entry = match went {
+                Entry::Oversize => {
+                    let oversize = envelope.oversize(frame + used + bytes);
+                    bytes = oversize.measure();
+                    oversize
                 }
-                let oversize = envelope.oversize(frame + used + bytes);
-                bytes = oversize.measure();
-                oversize
-            } else {
-                entry
+                Entry::Pushed | Entry::Stub => entry,
             };
             let mut text = String::with_capacity(entry.size());
             entry.write(&mut text);
@@ -1347,6 +1369,7 @@ impl PushLane {
             minting.entries.extend(entries);
             ready.push(Ready {
                 entry: text,
+                went,
                 envelope: Arc::new(envelope),
                 asked,
             });
@@ -1562,12 +1585,10 @@ fn unread(failed: &FunctionResult) -> bool {
 }
 
 /// The verdicts of `envelope`'s held records its answer names, in the record's order: a refused
-/// record refuses each of its fields.
-fn held_verdicts(envelope: &PushEnvelope, answer: &RecordAnswer) -> Vec<Verdict> {
-    let refused = match answer.outcome {
-        Outcome::Rejected(_) => Some(Code::Rejected),
-        _ => None,
-    };
+/// record refuses each of its fields, a reclaimed or acked one alike (docs/spec/sync/reclaim.yaml,
+/// Reclaimed).
+fn held_verdicts(envelope: &PushEnvelope, answer: &RecordAnswer, refused: bool) -> Vec<Verdict> {
+    let refused = refused.then_some(Code::Rejected);
     (0..envelope.held.len())
         .map(|at| match (answer.held.get(at), refused) {
             (Some(verdict), _) => verdict.clone(),

@@ -48,7 +48,7 @@ const HELP = `node packages/embedded/bench/run.ts [options]   (lists are comma-s
                             or the product checks: the replication workloads against a private
                             local backend or a Convex cloud preview, in Node or Bun processes or
                             on browser devices
-  --domain register|staging|held|outbox
+  --domain register|staging|held|outbox|outcome
                             with --race trace: the domain (staging has no port yet)
   --n N                     with --race trace: the trace's size (default 1000 for held and
                             outbox, 100 for the others)
@@ -950,6 +950,13 @@ const outboxPorts = (harness: string): Port[] => [
   { name: "rust", program: harness, args: ["trace"] },
 ];
 
+/** The outcome domain's ports: the device's step (`bench/driver/src/trace.rs`) and the
+ * deployment's (`bench/walker/outcome.ts`). */
+const outcomePorts = (runner: string, harness: string): Port[] => [
+  { name: "rust", program: harness, args: ["trace"] },
+  { name: "typescript", program: "node", args: [runner, "outcome"] },
+];
+
 /** What a held landing's or placement's count per record may grow by from n to 10n ({@link Linear}): linear work
  * is flat per record, a quadratic grows tenfold. */
 const growth = 1.5;
@@ -1150,10 +1157,11 @@ const traceRace = async (
       pass: small === n && large === 10 * n,
     });
   } else {
-    const bench = domain === "outbox" ? "bench-store" : "bench-merge";
+    const bench =
+      domain === "outbox" ? "bench-store" : domain === "outcome" ? "bench-driver" : "bench-merge";
     await workspace.cargo("-p", bench, "--profile", "trace");
     const harness = join(workspace.target, `trace/${bench}`);
-    if (domain === "register")
+    if (domain === "register" || domain === "outcome")
       await workspace.must(workspace.vp, ["build", "--config", "bench/walker.config.ts"], {
         cwd: workspace.package,
       });
@@ -1163,7 +1171,9 @@ const traceRace = async (
         ? registerPorts(runner, harness)
         : domain === "outbox"
           ? outboxPorts(harness)
-          : heldPorts(harness);
+          : domain === "outcome"
+            ? outcomePorts(runner, harness)
+            : heldPorts(harness);
     const [small, large] = sizes.map((size) => {
       const drawn = at(prefix, `${domain}-source-${seed}-${size}.json`);
       oracle.draw(seed, size, drawn);
@@ -1390,7 +1400,7 @@ const main = async (): Promise<void> => {
     const domain = decodeDomain(values.domain);
     if (domain === undefined)
       throw new Error(
-        `--race trace --domain is register, staging, held or outbox, not ${values.domain}`,
+        `--race trace --domain is register, staging, held, outbox or outcome, not ${values.domain}`,
       );
     const [seed] = numbers(values.seed ?? "1") ?? [];
     const [n] =

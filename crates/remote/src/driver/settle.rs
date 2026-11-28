@@ -7,32 +7,35 @@ use storage::{AuthoritativeRow, EmbeddedStore, Filing};
 
 use super::{
     dispatch::{hosted_id_of, named},
+    outcome::Verdict,
     session::Session,
 };
 use crate::{
     RemoteError, RemoteMutationCause, RemoteMutationOutcome, RemoteMutationSettlement,
     RemoteResult, RemoteTick,
-    push::{AuthoritativeChange, Outcome, PushEnvelope, RecordAnswer, RejectionCode},
+    push::{AuthoritativeChange, PushEnvelope, RecordAnswer, RejectionCode},
     sync::{Timestamp, Value},
 };
 
-/// One record's answer as the store takes it.
+/// One record's answer as the store takes it, and what its outcome's step settled it as: applied
+/// with its verdict, or refused with its code (`super::outcome`).
 pub(super) struct Settlement<'a> {
     pub envelope: &'a PushEnvelope,
     pub answer: &'a RecordAnswer,
+    pub settled: Result<Verdict, RejectionCode>,
     pub hosted_ms: u64,
     pub committed_at: Option<Timestamp>,
 }
 
 impl Settlement<'_> {
-    fn rows(&self, code: Option<RejectionCode>) -> storage::SettledRows {
-        match code {
-            None => storage::SettledRows::Stamped {
+    fn rows(&self) -> storage::SettledRows {
+        match self.settled {
+            Ok(verdict) => storage::SettledRows::Stamped {
                 stamp: self.answer.stamp.unwrap_or(0),
                 named: self.answer.named.clone(),
-                archives: self.answer.outcome != Outcome::Merge,
+                archives: verdict != Verdict::Merge,
             },
-            Some(code) => storage::SettledRows::Refused {
+            Err(code) => storage::SettledRows::Refused {
                 data: self.answer.data.clone(),
                 reclaimed: code == RejectionCode::Reclaimed,
             },
@@ -45,17 +48,8 @@ impl Settlement<'_> {
     pub(super) fn write(&self, session: &Session) -> RemoteResult<RemoteTick> {
         #[cfg(feature = "counters")]
         let _settle = storage::Phase::enter("settle");
-        let code = match self.answer.outcome {
-            Outcome::Merge | Outcome::Head | Outcome::None => None,
-            Outcome::Rejected(code) => Some(code),
-            Outcome::Acked => Some(RejectionCode::Reclaimed),
-            Outcome::OutOfOrder | Outcome::Clock | Outcome::Unbound => {
-                return Err(RemoteError::protocol(
-                    "an out-of-order, clock or unbound answer settles nothing",
-                ));
-            }
-        };
-        let rows = self.rows(code);
+        let code = self.settled.err();
+        let rows = self.rows();
         let now = session.clock.now_ms();
         let answer = self.answer;
         let committed_at = self.committed_at;

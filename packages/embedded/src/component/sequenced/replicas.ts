@@ -21,9 +21,16 @@ import { Ancestry } from "./ancestry";
 import { Bytes } from "./bytes";
 import { Claim, type Envelope } from "./claim";
 import type { Admissions } from "./admissions";
+import { type Admit, Outcome, type Position } from "../outcome";
 import type { internal } from "../_generated/api";
 import { Reference } from "../../lib/reference";
-import type { Asked, Resend, Retired } from "../../../../../docs/spec/mutations/admission.yaml";
+import type {
+  Asked,
+  Clock,
+  Counter,
+  Resend,
+  Retired,
+} from "../../../../../docs/spec/mutations/admission.yaml";
 import type { Oversized } from "../../../../../docs/spec/mutations/settlement.yaml";
 import type {
   Admission as AdmissionLaw,
@@ -181,12 +188,25 @@ export class Replicas {
     return {
       bound: true,
       answers: asked.records.map(({ counter, seed }): Answered => {
-        if (counter > readyThrough) return { outcome: "out-of-order", readyThrough };
         const receipt = receipts.get(counter);
-        if (receipt === undefined) return { outcome: "acked", readyThrough };
-        if (Bytes.hex(Bytes.of(receipt.seed)) !== Bytes.hex(new TextEncoder().encode(seed)))
-          return { outcome: "reclaimed", readyThrough };
-        return Replicas.#receipted(receipt, readyThrough);
+        return Replicas.#told(
+          {
+            bound: true,
+            after: false,
+            position: Replicas.#position(
+              counter,
+              readyThrough,
+              receipt,
+              (held) =>
+                Bytes.hex(Bytes.of(held.seed)) === Bytes.hex(new TextEncoder().encode(seed)),
+              false,
+            ),
+            behind: false,
+            stale: false,
+          },
+          readyThrough,
+          receipt,
+        );
       }),
       admission,
     };
@@ -210,7 +230,53 @@ export class Replicas {
 
   /** {@link Bound} */
   static unbound(this: void): Answered {
-    return { outcome: "unbound", readyThrough: -1 };
+    return Replicas.#told(Outcome.UNBOUND, -1, undefined);
+  }
+
+  /** {@link Counter}, {@link Resend}, {@link Asked}: where `counter` stands against
+   * `readyThrough`, its receipt holding its claim when `same` says so; an asked record, which is
+   * not pushed, is past every counter its replica admitted. */
+  static #position(
+    this: void,
+    counter: number,
+    readyThrough: number,
+    receipt: Receipt | null | undefined,
+    same: (receipt: Receipt) => boolean,
+    pushed: boolean,
+  ): Position {
+    if (counter > readyThrough)
+      return pushed && counter === readyThrough + 1 ? { kind: "next" } : { kind: "past" };
+    if (receipt === null || receipt === undefined) return { kind: "retired" };
+    return same(receipt) ? { kind: "receipted", receipt: receipt.outcome } : { kind: "other" };
+  }
+
+  /** The answer {@link Outcome} gives a record admitted on `admit`, a receipted one's from its
+   * receipt; none when it runs. */
+  static #answered(
+    this: void,
+    admit: Admit,
+    readyThrough: number,
+    receipt: Receipt | null | undefined,
+    clock = 0,
+  ): Answered | undefined {
+    const outcome = Outcome.admit(admit);
+    if (outcome === undefined) return undefined;
+    if (admit.position.kind === "receipted" && receipt !== null && receipt !== undefined)
+      return Replicas.#receipted(receipt, readyThrough);
+    return outcome === "clock" ? { outcome, readyThrough, clock } : { outcome, readyThrough };
+  }
+
+  /** {@link Asked}, {@link Bound}: an answer for a record that does not run. */
+  static #told(
+    this: void,
+    admit: Admit,
+    readyThrough: number,
+    receipt: Receipt | undefined,
+  ): Answered {
+    const outcome = Outcome.told(admit);
+    return admit.position.kind === "receipted" && receipt !== undefined
+      ? Replicas.#receipted(receipt, readyThrough)
+      : { outcome, readyThrough };
   }
 
   /** {@link Retired} */
@@ -306,27 +372,33 @@ export class Replicas {
     await Stamp.admit(ctx, row);
   }
 
+  /** {@link Resend}, {@link Counter}, {@link Clock}, {@link Front}: the answer {@link Outcome}
+   * gives the record before it runs, none when it runs. A counter its device acknowledged is never
+   * sent again by a device that keeps its word; a record minting below its replica's clock would
+   * reuse an id an earlier record minted; one store's stamps rise past every low it stated, so a
+   * frame at or below its row's is a second live copy's. */
   answer(): Answered | undefined {
     const readyThrough = this.row?.readyThrough ?? -1;
-    const { envelope, clock, rows } = this.claimed;
-    const counter = envelope.mutationId;
-    if (counter <= readyThrough) {
-      // A counter its device acknowledged is never sent again by a device that keeps its word.
-      if (this.receipt === null) return { outcome: "acked", readyThrough };
-      if (this.receipt.claim !== Claim.of(envelope, rows))
-        return { outcome: "reclaimed", readyThrough };
-      return Replicas.#receipted(this.receipt, readyThrough);
-    }
-    if (counter !== readyThrough + 1) return { outcome: "out-of-order", readyThrough };
-    // A record minting below its replica's clock would reuse an id an earlier record minted.
+    const { envelope, clock, rows, stamp } = this.claimed;
     const held = this.row?.clock ?? 0;
-    if (clock < held) return { outcome: "clock", readyThrough, clock: held };
-    // {@link Front}: one store's stamps rise past every low it stated, so a frame at or below its
-    // row's is a second live copy's.
-    const stamp = this.claimed.stamp;
-    if (stamp !== undefined && stamp <= (this.row?.low ?? 0))
-      return { outcome: "reclaimed", readyThrough };
-    return undefined;
+    return Replicas.#answered(
+      {
+        bound: true,
+        after: false,
+        position: Replicas.#position(
+          envelope.mutationId,
+          readyThrough,
+          this.receipt,
+          (receipt) => receipt.claim === Claim.of(envelope, rows),
+          true,
+        ),
+        behind: clock < held,
+        stale: stamp !== undefined && stamp <= (this.row?.low ?? 0),
+      },
+      readyThrough,
+      this.receipt,
+      held,
+    );
   }
 
   static #receipted(this: void, receipt: Receipt, readyThrough: number): Answered {
@@ -415,7 +487,7 @@ export class Replicas {
     const { error: _, ...rest } = receipt;
     return {
       ...rest,
-      outcome: "limitExceeded",
+      outcome: Outcome.ran({ kind: "threw", fits: false }),
       error: { code: "EMBEDDED_INADMISSIBLE", refusal: "limitExceeded", reason: crossed },
     };
   }

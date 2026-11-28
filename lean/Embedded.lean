@@ -7,3 +7,4 @@ import Embedded.Sender
 import Embedded.Named
 import Embedded.Moved
 import Embedded.Session
+import Embedded.Outcome

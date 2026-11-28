@@ -37,6 +37,7 @@ import { Rows } from "./sequenced/dropped";
 import { type Cut, Cuts, cutValidator } from "./sequenced/cut";
 import { Field, STATE_SCALARS } from "./sequenced/field";
 import { Insertions } from "./sequenced/insertions";
+import { Outcome } from "./outcome";
 import {
   Lineage,
   type Named,
@@ -750,7 +751,9 @@ export const refuse = mutation({
     const replicas = await admissions.next(args);
     const answered = replicas.answer();
     if (answered !== undefined) return { ...answered, admitted: false, admission };
-    const outcome = args.error.code === "EMBEDDED_REJECTED" ? "rejected" : "limitExceeded";
+    const outcome = Outcome.ran(
+      args.error.code === "EMBEDDED_REJECTED" ? { kind: "threw", fits: true } : { kind: "limit" },
+    );
     const settled = await replicas.settle(outcome, undefined, args.error, [], held);
     await admissions.close();
     return { ...settled, admitted: true, admission: admissions.admission };

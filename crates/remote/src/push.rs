@@ -8,6 +8,7 @@ use storage::{Epoch, QueuedPush};
 use crate::{
     RemoteError, RemoteResult,
     codec::{Number, Object},
+    driver::outcome::{Answer, Verdict},
     fields::Fields,
     json::Json,
     sync::{SerializedArgs, Value},
@@ -821,26 +822,6 @@ impl RejectionCode {
     }
 }
 
-/// How the deployment answered one record (docs/spec/mutations/admission.yaml, Verdict). `Merge`,
-/// `Head` and `None` apply the mutation: merged as authored, its run's write sequenced under the
-/// deployment's writer, or its run writing no collaborative field. The rest settle nothing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Outcome {
-    Merge,
-    Head,
-    None,
-    Rejected(RejectionCode),
-    /// A counter the device acknowledged, whose receipt the deployment has retired.
-    Acked,
-    /// A counter past the next the deployment admits: the device sends again from
-    /// `ready_through + 1`.
-    OutOfOrder,
-    /// A record minting below its replica's clock: authored again from `clock`.
-    Clock,
-    /// docs/spec/mutations/admission.yaml, Unbound
-    Unbound,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SettledInsert {
     pub ordinal: usize,
@@ -892,7 +873,7 @@ pub(crate) struct Batched {
 /// One record's answer, decoded.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RecordAnswer {
-    pub outcome: Outcome,
+    pub outcome: Answer,
     pub ready_through: i64,
     pub clock: Option<u64>,
     /// The deployment's bounded explanation of a refusal. Diagnostic only: it is reported on the
@@ -992,7 +973,7 @@ impl RecordAnswer {
             Some(_) => return Err(wire.invalid("held", "array")),
         };
         let mut answer = Self {
-            outcome: Outcome::None,
+            outcome: Answer::Applied(Verdict::None),
             ready_through,
             clock,
             reason: None,
@@ -1010,14 +991,14 @@ impl RecordAnswer {
             answer.effects(effects)?;
         }
         answer.outcome = match (outcome.as_str(), error) {
-            ("merge", None) => Outcome::Merge,
-            ("head", None) => Outcome::Head,
-            ("none", None) => Outcome::None,
-            ("acked", None) => Outcome::Acked,
-            ("out-of-order", None) => Outcome::OutOfOrder,
-            ("unbound", None) => Outcome::Unbound,
-            ("clock", None) if answer.clock.is_some() => Outcome::Clock,
-            ("reclaimed", None) => Outcome::Rejected(RejectionCode::Reclaimed),
+            ("merge", None) => Answer::Applied(Verdict::Merge),
+            ("head", None) => Answer::Applied(Verdict::Head),
+            ("none", None) => Answer::Applied(Verdict::None),
+            ("acked", None) => Answer::Acked,
+            ("out-of-order", None) => Answer::OutOfOrder,
+            ("unbound", None) => Answer::Unbound,
+            ("clock", None) if answer.clock.is_some() => Answer::Clock,
+            ("reclaimed", None) => Answer::Refused(RejectionCode::Reclaimed),
             (outcome @ ("rejected" | "limitExceeded"), Some((code, reason, refusal, data))) => {
                 answer.reason = reason.map(|reason| reason.chars().take(PUSH_REASON_MAX).collect());
                 answer.refused(outcome, &code, refusal.as_deref(), data)?
@@ -1088,21 +1069,21 @@ impl RecordAnswer {
         code: &str,
         refusal: Option<&str>,
         data: Option<Value>,
-    ) -> RemoteResult<Outcome> {
+    ) -> RemoteResult<Answer> {
         Ok(match (outcome, code, refusal) {
             ("rejected", "EMBEDDED_REJECTED", None) => {
                 if let Some(refused) = data.as_ref().and_then(storage::Rejection::refused) {
                     // A receipt holds what the deployment's ledger holds; data past that bound is
                     // refused as the deployment refuses it, keeping no data.
                     self.reason = Some(refused);
-                    Outcome::Rejected(RejectionCode::Inadmissible(storage::Refusal::LimitExceeded))
+                    Answer::Refused(RejectionCode::Inadmissible(storage::Refusal::LimitExceeded))
                 } else {
                     self.data = data;
-                    Outcome::Rejected(RejectionCode::Rejected)
+                    Answer::Refused(RejectionCode::Rejected)
                 }
             }
             ("limitExceeded", "EMBEDDED_INADMISSIBLE", Some("limitExceeded")) if data.is_none() => {
-                Outcome::Rejected(RejectionCode::Inadmissible(storage::Refusal::LimitExceeded))
+                Answer::Refused(RejectionCode::Inadmissible(storage::Refusal::LimitExceeded))
             }
             _ => {
                 return Err(RemoteError::protocol(
@@ -1150,12 +1131,6 @@ impl RecordAnswer {
         })?
         .into();
         Ok(())
-    }
-
-    /// Whether the record's mutation applied, its plain writes with it.
-    #[must_use]
-    pub fn applied(&self) -> bool {
-        matches!(self.outcome, Outcome::Merge | Outcome::Head | Outcome::None)
     }
 }
 
