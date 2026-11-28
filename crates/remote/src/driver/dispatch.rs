@@ -1574,9 +1574,6 @@ fn unread(failed: &FunctionResult) -> bool {
     )
 }
 
-/// The verdicts of `envelope`'s held records its answer names, in the record's order: a refused
-/// record refuses each of its fields, a reclaimed or acked one alike (docs/spec/sync/reclaim.yaml,
-/// Reclaimed).
 /// docs/spec/sync/push.yaml, Stub: what a record alone past its call's argument bound goes as,
 /// `size` the call's arguments with it.
 fn past<'a>(
@@ -1593,6 +1590,9 @@ fn past<'a>(
     (past.entry().unwrap_or(went), entry)
 }
 
+/// The verdicts of `envelope`'s held records its answer names, in the record's order: a refused
+/// record refuses each of its fields, a reclaimed or acked one alike (docs/spec/sync/reclaim.yaml,
+/// Reclaimed).
 fn held_verdicts(
     envelope: &PushEnvelope,
     answer: &RecordAnswer,

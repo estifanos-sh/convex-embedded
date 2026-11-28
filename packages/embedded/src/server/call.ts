@@ -42,12 +42,11 @@ import { Runs } from "./runs";
 import { Settle } from "./settle";
 import { Transport } from "./transport";
 import type { Born, Collected, Delta, Snapshot, Tail } from "../../../../docs/spec/fields/log.yaml";
-import type { Verdicts } from "../../../../docs/spec/fields/merge.yaml";
 import type { Refused as Reclaimed } from "../../../../docs/spec/sync/reclaim.yaml";
 import type { Pushed } from "../../../../docs/spec/sync/reset.md";
 import type { Admitted, Held as HeldLaw, Run } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Carried, Stub, Untyped } from "../../../../docs/spec/sync/push.yaml";
-import type { Partitioned } from "../../../../docs/spec/mutations/admission.yaml";
+import type { Partitioned, Resend } from "../../../../docs/spec/mutations/admission.yaml";
 import type {
   Line,
   Replay,
@@ -270,10 +269,7 @@ export class Call {
       (this.#result.bytes + this.#result.largest > LIMITS.functionResultBytes || room < 1)
     )
       return "cut";
-    if (pushed.counter <= this.#through) {
-      await this.#refuse(pushed, Runs.limited("a record its replica already answered"));
-      return 0;
-    }
+    if (pushed.counter <= this.#through) return await this.#resent(at);
     const rows = this.#rows(pushed);
     this.#hold = Meter.max(this.#hold, rows);
     const reserve = Meter.plus(
@@ -680,6 +676,62 @@ export class Call {
     this.#answers.push(held);
   }
 
+  /** The record as its settle or its receipt's answer claims it, its arguments bound by the call
+   * when `lookup` says so. */
+  async #claimed(pushed: Entry, lookup = true) {
+    const { request } = this;
+    const raw = recordOf(pushed.args) ?? {};
+    const args = lookup ? await this.#lineages.bind(raw) : raw;
+    return {
+      writer: this.#writer,
+      ...(this.#identity === undefined ? {} : { identity: this.#identity }),
+      root: request.replicaRoot,
+      envelope: Envelopes.of(request.deployment, request.replicaId, this.contractId, {
+        ...pushed,
+        args,
+      }),
+      clock: pushed.clock,
+      minted: pushed.minted,
+      ...(pushed.chain === undefined ? {} : { chain: pushed.chain }),
+      ...Envelopes.stamped(pushed.held ?? []),
+      ...(request.low === undefined ? {} : { low: request.low }),
+      ...(request.from === undefined ? {} : { from: request.from }),
+      rows: pushed.fields.map(({ row }) => row),
+      acked: request.acked,
+      epoch: request.epoch,
+    };
+  }
+
+  /** {@link Resend}: the call's records from `at` its replica's admission row already answered,
+   * answered in one component call while the call's result has room for them: how many past `at`. */
+  async #resent(at: number): Promise<number> {
+    const resent: Entry[] = [];
+    for (const pushed of this.request.records.slice(at)) {
+      if (pushed.counter > this.#through) break;
+      resent.push(pushed);
+    }
+    const records = [];
+    for (const pushed of resent) records.push(await this.#claimed(pushed));
+    const answers = await this.#guarded.runMutation(this.installation.component.fields.resent, {
+      records,
+      admission: this.#admission,
+    });
+    let answered = 0;
+    for (const told of answers) {
+      if (answered > 0 && this.#result.bytes + this.#result.largest > LIMITS.functionResultBytes) {
+        this.#cut = true;
+        break;
+      }
+      this.#answer({ ...told, rows: [] });
+      answered += 1;
+      if (Outcome.cuts(told.outcome, "pushed")) {
+        this.#reclaimed = Math.max(this.#reclaimed ?? told.readyThrough, told.readyThrough);
+        break;
+      }
+    }
+    return answered - 1;
+  }
+
   async #refuse(
     pushed: Entry,
     error: Refused,
@@ -687,29 +739,11 @@ export class Call {
     lookup = true,
     held?: readonly HeldAnswer[],
   ): Promise<void> {
-    const { request } = this;
-    const raw = recordOf(pushed.args) ?? {};
-    const args = lookup ? await this.#lineages.bind(raw) : raw;
     const { admitted, admission, ...refused } = await this.#guarded.runMutation(
       this.installation.component.fields.refuse,
       {
-        writer: this.#writer,
-        ...(this.#identity === undefined ? {} : { identity: this.#identity }),
-        root: request.replicaRoot,
-        envelope: Envelopes.of(request.deployment, request.replicaId, this.contractId, {
-          ...pushed,
-          args,
-        }),
-        clock: pushed.clock,
-        minted: pushed.minted,
-        ...(pushed.chain === undefined ? {} : { chain: pushed.chain }),
-        ...Envelopes.stamped(pushed.held ?? []),
-        ...(request.low === undefined ? {} : { low: request.low }),
-        ...(request.from === undefined ? {} : { from: request.from }),
-        rows: pushed.fields.map(({ row }) => row),
-        acked: request.acked,
+        ...(await this.#claimed(pushed, lookup)),
         error,
-        epoch: request.epoch,
         gone,
         ...(held === undefined ? {} : { held: [...held] }),
         admission: this.#admission,
@@ -779,9 +813,10 @@ export class Call {
     for (const { field, kind } of started) this.#born.set(field, kind);
     if ([...named, ...started.map(({ field }) => field)].some((field) => this.#born.has(field)))
       this.#folds = Meter.plus(this.#folds, rows);
-    const verdicts = Call.#verdicts(held ?? []);
     const digested = { ...replied, rows: this.#digested(pushed, replied) };
-    this.#answer(verdicts.length === 0 ? digested : { ...digested, held: verdicts });
+    this.#answer(
+      held === undefined || held.length === 0 ? digested : { ...digested, held: [...held] },
+    );
   }
 
   /**
@@ -821,13 +856,6 @@ export class Call {
     this.#opened.count += replayed.contexts;
     this.#costliest = Math.max(this.#costliest, this.#opened.count - began);
     this.#learned(replayed);
-  }
-
-  /** {@link Verdicts}: the held verdicts up to the last one not applied, for a device reads an
-   * absent one as applied. */
-  static #verdicts(this: void, held: readonly HeldAnswer[]): HeldAnswer[] {
-    const last = held.findLastIndex(({ verdict }) => verdict !== "applied");
-    return held.slice(0, last + 1);
   }
 
   /** {@link Born} */

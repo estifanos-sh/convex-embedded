@@ -20,6 +20,7 @@ import type {
 import { Ancestry } from "./ancestry";
 import { Bytes } from "./bytes";
 import { Claim, type Envelope } from "./claim";
+import { Receipts } from "./receipts";
 import type { Admissions } from "./admissions";
 import { type Admit, type Admitted as Decided, Outcome } from "../outcome";
 import { hostedError } from "../../lib/error";
@@ -64,7 +65,6 @@ export interface Claimed {
 }
 
 /** {@link Retired} */
-const RETIRED = 2;
 const RETIRE = Reference.encode<typeof internal.steps.retire>("steps:retire");
 
 /** {@link AdmissionLaw}, {@link WriterLaw} */
@@ -170,26 +170,14 @@ export class Replicas {
       previous = counter;
     }
     const readyThrough = row?.readyThrough ?? -1;
-    const receipts = new Map(
-      (
-        await Promise.all(
-          asked.records
-            .filter(({ counter }) => counter <= readyThrough)
-            .map(({ counter }) =>
-              db
-                .query("receipts")
-                .withIndex("by_writer_and_counter", (q) =>
-                  q.eq("writer", writer.hex).eq("counter", counter),
-                )
-                .first(),
-            ),
-        )
-      ).flatMap((receipt) => (receipt === null ? [] : [[receipt.counter, receipt] as const])),
-    );
+    const receipts = new Receipts(db, writer.hex);
+    const found: (Receipt | null)[] = [];
+    for (const { counter } of asked.records)
+      found.push(counter <= readyThrough ? await receipts.find(counter, row?.acked) : null);
     return {
       bound: true,
-      answers: asked.records.map(({ counter, seed }): Answered => {
-        const receipt = receipts.get(counter);
+      answers: asked.records.map(({ counter, seed }, at): Answered => {
+        const receipt = found[at];
         const admit = Replicas.#admit(
           counter,
           readyThrough,
@@ -266,20 +254,6 @@ export class Replicas {
     throw hostedError("EMBEDDED_INVARIANT", "A record its admission answers was admitted to run.");
   }
 
-  /** {@link Retired} */
-  static async retire(
-    this: void,
-    db: MutationCtx["db"],
-    writer: string,
-    acked: number,
-  ): Promise<void> {
-    for (const done of await db
-      .query("receipts")
-      .withIndex("by_writer_and_counter", (q) => q.eq("writer", writer).lte("counter", acked))
-      .take(RETIRED))
-      await db.delete(done._id);
-  }
-
   /** {@link Admitted} */
   static unadmitted(
     this: void,
@@ -290,28 +264,6 @@ export class Replicas {
       message: "a record its replica's admission row answers is not run",
       unadmitted: counter,
     });
-  }
-
-  /** Keeps each record's held verdicts on the receipt its settle wrote in this transaction, so a
-   * resend is answered them ({@link Resend}). */
-  static async hold(
-    this: void,
-    db: MutationCtx["db"],
-    writer: string,
-    verdicts: readonly { counter: number; held: readonly HeldAnswer[] }[],
-  ): Promise<void> {
-    for (const { counter, held } of verdicts) {
-      const receipt = await db
-        .query("receipts")
-        .withIndex("by_writer_and_counter", (q) => q.eq("writer", writer).eq("counter", counter))
-        .unique();
-      if (receipt === null)
-        throw new ConvexError({
-          code: "EMBEDDED_INVARIANT",
-          message: "a held record's verdict names no receipt",
-        });
-      await db.patch("receipts", receipt._id, { held: [...held] });
-    }
   }
 
   /**
@@ -343,12 +295,7 @@ export class Replicas {
     const receipt =
       row === null || counter > row.readyThrough
         ? null
-        : await db
-            .query("receipts")
-            .withIndex("by_writer_and_counter", (q) =>
-              q.eq("writer", row.writer).eq("counter", counter),
-            )
-            .unique();
+        : await owner.receipts(row.writer).find(counter, row.acked);
     return new Replicas(db, ctx.scheduler, row, writer, claimed, receipt, owner);
   }
 
@@ -447,18 +394,19 @@ export class Replicas {
       await new Ancestry(this.db).file(root, this.writer, identity, this.claimed);
     } else this.#settled = this.owner.owe(this.row, held);
     if (retires) await this.scheduler.runAfter(0, RETIRE, { writer: hex, acked });
-    await this.db.insert("receipts", { writer: hex, ...kept });
+    await this.owner.receipts(hex).file(kept);
     return Replicas.#receipted(kept, counter);
   }
 
   /**
    * `receipt`, or, when the data its rejection carries would take it past Convex's document
    * bounds, a `limitExceeded` refusal with Convex's text and no data ({@link Oversized}), so
-   * its insert never fails the push untyped. The receipt is measured as Convex stores it, with the
-   * longest `_id` a row takes, so the settle reads no other receipt to learn its table's.
+   * its insert never fails the push untyped. The receipt is measured as Convex stores it alone in a
+   * receipt document, with the longest `_id` a row takes, so the settle reads no other receipt to
+   * learn its table's.
    */
   static #bounded(this: void, hex: string, receipt: Receipt): Receipt {
-    const { bytes, nesting } = Value.measure({ writer: hex, ...receipt });
+    const { bytes, nesting } = Value.measure(Receipts.alone(hex, receipt));
     const crossed =
       Value.nested(nesting) ?? DocumentSize.refusal(bytes + DocumentSize.id(LIMITS.longestId));
     if (crossed === undefined) return receipt;

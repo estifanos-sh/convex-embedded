@@ -3,7 +3,7 @@ import { v } from "convex/values";
 import { Pass } from "./pass";
 import { Reset } from "./reset";
 import { Collect } from "./sequenced/collect";
-import { Replicas } from "./sequenced/replicas";
+import { Receipts } from "./sequenced/receipts";
 import { Stamp } from "./stamp";
 import { internalMutation } from "./server";
 import type { Retired } from "../../../../docs/spec/mutations/admission.yaml";
@@ -46,7 +46,7 @@ export const retire = internalMutation({
     return v.null();
   },
   handler: async (ctx, { writer, acked }) => {
-    await Replicas.retire(ctx.db, writer, acked);
+    await Receipts.retire(ctx.db, writer, acked);
     return null;
   },
 });

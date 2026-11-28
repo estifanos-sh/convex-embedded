@@ -26,7 +26,7 @@ import { pairValidator, versionValidator } from "./chunked/version";
 import { heldAnswerValidator } from "./sequenced/answers";
 import { Ancestry } from "./sequenced/ancestry";
 import { Capabilities } from "./sequenced/capabilities";
-import { Replicas } from "./sequenced/replicas";
+import { Receipts } from "./sequenced/receipts";
 import { Stamp } from "./stamp";
 import type { Holding, Isolated } from "../../../../docs/spec/fields/log.yaml";
 import type { Front } from "../../../../docs/spec/fields/conflicts.yaml";
@@ -243,7 +243,8 @@ export const log = mutation({
       forget: v.array(v.id("chunkMarkers")),
       deployed: v.optional(v.number()),
       trusted: v.optional(v.object({ logged: v.union(v.null(), v.number()), stamp: v.string() })),
-      /** Each record's held verdicts, kept on its receipt so a resend is answered them. */
+      /** Each record's held verdicts where one is not applied, kept on its receipt so a resend is
+       * answered them. */
       verdicts: v.optional(
         v.array(v.object({ counter: v.number(), held: v.array(heldAnswerValidator()) })),
       ),
@@ -253,7 +254,7 @@ export const log = mutation({
     return v.array(v.id("chunkRows"));
   },
   handler: async (ctx, { verdicts, ...args }) => {
-    await Replicas.hold(ctx.db, args.writer, verdicts ?? []);
+    await new Receipts(ctx.db, args.writer).hold(verdicts ?? []);
     const stamp = args.trusted === undefined ? undefined : await new Stamp(ctx.db).version();
     return await new Log(new ConvexStore(ctx)).write(args, stamp);
   },

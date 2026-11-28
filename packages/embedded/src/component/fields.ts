@@ -51,6 +51,7 @@ import { Spent } from "./spent";
 import { Log } from "./sequenced/log";
 import { Render } from "./sequenced/render";
 import { Admissions } from "./sequenced/admissions";
+import { Receipts } from "./sequenced/receipts";
 import { Replicas } from "./sequenced/replicas";
 import { Secret } from "./sequenced/secret";
 import { Showing } from "./sequenced/showing";
@@ -94,7 +95,7 @@ import type { Capability } from "../../../../docs/spec/fields/disclosure.yaml";
 import type { Tail as TailLaw } from "../../../../docs/spec/fields/feeds.yaml";
 import type { Carried, Unhosted } from "../../../../docs/spec/fields/lineage.yaml";
 import type { Admitted, Calls, Held, Runs } from "../../../../docs/spec/mutations/replay.yaml";
-import type { Admission, Asked } from "../../../../docs/spec/mutations/admission.yaml";
+import type { Admission, Asked, Resend } from "../../../../docs/spec/mutations/admission.yaml";
 import type { Replay, Room } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 
 const NOTHING = hashValue(Domain.PLAIN, null);
@@ -719,24 +720,28 @@ export const admit = mutation({
   handler: async (ctx, args) => await Replicas.admit(ctx, args),
 });
 
+const claimedValidator = () => ({
+  writer: v.bytes(),
+  identity: v.optional(v.string()),
+  root: v.string(),
+  envelope: envelopeValidator(),
+  clock: v.number(),
+  minted: v.number(),
+  chain: v.optional(v.bytes()),
+  stamp: v.optional(v.number()),
+  low: v.optional(v.number()),
+  from: v.optional(v.number()),
+  rows: v.array(v.bytes()),
+  acked: v.number(),
+  epoch: epochValidator(),
+});
+
 /** {@link Admitted}, {@link Collected}, {@link Room} */
 export const refuse = mutation({
   get args() {
     return {
-      writer: v.bytes(),
-      identity: v.optional(v.string()),
-      root: v.string(),
-      envelope: envelopeValidator(),
-      clock: v.number(),
-      minted: v.number(),
-      chain: v.optional(v.bytes()),
-      stamp: v.optional(v.number()),
-      low: v.optional(v.number()),
-      from: v.optional(v.number()),
-      rows: v.array(v.bytes()),
-      acked: v.number(),
+      ...claimedValidator(),
       error: errorValidator(),
-      epoch: epochValidator(),
       gone: v.array(droppedValidator()),
       held: v.optional(v.array(heldAnswerValidator())),
       admission: admissionValidator(),
@@ -755,6 +760,29 @@ export const refuse = mutation({
     const settled = await replicas.settle(outcome, undefined, args.error, [], held);
     await admissions.close();
     return { ...settled, admitted: true, admission: admissions.admission };
+  },
+});
+
+/** {@link Resend}: a push call's records its replica's admission row already answered, each
+ * answered from its receipt in one call, so a receipt document is read once however many of its
+ * records went again. */
+export const resent = mutation({
+  get args() {
+    return { records: v.array(v.object(claimedValidator())), admission: admissionValidator() };
+  },
+  get returns() {
+    return v.array(answerValidator());
+  },
+  handler: async (ctx, { records, admission }) => {
+    const admissions = new Admissions(ctx, admission);
+    const answers: Infer<ReturnType<typeof answerValidator>>[] = [];
+    for (const record of records) {
+      const answered = (await admissions.next(record)).answer();
+      if (answered === undefined)
+        throw hostedError("EMBEDDED_INVARIANT", "a resent record its admission row admits to run");
+      answers.push(answered);
+    }
+    return answers;
   },
 });
 
@@ -1304,16 +1332,7 @@ export const flip = mutation({
       ...(await Log.spelled(ctx.db, field, new Row(writer, counter, stamp, frontier, []))),
       refused: true,
     });
-    const receipt = await ctx.db
-      .query("receipts")
-      .withIndex("by_writer_and_counter", (q) =>
-        q.eq("writer", writer.hex).eq("counter", counter - 1),
-      )
-      .unique();
-    if (receipt !== null)
-      await ctx.db.patch("receipts", receipt._id, {
-        fields: [...(receipt.fields ?? []), { field }],
-      });
+    await new Receipts(ctx.db, writer.hex).refuse(counter - 1, field);
     return true;
   },
 });

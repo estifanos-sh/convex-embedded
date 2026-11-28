@@ -82,8 +82,14 @@ Resend:
     answered (outcome, inserted rows, scheduled functions, upload URLs, revisions, a refusal's
     error), and its handler does not run again; one resent with another claim is answered
     `reclaimed` (`EMBEDDED_REPLAY_RECLAIMED`), and one at or below the acknowledged counter `acked`,
-    which retired its receipt, `acked`.
-  from: [Claim, principles.NoLoss]
+    which retired its receipt, `acked`. A component call that settles records keeps their receipts
+    in one document of their writer, each at its counter's place from the first through the last,
+    and starts another only where the next would carry one past Convex's document bounds, so a call
+    writes one receipt document however many records it settles; a counter's receipt is the one at
+    its place in the first such document whose last counter is at or past it. A receipt keeps a
+    record's held verdicts only up to the last that is not applied, as its answer names them
+    (fields/merge.yaml, Verdicts), so the call writes them on it only where one was replaced.
+  from: [Claim, principles.NoLoss, principles.Cost]
 
 Asked:
   rule: >-
@@ -101,7 +107,8 @@ Asked:
     `EMBEDDED_INVARIANT` (Lowered and Close rewrite only records standing on rows a session placed,
     which custody never hands), so the record the carrier pushed is the one its author holds. A
     list out of counter order, or naming a counter twice, is refused `EMBEDDED_INVALID_ARGUMENT`;
-    each counter's receipt is read by its key, and the answers stop at the push's result bound,
+    each counter's receipt is read as Resend finds it, one read a document, and the answers stop
+    at the push's result bound,
     the records after them going again in the next call.
   from: [Resend, Bound, Carried, principles.Cost]
 
@@ -109,9 +116,9 @@ Retired:
   rule: >-
     A push whose acknowledgement passes the one its replica's admission row holds records it there
     as a record settles, in the settle's own component call, and schedules a job that retires at
-    most two receipts it passed, so a replica's backlog drains in a bounded transaction each, faster
-    than a push adds one, no push reads a receipt it retires, and a retired counter answers `acked`
-    before and after alike; a carried batch names no `acked` and retires none, so the receipts it
+    most two receipt documents it passed whole, so a replica's backlog drains in a bounded
+    transaction each, faster than a push adds one, no push reads a receipt it retires, and a counter
+    at or below `acked` answers `acked` before and after alike, its document retired or not; a carried batch names no `acked` and retires none, so the receipts it
     filed wait for its author's own `acked`. `replicas:retire` is one fact: a retired row of the
     replica's writer and of the key its directory row named, which replaces that row, so neither the
     replica nor that key lists again, under any replica, and no member wants its device again

@@ -1,6 +1,7 @@
 import type { Id, MutationCtx } from "../server";
 import type { Admission } from "./answers";
 import { Capabilities } from "./capabilities";
+import { Receipts } from "./receipts";
 import { type Claimed, Replicas } from "./replicas";
 import { Secret } from "./secret";
 import type { Admission as AdmissionLaw } from "../../../../../docs/spec/mutations/admission.yaml";
@@ -14,6 +15,7 @@ export class Admissions {
   #from = 0;
   #owed: { readonly id: Id<"admissions">; readonly held: Partial<Row> } | undefined;
   #capabilities: Promise<Capabilities> | undefined;
+  #receipts: Receipts | undefined;
 
   /** `held`: the admission row as the push call holds it before this component call's records. */
   constructor(
@@ -44,6 +46,12 @@ export class Admissions {
     return this.#capabilities;
   }
 
+  /** The call's receipts of `writer`'s records, written at its close ({@link Receipts}). */
+  receipts(writer: string): Receipts {
+    this.#receipts ??= new Receipts(this.ctx.db, writer);
+    return this.#receipts;
+  }
+
   owe(row: Row, held: Partial<Row>): Row {
     this.#owed = { id: row._id, held: { ...this.#owed?.held, ...held } };
     return { ...row, ...held };
@@ -53,5 +61,6 @@ export class Admissions {
     const owed = this.#owed;
     this.#owed = undefined;
     if (owed !== undefined) await this.ctx.db.patch("admissions", owed.id, owed.held);
+    await this.#receipts?.close();
   }
 }

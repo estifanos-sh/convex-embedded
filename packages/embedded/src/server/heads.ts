@@ -36,7 +36,7 @@ import type {
   Prepared as Carried,
   Unlanded,
 } from "../../../../docs/spec/fields/log.yaml";
-import type { Turn } from "../../../../docs/spec/fields/merge.yaml";
+import type { Turn, Verdicts } from "../../../../docs/spec/fields/merge.yaml";
 import type { Commands } from "../../../../docs/spec/fields/kinds.yaml";
 
 type Ctx = GenericMutationCtx<GenericDataModel>;
@@ -400,7 +400,9 @@ export class Heads {
 
   /** The record ran and left `written` of each held field it names where that is not the record's
    * `expected`: applied, or replaced and the call goes on ({@link Turn}). A correction whose chunks no snapshot at `S`'s control version answered
-   * rolls the call back whole, for the device to send it again reading every chunk. */
+   * rolls the call back whole, for the device to send it again reading every chunk. Answers the
+   * verdicts up to the last one not applied ({@link Verdicts}), which the call's log keeps on the
+   * record's receipt. */
   async judge(record: Pushed, written: (place: Place) => Wrote | undefined): Promise<HeldAnswer[]> {
     const answers: HeldAnswer[] = [];
     for (const held of record.held ?? []) {
@@ -445,8 +447,10 @@ export class Heads {
         correction: stored(Addressed.encode(correction, writerTie(this.call.writer))),
       });
     }
-    if (answers.length > 0) this.#verdicts.push({ counter: record.counter, held: answers });
-    return answers;
+    const last = answers.findLastIndex(({ verdict }) => verdict !== "applied");
+    const verdicts = answers.slice(0, last + 1);
+    if (verdicts.length > 0) this.#verdicts.push({ counter: record.counter, held: verdicts });
+    return verdicts;
   }
 
   /** The call's rows, one a field it logged, each with its settle's wake; and the markers its

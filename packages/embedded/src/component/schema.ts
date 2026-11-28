@@ -216,12 +216,15 @@ export default defineSchema({
     low: v.optional(v.number()),
   }).index("by_writer", ["writer"]),
   /**
-   * A writer's receipt its device has not acknowledged, one a record in flight.
+   * A writer's receipts its device has not acknowledged, one document a component call that
+   * settled records, holding each of its counters `from` through `through` in order ({@link Resend}).
    */
-  receipts: defineTable({ writer: v.string(), ...receiptValidator().fields }).index(
-    "by_writer_and_counter",
-    ["writer", "counter"],
-  ),
+  receipts: defineTable({
+    writer: v.string(),
+    from: v.number(),
+    through: v.number(),
+    entries: v.array(receiptValidator()),
+  }).index("by_writer_and_through", ["writer", "through"]),
   /** The component's secret (`Secret`). */
   keys: defineTable({ secret: v.bytes() }),
 
