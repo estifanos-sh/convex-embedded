@@ -1512,7 +1512,7 @@ fn minted(text: &str) -> Option<value::RowId<'_>> {
 }
 
 /// The row an id this device minted names, at any position in a push, in the table it names.
-fn named<'a>(store: &EmbeddedStore, text: &'a str) -> RemoteResult<Option<Filing<'a>>> {
+pub(super) fn named<'a>(store: &EmbeddedStore, text: &'a str) -> RemoteResult<Option<Filing<'a>>> {
     let Some(id) = minted(text) else {
         return Ok(None);
     };

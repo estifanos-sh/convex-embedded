@@ -69,6 +69,37 @@
         "body": "a collaborative value naming jd73a8gcb4as593wts72eee7n58hfg5g, left out"
       }
     },
-    { "table": "notes", "rowId": "jd73a8gcb4as593wts72eee7n58hfg5h", "merge": [] }
+    { "table": "notes", "rowId": "jd73a8gcb4as593wts72eee7n58hfg5h", "merge": [] },
+    {
+      "table": "notes",
+      "rowId": "jd73a8gcb4as593wts72eee7n58hfg5k",
+      "minted": "notes|0123456789abcdef0123456789abcdef0002",
+      "merge": [],
+      "image": {
+        "title": "a later record's insert",
+        "parent": "notes|0123456789abcdef0123456789abcdef0001"
+      },
+      "row": {
+        "_id": "jd73a8gcb4as593wts72eee7n58hfg5k",
+        "_creationTime": 1793648729081.75,
+        "title": "a later record's insert",
+        "parent": "jd73a8gcb4as593wts72eee7n58hfg5j"
+      }
+    },
+    {
+      "table": "notes",
+      "rowId": "jd73a8gcb4as593wts72eee7n58hfg5m",
+      "merge": [],
+      "image": {
+        "title": "a later record's patch",
+        "siblings": ["notes|0123456789abcdef0123456789abcdef0000"]
+      },
+      "row": {
+        "_id": "jd73a8gcb4as593wts72eee7n58hfg5m",
+        "_creationTime": 1793648729082,
+        "title": "a later record's patch",
+        "siblings": ["jd73a8gcb4as593wts72eee7n58hfg5g"]
+      }
+    }
   ]
 }

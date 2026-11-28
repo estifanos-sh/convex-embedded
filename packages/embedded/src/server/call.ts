@@ -10,6 +10,7 @@ import type { Refused } from "../component/sequenced/answers";
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY, type WireContractId } from "../contract/wire";
 import { Hex } from "../lib/digest";
 import { hostedError, replicaRefused } from "../lib/error";
+import { Digests } from "./digests";
 import { Limit, type Usage } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
 import { record as recordOf } from "../lib/record";
@@ -104,6 +105,8 @@ export class Call {
   readonly #tails = new Map<string, Handed>();
   readonly #woken = new Map<string, string>();
   readonly #born = new Map<string, unknown>();
+  /** {@link Answered}: each row this call's records inserted, by table and hosted id, to the id its device minted. */
+  readonly #minted = new Map<string, string>();
   readonly #carried = new Map<number, NonNullable<Ran["refused"]>>();
   readonly #unnamed = new Set<string>();
   #identity: string | undefined;
@@ -793,7 +796,36 @@ export class Call {
     if ([...named, ...started.map(({ field }) => field)].some((field) => this.#born.has(field)))
       this.#folds = Meter.plus(this.#folds, rows);
     const verdicts = Call.#verdicts(held ?? []);
-    this.#answer(verdicts.length === 0 ? replied : { ...replied, held: verdicts });
+    const digested = { ...replied, rows: this.#digested(pushed, replied) };
+    this.#answer(verdicts.length === 0 ? digested : { ...digested, held: verdicts });
+  }
+
+  /**
+   * {@link Answered}: `answered`'s rows that came back whole, named again by the id their device
+   * minted for each row this call's records inserted so far, as its images hold it until its
+   * answer binds it.
+   */
+  #digested(pushed: Entry, answered: Pick<RecordAnswer, "rows" | "effects">): RecordAnswer["rows"] {
+    const inserts = answered.effects?.inserts ?? [];
+    const taken = new Set<string>();
+    for (const { ordinal, table, id } of inserts) {
+      const localId = pushed.inserts.find((insert) => insert.ordinal === ordinal)?.localId;
+      if (localId === undefined) continue;
+      taken.add(`${table}\u0000${id}`);
+      this.#minted.set(`${table}\u0000${id}`, localId);
+    }
+    if (this.#minted.size === 0) return answered.rows;
+    const digests = new Digests(pushed.rows, this.#minted);
+    return answered.rows.map((change) => {
+      if ("at" in change) return change;
+      return digests.change(
+        this.installation,
+        change.table,
+        change.rowId,
+        change.fields ?? null,
+        taken.has(`${change.table}\u0000${change.rowId}`),
+      );
+    });
   }
 
   #learned({ unmetered: snapshot, named: known, numbers }: Replayed): void {

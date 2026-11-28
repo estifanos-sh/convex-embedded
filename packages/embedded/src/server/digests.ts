@@ -14,11 +14,11 @@ export type Change = Infer<ReturnType<typeof changeValidator>>;
 
 /**
  * {@link Answered}: the digest a record's device sent of each row it wrote, by its place, and the
- * id the device named each row the run inserted by.
+ * id the device named each row its call's records inserted so far by.
  */
 export class Digests {
   readonly #at = new Map<string, number>();
-  /** The id the device minted for each row the run inserted, by its hosted id. */
+  /** The id the device minted for each row the call's records inserted so far, by its hosted id. */
   readonly #named = new Map<string, string>();
 
   constructor(
@@ -33,7 +33,7 @@ export class Digests {
 
   /**
    * The plain hash and digest of row `rowId` of `table` as its device names it, `null` once
-   * deleted: by the id the device minted where the record inserts it, and over each such id inside
+   * deleted: by the id the device minted where the call inserted it, and over each such id inside
    * it as the device minted it, `merged`'s fields left out.
    */
   digest(
@@ -51,7 +51,7 @@ export class Digests {
   }
 
   /**
-   * `value` with each string and field name that is the hosted id of a row the run inserted
+   * `value` with each string and field name that is the hosted id of a row the call inserted
    * spelled as the id its device minted, as the device's image holds it until its answer binds it.
    */
   #local(value: unknown): unknown {

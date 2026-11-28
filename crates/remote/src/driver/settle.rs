@@ -3,9 +3,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use storage::{AuthoritativeRow, EmbeddedStore};
+use storage::{AuthoritativeRow, EmbeddedStore, Filing};
 
-use super::{dispatch::hosted_id_of, session::Session};
+use super::{
+    dispatch::{hosted_id_of, named},
+    session::Session,
+};
 use crate::{
     RemoteError, RemoteMutationCause, RemoteMutationOutcome, RemoteMutationSettlement,
     RemoteResult, RemoteTick,
@@ -193,9 +196,12 @@ fn authoritative_projections(
         return Ok(projections);
     }
     let rows = Rows::new(store, queued, answer)?;
+    let minted = Minted {
+        store,
+        own: &rows.minted,
+    };
     for change in &answer.authoritative {
-        let (table, server_id, row, plain_hash) =
-            answered(store, queued, answer, change, &rows.minted)?;
+        let (table, server_id, row, plain_hash) = answered(store, queued, answer, change, &minted)?;
         let Some(local_id) = rows.local_id(store, queued, &table, &server_id)? else {
             continue;
         };
@@ -231,7 +237,7 @@ fn answered(
     queued: &PushEnvelope,
     answer: &RecordAnswer,
     change: &AuthoritativeChange,
-    minted: &BTreeMap<&str, &str>,
+    minted: &Minted<'_>,
 ) -> RemoteResult<(String, String, Option<value::Shared>, String)> {
     match change {
         AuthoritativeChange::Whole {
@@ -285,7 +291,7 @@ fn answered(
                 None => None,
                 Some(Value::Object(held)) => {
                     let mut row = held.clone();
-                    if !minted.is_empty() && bound(&mut row, minted) {
+                    if bound(&mut row, minted)? {
                         plain = Some(AuthoritativeRow::plain(Some(&row), &[]));
                     }
                     row.insert(
@@ -315,15 +321,32 @@ fn answered(
     }
 }
 
-/// docs/spec/sync/push.yaml, Answered: each string and field name of `row` that `minted` names,
-/// an id the record minted, as the hosted id its insert took; whether `minted` named any.
-fn bound(row: &mut value::Object, minted: &BTreeMap<&str, &str>) -> bool {
+/// The hosted id an id this device minted names, for the ids an answered row binds: a row the
+/// record inserted takes the id its answer names (`own`), one an earlier record of the push
+/// inserted the id that record's settlement filed, which the store holds by now.
+struct Minted<'a> {
+    store: &'a EmbeddedStore,
+    own: &'a BTreeMap<&'a str, &'a str>,
+}
+
+impl Minted<'_> {
+    fn hosted(&self, text: &str) -> RemoteResult<Option<String>> {
+        if let Some(hosted) = self.own.get(text) {
+            return Ok(Some((*hosted).to_owned()));
+        }
+        Ok(named(self.store, text)?.and_then(Filing::hosted))
+    }
+}
+
+/// docs/spec/sync/push.yaml, Answered: each string and field name of `row` that is an id this
+/// device minted for a row whose insert an answer bound, as the hosted id it took; whether any was.
+fn bound(row: &mut value::Object, minted: &Minted<'_>) -> RemoteResult<bool> {
     let mut renamed = Vec::new();
     let mut any = false;
     for (name, field) in row.iter_mut() {
-        any |= bound_value(field, minted);
-        if let Some(hosted) = minted.get(name) {
-            renamed.push((name.to_owned(), (*hosted).to_owned()));
+        any |= bound_value(field, minted)?;
+        if let Some(hosted) = minted.hosted(name)? {
+            renamed.push((name.to_owned(), hosted));
         }
     }
     for (from, to) in renamed {
@@ -332,24 +355,28 @@ fn bound(row: &mut value::Object, minted: &BTreeMap<&str, &str>) -> bool {
             any = true;
         }
     }
-    any
+    Ok(any)
 }
 
-fn bound_value(value: &mut Value, minted: &BTreeMap<&str, &str>) -> bool {
-    match value {
-        Value::String(text) => match minted.get(text.as_str()) {
+fn bound_value(value: &mut Value, minted: &Minted<'_>) -> RemoteResult<bool> {
+    Ok(match value {
+        Value::String(text) => match minted.hosted(text)? {
             Some(hosted) => {
-                (*hosted).clone_into(text);
+                *text = hosted;
                 true
             }
             None => false,
         },
-        Value::Array(items) => items
-            .iter_mut()
-            .fold(false, |any, item| bound_value(item, minted) | any),
-        Value::Object(fields) => bound(fields, minted),
+        Value::Array(items) => {
+            let mut any = false;
+            for item in items {
+                any |= bound_value(item, minted)?;
+            }
+            any
+        }
+        Value::Object(fields) => bound(fields, minted)?,
         _ => false,
-    }
+    })
 }
 
 /// The rows a push names by hosted id, looked up once for every authoritative row it answers:

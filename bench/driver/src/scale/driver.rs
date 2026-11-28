@@ -527,17 +527,45 @@ const ROW_BYTES: usize = 16 << 10;
 /// Queues `n` pushed mutations, each with arguments of `args` bytes and inserting its own row,
 /// its merge field written and a plain field of `row` bytes.
 fn queued(store: &EmbeddedStore, n: usize, args: usize, row: usize) -> Result<(), String> {
-    referring(store, n, args, row, false)
+    referring(store, n, args, row, Refer::Alone)
 }
 
-/// `n` queued records as [`queued`] makes them; each, when `refers`, also inserting a second row
-/// whose `parent` names the first by the id the record minted for it.
+/// How a queued record's rows name a row the push inserted by the id its device minted.
+#[derive(Clone, Copy, PartialEq)]
+enum Refer {
+    Alone,
+    /// Each record also inserts a second row whose `parent` names the first.
+    Same,
+    /// Records alternate: an even one inserts a row, the odd one after it inserts a row whose
+    /// `parent` names it, its record unanswered when the odd one is sent.
+    Earlier,
+}
+
+impl Refer {
+    /// The records of `records` whose answer names a minted id.
+    fn referring(self, records: usize) -> usize {
+        match self {
+            Self::Alone => 0,
+            Self::Same => records,
+            Self::Earlier => records / 2,
+        }
+    }
+}
+
+/// The hosted id an answer gives the row record `at` inserts as its first.
+fn inserted(refers: Refer, at: usize) -> String {
+    match refers {
+        Refer::Alone | Refer::Same | Refer::Earlier => crate::fixture::convex_id(at),
+    }
+}
+
+/// `n` queued records as [`queued`] makes them, each as `refers` says.
 fn referring(
     store: &EmbeddedStore,
     n: usize,
     args: usize,
     row: usize,
-    refers: bool,
+    refers: Refer,
 ) -> Result<(), String> {
     (|| {
         prepare(store, &schema())?;
@@ -562,30 +590,45 @@ fn referring(
                     declared: Vec::new(),
                 }),
             })?;
+            let table = "notes";
             let mut fields = Object::new();
             fields.insert("body", Value::String("b".to_owned()));
             fields.insert("plain", Value::String("p".repeat(row)));
-            let parent = crate::fixture::minted("notes", if refers { 2 * at } else { at });
-            store.run().write(
-                &RunWrite::Insert {
-                    table: "notes".to_owned(),
-                    id: parent.clone(),
-                    root: true,
-                },
-                room,
-                &Value::Object(fields.clone()).encode(),
-            )?;
-            if refers {
-                fields.insert("parent", Value::String(parent));
-                store.run().write(
-                    &RunWrite::Insert {
-                        table: "notes".to_owned(),
-                        id: crate::fixture::minted("notes", 2 * at + 1),
-                        root: true,
-                    },
-                    room,
-                    &Value::Object(fields).encode(),
-                )?;
+            let insert = |id: String| RunWrite::Insert {
+                table: table.to_owned(),
+                id,
+                root: true,
+            };
+            let first = if refers == Refer::Same { 2 * at } else { at };
+            let parent = crate::fixture::minted(table, first);
+            match refers {
+                Refer::Same => {
+                    store.run().write(
+                        &insert(parent.clone()),
+                        room,
+                        &Value::Object(fields.clone()).encode(),
+                    )?;
+                    fields.insert("parent", Value::String(parent));
+                    store.run().write(
+                        &insert(crate::fixture::minted(table, 2 * at + 1)),
+                        room,
+                        &Value::Object(fields).encode(),
+                    )?;
+                }
+                Refer::Earlier if at % 2 == 1 => {
+                    fields.insert(
+                        "parent",
+                        Value::String(crate::fixture::minted(table, at - 1)),
+                    );
+                    store
+                        .run()
+                        .write(&insert(parent), room, &Value::Object(fields).encode())?;
+                }
+                Refer::Alone | Refer::Earlier => {
+                    store
+                        .run()
+                        .write(&insert(parent), room, &Value::Object(fields).encode())?;
+                }
             }
             store.run().finish(RunFinish::Returned {
                 result: None,
@@ -653,65 +696,100 @@ struct Wired {
     whole: usize,
     settled: usize,
     bound: usize,
+    /// The engine operations the answer's frame took.
+    operations: u64,
 }
 
 /// The answer of each record `counters` names: each row the device's own by its place, or, when
 /// `whole`, as the deployment answered before: the existing case with its hash and every effects
 /// list, and with `refers` the referring row whole.
-fn answers(counters: &[u64], refers: bool, whole: bool) -> String {
+fn answers(counters: &[u64], refers: Refer, whole: bool) -> String {
     counters
         .iter()
         .enumerate()
         .map(|(at, counter)| {
-            let place = if refers { 2 * at } else { at };
-            let hosted = crate::fixture::convex_id(place);
             let created = 1_764_000_000_000.25 + f64::from(u32::try_from(at).unwrap_or(0));
-            if refers {
-                let child = crate::fixture::convex_id(place + 1);
-                let second = if whole {
+            let table = "notes";
+            let hosted = inserted(refers, at);
+            let insert = |id: &str| {
+                format!(r#"{{"ordinal":0,"table":"{table}","id":"{id}"}}"#)
+            };
+            match refers {
+                Refer::Same => {
+                    let hosted = crate::fixture::convex_id(2 * at);
+                    let child = crate::fixture::convex_id(2 * at + 1);
+                    let created = 1_764_000_000_000.25 + f64::from(u32::try_from(at).unwrap_or(0));
+                    let second = if whole {
+                        format!(
+                            r#"{{"table":"notes","rowId":"{child}","fields":{{"_creationTime":{created},"_id":"{child}","body":"b","parent":"{hosted}","plain":"{}"}}}}"#,
+                            "p".repeat(16)
+                        )
+                    } else {
+                        format!(r#"{{"at":1,"creationTime":{created},"fields":{{"body":"b"}}}}"#)
+                    };
                     format!(
-                        r#"{{"table":"notes","rowId":"{child}","fields":{{"_creationTime":{created},"_id":"{child}","body":"b","parent":"{hosted}","plain":"{}"}}}}"#,
-                        "p".repeat(16)
+                        r#"{{"outcome":"none","readyThrough":{counter},"rows":[{{"at":0,"creationTime":{created},"fields":{{"body":"b"}}}},{second}],"effects":{{"inserts":[{{"ordinal":0,"table":"notes","id":"{hosted}"}},{{"ordinal":1,"table":"notes","id":"{child}"}}]}}}}"#
                     )
-                } else {
-                    format!(r#"{{"at":1,"creationTime":{created},"fields":{{"body":"b"}}}}"#)
-                };
-                return format!(
-                    r#"{{"outcome":"none","readyThrough":{counter},"rows":[{{"at":0,"creationTime":{created},"fields":{{"body":"b"}}}},{second}],"effects":{{"inserts":[{{"ordinal":0,"table":"notes","id":"{hosted}"}},{{"ordinal":1,"table":"notes","id":"{child}"}}]}}}}"#
-                );
+                }
+                Refer::Earlier if at % 2 == 1 => {
+                    let before = crate::fixture::convex_id(at - 1);
+                    let row = if whole {
+                        format!(
+                            r#"{{"table":"notes","rowId":"{hosted}","fields":{{"_creationTime":{created},"_id":"{hosted}","body":"b","parent":"{before}","plain":"{}"}}}}"#,
+                            "p".repeat(16)
+                        )
+                    } else {
+                        format!(r#"{{"at":0,"creationTime":{created},"fields":{{"body":"b"}}}}"#)
+                    };
+                    format!(
+                        r#"{{"outcome":"none","readyThrough":{counter},"rows":[{row}],"effects":{{"inserts":[{}]}}}}"#,
+                        insert(&hosted)
+                    )
+                }
+                Refer::Alone | Refer::Earlier => {
+                    let row = if whole {
+                        format!(
+                            r#"{{"op":"put","table":"notes","rowId":"{hosted}","fields":{{"_creationTime":{created},"_id":"{hosted}","body":"b","plain":"{}"}},"plainHash":"{}"}}"#,
+                            "p".repeat(16),
+                            "0".repeat(64)
+                        )
+                    } else {
+                        format!(r#"{{"at":0,"creationTime":{created},"fields":{{"body":"b"}}}}"#)
+                    };
+                    let empty = if whole && refers == Refer::Alone {
+                        r#","schedules":[],"uploads":[],"revisions":[]"#
+                    } else {
+                        ""
+                    };
+                    format!(
+                        r#"{{"outcome":"none","readyThrough":{counter},"rows":[{row}],"effects":{{"inserts":[{}]{empty}}}}}"#,
+                        insert(&hosted)
+                    )
+                }
             }
-            let row = if whole {
-                format!(
-                    r#"{{"op":"put","table":"notes","rowId":"{hosted}","fields":{{"_creationTime":{created},"_id":"{hosted}","body":"b","plain":"{}"}},"plainHash":"{}"}}"#,
-                    "p".repeat(16),
-                    "0".repeat(64)
-                )
-            } else {
-                format!(r#"{{"at":0,"creationTime":{created},"fields":{{"body":"b"}}}}"#)
-            };
-            let empty = if whole {
-                r#","schedules":[],"uploads":[],"revisions":[]"#
-            } else {
-                ""
-            };
-            format!(
-                r#"{{"outcome":"none","readyThrough":{counter},"rows":[{row}],"effects":{{"inserts":[{{"ordinal":0,"table":"notes","id":"{hosted}"}}]{empty}}}}}"#
-            )
         })
         .collect::<Vec<_>>()
         .join(",")
 }
 
 /// How many of `records` referring rows `store` holds, by the hosted id each took, naming the row
-/// their record inserted first by the hosted id its answer gave it, with the plain hash the
-/// deployment names that row by as its base (docs/spec/sync/push.yaml, Answered).
-fn held_bound(store: &EmbeddedStore, records: usize) -> Result<usize, String> {
+/// inserted before it by the hosted id its answer gave it, with the plain hash the deployment
+/// names that row by as its base (docs/spec/sync/push.yaml, Answered).
+fn held_bound(store: &EmbeddedStore, refers: Refer, records: usize) -> Result<usize, String> {
     let mut bound = 0;
     for at in 0..records {
-        let (child, parent) = (
-            crate::fixture::convex_id(2 * at + 1),
-            Value::String(crate::fixture::convex_id(2 * at)),
-        );
+        let (child, parent) = match refers {
+            Refer::Same => (
+                crate::fixture::convex_id(2 * at + 1),
+                crate::fixture::convex_id(2 * at),
+            ),
+            Refer::Earlier if at % 2 == 1 => (
+                crate::fixture::convex_id(at),
+                crate::fixture::convex_id(at - 1),
+            ),
+            Refer::Alone | Refer::Earlier => continue,
+        };
+        let parent = Value::String(parent);
         let held = store
             .doc()
             .image("notes", &child)
@@ -720,9 +798,9 @@ fn held_bound(store: &EmbeddedStore, records: usize) -> Result<usize, String> {
                 Value::Object(row) => row.get("parent").cloned(),
                 _ => None,
             });
-        let mut hosted = Object::new();
-        hosted.insert("parent", parent.clone());
-        hosted.insert("plain", Value::String("p".repeat(16)));
+        let mut expected = Object::new();
+        expected.insert("parent", parent.clone());
+        expected.insert("plain", Value::String("p".repeat(16)));
         let base = store
             .remote()
             .doc()
@@ -731,14 +809,14 @@ fn held_bound(store: &EmbeddedStore, records: usize) -> Result<usize, String> {
             .and_then(|head| head.server_base);
         bound += usize::from(
             held == Some(parent)
-                && base == Some(storage::AuthoritativeRow::plain(Some(&hosted), &[])),
+                && base == Some(storage::AuthoritativeRow::plain(Some(&expected), &[])),
         );
     }
     Ok(bound)
 }
 
-fn wired(dir: &Path, n: usize, refers: bool) -> Result<Wired, String> {
-    let (store, mut entropy) = store(dir, &format!("wired-{n}-{refers}"))?;
+fn wired(dir: &Path, n: usize, refers: Refer) -> Result<Wired, String> {
+    let (store, mut entropy) = store(dir, &format!("wired-{n}-{}", refers as u8))?;
     referring(&store, n, 16, 16, refers)?;
     let held = Arc::clone(&store);
     let mut driver = open(
@@ -763,7 +841,7 @@ fn wired(dir: &Path, n: usize, refers: bool) -> Result<Wired, String> {
             };
             let parsed: serde_json::Value = serde_json::from_str(frame).ok()?;
             let records = parsed["args"][0]["request"]["records"].as_array()?;
-            if n == 1 && !refers {
+            if n == 1 && refers == Refer::Alone {
                 println!("driver: wire: {frame}");
             }
             let counters: Vec<u64> = records
@@ -784,9 +862,10 @@ fn wired(dir: &Path, n: usize, refers: bool) -> Result<Wired, String> {
     let before = frame(answered(true));
     let whole = before.len();
     let text = frame(answered(false));
-    if n == 1 {
+    if n <= 2 {
         println!("driver: wire: {text}");
     }
+    let operations = held.maintenance().counters().operations;
     driver.input(
         value::Time::ZERO,
         Input::Frame {
@@ -794,6 +873,7 @@ fn wired(dir: &Path, n: usize, refers: bool) -> Result<Wired, String> {
             text: &text,
         },
     );
+    let operations = held.maintenance().counters().operations - operations;
     let settled = driver
         .effects()
         .iter()
@@ -802,12 +882,8 @@ fn wired(dir: &Path, n: usize, refers: bool) -> Result<Wired, String> {
             _ => 0,
         })
         .sum();
-    let bound = if refers {
-        held_bound(&held, records)?
-    } else {
-        0
-    };
-    if refers && n == 1 {
+    let bound = held_bound(&held, refers, records)?;
+    if refers != Refer::Alone && n <= 2 {
         println!("driver: wire: before {before}");
     }
     Ok(Wired {
@@ -817,6 +893,7 @@ fn wired(dir: &Path, n: usize, refers: bool) -> Result<Wired, String> {
         whole,
         settled,
         bound,
+        operations,
     })
 }
 
@@ -824,81 +901,99 @@ fn wired(dir: &Path, n: usize, refers: bool) -> Result<Wired, String> {
 /// and 6 records less the frame around them.
 pub fn wire() -> ExitCode {
     let dir = std::env::temp_dir().join(format!("remote-wire-{}", std::process::id()));
-    let ran = wired(&dir, 1, false).and_then(|one| Ok((one, wired(&dir, 6, false)?)));
-    let referred = ran.and_then(|plain| {
-        let one = wired(&dir, 1, true)?;
-        Ok((plain, (one, wired(&dir, 6, true)?)))
-    });
+    let ran = (|| {
+        let plain = (wired(&dir, 1, Refer::Alone)?, wired(&dir, 6, Refer::Alone)?);
+        let same = (wired(&dir, 1, Refer::Same)?, wired(&dir, 6, Refer::Same)?);
+        let earlier = (
+            wired(&dir, 4, Refer::Earlier)?,
+            wired(&dir, 8, Refer::Earlier)?,
+        );
+        let larger = wired(&dir, 40, Refer::Earlier)?;
+        Ok::<_, String>((plain, same, earlier, larger))
+    })();
     std::fs::remove_dir_all(&dir).ok();
-    match referred {
-        Ok(((one, many), (first, rest)))
-            if one.settled == one.records
-                && many.settled == many.records
-                && first.settled == first.records
-                && rest.settled == rest.records
-                && first.bound == first.records
-                && rest.bound == rest.records =>
-        {
-            let records = (many.records - one.records).max(1);
-            let per = |one: usize, many: usize| (many - one) / records;
-            let (push, answer, whole) = (
-                per(one.push, many.push),
-                per(one.answer, many.answer),
-                per(one.whole, many.whole),
-            );
-            println!(
-                "driver: wire: push {} B frame for {} record, {} B for {}: {push} B a record, {} B the request around them",
-                one.push,
-                one.records,
-                many.push,
-                many.records,
-                one.push.saturating_sub(push)
-            );
-            println!(
-                "driver: wire: answer {} B frame for {} record, {} B for {}: {answer} B a record ({whole} B each row whole), {} B the frame around them; {} records settled",
-                one.answer,
-                one.records,
-                many.answer,
-                many.records,
-                one.answer.saturating_sub(answer),
-                one.settled + many.settled
-            );
-            let records = (rest.records - first.records).max(1);
-            let per = |one: usize, many: usize| (many - one) / records;
-            println!(
-                "driver: wire: minted ref: answer {} B frame for {} record, {} B for {}: {} B a record ({} B with its referring row whole); push {} B a record; {} records settled, {} rows bound to the hosted id",
-                first.answer,
-                first.records,
-                rest.answer,
-                rest.records,
-                per(first.answer, rest.answer),
-                per(first.whole, rest.whole),
-                per(first.push, rest.push),
-                first.settled + rest.settled,
-                first.bound + rest.bound
-            );
-            ExitCode::SUCCESS
-        }
-        Ok(((one, many), (first, rest))) => {
-            println!(
-                "driver: wire: settled {} of {} and {} of {} records; minted ref settled {} of {} and {} of {}, bound {} and {}",
-                one.settled,
-                one.records,
-                many.settled,
-                many.records,
-                first.settled,
-                first.records,
-                rest.settled,
-                rest.records,
-                first.bound,
-                rest.bound
-            );
-            ExitCode::FAILURE
-        }
+    let (plain, same, earlier, larger) = match ran {
+        Ok(ran) => ran,
         Err(error) => {
             println!("driver: {error}");
-            ExitCode::FAILURE
+            return ExitCode::FAILURE;
         }
+    };
+    let (one, many) = &plain;
+    let records = (many.records - one.records).max(1);
+    let per = |one: usize, many: usize| (many - one) / records;
+    let (push, answer, whole) = (
+        per(one.push, many.push),
+        per(one.answer, many.answer),
+        per(one.whole, many.whole),
+    );
+    println!(
+        "driver: wire: push {} B frame for {} record, {} B for {}: {push} B a record, {} B the request around them",
+        one.push,
+        one.records,
+        many.push,
+        many.records,
+        one.push.saturating_sub(push)
+    );
+    println!(
+        "driver: wire: answer {} B frame for {} record, {} B for {}: {answer} B a record ({whole} B each row whole), {} B the frame around them; {} records settled",
+        one.answer,
+        one.records,
+        many.answer,
+        many.records,
+        one.answer.saturating_sub(answer),
+        one.settled + many.settled
+    );
+    println!(
+        "driver: wire: engine operations answering: {} for {} record, {} for {} ({} a record)",
+        one.operations,
+        one.records,
+        many.operations,
+        many.records,
+        many.operations.saturating_sub(one.operations) / u64::try_from(records).unwrap_or(1)
+    );
+    let mut green = one.settled == one.records && many.settled == many.records;
+    for (name, refers, (first, rest)) in [
+        ("minted ref", Refer::Same, &same),
+        ("earlier record's minted ref", Refer::Earlier, &earlier),
+    ] {
+        let records = (rest.records - first.records).max(1);
+        let per = |one: usize, many: usize| (many - one) / records;
+        println!(
+            "driver: wire: {name}: answer {} B frame for {} record, {} B for {}: {} B a record ({} B with its referring row whole); push {} B a record; {} of {} records settled, {} of {} rows bound to the hosted id",
+            first.answer,
+            first.records,
+            rest.answer,
+            rest.records,
+            per(first.answer, rest.answer),
+            per(first.whole, rest.whole),
+            per(first.push, rest.push),
+            first.settled + rest.settled,
+            first.records + rest.records,
+            first.bound + rest.bound,
+            refers.referring(first.records) + refers.referring(rest.records)
+        );
+        green &= first.settled == first.records
+            && rest.settled == rest.records
+            && first.bound == refers.referring(first.records)
+            && rest.bound == refers.referring(rest.records);
+    }
+    for (small, big) in [(&earlier.0, &earlier.1), (&earlier.1, &larger)] {
+        println!(
+            "driver: wire: earlier record's minted ref push: {} B frame for {} records, {} B for {}: {} B a record",
+            small.push,
+            small.records,
+            big.push,
+            big.records,
+            (big.push - small.push) / (big.records - small.records).max(1)
+        );
+    }
+    green &= larger.settled == larger.records
+        && larger.bound == Refer::Earlier.referring(larger.records);
+    if green {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
     }
 }
 
