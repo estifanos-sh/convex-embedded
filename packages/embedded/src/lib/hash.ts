@@ -33,7 +33,7 @@ export function revisionAddress(row: {
   }).slice(0, 32);
 }
 
-/** The digest of a row's plain fields: its system fields and `omittedFields`' paths left out. */
+/** The digest of a row's plain fields: its system fields and `omittedFields` left out. */
 export function hashDocument(value: unknown, omittedFields: Iterable<string> = []): string {
   const fields = record(value);
   if (fields === undefined) return hashValue(Domain.PLAIN, value);
@@ -67,28 +67,14 @@ export function withheldPrint(table: string, rowId: string): Uint8Array {
   return fingerprint(table, rowId, "withheld", [], []);
 }
 
-/** `document` without `omitted`'s dotted paths: only the objects along a path are copied. */
+/** `document` without `omitted`'s fields, each a top-level name as a collaborative field is. */
 export function omitFields<T extends Record<string, unknown>>(
   document: T,
   omitted: readonly string[],
 ): T {
   const result = { ...document };
-  for (const field of omitted) deletePath(result, field.split("."));
+  for (const field of omitted) Reflect.deleteProperty(result, field);
   return result;
-}
-
-function deletePath(value: Record<string, unknown>, path: string[]): void {
-  const [head, ...tail] = path;
-  if (head === undefined || !Object.hasOwn(value, head)) return;
-  if (tail.length === 0) {
-    delete value[head];
-    return;
-  }
-  const child = record(value[head]);
-  if (child === undefined) return;
-  const copy = { ...child };
-  Value.put(value, head, copy);
-  deletePath(copy, tail);
 }
 
 export function canonicalJson(value: unknown): string {

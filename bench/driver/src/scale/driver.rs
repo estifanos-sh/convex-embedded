@@ -527,8 +527,24 @@ const ROW_BYTES: usize = 16 << 10;
 /// Queues `n` pushed mutations, each with arguments of `args` bytes and inserting its own row,
 /// its merge field written and a plain field of `row` bytes.
 fn queued(store: &EmbeddedStore, n: usize, args: usize, row: usize) -> Result<(), String> {
+    referring(store, n, args, row, false)
+}
+
+/// `n` queued records as [`queued`] makes them; each, when `refers`, also inserting a second row
+/// whose `parent` names the first by the id the record minted for it.
+fn referring(
+    store: &EmbeddedStore,
+    n: usize,
+    args: usize,
+    row: usize,
+    refers: bool,
+) -> Result<(), String> {
     (|| {
         prepare(store, &schema())?;
+        let room = RunRoom {
+            read: usize::MAX,
+            written: usize::MAX,
+        };
         for at in 0..n {
             let mut call = Object::new();
             call.insert("blob", Value::String("a".repeat(args)));
@@ -549,18 +565,28 @@ fn queued(store: &EmbeddedStore, n: usize, args: usize, row: usize) -> Result<()
             let mut fields = Object::new();
             fields.insert("body", Value::String("b".to_owned()));
             fields.insert("plain", Value::String("p".repeat(row)));
+            let parent = crate::fixture::minted("notes", if refers { 2 * at } else { at });
             store.run().write(
                 &RunWrite::Insert {
                     table: "notes".to_owned(),
-                    id: crate::fixture::minted("notes", at),
+                    id: parent.clone(),
                     root: true,
                 },
-                RunRoom {
-                    read: usize::MAX,
-                    written: usize::MAX,
-                },
-                &Value::Object(fields).encode(),
+                room,
+                &Value::Object(fields.clone()).encode(),
             )?;
+            if refers {
+                fields.insert("parent", Value::String(parent));
+                store.run().write(
+                    &RunWrite::Insert {
+                        table: "notes".to_owned(),
+                        id: crate::fixture::minted("notes", 2 * at + 1),
+                        root: true,
+                    },
+                    room,
+                    &Value::Object(fields).encode(),
+                )?;
+            }
             store.run().finish(RunFinish::Returned {
                 result: None,
                 commit_ts: false,
@@ -617,18 +643,104 @@ fn carried(dir: &Path, n: usize, args: usize, row: usize) -> Result<u64, String>
 /// and the records it carries, the answer frame naming each row the device's own
 /// (docs/spec/sync/push.yaml, Answered), each empty effects list absent, and the same answer
 /// carrying each row whole with its hash and every effects list, as the deployment answered
-/// before, and how many records the driver settled from the first.
+/// before, and how many records the driver settled from the first. With `refers`, each record
+/// also inserts a row naming the first by its minted id, which the answer names by its place where
+/// it came down whole before, and `bound` counts the rows that hold the hosted id it took.
 struct Wired {
     push: usize,
     records: usize,
     answer: usize,
     whole: usize,
     settled: usize,
+    bound: usize,
 }
 
-fn wired(dir: &Path, n: usize) -> Result<Wired, String> {
-    let (store, mut entropy) = store(dir, &format!("wired-{n}"))?;
-    queued(&store, n, 16, 16)?;
+/// The answer of each record `counters` names: each row the device's own by its place, or, when
+/// `whole`, as the deployment answered before: the existing case with its hash and every effects
+/// list, and with `refers` the referring row whole.
+fn answers(counters: &[u64], refers: bool, whole: bool) -> String {
+    counters
+        .iter()
+        .enumerate()
+        .map(|(at, counter)| {
+            let place = if refers { 2 * at } else { at };
+            let hosted = crate::fixture::convex_id(place);
+            let created = 1_764_000_000_000.25 + f64::from(u32::try_from(at).unwrap_or(0));
+            if refers {
+                let child = crate::fixture::convex_id(place + 1);
+                let second = if whole {
+                    format!(
+                        r#"{{"table":"notes","rowId":"{child}","fields":{{"_creationTime":{created},"_id":"{child}","body":"b","parent":"{hosted}","plain":"{}"}}}}"#,
+                        "p".repeat(16)
+                    )
+                } else {
+                    format!(r#"{{"at":1,"creationTime":{created},"fields":{{"body":"b"}}}}"#)
+                };
+                return format!(
+                    r#"{{"outcome":"none","readyThrough":{counter},"rows":[{{"at":0,"creationTime":{created},"fields":{{"body":"b"}}}},{second}],"effects":{{"inserts":[{{"ordinal":0,"table":"notes","id":"{hosted}"}},{{"ordinal":1,"table":"notes","id":"{child}"}}]}}}}"#
+                );
+            }
+            let row = if whole {
+                format!(
+                    r#"{{"op":"put","table":"notes","rowId":"{hosted}","fields":{{"_creationTime":{created},"_id":"{hosted}","body":"b","plain":"{}"}},"plainHash":"{}"}}"#,
+                    "p".repeat(16),
+                    "0".repeat(64)
+                )
+            } else {
+                format!(r#"{{"at":0,"creationTime":{created},"fields":{{"body":"b"}}}}"#)
+            };
+            let empty = if whole {
+                r#","schedules":[],"uploads":[],"revisions":[]"#
+            } else {
+                ""
+            };
+            format!(
+                r#"{{"outcome":"none","readyThrough":{counter},"rows":[{row}],"effects":{{"inserts":[{{"ordinal":0,"table":"notes","id":"{hosted}"}}]{empty}}}}}"#
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+/// How many of `records` referring rows `store` holds, by the hosted id each took, naming the row
+/// their record inserted first by the hosted id its answer gave it, with the plain hash the
+/// deployment names that row by as its base (docs/spec/sync/push.yaml, Answered).
+fn held_bound(store: &EmbeddedStore, records: usize) -> Result<usize, String> {
+    let mut bound = 0;
+    for at in 0..records {
+        let (child, parent) = (
+            crate::fixture::convex_id(2 * at + 1),
+            Value::String(crate::fixture::convex_id(2 * at)),
+        );
+        let held = store
+            .doc()
+            .image("notes", &child)
+            .map_err(|error| error.to_string())?
+            .and_then(|row| match row {
+                Value::Object(row) => row.get("parent").cloned(),
+                _ => None,
+            });
+        let mut hosted = Object::new();
+        hosted.insert("parent", parent.clone());
+        hosted.insert("plain", Value::String("p".repeat(16)));
+        let base = store
+            .remote()
+            .doc()
+            .read("notes", &child)
+            .map_err(|error| error.to_string())?
+            .and_then(|head| head.server_base);
+        bound += usize::from(
+            held == Some(parent)
+                && base == Some(storage::AuthoritativeRow::plain(Some(&hosted), &[])),
+        );
+    }
+    Ok(bound)
+}
+
+fn wired(dir: &Path, n: usize, refers: bool) -> Result<Wired, String> {
+    let (store, mut entropy) = store(dir, &format!("wired-{n}-{refers}"))?;
+    referring(&store, n, 16, 16, refers)?;
+    let held = Arc::clone(&store);
     let mut driver = open(
         store,
         value::Entropy::new(entropy.read()),
@@ -651,7 +763,7 @@ fn wired(dir: &Path, n: usize) -> Result<Wired, String> {
             };
             let parsed: serde_json::Value = serde_json::from_str(frame).ok()?;
             let records = parsed["args"][0]["request"]["records"].as_array()?;
-            if n == 1 {
+            if n == 1 && !refers {
                 println!("driver: wire: {frame}");
             }
             let counters: Vec<u64> = records
@@ -662,41 +774,15 @@ fn wired(dir: &Path, n: usize) -> Result<Wired, String> {
         })
         .ok_or_else(|| "the connecting turn sent no push".to_owned())?;
     let records = counters.len();
-    let answered = |whole: bool| {
-        counters
-            .iter()
-            .enumerate()
-            .map(|(at, counter)| {
-                let hosted = crate::fixture::convex_id(at);
-                let created = 1_764_000_000_000.25 + f64::from(u32::try_from(at).unwrap_or(0));
-                let row = if whole {
-                    format!(
-                        r#"{{"op":"put","table":"notes","rowId":"{hosted}","fields":{{"_creationTime":{created},"_id":"{hosted}","body":"b","plain":"{}"}},"plainHash":"{}"}}"#,
-                        "p".repeat(16),
-                        "0".repeat(64)
-                    )
-                } else {
-                    format!(r#"{{"at":0,"creationTime":{created},"fields":{{"body":"b"}}}}"#)
-                };
-                let empty = if whole {
-                    r#","schedules":[],"uploads":[],"revisions":[]"#
-                } else {
-                    ""
-                };
-                format!(
-                    r#"{{"outcome":"none","readyThrough":{counter},"rows":[{row}],"effects":{{"inserts":[{{"ordinal":0,"table":"notes","id":"{hosted}"}}]{empty}}}}}"#
-                )
-            })
-            .collect::<Vec<_>>()
-            .join(",")
-    };
+    let answered = |whole: bool| answers(&counters, refers, whole);
     let frame = |answers: String| {
         format!(
             r#"{{"type":"MutationResponse","requestId":{request},"success":true,"result":{{"answers":[{answers}],"room":8192}},"ts":"{}"}}"#,
             timestamp(1)
         )
     };
-    let whole = frame(answered(true)).len();
+    let before = frame(answered(true));
+    let whole = before.len();
     let text = frame(answered(false));
     if n == 1 {
         println!("driver: wire: {text}");
@@ -716,12 +802,21 @@ fn wired(dir: &Path, n: usize) -> Result<Wired, String> {
             _ => 0,
         })
         .sum();
+    let bound = if refers {
+        held_bound(&held, records)?
+    } else {
+        0
+    };
+    if refers && n == 1 {
+        println!("driver: wire: before {before}");
+    }
     Ok(Wired {
         push,
         records,
         answer: text.len(),
         whole,
         settled,
+        bound,
     })
 }
 
@@ -729,10 +824,21 @@ fn wired(dir: &Path, n: usize) -> Result<Wired, String> {
 /// and 6 records less the frame around them.
 pub fn wire() -> ExitCode {
     let dir = std::env::temp_dir().join(format!("remote-wire-{}", std::process::id()));
-    let ran = wired(&dir, 1).and_then(|one| Ok((one, wired(&dir, 6)?)));
+    let ran = wired(&dir, 1, false).and_then(|one| Ok((one, wired(&dir, 6, false)?)));
+    let referred = ran.and_then(|plain| {
+        let one = wired(&dir, 1, true)?;
+        Ok((plain, (one, wired(&dir, 6, true)?)))
+    });
     std::fs::remove_dir_all(&dir).ok();
-    match ran {
-        Ok((one, many)) if one.settled == one.records && many.settled == many.records => {
+    match referred {
+        Ok(((one, many), (first, rest)))
+            if one.settled == one.records
+                && many.settled == many.records
+                && first.settled == first.records
+                && rest.settled == rest.records
+                && first.bound == first.records
+                && rest.bound == rest.records =>
+        {
             let records = (many.records - one.records).max(1);
             let per = |one: usize, many: usize| (many - one) / records;
             let (push, answer, whole) = (
@@ -757,12 +863,35 @@ pub fn wire() -> ExitCode {
                 one.answer.saturating_sub(answer),
                 one.settled + many.settled
             );
+            let records = (rest.records - first.records).max(1);
+            let per = |one: usize, many: usize| (many - one) / records;
+            println!(
+                "driver: wire: minted ref: answer {} B frame for {} record, {} B for {}: {} B a record ({} B with its referring row whole); push {} B a record; {} records settled, {} rows bound to the hosted id",
+                first.answer,
+                first.records,
+                rest.answer,
+                rest.records,
+                per(first.answer, rest.answer),
+                per(first.whole, rest.whole),
+                per(first.push, rest.push),
+                first.settled + rest.settled,
+                first.bound + rest.bound
+            );
             ExitCode::SUCCESS
         }
-        Ok((one, many)) => {
+        Ok(((one, many), (first, rest))) => {
             println!(
-                "driver: wire: settled {} of {} and {} of {} records",
-                one.settled, one.records, many.settled, many.records
+                "driver: wire: settled {} of {} and {} of {} records; minted ref settled {} of {} and {} of {}, bound {} and {}",
+                one.settled,
+                one.records,
+                many.settled,
+                many.records,
+                first.settled,
+                first.records,
+                rest.settled,
+                rest.records,
+                first.bound,
+                rest.bound
             );
             ExitCode::FAILURE
         }

@@ -45,6 +45,30 @@
         "parent": "jd73a8gcb4as593wts72eee7n58hfg5e"
       }
     },
+    {
+      "table": "notes",
+      "rowId": "jd73a8gcb4as593wts72eee7n58hfg5j",
+      "minted": "notes|0123456789abcdef0123456789abcdef0001",
+      "merge": ["body"],
+      "image": {
+        "title": "child",
+        "parent": "notes|0123456789abcdef0123456789abcdef0000",
+        "siblings": [
+          "notes|0123456789abcdef0123456789abcdef0000",
+          "jd73a8gcb4as593wts72eee7n58hfg5e"
+        ],
+        "seen": { "notes|0123456789abcdef0123456789abcdef0000": true }
+      },
+      "row": {
+        "_id": "jd73a8gcb4as593wts72eee7n58hfg5j",
+        "_creationTime": 1793648729080.5,
+        "title": "child",
+        "parent": "jd73a8gcb4as593wts72eee7n58hfg5g",
+        "siblings": ["jd73a8gcb4as593wts72eee7n58hfg5g", "jd73a8gcb4as593wts72eee7n58hfg5e"],
+        "seen": { "jd73a8gcb4as593wts72eee7n58hfg5g": true },
+        "body": "a collaborative value naming jd73a8gcb4as593wts72eee7n58hfg5g, left out"
+      }
+    },
     { "table": "notes", "rowId": "jd73a8gcb4as593wts72eee7n58hfg5h", "merge": [] }
   ]
 }

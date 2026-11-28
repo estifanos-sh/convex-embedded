@@ -74,10 +74,13 @@ Answered:
     order: the row's fingerprint (sync/pages.yaml, Fingerprint) by its hosted id, or by the id the
     device minted for a row the record inserts, over the plain hash the store keeps of its image
     (its body but `_id`, `_creationTime` and its collaborative fields, under the `plain` domain;
-    `null` once deleted), its files and fields left out, which its claim does not name. Its answer
-    names a row the run left as that digest names it by the digest's place alone, with the
-    creation time the deployment gave an insert and the values the row holds of its collaborative
-    fields, which the image leaves out; any other row it carries (mutations/settlement.yaml,
+    `null` once deleted), its files and fields left out, which its claim does not name. An id
+    inside the image of a row the record inserts is the id the device minted for it, as the
+    deployment spells it to compare. Its answer names a row the run left as that digest names it
+    by the digest's place alone, with the creation time the deployment gave an insert and the
+    values the row holds of its collaborative fields, which the image leaves out; the device binds
+    each minted id inside it to the hosted id the answer's inserts name for it, and hashes it once
+    more only then. Any other row it carries (mutations/settlement.yaml,
     Written) goes whole, a deleted one by its table and id. No hash goes down: the device names
     each answered row's plain hash from its own image or from the row (sync/pages.yaml, Lean), one
     hash a row as the store keeps it. Of the effects its receipt keeps, each list the run made

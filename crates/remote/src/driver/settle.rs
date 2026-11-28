@@ -194,7 +194,8 @@ fn authoritative_projections(
     }
     let rows = Rows::new(store, queued, answer)?;
     for change in &answer.authoritative {
-        let (table, server_id, row, plain_hash) = answered(store, queued, answer, change)?;
+        let (table, server_id, row, plain_hash) =
+            answered(store, queued, answer, change, &rows.minted)?;
         let Some(local_id) = rows.local_id(store, queued, &table, &server_id)? else {
             continue;
         };
@@ -223,12 +224,14 @@ fn authoritative_projections(
 /// docs/spec/sync/push.yaml, Answered: the row `change` names, by table and hosted id, as the
 /// deployment holds it, and the plain hash the store keeps of it: a row the record left as its
 /// device holds it is the device's own, with the creation time the deployment gave an insert and
-/// the collaborative values it holds.
+/// the collaborative values it holds, each id it names of a row the record inserted bound to the
+/// hosted id `minted` names it by.
 fn answered(
     store: &EmbeddedStore,
     queued: &PushEnvelope,
     answer: &RecordAnswer,
     change: &AuthoritativeChange,
+    minted: &BTreeMap<&str, &str>,
 ) -> RemoteResult<(String, String, Option<value::Shared>, String)> {
     match change {
         AuthoritativeChange::Whole {
@@ -277,10 +280,14 @@ fn answered(
                         .find(|insert| insert.ordinal == ordinal && insert.table == wrote.table)
                 });
             let server_id = inserted.map_or_else(|| wrote.key.clone(), |insert| insert.id.clone());
+            let mut plain = None;
             let row = match &wrote.value {
                 None => None,
                 Some(Value::Object(held)) => {
                     let mut row = held.clone();
+                    if !minted.is_empty() && bound(&mut row, minted) {
+                        plain = Some(AuthoritativeRow::plain(Some(&row), &[]));
+                    }
                     row.insert(
                         "_creationTime",
                         Value::Float64(creation_time.unwrap_or(wrote.creation_time)),
@@ -302,8 +309,46 @@ fn answered(
                 }
                 Some(_) => return Err(RemoteError::protocol("a written row is not an object")),
             };
-            Ok((wrote.table.clone(), server_id, row, wrote.plain.clone()))
+            let plain = plain.unwrap_or_else(|| wrote.plain.clone());
+            Ok((wrote.table.clone(), server_id, row, plain))
         }
+    }
+}
+
+/// docs/spec/sync/push.yaml, Answered: each string and field name of `row` that `minted` names,
+/// an id the record minted, as the hosted id its insert took; whether `minted` named any.
+fn bound(row: &mut value::Object, minted: &BTreeMap<&str, &str>) -> bool {
+    let mut renamed = Vec::new();
+    let mut any = false;
+    for (name, field) in row.iter_mut() {
+        any |= bound_value(field, minted);
+        if let Some(hosted) = minted.get(name) {
+            renamed.push((name.to_owned(), (*hosted).to_owned()));
+        }
+    }
+    for (from, to) in renamed {
+        if let Some(field) = row.remove(&from) {
+            row.insert(to, field);
+            any = true;
+        }
+    }
+    any
+}
+
+fn bound_value(value: &mut Value, minted: &BTreeMap<&str, &str>) -> bool {
+    match value {
+        Value::String(text) => match minted.get(text.as_str()) {
+            Some(hosted) => {
+                (*hosted).clone_into(text);
+                true
+            }
+            None => false,
+        },
+        Value::Array(items) => items
+            .iter_mut()
+            .fold(false, |any, item| bound_value(item, minted) | any),
+        Value::Object(fields) => bound(fields, minted),
+        _ => false,
     }
 }
 
@@ -313,6 +358,8 @@ fn answered(
 struct Rows<'a> {
     inserted: BTreeMap<(&'a str, &'a str), usize>,
     written: BTreeMap<String, (&'a str, &'a str)>,
+    /// The hosted id each row the record inserted took, by the id its device minted for it.
+    minted: BTreeMap<&'a str, &'a str>,
 }
 
 impl<'a> Rows<'a> {
@@ -339,7 +386,19 @@ impl<'a> Rows<'a> {
                     .or_insert((table.as_str(), row_id.as_str()));
             }
         }
-        Ok(Self { inserted, written })
+        let minted = answer
+            .inserts
+            .iter()
+            .filter_map(|insert| {
+                let local = queued.id_allocations.get(insert.ordinal)?;
+                Some((local.as_str(), insert.id.as_str()))
+            })
+            .collect();
+        Ok(Self {
+            inserted,
+            written,
+            minted,
+        })
     }
 
     /// The local row an authoritative row replaces: one the push inserted or wrote, or one the

@@ -1,9 +1,11 @@
 import type { GenericDocument } from "convex/server";
 import type { Infer } from "convex/values";
 
+import { Value } from "../client/value";
 import { Hex } from "../lib/digest";
 import { Domain } from "../lib/domain";
 import { fingerprint, hashDocument, hashValue } from "../lib/hash";
+import { record } from "../lib/record";
 import type { changeValidator } from "../component/model";
 import type { Installation } from "./installation";
 import type { Answered } from "../../../../docs/spec/sync/push.yaml";
@@ -16,6 +18,8 @@ export type Change = Infer<ReturnType<typeof changeValidator>>;
  */
 export class Digests {
   readonly #at = new Map<string, number>();
+  /** The id the device minted for each row the run inserted, by its hosted id. */
+  readonly #named = new Map<string, string>();
 
   constructor(
     rows: ArrayBuffer | undefined,
@@ -24,11 +28,13 @@ export class Digests {
     const bytes = new Uint8Array(rows ?? new ArrayBuffer(0));
     for (let at = 0; at * 8 < bytes.length; at += 1)
       this.#at.set(Hex.encode(bytes.subarray(at * 8, at * 8 + 8)), at);
+    for (const [key, local] of minted) this.#named.set(key.slice(key.indexOf("\u0000") + 1), local);
   }
 
   /**
    * The plain hash and digest of row `rowId` of `table` as its device names it, `null` once
-   * deleted: by the id the device minted where the record inserts it, `merged`'s fields left out.
+   * deleted: by the id the device minted where the record inserts it, and over each such id inside
+   * it as the device minted it, `merged`'s fields left out.
    */
   digest(
     table: string,
@@ -36,9 +42,27 @@ export class Digests {
     row: GenericDocument | null,
     merged: Iterable<string> = [],
   ): { plain: string; print: Uint8Array } {
-    const plain = row === null ? hashValue(Domain.PLAIN, null) : hashDocument(row, merged);
+    const plain =
+      row === null
+        ? hashValue(Domain.PLAIN, null)
+        : hashDocument(this.#named.size === 0 ? row : this.#local(row), merged);
     const named = this.minted.get(`${table}\u0000${rowId}`) ?? rowId;
     return { plain, print: fingerprint(table, named, plain, [], []) };
+  }
+
+  /**
+   * `value` with each string and field name that is the hosted id of a row the run inserted
+   * spelled as the id its device minted, as the device's image holds it until its answer binds it.
+   */
+  #local(value: unknown): unknown {
+    if (typeof value === "string") return this.#named.get(value) ?? value;
+    if (Array.isArray(value)) return value.map((item) => this.#local(item));
+    const fields = value instanceof ArrayBuffer ? undefined : record(value);
+    if (fields === undefined) return value;
+    const local: Record<string, unknown> = {};
+    for (const [name, field] of Object.entries(fields))
+      Value.put(local, this.#named.get(name) ?? name, this.#local(field));
+    return local;
   }
 
   /**
