@@ -36,6 +36,7 @@ pub(crate) struct Env<'a> {
     pub(crate) sealer: &'a mut crate::sealer::Sealer,
     /// The sealing stream, which a key the device's own act mints is drawn from.
     pub(crate) sealing: &'a mut seal::Entropy,
+    pub(crate) names: &'a mut value::Names,
 }
 
 /// An effect the handler awaits, which the core performs and completes.
@@ -533,7 +534,7 @@ impl<'a, 'e> Session<'a, 'e> {
     }
 
     fn answer_with(&mut self, op: u32, args: &[u8]) -> Answer<'_> {
-        let (argument, document) = Self::argument(op, args);
+        let (argument, document) = Self::argument(op, args, self.env.names);
         match self.op(op, &argument, document) {
             Ok(Reply::Value(value)) => {
                 self.answer = value.encode();
@@ -563,9 +564,9 @@ impl<'a, 'e> Session<'a, 'e> {
 
     /// A port operation's argument, decoded but for a write's document, its `value`, which stays
     /// the bytes it arrived in: it crosses into the store as them, never built.
-    fn argument(op: u32, args: &[u8]) -> (Value, &[u8]) {
+    fn argument<'b>(op: u32, args: &'b [u8], names: &mut value::Names) -> (Value, &'b [u8]) {
         if !matches!(op, op::INSERT | op::PATCH | op::REPLACE) {
-            return (Value::decode(args).unwrap_or(Value::Null), &[]);
+            return (Value::decode_with(args, names).unwrap_or(Value::Null), &[]);
         }
         let mut input = Reader::new(args);
         let mut argument = Object::new();

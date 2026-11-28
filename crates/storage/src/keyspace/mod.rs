@@ -64,8 +64,10 @@ pub(crate) struct Keys<'t> {
     writable: bool,
     /// The buffers of keys its reads and writes are done with, each the next key's.
     spare: RefCell<Vec<Vec<u8>>>,
-    /// The keys it built in a buffer of `spare`'s: what it hands back is at most as many.
+    /// The keys it built in a buffer of `spare`'s, and the buffers it was handed: what it hands
+    /// back is at most as many as the larger.
     taken: Cell<usize>,
+    handed: usize,
 }
 
 impl<'t> Keys<'t> {
@@ -81,18 +83,21 @@ impl<'t> Keys<'t> {
             names,
             generation,
             writable,
+            handed: spare.len(),
             spare: RefCell::new(spare),
             taken: Cell::new(0),
         }
     }
 
     /// The buffers it holds for keys, for the next keyspaces over the store to build in: no more
-    /// than the keys it built in them. A key built elsewhere (a prefix's clone, a key of no
-    /// keyspace's own) comes back to `spare` too, so what an operation hands on is bounded by its
-    /// own keys, never by the rows it touched.
+    /// than the keys it built in them, or the buffers it was handed when those are more, so an
+    /// operation building fewer keys than the last leaves the next its buffers. A key built
+    /// elsewhere (a prefix's clone, a key of no keyspace's own) comes back to `spare` too, so what
+    /// an operation hands on is bounded by the most keys one operation built, never by the rows
+    /// it touched.
     pub(crate) fn spare(self) -> Vec<Vec<u8>> {
         let mut spare = self.spare.into_inner();
-        spare.truncate(self.taken.get());
+        spare.truncate(self.taken.get().max(self.handed));
         spare
     }
 
@@ -130,6 +135,7 @@ impl<'t> Keys<'t> {
             names,
             generation,
             writable: false,
+            handed: spare.len(),
             spare: RefCell::new(spare),
             taken: Cell::new(0),
         }

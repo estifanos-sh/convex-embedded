@@ -44,7 +44,8 @@ impl Keys<'_> {
         table: &str,
         id: &str,
     ) -> Result<Option<String>, StorageError> {
-        let scoped = Self::table_at(Table::Lineages, generation)
+        let scoped = self
+            .table_in_generation(Table::Lineages, generation)
             .ordinal(self.ordinal(Kind::Identity, identity)?);
         let key = self.row_named(scoped, table, id)?;
         self.read(key)?

@@ -52,7 +52,7 @@ pub use shared::Shared;
 pub use tag::Tag;
 pub use time::Time;
 pub use validate::Validator;
-pub use value::Value;
+pub use value::{Names, Value};
 pub use writer::Writer;
 
 /// Bytes that are not the canonical encoding of what they were read as.

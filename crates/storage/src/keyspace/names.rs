@@ -76,12 +76,9 @@ impl Names {
     }
 }
 
-fn forward(kind: Kind, name: &str) -> Vec<u8> {
-    Key::new(NAMES)
-        .tag(kind as u8)
-        .tag(FORWARD)
-        .text(name)
-        .into_bytes()
+/// The key of `name`'s ordinal, built after `key`, a key of [`NAMES`] alone.
+fn forward(key: Key, kind: Kind, name: &str) -> Key {
+    key.tag(kind as u8).tag(FORWARD).text(name)
 }
 
 fn reverse(kind: Kind) -> Key {
@@ -101,7 +98,7 @@ impl Keys<'_> {
         if let Some(ordinal) = self.names.lock().held[kind as usize].get(name) {
             return Ok(Some(*ordinal));
         }
-        let Some(bytes) = self.read(&forward(kind, name))? else {
+        let Some(bytes) = self.read(forward(self.key(NAMES), kind, name))? else {
             return Ok(None);
         };
         let ordinal = Fields::new(&bytes, 0).ordinal()?;
@@ -145,7 +142,7 @@ impl Keys<'_> {
         let unwritten = std::mem::take(&mut self.names.lock().unwritten);
         for (kind, name, ordinal) in unwritten {
             self.write(
-                forward(kind, &name),
+                forward(Key::new(NAMES), kind, &name).into_bytes(),
                 Key::default().ordinal(ordinal).into_bytes(),
             );
             self.write(reverse(kind).ordinal(ordinal), name.into_bytes());

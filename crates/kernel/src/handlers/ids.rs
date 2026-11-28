@@ -37,18 +37,26 @@ impl Ids {
 /// `value` with each id this device minted, at any position, for a row its settlement has since
 /// filed under its hosted id, as that hosted id: an id an application kept still names its row.
 pub(crate) fn filed(store: &EmbeddedStore, value: &mut Value) -> Result<(), StorageError> {
-    let mut held = Vec::new();
-    value.held_minted(&mut |id| held.push(id));
     let mut filed = FxHashMap::default();
-    for text in held {
+    let mut refused = None;
+    value.held_minted(&mut |text| {
+        if refused.is_some() {
+            return;
+        }
         let Some((table, id)) = value::RowId::decode(text).and_then(|id| Some((id.table()?, id)))
         else {
-            continue;
+            return;
         };
-        let filing = store.id().resolve(table, id)?;
-        if filing.id() != text {
-            filed.insert(text.to_owned(), filing.into_id());
+        match store.id().resolve(table, id) {
+            Ok(filing) if filing.id() != text => {
+                filed.insert(text.to_owned(), filing.into_id());
+            }
+            Ok(_) => {}
+            Err(error) => refused = Some(error),
         }
+    });
+    if let Some(error) = refused {
+        return Err(error);
     }
     if !filed.is_empty() {
         value.rename(&|text| filed.get(text).cloned());

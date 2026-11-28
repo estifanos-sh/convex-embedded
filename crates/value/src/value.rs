@@ -37,8 +37,14 @@ impl Value {
 
     /// The value `bytes` encode, or where they stop being its canonical encoding.
     pub fn decode(bytes: &[u8]) -> Result<Self, Refusal> {
+        Self::decode_with(bytes, &mut Names::default())
+    }
+
+    /// [`Self::decode`], its objects' names shared with the last value decoded with `names`
+    /// where they name the same field at the same place.
+    pub fn decode_with(bytes: &[u8], names: &mut Names) -> Result<Self, Refusal> {
         let mut input = Reader::new(bytes);
-        let value = Self::read(&mut input)?;
+        let value = Self::nested(&mut input, 0, names)?;
         input.finish()?;
         Ok(value)
     }
@@ -668,9 +674,10 @@ fn index(token: &str) -> Option<usize> {
 
 /// The names of the last object a decode read at each depth: the next object there naming the
 /// same field at the same place shares the name rather than allocating it again, so a list of
-/// like objects holds each of its names once.
+/// like objects holds each of its names once, and a caller decoding values of one shape in turn
+/// ([`Value::decode_with`]) allocates them once.
 #[derive(Default)]
-struct Names(Vec<Vec<Arc<str>>>);
+pub struct Names(Vec<Vec<Arc<str>>>);
 
 impl Names {
     fn name(&mut self, depth: usize, at: usize, name: &str) -> Arc<str> {

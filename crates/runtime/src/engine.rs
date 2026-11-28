@@ -833,15 +833,16 @@ impl Engine {
     }
 
     /// Settles every deferred port answer, in the order the run asked for them: the batch the
-    /// jobs queued before them made.
+    /// jobs queued before them made. The batch's buffer is the next batch's, unless a settle
+    /// deferred another answer.
     fn settle_deferred(&mut self) {
         let ctx = self.ctx();
-        let batch = std::mem::take(&mut state(ctx).deferred);
-        for Deferred {
+        let mut batch = std::mem::take(&mut state(ctx).deferred);
+        for &Deferred {
             settle,
             other,
             value,
-        } in batch
+        } in &batch
         {
             // SAFETY: the resolving functions and the value are owned by the deferred answer and
             // freed once; the call's result is dropped.
@@ -855,6 +856,11 @@ impl Engine {
                 sys::JS_FreeValue(ctx, settle);
                 sys::JS_FreeValue(ctx, other);
             }
+        }
+        batch.clear();
+        let held = &mut state(ctx).deferred;
+        if held.is_empty() {
+            *held = batch;
         }
     }
 

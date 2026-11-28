@@ -297,6 +297,8 @@ pub(crate) struct Handlers {
     module_graph_hash: String,
     /// The actions asleep, by effect, and the wall-clock time each wakes at.
     sleeping: Sleepers,
+    /// The names of the port operations' arguments, which every run's operations decode with.
+    names: value::Names,
 }
 
 /// Where the application's installed pack lies: its manifest, a path natively and the name the
@@ -659,6 +661,7 @@ impl Handlers {
             schema_hash,
             module_graph_hash,
             sleeping: Sleepers::default(),
+            names: value::Names::default(),
         })
     }
 
@@ -919,7 +922,7 @@ impl Handlers {
             }
         };
         let mut paths = Vec::new();
-        if let Some(walk) = &declared.walk {
+        if let (Kind::Mutation, Some(walk)) = (call.kind, &declared.walk) {
             walk.references(&args, "", &mut paths);
         }
         paths.sort();
@@ -1053,6 +1056,7 @@ impl Handlers {
             registry,
             ids,
             entropy,
+            names,
             ..
         } = self;
         let mut env = Env {
@@ -1064,6 +1068,7 @@ impl Handlers {
             now: cx.now,
             sealer: cx.sealer,
             sealing: cx.sealing,
+            names,
         };
         let mut session = Session::new(&mut env, state);
         let run = Run {
@@ -1638,6 +1643,7 @@ impl Handlers {
             registry,
             ids,
             entropy,
+            names,
             ..
         } = self;
         let mut env = Env {
@@ -1649,6 +1655,7 @@ impl Handlers {
             now: cx.now,
             sealer: cx.sealer,
             sealing: cx.sealing,
+            names,
         };
         let mut session = Session::new(&mut env, &mut active.state);
         let now = Now {

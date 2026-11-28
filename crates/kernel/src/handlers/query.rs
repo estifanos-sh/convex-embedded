@@ -1562,28 +1562,29 @@ impl Session<'_, '_> {
             &both
         };
         for &candidate in candidates {
-            let local = match named_id {
-                Some(minted @ value::RowId::Minted { table: owner, .. }) => self
-                    .env
-                    .store
-                    .id()
-                    .resolve(owner, minted)
-                    .map_err(typed)?
-                    .into_id(),
+            let (filing, mapped);
+            let local: &str = match named_id {
+                Some(minted @ value::RowId::Minted { table: owner, .. }) => {
+                    filing = self.env.store.id().resolve(owner, minted).map_err(typed)?;
+                    filing.id()
+                }
                 Some(hosted) => match self.mapped(candidate, hosted)? {
-                    Some(local) => local,
+                    Some(local) => {
+                        mapped = local;
+                        &mapped
+                    }
                     None => continue,
                 },
                 None => continue,
             };
             if !self.state.mutation {
-                self.state.tracker.doc(system_key(candidate), &local);
+                self.state.tracker.doc(system_key(candidate), local);
             }
-            if let Some(row) = self.system_row(candidate, &local)? {
+            if let Some(row) = self.system_row(candidate, local)? {
                 return Ok(row);
             }
-            if candidate == "_storage" && !self.state.effects.deletes.contains(&local) {
-                self.unheld(&local, id)?;
+            if candidate == "_storage" && !self.state.effects.deletes.contains(local) {
+                self.unheld(local, id)?;
             }
         }
         Ok(vec![Tag::NULL])

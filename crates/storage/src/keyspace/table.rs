@@ -472,6 +472,11 @@ impl Keys<'_> {
         Ok(held)
     }
 
+    /// `table`'s prefix in `generation`, in a buffer an earlier key left.
+    pub(crate) fn table_in_generation(&self, table: Table, generation: i64) -> Key {
+        Self::table_in(self.key(TABLES), table, generation)
+    }
+
     pub(crate) fn table_at(table: Table, generation: i64) -> Key {
         Self::table_in(Key::new(TABLES), table, generation)
     }

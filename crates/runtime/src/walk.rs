@@ -32,6 +32,7 @@ impl Unencodable {
 
 /// The shape the last object built at one depth took, and its field names: the next object of
 /// those names at that depth takes the shape whole, so none of its fields is looked up or added.
+/// A template holding no shape holds nothing; its buffers wait for the next build's.
 struct Template {
     names: Vec<u8>,
     ends: Vec<usize>,
@@ -39,23 +40,35 @@ struct Template {
 }
 
 impl Template {
-    fn holds(&self, names: &[&str]) -> bool {
-        self.ends.len() == names.len()
-            && names.iter().enumerate().all(|(at, name)| {
-                let start = at.checked_sub(1).map_or_default(|before| self.ends[before]);
-                self.names.get(start..self.ends[at]) == Some(name.as_bytes())
+    const fn new() -> Self {
+        Self {
+            names: Vec::new(),
+            ends: Vec::new(),
+            shape: std::ptr::null_mut(),
+        }
+    }
+
+    /// Whether it holds a shape whose names are `names`, each a span of `bytes`.
+    fn holds(&self, bytes: &[u8], names: &[(usize, usize)]) -> bool {
+        !self.shape.is_null()
+            && self.ends.len() == names.len()
+            && names.iter().enumerate().all(|(at, &(start, end))| {
+                let held = at.checked_sub(1).map_or_default(|before| self.ends[before]);
+                self.names.get(held..self.ends[at]) == bytes.get(start..end)
             })
     }
 }
 
 /// The buffers a build keeps between values: one stack of the values every open array or object
-/// holds, innermost last, which `JS_NewArrayFrom` and `JS_NewObjectFromShapeRef` take whole, and
-/// the templates of the build under way, by depth.
+/// holds, innermost last, which `JS_NewArrayFrom` and `JS_NewObjectFromShapeRef` take whole, one
+/// of the spans of the names every open object read, and the templates of the build under way,
+/// by depth.
 #[derive(Default)]
 pub(crate) struct Builder {
     values: Vec<JSValue>,
+    names: Vec<(usize, usize)>,
     text: String,
-    templates: Vec<Option<Template>>,
+    templates: Vec<Template>,
 }
 
 impl Builder {
@@ -67,11 +80,16 @@ impl Builder {
         placeholder: JSValue,
     ) -> Result<JSValue, Refusal> {
         let mut input = Reader::new(bytes);
-        let mut names = Vec::new();
-        let built = self.value(ctx, &mut input, placeholder, 0, &mut names);
-        for template in self.templates.drain(..).flatten() {
-            // SAFETY: the shape reference this build's template held, freed once.
-            unsafe { sys::JS_FreeShapeRef(ctx, template.shape) };
+        let mut names = std::mem::take(&mut self.names);
+        names.clear();
+        let built = self.value(ctx, &mut input, bytes, placeholder, 0, &mut names);
+        self.names = names;
+        for template in &mut self.templates {
+            if !template.shape.is_null() {
+                // SAFETY: the shape reference this build's template held, freed once.
+                unsafe { sys::JS_FreeShapeRef(ctx, template.shape) };
+                template.shape = std::ptr::null_mut();
+            }
         }
         let built = built?;
         if let Err(refusal) = input.finish() {
@@ -82,13 +100,14 @@ impl Builder {
         Ok(built)
     }
 
-    fn value<'a>(
+    fn value(
         &mut self,
         ctx: *mut JSContext,
-        input: &mut Reader<'a>,
+        input: &mut Reader<'_>,
+        bytes: &[u8],
         placeholder: JSValue,
         depth: usize,
-        names: &mut Vec<&'a str>,
+        names: &mut Vec<(usize, usize)>,
     ) -> Result<JSValue, Refusal> {
         let at = input.at();
         let built = match input.byte()? {
@@ -117,8 +136,8 @@ impl Builder {
             Tag::ARRAY | Tag::OBJECT if depth >= Limits::VALUE_NESTING => {
                 return Err(input.refusal_at(at, "a value nested within the depth limit"));
             }
-            Tag::ARRAY => self.array(ctx, input, placeholder, depth, names)?,
-            Tag::OBJECT => self.object(ctx, input, placeholder, depth, names)?,
+            Tag::ARRAY => self.array(ctx, input, bytes, placeholder, depth, names)?,
+            Tag::OBJECT => self.object(ctx, input, bytes, placeholder, depth, names)?,
             _ => return Err(input.refusal_at(at, "a value's tag")),
         };
         if built.is_exception() {
@@ -127,19 +146,20 @@ impl Builder {
         Ok(built)
     }
 
-    fn array<'a>(
+    fn array(
         &mut self,
         ctx: *mut JSContext,
-        input: &mut Reader<'a>,
+        input: &mut Reader<'_>,
+        bytes: &[u8],
         placeholder: JSValue,
         depth: usize,
-        names: &mut Vec<&'a str>,
+        names: &mut Vec<(usize, usize)>,
     ) -> Result<JSValue, Refusal> {
         let at = input.at();
         let count = input.count()?;
         let base = self.values.len();
         for _ in 0..count {
-            match self.value(ctx, input, placeholder, depth + 1, names) {
+            match self.value(ctx, input, bytes, placeholder, depth + 1, names) {
                 Ok(item) => self.values.push(item),
                 Err(refusal) => {
                     self.unwind(ctx, base);
@@ -162,13 +182,14 @@ impl Builder {
     /// depth when that holds its names, else with each field defined on it, as `JSON.parse`
     /// does: a define adds an own property where a set would reach a setter on
     /// `Object.prototype` (`__proto__`). The object then makes its depth's template.
-    fn object<'a>(
+    fn object(
         &mut self,
         ctx: *mut JSContext,
-        input: &mut Reader<'a>,
+        input: &mut Reader<'_>,
+        bytes: &[u8],
         placeholder: JSValue,
         depth: usize,
-        names: &mut Vec<&'a str>,
+        names: &mut Vec<(usize, usize)>,
     ) -> Result<JSValue, Refusal> {
         let at = input.at();
         let count = input.count()?;
@@ -176,7 +197,12 @@ impl Builder {
         let first = names.len();
         for _ in 0..count {
             let field = input.text().and_then(|name| {
-                Ok((name, self.value(ctx, input, placeholder, depth + 1, names)?))
+                let end = input.at();
+                let name = (end - name.len(), end);
+                Ok((
+                    name,
+                    self.value(ctx, input, bytes, placeholder, depth + 1, names)?,
+                ))
             });
             match field {
                 Ok((name, value)) => {
@@ -194,8 +220,7 @@ impl Builder {
         let template = self
             .templates
             .get(depth)
-            .and_then(Option::as_ref)
-            .filter(|template| template.holds(fields));
+            .filter(|template| template.holds(bytes, fields));
         let object = if let Some(template) = template {
             // SAFETY: the template's shape holds one property per value from `base`, which
             // `JS_NewObjectFromShapeRef` takes whether it succeeds or not.
@@ -203,7 +228,7 @@ impl Builder {
                 sys::JS_NewObjectFromShapeRef(ctx, template.shape, self.values[base..].as_mut_ptr())
             }
         } else {
-            self.define(ctx, base, fields, depth)
+            self.define(ctx, base, bytes, fields, depth)
         };
         self.values.truncate(base);
         names.truncate(first);
@@ -213,13 +238,14 @@ impl Builder {
         Ok(object)
     }
 
-    /// A new object with each of `names` defined on it holding its value from `base`, which it
-    /// takes; its shape then makes the template of `depth`.
+    /// A new object with each of `names`, spans of `bytes`, defined on it holding its value from
+    /// `base`, which it takes; its shape then makes the template of `depth`.
     fn define(
         &mut self,
         ctx: *mut JSContext,
         base: usize,
-        names: &[&str],
+        bytes: &[u8],
+        names: &[(usize, usize)],
         depth: usize,
     ) -> JSValue {
         // SAFETY: `ctx` is the engine's live context; the result is checked below.
@@ -233,7 +259,8 @@ impl Builder {
             return object;
         }
         let mut defined = true;
-        for (name, value) in names.iter().zip(values.by_ref()) {
+        for (&(start, end), value) in names.iter().zip(values.by_ref()) {
+            let name = &bytes[start..end];
             // SAFETY: `name` is live UTF-8 text of `len` bytes, which QuickJS interns; `object`
             // is a live object this build created, and the define takes `value` whether it
             // succeeds or not; the atom is freed once.
@@ -275,21 +302,20 @@ impl Builder {
         if shape.is_null() {
             return object;
         }
-        let mut template = Template {
-            names: Vec::new(),
-            ends: Vec::with_capacity(names.len()),
-            shape,
-        };
-        for name in names {
-            template.names.extend_from_slice(name.as_bytes());
-            template.ends.push(template.names.len());
-        }
         if self.templates.len() <= depth {
-            self.templates.resize_with(depth + 1, || None);
+            self.templates.resize_with(depth + 1, Template::new);
         }
-        if let Some(old) = self.templates[depth].replace(template) {
+        let template = &mut self.templates[depth];
+        if !template.shape.is_null() {
             // SAFETY: the shape reference the replaced template held, freed once.
-            unsafe { sys::JS_FreeShapeRef(ctx, old.shape) };
+            unsafe { sys::JS_FreeShapeRef(ctx, template.shape) };
+        }
+        template.shape = shape;
+        template.names.clear();
+        template.ends.clear();
+        for &(start, end) in names {
+            template.names.extend_from_slice(&bytes[start..end]);
+            template.ends.push(template.names.len());
         }
         object
     }
@@ -323,8 +349,11 @@ struct Layout {
     keys: Vec<(usize, usize, JSAtom)>,
 }
 
+/// A freed layout's buffers, emptied, for the next layout to fill.
+type Spare = (Vec<u8>, Vec<(usize, usize, JSAtom)>);
+
 impl Layout {
-    fn free(self, ctx: *mut JSContext) {
+    fn free(self, ctx: *mut JSContext, spare: &mut Vec<Spare>) {
         // SAFETY: the table `JS_GetOwnPropertyNames` answered, with its atoms, and the shape
         // reference `JS_GetShapeRef` answered, each freed once.
         unsafe {
@@ -333,15 +362,20 @@ impl Layout {
                 sys::JS_FreeShapeRef(ctx, self.shape);
             }
         }
+        let (mut names, mut keys) = (self.names, self.keys);
+        names.clear();
+        keys.clear();
+        spare.push((names, keys));
     }
 }
 
 /// Writes JavaScript values as the value encoding, into one buffer it keeps between values, with
-/// the layout of the last object it wrote at each depth.
+/// the layout of the last object it wrote at each depth, and the buffers of the layouts it freed.
 #[derive(Default)]
 pub(crate) struct Encoder {
     pub(crate) out: Vec<u8>,
     layouts: Vec<Option<Layout>>,
+    spare: Vec<Spare>,
 }
 
 /// What an encode reads beside the value: the context and the two objects a value is compared
@@ -364,7 +398,7 @@ impl Encoder {
         }
         let written = self.value(realm, value, 0);
         for layout in self.layouts.drain(..).flatten() {
-            layout.free(realm.ctx);
+            layout.free(realm.ctx, &mut self.spare);
         }
         written
     }
@@ -529,28 +563,29 @@ impl Encoder {
             Some(layout) if std::ptr::eq(layout.shape.cast_const(), shape) => layout,
             held => {
                 if let Some(old) = held {
-                    old.free(realm.ctx);
+                    old.free(realm.ctx, &mut self.spare);
                 }
-                Self::layout(realm.ctx, value)?
+                let spare = self.spare.pop().unwrap_or_default();
+                Self::layout(realm.ctx, value, spare)?
             }
         };
         let written = self.write_fields(realm, value, &layout, depth);
         if layout.shape.is_null() {
-            layout.free(realm.ctx);
+            layout.free(realm.ctx, &mut self.spare);
         } else {
             if self.layouts.len() <= depth {
                 self.layouts.resize_with(depth + 1, || None);
             }
             if let Some(old) = self.layouts[depth].replace(layout) {
-                old.free(realm.ctx);
+                old.free(realm.ctx, &mut self.spare);
             }
         }
         written
     }
 
     /// The layout of `value`'s own enumerable string-keyed properties, with its shape when the
-    /// shape holds those alone, each a data property.
-    fn layout(ctx: *mut JSContext, value: JSValue) -> Result<Layout, Unencodable> {
+    /// shape holds those alone, each a data property, written into the buffers `spare`.
+    fn layout(ctx: *mut JSContext, value: JSValue, spare: Spare) -> Result<Layout, Unencodable> {
         let mut table = std::ptr::null_mut();
         let mut count = 0;
         let flags = sys::JS_GPN_STRING_MASK | sys::JS_GPN_ENUM_ONLY;
@@ -562,12 +597,14 @@ impl Encoder {
         }
         // SAFETY: QuickJS answered `count` entries at `table`, live until freed.
         let entries = unsafe { std::slice::from_raw_parts(table, count as usize) };
+        let (names, mut keys) = spare;
+        keys.reserve(entries.len());
         let mut layout = Layout {
             shape: std::ptr::null_mut(),
             table,
             count,
-            names: Vec::new(),
-            keys: Vec::with_capacity(entries.len()),
+            names,
+            keys,
         };
         for entry in entries {
             let mut len = 0;
