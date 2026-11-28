@@ -985,6 +985,7 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
             &Header {
                 mutation_id: "mutation".to_owned(),
                 updated_time: 2,
+                counter: 3,
             },
         )?,
         Table::RemotePageReceipts => keys.page_receipt_write(IDENTITY, "subscription", "page")?,

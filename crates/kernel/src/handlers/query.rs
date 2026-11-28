@@ -46,26 +46,28 @@ fn order_fields(fields: &[String]) -> Vec<String> {
     out
 }
 
-fn key_of(document: &Object, fields: &[String]) -> Vec<ColValue> {
+pub(crate) fn key_of(document: &Object, fields: &[String]) -> Vec<ColValue> {
     fields
         .iter()
         .map(|field| ColValue::of(at(document, field)))
         .collect()
 }
 
+/// The key a stored row's fields read now, by its id; `None` when no row holds the id.
+type Current<'a, E> = dyn FnMut(&str) -> Result<Option<Vec<ColValue>>, E> + 'a;
+
 /// docs/spec/sync/pages.yaml, Stand
 pub(crate) fn stood<E>(
     key: Vec<ColValue>,
     fields: &[String],
-    stored: &mut dyn FnMut(&str) -> Result<Option<Object>, E>,
+    current: &mut Current<'_, E>,
 ) -> Result<Vec<ColValue>, E> {
     let Some(ColValue::Text(row_id)) = key.last() else {
         return Ok(key);
     };
-    let Some(row) = stored(row_id)? else {
+    let Some(current) = current(row_id)? else {
         return Ok(key);
     };
-    let current = key_of(&row, fields);
     let stands = fields.iter().enumerate().all(|(at, field)| {
         field == "_creationTime"
             || current.get(at).map(ColValue::encode_key) == key.get(at).map(ColValue::encode_key)
@@ -1162,10 +1164,9 @@ impl Session<'_, '_> {
                 continue;
             };
             self.state.tracker.doc(&stream.def.name, &local);
-            let Some(row) = self.stored(&stream.def, &local)? else {
+            let Some(current) = self.current(&stream.def, &local, fields)? else {
                 continue;
             };
-            let current = key_of(&row, fields);
             if let Some(sent) =
                 self.sent(stream, (cursor, next.as_deref()), &local, current, fields)?
             {
@@ -1173,8 +1174,29 @@ impl Session<'_, '_> {
             }
         }
         stood(cursor.key().unwrap_or_default(), fields, &mut |id| {
-            self.stored(&stream.def, id)
+            self.current(&stream.def, id, fields)
         })
+    }
+
+    /// The key `fields` read in the stored row `id` of `def`, from its encoded bytes.
+    fn current(
+        &mut self,
+        def: &TableDef,
+        id: &str,
+        fields: &[String],
+    ) -> Result<Option<Vec<ColValue>>, Fault> {
+        let Some((row, _)) = self
+            .env
+            .store
+            .doc()
+            .row(&def.name, id)
+            .map_err(|error| self.unread(def, error))?
+        else {
+            return Ok(None);
+        };
+        key_in(&row, fields)
+            .map(Some)
+            .map_err(|refusal| page_fault(&refusal))
     }
 
     /// docs/spec/sync/pages.yaml, Stand

@@ -2879,6 +2879,7 @@ pub(crate) struct Outbox {
     floor: u64,
     /// The current file's region and its checksum, which its header names.
     region: (u64, u32),
+    packer: lsm::Packer,
 }
 
 /// docs/spec/storage/outbox.md, Left: what the open leaves for the store's to write.
@@ -3054,6 +3055,7 @@ impl Outbox {
             rejoining: None,
             floor,
             region: (0, lsm::Running::new().finish()),
+            packer: lsm::Packer::default(),
         }
     }
 
@@ -3522,7 +3524,7 @@ impl Outbox {
             marks[8..].copy_from_slice(&batch.synced.to_be_bytes());
             let size = u32::try_from(batch.ops.len()).map_err(|_| oversized())?;
             let mut packed = Vec::new();
-            lsm::pack(batch.ops, &mut packed).map_err(io)?;
+            self.packer.pack(batch.ops, &mut packed).map_err(io)?;
             packed.extend_from_slice(&size.to_be_bytes());
             staged.begin(BATCH)?;
             staged.piece(Piece::Fixed(marks));

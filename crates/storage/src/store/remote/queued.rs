@@ -85,12 +85,13 @@ impl Txn<'_> {
         drop(images);
         record.mutation_id.clear();
         let encoded = push_encode(&record);
+        let counter = record.counter;
         drop(record);
         self.header_write(
             &self.identity_key.read(),
             result.commit_seq,
             mutation_id,
-            now_ms,
+            (now_ms, counter),
         )?;
         if let Some(author) = author {
             self.origin_record_put(
@@ -255,6 +256,19 @@ impl Txn<'_> {
             mutation_id.as_bytes(),
             payload,
         )
+    }
+
+    /// Writes the queued `push` back under `mutation_id` at the record counter it moved to, its
+    /// queue header with it.
+    pub(in super::super) fn queued_push_moved(
+        &self,
+        mutation_id: &str,
+        push: &Push,
+    ) -> Result<(), StorageError> {
+        self.queued_push_held_write(mutation_id, push)?;
+        let identity = self.identity_key.read();
+        self.driver
+            .keys(&mut |keys| keys.remote_counted(&identity, push.commit_seq, push.counter))
     }
 
     /// The push `mutation_id` queued, each image rebuilt whole.

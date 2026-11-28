@@ -114,6 +114,7 @@ pub(crate) struct Builder {
     fresh: bool,
     /// The block being closed, packed.
     packed: Vec<u8>,
+    packer: block::Packer,
     cipher: Arc<Cipher>,
     /// The salt drawn for this file, which the footer stores: no other builder seals under it.
     salt: [u8; NONCE],
@@ -206,6 +207,7 @@ impl Builder {
             last_block: Vec::new(),
             fresh: false,
             packed: Vec::with_capacity(BLOCK + 1024),
+            packer: block::Packer::default(),
             salt: cipher.salt(),
             cipher: Arc::clone(cipher),
         })
@@ -289,7 +291,7 @@ impl Builder {
             .extend_from_slice(&length(self.restarts.len()).to_le_bytes());
         self.restarts.clear();
         self.entries = 0;
-        block::pack(&self.block, &mut self.packed)?;
+        self.packer.pack(&self.block, &mut self.packed)?;
         let packed = &self.packed;
         let at = self.at + self.out.len() as u64;
         let nonce = Cipher::at(self.salt, self.blocks.len() as u64);

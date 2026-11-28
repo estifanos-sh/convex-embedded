@@ -9,8 +9,8 @@ use std::sync::Arc;
 use binding::Failure;
 use runtime::{Answer, Answered, Effect, Outcome, Port, Rejected, RunId, Thrown};
 use storage::{
-    Built, EmbeddedStore, Filing, JobCompletion, Page, RunWrite, ScheduledFunctionKind,
-    ScheduledJob, StorageError, TableDef, TablePlacement,
+    Built, EmbeddedStore, Filing, JobCompletion, RunWrite, ScheduledFunctionKind, ScheduledJob,
+    StorageError, TableDef, TablePlacement,
 };
 use value::{Entropy, Limits, Object, Reader, Tag, Time, Value, Writer};
 
@@ -19,7 +19,6 @@ use crate::files::Urls;
 use super::ids::Ids;
 use super::meter::{Metric, Room};
 use super::registry::{EMBEDDED_PREFIX, Placement, Registry, Scope, canonical};
-use super::rows;
 use super::state::{Buffer, Finished, State};
 use crate::sealer::Unread;
 
@@ -345,12 +344,6 @@ impl<'a, 'e> Session<'a, 'e> {
         )
     }
 
-    /// The documents a page holds, as the handler receives them.
-    pub(crate) fn documents(&self, page: &Page) -> Result<Vec<Object>, Fault> {
-        let names = self.env.store.doc().names(page.shape).map_err(typed)?;
-        rows::documents(&names, page).map_err(|refusal| page_fault(&refusal))
-    }
-
     /// A document's size as Convex counts it, its `_id` the hosted id its table's rows hold.
     pub(crate) fn measure(&mut self, def: &TableDef, document: &Object) -> Result<usize, Fault> {
         let hosted = self.hosted(def)?;
@@ -359,18 +352,6 @@ impl<'a, 'e> Session<'a, 'e> {
             .and_then(Value::as_str)
             .map_or(hosted, str::len);
         Ok((document.size() + hosted).saturating_sub(id_length))
-    }
-
-    /// The stored row `id` of `def`, with no collaborative field built.
-    pub(crate) fn stored(&mut self, def: &TableDef, id: &str) -> Result<Option<Object>, Fault> {
-        let page = self
-            .env
-            .store
-            .doc()
-            .read(&def.name, &[id.to_owned()])
-            .map_err(|error| self.unread(def, error))?
-            .page;
-        Ok(self.documents(&page)?.into_iter().next())
     }
 
     /// docs/spec/queries/watches.yaml, Fields

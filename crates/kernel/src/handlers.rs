@@ -45,7 +45,7 @@ use value::{Entropy, Hex, Limits, Object, Time, Value};
 use crate::files::Urls;
 
 use self::ids::Ids;
-pub(crate) use self::query::stood;
+pub(crate) use self::query::{key_of, stood};
 pub(crate) use self::registry::SealedArg;
 use self::registry::{Declared, Function, Placement, Registry, canonical};
 use self::session::{Env, Fault, Requested, Session, fault, thrown_name, typed};

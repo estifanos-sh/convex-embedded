@@ -1,7 +1,8 @@
 //! The remote replication state, per identity:
 //!
 //! - the queue: `[RemoteEnvelopes][identity][commit sequence]` → the mutation id of the push
-//!   that commit queued (whose envelope its origin record holds) and the wall time it was queued;
+//!   that commit queued (whose envelope its origin record holds), the wall time it was queued and
+//!   its record's counter;
 //! - page receipts: `[RemotePageReceipts][identity][subscription]` → the page applied last;
 //! - page attempts: `[RemotePageAttempts][identity][subscription]` → the page staged, the page
 //!   before it, the store instance that opened it, and whether it waits for a repull;
@@ -27,11 +28,13 @@ use super::table::Table;
 use crate::error::StorageError;
 use crate::types::{RemoteHeldPage, RemotePageAttempt, RemotePrint};
 
-/// A queued push's header: the mutation it queues and the wall time it was queued at.
+/// A queued push's header: the mutation it queues, the wall time it was queued at, and its
+/// record's counter, so the queue's front answers the counter without its envelope.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Header {
     pub(crate) mutation_id: String,
     pub(crate) updated_time: i64,
+    pub(crate) counter: u64,
 }
 
 impl Header {
@@ -39,6 +42,7 @@ impl Header {
         Record::default()
             .text(&self.mutation_id)
             .int(self.updated_time)
+            .int(self.counter.cast_signed())
             .into_bytes()
     }
 
@@ -47,6 +51,7 @@ impl Header {
         Ok(Self {
             mutation_id: values.text()?,
             updated_time: values.int()?,
+            counter: values.int()?.cast_unsigned(),
         })
     }
 }
@@ -173,6 +178,33 @@ impl Keys<'_> {
             },
         )?;
         Ok(queued)
+    }
+
+    /// The record counter of the first queued push by commit sequence.
+    pub(crate) fn remote_front(&mut self, identity: &str) -> Result<Option<u64>, StorageError> {
+        let queue = self.envelopes(identity)?;
+        let mut front = None;
+        self.queue_range(&queue, None, lsm::Order::Asc, 1, &mut |_, value| {
+            front = Some(Header::decode(value)?.counter);
+            Ok(false)
+        })?;
+        Ok(front)
+    }
+
+    /// Moves the push queued at `commit_seq` to the record counter `counter`.
+    pub(crate) fn remote_counted(
+        &mut self,
+        identity: &str,
+        commit_seq: i64,
+        counter: u64,
+    ) -> Result<(), StorageError> {
+        let Some(mut header) = self.remote_read(identity, commit_seq)? else {
+            return Ok(());
+        };
+        header.counter = counter;
+        let entry = self.envelope_key(identity, commit_seq)?;
+        self.write(entry, header.encode());
+        Ok(())
     }
 
     /// The mutation id of the first queued push past commit sequence `commit_seq`.

@@ -418,9 +418,11 @@ impl Fields<'_> {
     /// The newest counter whose answer the device holds: the one before its oldest queued record.
     pub fn acked(&self) -> Result<Option<u64>, StorageError> {
         self.store.read(|txn| {
-            let next = txn.fields_replica()?.next;
-            let front = txn.fields_front()?;
-            Ok(front.unwrap_or(next).checked_sub(1))
+            let front = match txn.fields_front()? {
+                Some(front) => front,
+                None => txn.fields_replica()?.next,
+            };
+            Ok(front.checked_sub(1))
         })
     }
 

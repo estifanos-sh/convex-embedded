@@ -7,7 +7,7 @@ use crate::client::Client;
 use crate::handlers::Pins;
 use crate::handlers::cursor::Cursor;
 use crate::handlers::tracker::{Paged, ReadEnd};
-use crate::handlers::{Done, ReadSet, stood};
+use crate::handlers::{Done, ReadSet, key_of, stood};
 use crate::outbox::Outbox;
 use binding::Scalar;
 use std::sync::Arc;
@@ -81,7 +81,7 @@ impl Watches {
             };
             let key = stood(key, &read.fields, &mut |id| {
                 self.image(table, id).map(|row| match row {
-                    Some(Value::Object(row)) => Some(row),
+                    Some(Value::Object(row)) => Some(key_of(&row, &read.fields)),
                     _ => None,
                 })
             })?;

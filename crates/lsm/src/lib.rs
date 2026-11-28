@@ -43,7 +43,7 @@ mod segment;
 mod spool;
 mod version;
 
-pub use block::{pack, unpack};
+pub use block::{Packer, unpack};
 pub use checksum::Running;
 pub use checksum::of as checksum;
 #[cfg(feature = "counters")]

@@ -366,7 +366,12 @@ impl Txn<'_> {
                 local_inserts.contains(document_id.as_str()),
             )?;
         }
-        self.header_write(&record.identity_key, commit_seq, &push.mutation_id, 0)
+        self.header_write(
+            &record.identity_key,
+            commit_seq,
+            &push.mutation_id,
+            (0, push.counter),
+        )
     }
 
     fn materialize_remote_projection(

@@ -4039,18 +4039,8 @@ impl Txn<'_> {
 
     /// The counter of the oldest queued record.
     pub(crate) fn fields_front(&self) -> Result<Option<u64>, StorageError> {
-        let identity = self.fields_identity();
-        let Some((_, id)) = self
-            .driver
-            .keys(&mut |keys| keys.remote_queued(&identity, None, 1))?
-            .pop()
-        else {
-            return Ok(None);
-        };
-        let push = self
-            .queued_push(&id)?
-            .ok_or_else(|| corrupt("a queued record's envelope"))?;
-        Ok(Some(push.counter))
+        let identity = self.identity_key.read();
+        self.driver.keys(&mut |keys| keys.remote_front(&identity))
     }
 
     /// The mutation id of every queued push, in order.
@@ -4229,7 +4219,7 @@ impl Txn<'_> {
                 self.driver
                     .keys(&mut |keys| keys.field_meta_write(at, &meta))?;
             }
-            self.queued_push_held_write(id, push)?;
+            self.queued_push_moved(id, push)?;
         }
         self.store().fields.lock().clear();
         replica.writer = Some(to);

@@ -14,15 +14,24 @@ fn refused(detail: &str) -> Error {
     Error::corrupt("segment block", detail.to_owned())
 }
 
-/// `entries` packed, in place of what `out` held: a segment's block, or a log batch's operations
-/// (docs/spec/storage/outbox.md, Batch).
-pub fn pack(entries: &[u8], out: &mut Vec<u8>) -> Result<(), Error> {
-    out.clear();
-    out.resize(lz4_flex::block::get_maximum_output_size(entries.len()), 0);
-    let packed = lz4_flex::block::compress_into(entries, out)
-        .map_err(|_| refused("a block larger than its bound"))?;
-    out.truncate(packed);
-    Ok(())
+/// What packs blocks: LZ4's match table, kept across packs, since a pack without one builds its
+/// own and a pack of a ~100 B batch then allocates 8 KiB for it.
+#[derive(Default)]
+pub struct Packer {
+    table: lz4_flex::block::CompressTable,
+}
+
+impl Packer {
+    /// `entries` packed, in place of what `out` held: a segment's block, or a log batch's
+    /// operations (docs/spec/storage/outbox.md, Batch).
+    pub fn pack(&mut self, entries: &[u8], out: &mut Vec<u8>) -> Result<(), Error> {
+        out.clear();
+        out.resize(lz4_flex::block::get_maximum_output_size(entries.len()), 0);
+        let packed = lz4_flex::block::compress_into_with_table(entries, out, &mut self.table)
+            .map_err(|_| refused("a block larger than its bound"))?;
+        out.truncate(packed);
+        Ok(())
+    }
 }
 
 /// The `size` bytes of entries `packed` holds.

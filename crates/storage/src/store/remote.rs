@@ -266,11 +266,12 @@ impl Txn<'_> {
         identity: &str,
         commit_seq: i64,
         mutation_id: &str,
-        updated_time: i64,
+        (updated_time, counter): (i64, u64),
     ) -> Result<(), StorageError> {
         let header = Header {
             mutation_id: mutation_id.to_owned(),
             updated_time,
+            counter,
         };
         self.driver
             .keys(&mut |keys| keys.remote_write(identity, commit_seq, &header))
