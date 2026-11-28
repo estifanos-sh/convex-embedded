@@ -24,7 +24,7 @@ import { type Logged, writerTie } from "./records";
 import type { Tie } from "../../sequence/chunk/tie";
 import { type Snap, Snapshot } from "./snapshot";
 import { type Pair, type Version, sameVersion } from "./version";
-import type { Versioned } from "../../../../../docs/spec/fields/merge.yaml";
+import type { Born, Versioned } from "../../../../../docs/spec/fields/merge.yaml";
 import type { Applied, Raw } from "../../../../../docs/spec/fields/log.yaml";
 
 /** How a record of the call stands after its check. */
@@ -72,7 +72,9 @@ export class Head {
 
   /** `S` before the call's first record: adopted, then the writer's own unfolded rows; or, given
    * `kept`, a state the call kept of it ({@link Applied}), standing as that left it, rolled back
-   * whole when a document it moved is neither read nor answered at `S`'s control version. */
+   * whole when a document it moved is neither read nor answered at `S`'s control version. An
+   * unstarted field stands at its first state, its adoption finished under the bound as the fold
+   * that starts it finishes it, the state a device seeding it keys against ({@link Born}). */
   static async open(
     this: void,
     snap: Snap,
@@ -94,7 +96,10 @@ export class Head {
     if (kept !== undefined) {
       if (!(await field.stand(kept, further))) throw new ConvexError({ embeddedUnread: true });
     } else {
-      if ((await field.adopted(value)).length > 0) adopted = await field.render();
+      if ((await field.adopted(value)).length > 0) {
+        if (stored === undefined) field.finish(field.control.version.counter + 1);
+        adopted = await field.render();
+      }
       const held = reads.kept ? await reads.applied(asked.field, asked.writer) : null;
       if (reads.kept && held === null)
         throw new EmbeddedInvariantError("chunked: a kept state its check read unheld");

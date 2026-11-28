@@ -1218,7 +1218,9 @@ Behind:
     Otherwise it reads `S` again in its
     transaction, whose reads a fold then meets. A correction spanning chunks the check did not read reads them with
     `useStaleSnapshot` on a control at `S`'s version, or, the control moved there, reads `S` whole
-    and judges the call again. A hosted run reads the hosted writer's `S` the same way, every chunk,
+    and judges the call again: its device sends it again with its check reading every chunk, once,
+    and a call so read that still reaches a chunk none of its reads holds failed untyped
+    (sync/push.yaml, Untyped), its records ending as their stubs, never sent whole again. A hosted run reads the hosted writer's `S` the same way, every chunk,
     and trusts it when its `hosted:{field}` counter is the transaction's and its control is the one
     the row's value renders, or the one the row's entry names; otherwise it reads `S` in its
     transaction.

@@ -42,6 +42,8 @@ struct Call {
     /// The verdicts of the held records the call carries, as its records' answers settle; none
     /// for a call that carries none (`arch/writers/wcutover-wire.md`, Push).
     held: Option<Vec<Verdict>>,
+    /// Whether its held member asked the check to read every chunk, as an unread call goes again.
+    whole: bool,
     /// The chunks of each held field the call folded in its write, by wire reference.
     landed: Vec<(String, Value)>,
     /// docs/spec/mutations/admission.yaml, Asked: how many of the front records the call asked
@@ -54,7 +56,7 @@ impl Call {
         request: SessionRequestSeqNumber,
         sent: VecDeque<Arc<PushEnvelope>>,
         sent_at: u64,
-        held: bool,
+        held: Option<&HeldCall>,
         asked: usize,
     ) -> Self {
         Self {
@@ -67,7 +69,8 @@ impl Call {
             result: None,
             sent_at,
             answers: None,
-            held: held.then(Vec::new),
+            held: held.map(|_| Vec::new()),
+            whole: held.is_some_and(|held| held.whole),
             landed: Vec::new(),
         }
     }
@@ -965,7 +968,9 @@ impl PushLane {
             return Ok(false);
         };
         let carried = call.held.is_some();
-        if carried && unread(&failed) {
+        // docs/spec/fields/log.yaml, Behind: a call its check read whole that is unread again
+        // fails untyped, its records ending as their stubs rather than going whole forever.
+        if carried && !call.whole && unread(&failed) {
             self.call = None;
             self.remainder = true;
             told(tick, self.held_answer(session, true, Answer::Unread)?);
@@ -1246,7 +1251,7 @@ impl PushLane {
             request,
             sent,
             session.clock.monotonic_ms(),
-            member.is_some(),
+            member.as_ref(),
             asked,
         ));
         Ok(tick)

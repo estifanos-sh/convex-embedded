@@ -1481,7 +1481,148 @@ fn rawed() -> Out<Value> {
     }))
 }
 
-/// The [`rawed`] row.
+/// The `raw` check's large values a list or set column holds past half a document
+/// (`packages/embedded/bench/linear/large.ts`), each with the item or member the device's next
+/// edit appends.
+fn larges() -> Vec<(&'static str, Kind, value::Value, value::Value)> {
+    let lows = |at: i64| {
+        value::Value::Array(
+            (0..8192)
+                .map(|n| value::Value::Int64(i64::MIN + at * 8192 + n))
+                .collect(),
+        )
+    };
+    let item = value::Value::Array((0..14).map(lows).collect());
+    let one = |n: i64| value::Value::Array(vec![value::Value::Array(vec![value::Value::Int64(n)])]);
+    let text = |char: char, n: usize| value::Value::String(char.to_string().repeat(n));
+    let list = Kind::List(Box::new(Kind::Value));
+    vec![
+        (
+            "head",
+            list.clone(),
+            value::Value::Array(vec![item.clone()]),
+            one(1),
+        ),
+        (
+            "tail",
+            list,
+            value::Value::Array(vec![one(0), item]),
+            one(1),
+        ),
+        (
+            "pair",
+            Kind::Set,
+            value::Value::Array(vec![text('a', 1), text('b', 524_000), text('c', 524_000)]),
+            text('z', 1),
+        ),
+        (
+            "thirds",
+            Kind::Set,
+            value::Value::Array(vec![
+                text('a', 300_000),
+                text('b', 300_000),
+                text('c', 300_000),
+            ]),
+            text('z', 1),
+        ),
+    ]
+}
+
+/// docs/spec/fields/log.yaml, Parted: a device seeds a list or set column past half a document
+/// from the row as the deployment adopts it, holds it in its kind (never raw), and its next edit
+/// appends one item or member as one small record the deployment's fold takes, the device then
+/// showing the edit; counted along the way.
+fn large(name: &str, kind: &Kind, value: &value::Value, added: &value::Value) -> Out<Value> {
+    const NAME: &str = "large";
+    let mut field = Field::seed(kind, Some(value), NAME).map_err(held)?;
+    let seeded_raw = field.raw().is_some();
+    let seeded = field.read().map_err(held)? == *value;
+    let flush = field.flush().map_err(held)?;
+    let sizes: Vec<usize> = flush
+        .docs
+        .iter()
+        .filter_map(|(_, _, _, bytes)| bytes.as_ref().map(Vec::len))
+        .collect();
+    let mut hosted = Hosted::new(field.containers_mut().ok_or("a container field")?);
+    let mut fields = Fields::new();
+    fields.insert(NAME.to_owned(), field);
+    let mut device = Held::new(writer(0));
+    device.hold(NAME);
+    let unstarted = Chunks::Unstarted {
+        page: Page {
+            row: None,
+            digest: 0,
+        },
+    };
+    device
+        .transition(
+            &mut fields,
+            Transition {
+                ts: 1,
+                chunks: vec![(NAME.to_owned(), unstarted)],
+                ..Transition::default()
+            },
+        )
+        .map_err(|e| e.to_string())?;
+    let value::Value::Array(mut items) = value.clone() else {
+        return Err("an array".to_owned());
+    };
+    items.push(added.clone());
+    let edited = value::Value::Array(items);
+    let containers = fields
+        .get_mut(NAME)
+        .and_then(Field::containers_mut)
+        .ok_or("a container field")?;
+    let version = containers.sequence;
+    let counter = containers
+        .write(&edited, version, 0, Mutation::default())
+        .map_err(held)?
+        .ok_or("a record")?;
+    device.author(NAME, counter, 1);
+    let call = device
+        .send(&mut fields)
+        .map_err(|e| e.to_string())?
+        .ok_or("a call")?;
+    let records: Vec<(u32, i64, Vec<Edited>)> = call
+        .records
+        .iter()
+        .map(|(_, counter, edits)| (OWN, *counter, edits.clone()))
+        .collect();
+    let ops: usize = records
+        .iter()
+        .flat_map(|(_, _, edits)| edits)
+        .map(|edited| edited.ops.len())
+        .sum();
+    let folded = hosted.fold(&records).map(|_| true);
+    device
+        .answer(
+            &mut fields,
+            Answer::Ran {
+                ts: 2,
+                verdicts: vec![Verdict::Applied],
+                chunks: Vec::new(),
+            },
+        )
+        .map_err(|e| e.to_string())?;
+    let field = fields.get_mut(NAME).ok_or("the field")?;
+    let shown = field.read().map_err(held)? == edited;
+    Ok(json!({
+        "held": "kinds",
+        "case": format!("large {name}"),
+        "seededRaw": seeded_raw,
+        "seeded": seeded,
+        "docs": sizes.len(),
+        "bytes": sizes.iter().sum::<usize>(),
+        "largest": sizes.iter().max(),
+        "records": records.len(),
+        "ops": ops,
+        "folded": format!("{folded:?}"),
+        "shown": shown,
+        "pass": !seeded_raw && seeded && records.len() == 1 && folded.is_ok() && shown,
+    }))
+}
+
+/// The [`rawed`] row, and a [`large`] row each of [`larges`].
 pub(super) fn raw(red: &mut Vec<String>) {
     let line = rawed().unwrap_or_else(
         |refused| json!({ "held": "kinds", "kind": "count", "case": "raw", "refused": refused }),
@@ -1489,6 +1630,17 @@ pub(super) fn raw(red: &mut Vec<String>) {
     println!("{line}");
     if line.get("pass") != Some(&Value::Bool(true)) {
         red.push("kinds count raw: the device read apart from the row's raw value".to_owned());
+    }
+    for (name, kind, value, added) in larges() {
+        let line = large(name, &kind, &value, &added).unwrap_or_else(
+            |refused| json!({ "held": "kinds", "case": format!("large {name}"), "refused": refused }),
+        );
+        println!("{line}");
+        if line.get("pass") != Some(&Value::Bool(true)) {
+            red.push(format!(
+                "large {name}: the device did not hold its seed and fold its next edit"
+            ));
+        }
     }
 }
 
