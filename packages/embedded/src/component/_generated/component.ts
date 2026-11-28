@@ -103,6 +103,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               router: ArrayBuffer;
             }>;
             own?: number;
+            raw?: any;
             router: ArrayBuffer;
             row: {
               digest: string;
@@ -203,6 +204,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               router: ArrayBuffer;
             }>;
             own?: number;
+            raw?: any;
             router: ArrayBuffer;
             row: {
               digest: string;
