@@ -705,16 +705,16 @@ impl PushLane {
                         .fields
                         .iter()
                         .flat_map(|(name, field)| {
-                            field
-                                .placed()
-                                .into_iter()
-                                .map(|(author, counter, writer, frame)| storage::PlacedHeld {
+                            field.placed().into_iter().map(
+                                |(author, counter, writer, frame, push)| storage::PlacedHeld {
                                     field: name.clone(),
                                     author,
                                     counter,
                                     writer,
-                                    record: frame.saturating_sub(1),
-                                })
+                                    record: push,
+                                    frame,
+                                },
+                            )
                         })
                         .collect::<Vec<_>>())
                 })?
@@ -1310,7 +1310,8 @@ impl PushLane {
             // docs/spec/sync/peers.yaml, Stamp: a frame waiting on its gate holds its record,
             // and every one after it, until a landing opens the gate, its fields' chunks asked
             // for meanwhile; the push that registers the store stamps as it goes.
-            if !asked && !store.session().stamped(envelope.counter + 1, true)? {
+            let framed = store.session().framed(envelope.counter)?;
+            if !asked && !store.session().stamped(framed, true)? {
                 break;
             }
             let entries = if asked {

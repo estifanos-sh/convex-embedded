@@ -38,6 +38,12 @@ impl Session<'_> {
         self.store.read(|txn| txn.session_stamped(counter, push))
     }
 
+    /// docs/spec/sync/peers.yaml, Stamp: the frame this store's record `counter` of its current
+    /// writer takes.
+    pub fn framed(&self, counter: u64) -> Result<u64, StorageError> {
+        self.store.read(|txn| txn.session_framed(counter))
+    }
+
     /// docs/spec/sync/peers.yaml, Stamp: this member's last own frame that holds its stamp, as
     /// `(counter, stamp)`, none while it holds none.
     #[expect(
@@ -105,7 +111,9 @@ impl Session<'_> {
             .remote()
             .envelope()
             .after(None)?
-            .map_or(u64::MAX, |front| front.push.counter + 1);
+            .map(|front| self.framed(front.push.counter))
+            .transpose()?
+            .unwrap_or(u64::MAX);
         let mut custody = self.store.custody.lock();
         *custody = custody.split_off(&front);
         for counter in back {

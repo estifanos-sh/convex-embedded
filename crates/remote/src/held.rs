@@ -199,8 +199,8 @@ pub struct Call {
     pub fence: bool,
     /// The check reads every chunk: the call's last attempt was answered `unread`.
     pub whole: bool,
-    /// The writers of the placed records this device holds under no index of the field's
-    /// dictionary, whose indexes the call's chunks name (docs/spec/sync/peers.yaml, Indexed).
+    /// The writers of the placed records this device holds unfolded, whose status and index the
+    /// call's chunks name (docs/spec/sync/peers.yaml, Indexed, Released).
     pub members: Vec<Writer>,
 }
 
@@ -293,7 +293,8 @@ struct Pending {
     folded: Option<u64>,
     /// A placed record's push, by its author's record counter, which its status read names.
     record: u64,
-    /// What its author's rotations moved it by: its frame names push `record + moved` (Moved).
+    /// The frames its author's earlier writers took, its own rotations among them: its frame is
+    /// `record + moved + 1` (docs/spec/sync/peers.yaml, Stamp, Moved).
     moved: u64,
 }
 
@@ -707,6 +708,7 @@ impl Held {
         for placed in held {
             self.hold(&placed.field);
             mark(&mut self.dirty, &placed.field);
+            let moved = placed.frame.saturating_sub(placed.record.saturating_add(1));
             if let Some(holding) = self.fields.get_mut(&placed.field) {
                 holding
                     .pending
@@ -716,7 +718,7 @@ impl Held {
                         ts: None,
                         folded: None,
                         record: placed.record,
-                        moved: 0,
+                        moved,
                     });
             }
         }
@@ -961,12 +963,9 @@ impl Held {
         self.counts.records += records.len() as u64;
         let whole = std::mem::take(&mut self.whole);
         let mut members = BTreeSet::new();
-        for (name, holding) in &self.fields {
-            let held = field(fields, name)?;
+        for holding in self.fields.values() {
             for (dot, pending) in &holding.pending {
-                if let Place::Member(place) = dot.place
-                    && !held.indexed(place)
-                {
+                if matches!(dot.place, Place::Member(_)) && pending.folded.is_none() {
                     members.insert(pending.writer);
                 }
             }

@@ -444,6 +444,7 @@ fn deliver(
                             (
                                 frame.stamp,
                                 u64::try_from(seq + 1).unwrap_or(0),
+                                u64::try_from(seq).unwrap_or(0),
                                 chained(author_place, frame.counter),
                             ),
                             &frame.rows,
@@ -1088,7 +1089,7 @@ fn release(name: &str, case: Case) -> Out<Json> {
         .place(
             (0, framed),
             counter,
-            (1, record + 1, chained(0, counter)),
+            (1, record + 1, record, chained(0, counter)),
             &rows,
             PRINCIPAL,
         )
@@ -1155,7 +1156,7 @@ fn release(name: &str, case: Case) -> Out<Json> {
         .place(
             (0, framed),
             counter,
-            (1, record + 1, chained(0, counter)),
+            (1, record + 1, record, chained(0, counter)),
             &rows,
             PRINCIPAL,
         )
@@ -1167,6 +1168,7 @@ fn release(name: &str, case: Case) -> Out<Json> {
             counter,
             writer: framed,
             record,
+            frame: record + 1,
         }]);
     }
     shown.push(read(&mut fields)?);
@@ -1361,6 +1363,186 @@ fn release(name: &str, case: Case) -> Out<Json> {
     }))
 }
 
+/// docs/spec/sync/peers.yaml, Indexed, Released: member 1 holds member 0's placed `+1` of a
+/// count, its writer already indexed by a status that showed it unfolded, then pushes its own
+/// `+1`, and the deployment folds both in that push. The call names member 0's writer, so its
+/// answer's chunks carry that writer's status and land the fold in the transition that releases
+/// the placed record: the member shows 1 then 2, never 3, and nothing stays pending. Naming only
+/// unindexed writers left the placed record over the chunks that hold it, 3 until a later status.
+fn pushed(indexed: bool) -> Out<Json> {
+    const NAME: &str = "f";
+    const OWN: u32 = 1;
+    let kind = Kind::Count;
+    let mut author = Field::seed(&kind, None, "").map_err(held)?;
+    author.name(Some(0));
+    author.frame_as(PRINCIPAL, Some(writer(0)), 1);
+    author.write_as(writer(0));
+    let mut random = Random::new(7);
+    let counter = self::author("count", &mut author, &mut random, 1)?.ok_or("a record")?;
+    let rows = author
+        .framed(counter, 0)
+        .map_err(held)?
+        .ok_or("a framed record")?;
+    let mut scratch = Field::seed(&kind, None, "").map_err(held)?;
+    scratch.name(Some(1));
+    scratch.decide(0, None).map_err(held)?;
+    scratch
+        .place(
+            (0, writer(0)),
+            counter,
+            (1, 6, 5, chained(0, counter)),
+            &rows,
+            PRINCIPAL,
+        )
+        .map_err(held)?;
+    let placed_record = scratch
+        .containers_mut()
+        .ok_or("a kind")?
+        .foreign
+        .values()
+        .next()
+        .map(|record| record.edits.clone())
+        .ok_or("a placed record")?;
+    let mut field = Field::seed(&kind, None, "").map_err(held)?;
+    field.name(Some(1));
+    let mut hosted = Hosted::new(field.containers_mut().ok_or("a kind")?);
+    let mut fields = Fields::new();
+    fields.insert(NAME.to_owned(), field);
+    let mut device = Held::new(writer(1));
+    device.hold(NAME);
+    let unstarted = Transition {
+        ts: 1,
+        chunks: vec![(
+            NAME.to_owned(),
+            Chunks::Unstarted {
+                page: Page {
+                    row: None,
+                    digest: 0,
+                },
+            },
+        )],
+        ..Transition::default()
+    };
+    device
+        .transition(&mut fields, unstarted)
+        .map_err(|e| e.to_string())?;
+    let read = |fields: &mut Fields| -> Out<Value> {
+        fields.get_mut(NAME).ok_or("a field")?.read().map_err(held)
+    };
+    let placed = fields
+        .get_mut(NAME)
+        .ok_or("a field")?
+        .place(
+            (0, writer(0)),
+            counter,
+            (1, 6, 5, chained(0, counter)),
+            &rows,
+            PRINCIPAL,
+        )
+        .map_err(held)?;
+    if placed {
+        device.placed(vec![PlacedHeld {
+            field: NAME.to_owned(),
+            author: 0,
+            counter,
+            writer: writer(0),
+            record: 5,
+            frame: 6,
+        }]);
+    }
+    let unfolded = Transition {
+        ts: 2,
+        status: vec![(
+            writer(0),
+            NAME.to_owned(),
+            Some(Status {
+                counter,
+                through: None,
+            }),
+            Admission {
+                ready: Some(4),
+                index: indexed.then_some(0),
+                next: None,
+            },
+        )],
+        ..Transition::default()
+    };
+    device
+        .transition(&mut fields, unfolded)
+        .map_err(|e| e.to_string())?;
+    let mut shown = vec![read(&mut fields)?];
+    let containers = fields
+        .get_mut(NAME)
+        .and_then(Field::containers_mut)
+        .ok_or("a count")?;
+    let version = containers.sequence;
+    let own = containers
+        .write(&Value::Float64(2.0), version, 0, Mutation::default())
+        .map_err(held)?
+        .ok_or("an own record")?;
+    device.author(NAME, own, 1);
+    let call = device
+        .send(&mut fields)
+        .map_err(|e| e.to_string())?
+        .ok_or("a call")?;
+    shown.push(read(&mut fields)?);
+    let mut records = vec![(0, counter, placed_record)];
+    records.extend(
+        call.records
+            .iter()
+            .map(|(_, counter, edits)| (OWN, *counter, edits.clone())),
+    );
+    hosted.fold(&records)?;
+    let mut chunks = answered(&hosted, None, 3)?;
+    if let Chunks::Started {
+        writer: asked,
+        members,
+        ..
+    } = &mut chunks
+    {
+        *asked = writer(1);
+        members.extend(call.members.iter().map(|member| Named {
+            writer: value::Hex::encode(&member.0),
+            status: None,
+            admission: Admission {
+                ready: Some(5),
+                index: Some(0),
+                next: None,
+            },
+        }));
+    }
+    device
+        .answer(
+            &mut fields,
+            remote::held::Answer::Ran {
+                ts: 3,
+                verdicts: vec![remote::held::Verdict::Applied],
+                chunks: vec![(NAME.to_owned(), chunks)],
+            },
+        )
+        .map_err(|e| e.to_string())?;
+    shown.push(read(&mut fields)?);
+    let pending = fields.get(NAME).is_some_and(Field::pending)
+        || fields
+            .get_mut(NAME)
+            .and_then(Field::containers_mut)
+            .is_some_and(|containers| !containers.foreign.is_empty());
+    let doubled = shown
+        .iter()
+        .filter(|view| **view != Value::Float64(1.0) && **view != Value::Float64(2.0))
+        .count();
+    Ok(json!({
+        "held": "pushed release",
+        "kind": "count",
+        "indexed": indexed,
+        "named": call.members.contains(&writer(0)),
+        "shown": shown.iter().map(|view| format!("{view:?}")).collect::<Vec<_>>(),
+        "doubleRenders": doubled,
+        "wrongAfter": usize::from(shown.last() != Some(&Value::Float64(2.0))),
+        "pendingAfter": pending,
+    }))
+}
+
 /// What a session row got wrong: work left over, a reopen that reads another view, and a view
 /// or an index entry apart from a fold of every record again.
 fn wrongs(line: &Json) -> Vec<String> {
@@ -1503,7 +1685,7 @@ fn dangling(name: &str) -> Out<Json> {
         .place(
             (0, writer(0)),
             counter,
-            (1, 1, chained(0, counter)),
+            (1, 1, 0, chained(0, counter)),
             &rows,
             PRINCIPAL,
         )
@@ -1662,7 +1844,7 @@ fn rebased(name: &str, left: Left) -> Out<Json> {
             .place(
                 (0, writer(0)),
                 counter,
-                (1, 6, chained(0, counter)),
+                (1, 6, 5, chained(0, counter)),
                 &rows,
                 PRINCIPAL,
             )
@@ -1763,6 +1945,21 @@ pub(super) fn released(red: &mut Vec<String>) -> Out<()> {
             ));
         }
     }
+    for indexed in [false, true] {
+        let line = pushed(indexed)?;
+        println!("{line}");
+        for key in ["doubleRenders", "wrongAfter"] {
+            if line[key] != json!(0) {
+                red.push(format!(
+                    "pushed release indexed {indexed}: {key} {}",
+                    line[key]
+                ));
+            }
+        }
+        if line["pendingAfter"] != json!(false) {
+            red.push(format!("pushed release indexed {indexed}: still pending"));
+        }
+    }
     for name in ["count", "set", "map"] {
         for case in Case::ALL {
             let line = release(name, case)?;
@@ -1837,7 +2034,7 @@ fn late_row(name: &str) -> Out<Json> {
             .place(
                 (at, writer(who)),
                 counter,
-                (stamp, 1, chained(at, counter)),
+                (stamp, 1, 0, chained(at, counter)),
                 &rows,
                 PRINCIPAL,
             )
@@ -2079,7 +2276,7 @@ fn offline_row(name: &str) -> Out<Json> {
         .place(
             (0, writer(0)),
             counter,
-            (stamp, 1, chained(0, counter)),
+            (stamp, 1, 0, chained(0, counter)),
             &rows,
             PRINCIPAL,
         )
@@ -2252,7 +2449,7 @@ fn collided(name: &str) -> Out<Json> {
             .place(
                 (at, writer(*who)),
                 *counter,
-                (*stamp, 1, chained(at, *counter)),
+                (*stamp, 1, 0, chained(at, *counter)),
                 rows,
                 PRINCIPAL,
             )

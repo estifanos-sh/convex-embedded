@@ -45,7 +45,8 @@ pub struct Placed {
 }
 
 /// A held record another member's frame placed: its field's reference, its author, its counter
-/// in the field, and the writer and record its author pushes it in, as the frame named them.
+/// in the field, the writer and record its author pushes it in, as the frame named them, and the
+/// frame's counter.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PlacedHeld {
     pub field: String,
@@ -53,6 +54,7 @@ pub struct PlacedHeld {
     pub counter: i64,
     pub writer: sequence::Writer,
     pub record: u64,
+    pub frame: u64,
 }
 
 /// What a frame's sender said its author's chain stood at before it, where the member may not
@@ -392,6 +394,12 @@ impl Txn<'_> {
             .into_iter()
             .map(|(author, counter)| Need { author, counter })
             .collect())
+    }
+
+    /// docs/spec/sync/peers.yaml, Stamp: the frame the current writer's record `counter` takes,
+    /// past every counter the store's earlier writers took, so no rotation numbers one twice.
+    pub(super) fn session_framed(&self, counter: u64) -> Result<u64, StorageError> {
+        Ok(self.fields_replica()?.base + counter + 1)
     }
 
     /// docs/spec/sync/peers.yaml, Effects: the queuing commit's frame, kept unsent, and a cell of
@@ -1014,7 +1022,7 @@ impl Txn<'_> {
                 let (rendered, records) = self.held_place(
                     head.me,
                     (frame.author, writer),
-                    (frame.counter, frame.stamp, chain),
+                    (frame.counter, frame.push, frame.stamp, chain),
                     &held_writes(frame),
                 )?;
                 placed.rendered.extend(rendered);
@@ -1025,7 +1033,8 @@ impl Txn<'_> {
                         author: frame.author,
                         counter,
                         writer,
-                        record: frame.counter - 1,
+                        record: frame.push,
+                        frame: frame.counter,
                     }));
             }
             Ok(placed)

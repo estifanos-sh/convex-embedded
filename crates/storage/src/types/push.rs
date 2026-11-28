@@ -338,6 +338,7 @@ impl HeldWrite {
 pub struct Frame {
     pub author: u32,
     pub counter: u64,
+    pub push: u64,
     pub stamp: u64,
     pub needs: Vec<Need>,
     pub inserts: Vec<Insert>,
@@ -352,6 +353,7 @@ impl Frame {
     pub fn encode(&self, out: &mut Writer) {
         out.u32(self.author);
         out.u64(self.counter);
+        out.u64(self.push);
         out.u64(self.stamp);
         out.list(&self.needs, &mut |out, v0| {
             v0.encode(out);
@@ -380,6 +382,7 @@ impl Frame {
         Ok(Self {
             author: input.u32()?,
             counter: input.u64()?,
+            push: input.u64()?,
             stamp: input.u64()?,
             needs: input.list(&mut |input| Need::decode(input))?,
             inserts: input.list(&mut |input| Insert::decode(input))?,

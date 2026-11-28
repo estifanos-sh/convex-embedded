@@ -307,7 +307,8 @@ impl Session {
         // front's is decided: the machine's own floor, which a record framed after earlier ones
         // the session never framed needs to be next.
         if let Some(front) = queue.after(None)? {
-            self.links.admitted(self.me, front.push.counter);
+            let floor = store.session().framed(front.push.counter)? - 1;
+            self.links.admitted(self.me, floor);
         }
         let mut took = false;
         while let Some(queued) =
@@ -315,7 +316,7 @@ impl Session {
         {
             let push = queued.push;
             let cursor = (push.commit_seq, push.mutation_id.clone());
-            let counter = push.counter + 1;
+            let counter = store.session().framed(push.counter)?;
             let id = push.mutation_id.clone();
             if !self.links.queued(store, counter, push)? {
                 break;
@@ -389,11 +390,10 @@ impl Session {
             return;
         }
         let carrying = std::mem::take(&mut self.carrying);
-        for (author, counter) in std::mem::take(&mut self.pushing).into_iter().chain(
-            carrying
-                .iter()
-                .map(|carry| (carry.author, carry.push.counter + 1)),
-        ) {
+        for (author, counter) in std::mem::take(&mut self.pushing)
+            .into_iter()
+            .chain(carrying.iter().map(|carry| (carry.author, carry.frame)))
+        {
             self.links.returned(author, counter);
         }
         self.drain(outbox);
@@ -463,6 +463,7 @@ impl Session {
                         self.pushing.insert((author, counter));
                         self.carrying.push(Carry {
                             author,
+                            frame: counter,
                             replica,
                             push: push.clone(),
                         });

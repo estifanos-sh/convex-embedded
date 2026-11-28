@@ -56,7 +56,7 @@ impl Txn<'_> {
                 )? {
                     Offered::Filed { writer, started } => {
                         self.driver.keys(&mut |keys| {
-                            keys.session_author_write(&identity, &writer, frame.author)
+                            keys.session_author_write(&identity, &writer, authored(frame))
                         })?;
                         placed.fields += 1;
                         placed.fields += self.fields_wake(&place, vec![writer], started)?;
@@ -209,8 +209,9 @@ impl Txn<'_> {
             if let Offered::Filed { writer, started } =
                 self.fields_offer(place, (author, counter), &field.row, inserted)?
             {
-                self.driver
-                    .keys(&mut |keys| keys.session_author_write(&identity, &writer, author))?;
+                self.driver.keys(&mut |keys| {
+                    keys.session_author_write(&identity, &writer, authored(&frame))
+                })?;
                 filed += 1;
                 writers.push(writer);
                 if started {
@@ -269,11 +270,11 @@ impl Txn<'_> {
         let identity = self.fields_identity();
         let mut out = Vec::with_capacity(answered.len());
         for (writer, counter) in answered {
-            if let Some(author) = self
+            if let Some((author, base)) = self
                 .driver
                 .keys(&mut |keys| keys.session_author(&identity, &writer))?
             {
-                out.push((author, counter));
+                out.push((author, base + counter));
             }
         }
         Ok(out)
@@ -309,8 +310,8 @@ impl Txn<'_> {
                     }
                     keys.session_author(&identity, writer)
                 })?;
-                if let Some(author) = need {
-                    needs.push((author, *counter));
+                if let Some((author, base)) = need {
+                    needs.push((author, base + *counter));
                 }
             }
         }
@@ -678,4 +679,13 @@ fn lacked(known: &Frontier, row: &Row) -> Option<(Writer, u64)> {
         .iter()
         .find(|(writer, counter)| known.get(writer) < *counter)
         .copied()
+}
+
+/// docs/spec/sync/peers.yaml, Stamp: `frame`'s author, and the frames its earlier writers took,
+/// which its writer's row `counter` is the frame `base + counter` past.
+fn authored(frame: &Frame) -> (u32, u64) {
+    (
+        frame.author,
+        frame.counter.saturating_sub(frame.push.saturating_add(1)),
+    )
 }

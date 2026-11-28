@@ -253,6 +253,7 @@ fn peered(dir: &Path, k: u64) -> Result<[i64; 5], String> {
     let frame = storage::push::Frame {
         author: 1,
         counter: 1,
+        push: 0,
         stamp: 1,
         needs: Vec::new(),
         inserts: vec![storage::push::Insert {

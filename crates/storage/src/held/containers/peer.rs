@@ -167,7 +167,7 @@ impl Containers {
     }
 
     /// docs/spec/sync/peers.yaml, Placed: member `author`'s record `counter`, pushed under
-    /// `writer`, sent with `stamp` in its frame `frame` chained `chain`, its `edits` as that frame
+    /// `writer` as `push`, sent with `stamp` in its frame `frame` chained `chain`, its `edits` as that frame
     /// spells them,
     /// renamed where they stand and folded over the view as it arrives ([`Containers::enter`]).
     /// A record placed already, or one its author's pushes are decided through, places
@@ -177,7 +177,7 @@ impl Containers {
         &mut self,
         (author, writer): (u32, Writer),
         counter: i64,
-        (stamp, frame, chain): (u64, u64, [u8; CHAIN]),
+        (stamp, frame, push, chain): (u64, u64, u64, [u8; CHAIN]),
         edits: Vec<Edited>,
         principal: [u8; PRINCIPAL],
     ) -> Result<bool, StorageError> {
@@ -208,6 +208,7 @@ impl Containers {
         record.author = Some(author);
         record.stamp = stamp;
         record.frame = frame;
+        record.push = push;
         record.chain = chain;
         record.writer = Some(writer);
         if !self.decided.contains_key(&author) {

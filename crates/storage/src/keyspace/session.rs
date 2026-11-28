@@ -372,35 +372,45 @@ impl Keys<'_> {
         Ok(())
     }
 
-    /// Names `author` as the member whose frames carry `writer`'s field rows.
+    /// Names `author` as the member whose frames carry `writer`'s field rows, its row `counter`
+    /// in the frame `base + counter` (docs/spec/sync/peers.yaml, Stamp).
     pub(crate) fn session_author_write(
         &mut self,
         identity: &str,
         writer: &sequence::Writer,
-        author: u32,
+        (author, base): (u32, u64),
     ) -> Result<(), StorageError> {
         let key = self
             .scoped(Table::Session, identity)?
             .fixed(&writer.0)
             .into_bytes();
-        self.write(key, Record::default().int(i64::from(author)).into_bytes());
+        let base = i64::try_from(base).map_err(|_| corrupt("a frame base"))?;
+        self.write(
+            key,
+            Record::default()
+                .int(i64::from(author))
+                .int(base)
+                .into_bytes(),
+        );
         Ok(())
     }
 
-    /// The member whose frames carry `writer`'s field rows, where this member placed one.
+    /// The member whose frames carry `writer`'s field rows, where this member placed one, and
+    /// the frames its author's earlier writers took.
     pub(crate) fn session_author(
         &self,
         identity: &str,
         writer: &sequence::Writer,
-    ) -> Result<Option<u32>, StorageError> {
+    ) -> Result<Option<(u32, u64)>, StorageError> {
         let mut found = Ok(None);
         let key = self.scoped(Table::Session, identity)?.fixed(&writer.0);
         self.read_with(key, &mut |bytes| {
             found = (|| {
                 let mut values = Values::new(bytes);
                 let author = u32::try_from(values.int()?).map_err(|_| corrupt("an author"))?;
+                let base = u64::try_from(values.int()?).map_err(|_| corrupt("a frame base"))?;
                 values.end()?;
-                Ok(Some(author))
+                Ok(Some((author, base)))
             })();
         })?;
         found

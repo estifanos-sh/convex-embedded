@@ -1091,7 +1091,7 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                     unstamped: Some(4),
                 },
             )?;
-            keys.session_author_write(IDENTITY, &sequence::Writer([1; sequence::WRITER]), 3)?;
+            keys.session_author_write(IDENTITY, &sequence::Writer([1; sequence::WRITER]), (3, 0))?;
         }
         Table::SessionFrames => {
             keys.session_frame_write(
@@ -1198,6 +1198,7 @@ fn frame() -> crate::push::Frame {
     crate::push::Frame {
         author: 3,
         counter: 41,
+        push: 40,
         stamp: 300,
         needs: vec![crate::push::Need {
             author: 1,
@@ -1345,6 +1346,7 @@ fn field_samples(keys: &mut Keys<'_>) -> Result<(), StorageError> {
             clock: 1,
             reclaimed: None,
             from: Some(1),
+            base: 1,
             landed: 1,
         },
     )

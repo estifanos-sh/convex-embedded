@@ -15,7 +15,9 @@
 //! - `P10`: a record standing on placed rows names their author's frame;
 //! - `P11`: a closed session's placed rows, and an own row standing on them, lowered;
 //! - `P12`: a whole-record rejection heard by a member that links after it, kept across a
-//!   restart, and the log's answer that drops the row.
+//!   restart, and the log's answer that drops the row;
+//! - `P13`: frames across a rotation inside an open session, two pushes under each writer: one
+//!   counter a frame, no equivocation, and each queued record's chain read at its frame.
 
 use std::path::Path;
 
@@ -1089,6 +1091,54 @@ fn p12(dir: &Path) -> Result<bool, Failed> {
     Ok(held)
 }
 
+/// docs/spec/sync/peers.yaml, Stamp, Chain: the author pushes two records under its writer W,
+/// rotates inside the open session (both move to its fresh writer S), and pushes twice more under
+/// S. Every frame takes its own counter, so the member places all five with no equivocation; and
+/// each queued record's chain, read at the frame the session keys it by, is the one its author's
+/// outbox keeps, where reading it at its push's counter plus one read another frame's.
+fn p13(dir: &Path) -> Result<bool, Failed> {
+    let mut world = World::open(dir, "peered-p13", 2)?;
+    let mut frames = Vec::new();
+    for text in ["a", "ab"] {
+        frames.push(keystroke(&mut world.author, 1, &format!("{BASE}{text}"))?.1);
+    }
+    world.author.store.replica().rotate()?;
+    for text in ["abc", "abcd"] {
+        frames.push(keystroke(&mut world.author, 1, &format!("{BASE}{text}"))?.1);
+    }
+    let counters: Vec<u64> = frames.iter().map(|frame| frame.counter).collect();
+    let mut distinct = counters.clone();
+    distinct.sort_unstable();
+    distinct.dedup();
+    let placed = world.others[0].store.session().place(&frames, &[], &[])?;
+    let forked = placed.forked.len();
+    let queue = world.author.store.remote().envelope();
+    let (mut whole, mut old, mut records) = (0usize, 0usize, 0usize);
+    let mut cursor: Option<(i64, String)> = None;
+    while let Some(queued) = queue.after(cursor.as_ref().map(|(seq, id)| (*seq, id.as_str())))? {
+        let push = queued.push;
+        cursor = Some((push.commit_seq, push.mutation_id.clone()));
+        let kept = world.author.store.outbox().chain(&push.mutation_id)?;
+        let frame = world.author.store.session().framed(push.counter)?;
+        let member = world.others[0].store.session();
+        records += 1;
+        whole += usize::from(kept.is_some() && member.chain(1, frame)? == kept);
+        old += usize::from(kept.is_some() && member.chain(1, push.counter + 1)? == kept);
+    }
+    let held = distinct.len() == counters.len()
+        && placed.frames == frames.len()
+        && forked == 0
+        && records == 4
+        && whole == records;
+    line(&format!(
+        "P13: frames across a rotation inside the session {counters:?}, placed {}, equivocations \
+         {forked}; queued records {records}, chains read whole at their frame {whole}, at their \
+         push's counter plus one {old}: {held}",
+        placed.frames
+    ));
+    Ok(held)
+}
+
 pub fn run(dir: &Path) -> Result<bool, Failed> {
     let mut held = p2(dir)?;
     for k in [N, 10 * N] {
@@ -1100,5 +1150,6 @@ pub fn run(dir: &Path) -> Result<bool, Failed> {
     held &= p10(dir)?;
     held &= p11(dir, N)?;
     held &= p12(dir)?;
+    held &= p13(dir)?;
     Ok(held)
 }

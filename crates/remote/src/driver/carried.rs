@@ -21,16 +21,27 @@ use crate::push::{Batch, PushEnvelope, ReplicaId};
 use crate::sync::{FunctionResult, SerializedArgs};
 use crate::{RemoteResult, protocol};
 
-/// A record the session released to push for its author, `author`'s record `push`, as the
-/// replica `replica`.
+/// A record the session released to push for its author, `author`'s record `push` framed as
+/// `frame`, as the replica `replica`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Carry {
     pub author: u32,
+    pub frame: u64,
     pub replica: Replica,
     pub push: Push,
 }
 
-/// How the deployment answered one carried record, `counter` the record's dot: `through` the dot
+impl Carry {
+    /// docs/spec/sync/peers.yaml, Stamp: the frame its replica's record `counter` took, which
+    /// counts past this record's frame as the replica's counters count past its push.
+    fn framed(&self, counter: u64) -> u64 {
+        self.frame
+            .saturating_sub(self.push.counter)
+            .saturating_add(counter)
+    }
+}
+
+/// How the deployment answered one carried record, `counter` its frame: `through` the frame
 /// its replica is admitted through when it answered one, the record `rejected` when its verdict
 /// spent the counter without its writes. One its author already pushed is answered from its receipt
 /// (docs/spec/mutations/admission.yaml, Resend), or `acked` or `reclaimed` once that receipt is
@@ -191,7 +202,7 @@ impl Carries {
                     },
                 )?;
                 let bound = bind(store, &mut envelope)?;
-                envelope.chain = store.session().chain(record.author, envelope.counter + 1)?;
+                envelope.chain = store.session().chain(record.author, record.frame)?;
                 Ok((envelope, bound))
             });
             let Ok((mut envelope, true)) = bound else {
@@ -243,8 +254,8 @@ impl Carries {
         self.room = Some(room);
         let rest = sent.split_off(verdicts.len().min(sent.len()));
         for (record, (outcome, ready)) in sent.iter().zip(verdicts) {
-            let counter = record.push.counter + 1;
-            let through = u64::try_from(ready + 1).ok().filter(|through| *through > 0);
+            let counter = record.frame;
+            let through = u64::try_from(ready).ok().map(|ready| record.framed(ready));
             let admitted = through.is_some_and(|through| through >= counter);
             self.answers.push(CarriedAnswer {
                 author,
@@ -264,7 +275,7 @@ impl Carries {
         self.answers
             .extend(records.iter().map(|record| CarriedAnswer {
                 author: record.author,
-                counter: record.push.counter + 1,
+                counter: record.frame,
                 through: None,
                 rejected: false,
             }));

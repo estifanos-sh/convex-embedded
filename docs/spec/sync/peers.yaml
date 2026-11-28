@@ -38,16 +38,23 @@ Stamp:
     starts from it and a close keeps it, so a frame never meets a mark or floor of its principal
     the store landed before it (`lean/Embedded/Front.lean`, `after_clear`, `before_skips`); and
     the store's clock is never fed a peer's time. A frame's
-    counter is its record's dot, one past the record's counter, so an author's first record is frame
-    1 and a counter of 0 holds none; every record below the front of the member's queue is decided,
-    its own floor whatever records it pushed before a session framed any. A held record's push
+    counter is its record's place among every record its store wrote, under any writer: one past the
+    record's counter and the counters the store's earlier writers took, each rotation
+    (sync/reclaim.Rotate) adding the retired writer's push its fresh writer's push 0 took over, or
+    its next where none moved, so an author's first record is frame 1, a counter of 0 holds none, no
+    two records of a store share a frame, and a moved record keeps the frame its fresh writer's
+    numbering gives it (`lean/Embedded/Session.lean`, `frames_unique`, `frames_follow`, where a
+    record's own counter collided, `old_collides`); the frame states the writer and the push its
+    record goes in, and every path that names a record's frame reads it from the frame or from that
+    numbering, never by the record's counter alone. Every record below the front of the member's
+    queue is decided, its own floor whatever records it pushed before a session framed any. A held record's push
     states its frame's stamp, which ranks its keyed resets (fields/conflicts.yaml, Framed), and the
     clock absorbs the greatest stamp of the member's principal among the floors of the chunks it
     lands, and every mark they carry (fields/conflicts.yaml, Front), so every frame it stamps after outranks every reset it landed. The clock stops at
     2^53 - 1, the greatest integer Convex's numbers hold exactly: a frame stamped there ranks as
     unframed, and a frame or push stamped past it is refused (`EMBEDDED_INADMISSIBLE`
     `limitExceeded` on the deployment), writes nothing and is neither placed nor absorbed.
-  from: [Effects, principles.Deterministic, principles.Events]
+  from: [Effects, sync/reclaim.Rotate, principles.Deterministic, principles.Events]
   source:
     - name: Lamport, Time, Clocks, and the Ordering of Events in a Distributed System (1978)
       what: a logical clock above every stamp seen, so the order is causal with no wall time
@@ -377,7 +384,8 @@ Released:
     at a transition whose chunks are current, the chunks that carry it land in the transition that
     takes it out, and a refused one leaves at the status's transition. The frame names the writer
     and the push its author's record goes in, as its author's store holds them at the commit that
-    frames it, so a writer rotated before that commit is the one asked. The status names the push
+    frames it, so a writer rotated before that commit is the one asked, and its frame counts past
+    that push by the frames its author's earlier writers took (Stamp). The status names the push
     its writer is decided through, and a member keeps the latest it read of each author: a frame
     of a push at or below it is decided, its record already in the chunks or refused, and is not
     placed; one past it is placed, for no chunks the member holds can carry it; and one whose
@@ -464,7 +472,9 @@ Chain:
     states its author's chain through the record's frame where the pushing end holds it (8 bytes),
     and the author's admission keeps the chain at its `readyThrough`, written in the patch that
     moves it, so no read joins the push. The push reads the chain from the call's framed record
-    (storage/outbox.md, Framed), never by its counter, which a rotation moves, and the rank of its
+    (storage/outbox.md, Framed), and a carried push at the frame its session keyed the record by
+    (Carried), never by its counter, which a rotation moves (`lean/Embedded/Session.lean`,
+    `chain_whole`, `old_misreads`), and the rank of its
     keyed resets breaks a stamp tie on it (fields/conflicts.yaml, Framed): a member places a frame at
     the chain it holds through it, and ranks its own record at the chain its first send gives it.
     That chain digests the frame, whose rows spell the edits the record's write folded, so the
@@ -629,8 +639,10 @@ Carried:
     author's device's (mutations/admission.yaml, Carried). An end holds a carried record only to
     push it and never places it, since a record crosses outside the stream: its frame reaches the
     end by the stream, in its causal place (Link). Its host pushes the records it releases as
-    carried batches, one call on the wire at a time, each author's as one run in counter order; a
-    record the answer admits through its dot is admitted for every link, a refusal applied as the
+    carried batches, one call on the wire at a time, each author's as one run in counter order, each
+    record named by its frame and its push stating its author's chain there (Chain); a record the
+    answer admits through its frame, its replica's `readyThrough` counted past the record's frame as
+    its pushes count past the record's (Stamp), is admitted for every link, a refusal applied as the
     author's own verdict would be, and one the answer does not admit, or whose call failed or whose
     driver ended, goes back to be released again or pushed by its author. The author holds each
     record in custody until the neighbour's admission of it or its return is heard, and asks the
@@ -676,12 +688,14 @@ Indexed:
     interleave. A view that finds two writers' keys out of order after a rename, two ties
     colliding, folds every record again. An index chunk is
     put back in id order, and an id it renamed that the index routes to another chunk moves
-    there, every record that read the one reading the other too. A push names the writers of the
-    placed records its member holds under no index, and its chunks answer carries what a status
-    read of each would answer on the chunks' own snapshot, its index among it, as it carries the
-    own index: the chunks land with those records named by the index, and those the status shows
-    folded leave with them, so the view follows the chunks at once and nothing waits on a status
-    or on an author that stays offline. An own record naming a member by its
+    there, every record that read the one reading the other too. A push names the writers of every
+    placed record its member holds unfolded, indexed or not, and its chunks answer carries what a
+    status read of each would answer on the chunks' own snapshot, its index among it, as it carries
+    the own index: the chunks land with those records named by the index, and those the status
+    shows folded leave with them, in the transition that lands their fold, so the view follows the
+    chunks at once and nothing waits on a status or on an author that stays offline; naming only
+    the writers not yet indexed showed an indexed writer's record twice until the next status
+    (`lean/Embedded/Session.lean`, `named_once`, `named_ends`, `old_doubles`). An own record naming a member by its
     held index waits as Return's held record does, so the status names the index first; once that
     member's records it saw are released, a refused one included, it is pushed as it stands, and
     the deployment's fold applies what it names as the member that pushes it shows it, a child

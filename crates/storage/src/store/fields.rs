@@ -4233,7 +4233,7 @@ impl Txn<'_> {
         }
         self.store().fields.lock().clear();
         replica.writer = Some(to);
-        replica.next = next;
+        (replica.base, replica.next) = (replica.base + moved.unwrap_or(replica.next), next);
         replica.reclaimed = None;
         replica.from = moved;
         self.fields_replica_write(&replica)

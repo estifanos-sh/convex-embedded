@@ -266,9 +266,10 @@ pub struct Draft {
     pub author: Option<u32>,
     /// The stamp its frame went or came with, 0 before it went (docs/spec/sync/peers.yaml, Stamp).
     pub stamp: u64,
-    /// A placed record's frame counter, its dot among its author's frames: the record its author
-    /// pushes it in is one below it (docs/spec/sync/peers.yaml, Stamp).
+    /// A placed record's frame counter, its place among its author's frames, and the push its
+    /// frame named its author's record in (docs/spec/sync/peers.yaml, Stamp).
     pub frame: u64,
+    pub push: u64,
     /// Its author's session chain through its frame, which breaks a stamp tie in its rank: an
     /// own record's from its frame's first send, which folds it again at it
     /// ([`Containers::chained`]); zero before it, or for a placed frame whose chain this member
@@ -1165,6 +1166,7 @@ impl Draft {
             author: None,
             stamp: 0,
             frame: 0,
+            push: 0,
             chain: [0; CHAIN],
             hidden: false,
         }
@@ -1193,7 +1195,7 @@ impl Draft {
     }
 
     /// Its bytes in its store: `zig(counter) lp(mutation id) u64(time bits) opt(u32 author)
-    /// [opt(writer) bool(hidden) where placed] u64(stamp) u64(frame) raw(chain 8) edits opt(opt(writer) pair)`, its edits as its author's frame spells
+    /// [opt(writer) bool(hidden) u64(push) where placed] u64(stamp) u64(frame) raw(chain 8) edits opt(opt(writer) pair)`, its edits as its author's frame spells
     /// them ([`session::written`]), the last present once minted, a `pair` being `opt(u64 u64)`
     /// for its control's version, then for its row's.
     pub fn encode(&self) -> Result<Vec<u8>, StorageError> {
@@ -1205,6 +1207,7 @@ impl Draft {
         if self.author.is_some() {
             out.option(self.writer.as_ref(), &mut |out, writer| out.raw(&writer.0));
             out.bool(self.hidden);
+            out.u64(self.push);
         }
         out.u64(self.stamp);
         out.u64(self.frame);
@@ -1241,6 +1244,7 @@ impl Draft {
             Some(_) => Some((
                 reader.option(&mut |reader| reader.array().map(Writer))?,
                 reader.bool()?,
+                reader.u64()?,
             )),
             None => None,
         };
@@ -1257,9 +1261,10 @@ impl Draft {
         record.stamp = stamp;
         record.frame = frame;
         record.chain = chain;
-        if let Some((writer, hidden)) = placed {
+        if let Some((writer, hidden, push)) = placed {
             record.writer = writer;
             record.hidden = hidden;
+            record.push = push;
         }
         if reader.bool()? {
             record.phase = Phase::Minted;

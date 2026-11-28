@@ -243,7 +243,8 @@ impl Txn<'_> {
         mutation_id: &str,
         push: &Push,
     ) -> Result<(), StorageError> {
-        if self.store().custody.lock().contains(&(push.counter + 1)) {
+        let frame = self.session_framed(push.counter)?;
+        if self.store().custody.lock().contains(&frame) {
             return Err(handed());
         }
         let mut held = push.clone();

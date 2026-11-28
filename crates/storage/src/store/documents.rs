@@ -563,9 +563,8 @@ impl Txn<'_> {
         (stamp, gated): (u64, bool),
     ) -> Result<(), StorageError> {
         let crate::types::Framed { mut frame, before } = framed;
-        // docs/spec/sync/peers.yaml, Stamp: a frame is the record's dot, its counter one
-        // past the record's, so an author's first frame is 1 and 0 holds none.
-        frame.counter = record.counter + 1;
+        frame.counter = self.session_framed(record.counter)?;
+        frame.push = record.counter;
         frame.stamp = stamp;
         if !gated {
             self.session_waits(frame.counter)?;

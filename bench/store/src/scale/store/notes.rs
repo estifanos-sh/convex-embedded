@@ -920,6 +920,7 @@ pub fn frame(k: usize, n: usize) -> storage::push::Frame {
     storage::push::Frame {
         author: 1 + u32::try_from(k % 3).unwrap_or_default(),
         counter: (k / 3 + 1) as u64,
+        push: (k / 3) as u64,
         stamp: (k + 1) as u64,
         needs: Vec::new(),
         inserts: Vec::new(),
@@ -1011,6 +1012,7 @@ pub fn wide(dir: &Path, n: usize) -> Result<u64, StorageError> {
     let frame = storage::push::Frame {
         author: 2,
         counter: 1,
+        push: 0,
         stamp: 1,
         needs: Vec::new(),
         inserts: (0..n)

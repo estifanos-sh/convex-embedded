@@ -567,7 +567,7 @@ impl Txn<'_> {
         &self,
         me: u32,
         (author, writer): (u32, sequence::Writer),
-        (frame, stamp, chain): (u64, u64, crate::keyspace::session::Chain),
+        (frame, push, stamp, chain): (u64, u64, u64, crate::keyspace::session::Chain),
         held: &[(String, String, String, i64, Vec<u8>)],
     ) -> Result<Placement, StorageError> {
         let mut names = Vec::with_capacity(held.len());
@@ -610,7 +610,7 @@ impl Txn<'_> {
                 if field.place(
                     (author, writer),
                     *counter,
-                    (stamp, frame, chain),
+                    (stamp, frame, push, chain),
                     rows,
                     principal,
                 )? {

@@ -498,13 +498,13 @@ impl Field {
     }
 
     /// docs/spec/sync/peers.yaml, Placed: member `author`'s record `counter`, sent with `stamp` in
-    /// its frame `frame` chained `chain`, its `rows` as that frame carries them; whether it was
-    /// not placed before.
+    /// its frame `frame` of its writer's push `push`, chained `chain`, its `rows` as that frame
+    /// carries them; whether it was not placed before.
     pub fn place(
         &mut self,
         author: (u32, Writer),
         counter: i64,
-        (stamp, frame, chain): (u64, u64, [u8; sequence::chunk::rank::CHAIN]),
+        (stamp, frame, push, chain): (u64, u64, u64, [u8; sequence::chunk::rank::CHAIN]),
         rows: &[u8],
         principal: [u8; sequence::chunk::rank::PRINCIPAL],
     ) -> Result<bool, StorageError> {
@@ -513,7 +513,13 @@ impl Field {
         };
         let edits = super::session::read(rows, Some(author.1.tie()))
             .map_err(|refusal| super::flush::unread("a frame's held rows", &refusal))?;
-        containers.place(author, counter, (stamp, frame, chain), edits, principal)
+        containers.place(
+            author,
+            counter,
+            (stamp, frame, push, chain),
+            edits,
+            principal,
+        )
     }
 
     /// docs/spec/sync/peers.yaml, Chain: own record `counter`'s frame went out chained `chain`.
@@ -577,16 +583,22 @@ impl Field {
     }
 
     /// Each record another member's frame placed, by its author, its counter, the writer it
-    /// pushes under and its frame.
+    /// pushes under, its frame and the push its frame named.
     #[must_use]
-    pub fn placed(&self) -> Vec<(u32, i64, Writer, u64)> {
+    pub fn placed(&self) -> Vec<(u32, i64, Writer, u64, u64)> {
         match self {
             Self::Text(_) => Vec::new(),
             Self::Kinds(containers) => containers
                 .foreign
                 .values()
                 .filter_map(|record| {
-                    Some((record.author?, record.counter, record.writer?, record.frame))
+                    Some((
+                        record.author?,
+                        record.counter,
+                        record.writer?,
+                        record.frame,
+                        record.push,
+                    ))
                 })
                 .collect(),
         }

@@ -411,6 +411,7 @@ impl Session {
                     (
                         frame.stamp,
                         u64::try_from(seq + 1).map_err(|_| "a frame number")?,
+                        u64::try_from(seq).map_err(|_| "a frame number")?,
                         chained(place, frame.counter),
                     ),
                     &frame.rows,

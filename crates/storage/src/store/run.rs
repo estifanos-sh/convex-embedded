@@ -1358,6 +1358,7 @@ impl Txn<'_> {
                     frame: crate::push::Frame {
                         author: me,
                         counter: 0,
+                        push: 0,
                         stamp: 0,
                         needs: Vec::new(),
                         inserts: Vec::new(),

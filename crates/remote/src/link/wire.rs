@@ -338,6 +338,7 @@ impl Message {
                 let frame = Frame {
                     author,
                     counter,
+                    push: push.counter,
                     stamp,
                     needs,
                     inserts: push.inserts.iter().map(Insert::clone).collect(),
