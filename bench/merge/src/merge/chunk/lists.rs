@@ -29,7 +29,7 @@ use sequence::chunk::writers::Writers;
 use serde_json::json;
 use value::{Object, Value};
 
-use super::world::{Out, Random, TIE, fault, ratio, writer};
+use super::world::{Out, Random, fault, ratio, writer};
 
 /// One item of a whole-array write as the harness edits it, owned.
 #[derive(Clone)]
@@ -1489,7 +1489,7 @@ pub(super) fn cost(items0: usize, writers: usize) -> Out<serde_json::Value> {
                 }
                 rows += 1;
                 row_bytes += Row { ops: ops.clone() }
-                    .encode(Row::OWN, Some(TIE))
+                    .encode(Row::OWN, Some(d.writer.tie()))
                     .map_err(fault)?
                     .len();
                 let id = world.next_rec;

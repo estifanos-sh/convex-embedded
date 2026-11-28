@@ -28,7 +28,7 @@ use storage::held::{Cell, Chars, ROW_BOUND, State};
 use storage::{EmbeddedStore, FieldAt, StoreSchema};
 
 use super::replica::Deployment;
-use super::world::{Container, Out, Random, TIE, fault, ratio, writer};
+use super::world::{Container, Out, Random, fault, ratio, writer};
 use crate::HEAP;
 
 const BOUND: Bound = Bound {
@@ -68,7 +68,7 @@ fn typed(chars: usize, random: &mut Random) -> Out<Container> {
                 left_key.as_ref(),
                 right_key.as_ref(),
                 5,
-                (Author::device(Who::OWN), TIE),
+                (Author::device(Who::OWN), writer(who).tie()),
                 counter,
                 &field.router,
             )
@@ -364,6 +364,7 @@ fn reopen(records: usize) -> Out<Value> {
     let mut field = Chars::seed(&seed).map_err(held)?;
     let mut deployment = Deployment::new(&seed, BOUND)?;
     let me = writer(1);
+    field.tie = me.tie();
     let mut folded_records = 0;
     let (mut jumps, mut jumped_wrong) = (0usize, 0usize);
     for index in 0..records {
@@ -490,7 +491,7 @@ fn feed(chars: usize) -> Out<Value> {
                 left_key.as_ref(),
                 right_key.as_ref(),
                 5,
-                (Author::device(Who::OWN), TIE),
+                (Author::device(Who::OWN), other.tie()),
                 &mut counter,
                 &deployment.field.router,
             )
@@ -532,6 +533,8 @@ fn feed(chars: usize) -> Out<Value> {
 /// a write, so the bytes it holds grow with the nest.
 fn nest(writes: usize, authoring: bool) -> Out<Value> {
     let mut field = Chars::seed("ab").map_err(held)?;
+    let me = writer(1);
+    field.tie = me.tie();
     let steps0 = steps(&field);
     let mut at = 1u64;
     for _ in 0..writes {
@@ -549,7 +552,7 @@ fn nest(writes: usize, authoring: bool) -> Out<Value> {
                 Row {
                     ops: record.row().to_vec(),
                 }
-                .encode(Row::OWN, Some(TIE))
+                .encode(Row::OWN, Some(me.tie()))
                 .map_or_default(|bytes| bytes.len())
             } else {
                 field.encode(record).map_or_default(|bytes| bytes.len())
@@ -558,7 +561,6 @@ fn nest(writes: usize, authoring: bool) -> Out<Value> {
         .sum();
     let authored_steps = steps(&field) - steps0;
     let mut deployment = Deployment::new("ab", BOUND)?;
-    let me = writer(1);
     let (mut sent, mut calls, mut deepest) = (0usize, 0usize, 0usize);
     loop {
         field.mint(64).map_err(held)?;
@@ -570,7 +572,7 @@ fn nest(writes: usize, authoring: bool) -> Out<Value> {
         calls += 1;
         for (counter, ops) in rows {
             sent += Row { ops: ops.clone() }
-                .encode(Row::OWN, Some(TIE))
+                .encode(Row::OWN, Some(me.tie()))
                 .map_err(fault)?
                 .len();
             for op in &ops {
@@ -618,6 +620,8 @@ fn nest(writes: usize, authoring: bool) -> Out<Value> {
 fn drain(writes: usize, count: bool) -> Out<Value> {
     const SCALED: usize = 64 << 10;
     let mut field = Chars::seed("ab").map_err(held)?;
+    let me = writer(1);
+    field.tie = me.tie();
     let mut at = 1u64;
     for _ in 0..writes {
         field.insert(at, "nest").map_err(held)?;
@@ -649,7 +653,7 @@ fn drain(writes: usize, count: bool) -> Out<Value> {
         let mut call = 0;
         for (_, ops) in &rows {
             let bytes = Row { ops: ops.clone() }
-                .encode(Row::OWN, Some(TIE))
+                .encode(Row::OWN, Some(me.tie()))
                 .map_err(fault)?
                 .len();
             call += bytes;

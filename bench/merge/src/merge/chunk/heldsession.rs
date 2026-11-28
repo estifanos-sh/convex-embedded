@@ -1640,14 +1640,15 @@ fn rebased(name: &str, left: Left) -> Out<Json> {
         Left::OwnRefused => field.refuse(dot.counter).map_err(held)?,
         Left::PlacedRefused => field.forget(dot).map_err(held)?,
         Left::PlacedFolded => {
-            field.index(0, 0);
+            // The seed's adopter holds the dictionary's first index (`Containers::seed`).
+            field.index(0, 1);
             let containers = field.containers_mut().ok_or("a kind")?;
             let edits = containers
                 .foreign
                 .get(&dot)
                 .map(|record| record.edits.clone())
                 .ok_or("a placed record")?;
-            let heads = Hosted::new(containers).fold(&[(0, dot.counter, edits)])?;
+            let heads = Hosted::new(containers).fold(&[(1, dot.counter, edits)])?;
             containers.jump(heads, None).map_err(held)?;
             field.forget(dot).map_err(held)?;
         }
@@ -1762,7 +1763,7 @@ fn late_row(name: &str) -> Out<Json> {
     let kind = kind_of(name);
     let mut peers = Vec::with_capacity(members);
     for me in 0..members {
-        let mut field = Field::seed(&kind, None, "").map_err(held)?;
+        let mut field = opened(name, &kind)?;
         field.name(Some(u32::try_from(me).map_err(|_| "member")?));
         peers.push(Member {
             field,
@@ -2006,7 +2007,7 @@ fn offline_row(name: &str) -> Out<Json> {
     let kind = kind_of(name);
     let mut peers = Vec::with_capacity(members);
     for me in 0..members {
-        let mut field = Field::seed(&kind, None, "").map_err(held)?;
+        let mut field = opened(name, &kind)?;
         field.name(Some(u32::try_from(me).map_err(|_| "member")?));
         peers.push(Member {
             field,

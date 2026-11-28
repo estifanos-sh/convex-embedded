@@ -932,6 +932,8 @@ const shuffle = <T>(r: Random, items: T[]): void => {
   }
 };
 
+/** Each typist's tie stands apart from {@link TIE}, the rows' own, as `typed` in
+ * `bench/merge/src/merge/chunk/codec.rs`. */
 const typed = (r: Random, router: Router): Text => {
   const text = new Text([Seg.of([Element.inc(1)], 0, "seed")]);
   const counters: Counter[] = Array.from({ length: 8 }, () => ({ next: 1 }));
@@ -944,7 +946,7 @@ const typed = (r: Random, router: Router): Text => {
     const pos = r.below(n + 1);
     const len = 1 + r.below(3);
     const left = pos > 0 ? text.at(pos - 1) : undefined;
-    const tie = new Tie(TIE.hi, (TIE.lo ^ who) >>> 0);
+    const tie = new Tie(TIE.hi, (TIE.lo ^ (who + 1)) >>> 0);
     const made = Mint.run(keyOf(left), keyOf(text.at(pos)), len, author, tie, counter, router);
     let letters = "";
     for (let at = 0; at < len; at++) letters += String.fromCharCode(97 + ((pos + at) % 26));

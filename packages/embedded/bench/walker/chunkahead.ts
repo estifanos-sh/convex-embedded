@@ -25,18 +25,19 @@ const NONE = Number.MAX_SAFE_INTEGER;
 
 const named = (place: number): Author => Author.device({ named: place });
 
-const tied = (place: number): Tie => new Tie(0x5eed0000, place);
+/** The tie of `writer`, one of `OWN` and `MEMBER`, whichever place names it in a record. */
+const tied = (writer: number): Tie => new Tie(0x5eed0000, writer);
 
-const under = (off: number, position: number, place: number): Run => [
+const under = (off: number, position: number, [place, writer]: [number, number]): Run => [
   Element.inc(1),
   Element.off(off),
-  { kind: "at", position, author: named(place), tie: tied(place) },
+  { kind: "at", position, author: named(place), tie: tied(writer) },
 ];
 
-const below = (run: Run, off: number, position: number, place: number): Run => [
+const below = (run: Run, off: number, position: number, [place, writer]: [number, number]): Run => [
   ...run,
   Element.off(off),
-  { kind: "at", position, author: named(place), tie: tied(place) },
+  { kind: "at", position, author: named(place), tie: tied(writer) },
 ];
 
 const span = (run: Run, off: number, len: number): Span => ({ run, off, len });
@@ -176,15 +177,15 @@ class Field {
 
 const text = (): boolean => {
   const field = new Field("text", 4);
-  const first = under(1, 7, 1);
-  const second = under(3, 7, 1);
+  const first = under(1, 7, [1, MEMBER]);
+  const second = under(3, 7, [1, MEMBER]);
   field.fold([
     [
       [OWN, MEMBER],
       [
         ahead({ kind: "delete", spans: [span(first, 1, 1)] }),
-        { kind: "insert", spans: [span(below(first, 1, 5, 0), 0, 1)], text: "k" },
-        { kind: "insert", spans: [span(below(second, 1, 5, 0), 0, 1)], text: "j" },
+        { kind: "insert", spans: [span(below(first, 1, 5, [0, OWN]), 0, 1)], text: "k" },
+        { kind: "insert", spans: [span(below(second, 1, 5, [0, OWN]), 0, 1)], text: "j" },
       ],
     ],
   ]);
@@ -192,8 +193,8 @@ const text = (): boolean => {
     [
       [MEMBER],
       [
-        { kind: "insert", spans: [span(under(1, 7, 0), 0, 3)], text: "xyz" },
-        { kind: "insert", spans: [span(under(3, 7, 0), 0, 3)], text: "pqr" },
+        { kind: "insert", spans: [span(under(1, 7, [0, MEMBER]), 0, 3)], text: "xyz" },
+        { kind: "insert", spans: [span(under(3, 7, [0, MEMBER]), 0, 3)], text: "pqr" },
       ],
     ],
   ]);
@@ -204,7 +205,7 @@ const text = (): boolean => {
 const items = (content: "list" | "tree", again: boolean): boolean => {
   const tree = content === "tree";
   const field = new Field(content, 3);
-  const moved = span(under(2, 9, 0), 0, 1);
+  const moved = span(under(2, 9, [0, OWN]), 0, 1);
   const first: Op[] = [ahead({ kind: "drop", id: member(1, 0), spans: [] })];
   first.push(
     ahead(
@@ -219,12 +220,12 @@ const items = (content: "list" | "tree", again: boolean): boolean => {
         kind: "hang",
         id: member(1, 3),
         parent: seeded(99),
-        spans: [span(under(3, 9, 0), 0, 1)],
+        spans: [span(under(3, 9, [0, OWN]), 0, 1)],
       }),
     );
   field.fold([[[OWN, MEMBER], first]]);
   const len = tree ? 4 : 3;
-  const spans = [span(under(1, 7, 0), 0, len)];
+  const spans = [span(under(1, 7, [0, MEMBER]), 0, len)];
   const placed = Array.from({ length: len }, (_, at) => item(member(0, at)));
   const put: Op = tree
     ? { kind: "nest", parent: undefined, spans, items: placed }

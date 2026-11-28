@@ -41,6 +41,8 @@ fn shuffle<T>(r: &mut Random, items: &mut [T]) {
     }
 }
 
+/// Each typist's tie stands apart from [`TIE`], the rows' own, as the deployment refuses a writer
+/// whose tie another holds: a place under the own tie spells and reads back as the own writer's.
 fn typed(r: &mut Random, router: &Router) -> Out<Text> {
     let run: Run = Rc::from([El::inc(1)].as_slice());
     let mut text = Text::new(vec![Seg::new(run, 0, "seed".to_owned())]);
@@ -64,7 +66,7 @@ fn typed(r: &mut Random, router: &Router) -> Out<Text> {
             left.as_ref().map(|s| Key::char(&s.run, s.off)).as_ref(),
             right.as_ref().map(|s| Key::char(&s.run, s.off)).as_ref(),
             len,
-            (author, TIE ^ u64::try_from(who).unwrap_or_default()),
+            (author, TIE ^ u64::try_from(who + 1).unwrap_or_default()),
             counter,
             router,
         )

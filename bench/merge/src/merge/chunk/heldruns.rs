@@ -49,6 +49,7 @@ fn cycle(name: &str, seed: &str, written: &str, chars: usize) -> Out<Json> {
     let mut field = Chars::seed(seed).map_err(held)?;
     let mut deployment = Deployment::new(seed, BOUND)?;
     let me = writer(1);
+    field.tie = me.tie();
     let argument = Value::String(written.to_owned());
     let (write, done) = HEAP.measure(|| field.write(&argument, 0, 0, Mutation::default()));
     done.map_err(held)?;
@@ -96,6 +97,8 @@ fn cycle(name: &str, seed: &str, written: &str, chars: usize) -> Out<Json> {
 /// landed back one insert a char: the bytes that landing allocates a char.
 fn own(chars: usize, bound: Bound) -> Out<Json> {
     let mut field = Chars::seed("ab").map_err(held)?;
+    let me = writer(1);
+    field.tie = me.tie();
     let pasted = format!("a{}b", "x".repeat(chars));
     field
         .write(&Value::String(pasted.clone()), 0, 0, Mutation::default())
@@ -103,7 +106,6 @@ fn own(chars: usize, bound: Bound) -> Out<Json> {
     field.mint(1).map_err(held)?;
     let count = field.size(ROW_BOUND).map_err(held)?;
     let mut deployment = Deployment::new("ab", bound)?;
-    let me = writer(1);
     let mut sent = Vec::new();
     for (counter, ops) in field.send(count) {
         sent.extend(ops.iter().cloned());
