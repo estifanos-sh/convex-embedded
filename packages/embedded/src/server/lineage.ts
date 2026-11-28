@@ -373,7 +373,10 @@ export class Lineages {
     }
   }
 
-  /** {@link Shared}: the pairs known of the ids `values` hold, which a nested call is handed. */
+  /**
+   * {@link Shared}: the pairs known of the ids `values` hold, on either side of a pair, which a
+   * nested call and a record's run are handed.
+   */
   given(values: unknown): Named[] {
     const ids = new Set<string>();
     const walk = (held: unknown): void => {
@@ -382,14 +385,23 @@ export class Lineages {
       else for (const item of Object.values(record(held) ?? {})) walk(item);
     };
     walk(values);
-    const out: Named[] = [];
-    for (const id of ids)
+    const out = new Map<string, Named>();
+    const minted = (table: string, id: string, lineage: string): void => {
+      out.set(`${table}\u0000${id}`, { table, id, lineage });
+    };
+    for (const id of ids) {
+      const owner = Minted.owner(id);
+      const hosted = this.#minted.get(id);
+      if (owner !== undefined && hosted !== undefined) minted(owner, hosted, id);
       for (const table of this.installation.walks.keys()) {
         const key = `${table}\u0000${id}`;
         const lineage = this.#inserted.get(key) ?? this.#read.get(key) ?? this.#lineaged.get(key);
-        if (lineage !== undefined) out.push({ table, id, lineage: lineage ?? id });
+        if (lineage !== undefined) minted(table, id, lineage ?? id);
+        const found = this.#found.get(key);
+        if (typeof found === "string") minted(table, found, id);
       }
-    return out;
+    }
+    return [...out.values()];
   }
 
   /**

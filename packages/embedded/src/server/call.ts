@@ -371,7 +371,7 @@ export class Call {
                   const job = this.#woken.get(field);
                   return job === undefined ? [] : [{ field, job }];
                 }),
-                named: lineages.known(),
+                named: lineages.given([authored, fields, rest]),
                 numbers: lineages.numbers,
                 unmetered: this.#unmetered,
                 ...(at === 0 ? {} : { room }),
@@ -491,7 +491,7 @@ export class Call {
       ...(request.low === undefined ? {} : { low: request.low }),
       written: [...this.#written.values()],
       woken: [...this.#woken].map(([field, job]) => ({ field, job })),
-      named: lineages.known(),
+      named: [],
       numbers: lineages.numbers,
       unmetered: this.#unmetered,
       room: first.room,
@@ -500,9 +500,10 @@ export class Call {
       rows: named(),
       tails: tailed(),
       chain: carrying(),
-      records: [],
+      records,
       admission: this.#admission,
     };
+    run.named = lineages.given([records, run.rows]);
     const sizes = new Map([
       ...run.rows.map(
         (row) => [`${row.table}\u0000${row.rowId}`, DocumentSize.value(row)] as const,
@@ -528,6 +529,7 @@ export class Call {
     }
     run.records = records;
     run.rows = named();
+    run.named = lineages.given([records, run.rows]);
     run.tails = tailed();
     run.chain = carrying();
     this.#formed += 1;
