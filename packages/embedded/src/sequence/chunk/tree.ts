@@ -19,7 +19,7 @@ import { Values } from "../values";
 import { Bits } from "./bits";
 import type { Chunk } from "./codec";
 import { type Ids, type Item, ItemId, type Placed } from "./items";
-import { type Author, Key, type Run } from "./key";
+import { type Author, Key } from "./key";
 import type { Tie } from "./tie";
 import { List } from "./list";
 import { type Counter, Mint } from "./mint";
@@ -33,14 +33,6 @@ export interface Standing {
   readonly key: Span;
   readonly item: Item;
   readonly parent: ItemId | undefined;
-}
-
-/** One node of a whole-tree write, in pre-order: the id it was read with (none for a new node),
- * its value without its `_id` and `parent`, and its parent's place in the write (none: a root). */
-export interface Written {
-  readonly id: ItemId | undefined;
-  readonly value: Value;
-  readonly parent: number | undefined;
 }
 
 const unentered = (): never => {
@@ -142,9 +134,22 @@ class Entries {
   }
 }
 
+/** What {@link Tree.diff} reads of the tree a write is diffed against: its index entries, by
+ * number; each standing node's place, which rises with its key among its siblings, and its key
+ * and item there; and a drop of each node the write leaves out that stands under one it keeps. */
+interface Standings {
+  readonly length: number;
+  find(id: ItemId): number | undefined;
+  stands(entry: number): boolean;
+  stays(node: Value, under: Under): number | undefined;
+  key(place: number): Span | undefined;
+  item(id: ItemId): Item | undefined;
+  drops(marked: Bits, ops: Op[]): void;
+}
+
 /** The view as a diff reads it: the index's entries, and the place in key order of the item each
  * names, which a standing node's key and item are read at. */
-class Viewed {
+class Viewed implements Standings {
   readonly entries: Entries;
   /** The items before each chunk. */
   readonly #starts: number[] = [];
@@ -175,9 +180,25 @@ class Viewed {
     this.#standing = new Bits(this.entries.length);
   }
 
+  get length(): number {
+    return this.entries.length;
+  }
+
+  find(id: ItemId): number | undefined {
+    return this.entries.find(id);
+  }
+
   place(entry: number): number | undefined {
     const place = this.#places[entry];
     return place === undefined || place === NOWHERE ? undefined : place;
+  }
+
+  key(place: number): Span | undefined {
+    return this.at(place)?.[0];
+  }
+
+  item(id: ItemId): Item | undefined {
+    return this.found(id)?.[1];
   }
 
   /** The key and item at `place` in key order. */
@@ -282,6 +303,55 @@ class Viewed {
       if (out.length > this.entries.length) break;
     }
     return out.reverse();
+  }
+}
+
+/** The nodes a tree correction read (`component/chunked/subtrees.ts`), in the head's pre-order,
+ * which orders each sibling array as its keys do: a node's entry is its place there, and every
+ * one stands. */
+class Reduced implements Standings {
+  readonly #at = new Map<string, number>();
+
+  constructor(readonly nodes: readonly Standing[]) {
+    nodes.forEach((node, at) => this.#at.set(node.item.id.name, at));
+  }
+
+  get length(): number {
+    return this.nodes.length;
+  }
+
+  find(id: ItemId): number | undefined {
+    return this.#at.get(id.name);
+  }
+
+  stands(): boolean {
+    return true;
+  }
+
+  stays(node: Value, under: Under): number | undefined {
+    const id = named(node);
+    const entry = id === undefined ? undefined : this.find(id);
+    if (entry === undefined || under === "new") return undefined;
+    const parent = this.nodes[entry]?.parent;
+    return (under === "root" ? parent === undefined : sameId(parent, under)) ? entry : undefined;
+  }
+
+  key(place: number): Span | undefined {
+    return this.nodes[place]?.key;
+  }
+
+  item(id: ItemId): Item | undefined {
+    const at = this.find(id);
+    return at === undefined ? undefined : this.nodes[at]?.item;
+  }
+
+  drops(marked: Bits, ops: Op[]): void {
+    this.nodes.forEach((node, entry) => {
+      if (marked.get(entry)) return;
+      const parent = node.parent === undefined ? undefined : this.find(node.parent);
+      if (node.parent === undefined || (parent !== undefined && marked.get(parent)))
+        ops.push({ kind: "drop", id: node.item.id, spans: [] });
+    });
   }
 }
 
@@ -409,7 +479,7 @@ class Placing {
   readonly #stretch: [number, ItemId | undefined][] = [];
 
   constructor(
-    readonly view: Viewed,
+    readonly view: Standings,
     readonly order: Order,
     readonly author: Author,
     readonly tie: Tie,
@@ -524,7 +594,7 @@ class Placing {
         stretch.push([at, named(node)]);
         continue;
       }
-      const key = this.view.at(place)?.[0];
+      const key = this.view.key(place);
       this.#flush(parent, left, key);
       left = key;
     }
@@ -570,105 +640,6 @@ class Placing {
     }
     if (items.length > 0) this.ops.push({ kind: "nest", parent, spans, items });
     stretch.length = 0;
-  }
-}
-
-/** The standing-node diff of a tree correction reduced to the subtrees it changes
- * (`component/chunked/subtrees.ts`): its arrays are the reduced write's, its view the nodes it
- * read. */
-class Corrected {
-  readonly ops: Op[] = [];
-
-  constructor(
-    readonly view: readonly Standing[],
-    readonly written: readonly Written[],
-    readonly matched: readonly (number | undefined)[],
-    readonly ids: (ItemId | undefined)[],
-    readonly author: Author,
-    readonly tie: Tie,
-    readonly counter: Counter,
-    readonly router: Router,
-  ) {}
-
-  /** The view node a written node matched, and its place in the view. */
-  standing(index: number): [number, Standing] | undefined {
-    const at = this.matched[index];
-    const node = at === undefined ? undefined : this.view[at];
-    return at === undefined || node === undefined ? undefined : [at, node];
-  }
-
-  /** One sibling array of the write, under `parent`: its nodes that kept their parent and stand in
-   * one longest run of their view order keep their keys; every other one is moved there or put,
-   * each stretch between two kept nodes minted between their keys. */
-  array(array: readonly number[], parent: ItemId | undefined): void {
-    const stays: [number, number][] = [];
-    array.forEach((index, rank) => {
-      const held = this.standing(index);
-      if (held !== undefined && sameId(held[1].parent, parent)) stays.push([rank, held[0]]);
-    });
-    const kept = array.map(() => false);
-    for (const index of List.increasing(stays.map(([, at]) => at))) {
-      const rank = stays[index]?.[0];
-      if (rank !== undefined) kept[rank] = true;
-    }
-    const keyAt = (rank: number): Span | undefined => {
-      const index = array[rank];
-      return index === undefined ? undefined : this.standing(index)?.[1].key;
-    };
-    let left: Span | undefined;
-    let rank = 0;
-    while (rank < array.length) {
-      if (kept[rank]) {
-        left = keyAt(rank);
-        rank += 1;
-        continue;
-      }
-      let end = rank;
-      while (end < array.length && !kept[end]) end += 1;
-      const right = keyAt(end);
-      const made = Mint.run(
-        left === undefined ? undefined : Key.char(left.run, left.off),
-        right === undefined ? undefined : Key.char(right.run, right.off),
-        end - rank,
-        this.author,
-        this.tie,
-        this.counter,
-        this.router,
-      );
-      this.stretch(array.slice(rank, end), parent, made.run, made.off);
-      rank = end;
-    }
-  }
-
-  /** The nodes of one stretch at the keys minted for it from `off`: each matched node moved, the
-   * new ones put in one nest. */
-  stretch(stretch: readonly number[], parent: ItemId | undefined, run: Run, off: number): void {
-    const spans: Span[] = [];
-    const fresh: number[] = [];
-    stretch.forEach((index, step) => {
-      const key: Span = { run, off: off + step, len: 1 };
-      const held = this.standing(index);
-      if (held !== undefined) {
-        this.ops.push({ kind: "hang", id: held[1].item.id, parent, spans: [key] });
-        return;
-      }
-      const last = spans[spans.length - 1];
-      if (last !== undefined && last.off + last.len === key.off)
-        spans[spans.length - 1] = { run: last.run, off: last.off, len: last.len + 1 };
-      else spans.push(key);
-      fresh.push(index);
-    });
-    if (fresh.length === 0) return;
-    const items: Item[] = [];
-    for (const index of fresh) {
-      const id = new ItemId(this.author, this.counter.next++);
-      this.ids[index] = id;
-      const each = this.written[index];
-      if (each === undefined)
-        throw new EmbeddedInvariantError("sequence: a written node past the write");
-      items.push({ id, value: each.value });
-    }
-    this.ops.push({ kind: "nest", parent, spans, items });
   }
 }
 
@@ -727,7 +698,32 @@ export class Tree {
     counter: Counter,
     router: Router,
   ): Op[] {
-    const view = new Viewed(chunks, ids);
+    return Tree.#diff(new Viewed(chunks, ids), written, author, tie, counter, router);
+  }
+
+  /** {@link Tree.diff} of the nodes a correction reduced to (`component/chunked/subtrees.ts`):
+   * `view`, the nodes it read, in the head's pre-order, and `written`, the nodes of the write it
+   * took, in pre-order, each naming its parent by its place there. */
+  static corrected(
+    this: void,
+    view: readonly Standing[],
+    written: readonly Value[],
+    author: Author,
+    tie: Tie,
+    counter: Counter,
+    router: Router,
+  ): Op[] {
+    return Tree.#diff(new Reduced(view), written, author, tie, counter, router);
+  }
+
+  static #diff(
+    view: Standings,
+    written: readonly Value[],
+    author: Author,
+    tie: Tie,
+    counter: Counter,
+    router: Router,
+  ): Op[] {
     const order = Order.decode(written) ?? new Order(written, Flat.decode(written));
     let marked: Bits;
     try {
@@ -744,7 +740,7 @@ export class Tree {
       walk.push(undefined);
       const node = order.node(at);
       const id = node === undefined ? undefined : named(node);
-      const item = id === undefined ? undefined : view.found(id)?.[1];
+      const item = id === undefined ? undefined : view.item(id);
       if (node !== undefined && item !== undefined) List.assigned(item, node, NODE, ops);
     }
     return ops;
@@ -752,8 +748,8 @@ export class Tree {
 
   /** Each written node's `_id` checked as a read gives it, standing in the view and named once,
    * in pre-order: the entries they name marked. */
-  static #matched(order: Order, view: Viewed): Bits {
-    const marked = new Bits(view.entries.length);
+  static #matched(order: Order, view: Standings): Bits {
+    const marked = new Bits(view.length);
     let twice: ItemId | undefined;
     const walk = new Walk(order, undefined, undefined);
     for (let at = walk.next(); at !== undefined; at = walk.next()) {
@@ -761,7 +757,7 @@ export class Tree {
       const node = order.node(at) ?? null;
       const id = listed(node, true);
       if (id === undefined) continue;
-      const entry = view.entries.find(id);
+      const entry = view.find(id);
       if (entry === undefined || !view.stands(entry)) {
         listed(node, false);
         throw List.unheld(id);
@@ -774,7 +770,7 @@ export class Tree {
 
   /** A refusal of a write walked as written spelled as a write put in pre-order spells it: a node
    * that names its parent by an `_id` more than one node holds reads the first of them there. */
-  static #refused(written: readonly Value[], view: Viewed): unknown {
+  static #refused(written: readonly Value[], view: Standings): unknown {
     try {
       Tree.#matched(new Order(written, Flat.decode(written)), view);
     } catch (error) {
@@ -787,7 +783,7 @@ export class Tree {
    * roots, `p + 1` node `p`'s children): an array is changed where a node of it is new, moved
    * there, or stands before a sibling it stood after. Every other array keeps each of its nodes'
    * keys and authors nothing. */
-  static #dirty(order: Order, view: Viewed): number[] {
+  static #dirty(order: Order, view: Standings): number[] {
     const out: number[] = [];
     const walk = new Walk<Array>(order, undefined, {
       under: "root",
@@ -808,60 +804,5 @@ export class Tree {
       walk.push({ under: named(node) ?? "new", last: undefined, dirty: false });
     }
     return out.sort((a, b) => a - b);
-  }
-
-  /** The ops that take the tree of `view` (in `router`'s keys) to `written`, minted under
-   * `author`'s `counter`: each sibling array's moves and puts, the write's arrays in order, then
-   * drops, then sets; {@link Tree.diff} over the nodes a correction reduced to
-   * (`component/chunked/subtrees.ts`). */
-  static corrected(
-    this: void,
-    view: readonly Standing[],
-    written: readonly Written[],
-    author: Author,
-    tie: Tie,
-    counter: Counter,
-    router: Router,
-  ): Op[] {
-    const at = new Map<string, number>();
-    view.forEach((node, index) => at.set(node.item.id.name, index));
-    const matched: (number | undefined)[] = [];
-    for (const each of written) {
-      if (each.id === undefined) {
-        matched.push(undefined);
-        continue;
-      }
-      const index = at.get(each.id.name);
-      if (index === undefined) throw List.unheld(each.id);
-      at.delete(each.id.name);
-      matched.push(index);
-    }
-    const arrays: number[][] = Array.from({ length: written.length + 1 }, () => []);
-    written.forEach((each, index) =>
-      arrays[each.parent === undefined ? 0 : each.parent + 1]?.push(index),
-    );
-    const ids = matched.map((viewAt) => (viewAt === undefined ? undefined : view[viewAt]?.item.id));
-    const placing = new Corrected(view, written, matched, ids, author, tie, counter, router);
-    arrays.forEach((array, slot) => {
-      const parent = slot === 0 ? undefined : placing.ids[slot - 1];
-      if (slot > 0 && parent === undefined)
-        throw new EmbeddedInvariantError("sequence: a tree's parent placed before its children");
-      placing.array(array, parent);
-    });
-    const ops = placing.ops;
-    const held = view.map(() => false);
-    for (const viewAt of matched) if (viewAt !== undefined) held[viewAt] = true;
-    const kept = new Map<string, boolean>();
-    view.forEach((node, index) => kept.set(node.item.id.name, held[index] ?? false));
-    view.forEach((node, index) => {
-      const parentKept = node.parent === undefined || (kept.get(node.parent.name) ?? false);
-      if (!held[index] && parentKept) ops.push({ kind: "drop", id: node.item.id, spans: [] });
-    });
-    written.forEach((each, index) => {
-      const viewAt = matched[index];
-      const node = viewAt === undefined ? undefined : view[viewAt];
-      if (node !== undefined) List.assigned(node.item, each.value, NODE, ops);
-    });
-    return ops;
   }
 }

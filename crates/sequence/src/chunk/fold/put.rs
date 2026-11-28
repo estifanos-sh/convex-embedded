@@ -1,7 +1,9 @@
 //! A put, a seat and an arrival in the fold, and its finish.
 
+use super::super::codec::Chunk;
 use super::super::items::{Hung, Item, ItemId, Kept, Node, Placed, Then};
 use super::super::key::{Inc, Run};
+use super::super::map::Map;
 use super::super::op::Op;
 use super::super::router::Entry;
 use super::super::text::{Chars, Seg, Span, count};
@@ -10,15 +12,14 @@ use rustc_hash::FxHashMap;
 use value::Value;
 
 use super::{
-    Bound, Doc, Fold, Folded, Touched, Unchanged, inc_of, rekey, shelve, unkeyed, unkinded, unread,
+    Bound, Doc, Fold, Folded, Scratch, Touched, Unchanged, inc_of, rekey, shelve, unkinded, unread,
 };
 
 impl Fold<'_> {
-    /// Items at the keys `spans` name, one an item, each entry holding `node`: the ids placed,
-    /// none where an item stands already, wherever a later move took it
-    /// (docs/spec/sync/peers.yaml, Once). An item an ahead drop named is not placed, and one an
-    /// ahead move named is placed where [`Self::arrive`] finds; either way what was kept is met
-    /// (docs/spec/sync/peers.yaml, Ahead).
+    /// Items at the keys `spans` name, one an item, each entry holding `node`, none where an
+    /// item stands already, wherever a later move took it (docs/spec/sync/peers.yaml, Once). An
+    /// item an ahead drop named is not placed, and one an ahead move named is placed where
+    /// [`Self::arrive`] finds; either way what was kept is met (docs/spec/sync/peers.yaml, Ahead).
     pub(super) fn put(
         &mut self,
         spans: &[Span],
@@ -26,12 +27,15 @@ impl Fold<'_> {
         names: &[u32],
         node: Option<&Node>,
         docs: &mut Touched,
-    ) -> Result<Vec<ItemId>, Error> {
-        let mut out = Vec::new();
+    ) -> Result<(), Error> {
         let mut items = items.iter();
+        let mut batch = std::mem::take(&mut self.batch);
+        let mut pieces = std::mem::take(&mut self.pieces);
         for span in spans {
-            for piece in self.translate(span, names, docs)? {
-                let mut batch: Vec<Item> = Vec::with_capacity(piece.len);
+            pieces.clear();
+            self.translate(span, names, docs, &mut pieces)?;
+            for piece in &pieces {
+                batch.clear();
                 let mut start = 0;
                 for at in 0..piece.len {
                     let item = items
@@ -57,15 +61,7 @@ impl Fold<'_> {
                         batch.push(item);
                         continue;
                     }
-                    let run = std::mem::take(&mut batch);
-                    self.seat(
-                        &piece.run,
-                        piece.off + count(start),
-                        run,
-                        node,
-                        docs,
-                        &mut out,
-                    )?;
+                    self.seat(&piece.run, piece.off + count(start), &mut batch, node, docs)?;
                     start = at + 1;
                     let Some(kept) = kept else {
                         continue;
@@ -75,34 +71,31 @@ impl Fold<'_> {
                     if let Then::Move { run, off, parent } = then {
                         self.entry(&id, docs)?.met(&id);
                         let home = (&piece.run, piece.off + count(at));
-                        self.arrive(item, (run, off), parent, home, node, docs, &mut out)?;
+                        batch.push(item);
+                        self.arrive(&mut batch, (run, off), parent, home, node, docs)?;
                         self.entry(&id, docs)?
                             .update(&id, |placed| placed.floor = rank.map(Box::new));
                     }
                 }
-                self.seat(
-                    &piece.run,
-                    piece.off + count(start),
-                    batch,
-                    node,
-                    docs,
-                    &mut out,
-                )?;
+                self.seat(&piece.run, piece.off + count(start), &mut batch, node, docs)?;
             }
         }
-        Ok(out)
+        self.batch = batch;
+        pieces.clear();
+        self.pieces = pieces;
+        Ok(())
     }
 
     /// `items` at consecutive keys of `run` from `off`, in the parts [`Text::cut`] makes, their
-    /// entries holding `node`; none where an item stands already. Answers whether it placed any.
+    /// entries holding `node`; none where an item stands already. Leaves `items` empty; answers
+    /// whether it placed any.
     pub(super) fn seat(
         &mut self,
         run: &Run,
         off: i64,
-        items: Vec<Item>,
+        items: &mut Vec<Item>,
         node: Option<&Node>,
         docs: &mut Touched,
-        out: &mut Vec<ItemId>,
     ) -> Result<bool, Error> {
         if items.is_empty() {
             return Ok(false);
@@ -116,7 +109,7 @@ impl Fold<'_> {
             len: items.len(),
             text: Chars::default(),
         });
-        let mut items = items.into_iter();
+        let mut seated = std::mem::take(&mut self.seated);
         let mut any = false;
         while let Some(keys) = rest.take() {
             let chunk = self.held.get_mut(&inc).ok_or_else(unread)?;
@@ -127,21 +120,17 @@ impl Fold<'_> {
             } else {
                 keys
             };
-            let group: Vec<Item> = items.by_ref().take(keys.len).collect();
-            #[expect(
-                clippy::needless_collect,
-                reason = "the ids outlive the items `put` takes"
-            )]
-            let ids: Vec<ItemId> = group.iter().map(|item| item.id).collect();
+            let n = keys.len.min(items.len());
+            seated.clear();
+            seated.extend(items.iter().take(n).map(|item| item.id));
             let from = keys.off;
-            if !chunk.put(&self.router, keys, group)? {
+            if !chunk.put(&self.router, keys, items.drain(..n))? {
                 continue;
             }
             any = true;
-            for (at, id) in ids.into_iter().enumerate() {
-                out.push(id);
-                self.entry(&id, docs)?.set(Placed {
-                    id,
+            for (at, id) in seated.iter().enumerate() {
+                self.entry(id, docs)?.set(Placed {
+                    id: *id,
                     run: Run::clone(run),
                     off: from + count(at),
                     node: node.cloned(),
@@ -149,35 +138,29 @@ impl Fold<'_> {
                 });
             }
         }
+        items.clear();
+        self.seated = seated;
         Ok(any)
     }
 
-    /// An item whose put folds after an ahead move of it: at the key the move named, translated
-    /// through the re-keys since, under the parent it named, where no item stands there and that
-    /// parent stands; else at `home`, the key its put names.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "one item, its two places and the fold's reads"
-    )]
+    /// The one item in `item` whose put folds after an ahead move of it: at the key the move
+    /// named, translated through the re-keys since, under the parent it named, where no item
+    /// stands there and that parent stands; else at `home`, the key its put names.
     pub(super) fn arrive(
         &mut self,
-        item: Item,
+        item: &mut Vec<Item>,
         to: (Run, i64),
         parent: Hung,
         home: (&Run, i64),
         node: Option<&Node>,
         docs: &mut Touched,
-        out: &mut Vec<ItemId>,
     ) -> Result<(), Error> {
         let span = Span {
             run: to.0,
             off: to.1,
             len: 1,
         };
-        let mut pieces = self.translate(&span, &[], docs)?;
-        let (Some(key), true) = (pieces.pop(), pieces.is_empty()) else {
-            return Err(unkeyed());
-        };
+        let key = self.one(&span, &[], docs)?;
         let stands = match parent {
             Hung::Under(parent) => self.standing(Some(&parent), docs)?,
             Hung::List | Hung::Root => true,
@@ -194,7 +177,7 @@ impl Fold<'_> {
             .pieces
             .is_empty();
         if !(stands && free) {
-            self.seat(home.0, home.1, vec![item], node, docs, out)?;
+            self.seat(home.0, home.1, item, node, docs)?;
             return Ok(());
         }
         let hung = match (parent, node) {
@@ -204,12 +187,12 @@ impl Fold<'_> {
                 parent: Some(parent),
             }),
         };
-        self.seat(&key.run, key.off, vec![item], hung.as_ref(), docs, out)?;
+        self.seat(&key.run, key.off, item, hung.as_ref(), docs)?;
         Ok(())
     }
 
     pub(super) fn list(&mut self, op: &Op, names: &[u32]) -> Result<(), Error> {
-        let mut docs = Touched::default();
+        let mut docs = std::mem::take(&mut self.docs);
         match op {
             Op::Put { spans, items } => {
                 self.put(spans, items, names, None, &mut docs)?;
@@ -258,7 +241,8 @@ impl Fold<'_> {
                 return Err(unkinded(self.content));
             }
         }
-        self.tally(docs);
+        self.tally(&mut docs);
+        self.docs = docs;
         Ok(())
     }
 
@@ -302,11 +286,11 @@ impl Fold<'_> {
     }
 
     /// The documents one op read: the router and every document in `docs`.
-    pub(super) fn tally(&mut self, docs: Touched) {
+    pub(super) fn tally(&mut self, docs: &mut Touched) {
         #[cfg(feature = "counters")]
         {
             self.documents += docs.len() + 1;
-            for doc in docs.into_docs() {
+            for doc in docs.drain() {
                 let part = match doc {
                     Doc::Ids(_) | Doc::Entry(_) => 0,
                     Doc::Chunk(_) | Doc::Slots(_) => 1,
@@ -326,8 +310,103 @@ impl Fold<'_> {
     /// from `next`, and the maps are made at `version`.
     pub fn finish(mut self, bound: &Bound, next: &mut Inc, version: u32) -> Result<Folded, Error> {
         let mut queue = std::mem::take(&mut self.touched);
-        let mut chunks = Vec::new();
-        let mut maps = Vec::new();
+        let (mut chunks, mut maps, mut ids, mut slots) = std::mem::take(&mut self.out);
+        let (by_levels, seated) =
+            self.rekeys(&mut queue, &mut chunks, &mut maps, bound, next, version)?;
+        self.rekeyed(&maps)?;
+        let mut shelved = std::mem::take(&mut self.shelved);
+        shelved.retain(|number| self.changed.contains(number));
+        let mut splits = shelve(
+            &mut self.index,
+            &mut self.ids,
+            &mut shelved,
+            &mut ids,
+            bound,
+            next,
+            version,
+        )?;
+        self.restock(bound, next, version, &mut splits, &mut slots)?;
+        for (_, chunk) in self.seen.drain() {
+            self.reader.unchanged(Unchanged::Chunk(chunk));
+        }
+        for (_, ids) in self.ids.drain().chain(self.seen_ids.drain()) {
+            self.reader.unchanged(Unchanged::Ids(ids));
+        }
+        for (_, slots) in self.slots.drain().chain(self.seen_slots.drain()) {
+            self.reader.unchanged(Unchanged::Slots(slots));
+        }
+        let translated = self.translated.len();
+        self.held.clear();
+        self.translated.clear();
+        self.changed.clear();
+        self.owned.clear();
+        self.path.clear();
+        self.restocked.clear();
+        self.trace.clear();
+        self.batch.clear();
+        self.pieces.clear();
+        let scratch = Scratch {
+            held: self.held,
+            touched: queue,
+            translated: self.translated,
+            ids: self.ids,
+            shelved,
+            changed: self.changed,
+            owned: self.owned,
+            path: self.path,
+            slots: self.slots,
+            filed: self.filed,
+            restocked: self.restocked,
+            seen: self.seen,
+            seen_ids: self.seen_ids,
+            seen_slots: self.seen_slots,
+            trace: self.trace,
+            docs: self.docs,
+            read: self.read,
+            batch: self.batch,
+            seated: self.seated,
+            pieces: self.pieces,
+            chunks: Vec::new(),
+            maps: Vec::new(),
+            made: Vec::new(),
+            filled: Vec::new(),
+        };
+        Ok(Folded {
+            router: self.router,
+            chunks,
+            maps,
+            reads: self.reads,
+            translated,
+            by_levels,
+            seated,
+            walked: self.walked,
+            index: self.index,
+            ids,
+            splits,
+            documents: self.documents,
+            parts: self.parts,
+            cycles: self.cycles,
+            climbed: self.climbed,
+            directory: self.directory,
+            slots,
+            kept: self.kept,
+            met: self.met,
+            scratch,
+        })
+    }
+
+    /// The chunks of `queue` the fold holds into `chunks`, each past `bound` re-keyed and its map
+    /// into `maps`, the router seated after them: answers the re-keys whose chunk passed the
+    /// bound by its levels alone and the entries seated, `queue` left empty.
+    fn rekeys(
+        &mut self,
+        queue: &mut Vec<Inc>,
+        chunks: &mut Vec<Chunk>,
+        maps: &mut Vec<Map>,
+        bound: &Bound,
+        next: &mut Inc,
+        version: u32,
+    ) -> Result<(usize, usize), Error> {
         let mut by_levels = 0;
         let mut seats = FxHashMap::default();
         while let Some(inc) = queue.pop() {
@@ -379,42 +458,6 @@ impl Fold<'_> {
                 self.held.insert(made.inc, made);
             }
         }
-        let seated = self.router.seat(&seats)?;
-        self.rekeyed(&maps)?;
-        let mut queue = std::mem::take(&mut self.shelved);
-        queue.retain(|number| self.changed.contains(number));
-        let (ids, mut splits) =
-            shelve(&mut self.index, &mut self.ids, queue, bound, next, version)?;
-        let slots = self.restock(bound, next, version, &mut splits)?;
-        for (_, chunk) in self.seen.drain() {
-            self.reader.unchanged(Unchanged::Chunk(chunk));
-        }
-        for (_, ids) in self.ids.drain().chain(self.seen_ids.drain()) {
-            self.reader.unchanged(Unchanged::Ids(ids));
-        }
-        for (_, slots) in self.slots.drain().chain(self.seen_slots.drain()) {
-            self.reader.unchanged(Unchanged::Slots(slots));
-        }
-        Ok(Folded {
-            router: self.router,
-            chunks,
-            maps,
-            reads: self.reads,
-            translated: self.translated.len(),
-            by_levels,
-            seated,
-            walked: self.walked,
-            index: self.index,
-            ids,
-            splits,
-            documents: self.documents,
-            parts: self.parts,
-            cycles: self.cycles,
-            climbed: self.climbed,
-            directory: self.directory,
-            slots,
-            kept: self.kept,
-            met: self.met,
-        })
+        Ok((by_levels, self.router.seat(&seats)?))
     }
 }

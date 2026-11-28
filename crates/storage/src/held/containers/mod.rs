@@ -21,7 +21,8 @@ use std::sync::Arc;
 use rustc_hash::{FxHashMap, FxHashSet};
 use sequence::chunk::codec::Chunk;
 use sequence::chunk::fold::{
-    self, Bound, Chunks, Content, Doc as Read, Edited, Fold, Names, Touch, Unchanged, View, Views,
+    self, Bound, Chunks, Content, Doc as Read, Edited, Fold, Names, Scratch, Touch, Unchanged,
+    View, Views,
 };
 use sequence::chunk::items::{Ids, Index, Item, ItemId, Items, Placed};
 use sequence::chunk::key::{Author, Inc, Run, Tie, Who, resolve};
@@ -418,15 +419,16 @@ struct Traces {
     names: Names,
     /// The documents the folds wrote, by container.
     written: Vec<(usize, Read)>,
-    /// The documents a fold moved out of the view, empty between folds: kept so a fold allocates
-    /// none for them.
+    /// The documents a fold moved out of the view, empty between folds, and the tables a fold
+    /// builds: kept so a fold allocates none for them.
     moved: FxHashSet<Read>,
+    scratch: Scratch,
 }
 
 impl Traces {
     fn add(&mut self, dot: Dot, at: usize, fold: &mut Fold<'_>) {
         let (docs, names) = fold.traced();
-        self.docs.extend(docs.iter().map(|doc| (dot, at, *doc)));
+        self.docs.extend(docs.map(|doc| (dot, at, doc)));
         if !names.is_empty() {
             self.spans.push((dot, at, names));
         }

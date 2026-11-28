@@ -241,6 +241,35 @@ pub struct Kept {
     pub rank: Option<Rank>,
 }
 
+impl Kept {
+    /// The kept op spelled under the spelling of the ones before it in its index chunk.
+    fn write(&self, out: &mut Bytes, names: &mut Names) -> Result<(), Error> {
+        self.id.write(out, &Names::indexed())?;
+        match &self.then {
+            Then::Drop => out.u32(0),
+            Then::Move {
+                run: to,
+                off,
+                parent,
+            } => {
+                out.u32(if *parent == Hung::List { 1 } else { 2 });
+                run(out, to, None, 0, names)?;
+                out.i64(*off);
+                match parent {
+                    Hung::List => {}
+                    Hung::Root => out.bool(false),
+                    Hung::Under(parent) => {
+                        out.bool(true);
+                        parent.write(out, &Names::indexed())?;
+                    }
+                }
+            }
+        }
+        floor(out, self.rank.as_ref());
+        Ok(())
+    }
+}
+
 /// The floor a framed set left at one key of an object item (docs/spec/fields/merge.yaml, Last).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Assigned {
@@ -249,14 +278,24 @@ pub struct Assigned {
     pub rank: Rank,
 }
 
+impl Assigned {
+    fn write(&self, out: &mut Bytes) -> Result<(), Error> {
+        self.id.write(out, &Names::indexed())?;
+        out.str(&self.key);
+        self.rank.write(out);
+        Ok(())
+    }
+}
+
 /// An index chunk: its entries in id order, what it keeps for items not put yet, in id order, and
-/// the floors framed sets left on its items, by id and key.
+/// the floors framed sets left on its items, by id and key; each held as pages, so a copy of the
+/// chunk shares them until it writes one.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Ids {
     pub number: Inc,
     pub entries: Pages<Placed>,
-    pub kept: Vec<Kept>,
-    pub sets: Vec<Assigned>,
+    pub kept: Pages<Kept>,
+    pub sets: Pages<Assigned>,
 }
 
 impl Ids {
@@ -265,8 +304,8 @@ impl Ids {
         Self {
             number,
             entries: Pages::from(entries),
-            kept: Vec::new(),
-            sets: Vec::new(),
+            kept: Pages::default(),
+            sets: Pages::default(),
         }
     }
 
@@ -287,11 +326,7 @@ impl Ids {
     /// Leaves `rank` as the floor at `key` of `id`'s item.
     pub fn assign(&mut self, id: ItemId, key: &str, rank: Rank) {
         match self.assigned_at(&id, key) {
-            Ok(index) => {
-                if let Some(set) = self.sets.get_mut(index) {
-                    set.rank = rank;
-                }
-            }
+            Ok(index) => drop(self.sets.update(index, |set| set.rank = rank)),
             Err(index) => self.sets.insert(
                 index,
                 Assigned {
@@ -306,16 +341,18 @@ impl Ids {
     /// The floors framed sets left on `id`'s item put back to those `from` holds, none where it
     /// holds none.
     pub fn refloor(&mut self, id: &ItemId, from: Option<&Self>) {
-        let span = |sets: &[Assigned]| {
+        let span = |sets: &Pages<Assigned>| {
             let start = sets.partition_point(|set| set.id.order(id) == Ordering::Less);
             let end = sets.partition_point(|set| set.id.order(id) != Ordering::Greater);
             start..end
         };
-        let held = from
-            .and_then(|from| from.sets.get(span(&from.sets)))
-            .unwrap_or_default();
         let at = span(&self.sets);
-        self.sets.splice(at, held.iter().cloned());
+        match from {
+            Some(from) => self
+                .sets
+                .splice(at, from.sets.range(span(&from.sets)).cloned()),
+            None => self.sets.splice(at, std::iter::empty()),
+        }
     }
 
     fn sought(&self, id: &ItemId) -> Result<usize, usize> {
@@ -331,18 +368,16 @@ impl Ids {
     /// Keeps `kept` for its item's put, over what it kept of it.
     pub fn keep(&mut self, kept: Kept) {
         match self.sought(&kept.id) {
-            Ok(index) => {
-                if let Some(each) = self.kept.get_mut(index) {
-                    *each = kept;
-                }
-            }
+            Ok(index) => drop(self.kept.update(index, |each| *each = kept)),
             Err(index) => self.kept.insert(index, kept),
         }
     }
 
     /// What it kept for `id`'s put, taken out.
     pub fn met(&mut self, id: &ItemId) -> Option<Kept> {
-        self.sought(id).ok().map(|index| self.kept.remove(index))
+        self.sought(id)
+            .ok()
+            .and_then(|index| self.kept.remove(index))
     }
 
     fn search(&self, id: &ItemId) -> Result<usize, usize> {
@@ -381,7 +416,7 @@ impl Ids {
         let hi = self
             .sets
             .partition_point(|set| set.id.order(id) != Ordering::Greater);
-        self.sets.drain(lo..hi);
+        self.sets.splice(lo..hi, std::iter::empty());
     }
 
     pub fn write(&self, out: &mut Bytes) -> Result<(), Error> {
@@ -391,9 +426,7 @@ impl Ids {
         self.write_kept(out)?;
         out.count(self.sets.len());
         for set in &self.sets {
-            set.id.write(out, &Names::indexed())?;
-            out.str(&set.key);
-            set.rank.write(out);
+            set.write(out)?;
         }
         Ok(())
     }
@@ -411,28 +444,7 @@ impl Ids {
         out.count(self.kept.len());
         let names = &mut Names::indexed();
         for kept in &self.kept {
-            kept.id.write(out, &Names::indexed())?;
-            match &kept.then {
-                Then::Drop => out.u32(0),
-                Then::Move {
-                    run: to,
-                    off,
-                    parent,
-                } => {
-                    out.u32(if *parent == Hung::List { 1 } else { 2 });
-                    run(out, to, None, 0, names)?;
-                    out.i64(*off);
-                    match parent {
-                        Hung::List => {}
-                        Hung::Root => out.bool(false),
-                        Hung::Under(parent) => {
-                            out.bool(true);
-                            parent.write(out, &Names::indexed())?;
-                        }
-                    }
-                }
-            }
-            floor(out, kept.rank.as_ref());
+            kept.write(out, names)?;
         }
         Ok(())
     }
@@ -467,8 +479,8 @@ impl Ids {
         Ok(Self {
             number,
             entries: entries.into(),
-            kept,
-            sets,
+            kept: kept.into(),
+            sets: sets.into(),
         })
     }
 
@@ -544,6 +556,21 @@ impl Weighed for Item {
         let mut out = Bytes::measure();
         self.write(&mut out, &Names::indexed())
             .map_or_default(|()| out.size())
+    }
+}
+
+impl Weighed for Kept {
+    fn bytes(&self, _: Option<&Self>) -> usize {
+        let mut out = Bytes::measure();
+        self.write(&mut out, &mut Names::weighed())
+            .map_or_default(|()| out.size())
+    }
+}
+
+impl Weighed for Assigned {
+    fn bytes(&self, _: Option<&Self>) -> usize {
+        let mut out = Bytes::measure();
+        self.write(&mut out).map_or_default(|()| out.size())
     }
 }
 

@@ -410,7 +410,7 @@ impl Paged {
         self.held.insert((at, Doc::Ids, number), held);
         let mut ids = Ids::new(number, Vec::new());
         ids.entries = Pages::from(entries);
-        ids.kept = kept;
+        ids.kept = kept.into();
         Ok(ids)
     }
 }

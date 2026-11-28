@@ -98,7 +98,7 @@ impl Hosted {
                 .filter(|kept| kept.then == sequence::chunk::items::Then::Drop)
                 .count();
             let bare = sequence::chunk::items::Ids {
-                kept: Vec::new(),
+                kept: sequence::chunk::pages::Pages::default(),
                 ..ids.clone()
             };
             bytes += ids.encode().map_err(|error| error.to_string())?.len()

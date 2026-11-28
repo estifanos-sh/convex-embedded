@@ -15,7 +15,8 @@ use sequence::chunk::text::{Chars, Seg, Text};
 use std::collections::BTreeSet;
 
 use super::{
-    Containers, Docs, Draft, Landing, Over, Rank, Traces, UNBOUNDED, holds, item_at, standing_key,
+    Containers, Docs, Draft, Landing, Over, Rank, Scratch, Traces, UNBOUNDED, holds, item_at,
+    standing_key,
 };
 
 impl Containers {
@@ -102,6 +103,7 @@ impl Containers {
                 moved: std::mem::take(&mut traced.moved),
             };
             let mut fold = Fold::new(content, router, maps, &mut reader)
+                .reusing(std::mem::take(&mut traced.scratch))
                 .tracing(std::mem::take(&mut traced.names));
             fold = match content {
                 Content::List | Content::Tree => fold.indexed(index),
@@ -130,7 +132,7 @@ impl Containers {
             if !(folded.chunks.is_empty() && folded.ids.is_empty() && folded.slots.is_empty()) {
                 self.shifted.set(true);
             }
-            written(docs, folded, at, &mut traced.written);
+            traced.scratch = written(docs, folded, at, &mut traced.written);
         }
         Ok(refusal)
     }
@@ -563,21 +565,28 @@ fn absent(added: &FxHashSet<(usize, Read)>, containers: usize) -> Vec<Docs> {
     absent
 }
 
-/// `folded` written into container `at`'s `docs`, each document it wrote named in `written`.
-fn written(docs: &mut Docs, folded: Folded, at: usize, written: &mut Vec<(usize, Read)>) {
-    for chunk in folded.chunks {
+/// `folded` written into container `at`'s `docs`, each document it wrote named in `written`;
+/// answers the fold's tables for the next.
+fn written(
+    docs: &mut Docs,
+    mut folded: Folded,
+    at: usize,
+    written: &mut Vec<(usize, Read)>,
+) -> Scratch {
+    for chunk in folded.chunks.drain(..) {
         written.push((at, Read::Chunk(chunk.inc)));
         docs.chunks.insert(chunk.inc, chunk);
     }
-    for ids in folded.ids {
+    for ids in folded.ids.drain(..) {
         written.push((at, Read::Ids(ids.number)));
         docs.ids.insert(ids.number, ids);
     }
-    for slots in folded.slots {
+    for slots in folded.slots.drain(..) {
         written.push((at, Read::Slots(slots.number)));
         docs.slots.insert(slots.number, slots);
     }
-    docs.router = folded.router;
-    docs.index = folded.index;
-    docs.directory = folded.directory;
+    docs.router = std::mem::take(&mut folded.router);
+    docs.index = std::mem::take(&mut folded.index);
+    docs.directory = std::mem::take(&mut folded.directory);
+    folded.into_scratch()
 }

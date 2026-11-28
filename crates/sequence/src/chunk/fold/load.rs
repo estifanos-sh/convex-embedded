@@ -108,15 +108,21 @@ impl Fold<'_> {
             .ok_or_else(|| Error::mismatch("a chunk the fold read"))
     }
 
-    /// A span of a record by a call whose table `names` gives each place its index, in the keys of the standing
-    /// incarnations.
-    pub fn current(&mut self, span: &Span, names: &[u32]) -> Result<Vec<Span>, Error> {
+    /// A span of a record by a call whose table `names` gives each place its index, in the keys
+    /// of the standing incarnations, pushed onto `out`.
+    pub fn current(
+        &mut self,
+        span: &Span,
+        names: &[u32],
+        out: &mut Vec<Span>,
+    ) -> Result<(), Error> {
         let span = Span {
             run: resolve(&span.run, names)?,
             off: span.off,
             len: span.len,
         };
-        self.maps.current(&span, u32::MAX, &mut self.translated)
+        self.maps
+            .current_into(&span, u32::MAX, &mut self.translated, out)
     }
 
     /// One record by a call whose table `names` gives each place its index, in commit order.

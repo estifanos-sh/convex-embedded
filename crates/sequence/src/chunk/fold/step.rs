@@ -5,7 +5,6 @@ use super::super::key::{Run, author, resolve};
 use super::super::op::Op;
 use super::super::text::{Chars, Seg, Span};
 use crate::error::Error;
-use rustc_hash::FxHashSet;
 
 use super::{Content, Doc, Fold, Touched, inc_of, unbuilt, unkeyed, unkinded, unmarked, unread};
 
@@ -25,6 +24,15 @@ impl Fold<'_> {
         if !matches!(self.content, Content::Text | Content::Marks) {
             return Err(unbuilt(self.content));
         }
+        let mut pieces = std::mem::take(&mut self.pieces);
+        let stepped = self.text(op, names, &mut pieces);
+        pieces.clear();
+        self.pieces = pieces;
+        stepped
+    }
+
+    /// One op of a text's or a rich text's record, each span's pieces translated into `pieces`.
+    fn text(&mut self, op: &Op, names: &[u32], pieces: &mut Vec<Span>) -> Result<(), Error> {
         match op {
             Op::Insert { spans, text } => {
                 let mut rest = text.as_str();
@@ -33,7 +41,9 @@ impl Fold<'_> {
                     let (head, tail) = rest.split_at(cut);
                     rest = tail;
                     let mut from = head;
-                    for piece in self.current(span, names)? {
+                    pieces.clear();
+                    self.current(span, names, pieces)?;
+                    for piece in pieces.drain(..) {
                         let cut = super::super::text::byte(from, piece.len);
                         let (part, after) = from.split_at(cut);
                         from = after;
@@ -51,7 +61,9 @@ impl Fold<'_> {
             }
             Op::Delete { spans } => {
                 for span in spans {
-                    for piece in self.current(span, names)? {
+                    pieces.clear();
+                    self.current(span, names, pieces)?;
+                    for piece in pieces.drain(..) {
                         self.held(&piece.run)?;
                         if let Some(chunk) = self.held.get_mut(&inc_of(&piece.run)?) {
                             self.walked += chunk.strike(&self.router, &piece)?;
@@ -65,7 +77,9 @@ impl Fold<'_> {
                     return Err(unmarked());
                 }
                 for span in spans {
-                    for piece in self.current(span, names)? {
+                    pieces.clear();
+                    self.current(span, names, pieces)?;
+                    for piece in pieces.drain(..) {
                         self.held(&piece.run)?;
                         if let Some(chunk) = self.held.get_mut(&inc_of(&piece.run)?) {
                             self.walked +=
@@ -81,7 +95,9 @@ impl Fold<'_> {
                 };
                 for span in spans {
                     let writer = author(&resolve(&span.run, names)?);
-                    for piece in self.current(span, names)? {
+                    pieces.clear();
+                    self.current(span, names, pieces)?;
+                    for piece in pieces.drain(..) {
                         self.held(&piece.run)?;
                         let Some(chunk) = self.held.get_mut(&inc_of(&piece.run)?) else {
                             continue;
@@ -159,10 +175,7 @@ impl Fold<'_> {
         names: &[u32],
         docs: &mut Touched,
     ) -> Result<(), Error> {
-        let mut to = self.translate(span, names, docs)?;
-        let (Some(to), true) = (to.pop(), to.is_empty()) else {
-            return Err(unkeyed());
-        };
+        let to = self.one(span, names, docs)?;
         self.keep(
             id,
             Then::Move {
@@ -174,26 +187,48 @@ impl Fold<'_> {
         )
     }
 
-    /// A span of a record by a call whose table `names` gives each place its index in the standing keys, each map it went
-    /// through named in `docs`.
+    /// A span of a record by a call whose table `names` gives each place its index in the
+    /// standing keys, pushed onto `out`, each map it went through named in `docs`.
     pub(super) fn translate(
         &mut self,
         span: &Span,
         names: &[u32],
         docs: &mut Touched,
-    ) -> Result<Vec<Span>, Error> {
+        out: &mut Vec<Span>,
+    ) -> Result<(), Error> {
         let span = Span {
             run: resolve(&span.run, names)?,
             off: span.off,
             len: span.len,
         };
-        let mut read = FxHashSet::default();
-        let pieces = self.maps.current(&span, u32::MAX, &mut read)?;
-        for inc in read {
+        let mut read = std::mem::take(&mut self.read);
+        let translated = self.maps.current_into(&span, u32::MAX, &mut read, out);
+        for inc in read.drain() {
             docs.insert(Doc::Map(inc));
             self.translated.insert(inc);
         }
-        Ok(pieces)
+        self.read = read;
+        translated
+    }
+
+    /// The one standing key `span` names ([`Self::translate`]).
+    pub(super) fn one(
+        &mut self,
+        span: &Span,
+        names: &[u32],
+        docs: &mut Touched,
+    ) -> Result<Span, Error> {
+        let mut pieces = std::mem::take(&mut self.pieces);
+        pieces.clear();
+        let translated = self.translate(span, names, docs, &mut pieces);
+        let key = match (translated, pieces.pop(), pieces.is_empty()) {
+            (Err(error), _, _) => Err(error),
+            (Ok(()), Some(key), true) => Ok(key),
+            (Ok(()), _, _) => Err(unkeyed()),
+        };
+        pieces.clear();
+        self.pieces = pieces;
+        key
     }
 
     /// The index chunk that holds `id`'s entry, read once a fold, marked to be written again.
@@ -244,10 +279,7 @@ impl Fold<'_> {
             off: placed.off,
             len: 1,
         };
-        let mut pieces = self.translate(&span, &[], docs)?;
-        let (Some(key), true) = (pieces.pop(), pieces.is_empty()) else {
-            return Err(unkeyed());
-        };
+        let key = self.one(&span, &[], docs)?;
         if key.run != placed.run || key.off != placed.off {
             self.entry(id, docs)?.set(Placed {
                 id: *id,
@@ -283,10 +315,7 @@ impl Fold<'_> {
             if rank.is_some_and(|rank| !rank.admits(floor.as_ref())) {
                 return Ok(false);
             }
-            let mut to = self.translate(span, names, docs)?;
-            let (Some(to), true) = (to.pop(), to.is_empty()) else {
-                return Err(unkeyed());
-            };
+            let to = self.one(span, names, docs)?;
             let into = inc_of(&to.run)?;
             docs.insert(Doc::Chunk(into));
             self.load(into)?;
@@ -301,7 +330,7 @@ impl Fold<'_> {
                         text: Chars::default(),
                     };
                     let chunk = self.held.get_mut(&into).ok_or_else(unread)?;
-                    chunk.put(&self.router, keys, vec![item])?;
+                    chunk.put(&self.router, keys, std::iter::once(item))?;
                     let ids = self.entry(id, docs)?;
                     let node = ids.get(id).and_then(|placed| placed.node.clone());
                     ids.set(Placed {

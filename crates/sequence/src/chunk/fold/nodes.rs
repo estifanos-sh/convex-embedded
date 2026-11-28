@@ -15,7 +15,7 @@ use super::{Fold, Touched, inc_of, unkinded, unread};
 impl Fold<'_> {
     /// One op of a tree's record by a call whose table `names` gives each place its index.
     pub(super) fn node(&mut self, op: &Op, names: &[u32]) -> Result<(), Error> {
-        let mut docs = Touched::default();
+        let mut docs = std::mem::take(&mut self.docs);
         match op {
             Op::Nest {
                 parent,
@@ -72,7 +72,8 @@ impl Fold<'_> {
             | Op::Move { .. }
             | Op::Keyed { .. } => return Err(unkinded(self.content)),
         }
-        self.tally(docs);
+        self.tally(&mut docs);
+        self.docs = docs;
         Ok(())
     }
 

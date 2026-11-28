@@ -166,7 +166,7 @@ impl Rename {
                 }
             }
             held.sort_by(|a, b| a.id.order(&b.id));
-            ids.kept = held;
+            ids.kept = held.into();
         }
         if sets {
             let mut held = Vec::with_capacity(ids.sets.len());
@@ -178,7 +178,7 @@ impl Rename {
                 }
             }
             held.sort_by(|a, b| a.id.order(&b.id).then_with(|| a.key.cmp(&b.key)));
-            ids.sets = held;
+            ids.sets = held.into();
         }
         Ok((true, moved))
     }

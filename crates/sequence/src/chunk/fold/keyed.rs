@@ -36,7 +36,7 @@ impl Fold<'_> {
         };
         let plan = plan(self.kind, path, edit)?;
         let rank = self.rank.map(|rank| rank.at(self.op));
-        let mut docs = Touched::default();
+        let mut docs = std::mem::take(&mut self.docs);
         let admitted = match &rank {
             Some(rank) => self.admitted(&plan, rank, &mut docs)?,
             None => true,
@@ -44,7 +44,8 @@ impl Fold<'_> {
         if admitted {
             self.act(plan, rank, &mut docs)?;
         }
-        self.tally(docs);
+        self.tally(&mut docs);
+        self.docs = docs;
         Ok(())
     }
 
@@ -183,18 +184,18 @@ impl Fold<'_> {
         self.slots.get_mut(&number).ok_or_else(unfiled)
     }
 
-    /// Every chunk an op changed, one past `bound`'s bytes split in two by name, new numbers
-    /// counted from `next`.
+    /// Every chunk an op changed into `out`, one past `bound`'s bytes split in two by name, new
+    /// numbers counted from `next`.
     pub(super) fn restock(
         &mut self,
         bound: &Bound,
         next: &mut Inc,
         version: u32,
         splits: &mut usize,
-    ) -> Result<Vec<Slots>, Error> {
+        out: &mut Vec<Slots>,
+    ) -> Result<(), Error> {
         let mut queue = std::mem::take(&mut self.filed);
         queue.retain(|number| self.restocked.contains(number));
-        let mut out = Vec::new();
         let mut seats = Seats::default();
         while let Some(number) = queue.pop() {
             let Some(mut slots) = self.slots.remove(&number) else {
@@ -238,6 +239,7 @@ impl Fold<'_> {
             out.push(slots);
         }
         self.directory.seat(seats)?;
-        Ok(out)
+        self.filed = queue;
+        Ok(())
     }
 }

@@ -460,7 +460,7 @@ impl Chunk {
         &mut self,
         router: &Router,
         keys: Seg,
-        items: Vec<Item>,
+        items: impl IntoIterator<Item = Item>,
     ) -> Result<bool, crate::Error> {
         self.listed()?;
         let Some(at) = self.text.place(router, keys)? else {

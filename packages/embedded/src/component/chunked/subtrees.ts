@@ -12,7 +12,7 @@ import { EmbeddedInvalidArgumentError, EmbeddedInvariantError } from "../../lib/
 import type { Fold } from "../../sequence/chunk/fold";
 import { ItemId } from "../../sequence/chunk/items";
 import { Flat } from "../../sequence/flat";
-import type { Standing, Written } from "../../sequence/chunk/tree";
+import type { Standing } from "../../sequence/chunk/tree";
 import { Values } from "../../sequence/values";
 import type { Diff } from "../../../../../docs/spec/fields/kinds.yaml";
 
@@ -28,7 +28,7 @@ interface Was {
  * without `_id` and `parent`, its parent and its children. */
 interface Now {
   readonly id: ItemId | undefined;
-  readonly value: Value;
+  readonly value: Readonly<Record<string, Value>>;
   readonly parent: Now | undefined;
   readonly children: Now[];
 }
@@ -84,9 +84,10 @@ export class Subtrees {
     return out;
   }
 
-  /** The taken nodes of the handler's value in pre-order, each under its parent's place. */
-  get written(): Written[] {
-    const out: Written[] = [];
+  /** The taken nodes of the handler's value as a flat write in pre-order, each naming its
+   * parent by its place. */
+  get written(): Value[] {
+    const out: Value[] = [];
     const places = new Map<Now, number>();
     const walk = (nodes: readonly Now[]): void => {
       for (const node of nodes) {
@@ -95,7 +96,10 @@ export class Subtrees {
           if (node.parent !== undefined && parent === undefined)
             throw new EmbeddedInvariantError("chunked: a taken node's parent untaken");
           places.set(node, out.length);
-          out.push({ id: node.id, value: node.value, parent });
+          const written: Record<string, Value> = { ...node.value };
+          if (node.id !== undefined) written._id = node.id.text;
+          if (parent !== undefined) written.parent = parent;
+          out.push(written);
         }
         walk(node.children);
       }
@@ -172,7 +176,7 @@ export class Subtrees {
     return roots;
   }
 
-  static #own(fields: Readonly<Record<string, Value | undefined>>): Value {
+  static #own(fields: Readonly<Record<string, Value | undefined>>): Record<string, Value> {
     const value: Record<string, Value> = {};
     for (const [key, held] of Object.entries(fields))
       if (held !== undefined && key !== "_id" && key !== "parent") value[key] = held;

@@ -281,7 +281,7 @@ pub enum Doc {
 
 /// The documents one op read, which only a bench's counts read: the shipped fold keeps none, so
 /// an op allocates nothing to name them.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub(crate) struct Touched {
     #[cfg(feature = "counters")]
     docs: FxHashSet<Doc>,
@@ -301,8 +301,8 @@ impl Touched {
     }
 
     #[cfg(feature = "counters")]
-    pub(crate) fn into_docs(self) -> FxHashSet<Doc> {
-        self.docs
+    pub(crate) fn drain(&mut self) -> impl Iterator<Item = Doc> + '_ {
+        self.docs.drain()
     }
 }
 
@@ -430,6 +430,55 @@ pub struct Folded {
     /// its inserts and puts met (docs/spec/sync/peers.yaml, Ahead).
     pub kept: usize,
     pub met: usize,
+    scratch: Scratch,
+}
+
+impl Folded {
+    /// The fold's tables and what it wrote, emptied, for the next fold to reuse: what the
+    /// caller left of `chunks`, `maps`, `ids` and `slots` is dropped, their room kept.
+    #[must_use]
+    pub fn into_scratch(self) -> Scratch {
+        let mut scratch = self.scratch;
+        scratch.chunks = self.chunks;
+        scratch.chunks.clear();
+        scratch.maps = self.maps;
+        scratch.maps.clear();
+        scratch.made = self.ids;
+        scratch.made.clear();
+        scratch.filled = self.slots;
+        scratch.filled.clear();
+        scratch
+    }
+}
+
+/// The tables a fold builds, empty, as [`Folded::into_scratch`] leaves them: a fold made
+/// [`Fold::reusing`] one fills them again without allocating what they already hold room for.
+#[derive(Debug, Default)]
+pub struct Scratch {
+    held: FxHashMap<Inc, Chunk>,
+    touched: Vec<Inc>,
+    translated: FxHashSet<Inc>,
+    ids: FxHashMap<Inc, Ids>,
+    shelved: Vec<Inc>,
+    changed: FxHashSet<Inc>,
+    owned: FxHashSet<ItemId>,
+    path: Vec<ItemId>,
+    slots: FxHashMap<Inc, Slots>,
+    filed: Vec<Inc>,
+    restocked: FxHashSet<Inc>,
+    seen: FxHashMap<Inc, Chunk>,
+    seen_ids: FxHashMap<Inc, Ids>,
+    seen_slots: FxHashMap<Inc, Slots>,
+    trace: FxHashSet<Doc>,
+    docs: Touched,
+    read: FxHashSet<Inc>,
+    batch: Vec<Item>,
+    seated: Vec<ItemId>,
+    pieces: Vec<Span>,
+    chunks: Vec<Chunk>,
+    maps: Vec<Map>,
+    made: Vec<Ids>,
+    filled: Vec<Slots>,
 }
 
 static CELL: Kind = Kind::Cell;
@@ -471,9 +520,10 @@ pub struct Fold<'a> {
     seen: FxHashMap<Inc, Chunk>,
     seen_ids: FxHashMap<Inc, Ids>,
     seen_slots: FxHashMap<Inc, Slots>,
-    /// What the ops read since [`Fold::traced`] last took it, when the fold was made
+    /// What the ops read since [`Fold::traced`] last took it, kept when the fold was made
     /// [`Fold::tracing`].
-    trace: Option<FxHashSet<Doc>>,
+    trace: FxHashSet<Doc>,
+    tracing: bool,
     /// The names the ops touched since [`Fold::traced`] last took them, when the fold was made
     /// [`Fold::tracing`].
     named: Names,
@@ -487,6 +537,14 @@ pub struct Fold<'a> {
     /// Each principal whose floors the chunks this fold writes drop at or below its front, and
     /// that front (docs/spec/fields/conflicts.yaml, Front).
     pub(super) fronts: Vec<([u8; PRINCIPAL], u64)>,
+    /// One op's documents, a translation's maps and pieces, a put's items and the ids it seats,
+    /// and what the finish writes: each kept from one use to the next.
+    docs: Touched,
+    read: FxHashSet<Inc>,
+    batch: Vec<Item>,
+    seated: Vec<ItemId>,
+    pieces: Vec<Span>,
+    out: (Vec<Chunk>, Vec<Map>, Vec<Ids>, Vec<Slots>),
 }
 
 impl<'a> Fold<'a> {
@@ -524,7 +582,8 @@ impl<'a> Fold<'a> {
             seen: FxHashMap::default(),
             seen_ids: FxHashMap::default(),
             seen_slots: FxHashMap::default(),
-            trace: None,
+            trace: FxHashSet::default(),
+            tracing: false,
             named: Names::default(),
             marked: 0,
             kept: 0,
@@ -532,7 +591,66 @@ impl<'a> Fold<'a> {
             rank: None,
             op: 0,
             fronts: Vec::new(),
+            docs: Touched::default(),
+            read: FxHashSet::default(),
+            batch: Vec::new(),
+            seated: Vec::new(),
+            pieces: Vec::new(),
+            out: (Vec::new(), Vec::new(), Vec::new(), Vec::new()),
         }
+    }
+
+    /// The fold that builds its tables in `scratch`'s, which an earlier fold's finish emptied.
+    #[must_use]
+    pub fn reusing(mut self, scratch: Scratch) -> Self {
+        let Scratch {
+            held,
+            touched,
+            translated,
+            ids,
+            shelved,
+            changed,
+            owned,
+            path,
+            slots,
+            filed,
+            restocked,
+            seen,
+            seen_ids,
+            seen_slots,
+            trace,
+            docs,
+            read,
+            batch,
+            seated,
+            pieces,
+            chunks,
+            maps,
+            made,
+            filled,
+        } = scratch;
+        self.held = held;
+        self.touched = touched;
+        self.translated = translated;
+        self.ids = ids;
+        self.shelved = shelved;
+        self.changed = changed;
+        self.owned = owned;
+        self.path = path;
+        self.slots = slots;
+        self.filed = filed;
+        self.restocked = restocked;
+        self.seen = seen;
+        self.seen_ids = seen_ids;
+        self.seen_slots = seen_slots;
+        self.trace = trace;
+        self.docs = docs;
+        self.read = read;
+        self.batch = batch;
+        self.seated = seated;
+        self.pieces = pieces;
+        self.out = (chunks, maps, made, filled);
+        self
     }
 
     /// The records folded next are framed at `rank`, none for unframed ones: their keyed resets
@@ -565,7 +683,7 @@ impl<'a> Fold<'a> {
     /// The fold that answers, after each record, the documents it read ([`Fold::traced`]).
     #[must_use]
     pub fn tracing(mut self, names: Names) -> Self {
-        self.trace = Some(FxHashSet::default());
+        self.tracing = true;
         self.marked = names.end();
         self.named = names;
         self
@@ -575,15 +693,11 @@ impl<'a> Fold<'a> {
     /// document a later fold of them over the same documents reads, so one whose document
     /// changes under them is folded again. An index chunk is named by the entries read of it:
     /// a split of it moves no entry.
-    pub fn traced(&mut self) -> (FxHashSet<Doc>, std::ops::Range<usize>) {
+    pub fn traced(&mut self) -> (impl Iterator<Item = Doc> + '_, std::ops::Range<usize>) {
         let from = self.marked;
         self.named.dedup(from);
         self.marked = self.named.end();
-        let docs = self
-            .trace
-            .as_mut()
-            .map_or_else(FxHashSet::default, std::mem::take);
-        (docs, from..self.marked)
+        (self.trace.drain(), from..self.marked)
     }
 
     /// The names the traced records touched, [`Fold::traced`] having answered where each
@@ -594,14 +708,14 @@ impl<'a> Fold<'a> {
     }
 
     fn trace(&mut self, doc: Doc) {
-        if let Some(trace) = self.trace.as_mut() {
-            trace.insert(doc);
+        if self.tracing {
+            self.trace.insert(doc);
         }
     }
 
     /// `name`, as an op touched it; shared, not copied, by a fold that traces.
     fn trace_name(&mut self, name: &Arc<[u8]>, touch: Touch) {
-        if self.trace.is_some() {
+        if self.tracing {
             self.named.push(name, touch);
         }
     }
@@ -655,17 +769,17 @@ impl Fold<'_> {
     }
 }
 
-/// Every index chunk of `queue`, one past `bound`'s bytes split in two by id, new numbers counted
-/// from `next`.
+/// Every index chunk of `queue` into `out`, one past `bound`'s bytes split in two by id, new
+/// numbers counted from `next`; `queue` left empty.
 pub(super) fn shelve(
     index: &mut Index,
     held: &mut FxHashMap<Inc, Ids>,
-    mut queue: Vec<Inc>,
+    queue: &mut Vec<Inc>,
+    out: &mut Vec<Ids>,
     bound: &Bound,
     next: &mut Inc,
     version: u32,
-) -> Result<(Vec<Ids>, usize), Error> {
-    let mut out = Vec::new();
+) -> Result<usize, Error> {
     let mut splits = 0;
     let mut seats = Seats::default();
     while let Some(number) = queue.pop() {
@@ -724,7 +838,7 @@ pub(super) fn shelve(
         out.push(ids);
     }
     index.seat(seats)?;
-    Ok((out, splits))
+    Ok(splits)
 }
 
 #[cold]
