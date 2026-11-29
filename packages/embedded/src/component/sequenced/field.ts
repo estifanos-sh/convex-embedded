@@ -15,6 +15,7 @@ import { Ids } from "./ids";
 import { Registers, type Write } from "./keyed";
 import { Lists, type Read } from "./lists";
 import { Log, type Logged, type Past } from "./log";
+import { Newest } from "./newest";
 import { PAGE_SCALARS, Placing, type Unit } from "./placing";
 import { Ranks } from "./ranks";
 import { Routes, type Route } from "./route";
@@ -575,15 +576,16 @@ export class Field {
         answered.push([]);
         continue;
       }
-      const cuts = [
-        ...(out[at] ?? []),
-        ...(await Registers.cuts(this.db, this.ref, plain, writes, after.knows)),
-      ];
-      answered.push([
-        ...(await this.#unreached(cuts, regions, rows, after)),
-        ...(await this.#omitted(routes.values(), differing, writes, after)),
-        ...(await this.#presence(differing, writes, after)),
+      const newest = new Newest(writes, after.knows);
+      const [unreached, omitted, presence] = await Promise.all([
+        Registers.cuts(this.db, this.ref, plain, newest).then(
+          async (cuts) =>
+            await this.#unreached([...(out[at] ?? []), ...cuts], regions, rows, after),
+        ),
+        this.#omitted(routes.values(), differing, newest),
+        this.#presence(differing, newest),
       ]);
+      answered.push([...unreached, ...omitted, ...presence]);
     }
     return answered;
   }
@@ -639,14 +641,10 @@ export class Field {
   }
 
   /** {@link Removed} */
-  async #presence(
-    differing: readonly Write[],
-    writes: readonly Write[],
-    after: View,
-  ): Promise<Cut[]> {
+  async #presence(differing: readonly Write[], newest: Newest): Promise<Cut[]> {
     if (this.root?.removed !== true && differing.every(({ slot }) => slot !== Routes.presence))
       return [];
-    const present = await Registers.present(this.db, this.ref, writes, after.knows);
+    const present = await Registers.present(this.db, this.ref, newest);
     return [{ kind: "presence", path: [], present: present !== false, field: this.kind }];
   }
 
@@ -654,8 +652,7 @@ export class Field {
   async #omitted(
     routes: Iterable<Routed>,
     differing: readonly Write[],
-    writes: readonly Write[],
-    after: View,
+    newest: Newest,
   ): Promise<Cut[]> {
     const keys = new Map<string, { path: Path; key: string }>();
     const hold = (path: Path, key: string): void => {
@@ -665,23 +662,35 @@ export class Field {
     for (const { route } of routes)
       for (const [depth, step] of route.path.entries())
         if ("key" in step) hold(route.path.slice(0, depth), step.key);
-    const out: Cut[] = [];
-    for (const { path, key } of [...keys.values()].sort((a, b) => b.path.length - a.path.length)) {
-      const kind = Routes.declared(this.kind, path, key);
-      if (kind === undefined) continue;
-      const map: Route = { kind: "map", path };
-      const present = await Registers.set(this.db, this.ref, map, key, writes, after.knows);
-      if (present !== undefined)
-        out.push({ kind: "presence", path: [...Cuts.steps(path), key], present, field: kind });
-    }
-    return out;
+    const declared = [...keys.values()]
+      .sort((a, b) => b.path.length - a.path.length)
+      .flatMap(({ path, key }) => {
+        const kind = Routes.declared(this.kind, path, key);
+        return kind === undefined ? [] : [{ path, key, kind }];
+      });
+    const present = await Promise.all(
+      declared.map(
+        async ({ path, key }) =>
+          await Registers.set(this.db, this.ref, { kind: "map", path }, key, newest),
+      ),
+    );
+    return declared.flatMap(({ path, key, kind }, at): Cut[] => {
+      const held = present[at];
+      return held === undefined
+        ? []
+        : [{ kind: "presence", path: [...Cuts.steps(path), key], present: held, field: kind }];
+    });
   }
 
   /** {@link Removed}: `value`, as what is shown past the tail `rows` renders it. */
   async presented(value: Value | undefined, rows: readonly Logged[]): Promise<Value | undefined> {
     const writes = this.#routed(rows).filter(({ slot }) => slot === Routes.presence);
     if (this.root?.removed !== true && writes.length === 0) return value;
-    const present = await Registers.present(this.db, this.ref, writes, this.shown.knows);
+    const present = await Registers.present(
+      this.db,
+      this.ref,
+      new Newest(writes, this.shown.knows),
+    );
     return Cuts.present(this.kind, value, present !== false);
   }
 
@@ -695,7 +704,8 @@ export class Field {
     );
   }
 
-  /** {@link Unwritten} */
+  /** {@link Unwritten}: a slot waits only on the verdicts of the slots above it, and one under a
+   * slot found gone reads nothing. */
   async #unreached(
     cuts: readonly Cut[],
     regions: readonly Row[],
@@ -705,15 +715,27 @@ export class Field {
     const slots = new Set(
       regions.flatMap(({ ops }) => ops.flatMap((op) => Routes.reaches(this.kind, op))),
     );
-    let out = [...cuts];
-    const gone: string[][] = [];
+    const gone = new Map<string, Promise<string[] | undefined>>();
     for (const slot of slots) {
       const path = Routes.keys(slot);
-      if (gone.some((held) => held.every((key, at) => path[at] === key))) continue;
-      if (await this.#reachedAt(slot, rows, after)) continue;
-      gone.push(path);
-      const key = path.at(-1);
-      if (key === undefined) continue;
+      const above: Promise<string[] | undefined>[] = [];
+      for (let depth = 1; depth < path.length; depth++) {
+        const held = gone.get(JSON.stringify(path.slice(0, depth)));
+        if (held !== undefined) above.push(held);
+      }
+      gone.set(
+        slot,
+        Promise.all(above).then(async (held) =>
+          held.some((under) => under !== undefined) || (await this.#reachedAt(slot, rows, after))
+            ? undefined
+            : path,
+        ),
+      );
+    }
+    let out = [...cuts];
+    for (const path of await Promise.all(gone.values())) {
+      const key = path?.at(-1);
+      if (path === undefined || key === undefined) continue;
       out = out.filter((cut) => !path.every((step, at) => cut.path[at] === step));
       out.push({ kind: "key", path: path.slice(0, -1), key });
     }
@@ -770,14 +792,14 @@ export class Field {
 
   /** {@link Unwritten} */
   async #plain(differing: readonly Write[], rows: readonly Logged[]): Promise<Write[]> {
-    const out: Write[] = [];
-    for (const write of differing) {
-      const { route, key } = write;
-      if (route.kind !== "map" || Routes.declared(this.kind, route.path, key) === undefined)
-        out.push(write);
-      else if (!(await this.reached([...route.path, { key }], rows))) out.push(write);
-    }
-    return out;
+    const kept = await Promise.all(
+      differing.map(async ({ route, key }) =>
+        route.kind !== "map" || Routes.declared(this.kind, route.path, key) === undefined
+          ? true
+          : !(await this.reached([...route.path, { key }], rows)),
+      ),
+    );
+    return differing.filter((_, at) => kept[at] === true);
   }
 
   /** {@link Unwritten} */
@@ -1127,18 +1149,17 @@ export class Field {
           }
       }
     }
-    if (renders)
-      cuts.push(
-        ...(await Registers.cuts(
-          this.db,
-          this.ref,
-          await this.#plain(Field.#plainly(differing), rows),
-          writes,
-          after.knows,
-        )),
-        ...(await this.#omitted(routes.values(), differing, writes, after)),
-        ...(await this.#presence(differing, writes, after)),
-      );
+    if (renders) {
+      const newest = new Newest(writes, after.knows);
+      const [registers, omitted, presence] = await Promise.all([
+        this.#plain(Field.#plainly(differing), rows).then(
+          async (plain) => await Registers.cuts(this.db, this.ref, plain, newest),
+        ),
+        this.#omitted(routes.values(), differing, newest),
+        this.#presence(differing, newest),
+      ]);
+      cuts.push(...registers, ...omitted, ...presence);
+    }
     await Registers.store(
       db,
       this.ref,

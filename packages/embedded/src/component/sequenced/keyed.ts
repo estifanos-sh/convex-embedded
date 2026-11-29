@@ -7,6 +7,7 @@ import type { MutationCtx, QueryCtx } from "../server";
 import type { Cut } from "./cut";
 import { Cuts } from "./cut";
 import type { Known } from "./fragment";
+import type { Newest } from "./newest";
 import { Routes, type Route } from "./route";
 import type { Adopted, Keyed, Removed } from "../../../../../docs/spec/fields/log.yaml";
 import type { Omitted } from "../../../../../docs/spec/fields/kinds.yaml";
@@ -35,6 +36,7 @@ const CELL = "";
 /** {@link Keyed} */
 export class Registers {
   static readonly CELL = CELL;
+  static readonly order = order;
 
   static write(this: void, route: Route, op: Op, row: Row, index: number): Write | undefined {
     const base = {
@@ -68,13 +70,10 @@ export class Registers {
     db: QueryCtx["db"],
     field: string,
     { slot, key, route }: Pick<Write, "slot" | "key" | "route">,
-    writes: readonly Write[],
-    known: Known,
+    newest: Newest,
   ): Promise<Write | undefined> {
-    let best: Write | undefined;
-    for (const write of writes)
-      if (write.slot === slot && write.key === key && known(write.writer, write.counter))
-        if (best === undefined || order(best, write) < 0) best = write;
+    const best = newest.get({ slot, key });
+    const { known } = newest;
     for await (const doc of db
       .query("fieldKeys")
       .withIndex("by_key", (q) => q.eq("field", field).eq("slot", slot).eq("key", key))
@@ -100,17 +99,10 @@ export class Registers {
     this: void,
     db: QueryCtx["db"],
     field: string,
-    writes: readonly Write[],
-    known: Known,
+    newest: Newest,
   ): Promise<boolean | undefined> {
     const route: Route = { kind: "cell", path: Schema.presence };
-    const winner = await Registers.#winner(
-      db,
-      field,
-      { ...Registers.#presence, route },
-      writes,
-      known,
-    );
+    const winner = await Registers.#winner(db, field, { ...Registers.#presence, route }, newest);
     return winner === undefined ? undefined : winner.value !== undefined;
   }
 
@@ -123,11 +115,10 @@ export class Registers {
     field: string,
     route: Route,
     key: string,
-    writes: readonly Write[],
-    known: Known,
+    newest: Newest,
   ): Promise<boolean | undefined> {
     const slot = Routes.slot(route.path);
-    const winner = await Registers.#winner(db, field, { slot, key, route }, writes, known);
+    const winner = await Registers.#winner(db, field, { slot, key, route }, newest);
     return winner === undefined ? undefined : winner.value !== undefined;
   }
 
@@ -189,15 +180,14 @@ export class Registers {
     db: QueryCtx["db"],
     field: string,
     differing: readonly Write[],
-    writes: readonly Write[],
-    after: Known,
+    newest: Newest,
   ): Promise<Cut[]> {
     const seen = new Map<string, Write>();
     for (const write of differing) seen.set(`${write.slot}\u0000${write.key}`, write);
     return await Promise.all(
       [...seen.values()].map(async (write): Promise<Cut> => {
         const path = Cuts.steps(write.route.path);
-        const winner = await Registers.#winner(db, field, write, writes, after);
+        const winner = await Registers.#winner(db, field, write, newest);
         switch (write.route.kind) {
           case "set":
             return {
