@@ -7,11 +7,16 @@ use crate::held::record::{Mutation, Phase};
 use crate::held::view::lost;
 use rustc_hash::{FxHashMap, FxHashSet};
 use sequence::Writer;
+use sequence::chunk::codec::Chunk;
 use sequence::chunk::fold::{self, Content, Doc as Read, Edited};
 use sequence::chunk::items::ItemId;
-use sequence::chunk::key::{Author, Inc, Tie, Who};
-use sequence::chunk::map::Map;
+use sequence::chunk::key::{Author, Inc, Key, Run, Tie, Who};
+use sequence::chunk::map::{Map, Maps};
+use sequence::chunk::mint::{Minted, mint};
 use sequence::chunk::op::Op;
+use sequence::chunk::pages::Pages;
+use sequence::chunk::router::Router;
+use sequence::chunk::text::{Seg, Span, Text, count};
 use sequence::chunk::values::Valued;
 use value::{Domain, Hasher, Hex, Value};
 
@@ -127,7 +132,13 @@ impl Containers {
             .collect();
         let mut landed = Self::empty(self.kind.clone())?;
         landed.jump(heads, own)?;
-        let (images, mut unkeyed) = self.rebased(&landed.read()?, &unsent)?;
+        let theirs = Theirs {
+            value: landed.read()?,
+            field: &landed,
+            addresses: &answered,
+            maps: &maps,
+        };
+        let (images, mut unkeyed) = self.rebased(&theirs, &unsent)?;
         let heads = landed.answered(answered, maps)?;
         let mut taken = Vec::with_capacity(unsent.len());
         for counter in &unsent {
@@ -206,11 +217,11 @@ impl Containers {
     }
 
     /// The value the seed shows once each of the records `unsent` folds over it after `theirs`,
-    /// the landed log's value, taken as one outside write over the seed (merge.yaml, Born): the
-    /// fold's own merge of what others wrote since the value the device seeded from and what this
-    /// device wrote on it. A record the fold refuses is answered with what the seed showed once
-    /// it held it, the rest folded without it; every record is, when the outside write is.
-    fn rebased(&self, theirs: &Value, unsent: &[i64]) -> Result<Rebased, StorageError> {
+    /// the landed log, taken as one outside write over the seed (merge.yaml, Born): the fold's own
+    /// merge of what others wrote since the value the device seeded from and what this device
+    /// wrote on it. A record the fold refuses is answered with what the seed showed once it held
+    /// it, the rest folded without it; every record is, when the outside write is.
+    fn rebased(&self, theirs: &Theirs<'_>, unsent: &[i64]) -> Result<Rebased, StorageError> {
         let records = unsent
             .iter()
             .map(|counter| self.records.get(counter).ok_or_else(|| lost("record")))
@@ -248,25 +259,59 @@ impl Containers {
         Ok((images, self.unkeyed(&records, refused)?))
     }
 
-    /// `theirs` as one write over the seed, folded into `over` ([`Containers::adopting`]), under
-    /// the index the dictionary gives next past the seed's 0, as the deployment's adoption of an
-    /// outside write takes it (`Field.adopted`): an id it mints never names one of the seed's
-    /// items (fields/merge.yaml, Born) before [`Containers::placing`] renames it.
+    /// What `theirs` renders as one write over the seed, folded into `over`
+    /// ([`Containers::adopting`]), under the index the dictionary gives next past the seed's 0, as
+    /// the deployment's adoption of an outside write takes it (`Field.adopted`): an id it mints
+    /// never names one of the seed's items (fields/merge.yaml, Born) before
+    /// [`Containers::placing`] renames it. A text keeps each char the log holds under the seed's
+    /// own key ([`kept`]), as a list keeps each item it holds by `_id`, so a record keyed against
+    /// the seed's chars names those the log does.
     fn outside(
         &self,
-        theirs: &Value,
+        theirs: &Theirs<'_>,
         over: &mut [Docs],
         traced: &mut Traces,
     ) -> Result<Draft, StorageError> {
         let mut hasher = Hasher::new(Domain::PLAIN);
-        hasher.value(theirs);
+        hasher.value(&theirs.value);
         let digest = Hex::encode(&hasher.finish());
         let writer = Writer::adopt("", (0, ""), digest.get(..32).unwrap_or(&digest));
-        let edits = self.adopting(
-            theirs,
-            (Author::device(Who::Index(1)), writer.tie()),
-            &mut 0,
-        )?;
+        let author = (Author::device(Who::Index(1)), writer.tie());
+        let mut counter = 0;
+        let mut edits = self.adopting(&theirs.value, author, &mut counter)?;
+        for (at, (address, content)) in self.addresses.iter().zip(&self.contents).enumerate() {
+            if *content != Content::Text {
+                continue;
+            }
+            edits.retain(|edited| edited.address != *address);
+            let (Some(seed), Some(now)) = (self.head.get(at), theirs.field.head.get(at)) else {
+                return Err(lost("container"));
+            };
+            let mut through = seed.maps.clone();
+            for map in theirs
+                .addresses
+                .iter()
+                .zip(theirs.maps)
+                .filter(|(held, _)| *held == address)
+                .flat_map(|(_, maps)| maps)
+            {
+                through.insert(map.clone());
+            }
+            let ops = kept(
+                &joined(seed),
+                &joined(now),
+                &through,
+                &seed.router,
+                author,
+                &mut counter,
+            )?;
+            if !ops.is_empty() {
+                edits.push(Edited {
+                    address: address.clone(),
+                    ops,
+                });
+            }
+        }
         let outside = Draft::new(0, Mutation::default(), 0, 0, edits);
         folded(self.fold_into(&[], &[], over, &[&outside], traced))?;
         Ok(outside)
@@ -626,6 +671,15 @@ pub struct Unkeyed {
     pub refusal: StorageError,
 }
 
+/// The landed log a re-key reads: its value, its containers, and the maps its answer carried by
+/// address.
+struct Theirs<'a> {
+    value: Value,
+    field: &'a Containers,
+    addresses: &'a [Vec<String>],
+    maps: &'a [Vec<Map>],
+}
+
 /// A value with the items a view does not hold written new, and their ids by container.
 type Unplaced = Option<(Value, Vec<Vec<Option<String>>>)>;
 
@@ -764,5 +818,350 @@ fn renaming(op: &mut Op, name: &dyn Fn(&mut ItemId)) {
         }
         Op::Ahead(inner) => renaming(inner, name),
         Op::Insert { .. } | Op::Delete { .. } | Op::Mark { .. } | Op::Keyed { .. } => {}
+    }
+}
+
+/// A container's text in its router's order.
+fn joined(docs: &Docs) -> Text {
+    let chunks: Vec<&Chunk> = docs
+        .router
+        .entries()
+        .iter()
+        .filter_map(|entry| docs.chunks.get(&entry.inc))
+        .collect();
+    Text {
+        segs: Pages::joined(chunks.iter().map(|chunk| &chunk.text.segs)),
+    }
+}
+
+/// docs/spec/fields/log.yaml, Unlanded: the ops that take the seed's text `seed` to the landed
+/// text `now` as one outside write minted under `author`'s `counter`. Each char `now` holds under
+/// the key the seed holds it by, through `maps`, stands; between two that stand, the fewest chars
+/// deleted and inserted take the seed's to `now`'s ([`Snakes`]), across the whole text where the
+/// log holds none of the seed's keys. The write law's one window (docs/spec/fields/kinds.yaml,
+/// Diff) would write anew every char between two edits others made apart, and a record keyed on
+/// one of them would delete or anchor on a char the log no longer shows.
+fn kept(
+    seed: &Text,
+    now: &Text,
+    maps: &Maps,
+    router: &Router,
+    author: (Author, Tie),
+    counter: &mut i64,
+) -> Result<Vec<Op>, StorageError> {
+    let engine = crate::fields::engine;
+    let segs: Vec<&Seg> = seed.segs.iter().collect();
+    let shared = shared(&segs, now, maps)?;
+    let ours: Vec<char> = seed.render().chars().collect();
+    let theirs: Vec<char> = now.render().chars().collect();
+    let mut matched = Vec::with_capacity(shared.len());
+    let mut snakes = Snakes::default();
+    let (mut s, mut n) = (0, 0);
+    for (landed, from, len) in
+        shared
+            .into_iter()
+            .chain(std::iter::once((theirs.len(), ours.len(), 0)))
+    {
+        if landed < n || from < s {
+            continue;
+        }
+        snakes.align(
+            (ours.get(s..from).unwrap_or_default(), s),
+            (theirs.get(n..landed).unwrap_or_default(), n),
+            &mut matched,
+        );
+        matched.push((from, landed, len));
+        (s, n) = (from + len, landed + len);
+    }
+    matched.sort_unstable();
+    let mut keys = Keys {
+        segs: &segs,
+        at: 0,
+        start: 0,
+    };
+    let mut ops = Vec::new();
+    let (mut s, mut n) = (0, 0);
+    for (from, landed, len) in matched {
+        if from > s {
+            ops.push(Op::Delete {
+                spans: keys.spans(s, from),
+            });
+        }
+        if landed > n {
+            let text: String = theirs.get(n..landed).unwrap_or_default().iter().collect();
+            let left = s.checked_sub(1).and_then(|at| keys.at(at));
+            let right = keys.at(from);
+            let len = landed - n;
+            let Minted { run, off } = mint(
+                left.as_ref()
+                    .map(|span| Key::char(&span.run, span.off))
+                    .as_ref(),
+                right
+                    .as_ref()
+                    .map(|span| Key::char(&span.run, span.off))
+                    .as_ref(),
+                len,
+                author,
+                counter,
+                router,
+            )
+            .map_err(engine)?;
+            ops.push(Op::Insert {
+                spans: vec![Span { run, off, len }],
+                text,
+            });
+        }
+        (s, n) = (from + len, landed + len);
+    }
+    Ok(ops)
+}
+
+/// Each stretch of chars `now` holds under the keys the seed's `segs` hold them by, through
+/// `maps`: the log's char, the seed's, and its length, in the log's order.
+fn shared(
+    segs: &[&Seg],
+    now: &Text,
+    maps: &Maps,
+) -> Result<Vec<(usize, usize, usize)>, StorageError> {
+    let mut held: FxHashMap<Run, Vec<(i64, usize, usize)>> = FxHashMap::default();
+    let mut through = FxHashSet::default();
+    let mut at = 0;
+    for seg in segs {
+        let span = Span {
+            run: Run::clone(&seg.run),
+            off: seg.off,
+            len: seg.len,
+        };
+        let pieces = maps
+            .current(&span, u32::MAX, &mut through)
+            .map_err(crate::fields::engine)?;
+        if pieces.iter().map(|piece| piece.len).sum::<usize>() == seg.len {
+            let mut from = at;
+            for piece in pieces {
+                held.entry(piece.run)
+                    .or_default()
+                    .push((piece.off, piece.len, from));
+                from += piece.len;
+            }
+        }
+        at += seg.len;
+    }
+    for ranges in held.values_mut() {
+        ranges.sort_unstable();
+    }
+    let mut shared = Vec::new();
+    let mut at = 0;
+    for seg in &now.segs {
+        if let Some(ranges) = held.get(&seg.run) {
+            let first = ranges.partition_point(|(off, len, _)| off + count(*len) <= seg.off);
+            for (off, len, from) in ranges.get(first..).unwrap_or_default() {
+                if *off >= seg.end() {
+                    break;
+                }
+                let (lo, hi) = ((*off).max(seg.off), (off + count(*len)).min(seg.end()));
+                let gap = |a: i64, b: i64| usize::try_from(b - a).map_err(|_| lost("a char key"));
+                shared.push((at + gap(seg.off, lo)?, from + gap(*off, lo)?, gap(lo, hi)?));
+            }
+        }
+        at += seg.len;
+    }
+    shared.sort_unstable();
+    Ok(shared)
+}
+
+/// The fewest chars' deletes and inserts that take one text to another, by Myers' bisection in
+/// linear space (Myers, "An O(ND) Difference Algorithm and Its Variations", 1986, §4b, as
+/// diff-match-patch's `diff_bisect` runs it): its cost is the two texts' length times the chars
+/// they differ by, and its memory their length.
+#[derive(Default)]
+struct Snakes {
+    forward: Vec<isize>,
+    backward: Vec<isize>,
+}
+
+impl Snakes {
+    /// Each stretch `ours` and `theirs` keep, from their offsets in the seed and in the log,
+    /// pushed onto `matched` as the seed's char, the log's, and its length, in no order.
+    fn align(
+        &mut self,
+        (ours, mine): (&[char], usize),
+        (theirs, landed): (&[char], usize),
+        matched: &mut Vec<(usize, usize, usize)>,
+    ) {
+        let mut pending = vec![(0, ours.len(), 0, theirs.len())];
+        while let Some((mut lo, mut hi, mut from, mut to)) = pending.pop() {
+            let same =
+                |at: usize, by: usize| ours.get(at).is_some() && ours.get(at) == theirs.get(by);
+            let head = (0..(hi - lo).min(to - from))
+                .take_while(|i| same(lo + i, from + i))
+                .count();
+            if head > 0 {
+                matched.push((mine + lo, landed + from, head));
+                (lo, from) = (lo + head, from + head);
+            }
+            let tail = (0..(hi - lo).min(to - from))
+                .take_while(|i| same(hi - 1 - i, to - 1 - i))
+                .count();
+            if tail > 0 {
+                matched.push((mine + hi - tail, landed + to - tail, tail));
+                (hi, to) = (hi - tail, to - tail);
+            }
+            if lo == hi || from == to {
+                continue;
+            }
+            let Some((across, down)) = self.split(
+                ours.get(lo..hi).unwrap_or_default(),
+                theirs.get(from..to).unwrap_or_default(),
+            ) else {
+                continue;
+            };
+            pending.push((lo, lo + across, from, from + down));
+            pending.push((lo + across, hi, from + down, to));
+        }
+    }
+
+    /// Where a shortest edit of `ours` into `theirs`, which share no first and no last char,
+    /// crosses its middle, as a place in each strictly inside them; none when they share no char.
+    fn split(&mut self, ours: &[char], theirs: &[char]) -> Option<(usize, usize)> {
+        let (wide, tall) = (ours.len().cast_signed(), theirs.len().cast_signed());
+        let most = (wide + tall + 1) / 2;
+        let width = (2 * most).cast_unsigned();
+        let delta = wide - tall;
+        let front = delta % 2 != 0;
+        self.forward.clear();
+        self.forward.resize(width, -1);
+        self.backward.clear();
+        self.backward.resize(width, -1);
+        let at = |v: &[isize], k: isize| v.get((most + k).cast_unsigned()).copied().unwrap_or(-1);
+        let set = |v: &mut [isize], k: isize, x: isize| {
+            if let Some(slot) = v.get_mut((most + k).cast_unsigned()) {
+                *slot = x;
+            }
+        };
+        let char_of = |chars: &[char], at: isize| chars.get(at.cast_unsigned()).copied();
+        let next = |v: &[isize], k: isize, step: isize| {
+            if k == -step || (k != step && at(v, k - 1) < at(v, k + 1)) {
+                at(v, k + 1)
+            } else {
+                at(v, k - 1) + 1
+            }
+        };
+        set(&mut self.forward, 1, 0);
+        set(&mut self.backward, 1, 0);
+        let (mut start, mut end, mut back_start, mut back_end) = (0, 0, 0, 0);
+        for step in 0..most {
+            let mut diagonal = -step + start;
+            while diagonal <= step - end {
+                let mut across = next(&self.forward, diagonal, step);
+                let mut down = across - diagonal;
+                while across < wide && down < tall && char_of(ours, across) == char_of(theirs, down)
+                {
+                    (across, down) = (across + 1, down + 1);
+                }
+                set(&mut self.forward, diagonal, across);
+                if across > wide {
+                    end += 2;
+                } else if down > tall {
+                    start += 2;
+                } else if front {
+                    let reached = at(&self.backward, delta - diagonal);
+                    if reached != -1 && across >= wide - reached {
+                        return inside((across, down), (wide, tall));
+                    }
+                }
+                diagonal += 2;
+            }
+            let mut diagonal = -step + back_start;
+            while diagonal <= step - back_end {
+                let mut across = next(&self.backward, diagonal, step);
+                let mut down = across - diagonal;
+                while across < wide
+                    && down < tall
+                    && char_of(ours, wide - across - 1) == char_of(theirs, tall - down - 1)
+                {
+                    (across, down) = (across + 1, down + 1);
+                }
+                set(&mut self.backward, diagonal, across);
+                if across > wide {
+                    back_end += 2;
+                } else if down > tall {
+                    back_start += 2;
+                } else if !front {
+                    let ahead = at(&self.forward, delta - diagonal);
+                    if ahead != -1 && ahead >= wide - across {
+                        return inside((ahead, ahead - (delta - diagonal)), (wide, tall));
+                    }
+                }
+                diagonal += 2;
+            }
+        }
+        None
+    }
+}
+
+/// A split strictly inside both texts, so each half is shorter than the whole.
+fn inside((across, down): (isize, isize), (wide, tall): (isize, isize)) -> Option<(usize, usize)> {
+    let whole = (across <= 0 && down <= 0) || (across >= wide && down >= tall);
+    let within = across >= 0 && down >= 0 && across <= wide && down <= tall;
+    (!whole && within).then(|| (across.cast_unsigned(), down.cast_unsigned()))
+}
+
+/// The seed's char keys by visible position, read by a cursor that moves a segment at a time, so
+/// the stretches of one text, read in order, walk its segments once.
+struct Keys<'a> {
+    segs: &'a [&'a Seg],
+    at: usize,
+    start: usize,
+}
+
+impl Keys<'_> {
+    /// Moves the cursor to the segment holding position `index`, or past the last.
+    fn seek(&mut self, index: usize) {
+        while self.start > index && self.at > 0 {
+            self.at -= 1;
+            self.start -= self.segs.get(self.at).map_or_default(|seg| seg.len);
+        }
+        while let Some(seg) = self.segs.get(self.at)
+            && self.start + seg.len <= index
+        {
+            self.start += seg.len;
+            self.at += 1;
+        }
+    }
+
+    /// The char at position `index`, as a span of one.
+    fn at(&mut self, index: usize) -> Option<Span> {
+        self.seek(index);
+        let seg = self.segs.get(self.at)?;
+        Some(Span {
+            run: Run::clone(&seg.run),
+            off: seg.off + count(index - self.start),
+            len: 1,
+        })
+    }
+
+    /// The chars at positions `from` to `to`, a span for each segment they cross.
+    fn spans(&mut self, from: usize, to: usize) -> Vec<Span> {
+        let mut out = Vec::new();
+        if from >= to {
+            return out;
+        }
+        self.seek(from);
+        let (mut at, mut start) = (self.at, self.start);
+        while let Some(seg) = self.segs.get(at)
+            && start < to
+        {
+            let (lo, hi) = (from.max(start), to.min(start + seg.len));
+            if lo < hi {
+                out.push(Span {
+                    run: Run::clone(&seg.run),
+                    off: seg.off + count(lo - start),
+                    len: hi - lo,
+                });
+            }
+            start += seg.len;
+            at += 1;
+        }
+        out
     }
 }

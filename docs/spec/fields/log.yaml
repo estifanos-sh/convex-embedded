@@ -1718,8 +1718,11 @@ Unlanded:
     on the seed lays its chunks as the head and keys each unsent write again on them, in counter
     order under its own counter, the value they render taken as one outside write over the seed
     before every write, so what others wrote since the value the device seeded from stands beside
-    what it wrote; an item that outside write holds and the seed does not keeps the id the log
-    holds it by, written new and its minted id renamed to that one in every op, a tree's node
+    what it wrote; a text in that outside write keeps each char the log holds under the key the
+    seed holds it by, and between two such chars the fewest chars deleted and inserted take the
+    seed's to the log's, not the write law's one window (fields/kinds.yaml, Diff), which would delete and write anew every char between two others wrote apart and so
+    lose a write keyed on one of them; an item that outside write holds and the seed does not keeps
+    the id the log holds it by, written new and its minted id renamed to that one in every op, a tree's node
     under such an item naming it by its place in the write. A write the re-key refuses, by the fold or past a record's commands
     (fields/kinds.yaml, Commands), leaves the field and is refused with its code, kept as a `rejected` revision of
     what it showed (Settled), and its push goes as its stub, which the deployment refuses unrun;
@@ -1739,6 +1742,10 @@ Unlanded:
       principles.Deterministic,
       principles.Events,
     ]
+  source:
+    - name: Myers diff
+      what: the fewest deletes and inserts between the seed's text and the log's, by the middle split of its furthest-reaching paths from both ends, in O((N + M) D) time and linear space
+      url: https://doi.org/10.1007/BF01840446
 
 Unlisted:
   rule: >-
