@@ -293,6 +293,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             principal?: string;
             records: ArrayBuffer;
             seed?: string;
+            stood?: number;
             wake: string;
           }>;
           trusted?: { logged: null | number; stamp: string };
