@@ -179,6 +179,8 @@ export class Folding {
         await this.store.delete("chunkNames", doc._id);
       for (const doc of await this.store.states(asked.field))
         await this.store.delete("chunkApplied", doc._id);
+      for (const doc of await this.store.adoptions(asked.field))
+        await this.store.delete("chunkAdoptions", doc._id);
       await this.store.delete("chunkHeads", control._id);
     }
     const rows = await this.store.rows(asked.field, UNFOLDED, this.store.snapshot, ROWS);
@@ -215,10 +217,11 @@ export class Folding {
    * before a failed isolated fold still stands, for that fold rolled back. `refused`: the flip the
    * slice's one record takes unapplied, its isolated fold having failed on it ({@link Isolated}).
    * A row value its kind does not take is adopted whole, and every record flips while it stands
-   * ({@link Raw}). An outside write's adoption stands first, and its order-dependent ops apply
-   * again just before the first row whose view stood on it, or at the slice's end, so each row
-   * folds on the side of the write its view was on; a field this run starts takes them once
-   * ({@link Adopted}). */
+   * ({@link Raw}). The window's chain of adoptions stands first, each writer given the index its
+   * log names, and each adoption's order-dependent ops apply again just before the first row whose
+   * view stood on it, or at the slice's end, so each row folds on the side of each outside write
+   * its view was on; a field this run starts takes them once. The fold deletes the window's log
+   * with the control's next version ({@link Adopted}). */
   async run(asked: Asked, read?: Doc<"chunkHeads"> | null, refused?: Flip): Promise<Answer> {
     let control = read === undefined ? await this.store.head(asked.field) : read;
     let born = false;
@@ -232,20 +235,22 @@ export class Folding {
     if (field === undefined) throw new EmbeddedInvariantError("chunked: a control unread");
     if (asked.value === undefined) return await this.#orphans(asked, control);
     const given = { n: control.writers };
-    const adopter = await field.adopter(asked.value);
     const counter = control.version.counter + 1;
-    let changed = false;
-    const adopting = control.writers;
-    let again: Edited[] = [];
-    if (adopter !== undefined) {
-      await this.#index(field, adopter.hex, given);
-      const adopted = await field.adopted(asked.value);
-      if (!born) again = Folding.#ordered(field.kind, adopted);
+    await field.adopted(asked.value);
+    const chain = field.chain;
+    for (const adoption of chain)
+      if ((await this.#index(field, adoption.writer.hex, given)) !== adoption.index)
+        throw new EmbeddedInvariantError("chunked: an adoption's index given apart");
+    let changed = field.raw && digest(asked.value) !== control.digest;
+    const again = born
+      ? []
+      : chain.map((adoption) => ({
+          index: adoption.index,
+          ops: Folding.#ordered(field.kind, adoption.edits),
+        }));
+    if (chain.length > 0) {
       await this.#write(field, await field.finish(counter), field.state.head !== undefined);
       changed = true;
-    } else {
-      await field.adopted(asked.value);
-      changed = field.raw && digest(asked.value) !== control.digest;
     }
     const narrowed = control.narrowed;
     const limit = narrowed ?? Number.MAX_SAFE_INTEGER;
@@ -270,16 +275,20 @@ export class Folding {
     let more = rows.length >= ROWS;
     const bound = LIMITS.documentBytes - asked.rest;
     let past = false;
-    const reapply = async (): Promise<void> => {
-      const ops = again;
-      again = [];
-      if (!past || ops.length === 0) return;
-      await field.need(ops, adopting);
-      if ((await field.apply(ops, adopting, await field.judge(ops, adopting))) !== undefined)
-        throw new EmbeddedInvariantError("chunked: an adoption's ops refused again");
+    let done = 0;
+    const reapply = async (upto: number): Promise<void> => {
+      const due = again.slice(done, upto);
+      done += due.length;
+      if (!past) return;
+      for (const { index, ops } of due) {
+        if (ops.length === 0) continue;
+        await field.need(ops, index);
+        if ((await field.apply(ops, index, await field.judge(ops, index))) !== undefined)
+          throw new EmbeddedInvariantError("chunked: an adoption's ops refused again");
+      }
     };
     for (const row of rows) {
-      if (row.stood === control.version.counter) await reapply();
+      await reapply(row.stood === control.version.counter ? (row.level ?? 1) : 0);
       past = true;
       const own = await this.#index(field, row.writer, given);
       const decoded = Records.decode(row.records, row.writer);
@@ -329,7 +338,7 @@ export class Folding {
         break;
       }
     }
-    await reapply();
+    await reapply(again.length);
     if (!more && narrowed === undefined)
       for (const row of own) {
         await this.#own(field, row, given, bound, control.seed);
@@ -366,6 +375,7 @@ export class Folding {
       ...(asked.job === undefined ? {} : { job: asked.job, bound: this.store.commit }),
     };
     await this.store.patch("chunkHeads", control._id, patch);
+    for (const doc of field.logs) await this.store.delete("chunkAdoptions", doc._id);
     this.#control = { ...control, ...patch };
     return { kind: "folded", value, version, shown, records: applied, flipped: this.#flips, more };
   }

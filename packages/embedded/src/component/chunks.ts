@@ -47,6 +47,12 @@ const rowValidator = () =>
     principal: v.optional(v.string()),
     /** The control version counter the call's view adopted an outside write over. */
     stood: v.optional(v.number()),
+    /** How many of the window's logged adoptions that view stood on, where more than one. */
+    level: v.optional(v.number()),
+    /** The adoption that view derived past the window's log, logged with the row. */
+    adoption: v.optional(
+      v.object({ index: v.number(), writer: v.string(), digest: v.string(), value: v.any() }),
+    ),
   });
 
 const askedValidator = () => ({

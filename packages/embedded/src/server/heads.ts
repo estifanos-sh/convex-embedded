@@ -628,7 +628,9 @@ export class Heads {
    * fence made durable. A call that trusted its view and refused a held record logs with no row,
    * so its view is checked again ({@link Behind}). A field whose row the call's transaction writes
    * (`holds`) folds in it ({@link Holding}), and answers the chunks of each it showed. A row whose
-   * view adopted an outside write names the control version it stood on ({@link Adopted}). */
+   * view adopted an outside write names the control version it stood on and how many of the
+   * window's adoptions, and carries the one its view derived past the window's log, which the log
+   * writes ({@link Adopted}). */
   async log(holds: (place: Place) => boolean, identity?: string): Promise<Landed[]> {
     const rows = [];
     const logged: Held[] = [];
@@ -655,6 +657,8 @@ export class Heads {
       const kept =
         holding.pending.length === 0 && !holds(holding.place) ? holding.head.kept : undefined;
       const { field } = holding.head;
+      const fresh = holding.started ? field.fresh : undefined;
+      const level = field.chain.length;
       rows.push({
         field: holding.place.field,
         records: stored(new Records(holding.logged).encode(this.call.writer)),
@@ -664,7 +668,19 @@ export class Heads {
         ...(holding.pair === undefined ? {} : { pair: holding.pair }),
         ...(holding.started ? {} : { seed: digest(holding.checked.value) }),
         ...(kept === undefined ? {} : { kept }),
-        ...(holding.started && field.adopting ? { stood: field.control.version.counter } : {}),
+        ...(holding.started && field.adopting
+          ? { stood: field.control.version.counter, ...(level > 1 ? { level } : {}) }
+          : {}),
+        ...(fresh === undefined
+          ? {}
+          : {
+              adoption: {
+                index: fresh.index,
+                writer: fresh.writer.hex,
+                digest: fresh.digest,
+                value: fresh.value,
+              },
+            }),
       });
     }
     if (

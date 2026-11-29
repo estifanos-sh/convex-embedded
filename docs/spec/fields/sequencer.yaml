@@ -29,12 +29,13 @@ Lag:
     where the write commits after the push's view and before its commit with no row before the
     push having seen it; the push then folds before the write, the serial order that agrees with
     what its handler read (owner, 2026-11-29), while a push that holds its row reads it in its
-    transaction and folds in commit order. Three cases keep the fold's order apart from commit
-    order: an outside write that moves nothing, a value the row already shows written again, or
-    written and then written back, reads as no write and the row keeps the device's; of two
-    outside writes with a row between them that saw the first, the row folds after both, for the
-    first's value is gone from the row by the fold; and rows past a slice that ends inside the
-    window fold after the outside write.
+    transaction and folds in commit order. Of outside writes with rows between them, each that a
+    row's view adopted is a stage of the window's logged chain (fields/log.yaml, Adopted), and a
+    row folds after the stages its view stood on and before the rest, the same rule stage by
+    stage. Two cases keep the fold's order apart from commit order: an outside write that moves
+    nothing, a value the chain's last adoption already shows written again, or written and then
+    written back with no row's view between, reads as no write and the row keeps the device's;
+    and rows past a slice that ends inside the window fold after the outside writes.
   from:
     [
       fields/log.Exit,

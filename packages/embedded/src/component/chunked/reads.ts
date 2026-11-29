@@ -157,6 +157,13 @@ export class ConvexReads implements Reads {
       .first();
   }
 
+  adoptions(field: string): Promise<Doc<"chunkAdoptions">[]> {
+    return this.ctx.db
+      .query("chunkAdoptions")
+      .withIndex("by_index", (q) => q.eq("field", field))
+      .collect();
+  }
+
   async hostedField(table: string, after: string | undefined): Promise<string | undefined> {
     const row = await this.ctx.db
       .query("chunkRows")

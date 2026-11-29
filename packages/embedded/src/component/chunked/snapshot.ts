@@ -28,6 +28,7 @@ export const snapValidator = () =>
     admissions: v.array(v.any()),
     counters: v.optional(v.array(v.any())),
     applied: v.optional(v.array(v.any())),
+    adoptions: v.optional(v.array(v.any())),
     /** Each read no kept document answers by its key alone ({@link asked}). */
     asked: v.array(v.string()),
     /** The check took its writer's kept state in place of its rows. */
@@ -47,6 +48,7 @@ export interface Held {
   admissions: Doc<"admissions">[];
   counters: Doc<"chunkHosted">[];
   applied: Doc<"chunkApplied">[];
+  adoptions: Doc<"chunkAdoptions">[];
 }
 
 /** A read's key: its name and arguments. A read whose answer is one document by that key (a
@@ -84,7 +86,12 @@ export class Snapshot implements Reads {
     this.#behind = snap.behind === true;
     this.kept = snap.kept === true;
     this.#asked = new Set(snap.asked);
-    this.#held = { ...snap, counters: snap.counters ?? [], applied: snap.applied ?? [] };
+    this.#held = {
+      ...snap,
+      counters: snap.counters ?? [],
+      applied: snap.applied ?? [],
+      adoptions: snap.adoptions ?? [],
+    };
     this.#hold(this.#held.bodies);
     for (const doc of this.#held.maps) this.#maps.set(`${doc.inc} ${doc.field}`, doc);
   }
@@ -273,6 +280,14 @@ export class Snapshot implements Reads {
     return this.#one(
       this.#held.counters.find((doc) => doc.field === field),
       asked("hosted", field),
+    );
+  }
+
+  adoptions(field: string): Promise<Doc<"chunkAdoptions">[]> {
+    return this.#range(
+      this.#held.adoptions.filter((doc) => doc.field === field),
+      asked("adoptions", field),
+      field,
     );
   }
 

@@ -5,7 +5,8 @@
  * saw, so the transaction reads no marker range and meets no fold inserting another; and the
  * deployment's counter for the writer and the newest counter it logged written into its admission
  * row, which the push holds already; and the writer's `S` once each row applied, which its next
- * call's check reads in place of its rows ({@link Applied}). Nothing shared is read or written.
+ * call's check reads in place of its rows ({@link Applied}). Nothing shared is read or written,
+ * but the window's adoption log by a row whose view adopted past it ({@link Adopted}).
  */
 import { ConvexError } from "convex/values";
 
@@ -13,6 +14,7 @@ import { inadmissible } from "../../lib/error";
 import { LIMITS } from "../../lib/limits";
 import { DocumentSize } from "../../lib/size";
 import type { Id } from "../server";
+import { Adoptions, type Logging as Adoption } from "./adoptions";
 import type { Kept } from "./applied";
 import { type Store } from "./store";
 import type { Pair } from "./version";
@@ -34,6 +36,10 @@ export interface Logging {
     /** The control version counter the call's view stood on where it adopted an outside write
      * ({@link Adopted}). */
     readonly stood?: number;
+    /** How many of the window's adoptions that view stood on, where more than one. */
+    readonly level?: number;
+    /** The adoption that view derived past the window's log, which the row's commit logs. */
+    readonly adoption?: Adoption;
   }[];
   /** Markers whose refusals a fence made durable, all of whose counters `acked` covers (build4.md
    * §2). */
@@ -58,6 +64,14 @@ export class Log {
         ((await this.store.admission(logging.writer))?.logged ?? null) !== logging.trusted.logged)
     )
       throw new ConvexError({ embeddedUnread: true });
+    const adoptions = new Adoptions(this.store);
+    for (const row of logging.rows)
+      if (
+        row.adoption !== undefined &&
+        (row.stood === undefined ||
+          !(await adoptions.log(row.field, row.stood, (row.level ?? 1) - 1, row.adoption)))
+      )
+        throw new ConvexError({ embeddedUnread: true });
     const ids: Id<"chunkRows">[] = [];
     const seqs = new Map<string, number>();
     for (const row of logging.rows) {
@@ -74,6 +88,7 @@ export class Log {
         ...(row.seed === undefined ? {} : { seed: row.seed }),
         ...(row.principal === undefined ? {} : { principal: row.principal }),
         ...(row.stood === undefined ? {} : { stood: row.stood }),
+        ...(row.level === undefined ? {} : { level: row.level }),
       };
       const crossed = DocumentSize.refusal(DocumentSize.measure(logged, LIMITS.longestId));
       if (crossed !== undefined) throw inadmissible("limitExceeded", crossed);

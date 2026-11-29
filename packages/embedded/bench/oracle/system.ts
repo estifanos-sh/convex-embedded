@@ -100,13 +100,14 @@ interface Kept {
   reseeded?: true;
 }
 
-/** The outside writes since the field's last fold, which its next fold adopts: the version the
- * first committed at, what each wrote, and whether a row logged since saw them
- * (docs/spec/fields/sequencer.yaml, Lag). */
+/** The outside writes since the field's last fold, which its next fold adopts: each with the
+ * version it committed at; the stages a row's view logged, each the count of writes its adoption
+ * took; and how many stages a row logged since stood on, which the fold applies again before it
+ * (docs/spec/fields/sequencer.yaml, Lag; docs/spec/fields/log.yaml, Adopted). */
 interface Window {
-  readonly at: number;
-  readonly writes: Intent[];
-  saw: boolean;
+  readonly writes: { readonly at: number; readonly intent: Intent }[];
+  readonly stages: number[];
+  saw: number;
 }
 
 /** A write the deployment ran itself, its row flipped by a fold (a hosted run's). */
@@ -610,10 +611,7 @@ export class System {
         whole = true;
       }
     let logged = false;
-    const window = this.#window;
-    const ahead = window !== undefined && !window.saw && view < window.at ? [...window.writes] : [];
-    if (outcomes.some((outcome) => !("code" in outcome)) && this.#after(view))
-      this.#change((model) => model.adopt());
+    const ahead = outcomes.some((outcome) => !("code" in outcome)) ? this.#stood(view) : [];
     for (const outcome of outcomes) {
       const { record } = outcome;
       if ("code" in outcome) {
@@ -635,7 +633,6 @@ export class System {
       const effect = outcome.effect;
       this.#change((model) => model.ahead(effect, ahead), record);
     }
-    if (logged && window !== undefined && view >= window.at) window.saw = true;
     device.answered = this.#store.now;
     this.#commit(before, !logged && this.#settled[this.#settled.length - 1] === true);
     this.#say(
@@ -689,11 +686,23 @@ export class System {
     };
   }
 
-  /** Whether a push whose view stood at version `view` folds after the window's outside writes:
-   * it saw them, or a row logged before it did (docs/spec/fields/log.yaml, Adopted). */
-  #after(view: number): boolean {
+  /** A row logged by a view at version `view`: the stage its adoption took, logged where it took
+   * writes no stage did; and the outside writes it folds before, those of every stage past the
+   * ones it or a row logged before it stood on (docs/spec/fields/log.yaml, Adopted). */
+  #stood(view: number): Intent[] {
     const window = this.#window;
-    return window !== undefined && (window.saw || view >= window.at);
+    if (window === undefined) return [];
+    const seen = window.writes.filter((write) => write.at <= view).length;
+    const last = window.stages[window.stages.length - 1] ?? 0;
+    if (seen > last) {
+      window.stages.push(seen);
+      this.#change((model) => model.log(view));
+    }
+    let level = 0;
+    for (const [at, stage] of window.stages.entries()) if (stage <= seen) level = at + 1;
+    window.saw = Math.max(window.saw, level);
+    const from = window.stages[window.saw - 1] ?? 0;
+    return window.writes.slice(from).map((write) => write.intent);
   }
 
   async #call(
@@ -728,7 +737,7 @@ export class System {
       if (held === undefined) continue;
       const pushed = System.#pushed(record, held);
       const preparing = await heads.prepare(pushed, async () => undefined);
-      if (!viewed && this.#after(this.#deployment.stale ? stale : now)) model.adopt();
+      if (!viewed) model.adopt(this.#deployment.stale ? stale : now);
       viewed = true;
       if (preparing.kind === "refused") {
         const { held: answers } = heads.reject(pushed);
@@ -822,7 +831,7 @@ export class System {
     const owner: Hosted = {};
     const row = typeof logged === "string" ? logged : undefined;
     if (row !== undefined) this.#hostings.set(row, owner);
-    if (row !== undefined && this.#window !== undefined) this.#window.saw = true;
+    if (row !== undefined) this.#stood(this.#store.now);
     this.#change((model) => model.apply(resolved), owner);
     this.#commit(
       row === undefined ? { ...before, value: next } : before,
@@ -839,6 +848,8 @@ export class System {
     );
     if (!unstarted && !Tokens.identified(this.history.kind, before.value)) return;
     const { next, intent } = this.#tokens.write(this.history.kind, before.value, pick, at);
+    await this.#store.write(async () => undefined);
+    const version = this.#store.now;
     if (unstarted) {
       const shown = Tokens.observe(this.history.kind, next);
       this.#change((model) => {
@@ -848,12 +859,9 @@ export class System {
     } else {
       const plain = Tokens.plain(this.history.kind, next, intent);
       if (plain === undefined) this.#change((model) => model.apply(intent));
-      else this.#change((model) => model.plain(plain.text, plain.fresh, plain.part));
-    }
-    await this.#store.write(async () => undefined);
-    if (!unstarted) {
-      this.#window ??= { at: this.#store.now, writes: [], saw: false };
-      this.#window.writes.push(intent);
+      else this.#change((model) => model.plain(version, plain.text, plain.fresh, plain.part));
+      this.#window ??= { writes: [], stages: [], saw: 0 };
+      this.#window.writes.push({ at: version, intent });
     }
     this.#commit(
       { ...before, value: next },

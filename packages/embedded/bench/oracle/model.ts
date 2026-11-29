@@ -13,7 +13,8 @@
  *   (Keyed: by stamp, which is commit order);
  * - a deferred push whose view preceded outside writes not adopted yet, no row logged since them
  *   having seen them, is ordered at its view, before them ({@link Model.ahead};
- *   docs/spec/fields/sequencer.yaml, Lag).
+ *   docs/spec/fields/sequencer.yaml, Lag); the window's adoptions a row's view logged are
+ *   stages, each a later adoption's base ({@link Model.log}).
  *
  * An object's nested containers ({@link PARTS}) are each a model of their own kind.
  *
@@ -68,6 +69,14 @@ export interface Observed {
 
 const NOTHING: Observed = { order: [], v: new Map(), parent: new Map(), keys: new Map() };
 
+/** A text's row as a plain write left it, the version it committed at, and the characters plain
+ * writes minted since the last logged adoption. */
+interface Plain {
+  readonly at: number;
+  readonly text: string;
+  readonly fresh: ReadonlySet<string>;
+}
+
 interface Token {
   present: boolean;
   v?: number;
@@ -81,12 +90,17 @@ export class Model {
   readonly #before: [string, string][] = [];
   /** A text's tokens as the head last rendered them: what the next adoption diffs from. */
   #rendered: string[] = [];
-  /** A text's row as plain writes left it since the last adoption, and the characters they minted. */
-  #plain: { readonly text: string; readonly fresh: ReadonlySet<string> } | undefined;
-  /** A text's adoption since the head last rendered: the row's text it took, the tokens it minted,
-   * and the head's tokens it took out that no write deleted since. */
+  /** A text's row as each plain write since the last logged adoption left it. */
+  #plains: Plain[] = [];
+  /** A text's adoption no row logged: the row's text it took, the tokens it minted, the head's
+   * tokens it took out that no write deleted since, and its tokens in order. */
   #adopted:
-    | { readonly text: string; readonly minted: readonly string[]; readonly out: Set<string> }
+    | {
+        readonly text: string;
+        readonly minted: readonly string[];
+        readonly out: Set<string>;
+        readonly order: readonly string[];
+      }
     | undefined;
   #reminted = 0;
   /** A text's standing tokens by character, built when read, dropped when a token moves. */
@@ -109,7 +123,7 @@ export class Model {
     for (const [key, value] of this.#keys) out.#keys.set(key, value);
     out.#before.push(...this.#before);
     out.#rendered = [...this.#rendered];
-    out.#plain = this.#plain;
+    out.#plains = [...this.#plains];
     const adopted = this.#adopted;
     if (adopted !== undefined) out.#adopted = { ...adopted, out: new Set(adopted.out) };
     out.#reminted = this.#reminted;
@@ -149,12 +163,13 @@ export class Model {
     }
   }
 
-  /** A plain write of a text: the row now holds `text`, `fresh` the characters it minted. */
-  plain(text: string, fresh: readonly string[], part?: string): void {
-    if (part !== undefined) return this.#part(part)?.plain(text, fresh);
-    const minted = new Set(this.#plain?.fresh ?? []);
+  /** A plain write of a text committed at version `at`: the row now holds `text`, `fresh` the
+   * characters it minted. */
+  plain(at: number, text: string, fresh: readonly string[], part?: string): void {
+    if (part !== undefined) return this.#part(part)?.plain(at, text, fresh);
+    const minted = new Set(this.#plains[this.#plains.length - 1]?.fresh ?? []);
     for (const each of fresh) minted.add(each);
-    this.#plain = { text, fresh: minted };
+    this.#plains.push({ at, text, fresh: minted });
   }
 
   /** The head's render, as a settle showed it: the base the next adoption diffs from. */
@@ -163,18 +178,20 @@ export class Model {
     if (this.kind !== "text") return;
     this.#rendered = observed.order.map((shown) => this.#standing(shown) ?? shown);
     this.#adopted = undefined;
+    this.#plains = [];
   }
 
-  /** The adoption of what plain writes left in the row since the last ({@link Model}): the head's
-   * render taken to the row's text. A reader in the window adopts in its view alone, and every
-   * reader of one row text derives the same adoption (docs/spec/fields/log.yaml, Adopted), so an
-   * adoption of the text the last one took is that one, and one of another text stands in its
-   * place: what the last minted never stood, and what it took out stands again. */
-  adopt(): void {
-    for (const model of this.#parts.values()) model.adopt();
-    const plain = this.#plain;
+  /** The adoption of what plain writes at or below version `upto` left in the row ({@link Model}):
+   * the last logged adoption's render, or the head's, taken to the row's text. A reader in the
+   * window adopts in its view alone, and every reader of one row text derives the same adoption
+   * (docs/spec/fields/log.yaml, Adopted), so an adoption of the text the last one took is that one,
+   * and one of another text stands in its place: what the last minted never stood, and what it
+   * took out stands again. */
+  adopt(upto = Number.POSITIVE_INFINITY): void {
+    for (const model of this.#parts.values()) model.adopt(upto);
+    let plain: Plain | undefined;
+    for (const each of this.#plains) if (each.at <= upto) plain = each;
     if (plain === undefined) return;
-    this.#plain = undefined;
     if (this.#adopted?.text === plain.text) return;
     if (this.#adopted !== undefined) {
       for (const token of this.#adopted.minted) {
@@ -221,7 +238,21 @@ export class Model {
       after: old[prefix - 1] ?? null,
       before: old[old.length - suffix] ?? null,
     });
-    this.#adopted = { text: plain.text, minted: tokens, out };
+    const order = [...old.slice(0, prefix), ...tokens, ...old.slice(old.length - suffix)];
+    this.#adopted = { text: plain.text, minted: tokens, out, order };
+  }
+
+  /** The adoption through version `upto`, logged by the row of a view that took it: it stands, and
+   * the next adoption diffs from its render (docs/spec/fields/log.yaml, Adopted). */
+  log(upto: number): void {
+    for (const model of this.#parts.values()) model.log(upto);
+    if (!this.#plains.some((each) => each.at <= upto)) return;
+    this.adopt(upto);
+    const adopted = this.#adopted;
+    if (adopted === undefined) return;
+    this.#rendered = [...adopted.order];
+    this.#adopted = undefined;
+    this.#plains = this.#plains.filter((each) => each.at > upto);
   }
 
   /** The row's first value, its tokens in order. */

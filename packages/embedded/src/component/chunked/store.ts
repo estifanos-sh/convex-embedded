@@ -23,6 +23,7 @@ export type Chunked =
   | "chunkMarkers"
   | "chunkHosted"
   | "chunkApplied"
+  | "chunkAdoptions"
   | "admissions";
 
 export type Fields<T extends Chunked> = WithoutSystemFields<Document<T>>;
@@ -72,6 +73,8 @@ export interface Reads {
   markers(writer: string): Promise<Doc<"chunkMarkers">[]>;
   marker(id: Id<"chunkMarkers">): Promise<Doc<"chunkMarkers"> | null>;
   hosted(field: string): Promise<Doc<"chunkHosted"> | null>;
+  /** The field's logged adoptions, by index (docs/spec/fields/log.yaml, Adopted). */
+  adoptions(field: string): Promise<Doc<"chunkAdoptions">[]>;
   /** The first field of `table` past `after` with an unfolded hosted row (build4.md §7). */
   hostedField(table: string, after: string | undefined): Promise<string | undefined>;
   admission(writer: string): Promise<Doc<"admissions"> | null>;

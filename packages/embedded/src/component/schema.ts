@@ -404,6 +404,9 @@ export default defineSchema({
     /** The control version counter its writer's view stood on where that view adopted an outside
      * write, which orders the row after that write (docs/spec/fields/log.yaml, Adopted). */
     stood: v.optional(v.number()),
+    /** How many of the window's logged adoptions that view stood on, where more than one
+     * (docs/spec/fields/log.yaml, Adopted). */
+    level: v.optional(v.number()),
   })
     .index("by_cursor", ["field", "ts", "seq"])
     .index("by_own", ["field", "writer", "ts", "seq"])
@@ -414,6 +417,18 @@ export default defineSchema({
     flipped: v.array(v.object({ counter: v.number(), code: v.string() })),
   }).index("by_writer", ["writer"]),
   chunkHosted: defineTable({ field: v.string(), counter: v.number() }).index("by_field", ["field"]),
+  /** An outside write's adoption as the first view that adopted it logged it, which every later
+   * reader of the window and the fold reuse: the control version counter it stood on, the writer
+   * and dictionary index it mints under, and the row's value it took the chunks to, one document an
+   * adoption, all deleted by the fold that consumes them (docs/spec/fields/log.yaml, Adopted). */
+  chunkAdoptions: defineTable({
+    field: v.string(),
+    counter: v.number(),
+    index: v.number(),
+    writer: v.string(),
+    digest: v.string(),
+    value: v.any(),
+  }).index("by_index", ["field", "index"]),
   /** A writer's `S` past its field's control, as its last call's log kept it, and the newest own
    * row it covers (docs/spec/fields/log.yaml, Applied). */
   chunkApplied: defineTable({

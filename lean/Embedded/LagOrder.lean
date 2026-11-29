@@ -35,6 +35,19 @@ registers only: a text's or a list's inserts and deletes fold to one state in an
   unless a row that saw the write precedes it in the log (`fold_late`): the order is commit order
   except where an outside write commits between a push's view and its commit and no row before
   that push saw it.
+
+The logged adoption (owner, 2026-11-29; lane wadoptlog): the first view that adopts an outside
+write logs it, and every later view and the fold reuse it, so a window is a chain of stages.
+
+- `logged_exact`: with any number of stages, rows before the first and between every two, and
+  every outside write moving the register it writes, the fold over the logged chain is plain
+  Convex's commit order. Proved in general. `split` is no longer a case: `logged_239`.
+- `view_prefix`, `one_tie_176`: a view's ties are a prefix of the fold's, one tie an index;
+  derived from the row's value alone, seed 176's view and fold named one index under two.
+- The cases left: `logged_unmoved` (a write of what the chain ends at), `logged_behind` (a view
+  on an earlier stage that commits after a later outside write no row before it saw), and a
+  slice that ends inside the window (not modelled). A write back to the head's value with a
+  row's view between is now exact (`logged_back`).
 -/
 
 namespace Embedded.LagOrder
@@ -300,5 +313,251 @@ theorem fold_split :
       committed zero [.out ⟨1, 1⟩, .row ⟨0, 2⟩, .out ⟨0, 1⟩] 0 = 1 ∧
       fold (run zero [.out ⟨0, 1⟩, .row ⟨0, 2⟩, .out ⟨1, 1⟩]) 0 = 2 ∧
       committed zero [.out ⟨0, 1⟩, .row ⟨0, 2⟩, .out ⟨1, 1⟩] 0 = 2 := by decide
+
+
+/-! ## The logged adoption (owner, 2026-11-29)
+
+The first view that adopts an outside write logs that adoption, and every later view and the fold
+reuse it: the window's adoptions are a chain of logged values, each the state the next one diffs
+from. A row names how many of them its view stood on, and the fold applies the whole chain first,
+then each stage's moved registers again just before the first row that stood on it. -/
+
+/-- One stage of a window: a group of outside writes no view adopted between, then the rows whose
+views stood on what they left. -/
+structure Stage where
+  outside : List Write
+  rows : List Write
+
+/-- Plain Convex over the stages from `p`: each stage's outside writes, then its rows. -/
+def plainStages (p : Regs) : List Stage → Regs
+  | [] => p
+  | st :: rest => plainStages (writes (writes p st.outside) st.rows) rest
+
+/-- What the chain logged last: the row's value at the fold. -/
+def lastStage (prev : Regs) : List Stage → Regs
+  | [] => prev
+  | st :: rest => lastStage (writes prev st.outside) rest
+
+/-- The fold over `s`, the chain applied: each stage's moved registers again (`prev` the stage
+before it), then the rows that stood on it. -/
+def foldStages (s prev : Regs) : List Stage → Regs
+  | [] => s
+  | st :: rest =>
+    let cur := writes prev st.outside
+    foldStages (writes (fun k => if prev k = cur k then s k else cur k) st.rows) cur rest
+
+/-- Every outside write moves the register it writes, relative to the stage before it. -/
+def Moved (prev : Regs) : List Stage → Prop
+  | [] => True
+  | st :: rest =>
+    (∀ o ∈ st.outside, writes prev st.outside o.key ≠ prev o.key) ∧
+      Moved (writes prev st.outside) rest
+
+/-- Whether some stage moves register `k`. -/
+def Touched (prev : Regs) (k : Key) : List Stage → Prop
+  | [] => False
+  | st :: rest => prev k ≠ writes prev st.outside k ∨ Touched (writes prev st.outside) k rest
+
+theorem last_untouched (k : Key) :
+    ∀ (stages : List Stage) (prev : Regs), ¬ Touched prev k stages → lastStage prev stages k = prev k := by
+  intro stages
+  induction stages with
+  | nil => intro _ _; rfl
+  | cons st rest ih =>
+    intro prev untouched
+    have still : prev k = writes prev st.outside k := Classical.byContradiction fun h =>
+      untouched (Or.inl h)
+    have later : ¬ Touched (writes prev st.outside) k rest := fun h => untouched (Or.inr h)
+    show lastStage (writes prev st.outside) rest k = prev k
+    rw [ih _ later, ← still]
+
+theorem stages_plain :
+    ∀ (stages : List Stage) (prev s p : Regs), Moved prev stages →
+      (∀ k, ¬ Touched prev k stages → s k = p k) →
+      foldStages s prev stages = plainStages p stages := by
+  intro stages
+  induction stages with
+  | nil =>
+    intro prev s p _ agree
+    funext k
+    exact agree k (fun h => h)
+  | cons st rest ih =>
+    intro prev s p moved agree
+    let cur := writes prev st.outside
+    show foldStages (writes (fun k => if prev k = cur k then s k else cur k) st.rows) cur rest
+      = plainStages (writes (writes p st.outside) st.rows) rest
+    apply ih cur _ _ moved.2
+    intro k later
+    apply writes_same (a := fun k => if prev k = cur k then s k else cur k)
+      (b := writes p st.outside)
+    by_cases same : prev k = cur k
+    · rw [pick_pos same]
+      have apart : ∀ o ∈ st.outside, o.key ≠ k := fun o m e =>
+        moved.1 o m (by rw [e]; exact same.symm)
+      rw [writes_apart st.outside apart]
+      exact agree k (fun h => h.elim (fun d => d same) (fun t => later t))
+    · rw [pick_neg same]
+      have wrote : ∃ o ∈ st.outside, o.key = k := Classical.byContradiction fun none =>
+        same (writes_apart st.outside (fun o m e => none ⟨o, m, e⟩)).symm
+      exact (writes_cover st.outside wrote).symm
+
+/-- A window of `k` stages with rows between them: where every outside write moves the register
+it writes, the fold over the logged chain is plain Convex's commit order, for every list of rows
+before the first outside write and every list of stages. -/
+theorem logged_exact (head : Regs) (before : List Write) (stages : List Stage)
+    (moved : Moved head stages) :
+    foldStages (writes (lastStage head stages) before) head stages =
+      plainStages (writes head before) stages := by
+  apply stages_plain stages head _ _ moved
+  intro k untouched
+  exact writes_same (last_untouched k stages head untouched) before
+
+/-! ### The machine: views log the adoption they derive -/
+
+/-- A row as the log holds it: its write and how many of the window's logged adoptions its view
+stood on. -/
+structure Stood where
+  write : Write
+  level : Nat
+
+structure Chain where
+  head : Regs
+  shown : Regs
+  /-- The adoptions logged, oldest first: each the row's value as the view that logged it read
+  it. -/
+  adopted : List Regs
+  log : List Stood
+
+namespace Chain
+
+/-- The state the logged chain leaves: its last adoption, or the head before one. -/
+def top (c : Chain) : Regs := c.adopted.getLast?.getD c.head
+
+/-- A view of the row as its commit finds it: it reuses the chain, and where the row differs
+from the chain's end it adopts and logs that value. -/
+def current (c : Chain) (w : Write) : Chain :=
+  let adopted := if digest c.shown = digest c.top then c.adopted else c.adopted ++ [c.shown]
+  { c with adopted, log := c.log ++ [⟨w, adopted.length⟩] }
+
+/-- A view that stood on the chain's first `level` adoptions and adopted nothing past them, its
+commit later than an outside write it did not see. -/
+def stale (c : Chain) (level : Nat) (w : Write) : Chain :=
+  { c with log := c.log ++ [⟨w, level⟩] }
+
+end Chain
+
+inductive Step
+  | row (w : Write)
+  | stale (level : Nat) (w : Write)
+  | out (w : Write)
+
+def Step.write : Step → Write
+  | .row w | .stale _ w | .out w => w
+
+def chainStep (c : Chain) : Step → Chain
+  | .row w => c.current w
+  | .stale level w => c.stale level w
+  | .out w => { c with shown := put c.shown w }
+
+def chainRun (head : Regs) (steps : List Step) : Chain :=
+  steps.foldl chainStep { head, shown := head, adopted := [], log := [] }
+
+def chainCommitted (head : Regs) (steps : List Step) : Regs :=
+  steps.foldl (fun s e => put s e.write) head
+
+/-- Stage `j`'s moved registers again over `s`: `prev` the stage before it. -/
+def againAt (prev cur s : Regs) : Regs := fun k => if prev k = cur k then s k else cur k
+
+/-- The stages from `done` through `upto` again, in order. -/
+def againThrough (stages : List Regs) (head : Regs) (s : Regs) (done upto : Nat) : Regs :=
+  ((List.range stages.length).filter (fun j => done ≤ j ∧ j < upto)).foldl
+    (fun s j => againAt ((stages.take j).getLast?.getD head) (stages.getD j head) s) s
+
+/-- The fold: the logged chain, and the row's value past it where it differs, applied first; then
+the rows in log order, each stage's moved registers again just before the first row that stood on
+it, and every stage left at the end. -/
+def chainFold (c : Chain) : Regs :=
+  let stages := if digest c.shown = digest c.top then c.adopted else c.adopted ++ [c.shown]
+  let rec go (s : Regs) (done : Nat) : List Stood → Regs
+    | [] => againThrough stages c.head s done stages.length
+    | r :: rest =>
+      let up := max done r.level
+      go (put (againThrough stages c.head s done up) r.write) up rest
+  go c.shown 0 c.log
+
+/-- Oracle seed 239, shrunk: a plain write, a push that saw it, a plain write of the key the push
+wrote. Today's fold adopts the last value alone and the push folds after both. -/
+def seed239 : List Step := [.out ⟨1, 1⟩, .row ⟨0, 2⟩, .out ⟨0, 1⟩]
+
+theorem logged_239 :
+    chainFold (chainRun zero seed239) 0 = 1 ∧ chainCommitted zero seed239 0 = 1 ∧
+      fold (run zero [.out ⟨1, 1⟩, .row ⟨0, 2⟩, .out ⟨0, 1⟩]) 0 = 2 := by decide
+
+def twoWindows : List Step :=
+  [.row ⟨0, 1⟩, .out ⟨1, 3⟩, .row ⟨2, 4⟩, .row ⟨1, 5⟩, .out ⟨0, 2⟩, .out ⟨2, 6⟩, .row ⟨1, 1⟩,
+    .out ⟨1, 2⟩]
+
+theorem logged_interleaved :
+    (List.range 3).map (chainFold (chainRun zero twoWindows)) =
+      (List.range 3).map (chainCommitted zero twoWindows) := by decide
+
+/-- A view's ties: the index each adoption it stood on mints under, `writers` past the field's
+dictionary, as the value it adopted. -/
+def viewTies (adopted : List Regs) (writers level : Nat) : List (Nat × Nat) :=
+  ((adopted.take level).zip (List.range level)).map (fun (s, j) => (writers + j, digest s))
+
+/-- The fold's ties: every stage of its chain. -/
+def foldTies (c : Chain) (writers : Nat) : List (Nat × Nat) :=
+  let stages := if digest c.shown = digest c.top then c.adopted else c.adopted ++ [c.shown]
+  (stages.zip (List.range stages.length)).map (fun (s, j) => (writers + j, digest s))
+
+/-- Seed 176's shape: a view adopts the first outside write, a second lands before the fold.
+Logged, the view's one index is the fold's first stage's; derived from the row's value alone (the
+view's digest against the fold's), the fold met one index under two ties. -/
+def seed176 : List Step := [.out ⟨0, 1⟩, .row ⟨1, 2⟩, .out ⟨2, 3⟩]
+
+theorem one_tie_176 :
+    let c := chainRun zero seed176
+    viewTies c.adopted 1 1 = (foldTies c 1).take 1 ∧
+      digest (put zero ⟨0, 1⟩) ≠ digest c.shown := by decide
+
+/-- Every view's ties are a prefix of the fold's: the chain only grows in a window, and a view
+stands on a prefix of it. -/
+theorem view_prefix (c : Chain) (writers level : Nat) (h : level ≤ c.adopted.length) :
+    viewTies c.adopted writers level = (viewTies c.adopted writers c.adopted.length).take level := by
+  unfold viewTies
+  rw [List.take_length, ← List.map_take]
+  congr 1
+  show List.zipWith Prod.mk _ _ = (List.zipWith Prod.mk _ _).take level
+  rw [List.take_zipWith, List.take_range, Nat.min_eq_left h]
+
+/-! ### The cases it leaves -/
+
+/-- An outside write of what the chain already ends at moves nothing, and plain Convex keeps it
+over the row before it (`unmoved`, as before). -/
+theorem logged_unmoved :
+    chainFold (chainRun zero [.row ⟨2, 5⟩, .out ⟨2, 0⟩]) 2 = 5 ∧
+      chainCommitted zero [.row ⟨2, 5⟩, .out ⟨2, 0⟩] 2 = 0 := by decide
+
+/-- A write and a write back with a row between are now two stages: the row that saw the first
+folds between them, as plain Convex orders it. -/
+theorem logged_back :
+    chainFold (chainRun zero [.out ⟨0, 1⟩, .row ⟨1, 2⟩, .out ⟨0, 0⟩]) 0 = 0 ∧
+      chainCommitted zero [.out ⟨0, 1⟩, .row ⟨1, 2⟩, .out ⟨0, 0⟩] 0 = 0 ∧
+      chainFold (chainRun zero [.out ⟨0, 1⟩, .row ⟨0, 2⟩, .out ⟨0, 0⟩]) 0 = 0 := by decide
+
+/-- A view that stood on a stage and commits after a later outside write no row before it saw
+folds before that write (`fold_behind`, the owner's ruling of 2026-11-29). -/
+theorem logged_behind :
+    chainFold (chainRun zero [.out ⟨1, 1⟩, .row ⟨2, 1⟩, .out ⟨0, 2⟩, .stale 1 ⟨0, 1⟩]) 0 = 2 ∧
+      chainCommitted zero [.out ⟨1, 1⟩, .row ⟨2, 1⟩, .out ⟨0, 2⟩, .stale 1 ⟨0, 1⟩] 0 = 1 := by
+  decide
+
+/-- The same view after a row that saw the later write folds after it: commit order. -/
+theorem logged_late :
+    chainFold (chainRun zero [.out ⟨1, 1⟩, .row ⟨2, 1⟩, .out ⟨0, 2⟩, .row ⟨2, 3⟩,
+        .stale 1 ⟨0, 1⟩]) 0 = 1 ∧
+      chainCommitted zero [.out ⟨1, 1⟩, .row ⟨2, 1⟩, .out ⟨0, 2⟩, .row ⟨2, 3⟩,
+        .stale 1 ⟨0, 1⟩] 0 = 1 := by decide
 
 end Embedded.LagOrder

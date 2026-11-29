@@ -807,16 +807,35 @@ Adopted:
     the value, for only the field's root, rendered row and log tail, which the fold reads, tell a
     moved row: a step carries bytes the settle already read with the row, and unhosts nothing
     unless the row moved.
+    The first view that adopts an outside write logs that adoption, and every later reader of the
+    window and the fold reuse it (owner, 2026-11-29): the window's adoptions are a chain in the
+    field's adoption log (`chunkAdoptions`, one document an adoption, each naming the control
+    version counter it stood on, the writer and dictionary index it mints under, the row's value
+    it took the chunks to and that value's digest). Every reader, the push's check, a hosted run,
+    the chunk answer and the fold, applies the logged adoptions over the control's counter in
+    index order, each the ops that take the chunks as the one before left them to its value under
+    its writer and index, and then, where the row's value is not the last of them (or, with none,
+    not the control's digest), the adoption of the row's value at the next index past them, a
+    write back to what the control rendered included. A view whose row commits on an adoption past
+    the log logs it in that transaction: where the log there holds the same adoption at its index,
+    or a fold since gave its index the same writer, nothing is written; where it holds another, a
+    fold since gave its index another writer, or it lost an entry the view read, the view's keys
+    are not the window's, and a push rolls back whole and is sent again whole, its check then
+    read in its transaction (Behind), and a hosted run reads `S` in its transaction. The log is
+    written only while an outside write is unfolded, so only then does a push read or write it
+    in its transaction, and only a push or hosted run whose view adopted past it contends on it.
     A row whose writer's view adopted, a push's or a hosted run's, names the control version
-    counter that view stood on (`stood`), and every other row names nothing. The fold's adoption
-    stands first, for every reader in the window derives the same one from the control version
-    and the row's value and later rows are keyed over its keys; it keeps the adoption's ops that
-    leave what the last folded wrote, a keyed op, a set, a move, a hang or a mark, and applies them
-    again under the adoption's writer just before the first row of its slice that names the
-    control's counter, or at the slice's end where none does and a row folded before. Nothing is
-    minted and no row moves: the rows before that one fold before the outside write, the rest
-    after it (fields/sequencer.yaml, Lag), and a field the fold starts in the same run takes its
-    first adoption alone, the seed its rows were keyed on (fields/merge.yaml, Born).
+    counter that view stood on (`stood`) and, where it stood on more than one of the chain's
+    adoptions, how many (`level`), and every other row names nothing. The fold's chain stands
+    first, every adoption at the index its log gives it, for every reader in the window derives
+    the same one and later rows are keyed over its keys; it keeps each adoption's ops that leave
+    what the last folded wrote, a keyed op, a set, a move, a hang or a mark, and applies those of
+    each adoption again under its writer just before the first row of its slice that stood on it,
+    or at the slice's end where none did and a row folded before, and deletes the log in the
+    transaction that writes the control's next version. Nothing is minted and no row moves: the
+    rows before that one fold before that adoption's outside writes, the rest after them
+    (fields/sequencer.yaml, Lag), and a field the fold starts in the same run takes its first
+    adoption alone, the seed its rows were keyed on (fields/merge.yaml, Born).
   from: [Hosted, Whole, Rendered, Shown, Parted]
 
 Raw:

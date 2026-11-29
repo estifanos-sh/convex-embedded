@@ -4,9 +4,10 @@
  * router and directory), its containers ({@link Part}), the re-key maps it read, and the writer
  * dictionary's count. Every reader of a field (the check, a hosted run, the chunk answer, the
  * fold) reads its state through {@link Field.adopted}, `adopt(control version, row value)`: the
- * chunks when the row value's digest is the control's, and otherwise those chunks with
- * `diff(render → value)` applied under a writer derived from both, so every reader in an outside
- * write's window holds the same keys and the field's next fold writes them (build5.md §2.2).
+ * chunks with the window's logged adoptions applied, and where the row value's digest is not the
+ * last of them, `diff(render → value)` applied under a writer derived from both, so every reader
+ * in an outside write's window holds the same keys and the field's next fold writes them
+ * (build5.md §2.2).
  *
  * A field holds one value of its kind ({@link Plain}), in the containers {@link Nesting} gives it.
  * A reader of any kind reads only the documents its ops reach (a record stopped at one it has not
@@ -43,7 +44,8 @@ import { Seg, type Span, Text } from "../../sequence/chunk/text";
 import type { Tie } from "../../sequence/chunk/tie";
 import { type Kind, Schema } from "../../sequence/schema";
 import { Values } from "../../sequence/values";
-import type { Writer } from "../../sequence/id";
+import { Writer } from "../../sequence/id";
+import { Hex } from "../../lib/digest";
 import type { Kept, Moved } from "./applied";
 import { Authors } from "./authors";
 import { BOUND, Container, type Holding } from "./container";
@@ -72,11 +74,17 @@ export type Tied =
   | { readonly kind: "tied" | "crowded" | "unnamed" }
   | { readonly kind: "untied"; readonly index: number; readonly spelled: Tie; readonly held: Tie };
 
-/** An outside write's adoption: the value's digest, the writer it mints under and its ops; or,
- * for a value its kind does not take, none ({@link Raw}). */
-type Adoption =
-  | { readonly digest: string; readonly writer: Writer; readonly edits: Edited[] }
-  | { readonly digest: string; readonly raw: true };
+/** One adoption of a window's chain ({@link Adopted}): the writer and dictionary index it mints
+ * under, the row's value it took the chunks to and its digest, its ops, and whether a view logged
+ * it (`chunkAdoptions`), none where this reader derived it from the row's value past the log. */
+export interface Adoption {
+  readonly writer: Writer;
+  readonly index: number;
+  readonly digest: string;
+  readonly value: Value;
+  readonly edits: Edited[];
+  readonly logged: boolean;
+}
 
 /** The ops whose spans put a key into a chunk. */
 const PLACING: ReadonlySet<Op["kind"]> = new Set(["insert", "put", "nest", "move", "hang"]);
@@ -176,8 +184,13 @@ export class Field {
   /** The tie of each writer index read, by the writer the dictionary gives it; none for an index
    * it gives none. */
   readonly #ties = new Map<number, Tie | undefined>();
-  /** The adoption {@link Field.adopter} derived, which {@link Field.adopted} applies. */
-  #adoption: Adoption | undefined;
+  /** The window's adoptions a view logged, by index, those over the control's version alone. */
+  #logged: readonly Doc<"chunkAdoptions">[] = [];
+  /** Every logged adoption document read, which the fold that consumes them deletes. */
+  #logs: readonly Doc<"chunkAdoptions">[] = [];
+  /** The adoptions {@link Field.adopted} applied, oldest first, and the digest the last left. */
+  #chain: Adoption[] = [];
+  #reached: string | undefined;
   /** The last value digested and its digest: a reader seeding a field from its row's value and
    * adopting that value digests it once. */
   #digested: { readonly value: Value; readonly digest: string } | undefined;
@@ -282,7 +295,15 @@ export class Field {
     if (rest.length !== (control.parts ?? 0))
       throw new EmbeddedInvariantError("chunked: a control's state parts unstored");
     const state = State.decode(Parts.decode([{ chunk: control.state }, ...rest]));
-    return new Field(control, state, kind, store);
+    const opened = new Field(control, state, kind, store);
+    const logs = await store.adoptions(field);
+    const logged: Doc<"chunkAdoptions">[] = [];
+    for (const doc of logs)
+      if (doc.counter === control.version.counter && doc.index === control.writers + logged.length)
+        logged.push(doc);
+    opened.#logs = logs;
+    opened.#logged = logged;
+    return opened;
   }
 
   /** The first state of an unstarted text, born under {@link BOUND} ({@link Born}): its value as
@@ -585,40 +606,47 @@ export class Field {
     return Fold.diff(this.kind, this.#views, written, author, tie, counter);
   }
 
-  /** {@link Field.adopted}'s writer, when the value is not the chunks' and is one its kind
-   * takes. */
-  async adopter(value: Value): Promise<Writer | undefined> {
-    const adoption = await this.#adopting(value);
-    return adoption === undefined || "raw" in adoption ? undefined : adoption.writer;
-  }
-
   /** {@link Raw}: whether the row holds a value its kind does not take, as the control holds it or
    * as {@link Field.adopted} adopted it. */
   get raw(): boolean {
     return this.#raw;
   }
 
-  /** {@link Adopted}: the adoption's writer and its ops, every document read: the first writer of
-   * the adoption's chain whose ops meet no other index under its tie, as a push's are refused
-   * where they do ({@link Indexed}); every reader derives the same one from the same documents. */
-  async #adopting(value: Value): Promise<Adoption | undefined> {
-    const held = this.#digested?.value === value ? this.#digested.digest : digest(value);
-    this.#digested = { value, digest: held };
-    if (held === this.control.digest) return undefined;
-    if (this.#adoption?.digest === held) return this.#adoption;
-    await this.all();
+  /** The adoptions {@link Field.adopted} applied, oldest first: the window's logged ones, then the
+   * one past them this reader derived, if any. */
+  get chain(): readonly Adoption[] {
+    return this.#chain;
+  }
+
+  /** The adoption this reader derived past the log, which the first view whose row commits on it
+   * logs ({@link Adopted}). */
+  get fresh(): Adoption | undefined {
+    const last = this.#chain[this.#chain.length - 1];
+    return last === undefined || last.logged ? undefined : last;
+  }
+
+  /** Every logged adoption document read, of any control version. */
+  get logs(): readonly Doc<"chunkAdoptions">[] {
+    return this.#logs;
+  }
+
+  /** {@link Adopted}: a writer for the adoption at index `own` of the value digested `held`: the
+   * first of the adoption's chain whose ops meet no other index under its tie, as a push's are
+   * refused where they do ({@link Indexed}); every reader derives the same one from the same
+   * documents. None for a value its kind does not take ({@link Raw}). */
+  async #derive(
+    value: Value,
+    held: string,
+    own: number,
+  ): Promise<{ readonly writer: Writer; readonly edits: Edited[] } | undefined> {
     const authors = new Authors(this.field);
-    const own = this.control.writers;
-    let adoption: Adoption | undefined;
-    for (let again = 0; adoption === undefined; again++) {
+    for (let again = 0; ; again++) {
       const writer = authors.adopt(this.control.version, held, again);
       const edits = this.#taken(value, own, writer.tie);
-      if (edits === undefined) adoption = { digest: held, raw: true };
-      else if (!(await this.#loaded(() => this.#collides(edits, own, writer.tie))))
-        adoption = { digest: held, writer, edits };
+      if (edits === undefined) return undefined;
+      if (!(await this.#loaded(() => this.#collides(edits, own, writer.tie))))
+        return { writer, edits };
     }
-    this.#adoption = adoption;
-    return adoption;
   }
 
   /** The ops that take every document's `S` to `value`, minted under the adoption's writer at
@@ -633,30 +661,77 @@ export class Field {
     }
   }
 
-  /** `adopt(control version, row value)`: the ops that take the chunks to `value`, applied, or
-   * none when they agree. The adoption's writer takes the next dictionary index, which the fold
-   * that writes it gives first. A value its kind does not take, or whose ops its fold refuses, is
-   * adopted whole, the chunks left as they stand ({@link Raw}); one of its kind ends that. */
-  async adopted(value: Value): Promise<Edited[]> {
-    const adoption = await this.#adopting(value);
-    if (adoption === undefined) return [];
-    this.#adoption = undefined;
-    this.bytes = sized(value);
-    if ("raw" in adoption) {
-      this.#raw = true;
-      return [];
-    }
-    const own = this.control.writers;
-    this.#ties.set(own, adoption.writer.tie);
-    const refused = await this.#loaded(() => this.#record(adoption.edits, own));
+  /** One adoption applied at its index, or none where its fold refuses its ops. */
+  async #take(adoption: Adoption): Promise<boolean> {
+    this.#ties.set(adoption.index, adoption.writer.tie);
+    const refused = await this.#loaded(() => this.#record(adoption.edits, adoption.index));
     if (refused !== undefined) {
-      this.#ties.delete(own);
+      this.#ties.delete(adoption.index);
+      return false;
+    }
+    this.#chain.push(adoption);
+    return true;
+  }
+
+  /** `adopt(control version, row value)` ({@link Adopted}): the window's logged adoptions in
+   * order, each the ops that take the chunks as the one before left them to the value it logged
+   * under the writer and index it logged, then, where the row's value is not the last of them,
+   * the ops that take the chunks to it, under a writer derived from both at the next index; the
+   * ops applied, none when the chunks and the log agree with the row. The fold that writes them
+   * gives each writer its index in that order. A value its kind does not take, or whose ops its
+   * fold refuses, is adopted whole, the chunks left as they stand ({@link Raw}); one of its kind
+   * ends that. */
+  async adopted(value: Value): Promise<Edited[]> {
+    const held = this.#digested?.value === value ? this.#digested.digest : digest(value);
+    this.#digested = { value, digest: held };
+    if (this.#reached === held) return [];
+    const last = this.#logged[this.#logged.length - 1];
+    if (last === undefined && held === this.control.digest) return [];
+    await this.all();
+    const out: Edited[] = [];
+    if (this.#chain.length === 0)
+      for (const doc of this.#logged) {
+        const bytes = Hex.decode(doc.writer);
+        const writer = bytes === undefined ? undefined : Writer.decode(bytes);
+        const edits =
+          writer === undefined ? undefined : this.#taken(doc.value, doc.index, writer.tie);
+        if (writer === undefined || edits === undefined)
+          throw new EmbeddedInvariantError("chunked: a logged adoption its kind does not take");
+        const adoption = {
+          writer,
+          index: doc.index,
+          digest: doc.digest,
+          value: doc.value,
+          edits,
+          logged: true,
+        };
+        if (!(await this.#take(adoption)))
+          throw new EmbeddedInvariantError("chunked: a logged adoption refused");
+        out.push(...edits);
+        this.#reached = doc.digest;
+      }
+    this.bytes = sized(value);
+    if ((this.#reached ?? this.control.digest) === held) {
+      this.#raw = false;
+      this.#adopted ||= out.length > 0;
+      return out;
+    }
+    const own = this.control.writers + this.#chain.length;
+    const derived = await this.#derive(value, held, own);
+    this.#reached = held;
+    const adoption =
+      derived === undefined
+        ? undefined
+        : { ...derived, index: own, digest: held, value, logged: false };
+    if (adoption === undefined || !(await this.#take(adoption))) {
       this.#raw = true;
-      return [];
+      this.#adopted ||= out.length > 0;
+      return out;
     }
     this.#raw = false;
     this.#adopted = true;
-    return adoption.edits;
+    out.push(...adoption.edits);
+    return out;
   }
 
   /** Whether `piece`'s first char, or any char of it a segment after holds, stands already. */

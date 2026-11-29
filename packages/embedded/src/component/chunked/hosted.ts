@@ -4,7 +4,8 @@
  * on a stale snapshot, which the run's handler read rendered ({@link Hosting.view}); the write is
  * `diff(render(S) → written)` under the field's hosted writer,
  * logged as one row past the `hosted:{field}` counter, and flagged hosted so the table pass finds
- * it, naming the control version it stood on where `S` adopted an outside write ({@link Adopted}).
+ * it, naming the control version it stood on where `S` adopted an outside write and logging the
+ * adoption `S` derived past the window's log ({@link Adopted}).
  * A flip of a hosted record writes a log line, never a marker: no device holds it.
  */
 import type { Value } from "convex/values";
@@ -14,6 +15,8 @@ import { Author } from "../../sequence/chunk/key";
 import type { Kind } from "../../sequence/schema";
 import { Values } from "../../sequence/values";
 import type { Doc, Id } from "../server";
+import { EmbeddedInvariantError } from "../../lib/error";
+import { Adoptions } from "./adoptions";
 import { Authors } from "./authors";
 import { Field, PENDING } from "./field";
 import { Records } from "./records";
@@ -110,36 +113,69 @@ export class Hosting {
   }
 
   /** The run's row; `unchanged` where it writes what `S` renders; or none, the row then written
-   * plainly, its field unstarted. `snap` stands for `S` by {@link Behind}; otherwise the run reads
-   * `S` in its transaction. */
+   * plainly, its field unstarted. `snap` stands for `S` by {@link Behind}, and where the adoption
+   * it derived meets another the window logged since, or none, the run reads `S` in its
+   * transaction ({@link Adopted}). */
   async write(hosted: Hosted, snap?: Snap): Promise<Id<"chunkRows"> | "unchanged" | null> {
     const counter = await this.store.hosted(hosted.field);
     const stale = snap === undefined ? undefined : new Snapshot(snap);
-    const reads =
-      stale !== undefined && (await Hosting.#trusts(stale, hosted, counter)) ? stale : this.store;
-    const stood = await Hosting.#stand(reads, hosted.field, hosted.kind, hosted.value, hosted.seen);
-    if (stood === undefined) return null;
-    if (stood.rows === 0 && Values.equal(hosted.value, hosted.written)) return "unchanged";
-    const { field, own } = stood;
-    const hoster = new Authors(hosted.field).hosted;
-    const writer = hoster.hex;
-    const next = { next: counter?.counter ?? 0 };
-    const ops = Field.spell(field.diff(hosted.written, Author.device(own), hoster.tie, next), own);
-    if (ops.length === 0) return "unchanged";
-    const at = counter?.counter ?? 0;
-    const moved = Math.max(next.next, at + 1);
-    if (counter === null)
-      await this.store.insert("chunkHosted", { field: hosted.field, counter: moved });
-    else await this.store.patch("chunkHosted", counter._id, { counter: moved });
-    return await this.store.insert("chunkRows", {
-      field: hosted.field,
-      ts: this.store.commit,
-      seq: at,
-      writer,
-      records: stored(new Records([{ counter: at, ops }]).encode(writer)),
-      hosted: hosted.table,
-      ...(field.adopting ? { stood: field.control.version.counter } : {}),
-    });
+    const trusted = stale !== undefined && (await Hosting.#trusts(stale, hosted, counter));
+    for (const reads of trusted ? [stale, this.store] : [this.store]) {
+      const stood = await Hosting.#stand(
+        reads,
+        hosted.field,
+        hosted.kind,
+        hosted.value,
+        hosted.seen,
+      );
+      if (stood === undefined) return null;
+      if (stood.rows === 0 && Values.equal(hosted.value, hosted.written)) return "unchanged";
+      const { field, own } = stood;
+      const hoster = new Authors(hosted.field).hosted;
+      const writer = hoster.hex;
+      const next = { next: counter?.counter ?? 0 };
+      const ops = Field.spell(
+        field.diff(hosted.written, Author.device(own), hoster.tie, next),
+        own,
+      );
+      if (ops.length === 0) return "unchanged";
+      if (!(await this.#log(field))) continue;
+      const at = counter?.counter ?? 0;
+      const moved = Math.max(next.next, at + 1);
+      if (counter === null)
+        await this.store.insert("chunkHosted", { field: hosted.field, counter: moved });
+      else await this.store.patch("chunkHosted", counter._id, { counter: moved });
+      return await this.store.insert("chunkRows", {
+        field: hosted.field,
+        ts: this.store.commit,
+        seq: at,
+        writer,
+        records: stored(new Records([{ counter: at, ops }]).encode(writer)),
+        hosted: hosted.table,
+        ...(field.adopting
+          ? {
+              stood: field.control.version.counter,
+              ...(field.chain.length > 1 ? { level: field.chain.length } : {}),
+            }
+          : {}),
+      });
+    }
+    throw new EmbeddedInvariantError(
+      "chunked: a hosted run's adoption unlogged in its transaction",
+    );
+  }
+
+  /** {@link Adopted}: the adoption `field` derived past the window's log, logged; whether `field`'s
+   * keys are the window's. */
+  async #log(field: Field): Promise<boolean> {
+    const fresh = field.fresh;
+    if (fresh === undefined) return true;
+    return await new Adoptions(this.store).log(
+      field.field,
+      field.control.version.counter,
+      field.chain.length - 1,
+      { index: fresh.index, writer: fresh.writer.hex, digest: fresh.digest, value: fresh.value },
+    );
   }
 
   static async #trusts(

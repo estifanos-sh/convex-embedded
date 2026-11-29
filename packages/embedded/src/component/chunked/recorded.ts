@@ -18,6 +18,7 @@ const empty = (): Held => ({
   admissions: [],
   counters: [],
   applied: [],
+  adoptions: [],
 });
 
 /** {@link Reads} that keeps what it read. */
@@ -171,6 +172,12 @@ export class Recorded implements Reads {
 
   async hosted(field: string): Promise<Doc<"chunkHosted"> | null> {
     return this.#one(this.held.counters, await this.reads.hosted(field), asked("hosted", field));
+  }
+
+  async adoptions(field: string): Promise<Doc<"chunkAdoptions">[]> {
+    const docs = await this.reads.adoptions(field);
+    this.#range(this.held.adoptions, docs, asked("adoptions", field));
+    return docs;
   }
 
   hostedField(table: string, after: string | undefined): Promise<string | undefined> {
