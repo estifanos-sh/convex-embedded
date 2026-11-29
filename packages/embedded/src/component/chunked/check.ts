@@ -3,7 +3,7 @@
  * `S` is built from, read on the check query's snapshot and carried to the push, which builds `S`
  * from them ({@link Head}).
  */
-import type { Applied, Behind } from "../../../../../docs/spec/fields/log.yaml";
+import type { Adopted, Applied, Behind } from "../../../../../docs/spec/fields/log.yaml";
 import type { Kind } from "../../sequence/schema";
 import { Addressed } from "./addressed";
 import { Field, PENDING } from "./field";
@@ -33,10 +33,10 @@ export class Check {
 
   /** The documents `S` reads: the control and head, the chunks and maps the own rows and the
    * call's ops reach, each record applied as the push applies it so the next one's reads are
-   * `S`'s (every chunk when the row is not the chunks'), the root's keyed chunks that hold its
-   * nested containers' keys, the writer's dictionary entry and the entry of each writer index the
-   * call's ops name, its own unfolded rows or the state its last call kept of them
-   * ({@link Applied}), its markers and admission. An answer whose snapshot predates the state the
+   * `S`'s (every chunk when the row is not the chunks' or the window logged an adoption,
+   * {@link Adopted}), the root's keyed chunks that hold its nested containers' keys, the writer's
+   * dictionary entry and the entry of each writer index the call's ops name, its own unfolded rows
+   * or the state its last call kept of them ({@link Applied}), its markers and admission. An answer whose snapshot predates the state the
    * device keyed against, a chunk or a dictionary entry its ops name, is `behind`, and so is every
    * answer on a field unstarted there: nothing on it names the value its records were seeded on
    * ({@link Behind}). */
@@ -55,7 +55,7 @@ export class Check {
     const named = await recorded.name(asked.field, asked.writer);
     const own = named?.index ?? PENDING;
     const tie = writerTie(asked.writer);
-    if (asked.whole === true || asked.digest !== field.control.digest) {
+    if (asked.whole === true || field.adopts(asked.digest)) {
       await field.all();
       for (const row of await recorded.own(asked.field, asked.writer))
         for (const record of Records.decode(row.records, row.writer).records)

@@ -612,6 +612,13 @@ export class Field {
     return this.#raw;
   }
 
+  /** Whether {@link Field.adopted} of a row value digested `held` moves the chunks: the window
+   * logged an adoption, a write back to the control's value after it included, or the value is
+   * not the control's ({@link Adopted}). */
+  adopts(held: string): boolean {
+    return this.#logged.length > 0 || held !== this.control.digest;
+  }
+
   /** The adoptions {@link Field.adopted} applied, oldest first: the window's logged ones, then the
    * one past them this reader derived, if any. */
   get chain(): readonly Adoption[] {
@@ -685,8 +692,7 @@ export class Field {
     const held = this.#digested?.value === value ? this.#digested.digest : digest(value);
     this.#digested = { value, digest: held };
     if (this.#reached === held) return [];
-    const last = this.#logged[this.#logged.length - 1];
-    if (last === undefined && held === this.control.digest) return [];
+    if (!this.adopts(held)) return [];
     await this.all();
     const out: Edited[] = [];
     if (this.#chain.length === 0)
