@@ -193,6 +193,13 @@ impl Hosted {
                 if refused.contains(&counter) {
                     continue;
                 }
+                if forced.is_none()
+                    && let Some(why) = unadmitted(&mut fold, &edited.ops, writer)?
+                {
+                    return Err(format!(
+                        "an honest record refused EMBEDDED_INVARIANT: {why}"
+                    ));
+                }
                 fold.ranked(rank);
                 if let Some(why) = fold
                     .record(&edited.ops, &[writer])
@@ -294,6 +301,63 @@ impl Hosted {
         }
         Ok((heads, refused))
     }
+}
+
+/// What the deployment's admission of a record refuses `EMBEDDED_INVARIANT` before it folds
+/// (`packages/embedded/src/component/chunked/head.ts`, `admit`): a char, item or node another
+/// author minted, or one placed at a key the state holds already.
+fn unadmitted(
+    fold: &mut Fold<'_>,
+    ops: &[sequence::chunk::op::Op],
+    writer: u32,
+) -> Out<Option<&'static str>> {
+    use sequence::chunk::key::{Author, Key, Who, author};
+    use sequence::chunk::op::Op;
+    let own = Author::device(Who::Index(writer));
+    let mine =
+        |held: Option<Author>| held.and_then(|held| held.resolved(&[writer]).ok()) == Some(own);
+    for op in ops {
+        let (spans, items) = match op {
+            Op::Insert { spans, .. } => (spans, None),
+            Op::Put { spans, items } | Op::Nest { spans, items, .. } => (spans, Some(items)),
+            _ => continue,
+        };
+        if spans.iter().any(|span| !mine(author(&span.run))) {
+            return Ok(Some("a place another author minted"));
+        }
+        if items.is_some_and(|items| items.iter().any(|item| !mine(Some(item.id.author)))) {
+            return Ok(Some("an item another author minted"));
+        }
+        for span in spans {
+            let mut pieces = Vec::new();
+            fold.current(span, &[writer], &mut pieces)
+                .map_err(|e| e.to_string())?;
+            let router = fold.router().clone();
+            for piece in pieces {
+                let key = Key::char(&piece.run, piece.off);
+                let inc = key.inc().ok_or("a piece with no incarnation")?;
+                let text = &fold.chunk(inc).map_err(|e| e.to_string())?.text;
+                let at = text.upper(&router, &key).map_err(|e| e.to_string())?;
+                let end = piece.off + i64::try_from(piece.len).unwrap_or(i64::MAX);
+                let holds = |seg: Option<&sequence::chunk::text::Seg>, from: bool| {
+                    seg.is_some_and(|seg| {
+                        *seg.run == *piece.run
+                            && if from {
+                                piece.off >= seg.off && piece.off < seg.end()
+                            } else {
+                                seg.off > piece.off && seg.off < end
+                            }
+                    })
+                };
+                if holds(at.checked_sub(1).and_then(|at| text.segs.get(at)), true)
+                    || holds(text.segs.get(at), false)
+                {
+                    return Ok(Some("a place the state holds"));
+                }
+            }
+        }
+    }
+    Ok(None)
 }
 
 /// The field's value of `name` after `edits` of its items, one char or number each.

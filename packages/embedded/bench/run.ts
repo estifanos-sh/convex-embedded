@@ -10,7 +10,11 @@ import { basename, dirname, join, relative, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { parseArgs } from "node:util";
 
+import { ConvexClient } from "convex/browser";
+import { makeFunctionReference } from "convex/server";
+
 import type { Paged } from "../../../docs/spec/fields/log.yaml";
+import type { Begin, Hosted } from "../../../docs/spec/sync/reset.md";
 import type { Cost as Linear } from "../../../docs/spec/principles.yaml";
 import { Backend } from "../../../tools/backend.ts";
 import { Cloud } from "./runner/cloud.ts";
@@ -405,6 +409,36 @@ const fieldsRace = async (prefix: string, cloud: Cloud | undefined): Promise<voi
   }
 };
 
+/**
+ * A deploy that rotated the wire contract leaves the component holding the state an earlier run
+ * wrote under the older one, which the first hosted write would reset in its own transaction
+ * ({@link Hosted}), its slices inside that workload's window: the reset is begun here, as a
+ * device's `reset` begins it ({@link Begin}), and waited for until the stamp reads current, a
+ * stalled slice rescheduled.
+ */
+const current = async (url: string): Promise<void> => {
+  const live = new ConvexClient(url);
+  const reset = makeFunctionReference<"mutation">("sequencer:reset");
+  try {
+    await live.mutation(reset, {});
+    await new Promise<void>((done, failed) => {
+      const stop = live.onUpdate(
+        makeFunctionReference<"query">("sequencer:standing"),
+        {},
+        (standing) => {
+          if (standing === "current" || standing === "unsealed") {
+            stop();
+            done();
+          } else if (standing === "stalled") live.mutation(reset, {}).catch(failed);
+        },
+        failed,
+      );
+    });
+  } finally {
+    await live.close();
+  }
+};
+
 const deploy = async (
   backend: Backend | Cloud,
   functions = join(workspace.package, "bench/linear/convex"),
@@ -600,6 +634,7 @@ const backendRace = async (
     names.includes("foreign") && cloud === undefined ? await foreignVenue() : undefined;
   try {
     project = await deploy(backend);
+    await current(backend.url);
     if (relay !== undefined)
       await workspace.must(
         workspace.bin("convex"),
