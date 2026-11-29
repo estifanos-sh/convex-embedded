@@ -161,8 +161,9 @@ Runs:
     the tails the walk was asked with, and each record those of the fields it names, raised by the
     rows the run logged before it. A record that renders, or reads a field in the transaction,
     behind unlogged records logs them first in that push; a record renders from the walk's view of
-    it where no record before it in its walk named the field or one of its run before it rendered
-    the field, for the walk renders a later record as if the ones before it rendered, and
+    it where no record before it in its walk named the field or the one of its run before it on
+    the field rendered its row there unrefused, for the walk renders a later record as if the ones
+    before it rendered, and
     otherwise from a view on the snapshot over its tails (fields/log.yaml, Snapshot, Walk), in the
     run's transaction, and the run goes on past it, the records after it handed the tails its push raised. A record that leaves a field
     other than its ops would, a held field its handler left otherwise or a field whose head its push

@@ -91,6 +91,9 @@ export class Runs {
     let owed: Partial<Usage> = {};
     const reserved = new Set<string>();
     const rendered = new Set<string>();
+    const unshown = new Set(
+      tails.flatMap(({ field, tail }) => (Runs.#refuses(tail) ? [field] : [])),
+    );
     let costliest = 0;
     const answered = { bytes: 0, largest: 0 };
     const count = (replayed: Replayed): void => {
@@ -103,8 +106,10 @@ export class Runs {
     const handed = new Map(tails.map(({ field, tail }) => [field, new Handed(tail)]));
     const read = new Map(rows.map((held) => [Runs.#key(held), held]));
     const hand = (logged: readonly { field: string; tail: Tailed }[]): void => {
-      for (const { field, tail } of logged)
+      for (const { field, tail } of logged) {
         handed.set(field, (handed.get(field) ?? new Handed()).merge(tail));
+        if (Runs.#refuses(tail)) unshown.add(field);
+      }
     };
     const log = async (record?: Logging): Promise<Logs> => {
       const held = pending.splice(0);
@@ -194,7 +199,7 @@ export class Runs {
               return tail === undefined ? [] : [{ field, tail: tail.wire }];
             }),
             run: {
-              seen: Runs.#taken(record.seen, rendered),
+              seen: Runs.#taken(record.seen, rendered, unshown),
               rows: [
                 ...new Set(
                   [...own, ...holds].flatMap((held) => (held === undefined ? [] : [held])),
@@ -229,13 +234,20 @@ export class Runs {
               ? { ...record.rows, databaseQueries: 0 }
               : record.rows,
           );
-          for (const ref of refs) reserved.add(ref);
+          for (const ref of refs) {
+            reserved.add(ref);
+            rendered.delete(ref);
+          }
+          for (const { field, refused: none } of replayed.deferred.push.fields)
+            if (none === true) unshown.add(field);
           answered.bytes += DocumentSize.value(replayed.rows);
         } else {
           count(replayed);
           answers.push(replayed);
           hand(replayed.tails);
-          for (const ref of refs) rendered.add(ref);
+          for (const ref of refs)
+            if (Runs.#shown(replayed.tails, ref, record.seq)) rendered.add(ref);
+            else unshown.add(ref);
           if (Runs.#restored(records.slice(at + 1), refs)) {
             ended = { at: at + 1, why: "rendered" };
             break;
@@ -300,18 +312,41 @@ export class Runs {
   }
 
   /** {@link Walk}, {@link Deferred}: the walk renders a field's later record as if the records
-   * before it on the field rendered, which holds once a record of the run rendered it, for every
-   * record of a row renders from its first that does; before that the record views. */
+   * before it on the field rendered with the ops the walk read, which holds once the record of the
+   * run before it on the field rendered its row there, a render showing every row below it, and
+   * no row on the field is refused, whose ops no render shows; otherwise the record views. */
   static #taken(
     this: void,
     seen: RunRequest["records"][number]["seen"],
     rendered: ReadonlySet<string>,
+    unshown: ReadonlySet<string>,
   ): RunRequest["records"][number]["seen"] {
     return seen.map(({ field, view }) => {
       if (view.again === undefined) return { field, view };
       const { again, ...rest } = view;
-      return { field, view: rendered.has(field) ? { ...rest, rendered: again } : rest };
+      return {
+        field,
+        view: rendered.has(field) && !unshown.has(field) ? { ...rest, rendered: again } : rest,
+      };
     });
+  }
+
+  /** {@link Walk}: whether a record's push logged its row of `field` unrefused. */
+  static #shown(
+    this: void,
+    tails: readonly { field: string; tail: Tailed }[],
+    field: string,
+    seq: number,
+  ): boolean {
+    return tails.some(
+      (held) =>
+        held.field === field &&
+        held.tail.rows.some((row) => row.seq === seq && row.refused !== true),
+    );
+  }
+
+  static #refuses(this: void, tail: Tailed): boolean {
+    return tail.rows.some(({ refused }) => refused === true);
   }
 
   static #writes(this: void, metrics: TransactionMetrics): number {

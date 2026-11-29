@@ -1747,7 +1747,9 @@ Walk:
     later record naming it (mutations/replay.yaml, Runs). A record takes a first record's render
     and tail only when it renders: the tail was read off the transaction, and a record that does
     not render hands its push no bound its call's other tails were not read to. It takes a later
-    record's render only when a record of its run before it rendered the field, for a row's
-    records render from the first that does (Deferred); otherwise, a deferred record or a kept
-    view's (mutations/replay.yaml, Runs) before it on the field, it views as a record alone.
+    record's render only when the record of its run before it on the field rendered its row
+    there, a render showing every row of the field below its own (Deferred), and no row on the
+    field the run holds is refused, for a refused row carries none of the ops the walk showed for
+    it (Refused); otherwise, a deferred record, a refused one or a kept view's
+    (mutations/replay.yaml, Runs) before it on the field, it views as a record alone.
   from: [Tail, Delta, Faithful, Unplaced, mutations/replay.Runs, principles.Cost]
