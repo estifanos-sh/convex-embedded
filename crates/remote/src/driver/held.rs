@@ -163,6 +163,8 @@ pub(crate) struct Watch {
     /// The fields with a read that could not be named yet, for want of a place or a wire
     /// reference.
     deferred: BTreeSet<String>,
+    /// The held fields whose latest chunk read the deployment refused.
+    refused: BTreeSet<String>,
     /// The newest result stamp taken up, and the queries opened with a result already held.
     seen: u64,
     unread: BTreeSet<QueryId>,
@@ -248,11 +250,15 @@ impl Watch {
                 (Some(FunctionResult::Value(value)), _) => value,
                 (Some(_), Want::Chunks(name, _)) => {
                     moved = true;
+                    self.refused.insert(name.clone());
                     transition.refused.push(name.clone());
                     continue;
                 }
                 _ => continue,
             };
+            if let Want::Chunks(name, _) = want {
+                self.refused.remove(name);
+            }
             let value = value.bytes();
             moved = true;
             match want {
@@ -312,20 +318,28 @@ impl Watch {
     /// docs/spec/fields/conflicts.yaml, Front: tells the store the held fields whose chunks the
     /// query set at `ts` answered, only after the landing's commit, whose flush raised the clock
     /// past what the chunks carry, so no stamp a gate opens for is drawn below them. A read the
-    /// deployment refused is answered too: its refusal ends the gate's wait as its chunks would,
-    /// the frame going as it stands for the deployment to judge (docs/spec/sync/peers.yaml,
-    /// Stamp). An answer the transition took up is still held, by its stamp.
+    /// deployment refused ends the gate's wait too, the frame going as it stands for the
+    /// deployment to judge, but only while the store stays open: no chunk raised the clock, so it
+    /// is kept nowhere (docs/spec/sync/peers.yaml, Stamp). An answer the transition took up is
+    /// still held, by its stamp.
     fn told(&self, session: &mut Session, ts: u64) -> RemoteResult<()> {
         let results = session.base.latest_results();
-        let mut current = self.open.iter().filter_map(|(want, open)| match want {
-            Want::Chunks(name, _) if results.stamp(&open.subscriber).is_some() => {
-                Some(name.as_str())
-            }
-            _ => None,
-        });
-        session
-            .store
-            .read(|store| Ok(store.session().current(ts, &mut current)?))?;
+        let answered = |refused: bool| {
+            self.open.iter().filter_map(move |(want, open)| match want {
+                Want::Chunks(name, _)
+                    if self.refused.contains(name) == refused
+                        && results.stamp(&open.subscriber).is_some() =>
+                {
+                    Some(name.as_str())
+                }
+                _ => None,
+            })
+        };
+        let (mut current, mut refused) = (answered(false), answered(true));
+        session.store.read(|store| {
+            store.session().current(ts, &mut current)?;
+            Ok(store.session().refused(ts, &mut refused)?)
+        })?;
         Ok(())
     }
 

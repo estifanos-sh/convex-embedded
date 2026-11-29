@@ -2562,6 +2562,7 @@ pub(super) fn run(red: &mut Vec<String>, only: Option<&str>) {
         }
         if name == "list" {
             unlands(red);
+            reseeds(red);
         }
         if name == "set" {
             splits(red);
@@ -2588,6 +2589,7 @@ pub(super) fn run(red: &mut Vec<String>, only: Option<&str>) {
     raw(red);
     crowded(red);
     unlands(red);
+    reseeds(red);
     isolate(
         red,
         &["text", "rich", "list", "tree", "map", "set", "count"],
@@ -2674,6 +2676,276 @@ fn alone(red: &mut Vec<String>, name: &str) {
         if line.get("jumpedWrong") != Some(&json!(0)) {
             red.push(format!(
                 "kinds {name}: a clean jump moved the value the device wrote"
+            ));
+        }
+    }
+}
+
+/// An object of the row's items, `v` its value, its `_id` where `id` names one.
+fn object(id: Option<&value::Value>, v: i64) -> value::Value {
+    let mut item = Object::with_capacity(2);
+    if let Some(id) = id {
+        item.insert("_id", id.clone());
+    }
+    item.insert("v", value::Value::Int64(v));
+    value::Value::Object(item)
+}
+
+/// The `v` of each item of a list of objects, or of each node of a tree as it reads flat.
+fn vs(value: &value::Value) -> Vec<i64> {
+    let value::Value::Array(items) = value else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(|item| match item {
+            value::Value::Object(fields) => match fields.get("v") {
+                Some(value::Value::Int64(v)) => Some(*v),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+/// A device of the field at `index` writes `write` of what the heads hold, its records folded
+/// by the deployment: the heads after.
+fn wrote(
+    hosted: &mut Hosted,
+    kind: &Kind,
+    heads: Vec<(Vec<String>, Head)>,
+    index: u32,
+    writes: &[&dyn Fn(&value::Value) -> value::Value],
+) -> Out<Vec<(Vec<String>, Head)>> {
+    let tie = super::world::TIE ^ u64::from(index);
+    hosted.name(index, tie);
+    let mut device = Containers::empty(kind.clone()).map_err(held)?;
+    device.retie(tie);
+    device.ack(0, 0);
+    if !heads.is_empty() {
+        device.jump(heads.clone(), Some(index)).map_err(held)?;
+    }
+    let mut out = heads;
+    for write in writes {
+        let read = device.read().map_err(held)?;
+        device
+            .write(&write(&read), device.sequence, 0, Mutation::default())
+            .map_err(held)?;
+        device.mint(usize::MAX);
+        let records: Vec<(u32, i64, Vec<Edited>)> = device
+            .send(usize::MAX)
+            .into_iter()
+            .map(|(counter, edits)| (index, counter, edits))
+            .collect();
+        out = merged(vec![out, hosted.fold(&records)?]);
+    }
+    Ok(out)
+}
+
+/// docs/spec/fields/log.yaml, Unlanded: a field of objects, a list or a tree, that writer 1
+/// started with one item, and a third device that seeds from the row and writes one item past
+/// it, then another, while writer 4 placed what its seed never held: an item after it, or a tree
+/// node and a child under that node. The started answer's landing keys the records again on the
+/// log: each item writer 4 placed goes into the outside write under the id the log holds it by,
+/// the outside write minting none, and the device's own items keep the ids it wrote them under.
+/// Red when the landing fails, which leaves the answer taken and the records waiting for good, or
+/// when a record is refused: each must go and the deployment admit it, each item once.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one row of the gate, its three writers and the answer that ends the wait"
+)]
+fn objects(tree: bool) -> Out<Value> {
+    const NAME: &str = "items";
+    let kind = if tree {
+        Kind::Tree(Box::new(Kind::Map(Vec::new())))
+    } else {
+        Kind::List(Box::new(Kind::Map(Vec::new())))
+    };
+    let born = Containers::empty(kind.clone()).map_err(held)?;
+    let mut hosted = Hosted::new(&born);
+    let mut hasher = value::Hasher::new(value::Domain::PLAIN);
+    hasher.value(&value::Value::Array(Vec::new()));
+    let digest = value::Hex::encode(&hasher.finish());
+    let adopted = sequence::Writer::adopt(NAME, (0, ""), digest.get(..32).unwrap_or(&digest));
+    hosted.name(0, adopted.tie());
+    let first = |_: &value::Value| value::Value::Array(vec![object(None, 1)]);
+    let heads = wrote(&mut hosted, &kind, Vec::new(), 1, &[&first])
+        .map_err(|failed| format!("writer 1: {failed}"))?;
+    let mut row = Containers::empty(kind.clone()).map_err(held)?;
+    row.jump(heads.clone(), None).map_err(held)?;
+    let rendered = row.read().map_err(held)?;
+    let own = writer(3);
+    hosted.name(3, own.tie());
+    let appended = |read: &value::Value, v: i64| {
+        let mut items = match read {
+            value::Value::Array(items) => items.clone(),
+            _ => Vec::new(),
+        };
+        items.push(object(None, v));
+        value::Value::Array(items)
+    };
+    let nested = |read: &value::Value| {
+        let mut items = match read {
+            value::Value::Array(items) => items.clone(),
+            _ => Vec::new(),
+        };
+        let parent = items.last().and_then(|item| match item {
+            value::Value::Object(fields) => fields.get("_id").cloned(),
+            _ => None,
+        });
+        let mut child = Object::with_capacity(2);
+        if let Some(parent) = parent {
+            child.insert("parent", parent);
+        }
+        child.insert("v", value::Value::Int64(5));
+        items.push(value::Value::Object(child));
+        value::Value::Array(items)
+    };
+    let late = |read: &value::Value| appended(read, 4);
+    let heads = wrote(&mut hosted, &kind, heads, 4, &[&late])
+        .map_err(|failed| format!("writer 4: {failed}"))?;
+    if tree {
+        wrote(&mut hosted, &kind, heads, 5, &[&nested])
+            .map_err(|failed| format!("writer 5: {failed}"))?;
+    }
+    let moved = Page {
+        row: Some(Version {
+            counter: u64::from(hosted.version),
+            nonce: 7,
+        }),
+        digest: 2,
+    };
+    let mut fields = Fields::new();
+    let mut device = Held::new(own);
+    let mut seeded = Field::seed(&kind, Some(&rendered), NAME).map_err(held)?;
+    seeded.write_as(own);
+    let mut counters = Vec::new();
+    for v in [3, 6] {
+        let version = seeded.sequence();
+        let read = seeded.read().map_err(held)?;
+        counters.push(
+            seeded
+                .write(&appended(&read, v), version, 0, Mutation::default())
+                .map_err(|failed| format!("device write {v}: {failed}"))?
+                .ok_or("a record")?,
+        );
+    }
+    fields.insert(NAME.to_owned(), seeded);
+    for counter in &counters {
+        device.author(NAME, *counter, 0);
+    }
+    let waited = !device.keys(&mut fields, NAME).map_err(|e| e.to_string())?;
+    let answer = Transition {
+        ts: 3,
+        chunks: vec![(NAME.to_owned(), listed(&hosted, moved)?)],
+        ..Transition::default()
+    };
+    let settled = match device.transition(&mut fields, answer) {
+        Ok(settled) => settled,
+        Err(failed) => {
+            return Ok(json!({
+                "held": "objects", "tree": tree, "waited": waited, "landed": false, "failed": failed.to_string(),
+            }));
+        }
+    };
+    let refused: Vec<i64> = settled
+        .iter()
+        .filter_map(|settled| match settled {
+            Settled::Refused { counter, .. } => Some(*counter),
+            Settled::Folded { .. } => None,
+        })
+        .collect();
+    let keyed = device.keys(&mut fields, NAME).map_err(|e| e.to_string())?;
+    let going: Vec<i64> = counters
+        .iter()
+        .copied()
+        .filter(|counter| !refused.contains(counter))
+        .collect();
+    let mut cursor = None;
+    let mut fence = false;
+    for counter in &going {
+        fence |= device
+            .minted(&mut fields, NAME, *counter, &mut cursor)
+            .map_err(|e| e.to_string())?
+            .3;
+    }
+    let entries: Vec<(String, i64)> = going
+        .iter()
+        .map(|counter| (NAME.to_owned(), *counter))
+        .collect();
+    let shown = fields
+        .get_mut(NAME)
+        .ok_or("a field")?
+        .read()
+        .map_err(held)?;
+    let (admitted, after) = if entries.is_empty() {
+        (None, Vec::new())
+    } else {
+        let call = device
+            .fly(&mut fields, &entries, fence)
+            .map_err(|e| e.to_string())?;
+        let records: Vec<(u32, i64, Vec<Edited>)> = call
+            .records
+            .iter()
+            .map(|(_, counter, edits)| (3, *counter, edits.clone()))
+            .collect();
+        match hosted.fold(&records) {
+            Ok(folded) => {
+                let mut probe = Containers::empty(kind).map_err(held)?;
+                probe.jump(merged(vec![folded]), None).map_err(held)?;
+                (Some(Value::Null), vs(&probe.read().map_err(held)?))
+            }
+            Err(refusal) => (Some(json!(refusal)), Vec::new()),
+        }
+    };
+    Ok(json!({
+        "held": "objects",
+        "tree": tree,
+        "waited": waited,
+        "landed": true,
+        "keyed": keyed,
+        "refused": refused,
+        "shown": vs(&shown),
+        "admitted": admitted,
+        "after": after,
+        "duplicated": after.len().saturating_sub(after.iter().collect::<BTreeSet<_>>().len()),
+    }))
+}
+
+/// [`objects`] for a list and a tree.
+fn reseeds(red: &mut Vec<String>) {
+    for tree in [false, true] {
+        let line = objects(tree)
+            .unwrap_or_else(|failed| json!({ "held": "objects", "tree": tree, "failed": failed }));
+        println!("{line}");
+        let landed = line.get("landed") == Some(&Value::Bool(true))
+            && line.get("waited") == Some(&Value::Bool(true))
+            && line.get("keyed") == Some(&Value::Bool(true));
+        let refused = line
+            .get("refused")
+            .and_then(Value::as_array)
+            .map_or(0, Vec::len);
+        let after: BTreeSet<i64> = line
+            .get("after")
+            .and_then(Value::as_array)
+            .map_or_else(BTreeSet::new, |items| {
+                items.iter().filter_map(Value::as_i64).collect()
+            });
+        let expected = if tree {
+            BTreeSet::from([1, 3, 4, 5, 6])
+        } else {
+            BTreeSet::from([1, 3, 4, 6])
+        };
+        let clean = landed
+            && refused == 0
+            && line.get("admitted") == Some(&Value::Null)
+            && line.get("duplicated") == Some(&json!(0))
+            && after == expected
+            && line.get("shown") == line.get("after");
+        if !clean {
+            red.push(format!(
+                "kinds {} reseed: a first write keyed on a seed the log grew past since",
+                if tree { "tree" } else { "list of objects" }
             ));
         }
     }

@@ -1668,7 +1668,9 @@ Unlanded:
     under, so what a later write costs is its own until a page hands another, and one a page handed
     since stands: that write is unlanded anew, and a bound the read already answered applies that answer again at once, for no other
     will come. A held field (fields/merge.yaml, Holds) lands no log: a write of one whose
-    chunks the device has not landed commits on its own seed of the row's value, and its record
+    chunks the device has not landed commits on its own seed of the row's value, each item the
+    value names by an `_id`, which the log placed, keeping that id in the seed as the outside
+    write below keeps one, so the application writes back the ids it read, and its record
     waits, with every record after it, for a chunk answer of the field, asked for meanwhile, whose
     landing ends the wait, as the read's refusal does, the record then going as it stands for the
     deployment to judge; a device that reopens asks at once for every field with an unsent record,
@@ -1682,7 +1684,8 @@ Unlanded:
     order under its own counter, the value they render taken as one outside write over the seed
     before every write, so what others wrote since the value the device seeded from stands beside
     what it wrote; an item that outside write holds and the seed does not keeps the id the log
-    holds it by. A write the re-key refuses, by the fold or past a record's commands
+    holds it by, written new and its minted id renamed to that one in every op, a tree's node
+    under such an item naming it by its place in the write. A write the re-key refuses, by the fold or past a record's commands
     (fields/kinds.yaml, Commands), leaves the field and is refused with its code, kept as a `rejected` revision of
     what it showed (Settled), and its push goes as its stub, which the deployment refuses unrun;
     the field's other writes are keyed without it, and the answer lands. One refused once the

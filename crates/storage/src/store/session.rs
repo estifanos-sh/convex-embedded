@@ -73,6 +73,10 @@ pub struct Given {
 pub(super) struct Landed {
     identity: Arc<str>,
     opened: FxHashSet<String>,
+    /// The held fields whose chunk read the deployment refused at or past the registration,
+    /// which open their gates while the store stays open and are kept nowhere
+    /// (docs/spec/sync/peers.yaml, Stamp).
+    refused: FxHashSet<String>,
 }
 
 /// What the store knows of the partition's session, kept beside its head.
@@ -599,7 +603,7 @@ impl Txn<'_> {
         if landed.identity != identity {
             *landed = Landed {
                 identity: Arc::clone(&identity),
-                opened: FxHashSet::default(),
+                ..Landed::default()
             };
         }
         for name in current {
@@ -613,6 +617,36 @@ impl Txn<'_> {
                 Ok(())
             })?;
             landed.opened.insert(name.to_owned());
+        }
+        Ok(())
+    }
+
+    /// docs/spec/sync/peers.yaml, Stamp: the deployment refused the chunk read of each held field
+    /// `refused` names in its query set at `version`. Once the store is registered and `version`
+    /// is at or past it, each such field's gate opens until the store closes, kept nowhere, for no
+    /// chunk raised the clock: a reopen shuts it again until its chunks land.
+    pub(super) fn session_refused(
+        &self,
+        version: u64,
+        refused: &mut dyn Iterator<Item = &str>,
+    ) -> Result<(), StorageError> {
+        let clock = self.session_clock()?;
+        if clock
+            .registered
+            .is_none_or(|registered| version < registered)
+        {
+            return Ok(());
+        }
+        let identity = self.identity_key.read();
+        let mut landed = self.store().landed.lock();
+        if landed.identity != identity {
+            *landed = Landed {
+                identity: Arc::clone(&identity),
+                ..Landed::default()
+            };
+        }
+        for name in refused {
+            landed.refused.insert(name.to_owned());
         }
         Ok(())
     }
@@ -659,12 +693,12 @@ impl Txn<'_> {
         if landed.identity != identity {
             *landed = Landed {
                 identity: Arc::clone(&identity),
-                opened: FxHashSet::default(),
+                ..Landed::default()
             };
         }
         let mut shut = Vec::new();
         for name in names {
-            if landed.opened.contains(&name) {
+            if landed.opened.contains(&name) || landed.refused.contains(&name) {
                 continue;
             }
             if self

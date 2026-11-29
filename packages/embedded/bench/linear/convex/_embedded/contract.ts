@@ -584,6 +584,9 @@ export const moduleGraphHash = "034af04fd5324be9065831f90dd68511099b144fff36b038
 
 export const schemaHash = "d2229c41bede4bfebb013781f7a13881c4e823d44591de5378c5adadf07fc321";
 
+// The public key the device pack is signed with, which a Node or Bun worker installs it under.
+export const packKey = "3625e39135eeec4c838d0f4f28ab0511254a2861c11173d3312ce83cd87ea9a5";
+
 // Device-only modules by their specifiers from this module, never as `import()`: a bundler
 // follows a literal `import()` even where nothing calls it, and this module is in the
 // deployment's bundle, where device-only code never goes.

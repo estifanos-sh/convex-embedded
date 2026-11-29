@@ -82,7 +82,8 @@ Front:
     the application holds still opens its gate once online. A framed op stamped at or below its own principal's mark in the chunk it
     meets is refused `EMBEDDED_REJECTED` and its record kept on its device as a rejected revision:
     only a frame the registering push stamped, before the store was registered, reaches it
-    (`registering_meets`, `ungated_meets`).
+    (`registering_meets`, `ungated_meets`), or one whose gate a refused read of the field opened
+    (sync/peers.Stamp).
   from:
     [
       Framed,

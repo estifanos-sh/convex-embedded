@@ -10,7 +10,7 @@ use crate::error::Error;
 
 /// `written`'s nodes in pre-order, each with its parent's place in the result: refused when a
 /// node's `parent` names no node of the write, names the node itself, or is on a cycle.
-pub(crate) fn preorder(written: &[Value]) -> Result<Vec<(&Value, Option<usize>)>, Error> {
+pub fn preorder(written: &[Value]) -> Result<Vec<(&Value, Option<usize>)>, Error> {
     let mut named: FxHashMap<&str, usize> = FxHashMap::default();
     named.reserve(written.len());
     for (at, node) in written.iter().enumerate() {

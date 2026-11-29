@@ -9,13 +9,13 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use sequence::Writer;
 use sequence::chunk::fold::{self, Content, Doc as Read, Edited};
 use sequence::chunk::items::ItemId;
-use sequence::chunk::key::{Author, Inc, Who};
+use sequence::chunk::key::{Author, Inc, Tie, Who};
 use sequence::chunk::map::Map;
 use sequence::chunk::op::Op;
 use sequence::chunk::values::Valued;
-use value::{Domain, Hasher, Hex, Object, Value};
+use value::{Domain, Hasher, Hex, Value};
 
-use super::{Containers, Docs, Draft, Head, Landed, Seed, Traces, undeclared};
+use super::{Containers, Docs, Draft, Head, Landed, Seed, Shown, Traces, undeclared};
 
 impl Containers {
     /// Writes the whole value `written` as `client`'s call in `mutation`, against its base at
@@ -164,9 +164,33 @@ impl Containers {
         Ok(unkeyed)
     }
 
-    /// The record keyed again on the head as the write of `image`, or its refusal.
+    /// The record keyed again on the head as the write of `image`, or its refusal. An item of
+    /// `image` the view does not hold, which a record of the device placed over the seed, keeps
+    /// the id it rendered under ([`Containers::placing`]).
     fn rekey(&mut self, record: &Draft, image: &Value) -> Result<(), StorageError> {
-        let edits = self.edits(image, self.sequence, record.client)?;
+        self.fresh()?;
+        let unplaced = self.unplacing(&self.shown(&self.view), image)?;
+        let written = unplaced.as_ref().map_or(image, |(written, _)| written);
+        let mut edits = self.edits(written, self.sequence, record.client)?;
+        if let Some((_, placed)) = unplaced {
+            let (own, unindexed) = (Who::Index(self.own_index()), self.own.is_none());
+            let swap = |edits: &mut [Edited], from: Who, to: Who| {
+                for edited in edits {
+                    for op in &mut edited.ops {
+                        crate::held::session::rename(op, &mut |who| {
+                            if who == from { to } else { who }
+                        });
+                    }
+                }
+            };
+            if unindexed {
+                swap(&mut edits, Who::OWN, own);
+            }
+            edits = self.placing(&self.view, edits, placed, image)?;
+            if unindexed {
+                swap(&mut edits, own, Who::OWN);
+            }
+        }
         let commands: usize = edits.iter().map(|edited| edited.ops.len()).sum();
         if commands > value::Limits::RECORD_COMMANDS {
             return Err(crowded());
@@ -224,9 +248,7 @@ impl Containers {
         Ok((images, self.unkeyed(&records, refused)?))
     }
 
-    /// `theirs` as one write over the seed, folded into `over`. An item `theirs` holds that the
-    /// seed does not, which another writer placed since, goes under the id it holds there, the
-    /// outside write minting none; a write that does not then show `theirs` is refused.
+    /// `theirs` as one write over the seed, folded into `over` ([`Containers::adopting`]).
     fn outside(
         &self,
         theirs: &Value,
@@ -237,36 +259,143 @@ impl Containers {
         hasher.value(theirs);
         let digest = Hex::encode(&hasher.finish());
         let writer = Writer::adopt("", (0, ""), digest.get(..32).unwrap_or(&digest));
-        let seed = self.shown(&[]);
-        let mut held = FxHashSet::default();
-        ids(
-            &fold::render(&self.kind, &seed).map_err(crate::fields::engine)?,
-            &mut held,
-        );
-        let mut placed = Vec::new();
-        let written = unplaced(theirs, &held, &mut placed);
-        let mut minted = 0;
-        let mut edits = fold::diff(
-            &self.kind,
-            &seed,
-            &written,
+        let edits = self.adopting(
+            theirs,
             (Author::device(Who::Index(0)), writer.tie()),
-            &mut minted,
-        )
-        .map_err(crate::fields::engine)?;
-        let renaming = !placed.is_empty();
-        if renaming {
-            renamed(&mut edits, placed)?;
-        }
+            &mut 0,
+        )?;
         let outside = Draft::new(0, Mutation::default(), 0, 0, edits);
         folded(self.fold_into(&[], &[], over, &[&outside], traced))?;
-        if renaming
-            && fold::render(&self.kind, &self.shown(over)).map_err(crate::fields::engine)?
-                != *theirs
+        Ok(outside)
+    }
+
+    /// docs/spec/fields/log.yaml, Unlanded: the ops that take the head to `value` as one outside
+    /// write under `author`, minted from `counter`, every item it names by an `_id` the head does
+    /// not hold placed under that id ([`Containers::placing`]).
+    pub(super) fn adopting(
+        &self,
+        value: &Value,
+        author: (Author, Tie),
+        counter: &mut i64,
+    ) -> Result<Vec<Edited>, StorageError> {
+        let seed = self.shown(&[]);
+        let Some((written, placed)) = self.unplacing(&seed, value)? else {
+            return fold::diff(&self.kind, &seed, value, author, counter)
+                .map_err(crate::fields::engine);
+        };
+        let edits = fold::diff(&self.kind, &seed, &written, author, counter)
+            .map_err(crate::fields::engine)?;
+        self.placing(&[], edits, placed, value)
+    }
+
+    /// `value` with each item `shown` does not hold by the `_id` it names written new, and each
+    /// such id by container in the order the items render; none when it names no such item.
+    fn unplacing(&self, shown: &Shown<'_>, value: &Value) -> Result<Unplaced, StorageError> {
+        let named = |item: &Value| matches!(item.get("_id"), Some(Value::String(_)));
+        if !self
+            .sequences()
+            .any(|(address, _)| items(value, address).iter().any(named))
         {
+            return Ok(None);
+        }
+        let rendered = fold::render(&self.kind, shown).map_err(crate::fields::engine)?;
+        let mut held = FxHashSet::default();
+        for (address, _) in self.sequences() {
+            for item in items(&rendered, address) {
+                if let Some(Value::String(id)) = item.get("_id") {
+                    held.insert(id.clone());
+                }
+            }
+        }
+        let unheld =
+            |item: &Value| matches!(item.get("_id"), Some(Value::String(id)) if !held.contains(id));
+        if !self
+            .sequences()
+            .any(|(address, _)| items(value, address).iter().any(unheld))
+        {
+            return Ok(None);
+        }
+        let mut written = value.clone();
+        let mut placed = Vec::new();
+        for (address, tree) in self.sequences() {
+            let mut ids = Vec::new();
+            if let Some(Value::Array(items)) = reached_mut(&mut written, address) {
+                *items = unplaced(items, tree, &held, &mut ids)?;
+            }
+            placed.push(ids);
+        }
+        Ok(Some((written, placed)))
+    }
+
+    /// docs/spec/fields/log.yaml, Unlanded: `edits`, which take `ground` over the head to what
+    /// [`Containers::unplacing`] wrote of `value`, each item they minted renamed in every op to the
+    /// id `placed` holds for the item where it renders, so they take it to `value` itself. A value
+    /// that then renders otherwise is refused as an argument's form (docs/spec/fields/kinds.yaml,
+    /// Opaque).
+    fn placing(
+        &self,
+        ground: &[Docs],
+        edits: Vec<Edited>,
+        placed: Vec<Vec<Option<String>>>,
+        value: &Value,
+    ) -> Result<Vec<Edited>, StorageError> {
+        let mut draft = Draft::new(0, Mutation::default(), 0, 0, edits);
+        let minted = self.rendered(ground, &draft)?;
+        let mut names: FxHashMap<ItemId, ItemId> = FxHashMap::default();
+        let mut taken = FxHashSet::default();
+        for ((address, _), ids) in self.sequences().zip(placed) {
+            let shown = items(&minted, address);
+            if shown.len() != ids.len() {
+                return Err(unlaid());
+            }
+            for (item, id) in shown.iter().zip(ids) {
+                let Some(id) = id else {
+                    continue;
+                };
+                let to = ItemId::decode(&id).ok_or_else(unlaid)?;
+                let from = match item.get("_id") {
+                    Some(Value::String(from)) => ItemId::decode(from).ok_or_else(unlaid)?,
+                    _ => return Err(unlaid()),
+                };
+                if !taken.insert(to) {
+                    return Err(unlaid());
+                }
+                names.insert(from, to);
+            }
+        }
+        let name = |id: &mut ItemId| {
+            if let Some(named) = names.get(id) {
+                *id = *named;
+            }
+        };
+        for edited in &mut draft.edits {
+            for op in &mut edited.ops {
+                renaming(op, &name);
+            }
+        }
+        if self.rendered(ground, &draft)? != *value {
             return Err(unlaid());
         }
-        Ok(outside)
+        Ok(draft.edits)
+    }
+
+    /// The lists and trees among the containers, by address, each whether it is a tree.
+    fn sequences(&self) -> impl Iterator<Item = (&[String], bool)> {
+        self.addresses
+            .iter()
+            .zip(&self.contents)
+            .filter_map(|(address, content)| match content {
+                Content::List => Some((address.as_slice(), false)),
+                Content::Tree => Some((address.as_slice(), true)),
+                Content::Text | Content::Marks | Content::Keyed => None,
+            })
+    }
+
+    /// What `ground` over the head renders once `draft` folds over it.
+    fn rendered(&self, ground: &[Docs], draft: &Draft) -> Result<Value, StorageError> {
+        let mut over = vec![Docs::default(); self.head.len()];
+        folded(self.fold_into(&[], ground, &mut over, &[draft], &mut Traces::default()))?;
+        fold::render(&self.kind, &self.layered(ground, &over)).map_err(crate::fields::engine)
     }
 
     /// Each record `refused` names by its place in `records`, with what the seed showed once it
@@ -493,6 +622,9 @@ pub struct Unkeyed {
     pub refusal: StorageError,
 }
 
+/// A value with the items a view does not hold written new, and their ids by container.
+type Unplaced = Option<(Value, Vec<Vec<Option<String>>>)>;
+
 /// Each record's image over the seed, by its counter, and each record the fold refused.
 type Rebased = (Vec<(i64, Value)>, Vec<Unkeyed>);
 
@@ -532,109 +664,94 @@ fn crowded() -> StorageError {
     )
 }
 
+/// docs/spec/fields/kinds.yaml, Opaque
 #[cold]
 #[optimize(size)]
 #[inline(never)]
 fn unlaid() -> StorageError {
-    StorageError::Invariant("the landed value does not lay over the seed as one write".to_owned())
+    StorageError::InvalidArgument(
+        "a value whose _ids do not lay over the field as one write".to_owned(),
+    )
 }
 
-/// Every item id `value` names.
-fn ids(value: &Value, out: &mut FxHashSet<String>) {
-    match value {
-        Value::Array(items) => {
-            for item in items {
-                ids(item, out);
-            }
-        }
-        Value::Object(fields) => {
-            for (key, field) in fields.iter() {
-                match field {
-                    Value::String(id) if key == "_id" => {
-                        out.insert(id.clone());
-                    }
-                    field => ids(field, out),
-                }
-            }
-        }
-        _ => {}
+/// The items of the list or tree at `address` of `value`, none where it holds none.
+fn items<'a>(value: &'a Value, address: &[String]) -> &'a [Value] {
+    match address.iter().try_fold(value, |at, key| at.get(key)) {
+        Some(Value::Array(items)) => items,
+        _ => &[],
     }
 }
 
-/// `value` with the id of each item `held` does not name set aside, in value order onto
-/// `placed`.
-fn unplaced(value: &Value, held: &FxHashSet<String>, placed: &mut Vec<String>) -> Value {
-    match value {
-        Value::Array(items) => Value::Array(
-            items
-                .iter()
-                .map(|item| unplaced(item, held, placed))
-                .collect(),
-        ),
-        Value::Object(fields) => {
-            let mut out = Object::with_capacity(fields.len());
-            if let Some(Value::String(id)) = fields.get("_id")
-                && !held.contains(id)
-            {
-                placed.push(id.clone());
-            }
-            for (key, field) in fields.iter() {
-                match field {
-                    Value::String(id) if key == "_id" && !held.contains(id) => {}
-                    field => {
-                        out.insert(key, unplaced(field, held, placed));
-                    }
-                }
-            }
-            Value::Object(out)
-        }
-        other => other.clone(),
-    }
+fn reached_mut<'a>(value: &'a mut Value, address: &[String]) -> Option<&'a mut Value> {
+    address.iter().try_fold(value, |at, key| match at {
+        Value::Object(fields) => fields.get_mut(key),
+        _ => None,
+    })
 }
 
-/// Each item the outside write minted takes the id `placed` holds for it, in the write's order,
-/// and every op naming it names that id.
-fn renamed(edits: &mut [Edited], placed: Vec<String>) -> Result<(), StorageError> {
-    let mut placed = placed.into_iter();
-    let mut names: FxHashMap<ItemId, ItemId> = FxHashMap::default();
-    for edited in edits.iter_mut() {
-        for op in &mut edited.ops {
-            if let Op::Put { items, .. } | Op::Nest { items, .. } = op {
-                for item in items {
-                    let id = placed
-                        .next()
-                        .as_deref()
-                        .and_then(ItemId::decode)
-                        .ok_or_else(unlaid)?;
-                    names.insert(item.id, id);
-                    item.id = id;
-                }
-            }
-        }
-    }
-    if placed.next().is_some() {
-        return Err(unlaid());
-    }
-    let name = |id: &mut ItemId| {
-        if let Some(named) = names.get(id) {
-            *id = *named;
-        }
+/// `items` written new where `held` does not hold an item's `_id`, each such id onto `placed` at
+/// its item's place, `None` beside every other: a tree's in pre-order, each node under a parent
+/// written new naming it by its place.
+fn unplaced(
+    items: &[Value],
+    tree: bool,
+    held: &FxHashSet<String>,
+    placed: &mut Vec<Option<String>>,
+) -> Result<Vec<Value>, StorageError> {
+    let order = if tree {
+        sequence::flat::preorder(items).map_err(crate::fields::engine)?
+    } else {
+        items.iter().map(|item| (item, None)).collect()
     };
-    for edited in edits.iter_mut() {
-        for op in &mut edited.ops {
-            renaming(op, &name);
+    let kept = |node: &Value| match node.get("_id") {
+        Some(Value::String(id)) if held.contains(id) => Some(Value::String(id.clone())),
+        _ => None,
+    };
+    let mut out = Vec::with_capacity(order.len());
+    for (item, parent) in &order {
+        let Value::Object(fields) = item else {
+            placed.push(None);
+            out.push((*item).clone());
+            continue;
+        };
+        let mut fields = fields.clone();
+        let id = match fields.get("_id") {
+            Some(Value::String(id)) if !held.contains(id) => Some(id.clone()),
+            _ => None,
+        };
+        if id.is_some() {
+            fields.remove("_id");
         }
+        if let Some(parent) = parent {
+            let place = u32::try_from(*parent).map_err(|_| unlaid())?;
+            let named = order.get(*parent).and_then(|(node, _)| kept(node));
+            fields.insert(
+                "parent",
+                named.unwrap_or_else(|| Value::Float64(f64::from(place))),
+            );
+        }
+        placed.push(id);
+        out.push(Value::Object(fields));
     }
-    Ok(())
+    Ok(out)
 }
 
 fn renaming(op: &mut Op, name: &dyn Fn(&mut ItemId)) {
     match op {
+        Op::Put { items, .. } => {
+            for item in items {
+                name(&mut item.id);
+            }
+        }
+        Op::Nest { parent, items, .. } => {
+            if let Some(parent) = parent {
+                name(parent);
+            }
+            for item in items {
+                name(&mut item.id);
+            }
+        }
         Op::Drop { id } | Op::Move { id, .. } | Op::Set { id, .. } => name(id),
-        Op::Nest {
-            parent: Some(parent),
-            ..
-        } => name(parent),
         Op::Hang { id, parent, .. } => {
             name(id);
             if let Some(parent) = parent {
@@ -642,6 +759,6 @@ fn renaming(op: &mut Op, name: &dyn Fn(&mut ItemId)) {
             }
         }
         Op::Ahead(inner) => renaming(inner, name),
-        _ => {}
+        Op::Insert { .. } | Op::Delete { .. } | Op::Mark { .. } | Op::Keyed { .. } => {}
     }
 }

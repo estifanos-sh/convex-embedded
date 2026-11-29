@@ -76,6 +76,16 @@ impl Session<'_> {
             .read(|txn| txn.atomic(|| txn.session_current(version, current)))
     }
 
+    /// docs/spec/sync/peers.yaml, Stamp: the deployment refused, in its query set at `version`,
+    /// the chunk read of each held field `refused` names.
+    pub fn refused(
+        &self,
+        version: u64,
+        refused: &mut dyn Iterator<Item = &str>,
+    ) -> Result<(), StorageError> {
+        self.store.read(|txn| txn.session_refused(version, refused))
+    }
+
     /// docs/spec/fields/conflicts.yaml, Front: a push answer that settled a record of this store
     /// committed at `ts`.
     pub fn registered(&self, ts: u64) -> Result<(), StorageError> {

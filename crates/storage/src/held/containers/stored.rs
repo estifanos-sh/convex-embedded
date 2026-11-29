@@ -8,7 +8,7 @@ use crate::held::record::{Dot, Mutation};
 use crate::held::view::lost;
 use rustc_hash::{FxHashMap, FxHashSet};
 use sequence::chunk::codec::Chunk;
-use sequence::chunk::fold::{self, Content};
+use sequence::chunk::fold::Content;
 use sequence::chunk::key::{Author, Inc, Who};
 use sequence::chunk::keyed::Slots;
 use sequence::chunk::values::{Valued, Values};
@@ -24,8 +24,9 @@ impl Containers {
     /// `value` then adopted into them as an outside write, as the deployment's first state adopts
     /// it (build5.md §2.2), under the outside writer's author at the dictionary's first index and
     /// the tie of the writer the deployment adopts it as (`Authors.adopt` of the first version and
-    /// the value's digest). A value its kind does not take leaves them empty and the field raw
-    /// (docs/spec/fields/log.yaml, Raw).
+    /// the value's digest). An item the value names by an `_id`, which the log placed, keeps it
+    /// ([`Containers::adopting`]). A value its kind does not take leaves them empty and the field
+    /// raw (docs/spec/fields/log.yaml, Raw).
     pub fn seed(kind: Kind, value: &Value, field: &str) -> Result<Self, StorageError> {
         let mut next = 0;
         let mut seeded = Self::first(kind, &mut next)?;
@@ -34,19 +35,17 @@ impl Containers {
         hasher.value(value);
         let digest = Hex::encode(&hasher.finish());
         let adopter = Writer::adopt(field, (0, ""), digest.get(..32).unwrap_or(&digest));
-        let edits = match fold::diff(
-            &seeded.kind,
-            &seeded.shown(&[]),
+        let edits = match seeded.adopting(
             value,
             (Author::device(Who::Index(0)), adopter.tie()),
             &mut counter,
         ) {
             Ok(edits) => edits,
-            Err(sequence::Error::Invalid(_)) => {
+            Err(StorageError::InvalidArgument(_)) => {
                 seeded.raw_as(Some(value.clone()));
                 Vec::new()
             }
-            Err(error) => return Err(crate::fields::engine(error)),
+            Err(error) => return Err(error),
         };
         if !edits.is_empty() {
             seeded.headed(
