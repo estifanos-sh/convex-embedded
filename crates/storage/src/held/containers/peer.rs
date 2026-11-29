@@ -126,6 +126,7 @@ impl Containers {
             .get(&counter)
             .is_some_and(|record| self.framing(record).is_some() && self.floored(record))
         {
+            self.unkeep();
             self.folds.items.tighten.insert(dot);
             self.fresh()?;
         }

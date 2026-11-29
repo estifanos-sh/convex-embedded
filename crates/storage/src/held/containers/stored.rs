@@ -254,6 +254,9 @@ impl Containers {
     /// `client`'s port closed: it names no version any more.
     pub fn leave(&mut self, client: u32) {
         self.acks.remove(&client);
+        if self.kept.as_ref().is_some_and(|kept| kept.client == client) {
+            self.kept = None;
+        }
         self.collect();
     }
 
