@@ -49,7 +49,7 @@ export class Own {
       const first = row.ts === field.control.cursor.ts && row.seq === field.control.cursor.seq + 1;
       for (const record of Records.decode(row.records, row.writer).records) {
         if (first && through !== undefined && record.counter <= through) continue;
-        const ops = [...record.ops, ...(record.correction ?? [])];
+        const ops = Records.folded(record);
         await field.need(ops, own);
         await field.apply(ops, own, await field.judge(ops, own));
       }

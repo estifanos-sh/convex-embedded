@@ -78,6 +78,9 @@ interface Kept {
   effect: readonly Intent[];
   /** The deployment's correction, which its device applies after its ops. */
   correction?: Edited[];
+  /** Its handler kept what it read: answered `replaced` with no correction, its device takes it
+   * out of its view (docs/spec/fields/log.yaml, Prepared). */
+  retracted?: true;
   /** The control version and row entry its view keyed against ({@link Pair}). */
   pair: Pair;
   /** The version whose commit logged it. */
@@ -128,7 +131,12 @@ export interface Failure {
 /** A record's answer in a call: refused with a code, or logged with what it did. */
 type Outcome =
   | { readonly record: Kept; readonly code: string }
-  | { readonly record: Kept; readonly effect: readonly Intent[]; readonly correction?: Edited[] };
+  | {
+      readonly record: Kept;
+      readonly effect: readonly Intent[];
+      readonly correction?: Edited[];
+      readonly retracted?: true;
+    };
 
 export interface Ran {
   readonly failure?: Failure;
@@ -454,6 +462,7 @@ export class System {
   /** A record of its device's applied to `opened` as its device holds it: its ops, then the
    * correction its call answered. */
   static async #land(opened: Field, held: Kept, own: number): Promise<void> {
+    if (held.retracted === true) return;
     for (const ops of [held.ops, held.correction ?? []])
       if (ops.length > 0) await opened.apply(ops, own, await opened.judge(ops, own));
   }
@@ -560,6 +569,7 @@ export class System {
       record.logged = this.#store.now;
       record.effect = outcome.effect;
       if (outcome.correction !== undefined) record.correction = outcome.correction;
+      if (outcome.retracted === true) record.retracted = true;
       const effect = outcome.effect;
       this.#change((model) => {
         for (const intent of effect) model.apply(intent);
@@ -572,9 +582,11 @@ export class System {
         .map((outcome) =>
           "code" in outcome
             ? outcome.code
-            : outcome.correction === undefined
-              ? "applied"
-              : `replaced (${outcome.record.handler.kind})`,
+            : "retracted" in outcome
+              ? `retracted (${outcome.record.handler.kind})`
+              : outcome.correction === undefined
+                ? "applied"
+                : `replaced (${outcome.record.handler.kind})`,
         )
         .join(", ")}`,
     );
@@ -684,7 +696,13 @@ export class System {
         answer?.verdict === "replaced" && answer.correction !== undefined
           ? Addressed.decode(new Uint8Array(answer.correction), tie)
           : undefined;
-      outcomes.push({ record, effect, ...(correction === undefined ? {} : { correction }) });
+      const retracted = answer?.verdict === "replaced" && answer.correction === undefined;
+      outcomes.push({
+        record,
+        effect,
+        ...(correction === undefined ? {} : { correction }),
+        ...(retracted ? { retracted: true as const } : {}),
+      });
     }
     const receipts: Receipts = Reflect.construct(Receipts, [ctx.db, device.writer]);
     for (const { record } of outcomes)

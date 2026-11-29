@@ -1192,11 +1192,13 @@ fn each<T>(
 }
 
 /// One held field's verdict, at its field's place in the record's held fields:
-/// `{ verdict, correction?, code? }`.
+/// `{ verdict, correction?, code? }`; `replaced` with no correction is a record retracted
+/// (docs/spec/fields/log.yaml, Prepared).
 fn held_verdict(value: Value) -> RemoteResult<crate::held::Verdict> {
     let mut entry = Fields::exact(value, "held verdict", &["verdict", "correction", "code"])?;
     Ok(match entry.string("verdict")?.as_str() {
         "applied" => crate::held::Verdict::Applied,
+        "replaced" if entry.peek("correction").is_none() => crate::held::Verdict::Retracted,
         "replaced" => {
             let bytes = entry.bytes("correction")?;
             // Checked, not kept: the chunks the answer carries hold the correction, and the tie a

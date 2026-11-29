@@ -1294,8 +1294,14 @@ Prepared:
     `render(S + ops)` only as the declared argument it rewrites. The replay judges what the handler
     left by `render(S + ops)`'s digest, answering the value only where the handler wrote one apart
     from it, and that it kept what it read where it wrote none and `render(S + ops)` is not
-    `render(S)`, the push then judging by the `render(S)` it holds.
-  from: [Behind, fields/merge.Turn, principles.Cost]
+    `render(S)`. A record whose handler kept what it read writes nothing to the field, as Convex
+    writes nothing to a field its handler leaves: it is logged as sent with its ops retracted, which
+    no fold applies and no fold flips, so its effect is the identity, no other writer's write is
+    reverted, and a later record that names what it minted applies with that part no work
+    (fields/conflicts.yaml, Retracted); `S` stands as the record found it for the call's later
+    records, and its answer is `replaced` with no correction, on which its device takes the record
+    out of its view (`lean/Embedded/Kept.lean`).
+  from: [Behind, fields/merge.Turn, fields/conflicts.Retracted, principles.Convex, principles.Cost]
 
 Applied:
   rule: >-

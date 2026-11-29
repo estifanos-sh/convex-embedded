@@ -61,7 +61,7 @@ export class Check {
       await field.all();
       for (const row of await recorded.own(asked.field, asked.writer))
         for (const record of Records.decode(row.records, row.writer).records)
-          await field.need([...record.ops, ...(record.correction ?? [])], own);
+          await field.need(Records.folded(record), own);
       for (const bytes of asked.ops) {
         const ops = Addressed.decode(new Uint8Array(bytes), tie);
         if (!(await field.knows(ops, own))) return { ...recorded.snap, behind: true };

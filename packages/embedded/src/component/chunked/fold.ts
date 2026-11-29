@@ -4,7 +4,8 @@
  * own so a device's seed of it is the state its records fold over ({@link Born}), then applies its
  * slice's records in cursor and counter order, each judged alone; a record that cannot apply on its own
  * cause is flipped, its ops and its correction removed together, and the rest stand at their keys
- * ("a flip is a later write of the field"). It deletes each wholly folded row, a document its
+ * ("a flip is a later write of the field"). A retracted record applies nothing and never flips
+ * ({@link Prepared}). It deletes each wholly folded row, a document its
  * slice's range read holds in the transaction's cache, and inserts one marker a row that flipped a
  * device's record, so an applied record is always in an unfolded row past the cursor, the head, or
  * a marker. Its slice's writers' dictionary entries are read together, one batch of reads (wfold.md
@@ -17,7 +18,6 @@ import { ConvexError, type Value } from "convex/values";
 import { EmbeddedInvariantError } from "../../lib/error";
 import { LIMITS } from "../../lib/limits";
 import { Writer as Bytes } from "../../lib/writer";
-import type { Edited } from "../../sequence/chunk/fold";
 import type { Op } from "../../sequence/chunk/op";
 import { CHAIN, PRINCIPAL, Rank } from "../../sequence/chunk/rank";
 import type { Kind } from "../../sequence/schema";
@@ -31,6 +31,7 @@ import { type Cursor, UNFOLDED, type Version, sameVersion, digest } from "./vers
 import type {
   Collected,
   Holding,
+  Prepared,
   Isolated,
   Parted,
   Raw,
@@ -271,7 +272,9 @@ export class Folding {
         if (applied >= Math.max(limit, 1)) break;
         applied += 1;
         last = record.counter;
-        const ops: Edited[] = [...record.ops, ...(record.correction ?? [])];
+        changed = true;
+        if (record.retracted === true) continue;
+        const ops = Records.folded(record);
         let flip: Flip | undefined;
         if (refused !== undefined) flip = refused;
         else if (narrowed === 0) flip = "bound";
@@ -289,7 +292,6 @@ export class Folding {
           }
         }
         if (flip !== undefined) flipped.push({ counter: record.counter, code: FLIPS[flip] });
-        changed = true;
       }
       await this.#mark(row, flipped);
       const whole = last === undefined || last >= decoded.last;
@@ -361,7 +363,8 @@ export class Folding {
     const records = Records.decode(row.records, row.writer).records;
     const own = await this.#index(field, row.writer, given);
     for (const record of records) {
-      const ops: Edited[] = [...record.ops, ...(record.correction ?? [])];
+      if (record.retracted === true) continue;
+      const ops = Records.folded(record);
       await field.need(ops, own);
       const judged = await field.judge(ops, own);
       if (judged.held) throw new ConvexError({ code: FLIPS.held });
@@ -426,7 +429,7 @@ export class Folding {
    * the log past the snapshot, so a row a concurrent push commits there conflicts this one. */
   static #commutes(this: void, kind: Kind, row: Doc<"chunkRows">): boolean {
     return Records.decode(row.records, row.writer).records.every((record) =>
-      [...record.ops, ...(record.correction ?? [])].every((edited) =>
+      Records.folded(record).every((edited) =>
         edited.ops.every((op) => Folding.#commuting(kind, op)),
       ),
     );

@@ -99,7 +99,7 @@ export class Hosting {
       if (row.seq >= seen) continue;
       rows += 1;
       for (const record of Records.decode(row.records, row.writer).records) {
-        const ops = [...record.ops, ...(record.correction ?? [])];
+        const ops = Records.folded(record);
         await opened.need(ops, own);
         await opened.apply(ops, own, await opened.judge(ops, own));
       }

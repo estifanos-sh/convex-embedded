@@ -3,8 +3,9 @@
  * snapshot as the field's first record names it, and moved by each record of the call in turn. A
  * record is prepared before its handler runs (its reads answer `render(S)`, its declared argument
  * is `render(S + edit)`, its ops admitted), judged once it ran (applied when it wrote
- * `render(S + ops)`, replaced by the deployment's correction otherwise), and the call's rows are
- * logged once at its end, one row a field, each with the wake of its settle.
+ * `render(S + ops)`, retracted when it kept what it read, replaced by the deployment's correction
+ * otherwise), and the call's rows are logged once at its end, one row a field, each with the wake
+ * of its settle.
  */
 import { ConvexError, type Value } from "convex/values";
 import type { GenericDataModel, GenericMutationCtx } from "convex/server";
@@ -93,8 +94,6 @@ interface Held {
     readonly counter: number;
     readonly ops: readonly Edited[];
     readonly prepared: Prepared;
-    /** `render(S)` as `prepared` read it, which a judge takes where the handler kept it. */
-    readonly read: Value;
   }[];
   /** The last of `pending` that did not run: `S` holds their ops, and the call prepares each again
    * from what it was prepared while the records before it are the call's records before it. */
@@ -262,9 +261,7 @@ export class Heads {
     );
     head.carry(holding.head.counter);
     const again = [
-      ...holding.logged
-        .slice(base?.logged ?? 0)
-        .map((logged) => [...logged.ops, ...(logged.correction ?? [])]),
+      ...holding.logged.slice(base?.logged ?? 0).map((logged) => Records.folded(logged)),
       ...kept.map((pending) => pending.ops),
     ];
     for (const ops of again) {
@@ -400,7 +397,7 @@ export class Heads {
         digest: digest(expected),
         ...(Values.equal(read, expected) ? {} : { moved: true as const }),
       };
-      pending.push([holding, { counter: held.counter, ops: edits, prepared: values, read }]);
+      pending.push([holding, { counter: held.counter, ops: edits, prepared: values }]);
       out.push(values);
     }
     const ready = this.#step(record, { kind: "ready" });
@@ -533,7 +530,9 @@ export class Heads {
   }
 
   /** The record ran and left `written` of each held field it names where that is not the record's
-   * `expected`: applied, or replaced and the call goes on ({@link Turn}). A correction whose chunks no snapshot at `S`'s control version answered
+   * `expected`: applied; retracted where it kept what it read, `S` standing as the record found it
+   * and its answer `replaced` with no correction ({@link Carried}); or replaced and the call goes on
+   * ({@link Turn}). A correction whose chunks no snapshot at `S`'s control version answered
    * rolls the call back whole, for the device to send it again reading every chunk. Answers the
    * verdicts up to the last one not applied ({@link Verdicts}), which the call's log keeps on the
    * record's receipt. */
@@ -575,6 +574,11 @@ export class Heads {
                 holding.logged.push({ counter: held.counter, ops, ...stamped });
                 answers.push({ verdict: "applied" });
                 break;
+              case "retracted":
+                holding.logged.push({ counter: held.counter, ops, retracted: true, ...stamped });
+                await this.#rebuild(holding);
+                answers.push({ verdict: "replaced" });
+                break;
               case "replaced":
                 if (minted === undefined)
                   throw hostedError("EMBEDDED_INVARIANT", "a held record replaced uncorrected");
@@ -598,9 +602,10 @@ export class Heads {
                 );
             }
             holding.shown = undefined;
-            minted = await holding.head.correct(
-              effect.wrote === "kept" ? prepared.read : left?.written,
-            );
+            const next = left?.written;
+            if (next === undefined)
+              throw hostedError("EMBEDDED_INVARIANT", "a held record corrected unwritten");
+            minted = await holding.head.correct(next);
             effects.push(...this.#step(record, { kind: "corrected" }).effects);
             break;
           }

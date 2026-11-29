@@ -38,7 +38,9 @@ export type Cause =
   | { readonly kind: "commands" | "unheld" | "restored" }
   | { readonly kind: "admit"; readonly check: Check; readonly view: View };
 
-export type Verdict = "applied" | "replaced";
+/** A held field judged: applied as authored, its ops retracted where its handler kept what it read
+ * ({@link Prepared}), or replaced by a correction. */
+export type Verdict = "applied" | "retracted" | "replaced";
 
 export type Event =
   | { readonly kind: "prepare"; readonly prep: Prep }
@@ -55,7 +57,7 @@ export type Effect =
   | { readonly kind: "behind" | "pend" | "ready" | "reuse" }
   | { readonly kind: "refuse" | "reject"; readonly code: string; readonly cause: Cause }
   | { readonly kind: "log"; readonly verdict: Verdict }
-  | { readonly kind: "correct"; readonly wrote: Exclude<Wrote, "none"> }
+  | { readonly kind: "correct" }
   | { readonly kind: "answer"; readonly verdicts: readonly Verdict[] };
 
 /** A step: the state it leads to and its effects, in order. */
@@ -104,7 +106,9 @@ export class Admit {
 
   /** {@link Verdicts}: `verdicts` up to the last that is not applied. */
   static trim(this: void, verdicts: readonly Verdict[]): readonly Verdict[] {
-    return verdicts.slice(0, verdicts.lastIndexOf("replaced") + 1);
+    let end = verdicts.length;
+    while (end > 0 && verdicts[end - 1] === "applied") end -= 1;
+    return verdicts.slice(0, end);
   }
 
   step(event: Event): Stepped {
@@ -229,7 +233,8 @@ export class Admit {
     return Admit.#to({ kind: "refused", code, cause }, { kind: "refuse", code, cause });
   }
 
-  /** {@link Turn}: a field left as `render(S + ops)` applies; any other value is corrected. */
+  /** {@link Turn}: a field left as `render(S + ops)` applies, one its handler kept is retracted
+   * ({@link Prepared}), and any other value is corrected. */
   static #wrote(this: void, verdicts: readonly Verdict[], wrote: Wrote): Stepped {
     switch (wrote) {
       case "none":
@@ -238,8 +243,12 @@ export class Admit {
           { kind: "log", verdict: "applied" },
         );
       case "kept":
+        return Admit.#to(
+          { kind: "judging", verdicts: [...verdicts, "retracted"] },
+          { kind: "log", verdict: "retracted" },
+        );
       case "other":
-        return Admit.#to({ kind: "correcting", verdicts }, { kind: "correct", wrote });
+        return Admit.#to({ kind: "correcting", verdicts }, { kind: "correct" });
       default:
         return Admit.#never(wrote);
     }

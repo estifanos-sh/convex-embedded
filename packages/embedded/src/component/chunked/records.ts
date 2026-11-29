@@ -2,7 +2,8 @@
  * A log row's records: one document a call a field, its records in counter order.
  *
  * ```text
- * records = uv(n) (zig(counter) lp(ops) opt(lp(correction)) opt(u64(stamp) raw(chain 8)))*
+ * records = uv(n) (zig(counter) lp(ops) effect opt(u64(stamp) raw(chain 8)))*
+ * effect  = 0 | 1 lp(correction) | 2   -- applied as sent, corrected, retracted
  * ```
  *
  * `stamp` is the Lamport stamp of the frame a session sent the record in, none for a record no
@@ -13,7 +14,8 @@
  * logged as two entries under its own counter, its ops as sent and then the deployment's
  * correction minted under `Author { writer: pusher, minter: Deployment }`, so a flip removes both
  * (build5.md §4.1, wmint2.md C10). Both spell the row's writer's places under its tie, which the
- * row's `writer` names.
+ * row's `writer` names. A record whose handler kept what it read is logged as sent and retracted:
+ * no fold applies its ops ({@link Prepared}).
  */
 import { Reader } from "../../lib/reader";
 import { Writer as Bytes } from "../../lib/writer";
@@ -23,6 +25,7 @@ import { Hex } from "../../lib/digest";
 import { EmbeddedInvariantError } from "../../lib/error";
 import { Tie } from "../../sequence/chunk/tie";
 import type { Framed } from "../../../../../docs/spec/fields/conflicts.yaml";
+import type { Prepared } from "../../../../../docs/spec/fields/log.yaml";
 import type { Chain } from "../../../../../docs/spec/sync/peers.yaml";
 import { CHAIN } from "../../sequence/chunk/rank";
 
@@ -34,10 +37,16 @@ export const writerTie = (writer: string): Tie => {
   return Tie.decode(bytes, 1);
 };
 
+const SENT = 0;
+const CORRECTED = 1;
+const RETRACTED = 2;
+
 export interface Logged {
   readonly counter: number;
   readonly ops: readonly Edited[];
   readonly correction?: readonly Edited[];
+  /** Its handler kept what it read: the fold takes none of its ops ({@link Prepared}). */
+  readonly retracted?: true;
   readonly stamp?: number;
   readonly chain?: Uint8Array;
 }
@@ -53,6 +62,11 @@ export class Records {
     return this.records[this.records.length - 1]?.counter ?? 0;
   }
 
+  /** The ops `record` folds: its own then its correction, none where it is retracted. */
+  static folded(this: void, record: Logged): readonly Edited[] {
+    return record.retracted === true ? [] : [...record.ops, ...(record.correction ?? [])];
+  }
+
   /** Its bytes as writer `writer` (hex) logs them. */
   encode(writer: string): Uint8Array {
     const own = writerTie(writer);
@@ -61,8 +75,12 @@ export class Records {
     for (const record of this.records) {
       out.i64(record.counter);
       out.bytes(Addressed.encode(record.ops, own));
-      out.bool(record.correction !== undefined);
-      if (record.correction !== undefined) out.bytes(Addressed.encode(record.correction, own));
+      if (record.retracted === true) out.u32(RETRACTED);
+      else if (record.correction === undefined) out.u32(SENT);
+      else {
+        out.u32(CORRECTED);
+        out.bytes(Addressed.encode(record.correction, own));
+      }
       out.bool(record.stamp !== undefined);
       if (record.stamp !== undefined) {
         out.count(record.stamp);
@@ -84,13 +102,15 @@ export class Records {
       if (counter <= before) reader.refuse("records in counter order");
       before = counter;
       const ops = Addressed.decode(reader.bytes(), own);
-      const correction = reader.bool() ? Addressed.decode(reader.bytes(), own) : undefined;
+      const effect = reader.tag(3);
+      const correction = effect === CORRECTED ? Addressed.decode(reader.bytes(), own) : undefined;
       const stamp = reader.bool() ? Records.#stamp(reader) : undefined;
       const chain = stamp === undefined ? undefined : reader.take(CHAIN).slice();
       records.push({
         counter,
         ops,
         ...(correction === undefined ? {} : { correction }),
+        ...(effect === RETRACTED ? { retracted: true as const } : {}),
         ...(stamp === undefined || chain === undefined ? {} : { stamp, chain }),
       });
     }
