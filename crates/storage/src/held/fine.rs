@@ -60,11 +60,96 @@ fn item_id((who, counter): ItemKey) -> ItemId {
     }
 }
 
-#[derive(Default)]
-struct Named {
-    puts: Readers,
-    sums: Readers,
-    reads: Readers,
+/// A name a pending record touched, as the ordered set keys it: its number, given once while
+/// any record touches it, and the touch.
+type NameKey = (u64, u8);
+
+const fn touched(touch: Touch) -> u8 {
+    match touch {
+        Touch::Put => 0,
+        Touch::Sum => 1,
+        Touch::Read => 2,
+    }
+}
+
+/// The names at one place: each one's number and the entries filed under it.
+type Numbers = FxHashMap<Arc<[u8]>, (u64, usize)>;
+
+/// Names by where they stand, each held once and numbered while an ordered set files any entry
+/// under it: a name's entries are one range of that set, keyed by a number rather than the name,
+/// and the count of them lets the name go with its last.
+pub(super) struct Numbered<K> {
+    names: FxHashMap<K, Numbers>,
+    given: u64,
+}
+
+impl<K> Default for Numbered<K> {
+    fn default() -> Self {
+        Self {
+            names: FxHashMap::default(),
+            given: 0,
+        }
+    }
+}
+
+impl<K: Copy + Eq + std::hash::Hash> Numbered<K> {
+    pub(super) fn clear(&mut self) {
+        self.names.clear();
+    }
+
+    /// `name`'s number at `at`, given now when it has none.
+    pub(super) fn number(&mut self, at: K, name: &Arc<[u8]>) -> u64 {
+        let names = self.names.entry(at).or_default();
+        if let Some((number, _)) = names.get(&**name) {
+            return *number;
+        }
+        self.given += 1;
+        names.insert(Arc::clone(name), (self.given, 0));
+        self.given
+    }
+
+    /// The number of `name` at `at`, if anything is filed under it.
+    pub(super) fn find(&self, at: K, name: &[u8]) -> Option<u64> {
+        self.names
+            .get(&at)
+            .and_then(|names| names.get(name))
+            .map(|(number, _)| *number)
+    }
+
+    /// `name` as it is held at `at`, if it is.
+    pub(super) fn held(&self, at: K, name: &[u8]) -> Option<&Arc<[u8]>> {
+        self.names
+            .get(&at)
+            .and_then(|names| names.get_key_value(name))
+            .map(|(held, _)| held)
+    }
+
+    /// One more entry filed under `name` at `at`.
+    pub(super) fn filed(&mut self, at: K, name: &[u8]) {
+        if let Some((_, filed)) = self
+            .names
+            .get_mut(&at)
+            .and_then(|names| names.get_mut(name))
+        {
+            *filed += 1;
+        }
+    }
+
+    /// One entry under `name` at `at` gone: the name with its last.
+    pub(super) fn unfiled(&mut self, at: K, name: &[u8]) {
+        let Some(names) = self.names.get_mut(&at) else {
+            return;
+        };
+        if let Some((_, filed)) = names.get_mut(name) {
+            *filed = filed.saturating_sub(1);
+            if *filed == 0 {
+                names.remove(name);
+            }
+        }
+        if names.is_empty() {
+            self.names.remove(&at);
+        }
+    }
 }
 
 /// How the pending records stand on one name, which decides what a head change to it does to the
@@ -105,7 +190,12 @@ impl Reading {
 
 #[derive(Default)]
 pub(super) struct Fine {
-    names: FxHashMap<usize, FxHashMap<Arc<[u8]>, Named>>,
+    /// Each touched name by container.
+    names: Numbered<usize>,
+    /// The records that touched each name, by how: one ordered set of `(name, touch, rank,
+    /// record)`, so a name's readers of one touch are one range of it and a reader costs one
+    /// entry, not a set of its own.
+    touches: BTreeSet<(NameKey, Rank, Dot)>,
     /// The records that stripped a prefix, by container.
     scans: FxHashMap<usize, Readers>,
     /// The records that wrote an item's entry: one ordered set of `(container, item, rank,
@@ -119,6 +209,7 @@ pub(super) struct Fine {
 impl Fine {
     pub(super) fn clear(&mut self) {
         self.names.clear();
+        self.touches.clear();
         self.scans.clear();
         self.items.clear();
         self.all.clear();
@@ -126,14 +217,8 @@ impl Fine {
 
     /// `name` of container `at` as this index keeps it, shared with every record that touched it
     /// before, kept once.
-    pub(super) fn shared(&mut self, at: usize, name: &Arc<[u8]>) -> Arc<[u8]> {
-        let names = self.names.entry(at).or_default();
-        if let Some((held, _)) = names.get_key_value(&**name) {
-            Arc::clone(held)
-        } else {
-            names.insert(Arc::clone(name), Named::default());
-            Arc::clone(name)
-        }
+    pub(super) fn shared(&self, at: usize, name: &Arc<[u8]>) -> Arc<[u8]> {
+        Arc::clone(self.names.held(at, name).unwrap_or(name))
     }
 
     /// Every item `id` renames put as the item it renames (docs/spec/sync/peers.yaml, Indexed);
@@ -161,17 +246,10 @@ impl Fine {
     pub(super) fn file(&mut self, rank: Rank, dot: Dot, at: usize, doc: &Reading) {
         match doc {
             Reading::Name(name, touch) => {
-                let named = self
-                    .names
-                    .entry(at)
-                    .or_default()
-                    .entry(Arc::clone(name))
-                    .or_default();
-                match touch {
-                    Touch::Put => named.puts.insert((rank, dot)),
-                    Touch::Sum => named.sums.insert((rank, dot)),
-                    Touch::Read => named.reads.insert((rank, dot)),
-                };
+                let number = self.names.number(at, name);
+                if self.touches.insert(((number, touched(*touch)), rank, dot)) {
+                    self.names.filed(at, name);
+                }
             }
             Reading::Scan => {
                 self.scans.entry(at).or_default().insert((rank, dot));
@@ -187,21 +265,10 @@ impl Fine {
     pub(super) fn unfile(&mut self, rank: Rank, dot: Dot, at: usize, doc: &Reading) {
         match doc {
             Reading::Name(name, touch) => {
-                if let Some(names) = self.names.get_mut(&at) {
-                    if let Some(named) = names.get_mut(&**name) {
-                        match touch {
-                            Touch::Put => named.puts.remove(&(rank, dot)),
-                            Touch::Sum => named.sums.remove(&(rank, dot)),
-                            Touch::Read => named.reads.remove(&(rank, dot)),
-                        };
-                        if named.puts.is_empty() && named.sums.is_empty() && named.reads.is_empty()
-                        {
-                            names.remove(&**name);
-                        }
-                    }
-                    if names.is_empty() {
-                        self.names.remove(&at);
-                    }
+                if let Some(number) = self.names.find(at, name)
+                    && self.touches.remove(&((number, touched(*touch)), rank, dot))
+                {
+                    self.names.unfiled(at, name);
                 }
             }
             Reading::Scan => {
@@ -252,8 +319,31 @@ impl Fine {
             .is_some_and(|(_, _, held, _)| *held < rank)
     }
 
-    fn named(&self, at: usize, name: &[u8]) -> Option<&Named> {
-        self.names.get(&at).and_then(|names| names.get(name))
+    fn named(&self, at: usize, name: &[u8]) -> Option<u64> {
+        self.names.find(at, name)
+    }
+
+    /// The records that touched name `number` as `touch`, least rank first.
+    fn touching(
+        &self,
+        number: u64,
+        touch: Touch,
+    ) -> std::collections::btree_set::Range<'_, (NameKey, Rank, Dot)> {
+        let key = (number, touched(touch));
+        self.touches
+            .range((key, FIRST_RANK, FIRST_DOT)..=(key, LAST_RANK, LAST_DOT))
+    }
+
+    fn first(&self, number: u64, touch: Touch) -> Option<Rank> {
+        self.touching(number, touch)
+            .next()
+            .map(|(_, rank, _)| *rank)
+    }
+
+    fn last(&self, number: u64, touch: Touch) -> Option<(Rank, Dot)> {
+        self.touching(number, touch)
+            .next_back()
+            .map(|(_, rank, dot)| (*rank, *dot))
     }
 
     /// Whether a pending record read `name` in container `at`, or stripped a prefix there.
@@ -270,15 +360,15 @@ impl Fine {
     /// below it never shows.
     pub(super) fn shadowed(&self, at: usize, name: &[u8], rank: Rank) -> bool {
         self.named(at, name)
-            .and_then(|named| named.puts.last())
-            .is_some_and(|(held, _)| *held > rank)
+            .and_then(|named| self.last(named, Touch::Put))
+            .is_some_and(|(held, _)| held > rank)
     }
 
     /// The pending record ranked last of those whose fold overwrote `name` in container `at`.
     pub(super) fn last_put(&self, at: usize, name: &[u8]) -> Option<Dot> {
         self.named(at, name)
-            .and_then(|named| named.puts.last())
-            .map(|(_, dot)| *dot)
+            .and_then(|named| self.last(named, Touch::Put))
+            .map(|(_, dot)| dot)
     }
 
     /// How the pending records stand on `name` in container `at`.
@@ -287,9 +377,9 @@ impl Fine {
             return Standing::Free;
         };
         match (
-            named.puts.is_empty(),
-            named.sums.is_empty(),
-            named.reads.is_empty(),
+            self.first(named, Touch::Put).is_none(),
+            self.first(named, Touch::Sum).is_none(),
+            self.first(named, Touch::Read).is_none(),
         ) {
             (false, _, _) => Standing::Put,
             (true, false, true) => Standing::Sums,
@@ -302,9 +392,9 @@ impl Fine {
     /// Whether every pending record that read `name` in container `at` only added to it.
     pub(super) fn sums(&self, at: usize, name: &[u8]) -> bool {
         self.scans.get(&at).is_none_or(Readers::is_empty)
-            && self
-                .named(at, name)
-                .is_none_or(|named| named.puts.is_empty() && named.reads.is_empty())
+            && self.named(at, name).is_none_or(|named| {
+                self.first(named, Touch::Put).is_none() && self.first(named, Touch::Read).is_none()
+            })
     }
 
     /// Whether a pending record below `rank` read what a record landed at `rank` touched in a
@@ -330,8 +420,8 @@ impl Fine {
         };
         let named = self.named(at, name);
         if named
-            .and_then(|named| named.puts.last())
-            .is_some_and(|(held, _)| *held > rank)
+            .and_then(|named| self.last(named, Touch::Put))
+            .is_some_and(|(held, _)| held > rank)
         {
             return false;
         }
@@ -341,10 +431,11 @@ impl Fine {
         let Some(named) = named else {
             return false;
         };
+        let under = |touch| self.first(named, touch).is_some_and(|held| held < rank);
         match touch {
-            Touch::Sum => below(Some(&named.puts)) || below(Some(&named.reads)),
+            Touch::Sum => under(Touch::Put) || under(Touch::Read),
             Touch::Put | Touch::Read => {
-                below(Some(&named.puts)) || below(Some(&named.sums)) || below(Some(&named.reads))
+                under(Touch::Put) || under(Touch::Sum) || under(Touch::Read)
             }
         }
     }

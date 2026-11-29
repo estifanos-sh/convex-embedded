@@ -127,7 +127,7 @@ pub fn diff(
         stretch: Vec::new(),
         lis: Lis::default(),
     };
-    let arrays = arrays(&order, &dirty(&order, &view));
+    let arrays = arrays(&order, &dirty(&order, &view))?;
     for array in arrays.chunk_by(|a, b| a.0 == b.0) {
         placing.array(array)?;
     }
@@ -222,7 +222,7 @@ fn dirty(order: &Order<'_>, view: &Viewed<'_>) -> Vec<usize> {
 /// The nodes of the sibling arrays `dirty` names, each beside its array's slot: grouped by slot in
 /// the order of `dirty`, each array in the write's order. One walk of the write gathers them, so
 /// an array is read once however deep its parent stands.
-fn arrays(order: &Order<'_>, dirty: &[usize]) -> Vec<(usize, usize)> {
+fn arrays(order: &Order<'_>, dirty: &[usize]) -> Result<Vec<Member>, Error> {
     let mut wanted = Bits::new(dirty.last().map_or_default(|last| last + 1));
     for slot in dirty {
         wanted.set(*slot);
@@ -233,11 +233,30 @@ fn arrays(order: &Order<'_>, dirty: &[usize]) -> Vec<(usize, usize)> {
         walk.push(());
         let slot = parent.map_or_default(|parent| parent + 1);
         if wanted.get(slot) {
-            out.push((slot, at));
+            out.push((narrow(slot)?, narrow(at)?));
         }
     }
     out.sort_by_key(|(slot, _)| *slot);
-    out
+    Ok(out)
+}
+
+/// A node of a changed sibling array: its array's slot and its place in the write, as
+/// [`arrays`] gathers them, in the half the width a place needs at most.
+type Member = (u32, u32);
+
+fn narrow(at: usize) -> Result<u32, Error> {
+    u32::try_from(at).map_err(|_| uncounted())
+}
+
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn uncounted() -> Error {
+    Error::mismatch("a tree of more nodes than a place counts")
+}
+
+fn wide(at: u32) -> usize {
+    usize::try_from(at).unwrap_or(usize::MAX)
 }
 
 /// What a sibling array is under, as [`dirty`] walks it, and the last place its staying nodes
@@ -654,24 +673,19 @@ impl Placing<'_, '_, '_> {
     }
 
     /// The nodes of an array as `each` meets them: where each stands when it stays under `parent`.
-    fn members(
-        &self,
-        array: &[(usize, usize)],
-        parent: Option<ItemId>,
-        each: &mut dyn FnMut(Option<u32>),
-    ) {
+    fn members(&self, array: &[Member], parent: Option<ItemId>, each: &mut dyn FnMut(Option<u32>)) {
         let under = parent.map_or(Under::Root, Under::Held);
         for (_, at) in array {
             each(
                 self.order
-                    .node(*at)
+                    .node(wide(*at))
                     .and_then(|node| self.view.stays(node, under)),
             );
         }
     }
 
     /// The array's stays matched from either end.
-    fn ends(&self, array: &[(usize, usize)], parent: Option<ItemId>) -> Ends {
+    fn ends(&self, array: &[Member], parent: Option<ItemId>) -> Ends {
         let (mut stays, mut lead, mut sorted) = (0, 0, true);
         let mut last: Option<u32> = None;
         let mut after = u32::MAX;
@@ -723,8 +737,8 @@ impl Placing<'_, '_, '_> {
     /// that kept their parent and stand in one longest run of their view order keep their keys;
     /// every other one is moved there or put, each stretch between two kept nodes minted between
     /// their keys.
-    fn array(&mut self, array: &[(usize, usize)]) -> Result<(), Error> {
-        let parent = self.under(array.first().map_or_default(|(slot, _)| *slot))?;
+    fn array(&mut self, array: &[Member]) -> Result<(), Error> {
+        let parent = self.under(array.first().map_or_default(|(slot, _)| wide(*slot)))?;
         let ends = self.ends(array, parent);
         let middle = if ends.sorted {
             Vec::new()
@@ -755,7 +769,8 @@ impl Placing<'_, '_, '_> {
         let (view, order) = (self.view, self.order);
         let under = parent.map_or(Under::Root, Under::Held);
         for (_, at) in array {
-            let (at, Some(node)) = (*at, order.node(*at)) else {
+            let at = wide(*at);
+            let (at, Some(node)) = (at, order.node(at)) else {
                 continue;
             };
             let place = view.stays(node, under);

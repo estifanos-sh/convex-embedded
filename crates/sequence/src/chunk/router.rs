@@ -50,13 +50,58 @@ impl Entry {
     }
 }
 
+/// Each incarnation's place in an order, one map shared between copies until a seat moves them.
+/// An empty one holds no map, so a router or directory taken or made empty allocates nothing.
+#[derive(Clone, Debug, Default)]
+pub struct Ranks {
+    map: Option<Rc<FxHashMap<Inc, usize>>>,
+}
+
+impl PartialEq for Ranks {
+    fn eq(&self, other: &Self) -> bool {
+        match (&self.map, &other.map) {
+            (Some(a), Some(b)) => a == b,
+            (Some(held), None) | (None, Some(held)) => held.is_empty(),
+            (None, None) => true,
+        }
+    }
+}
+
+impl Eq for Ranks {}
+
+impl FromIterator<(Inc, usize)> for Ranks {
+    fn from_iter<I: IntoIterator<Item = (Inc, usize)>>(iter: I) -> Self {
+        let map: FxHashMap<Inc, usize> = iter.into_iter().collect();
+        Self {
+            map: (!map.is_empty()).then(|| Rc::new(map)),
+        }
+    }
+}
+
+impl Ranks {
+    #[must_use]
+    pub fn get(&self, inc: &Inc) -> Option<&usize> {
+        self.map.as_ref()?.get(inc)
+    }
+
+    #[must_use]
+    pub fn contains_key(&self, inc: &Inc) -> bool {
+        self.get(inc).is_some()
+    }
+
+    /// The map to change, copied first when another copy shares it.
+    pub fn changed(&mut self) -> &mut FxHashMap<Inc, usize> {
+        Rc::make_mut(self.map.get_or_insert_default())
+    }
+}
+
 /// Its entries are pages shared between copies until one writes them, and its ranks one map
 /// shared until a seat moves them, so a view's copy of the head's costs no entry, and a fold's
 /// count on one chunk copies one page.
 #[derive(Clone, Debug, Default)]
 pub struct Router {
     entries: Pages<Entry>,
-    ranks: Rc<FxHashMap<Inc, usize>>,
+    ranks: Ranks,
 }
 
 impl Router {
@@ -69,7 +114,7 @@ impl Router {
             .collect();
         Self {
             entries: Pages::from(entries),
-            ranks: Rc::new(ranks),
+            ranks,
         }
     }
 
@@ -119,7 +164,7 @@ impl Router {
             };
         }
         let rest = self.entries.split_off(first);
-        let ranks = Rc::make_mut(&mut self.ranks);
+        let ranks = self.ranks.changed();
         let mut replaced = 0;
         let mut stack = Vec::new();
         for entry in &rest {

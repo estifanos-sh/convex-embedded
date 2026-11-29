@@ -68,7 +68,9 @@ fn step(n: usize) {
 }
 
 /// The elements of a page to change, with room for `more`: a page another holds is copied once,
-/// at the size it is to grow to, rather than at its length and then again.
+/// at the size it is to grow to, rather than at its length and then again. A page it owns grows
+/// as one vector does, but never past the most a page holds before it splits: a doubling past
+/// that would leave each half of the split holding room no page reaches.
 #[expect(
     clippy::rc_buffer,
     reason = "a page's elements, held as `Page` holds them"
@@ -79,7 +81,16 @@ fn own<T: Clone>(items: &mut Rc<Vec<T>>, more: usize) -> &mut Vec<T> {
         copy.extend_from_slice(items);
         *items = Rc::new(copy);
     }
-    Rc::make_mut(items)
+    let items = Rc::make_mut(items);
+    let need = items.len() + more;
+    if need > items.capacity() {
+        if (items.capacity() * 2).max(need) <= NODE + 1 {
+            items.reserve(more);
+        } else {
+            items.reserve_exact((NODE + 1).max(need) - items.len());
+        }
+    }
+    items
 }
 
 /// `item`'s bytes after `prev`, counted.

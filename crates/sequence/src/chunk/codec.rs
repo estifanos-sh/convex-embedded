@@ -128,6 +128,8 @@ pub struct Names {
     renames: bool,
     ties: FxHashMap<u32, Tie>,
     weighed: bool,
+    /// The run a read is spelling, kept between runs so each run read allocates only itself.
+    run: Vec<El>,
 }
 
 impl Names {
@@ -140,6 +142,7 @@ impl Names {
             renames: true,
             ties: FxHashMap::default(),
             weighed: false,
+            run: Vec::new(),
         }
     }
 
@@ -153,6 +156,7 @@ impl Names {
             renames: true,
             ties: FxHashMap::default(),
             weighed: false,
+            run: Vec::new(),
         }
     }
 
@@ -176,6 +180,7 @@ impl Names {
             renames: true,
             ties: FxHashMap::default(),
             weighed: false,
+            run: Vec::new(),
         }
     }
 
@@ -316,13 +321,18 @@ pub(super) fn read_run(
     {
         return Ok((Run::clone(prev), true));
     }
-    let mut run: Vec<El> = head.to_vec();
+    let mut run = std::mem::take(&mut names.run);
+    run.clear();
+    run.reserve(head.len() + shared + more);
+    run.extend_from_slice(head);
     run.extend(before.iter().take(shared).cloned());
     for _ in 0..more {
         let element = read_element(reader, run.len(), names)?;
         run.push(element);
     }
-    Ok((Rc::from(run), false))
+    let read = Rc::from(run.as_slice());
+    names.run = run;
+    Ok((read, false))
 }
 
 /// A chunk's or a map's segments, its incarnation not spelled.

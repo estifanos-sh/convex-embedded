@@ -4,7 +4,6 @@
 //! over their own names. `packages/embedded/src/sequence/chunk/directory.ts` is the same.
 
 use std::cmp::Ordering;
-use std::rc::Rc;
 
 use rustc_hash::FxHashMap;
 use value::{Reader, Refusal, Writer as Bytes};
@@ -13,6 +12,7 @@ use crate::error::Error;
 
 use super::key::Inc;
 use super::pages::{Pages, Weighed};
+use super::router::Ranks;
 
 /// How a directory orders, writes and reads the first name of a chunk: a lookup names it as
 /// `Name`.
@@ -55,14 +55,14 @@ impl<F: Edge> Weighed for Shelf<F> {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Directory<F> {
     shelves: Pages<Shelf<F>>,
-    ranks: Rc<FxHashMap<Inc, usize>>,
+    ranks: Ranks,
 }
 
 impl<F> Default for Directory<F> {
     fn default() -> Self {
         Self {
             shelves: Pages::default(),
-            ranks: Rc::default(),
+            ranks: Ranks::default(),
         }
     }
 }
@@ -77,7 +77,7 @@ impl<F: Edge + Clone> Directory<F> {
             .collect();
         Self {
             shelves: Pages::from(shelves),
-            ranks: Rc::new(ranks),
+            ranks,
         }
     }
 
@@ -150,7 +150,7 @@ impl<F: Edge + Clone> Directory<F> {
         if !seats.after.is_empty() || !seats.made.is_empty() {
             return Err(unshelved());
         }
-        let ranks = Rc::make_mut(&mut self.ranks);
+        let ranks = self.ranks.changed();
         for (rank, shelf) in self.shelves.range(first..self.shelves.len()).enumerate() {
             ranks.insert(shelf.number, first + rank);
         }

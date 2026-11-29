@@ -38,10 +38,10 @@ use sequence::chunk::values::{Valued, Values};
 use sequence::{Kind, SAFE, Writer};
 use value::{Reader, Refusal, Value, Writer as Bytes};
 
-use crate::held::fine::Fine;
+use crate::held::fine::{Fine, Numbered};
 use crate::held::flush::Doc;
 use crate::held::paged::Paged;
-use crate::held::readers::Readers;
+use crate::held::readers::{FIRST_DOT, Readers};
 use crate::held::record::{Dot, Mutation, Pair, Phase, Place, Version};
 
 use super::BOUND;
@@ -572,12 +572,14 @@ struct Itemwise {
 /// they were placed; and each record's resets, which it leaves with.
 #[derive(Default)]
 struct Resets {
-    names: FxHashMap<(usize, bool), Named>,
+    /// Each reset name by container and whether the reset covers the names under it.
+    names: Numbered<(usize, bool)>,
+    /// The placed records that reset each name, by the sequence each was placed at: one ordered
+    /// set of `(name, sequence, record)`, so a name's resets are one range of it and a reset
+    /// costs one entry, not a set of its own.
+    placed: BTreeSet<(u64, u64, Dot)>,
     records: FxHashMap<Dot, (u64, Vec<Reset>)>,
 }
-
-/// The placed records that reset each name of one container, by the sequence each was placed at.
-type Named = BTreeMap<Arc<[u8]>, BTreeSet<(u64, Dot)>>;
 
 /// A name a placed record's keyed op resets: its container, whether the reset covers the names
 /// under it, and the name.
@@ -589,12 +591,10 @@ impl Resets {
             return;
         }
         for (at, under, name) in &resets {
-            self.names
-                .entry((*at, *under))
-                .or_default()
-                .entry(Arc::clone(name))
-                .or_default()
-                .insert((sequence, dot));
+            let number = self.names.number((*at, *under), name);
+            if self.placed.insert((number, sequence, dot)) {
+                self.names.filed((*at, *under), name);
+            }
         }
         self.records.insert(dot, (sequence, resets));
     }
@@ -604,13 +604,10 @@ impl Resets {
             return;
         };
         for (at, under, name) in resets {
-            if let Some(names) = self.names.get_mut(&(at, under))
-                && let Some(placed) = names.get_mut(&name)
+            if let Some(number) = self.names.find((at, under), &name)
+                && self.placed.remove(&(number, sequence, dot))
             {
-                placed.remove(&(sequence, dot));
-                if placed.is_empty() {
-                    names.remove(&name);
-                }
+                self.names.unfiled((at, under), &name);
             }
         }
     }
@@ -618,19 +615,23 @@ impl Resets {
     /// The first placed record below sequence `seen` that resets `name` of container `at`, or
     /// strips a prefix of it, and the names looked at for it.
     fn first(&self, at: usize, name: &[u8], seen: u64) -> (Option<(u64, Dot)>, u64) {
-        let exact = self
-            .names
-            .get(&(at, false))
-            .and_then(|names| names.get(name));
-        let under = self.names.get(&(at, true)).into_iter().flat_map(|names| {
-            (0..=name.len()).filter_map(|end| name.get(..end).and_then(|prefix| names.get(prefix)))
+        let exact = self.names.find((at, false), name);
+        let under = (0..=name.len()).filter_map(|end| {
+            name.get(..end)
+                .and_then(|prefix| self.names.find((at, true), prefix))
         });
         let mut looked = 0;
         let first = exact
             .into_iter()
             .chain(under)
             .inspect(|_| looked += 1)
-            .filter_map(|placed| placed.first().copied())
+            .filter_map(|number| {
+                self.placed
+                    .range((number, 0, FIRST_DOT)..)
+                    .next()
+                    .filter(|(held, _, _)| *held == number)
+                    .map(|&(_, sequence, dot)| (sequence, dot))
+            })
             .filter(|(sequence, _)| *sequence < seen)
             .min();
         (first, looked)
