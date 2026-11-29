@@ -36,20 +36,44 @@ export interface Hosted {
 export class Hosting {
   constructor(private readonly store: Store) {}
 
-  /** `S`'s documents on a stale snapshot: the counter, the control, every chunk, and the hosted
-   * writer's dictionary entry, own rows and the maps they reach. */
-  static async read(this: void, reads: Reads, field: string, kind: Kind): Promise<Snap> {
+  /** `S`'s documents on a stale snapshot: the counter and every document {@link Hosting.write}'s
+   * `S` reads for `value`, read the way it reads them. A {@link Snapshot} answers a document it did
+   * not keep as absent, so a read that reached fewer would leave the write a document unstored. */
+  static async read(
+    this: void,
+    reads: Reads,
+    field: string,
+    kind: Kind,
+    value: Value,
+  ): Promise<Snap> {
     const recorded = new Recorded(reads);
     await recorded.hosted(field);
-    const held = await Field.open(recorded, field, kind);
-    if (held === undefined) return recorded.snap;
-    const writer = new Authors(field).hosted.hex;
-    const own = (await recorded.name(field, writer))?.index ?? PENDING;
-    await held.all();
-    for (const row of await recorded.own(field, writer))
-      for (const record of Records.decode(row.records, row.writer).records)
-        await held.need([...record.ops, ...(record.correction ?? [])], own);
+    await Hosting.#stand(recorded, field, kind, value);
     return recorded.snap;
+  }
+
+  /** `S` adopted per `value` with the hosted writer's own rows applied, every document read: none
+   * when the field is unstarted. */
+  static async #stand(
+    this: void,
+    reads: Reads,
+    field: string,
+    kind: Kind,
+    value: Value,
+  ): Promise<{ readonly field: Field; readonly own: number } | undefined> {
+    const opened = await Field.open(reads, field, kind);
+    if (opened === undefined) return undefined;
+    const writer = new Authors(field).hosted.hex;
+    const own = (await reads.name(field, writer))?.index ?? PENDING;
+    await opened.adopted(value);
+    for (const row of await reads.own(field, writer))
+      for (const record of Records.decode(row.records, row.writer).records) {
+        const ops = [...record.ops, ...(record.correction ?? [])];
+        await opened.need(ops, own);
+        await opened.apply(ops, own, await opened.judge(ops, own));
+      }
+    await opened.all();
+    return { field: opened, own };
   }
 
   /** The run's row, or none, the row then written plainly, its field unstarted. `snap` stands for
@@ -59,20 +83,12 @@ export class Hosting {
     const stale = snap === undefined ? undefined : new Snapshot(snap);
     const reads =
       stale !== undefined && (await Hosting.#trusts(stale, hosted, counter)) ? stale : this.store;
-    const field = await Field.open(reads, hosted.field, hosted.kind);
-    if (field === undefined || Values.equal(hosted.value, hosted.written)) return null;
+    if (Values.equal(hosted.value, hosted.written)) return null;
+    const stood = await Hosting.#stand(reads, hosted.field, hosted.kind, hosted.value);
+    if (stood === undefined) return null;
+    const { field, own } = stood;
     const hoster = new Authors(hosted.field).hosted;
     const writer = hoster.hex;
-    const named = await reads.name(hosted.field, writer);
-    const own = named?.index ?? PENDING;
-    await field.adopted(hosted.value);
-    for (const row of await reads.own(hosted.field, writer))
-      for (const record of Records.decode(row.records, row.writer).records) {
-        const ops = [...record.ops, ...(record.correction ?? [])];
-        await field.need(ops, own);
-        await field.apply(ops, own, await field.judge(ops, own));
-      }
-    await field.all();
     const next = { next: counter?.counter ?? 0 };
     const ops = Field.spell(field.diff(hosted.written, Author.device(own), hoster.tie, next), own);
     if (ops.length === 0) return null;

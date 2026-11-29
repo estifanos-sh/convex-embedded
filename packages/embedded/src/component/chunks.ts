@@ -459,7 +459,7 @@ export const hosted = mutation({
   handler: async (ctx, args): Promise<Id<"chunkRows"> | null> => {
     const snap: Snap = await ctx.runQuery(
       internal.chunks.hostedState,
-      { field: args.field, kind: args.kind },
+      { field: args.field, kind: args.kind, value: args.value },
       { useStaleSnapshot: true },
     );
     return await new Hosting(new ConvexStore(ctx)).write(
@@ -492,12 +492,13 @@ export const lows = internalQuery({
 
 export const hostedState = internalQuery({
   get args() {
-    return { field: v.string(), kind: kindValidator() };
+    return { field: v.string(), kind: kindValidator(), value: v.any() };
   },
   get returns() {
     return snapValidator();
   },
-  handler: (ctx, args) => Hosting.read(new ConvexReads(ctx), args.field, ensureKind(args.kind)),
+  handler: (ctx, args) =>
+    Hosting.read(new ConvexReads(ctx), args.field, ensureKind(args.kind), args.value),
 });
 
 /** The table pass (build5.md §8): the fields of `table` past `after` with unfolded hosted rows,
