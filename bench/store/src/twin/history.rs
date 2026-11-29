@@ -206,6 +206,32 @@ impl Step {
     }
 }
 
+/// What a write's replayed handler writes at its push (`history.ts`, `decodeHandler`): its
+/// record's value, more drawn at `pick` and `at` over what the record's ops render, or what it
+/// read.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Handler {
+    As,
+    More { pick: f64, at: f64 },
+    Kept,
+}
+
+impl Handler {
+    pub(super) fn decode(run: f64) -> Self {
+        if run < 0.7 {
+            return Self::As;
+        }
+        if run >= 0.9 {
+            return Self::Kept;
+        }
+        let scaled = (run - 0.7) / 0.2;
+        Self::More {
+            pick: scaled,
+            at: (scaled * 7.31) % 1.0,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct History {
     pub seed: u32,

@@ -8,19 +8,31 @@
 //! a call sent again is answered from its receipts and folds nothing twice
 //! (docs/spec/mutations/admission.yaml, Resend).
 //!
+//! A push's replayed handler is drawn as the TypeScript oracle draws it (`history.ts`,
+//! `decodeHandler`): one that writes its record's value is applied; one that writes more is folded
+//! as its record's ops and then the correction to what it wrote, authored by the deployment under
+//! the pusher's index (`chunked/head.ts`, `correct`), and answered replaced; one that kept what it
+//! read logs its ops retracted, folding nothing, and is answered retracted
+//! (docs/spec/fields/log.yaml, Prepared). A top-level text starts as its seed under the bound
+//! (`chunked/field.ts`, `Field.first`), every other kind adopts the row's value.
+//!
 //! It stands in for none of the deployment's own reads: no stale snapshot, no settle window, no
-//! replayed handler or correction, no plain write left for an adoption. The TypeScript oracle
-//! (`packages/embedded/bench/oracle`) drives those over the real component.
+//! plain write left for an adoption. The TypeScript oracle (`packages/embedded/bench/oracle`)
+//! drives those over the real component.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+use std::rc::Rc;
+
 use remote::held::{Chunks, Code, Page, Shape, Verdict, Version};
 use sequence::chunk::codec::Chunk;
-use sequence::chunk::fold::{Bound, Chunks as _, Content, Edited, Fold};
+use sequence::chunk::fold::{self as folds, Bound, Chunks as _, Content, Edited, Fold, View};
 use sequence::chunk::items::Ids;
-use sequence::chunk::key::{Inc, Tie};
+use sequence::chunk::key::{Author, El, Inc, Run, Tie, Who};
 use sequence::chunk::keyed::Slots;
 use sequence::chunk::map::Map;
+use sequence::chunk::router::{Entry, Router};
+use sequence::chunk::text::{Seg, Text};
 use sequence::chunk::values::Values;
 use sequence::{Kind, Writer};
 use storage::held::{Containers, Docs, Head, Mutation};
@@ -34,6 +46,10 @@ const BOUND: Bound = Bound {
     chars: usize::MAX,
     runs: Bound::RUNS,
 };
+
+/// A text container's bound: the component's own (`chunked/container.ts`, `BOUND`), which a
+/// device's held text is born under too.
+const TEXT: Bound = storage::held::BOUND;
 
 /// The dictionary index of the first write from outside the replicated functions: each is its
 /// own writer, as each server mutation's run is.
@@ -70,9 +86,23 @@ pub(super) struct Deployment {
     receipts: BTreeMap<(u32, i64), Verdict>,
     /// Writes from outside so far.
     outside: u32,
+    /// Each pusher's next correction offset under the deployment's author.
+    corrected: BTreeMap<u32, i64>,
     /// Records folded, and folds a receipt answered instead.
     pub folded: u64,
     pub receipted: u64,
+    /// Records answered replaced and retracted.
+    pub replaced: u64,
+    pub retracted: u64,
+}
+
+/// What a replayed handler leaves: its record's value, another the twin draws over what the
+/// record's ops render, or what it read.
+#[derive(Clone, Copy)]
+pub(super) enum Ran {
+    As,
+    More,
+    Kept,
 }
 
 impl Deployment {
@@ -93,8 +123,11 @@ impl Deployment {
             named: BTreeSet::new(),
             receipts: BTreeMap::new(),
             outside: 0,
+            corrected: BTreeMap::new(),
             folded: 0,
             receipted: 0,
+            replaced: 0,
+            retracted: 0,
         }
     }
 
@@ -103,6 +136,9 @@ impl Deployment {
     pub(super) fn start(&mut self) -> Out<()> {
         if self.started {
             return Ok(());
+        }
+        if matches!(self.kind, Kind::Text) {
+            return self.born();
         }
         let born = Containers::seed(self.kind.clone(), &self.value, &self.name).map_err(held)?;
         self.next = born
@@ -128,6 +164,58 @@ impl Deployment {
         let digest = value::Hex::encode(&hasher.finish());
         let adopted = Writer::adopt(&self.name, (0, ""), digest.get(..32).unwrap_or(&digest));
         self.ties.insert(0, adopted.tie());
+        self.started = true;
+        self.version += 1;
+        self.value = self.render()?;
+        Ok(())
+    }
+
+    /// A text's first state: the row's text at offsets `0..n` of run `[Inc(1)]`, cut by the fold's
+    /// own re-key under the bound, as `Field.first` and a device's `Chars::seed` build it.
+    fn born(&mut self) -> Out<()> {
+        let text = match &self.value {
+            Value::String(text) => text.as_str(),
+            _ => "",
+        };
+        let run: Run = Rc::from([El::inc(1)].as_slice());
+        let segs = if text.is_empty() {
+            Vec::new()
+        } else {
+            vec![Seg::new(run, 0, text.to_owned())]
+        };
+        let chunk = Chunk::new(1, Text::new(segs));
+        let chars = u32::try_from(chunk.text.chars()).map_err(|e| e.to_string())?;
+        let router = Router::new(vec![Entry {
+            inc: 1,
+            version: 0,
+            chars,
+        }]);
+        let empty = Containers::empty(Kind::Text).map_err(held)?;
+        let mut reader = Docs::default();
+        reader.chunks.insert(1, chunk);
+        let maps = reader.maps.clone();
+        let mut fold = Fold::new(Content::Text, router, &maps, &mut reader);
+        fold.chunk(1).map_err(|e| e.to_string())?;
+        let mut next = 1;
+        let folded = fold
+            .finish(&TEXT, &mut next, 0)
+            .map_err(|e| e.to_string())?;
+        let mut docs = Docs {
+            router: folded.router,
+            ..Docs::default()
+        };
+        for map in folded.maps {
+            docs.maps.insert(map.clone());
+            self.maps.push(map);
+        }
+        for chunk in folded.chunks {
+            docs.chunks.insert(chunk.inc, chunk);
+        }
+        self.next = next;
+        self.addresses.clone_from(&empty.addresses);
+        self.contents.clone_from(&empty.contents);
+        self.kinds.clone_from(&empty.kinds);
+        self.docs = vec![docs];
         self.started = true;
         self.version += 1;
         self.value = self.render()?;
@@ -291,33 +379,133 @@ impl Deployment {
             .into_iter()
             .map(|(counter, edits)| (index, counter, edits))
             .collect();
-        self.fold(&records)
+        self.version += 1;
+        self.fold(&records, true)
     }
 
-    /// A call of the writer at `index`: each record its receipt answers, refused where `refused`
-    /// names it (its handler threw), or folded.
+    /// Every container as a render and a diff read it, in the order `Containers::stacked` lays
+    /// them.
+    fn correction(
+        &self,
+        written: &Value,
+        author: (Author, Tie),
+        counter: &mut i64,
+    ) -> Out<Vec<Edited>> {
+        type Laid<'a> = (
+            Vec<&'a Chunk>,
+            Vec<&'a Ids>,
+            Vec<&'a Slots>,
+            Vec<&'a Values>,
+        );
+        let laid: Vec<Laid<'_>> = self
+            .docs
+            .iter()
+            .map(|docs| {
+                (
+                    docs.router
+                        .entries()
+                        .iter()
+                        .filter_map(|entry| docs.chunks.get(&entry.inc))
+                        .collect(),
+                    docs.index
+                        .shelves()
+                        .iter()
+                        .filter_map(|shelf| docs.ids.get(&shelf.number))
+                        .collect(),
+                    docs.directory
+                        .shelves()
+                        .iter()
+                        .filter_map(|shelf| docs.slots.get(&shelf.number))
+                        .collect(),
+                    docs.valued
+                        .shelves
+                        .iter()
+                        .filter_map(|shelf| docs.values.get(&shelf.number))
+                        .collect(),
+                )
+            })
+            .collect();
+        let views: Vec<(Vec<String>, View<'_>)> = self
+            .addresses
+            .iter()
+            .zip(&self.docs)
+            .zip(&laid)
+            .map(|((address, docs), (chunks, ids, slots, values))| {
+                (
+                    address.clone(),
+                    View {
+                        router: &docs.router,
+                        chunks,
+                        ids,
+                        slots,
+                        values,
+                    },
+                )
+            })
+            .collect();
+        folds::diff(&self.kind, &views, written, author, counter).map_err(|e| e.to_string())
+    }
+
+    /// A call of the writer at `index` (tie `tie`): each record its receipt answers, refused
+    /// where `refused` names it (its handler threw), or logged as `handler` says its handler
+    /// wrote ([`Ran`]), `more` drawing what one that writes more writes over its ops' render.
     pub(super) fn push(
         &mut self,
-        index: u32,
+        (index, tie): (u32, Tie),
         records: &[(String, i64, Vec<Edited>)],
-        refused: &BTreeSet<i64>,
+        (refused, handler): (&BTreeSet<i64>, &dyn Fn(i64) -> Ran),
+        more: &mut dyn FnMut(i64, &Value) -> Value,
     ) -> Out<Vec<Verdict>> {
         self.start()?;
         let mut verdicts = Vec::with_capacity(records.len());
         let mut folding = Vec::new();
+        let mut logged = false;
+        let version = self.version + 1;
         for (_, counter, edits) in records {
             if let Some(verdict) = self.receipts.get(&(index, *counter)) {
                 self.receipted += 1;
                 verdicts.push(verdict.clone());
-            } else if refused.contains(counter) {
+                continue;
+            }
+            if refused.contains(counter) {
                 verdicts.push(Verdict::Refused(Code::Rejected));
-            } else {
-                folding.push((index, *counter, edits.clone()));
-                verdicts.push(Verdict::Applied);
+                continue;
+            }
+            logged = true;
+            match handler(*counter) {
+                Ran::As => {
+                    folding.push((index, *counter, edits.clone()));
+                    verdicts.push(Verdict::Applied);
+                }
+                Ran::Kept => {
+                    self.retracted += 1;
+                    verdicts.push(Verdict::Retracted);
+                }
+                Ran::More => {
+                    folding.push((index, *counter, edits.clone()));
+                    self.version = version;
+                    self.fold(&folding, true)?;
+                    folding.clear();
+                    let next = more(*counter, &self.value);
+                    let mut offs = self.corrected.get(&index).copied().unwrap_or(1);
+                    let author = (Author::deployment(Who::Index(index)), tie);
+                    let correction = self.correction(&next, author, &mut offs)?;
+                    self.corrected.insert(index, offs);
+                    if correction.is_empty() {
+                        verdicts.push(Verdict::Applied);
+                        continue;
+                    }
+                    self.fold(&[(index, *counter, correction)], false)?;
+                    self.replaced += 1;
+                    verdicts.push(Verdict::Replaced);
+                }
             }
         }
-        if !folding.is_empty() {
-            self.fold(&folding)?;
+        if logged {
+            self.version = version;
+            if !folding.is_empty() {
+                self.fold(&folding, true)?;
+            }
             self.named.insert(index);
         }
         for ((_, counter, _), verdict) in records.iter().zip(&verdicts) {
@@ -326,8 +514,9 @@ impl Deployment {
         Ok(verdicts)
     }
 
-    fn fold(&mut self, records: &[Record]) -> Out<()> {
-        self.version += 1;
+    /// `records` folded at the current version, each admitted first where `admit` asks (a
+    /// correction the deployment authored itself is not).
+    fn fold(&mut self, records: &[Record], admit: bool) -> Out<()> {
         let version = self.version;
         for (at, address) in self.addresses.iter().enumerate() {
             let ops: Vec<(u32, i64, &Edited)> = records
@@ -351,6 +540,11 @@ impl Deployment {
             let router = docs.router.clone();
             let index = docs.index.clone();
             let directory = docs.directory.clone();
+            let bound = if *content == Content::Text {
+                TEXT
+            } else {
+                BOUND
+            };
             let mut reader = docs.clone();
             let mut fold = Fold::new(*content, router, &maps, &mut reader);
             fold = match content {
@@ -360,24 +554,11 @@ impl Deployment {
                 Content::Text => fold,
             };
             for (writer, counter, edited) in ops {
-                if let Some(why) = untied(&self.ties, &edited.ops, writer) {
-                    return Err(format!(
-                        "EMBEDDED_INVARIANT: admission refused #{writer}.{counter}: {why}"
-                    ));
-                }
-                if let Some(why) = unadmitted(&mut fold, &edited.ops, writer)? {
-                    return Err(format!(
-                        "EMBEDDED_INVARIANT: admission refused #{writer}.{counter}: {why}"
-                    ));
-                }
-                fold.ranked(None);
-                fold.record(&edited.ops, &[writer]).map_err(|e| {
-                    format!("EMBEDDED_INVARIANT: the fold refused #{writer}.{counter}: {e}")
-                })?;
+                admitted(&mut fold, &self.ties, (writer, counter, &edited.ops), admit)?;
                 self.folded += 1;
             }
             let mut folded = fold
-                .finish(&BOUND, &mut self.next, version)
+                .finish(&bound, &mut self.next, version)
                 .map_err(|e| e.to_string())?;
             let mut entered: HashMap<Inc, Values> = folded
                 .values
@@ -392,7 +573,7 @@ impl Deployment {
                         Some(values) => Ok(values),
                         None => reader.values(number),
                     },
-                    &BOUND,
+                    &bound,
                     &mut self.next,
                     version,
                 )
@@ -425,6 +606,28 @@ impl Deployment {
         self.value = self.render()?;
         Ok(())
     }
+}
+
+/// One record's ops folded, admitted first unless the deployment authored them itself (a
+/// correction).
+fn admitted(
+    fold: &mut Fold<'_>,
+    ties: &BTreeMap<u32, Tie>,
+    (writer, counter, ops): (u32, i64, &[sequence::chunk::op::Op]),
+    admit: bool,
+) -> Out<()> {
+    let refused =
+        |why: &str| format!("EMBEDDED_INVARIANT: admission refused #{writer}.{counter}: {why}");
+    if let Some(why) = untied(ties, ops, writer) {
+        return Err(refused(&why));
+    }
+    if admit && let Some(why) = unadmitted(fold, ops, writer)? {
+        return Err(refused(why));
+    }
+    fold.ranked(None);
+    fold.record(ops, &[writer])
+        .map(drop)
+        .map_err(|e| format!("EMBEDDED_INVARIANT: the fold refused #{writer}.{counter}: {e}"))
 }
 
 /// What the deployment's admission of a record refuses `EMBEDDED_INVARIANT` before it folds

@@ -17,17 +17,21 @@
 //! device comes online, pushes, the field settles and each lands: every write is folded or
 //! refused with a typed code (docs/spec/principles.yaml, `NoLoss`), none `EMBEDDED_INVARIANT`.
 //!
-//! The twin runs the list, tree and map histories; a text (a held text is `storage::held::Chars`,
-//! keyed at mint) and an object (several containers a field) are counted and skipped. A failure
-//! is shrunk as the TypeScript shrinker does: devices, the seed's size, each write's handler
-//! drawn plain, then steps by halves.
+//! The twin runs every kind the TypeScript oracle draws: a text (held as `storage::held::Chars`,
+//! keyed at mint), a list, a tree, a map, and an object (a map of a text, a list, a tree and a
+//! nested map with a text of its own: several containers a field). A write's replayed handler is
+//! drawn as the TypeScript oracle draws it, so a push is answered applied, replaced (its handler
+//! wrote more, the deployment's correction in the chunks the answer carries) or retracted (its
+//! handler kept what it read, the record out of the view at once; docs/spec/fields/log.yaml,
+//! Prepared). A failure is shrunk as the TypeScript shrinker does: devices, the seed's size, each
+//! write's handler drawn plain, then steps by halves.
 
 mod deployment;
 mod history;
 mod model;
 mod values;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Instant;
@@ -39,8 +43,8 @@ use storage::held::{Field, Mutation, Phase};
 use storage::{EmbeddedStore, FieldAt, StoreSchema};
 use value::Value;
 
-use deployment::{Deployment, held};
-use history::{History, SIZES, Step};
+use deployment::{Deployment, Ran as Wrote, held};
+use history::{Handler, History, SIZES, Step};
 use model::Model;
 use values::{Intent, Tokens, observe, shown};
 
@@ -68,14 +72,25 @@ impl Kind {
         }
     }
 
-    /// The field's schema kind: a list or tree of plain objects, a map of plain values.
-    fn schema(self) -> Option<sequence::Kind> {
-        let item = || Box::new(sequence::Kind::Map(Vec::new()));
+    /// The field's schema kind (`system.ts`, `SHAPES`): a text, a list or tree of plain objects,
+    /// a map of plain values, and an object of each beside its plain keys.
+    fn schema(self) -> sequence::Kind {
+        use sequence::Kind as Schema;
+        let item = || Box::new(Schema::Map(Vec::new()));
         match self {
-            Self::List => Some(sequence::Kind::List(item())),
-            Self::Tree => Some(sequence::Kind::Tree(item())),
-            Self::Map => Some(sequence::Kind::Map(Vec::new())),
-            Self::Text | Self::Object => None,
+            Self::Text => Schema::Text,
+            Self::List => Schema::List(item()),
+            Self::Tree => Schema::Tree(item()),
+            Self::Map => Schema::Map(Vec::new()),
+            Self::Object => Schema::Map(vec![
+                ("title".to_owned(), Schema::Text),
+                ("items".to_owned(), Schema::List(item())),
+                ("nodes".to_owned(), Schema::Tree(item())),
+                (
+                    "meta".to_owned(),
+                    Schema::Map(vec![("note".to_owned(), Schema::Text)]),
+                ),
+            ]),
         }
     }
 }
@@ -162,6 +177,8 @@ enum Fate {
     /// Answered applied, not yet settled by a landing.
     Sent,
     Folded,
+    /// Answered retracted: its handler kept what it read, so it left the view unfolded.
+    Retracted,
     Refused(Code),
 }
 
@@ -169,6 +186,7 @@ struct Kept {
     counter: i64,
     intent: Intent,
     refuse: bool,
+    handler: Handler,
     /// The deployment's version whose commit folded it.
     folded: Option<u32>,
     fate: Fate,
@@ -259,8 +277,8 @@ impl Device {
     }
 
     /// The records that left pending: the refused ones named.
-    fn take(&mut self, settled: Vec<Settled>, row: &Value) -> Vec<String> {
-        let standing = shown(row);
+    fn take(&mut self, settled: Vec<Settled>, kind: Kind, row: &Value) -> Vec<String> {
+        let standing = shown(kind, row);
         let mut refused = Vec::new();
         for each in settled {
             let (counter, fate) = match each {
@@ -356,6 +374,9 @@ struct System<'a> {
 struct Ran {
     failure: Option<Failure>,
     commits: u32,
+    /// Records the deployment answered replaced and retracted.
+    replaced: u64,
+    retracted: u64,
 }
 
 impl<'a> System<'a> {
@@ -398,6 +419,8 @@ impl<'a> System<'a> {
         Ran {
             failure,
             commits: self.deployment.version,
+            replaced: self.deployment.replaced,
+            retracted: self.deployment.retracted,
         }
     }
 
@@ -440,12 +463,14 @@ impl<'a> System<'a> {
 
     fn take(&mut self, step: &Step) -> Result<(), Failure> {
         match *step {
-            Step::Write { d, pick, at, .. } => self.write(d, pick, at, false),
+            Step::Write { d, pick, at, run } => {
+                self.write(d, (pick, at), false, Handler::decode(run))
+            }
             Step::Refuse { d, pick, at } => {
                 if !self.devices.get(d).is_some_and(|device| device.online) {
                     return Ok(());
                 }
-                self.write(d, pick, at, true)?;
+                self.write(d, (pick, at), true, Handler::As)?;
                 self.push(d, false)
             }
             Step::Push { d, .. } => self.push(d, false),
@@ -498,12 +523,23 @@ impl<'a> System<'a> {
             self.model.differs("view", &observe(kind, &shown))
         })();
         if let Some(how) = self.guard(checked)? {
+            if std::env::var_os("TWIN_DEBUG").is_some() {
+                let row = observe(kind, &self.deployment.value);
+                self.say(format!("debug d{}: {}", d + 1, observe(kind, &shown)));
+                self.say(format!("debug row: {row}"));
+            }
             return Err(self.fail("read", format!("d{}'s {place}: {how}", d + 1)));
         }
         Ok(())
     }
 
-    fn write(&mut self, d: usize, pick: f64, at: f64, refuse: bool) -> Result<(), Failure> {
+    fn write(
+        &mut self,
+        d: usize,
+        (pick, at): (f64, f64),
+        refuse: bool,
+        handler: Handler,
+    ) -> Result<(), Failure> {
         let kind = self.history.kind;
         let device = self.device(d)?;
         let view = device.read();
@@ -532,6 +568,7 @@ impl<'a> System<'a> {
             counter,
             intent: intent.clone(),
             refuse,
+            handler,
             folded: None,
             fate: Fate::Unsent,
             orphaned: false,
@@ -559,7 +596,7 @@ impl<'a> System<'a> {
             .held
             .transition(&mut device.fields, transition)
             .map_err(|error| format!("its landing: {error}"))?;
-        let refused = device.take(settled, &self.deployment.value);
+        let refused = device.take(settled, self.history.kind, &self.deployment.value);
         device.at = version;
         device.persist()?;
         if !refused.is_empty() {
@@ -643,35 +680,50 @@ impl<'a> System<'a> {
             .filter(|kept| kept.refuse)
             .map(|kept| kept.counter)
             .collect();
-        let mut verdicts = self
-            .deployment
-            .push(device.index, &call.records, &refused)?;
-        if lost {
-            verdicts = self
-                .deployment
-                .push(device.index, &call.records, &refused)?;
-        }
-        let version = self.deployment.version;
-        let mut said = Vec::with_capacity(verdicts.len());
-        for ((_, counter, _), verdict) in call.records.iter().zip(&verdicts) {
-            let Some(kept) = device
-                .records
-                .iter_mut()
-                .find(|kept| kept.counter == *counter)
-            else {
-                continue;
-            };
-            said.push(format!("#{counter} {verdict:?}"));
-            if *verdict == Verdict::Applied && kept.folded.is_none() {
-                kept.folded = Some(version);
-                kept.fate = Fate::Sent;
-                self.model.send(&format!(
-                    "apply main d{}.{counter} {}",
-                    d + 1,
-                    kept.intent.words
-                ))?;
+        if std::env::var_os("TWIN_DEBUG").is_some() {
+            for (_, counter, edits) in &call.records {
+                if let Some(log) = &mut self.log {
+                    log.push(format!("  debug #{counter} rows {edits:?}"));
+                }
             }
         }
+        let kind = self.history.kind;
+        let handlers: BTreeMap<i64, Handler> = device
+            .records
+            .iter()
+            .map(|kept| (kept.counter, kept.handler))
+            .collect();
+        let handler = |counter: i64| match handlers.get(&counter) {
+            Some(Handler::Kept) => Wrote::Kept,
+            Some(Handler::More { .. }) => Wrote::More,
+            _ => Wrote::As,
+        };
+        let tokens = &mut self.tokens;
+        let mut more: BTreeMap<i64, Intent> = BTreeMap::new();
+        let mut draw = |counter: i64, expected: &Value| {
+            let Some(Handler::More { pick, at }) = handlers.get(&counter) else {
+                return expected.clone();
+            };
+            let (next, intent) = tokens.write(kind, expected, *pick, *at);
+            more.insert(counter, intent);
+            next
+        };
+        let whom = (device.index, device.writer.tie());
+        let mut verdicts =
+            self.deployment
+                .push(whom, &call.records, (&refused, &handler), &mut draw)?;
+        if lost {
+            verdicts =
+                self.deployment
+                    .push(whom, &call.records, (&refused, &handler), &mut draw)?;
+        }
+        let version = self.deployment.version;
+        let said = judged(
+            (d, device, &mut *self.model),
+            &call.records,
+            &verdicts,
+            (&more, version),
+        )?;
         let chunks = self.deployment.chunks(device.writer, device.index)?;
         let settled = device
             .held
@@ -690,7 +742,8 @@ impl<'a> System<'a> {
             .map(|(_, counter, _)| *counter)
             .collect();
         device.queue.retain(|counter| !sent.contains(counter));
-        let refused = device.take(settled, &self.deployment.value);
+        let refused = device.take(settled, kind, &self.deployment.value);
+        let mut said = said;
         if !refused.is_empty() {
             said.push(format!("settled refused {}", refused.join(", ")));
         }
@@ -785,17 +838,57 @@ impl<'a> System<'a> {
     }
 }
 
-/// One history run, or `None` for a kind the twin skips.
-fn ran(history: &History, model: &mut Model, log: bool) -> Option<(Ran, Vec<String>)> {
-    let kind = history.kind.schema()?;
-    let mut system = System::new(history, kind, model, log);
+/// Each record's verdict as device `d` takes it, and the model with it: applied or replaced, its
+/// intent committed, and a replaced one's handler write after it; retracted, nothing.
+fn judged(
+    (d, device, model): (usize, &mut Device, &mut Model),
+    records: &[(String, i64, Vec<sequence::chunk::fold::Edited>)],
+    verdicts: &[Verdict],
+    (more, version): (&BTreeMap<i64, Intent>, u32),
+) -> Out<Vec<String>> {
+    let mut said = Vec::with_capacity(verdicts.len());
+    for ((_, counter, _), verdict) in records.iter().zip(verdicts) {
+        let Some(kept) = device
+            .records
+            .iter_mut()
+            .find(|kept| kept.counter == *counter)
+        else {
+            continue;
+        };
+        said.push(format!("#{counter} {verdict:?}"));
+        if kept.folded.is_some() || kept.fate == Fate::Retracted {
+            continue;
+        }
+        match verdict {
+            Verdict::Applied | Verdict::Replaced => {
+                kept.folded = Some(version);
+                kept.fate = Fate::Sent;
+                let owner = format!("d{}.{counter}", d + 1);
+                model.send(&format!("apply main {owner} {}", kept.intent.words))?;
+                if *verdict == Verdict::Replaced
+                    && let Some(intent) = more.get(counter)
+                {
+                    said.push(format!("its handler wrote {}", intent.words));
+                    model.send(&format!("apply main {owner} {}", intent.words))?;
+                }
+            }
+            Verdict::Retracted => kept.fate = Fate::Retracted,
+            _ => {}
+        }
+    }
+    Ok(said)
+}
+
+fn ran(history: &History, model: &mut Model, log: bool) -> (Ran, Vec<String>) {
+    let mut system = System::new(history, history.kind.schema(), model, log);
     let ran = system.run();
-    Some((ran, system.log.unwrap_or_default()))
+    (ran, system.log.unwrap_or_default())
 }
 
 fn class(history: &History, model: &mut Model) -> Option<String> {
     ran(history, model, false)
-        .and_then(|(ran, _)| ran.failure)
+        .0
+        .failure
         .map(|failure| failure.shape(history.unstarted))
 }
 
@@ -893,7 +986,7 @@ fn report(history: &History, model: &mut Model, began: Instant) -> Option<()> {
     let shrinking = Instant::now();
     let (shrunk, runs) = shrink(history, &target, model);
     let took = seconds(shrinking);
-    let (ran, lines) = ran(&shrunk, model, true)?;
+    let (ran, lines) = ran(&shrunk, model, true);
     println!(
         "shrunk seed {}: {} steps, {} devices, size {} -> {} steps, {} devices, size {} ({runs} runs, {took}; command to counterexample {})",
         history.seed,
@@ -947,13 +1040,7 @@ pub fn run(args: &[String]) -> ExitCode {
                 println!("replay: not a history");
                 return ExitCode::from(2);
             };
-            let Some((ran, lines)) = ran(&history, &mut model, true) else {
-                println!(
-                    "replay: a {} history, which the twin skips",
-                    history.kind.name()
-                );
-                return ExitCode::SUCCESS;
-            };
+            let (ran, lines) = ran(&history, &mut model, true);
             match &ran.failure {
                 Some(failure) => println!(
                     "replay: {} at step {}: {}",
@@ -989,16 +1076,21 @@ pub fn run(args: &[String]) -> ExitCode {
     let from: u32 = args.get(1).and_then(|n| n.parse().ok()).unwrap_or(1);
     let all = args.iter().any(|arg| arg == "all");
     let mut classes: Vec<(String, Vec<u32>)> = Vec::new();
-    let (mut runs, mut skipped, mut commits) = (0, 0, 0u64);
+    let (mut runs, mut commits) = (0, 0u64);
+    let mut kinds: BTreeMap<&str, (u32, f64)> = BTreeMap::new();
+    let mut answered = [0u64; 2];
     let mut first = None;
     for seed in from..from.saturating_add(count) {
         let history = History::draw(seed);
-        let Some((ran, _)) = ran(&history, &mut model, false) else {
-            skipped += 1;
-            continue;
-        };
+        let timed = Instant::now();
+        let (ran, _) = ran(&history, &mut model, false);
         runs += 1;
+        let kind = kinds.entry(history.kind.name()).or_default();
+        kind.0 += 1;
+        kind.1 += timed.elapsed().as_secs_f64();
         commits += u64::from(ran.commits);
+        answered[0] += ran.replaced;
+        answered[1] += ran.retracted;
         let Some(failure) = ran.failure else {
             continue;
         };
@@ -1029,8 +1121,15 @@ pub fn run(args: &[String]) -> ExitCode {
         println!("class {key}: {} seed(s): {}", seeds.len(), listed.join(" "));
     }
     let wall = began.elapsed().as_secs_f64();
+    let kinds: Vec<String> = kinds
+        .iter()
+        .map(|(kind, (n, took))| format!("{n} {kind} in {took:.2} s"))
+        .collect();
     println!(
-        "twin: {runs} histories ({skipped} text or object skipped), {commits} commits, {} failure class(es); wall {wall:.2} s; {:.1} histories/s; model {} lines, {} checks; first failure {}",
+        "twin: {runs} histories ({}), {commits} commits, {} replaced, {} retracted, {} failure class(es); wall {wall:.2} s; {:.1} histories/s; model {} lines, {} checks; first failure {}",
+        kinds.join(", "),
+        answered[0],
+        answered[1],
         classes.len(),
         f64::from(runs) / wall,
         model.lines,
