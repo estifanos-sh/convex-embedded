@@ -116,6 +116,7 @@ fn effect_json(effect: Effect) -> Json {
         Effect::Hello => json!("hello"),
         Effect::Replay => json!("replay"),
         Effect::Part => json!("part"),
+        Effect::Undial => json!("undial"),
     }
 }
 

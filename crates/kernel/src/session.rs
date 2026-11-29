@@ -150,6 +150,9 @@ impl Session {
                     self.peers.remove(&peer);
                 }
                 peer::Effect::Report(refusal) => self.refused = Some(refusal.name()),
+                peer::Effect::Undial => {
+                    self.dialing.remove(&peer);
+                }
                 peer::Effect::Hello
                 | peer::Effect::Replay
                 | peer::Effect::Part
@@ -190,6 +193,7 @@ impl Session {
                 | peer::Effect::Lose
                 | peer::Effect::Rewind
                 | peer::Effect::Open
+                | peer::Effect::Undial
                 | peer::Effect::Ended(_) => {}
             }
         }
@@ -310,7 +314,9 @@ impl Session {
         member: bool,
         outbox: &mut Outbox,
     ) -> Result<(), StorageError> {
-        self.dialing.remove(&peer);
+        if dialed {
+            self.dialing.remove(&peer);
+        }
         let greater = |dialed: bool| {
             if dialed {
                 self.key > peer

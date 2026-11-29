@@ -130,6 +130,8 @@ pub enum Effect {
     /// The link machine lets go of the link: its waiting frames keep waiting, the records handed
     /// over it come back, and its close is noted (docs/spec/sync/peers.yaml, Link, Carried).
     Part,
+    /// The session's dial of the link's key is over: its key may be dialed again.
+    Undial,
 }
 
 /// The most effects a step gives.
@@ -196,6 +198,7 @@ impl State {
                     Effect::Refuse(Refusal::Schema),
                     Effect::Ended(Ended::Refused(Refusal::Schema)),
                     Effect::Report(Refusal::Schema),
+                    Effect::Undial,
                 ]),
             ),
             (Self::Withheld, Event::Ended(ended)) => gone(Side::Dialed, ended),
@@ -266,11 +269,11 @@ impl State {
     }
 }
 
-/// What a link's end gives: a dialer's end always, an acceptor's none before it opened
-/// (docs/spec/sync/peers.yaml, Gated).
+/// What a link's end gives: a dialer's end always, and with it the end of its dial, an acceptor's
+/// none before it opened (docs/spec/sync/peers.yaml, Gated, Dialed).
 fn gone(side: Side, ended: Ended) -> (State, Effects) {
     match side {
-        Side::Dialed => (State::Ended, Effects::ended(ended, [])),
+        Side::Dialed => (State::Ended, Effects::ended(ended, [Effect::Undial])),
         Side::Accepted => (State::Dropped, Effects::default()),
     }
 }
@@ -284,6 +287,7 @@ fn handshake(side: Side, connected: Connected) -> (State, Effects) {
                 Effect::Refuse(Refusal::Identity),
                 Effect::Ended(Ended::Refused(Refusal::Identity)),
                 Effect::Report(Refusal::Identity),
+                Effect::Undial,
             ]),
         ),
         (Side::Accepted, Connected::Unproven) => (
@@ -297,7 +301,7 @@ fn handshake(side: Side, connected: Connected) -> (State, Effects) {
         ),
         (Side::Dialed, Connected::Discarded) => (
             State::Ended,
-            Effects::of([Effect::Lose, Effect::Ended(Ended::Lost)]),
+            Effects::of([Effect::Lose, Effect::Ended(Ended::Lost), Effect::Undial]),
         ),
         (Side::Accepted, Connected::Discarded) => (State::Dropped, Effects::of([Effect::Lose])),
         (_, Connected::Rewound) => (

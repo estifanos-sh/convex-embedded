@@ -130,6 +130,7 @@ def effectJson : Effect → Json
   | .hello => "hello"
   | .replay => "replay"
   | .part => "part"
+  | .undial => "undial"
 
 /-- An op: a link's start on its side, or an event. -/
 inductive Op where

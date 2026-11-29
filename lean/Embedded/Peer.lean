@@ -28,8 +28,9 @@ The theorems are what Gated, Members and Link ask of it: a link's end is given a
 (`ended_once`); an acceptor gives no end of a link it refused before it opened (`acceptor_silent`);
 only a member's admission sends `hello` (`hello_member`); every link the device refuses or closes
 once it holds it is let go of in the same step, so frames waiting on it keep waiting and records
-handed over it come back (`refused_parts`); and every counted link that ends is uncounted
-(`counted_uncounted`). `step` is a function, so the outcome is deterministic.
+handed over it come back (`refused_parts`); every counted link that ends is uncounted
+(`counted_uncounted`); and a dial that ends before its link opens frees its key, and only such a
+step does (`dial_freed`, `undial_dialer`: Dialed). `step` is a function, so the outcome is deterministic.
 -/
 
 namespace Embedded.Peer
@@ -159,15 +160,18 @@ inductive Effect where
   /-- The link machine lets go of the link: its waiting frames keep waiting, the records handed
   over it come back, and its close is noted. -/
   | part
+  /-- The session's dial of the link's key is over: its key may be dialed again (Dialed). -/
+  | undial
 deriving DecidableEq, Repr
 
 def Ended.report : Ended → List Effect
   | .refused r => [.report r]
   | _ => []
 
-/-- What a link's end gives: a dialer's end always, an acceptor's none before it opened (Gated). -/
+/-- What a link's end gives: a dialer's end always, and with it the end of its dial, an acceptor's
+none before it opened (Gated, Dialed). -/
 def gone : Side → Ended → State × List Effect
-  | .dialed, e => (.ended, .ended e :: e.report)
+  | .dialed, e => (.ended, .ended e :: e.report ++ [.undial])
   | .accepted, _ => (.dropped, [])
 
 /-- docs/spec/sync/peers.yaml, Gated, Dialed. -/
@@ -194,7 +198,8 @@ def Fault.effect : Fault → Effect
 def step : State → Event → State × List Effect
   | .handshake s, .connected c => connected s c
   | .handshake s, .ended e => gone s e
-  | .withheld, .confirmed => (.ended, [.refuse .schema, .ended (.refused .schema), .report .schema])
+  | .withheld, .confirmed =>
+    (.ended, [.refuse .schema, .ended (.refused .schema), .report .schema, .undial])
   | .withheld, .ended e => gone .dialed e
   | .opened _, .admit a => admitted a
   | .opened _, .ended e => (.ended, .ended e :: e.report)
@@ -257,5 +262,18 @@ theorem counted_uncounted (s : State) (e : Event) (hs : s.counted = true)
     Effect.uncount ∈ (step s e).2 := by
   cases s <;> simp [State.counted] at hs <;> cases e <;> (try rename_i x; cases x) <;>
     (try rename_i x; cases x) <;> simp_all [step, State.counted, Ended.report, Fault.effect]
+
+/-- A dialer whose handshake ends in any way, confirmed or not, frees its key for the next dial. -/
+theorem dial_freed (s : State) (e : Event) (hs : s = .handshake .dialed ∨ s = .withheld)
+    (h : (step s e).1 = .ended) : Effect.undial ∈ (step s e).2 := by
+  rcases hs with rfl | rfl <;> cases e <;> (try rename_i x; cases x) <;>
+    (try rename_i x; cases x) <;> simp_all [step, connected, gone, Ended.report]
+
+/-- Only a dialer's handshake gives `undial`: an opened link already freed its key. -/
+theorem undial_dialer (s : State) (e : Event) (h : Effect.undial ∈ (step s e).2) :
+    s = .handshake .dialed ∨ s = .withheld := by
+  cases s <;> cases e <;> (try rename_i x; cases x) <;> (try rename_i x y; cases x <;> cases y) <;>
+    (try rename_i x; cases x) <;>
+    simp_all [step, connected, gone, admitted, Ended.report, Fault.effect]
 
 end Embedded.Peer

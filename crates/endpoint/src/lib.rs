@@ -1459,7 +1459,8 @@ impl Endpoint {
                 | Effect::Uncount
                 | Effect::Hello
                 | Effect::Replay
-                | Effect::Part => {}
+                | Effect::Part
+                | Effect::Undial => {}
             }
         }
     }
