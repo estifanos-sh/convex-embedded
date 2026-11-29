@@ -159,8 +159,12 @@ Runs:
     in one `fields/push`. The run is handed once the call's tail of every field its records name,
     the tails the walk was asked with, and each record those of the fields it names, raised by the
     rows the run logged before it. A record that renders, or reads a field in the transaction,
-    behind unlogged records logs them first in that push and ends the run after itself; a record
-    renders from a view on the snapshot over its tails (fields/log.yaml, Snapshot). A record that
+    behind unlogged records logs them first in that push; a record renders from a view on the
+    snapshot over its tails (fields/log.yaml, Snapshot), in the run's transaction, and the run goes
+    on past it, the records after it handed the tails its push raised. A record that leaves a field
+    other than its ops would, a held field its handler left otherwise or a field whose head its push
+    compiled, ends the run after itself, the call preparing the records after it again
+    (fields/merge.yaml, Turn). A record that
     throws before it wrote, scheduled or stored anything ends the run before itself and is refused;
     one that throws after it
     wrote fails the run with its index, the records before it run again as a run and it is refused

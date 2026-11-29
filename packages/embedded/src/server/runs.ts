@@ -20,7 +20,7 @@ import type { Tailed } from "../component/sequenced/tail";
 import { Chain } from "./chain";
 import { Marks } from "./marks";
 import { Lineage } from "../component/sequenced/lineage";
-import { type Pending, type Ran, type Replayed, type RunRequest, type Wrote } from "./batch";
+import { type Pending, type Ran, type Replayed, type RunRequest } from "./batch";
 import { type Logging, type Logs, Mutation } from "./mutation";
 import { Transport } from "./transport";
 import type {
@@ -216,7 +216,6 @@ export class Runs {
         named = replayed.named;
         numbers = replayed.numbers;
         unmetered = Meter.more(unmetered, replayed.unmetered);
-        const replaced = Runs.#replaced(replayed.heads);
         if ("deferred" in replayed) {
           pending.push(replayed);
           owed = Meter.plus(
@@ -227,16 +226,15 @@ export class Runs {
           );
           for (const ref of refs) reserved.add(ref);
           answered.bytes += DocumentSize.value(replayed.rows);
-          if (replaced && at + 1 < records.length) {
-            ended = { at: at + 1, why: "replaced" };
-            break;
-          }
-          continue;
+        } else {
+          count(replayed);
+          answers.push(replayed);
+          hand(replayed.tails);
         }
-        count(replayed);
-        answers.push(replayed);
-        if (at + 1 < records.length) ended = { at: at + 1, why: "rendered" };
-        break;
+        if (Runs.#replaced(replayed) && at + 1 < records.length) {
+          ended = { at: at + 1, why: "replaced" };
+          break;
+        }
       } catch (error) {
         const limit = await Runs.limit(meter, error);
         const refusal = await Runs.refusal(this.ctx, error, limit);
@@ -267,11 +265,15 @@ export class Runs {
     return `${table}\u0000${rowId}`;
   }
 
-  /** Whether a record's handler left a held field other than as its record's ops would: the
-   * deployment replaces it and the run ends after it, for the records after it were prepared on
-   * the field as its ops left it; the call prepares them again ({@link Turn}). */
-  static #replaced(this: void, wrote: readonly Wrote[] | undefined): boolean {
-    return (wrote ?? []).some(({ written, kept }) => written !== undefined || kept === true);
+  /** Whether a record left a field other than as its ops would, a held field its handler left
+   * otherwise or a field whose head its push compiled: the run ends after it, for the records
+   * after it were prepared on the field as its ops left it; the call prepares them again
+   * ({@link Turn}). */
+  static #replaced(this: void, replayed: Replayed | Pending): boolean {
+    return (
+      ("outcome" in replayed && replayed.outcome === "head") ||
+      (replayed.heads ?? []).some(({ written, kept }) => written !== undefined || kept === true)
+    );
   }
 
   static #writes(this: void, metrics: TransactionMetrics): number {
