@@ -8,3 +8,4 @@ import Embedded.Named
 import Embedded.Moved
 import Embedded.Session
 import Embedded.Outcome
+import Embedded.Rebase

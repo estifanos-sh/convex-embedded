@@ -14,7 +14,11 @@ Device:
     is kept, and a whole value replaces exactly what its client was handed, a blind write included:
     every row of its writer is in that, for no client is handed an answer of a turn before the
     core took a call it made (queries/watches.yaml, Taken). A call naming no landing, a value the handler made, or a field with
-    no row filed after `V`, is diffed against the field as it stands. Two tabs, or two clients of
+    no row filed after `V`, is diffed against the field as it stands. A base folds again only
+    its window: each container a landing past `V` changed, or a record a landing past `V` folded
+    or the call did not see edits, closed under the records the call saw that edit one, over the
+    head with those landings taken back; every other container is the view's, which a fold of
+    every record leaves alike (`lean/Embedded/Rebase.lean`, `rebase_window`, `rebase_empty`). Two tabs, or two clients of
     one store, share the device's writer: a row one wrote after the landing another's call names is
     in that call's `own`, so their writes may still cross. A host reads the landing for a mutation
     where its client makes it: on a JavaScript host and on Android at the call itself, before any

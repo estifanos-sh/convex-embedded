@@ -402,12 +402,27 @@ pub struct Folds {
     /// landing took from one chunk of the view and put in another.
     pub recut: u64,
     pub across: u64,
+    /// Calls diffed against a base the view stood past (a landing or a record they did not see
+    /// since their version), the records their bases folded again, and the records pending at
+    /// them.
+    pub bases: u64,
+    pub based: u64,
+    pub pending: u64,
     pub asked: u64,
     pub reads: u64,
     pub sharing: u64,
     /// What a list's and a tree's items cost a landing, in the box the counters are in so the
     /// field stays small.
     items: Itemwise,
+}
+
+/// B(version, client) as [`Containers::base`] answers it: each container of its window, folded
+/// again over the head, in `over`; every other is the view's. `folded` counts the records it
+/// folded again.
+pub(super) struct Base {
+    over: Vec<Docs>,
+    window: Vec<bool>,
+    folded: u64,
 }
 
 /// What each record's fold read, beside its counter and container: documents, and the keyed
@@ -868,6 +883,15 @@ impl Containers {
     /// The containers as the views read them through `over` laid on `ground` laid on the head:
     /// each doc from the first that holds it.
     pub(super) fn layered<'a>(&'a self, ground: &'a [Docs], over: &'a [Docs]) -> Shown<'a> {
+        self.stacked(&|at| [over.get(at), ground.get(at)])
+    }
+
+    /// The containers as the views read them through the layers `layers` names for each, laid on
+    /// the head: each doc from the first that holds it.
+    pub(super) fn stacked<'a>(
+        &'a self,
+        layers: &dyn Fn(usize) -> [Option<&'a Docs>; 2],
+    ) -> Shown<'a> {
         let mut shown = Shown {
             addresses: &self.addresses,
             routers: Vec::with_capacity(self.head.len()),
@@ -876,7 +900,7 @@ impl Containers {
             slots: Vec::with_capacity(self.head.len()),
         };
         for (at, head) in self.head.iter().enumerate() {
-            let layers = [over.get(at), ground.get(at)];
+            let layers = layers(at);
             let layers = || layers.iter().copied().flatten();
             let router = layers()
                 .find(|docs| !docs.router.entries().is_empty())

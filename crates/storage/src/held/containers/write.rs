@@ -66,17 +66,19 @@ impl Containers {
         version: u64,
         client: u32,
     ) -> Result<Value, StorageError> {
+        self.fresh()?;
         let base = self.base(version, client)?;
+        self.counted(&base);
         let mut offs = self.offs;
         let edits = fold::diff(
             &self.kind,
-            &self.shown(&base),
+            &self.under(&base),
             argument,
             self.author(),
             &mut offs,
         )
         .map_err(crate::fields::engine)?;
-        self.fresh()?;
+        drop(base);
         let mut over = vec![Docs::default(); self.head.len()];
         let record = Draft::new(
             self.counter + 1,

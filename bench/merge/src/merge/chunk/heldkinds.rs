@@ -840,6 +840,24 @@ impl Typist {
     }
 }
 
+/// How often [`crowd`]'s typists' calls were diffed against a base the view stood past, per
+/// keystroke, and the records each such base folded again beside those pending at it.
+fn bases(typists: &[Typist], keystrokes: usize) -> Value {
+    let (mut calls, mut folded, mut pending) = (0, 0, 0);
+    for typist in typists {
+        calls += typist.device.folds.bases;
+        folded += typist.device.folds.based;
+        pending += typist.device.folds.pending;
+    }
+    let count = |n: u64| usize::try_from(n).unwrap_or(usize::MAX);
+    json!({
+        "calls": calls,
+        "calls/keystroke": ratio(count(calls), keystrokes),
+        "folds/call": ratio(count(folded), count(calls)),
+        "pending/call": ratio(count(pending), count(calls)),
+    })
+}
+
 /// `writers` devices typing one field of kind `name` as the product's devices do: each call
 /// commits zero to two rounds after it was sent, one call on the wire a device, in a random order
 /// among the round's; the device that sent it lands every head up to its commit with the answer
@@ -847,6 +865,10 @@ impl Typist {
 /// every head it missed at once; and a typist is handed the version only at two landings in
 /// three, writing against the older one meanwhile. Every char typed is unique: red on a
 /// duplicated, resurrected or lost char, or devices that end apart.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one row of the gate, its rounds, landings and counts"
+)]
 fn crowd(name: &str, writers: usize, keystrokes: usize) -> Out<Value> {
     let mut random = Random::new(31);
     let mut typists = Vec::with_capacity(writers);
@@ -941,6 +963,7 @@ fn crowd(name: &str, writers: usize, keystrokes: usize) -> Out<Value> {
         "crowd": true,
         "keystrokes": keystrokes,
         "rounds": rounds,
+        "bases": bases(&typists, keystrokes),
         "rekeys": hosted.rekeys,
         "duplicated": counts.values().map(|count| count - 1).sum::<usize>(),
         "resurrected": typing.removed.iter().filter(|c| counts.contains_key(c)).count(),

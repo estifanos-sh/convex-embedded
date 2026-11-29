@@ -19,7 +19,7 @@ use sequence::chunk::op::Op;
 use sequence::chunk::router::Router;
 use value::Value;
 
-use super::{Containers, Docs, Draft, Rank, Traces, merge};
+use super::{Base, Containers, Docs, Draft, Rank, Shown, Traces, merge};
 
 impl Containers {
     /// The documents each record's fold read, kept beside it.
@@ -175,17 +175,64 @@ impl Containers {
         sequence <= version || of == client
     }
 
-    /// B(`version`, `client`) (build5.md §9.1) in the head's own incarnations: each later
-    /// landing taken back, newest first, a sequence container's by the ops that undo it and a
-    /// keyed one's by the docs it replaced, and over that every pending record, and every record
-    /// of this device a later landing folded, that the client saw (docs/spec/fields/base.yaml,
-    /// Device).
-    pub(super) fn base(&self, version: u64, client: u32) -> Result<Vec<Docs>, StorageError> {
-        let mut over = vec![Docs::default(); self.head.len()];
+    /// B(`version`, `client`) (build5.md §9.1) laid on the view: the window's containers folded
+    /// again, the rest the view's (`lean/Embedded/Rebase.lean`, `rebase_window`). The window holds
+    /// each container a landing past `version` changed, and those of every record a landing past
+    /// it folded or the client did not see, closed so that a record the client saw edits only
+    /// the window's containers or none. Each of those is taken back over the head, newest landing
+    /// first, a sequence container's by the ops that undo it and a keyed one's by the docs it
+    /// replaced, and over that every record the client saw that edits one, in rank order
+    /// (docs/spec/fields/base.yaml, Device). A call with no window is the view's, and allocates
+    /// nothing.
+    pub(super) fn base(&self, version: u64, client: u32) -> Result<Base, StorageError> {
+        if self.window(version, client) == 0 {
+            return Ok(Base {
+                over: Vec::new(),
+                window: Vec::new(),
+                folded: 0,
+            });
+        }
+        let mut base = Base {
+            over: vec![Docs::default(); self.head.len()],
+            window: vec![false; self.head.len()],
+            folded: 0,
+        };
+        let landings = || self.retained.range(version + 1..);
+        let landed =
+            || landings().flat_map(|(_, landing)| landing.folded.iter().map(|record| &**record));
+        let pending = || {
+            self.records
+                .values()
+                .chain(self.foreign.values().filter(|record| !record.hidden))
+        };
+        let seen = |record: &&Draft| Self::sees(version, client, record.client, record.sequence);
+        for (_, landing) in landings() {
+            let changed = landing.replaced.iter().map(|(at, _)| *at);
+            for at in changed.chain(landing.undo.iter().map(|each| each.at)) {
+                if let Some(slot) = base.window.get_mut(at) {
+                    *slot = true;
+                }
+            }
+        }
+        for record in landed()
+            .filter(seen)
+            .chain(pending().filter(|record| !seen(record)))
+        {
+            self.spread(record, &mut base.window);
+        }
+        let mut grew = true;
+        while grew {
+            grew = false;
+            for record in pending().filter(seen) {
+                if self.edits_in(record, &base.window) {
+                    grew |= self.spread(record, &mut base.window);
+                }
+            }
+        }
         let mut undo: Vec<Vec<Op>> = vec![Vec::new(); self.head.len()];
-        for (_, landing) in self.retained.range(version + 1..).rev() {
+        for (_, landing) in landings().rev() {
             for (at, docs) in &landing.replaced {
-                if let Some(slot) = over.get_mut(*at) {
+                if let Some(slot) = base.over.get_mut(*at) {
                     merge(slot, docs);
                 }
             }
@@ -206,18 +253,63 @@ impl Containers {
             })
             .collect();
         let undone = Draft::new(0, Mutation::default(), client, 0, edits);
-        let mut seen: Vec<&Draft> = self
-            .retained
-            .range(version + 1..)
-            .flat_map(|(_, landing)| landing.folded.iter().map(|record| &**record))
-            .chain(self.records.values())
-            .chain(self.foreign.values().filter(|record| !record.hidden))
-            .filter(|record| Self::sees(version, client, record.client, record.sequence))
+        let mut records: Vec<&Draft> = landed()
+            .chain(pending())
+            .filter(seen)
+            .filter(|record| self.edits_in(record, &base.window))
             .collect();
-        seen.sort_by_key(|record| self.rank(record));
-        seen.insert(0, &undone);
-        self.fold_into(&[], &[], &mut over, &seen, &mut Traces::default())?;
-        Ok(over)
+        records.sort_by_key(|record| self.rank(record));
+        base.folded = records.len() as u64;
+        records.insert(0, &undone);
+        self.fold_into(&[], &[], &mut base.over, &records, &mut Traces::default())?;
+        Ok(base)
+    }
+
+    /// `base` counted, when it had a window.
+    pub(super) fn counted(&mut self, base: &Base) {
+        if base.window.contains(&true) {
+            self.folds.bases += 1;
+            self.folds.based += base.folded;
+            self.folds.pending += (self.records.len() + self.foreign.len()) as u64;
+        }
+    }
+
+    /// Whether `record` edits a container of `window`.
+    fn edits_in(&self, record: &Draft, window: &[bool]) -> bool {
+        record.edits.iter().any(|edited| {
+            self.addresses
+                .iter()
+                .position(|address| *address == edited.address)
+                .is_some_and(|at| window.get(at).copied().unwrap_or_default())
+        })
+    }
+
+    /// Every container `record` edits joins `window`: whether one was not in it.
+    fn spread(&self, record: &Draft, window: &mut [bool]) -> bool {
+        let mut grew = false;
+        for edited in &record.edits {
+            let at = self
+                .addresses
+                .iter()
+                .position(|address| *address == edited.address);
+            if let Some(slot) = at.and_then(|at| window.get_mut(at)) {
+                grew |= !*slot;
+                *slot = true;
+            }
+        }
+        grew
+    }
+
+    /// The containers as `base` shows them: each of its window from its fold over the head, the
+    /// rest from the view.
+    pub(super) fn under<'a>(&'a self, base: &'a Base) -> Shown<'a> {
+        self.stacked(&|at| {
+            if base.window.get(at).copied().unwrap_or_default() {
+                [base.over.get(at), None]
+            } else {
+                [self.view.get(at), None]
+            }
+        })
     }
 
     /// The landings past `version` and the other clients' calls committed past it: when there are
@@ -252,20 +344,11 @@ impl Containers {
     ) -> Result<Vec<Edited>, StorageError> {
         let author = self.author();
         let mut offs = self.offs;
-        let mut edits = if self.window(version, client) == 0 {
-            self.fresh()?;
-            fold::diff(
-                &self.kind,
-                &self.shown(&self.view),
-                written,
-                author,
-                &mut offs,
-            )
-        } else {
-            let base = self.base(version, client)?;
-            fold::diff(&self.kind, &self.shown(&base), written, author, &mut offs)
-        }
-        .map_err(crate::fields::engine)?;
+        self.fresh()?;
+        let base = self.base(version, client)?;
+        self.counted(&base);
+        let mut edits = fold::diff(&self.kind, &self.under(&base), written, author, &mut offs)
+            .map_err(crate::fields::engine)?;
         self.offs = offs;
         if self.own.is_none() {
             let own = Who::Index(self.own_index());
