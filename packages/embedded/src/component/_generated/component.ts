@@ -55,6 +55,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         },
         {
           admissions: Array<any>;
+          adoptions?: Array<any>;
           applied?: Array<any>;
           asked: Array<string>;
           behind?: true;
@@ -273,6 +274,12 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           deployed?: number;
           forget: Array<string>;
           rows: Array<{
+            adoption?: {
+              digest: string;
+              index: number;
+              value: any;
+              writer: string;
+            };
             field: string;
             kept?: {
               bytes: number;
@@ -286,6 +293,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               version: { counter: number; nonce: string };
             };
             last: number;
+            level?: number;
             pair?: {
               control?: { counter: number; nonce: string };
               row?: { counter: number; nonce: string };
@@ -383,6 +391,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         {
           snaps: Array<{
             admissions: Array<any>;
+            adoptions?: Array<any>;
             applied?: Array<any>;
             asked: Array<string>;
             behind?: true;
