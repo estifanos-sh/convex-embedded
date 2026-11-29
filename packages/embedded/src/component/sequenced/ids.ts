@@ -33,6 +33,12 @@ export class Ids {
     return this.#split;
   }
 
+  /** {@link Highest}: `id`, which the page keyed `k` that this read holds, lies in that page. */
+  hold(id: Id, k: string): string {
+    this.#known.set(id.key, k);
+    return k;
+  }
+
   async key(id: Id): Promise<string | undefined> {
     if (id.writer.bytes[0] === REPLICA && id.clock > (this.highest.get(id.writer.hex) ?? -1))
       return undefined;

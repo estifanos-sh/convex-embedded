@@ -528,7 +528,14 @@ Highest:
     with the records before it, and reads ids only where a page splits, with a moving key's moves once
     (Split). Only a replica writer's ids are
     skipped by the map: a Head writer's clock names no record, and its origins and the deployment's
-    are always looked up.
+    are always looked up. A placing resolves its origins in turn: an origin a page this placing
+    already read holds takes that page's key, kept in the tail as a lookup is, for a page body is
+    what the map is filed from and an id lies in one page; any other is looked up, and the page its
+    key names is read through the tree's descent, whose nodes and body the placing's own load reads
+    again from the read, so a view, a walk and a push's render look up one origin a page they place
+    in, not every origin. A split in flight resolves alike: the map read through the moving key's moves
+    names the page whose body holds the id, so the page answers as the moves do
+    (`lean/Embedded/Layout.lean`, `paged_same`, `split_agree`, `moving_same`).
   from: [Root, Tail, principles.Cost]
 
 Started:

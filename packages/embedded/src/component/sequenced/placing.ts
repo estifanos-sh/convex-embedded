@@ -16,6 +16,7 @@ import type {
   Asked,
   Dead,
   Forced,
+  Highest,
   Intervals,
   Moved,
   Paged,
@@ -96,7 +97,7 @@ export class Placing {
     private readonly groups: readonly Group[],
   ) {}
 
-  /** {@link Forced}, {@link Moved} */
+  /** {@link Forced}, {@link Moved}, {@link Highest} */
   static async open(
     this: void,
     ids: Ids,
@@ -133,7 +134,21 @@ export class Placing {
     const stated = items
       .flatMap((item) => Placing.#ends(item))
       .filter((id): id is Id => id !== undefined && minter(id) === undefined);
-    await Promise.all(stated.map(async (id) => known.set(id.key, await ids.key(id))));
+    const pages: (readonly [string, Fragment])[] = [];
+    for (const id of stated) {
+      if (known.has(id.key)) continue;
+      const held = pages.find(([, fragment]) => fragment.holds(id));
+      if (held !== undefined) {
+        known.set(id.key, ids.hold(id, held[0]));
+        continue;
+      }
+      const k = await ids.key(id);
+      known.set(id.key, k);
+      const hit = k === undefined ? undefined : await tree.page(k, false);
+      if (hit === undefined || hit.k !== k) continue;
+      await tree.load([hit]);
+      pages.push([k, Fragment.load([hit.body ?? EMPTY_PAGE])]);
+    }
     const done: (Interval | undefined | null)[] = items.map(() => null);
     const interval = (at: number, seen: Set<number>): Interval | undefined => {
       const held = done[at];
