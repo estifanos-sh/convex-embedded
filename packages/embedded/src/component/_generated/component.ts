@@ -251,11 +251,19 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           kind: any;
           name: string;
           rowId: string;
+          seen?: number;
           table: string;
           value: any;
           written: any;
         },
-        null | string,
+        null | "unchanged" | string,
+        Name
+      >;
+      hostedView: FunctionReference<
+        "query",
+        "internal",
+        { fields: Array<{ field: string; kind: any; value: any }> },
+        Array<{ counter: number; value?: any }>,
         Name
       >;
       log: FunctionReference<
@@ -366,6 +374,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             field: string;
             kind: any;
             ops: Array<ArrayBuffer>;
+            started?: boolean;
           }>;
           whole: boolean;
           writer: string;
