@@ -56,6 +56,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         {
           admissions: Array<any>;
           applied?: Array<any>;
+          asked: Array<string>;
           behind?: true;
           bodies: Array<any>;
           counters?: Array<any>;
@@ -373,6 +374,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           snaps: Array<{
             admissions: Array<any>;
             applied?: Array<any>;
+            asked: Array<string>;
             behind?: true;
             bodies: Array<any>;
             counters?: Array<any>;
