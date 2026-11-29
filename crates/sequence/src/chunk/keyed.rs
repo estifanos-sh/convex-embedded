@@ -641,15 +641,28 @@ pub fn name(path: &[String]) -> Vec<u8> {
     out.finish()
 }
 
-/// A set member's name under its set's.
-fn member(set: &[u8], value: &Value) -> Arc<[u8]> {
-    let mut named: Arc<[u8]> = std::iter::repeat_n(0, set.len() + Key::len(value)).collect();
-    if let Some(room) = Arc::get_mut(&mut named) {
-        let (head, tail) = room.split_at_mut(set.len());
-        head.copy_from_slice(set);
-        Key::fill(value, tail);
+/// A path's name as [`name`] spells it, then the member key of `value` when one is given, in one
+/// allocation of their length: an op's plan makes one for each head and entry it reaches, and a
+/// placement for each name it resets.
+fn named(path: &[String], value: Option<&Value>) -> Arc<[u8]> {
+    let mut measured = Bytes::measure();
+    for key in path {
+        measured.str(key);
     }
-    named
+    let set = measured.size();
+    let member = value.map_or_default(Key::len);
+    let mut out: Arc<[u8]> = std::iter::repeat_n(0, set + member).collect();
+    if let Some(room) = Arc::get_mut(&mut out) {
+        let (head, tail) = room.split_at_mut(set);
+        let mut filling = Bytes::filling(head);
+        for key in path {
+            filling.str(key);
+        }
+        if let Some(value) = value {
+            Key::fill(value, tail);
+        }
+    }
+    out
 }
 
 /// What a fold does at a keyed op's names: put each head where none stands, then its act.
@@ -681,37 +694,36 @@ pub(super) fn plan<'a>(kind: &Kind, path: &[String], edit: &'a Edit) -> Result<P
             return Err(unkeyed("path through a key that is not a declared map"));
         };
         if depth > 0 {
-            heads.push((name(path.get(..depth).unwrap_or_default()).into(), &HEAD));
+            heads.push((named(path.get(..depth).unwrap_or_default(), None), &HEAD));
         }
         at = map.field(key);
     }
-    let here = name(path);
     let act = match (at, edit) {
         (Some(Kind::Value), _) => return Err(unkeyed("plain value declared under a map")),
         (Some(Kind::Text | Kind::Rich | Kind::List(_) | Kind::Tree(_)), edit) => match edit {
-            Edit::Unset if !path.is_empty() => Act::Strip(here.into()),
+            Edit::Unset if !path.is_empty() => Act::Strip(named(path, None)),
             Edit::Reach if !path.is_empty() => {
-                heads.push((here.into(), &HEAD));
+                heads.push((named(path, None), &HEAD));
                 Act::None
             }
             _ => return Err(unkeyed("edit a nested container's key does not take")),
         },
-        (None | Some(Kind::Cell), Edit::Assign(value)) => Act::Put(here.into(), value),
-        (_, Edit::Unset) if !path.is_empty() => Act::Strip(here.into()),
-        (Some(Kind::Count), Edit::Count(difference)) => Act::Sum(here.into(), *difference),
-        (Some(Kind::Count), Edit::Reach) if !path.is_empty() => Act::Sum(here.into(), 0),
+        (None | Some(Kind::Cell), Edit::Assign(value)) => Act::Put(named(path, None), value),
+        (_, Edit::Unset) if !path.is_empty() => Act::Strip(named(path, None)),
+        (Some(Kind::Count), Edit::Count(difference)) => Act::Sum(named(path, None), *difference),
+        (Some(Kind::Count), Edit::Reach) if !path.is_empty() => Act::Sum(named(path, None), 0),
         (Some(Kind::Set), Edit::Add(value) | Edit::Remove(value)) => {
-            let named = member(&here, value);
+            let member = named(path, Some(value));
             if !path.is_empty() {
-                heads.push((here.into(), &HEAD));
+                heads.push((named(path, None), &HEAD));
             }
             match edit {
-                Edit::Add(_) => Act::Put(named, &HEAD),
-                _ => Act::Take(named),
+                Edit::Add(_) => Act::Put(member, &HEAD),
+                _ => Act::Take(member),
             }
         }
         (Some(Kind::Map(_) | Kind::Set), Edit::Reach) if !path.is_empty() => {
-            heads.push((here.into(), &HEAD));
+            heads.push((named(path, None), &HEAD));
             Act::None
         }
         _ => return Err(unkeyed("edit its key does not take")),

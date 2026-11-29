@@ -11,7 +11,7 @@ use sequence::chunk::items::ItemId;
 use sequence::chunk::key::{Author, Minter, Who};
 
 use super::containers::Rank;
-use super::readers::{FIRST_DOT, FIRST_RANK};
+use super::readers::{FIRST_DOT, FIRST_RANK, place, placed};
 use super::record::{Dot, Place};
 
 type Readers = BTreeSet<(Rank, Dot)>;
@@ -136,7 +136,9 @@ impl Numbered {
         }
     }
 
-    /// One entry under `name` at `at` gone: the name with its last.
+    /// One entry under `name` at `at` gone: the name with its last. The place's table keeps its
+    /// room for the next name filed there, so a placement does not make it again; a field's
+    /// places are its containers, which bound what stays.
     pub(super) fn unfiled(&mut self, at: Stand, name: &[u8]) {
         let Some(names) = self.names.get_mut(&at) else {
             return;
@@ -146,9 +148,6 @@ impl Numbered {
             if *filed == 0 {
                 names.remove(name);
             }
-        }
-        if names.is_empty() {
-            self.names.remove(&at);
         }
     }
 }
@@ -189,6 +188,56 @@ impl Reading {
     }
 }
 
+/// One record that wrote an item's entry: its container above the item's writer in one word, as
+/// a read's key packs them, then the item's counter, the record's rank and the record, ordered as
+/// the four in turn, in 48 bytes where the tuple of them takes 64.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Wrote {
+    key: u64,
+    item: i64,
+    stamp: u64,
+    author: u32,
+    rank: i64,
+    place: u32,
+    counter: i64,
+}
+
+const _: () = assert!(size_of::<Wrote>() == 48);
+const _: () = assert!(value::Limits::DOCUMENT_BYTES < 1 << (u64::BITS - WRITER_BITS));
+
+impl Wrote {
+    fn new(at: usize, (who, item): ItemKey, (stamp, author, rank): Rank, dot: Dot) -> Self {
+        Self {
+            key: (u64::try_from(at).unwrap_or(u64::MAX) << WRITER_BITS) | who,
+            item,
+            stamp,
+            author,
+            rank,
+            place: placed(dot.place),
+            counter: dot.counter,
+        }
+    }
+
+    fn at(&self) -> usize {
+        usize::try_from(self.key >> WRITER_BITS).unwrap_or_default()
+    }
+
+    const fn item(&self) -> ItemKey {
+        (self.key & ((1 << WRITER_BITS) - 1), self.item)
+    }
+
+    const fn rank(&self) -> Rank {
+        (self.stamp, self.author, self.rank)
+    }
+
+    const fn dot(&self) -> Dot {
+        Dot {
+            place: place(self.place),
+            counter: self.counter,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Fine {
     /// Each touched name by container.
@@ -202,7 +251,7 @@ pub(super) struct Fine {
     /// The records that wrote an item's entry: one ordered set of `(container, item, rank,
     /// record)`, so an item's writers are one range of it and a writer costs one entry, not a set
     /// of its own.
-    items: BTreeSet<(usize, ItemKey, Rank, Dot)>,
+    items: BTreeSet<Wrote>,
     /// Every record that read a name or a prefix, by container.
     all: FxHashMap<usize, Readers>,
 }
@@ -228,18 +277,20 @@ impl Fine {
         let mut walked = 0;
         let mut last = None;
         let mut moved = Vec::new();
-        for &(at, item, rank, dot) in &self.items {
+        for wrote in &self.items {
+            let (at, item) = (wrote.at(), wrote.item());
             if last != Some((at, item)) {
                 walked += 1;
                 last = Some((at, item));
             }
             if let Some(now) = id(item_id(item)) {
-                moved.push(((at, item, rank, dot), item_key(&now)));
+                moved.push((*wrote, item_key(&now)));
             }
         }
         for (was, now) in moved {
             self.items.remove(&was);
-            self.items.insert((was.0, now, was.2, was.3));
+            self.items
+                .insert(Wrote::new(was.at(), now, was.rank(), was.dot()));
         }
         walked
     }
@@ -256,7 +307,7 @@ impl Fine {
                 self.scans.entry(at).or_default().insert((rank, dot));
             }
             Reading::Item(id) => {
-                self.items.insert((at, item_key(id), rank, dot));
+                self.items.insert(Wrote::new(at, item_key(id), rank, dot));
                 return;
             }
         }
@@ -278,7 +329,7 @@ impl Fine {
                 }
             }
             Reading::Item(id) => {
-                self.items.remove(&(at, item_key(id), rank, dot));
+                self.items.remove(&Wrote::new(at, item_key(id), rank, dot));
                 return;
             }
         }
@@ -287,37 +338,36 @@ impl Fine {
         }
     }
 
-    fn entries(
-        &self,
-        at: usize,
-        id: &ItemId,
-    ) -> std::collections::btree_set::Range<'_, (usize, ItemKey, Rank, Dot)> {
+    fn entries(&self, at: usize, id: &ItemId) -> std::collections::btree_set::Range<'_, Wrote> {
         let item = item_key(id);
-        self.items
-            .range((at, item, FIRST_RANK, FIRST_DOT)..=(at, item, LAST_RANK, LAST_DOT))
+        self.items.range(
+            Wrote::new(at, item, FIRST_RANK, FIRST_DOT)..=Wrote::new(at, item, LAST_RANK, LAST_DOT),
+        )
     }
 
     /// The pending records that wrote `id`'s entry in container `at`, least rank first.
     pub(super) fn writers(&self, at: usize, id: &ItemId) -> impl Iterator<Item = (Rank, Dot)> + '_ {
-        self.entries(at, id).map(|&(_, _, rank, dot)| (rank, dot))
+        self.entries(at, id)
+            .map(|wrote| (wrote.rank(), wrote.dot()))
     }
 
     /// Whether pending record `ranked` wrote item `id`'s entry in container `at`.
     pub(super) fn wrote_entry(&self, at: usize, id: &ItemId, (rank, dot): (Rank, Dot)) -> bool {
-        self.items.contains(&(at, item_key(id), rank, dot))
+        self.items
+            .contains(&Wrote::new(at, item_key(id), rank, dot))
     }
 
     /// Whether a pending record above `rank` wrote item `id`'s entry in container `at`.
     pub(super) fn written_above(&self, at: usize, id: &ItemId, rank: Rank) -> bool {
         self.entries(at, id)
             .next_back()
-            .is_some_and(|(_, _, held, _)| *held > rank)
+            .is_some_and(|wrote| wrote.rank() > rank)
     }
 
     pub(super) fn written(&self, at: usize, id: ItemId, rank: Rank) -> bool {
         self.entries(at, &id)
             .next()
-            .is_some_and(|(_, _, held, _)| *held < rank)
+            .is_some_and(|wrote| wrote.rank() < rank)
     }
 
     fn named(&self, at: usize, name: &[u8]) -> Option<u64> {

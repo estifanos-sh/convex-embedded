@@ -25,11 +25,13 @@ type Key = (u64, i64);
 /// The bit a [`Key`]'s kind starts at.
 const KIND: u32 = WRITER_BITS;
 
-/// The bit a [`Key`]'s container starts at: a field's containers number far below the 2^27 this
-/// leaves, for each is a part of one Convex document (docs/spec/runtime/limits/documents.yaml).
+/// The bit a [`Key`]'s container starts at: a field's containers number below the 2^27 this
+/// leaves, for each is a part of one Convex document and takes a byte of it at least
+/// (docs/spec/runtime/limits/documents.yaml).
 const AT: u32 = KIND + 3;
 
 const _: () = assert!(SCAN < 1 << (AT - KIND));
+const _: () = assert!(value::Limits::DOCUMENT_BYTES < 1 << (u64::BITS - AT));
 
 fn kinded(at: usize, kind: u64, number: u64) -> u64 {
     (u64::try_from(at).unwrap_or(u64::MAX) << AT) | (kind << KIND) | number
@@ -85,14 +87,14 @@ const fn entry(key: &Key) -> bool {
 }
 
 /// A record's place in one `u32`, in the order of [`Place`]: this device's own first.
-const fn placed(place: Place) -> u32 {
+pub(super) const fn placed(place: Place) -> u32 {
     match place {
         Place::Own => 0,
         Place::Member(member) => member.saturating_add(1),
     }
 }
 
-const fn place(placed: u32) -> Place {
+pub(super) const fn place(placed: u32) -> Place {
     match placed.checked_sub(1) {
         None => Place::Own,
         Some(member) => Place::Member(member),

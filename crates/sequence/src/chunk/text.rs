@@ -156,8 +156,47 @@ pub struct Piece {
 /// The chars a span names that a text holds, in order, and the segments the walk read.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Held {
-    pub pieces: Vec<Piece>,
+    pub pieces: Pieces,
     pub walked: usize,
+}
+
+/// A held span's pieces: one, as a span inside one segment has, held in place, so the span an
+/// op names takes no allocation to look up; more in a vector of their own.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Pieces {
+    Few(Option<Piece>),
+    Many(Vec<Piece>),
+}
+
+impl Default for Pieces {
+    fn default() -> Self {
+        Self::Few(None)
+    }
+}
+
+impl Pieces {
+    pub fn push(&mut self, piece: Piece) {
+        match self {
+            Self::Few(few @ None) => *few = Some(piece),
+            Self::Few(Some(first)) => {
+                let mut many = Vec::with_capacity(4);
+                many.extend([*first, piece]);
+                *self = Self::Many(many);
+            }
+            Self::Many(many) => many.push(piece),
+        }
+    }
+}
+
+impl std::ops::Deref for Pieces {
+    type Target = [Piece];
+
+    fn deref(&self) -> &[Piece] {
+        match self {
+            Self::Few(few) => few.as_slice(),
+            Self::Many(many) => many,
+        }
+    }
 }
 
 impl Seg {
@@ -340,27 +379,21 @@ impl Text {
         Ok(held)
     }
 
-    /// Drops the chars [`Self::held`] found.
+    /// Drops the chars [`Self::held`] found: each piece's segment replaced by what stands of it
+    /// either side, the last piece first, so the segments before it keep their indexes.
     pub fn remove(&mut self, held: &Held) {
-        let (Some(first), Some(last)) = (held.pieces.first(), held.pieces.last()) else {
-            return;
-        };
-        let (lo, hi) = (first.index, last.index);
-        let mut kept = Vec::with_capacity(hi - lo + 2);
-        let mut pieces = held.pieces.iter().peekable();
-        for (index, seg) in self.segs.range(lo..hi + 1).enumerate() {
-            let Some(piece) = pieces.next_if(|piece| piece.index == lo + index) else {
-                kept.push(seg.clone());
+        for piece in held.pieces.iter().rev() {
+            let Some(seg) = self.segs.get(piece.index) else {
                 continue;
             };
-            if piece.from > 0 {
-                kept.push(seg.part(0, piece.from));
-            }
-            if piece.from + piece.len < seg.len {
-                kept.push(seg.part(piece.from + piece.len, seg.len));
-            }
+            let end = piece.from + piece.len;
+            let before = (piece.from > 0).then(|| seg.part(0, piece.from));
+            let after = (end < seg.len).then(|| seg.part(end, seg.len));
+            self.segs.splice(
+                piece.index..piece.index + 1,
+                before.into_iter().chain(after),
+            );
         }
-        self.segs.splice(lo..hi + 1, kept);
     }
 
     /// The offsets of `span` that no piece of `held`, its chars this text holds, names.
@@ -369,7 +402,7 @@ impl Text {
         let end = span.off.saturating_add(count(span.len));
         let mut gaps = Vec::new();
         let mut from = span.off;
-        for piece in &held.pieces {
+        for piece in held.pieces.iter() {
             let Some(seg) = self.segs.get(piece.index) else {
                 continue;
             };
