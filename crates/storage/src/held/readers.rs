@@ -12,21 +12,27 @@ use sequence::chunk::fold::Doc;
 use sequence::chunk::items::ItemId;
 
 use super::containers::Rank;
-use super::fine::{Reading, item_key};
+use super::fine::{Reading, WRITER_BITS, item_key};
 use super::record::Dot;
 
 type Read = (usize, Doc);
 
 /// A read as the ordered sets key it: its container; its document's kind in the top byte over the
-/// document's number or its item's writer, which an item key holds below bit 34 and a number
-/// below bit 32; and its item's counter. Each kind is one range in one order.
+/// document's number or its item's writer, which an item key holds below [`WRITER_BITS`] and a
+/// number below bit 32; and its item's counter. Each kind is one range in one order.
 type Key = (usize, u64, i64);
 
 /// The bit a [`Key`]'s kind starts at.
 const KIND: u32 = 56;
 
+const _: () = assert!(WRITER_BITS <= KIND && SCAN < 1 << (u64::BITS - KIND));
+
 const fn kinded(kind: u64, number: u64) -> u64 {
     (kind << KIND) | number
+}
+
+fn numbered(at: usize, kind: u64, number: u32) -> Key {
+    (at, kinded(kind, u64::from(number)), 0)
 }
 
 fn key((at, doc): &Read) -> Key {
@@ -35,19 +41,22 @@ fn key((at, doc): &Read) -> Key {
         (*at, kinded(kind, who), counter)
     };
     match doc {
-        Doc::Chunk(inc) => (*at, kinded(0, u64::from(*inc)), 0),
-        Doc::Ids(inc) => (*at, kinded(1, u64::from(*inc)), 0),
-        Doc::Map(inc) => (*at, kinded(2, u64::from(*inc)), 0),
-        Doc::Slots(inc) => (*at, kinded(3, u64::from(*inc)), 0),
+        Doc::Chunk(inc) => numbered(*at, 0, *inc),
+        Doc::Ids(inc) => numbered(*at, 1, *inc),
+        Doc::Map(inc) => numbered(*at, 2, *inc),
+        Doc::Slots(inc) => numbered(*at, 3, *inc),
         Doc::Entry(id) => item(ENTRY, id),
         Doc::Item(id) => item(5, id),
-        Doc::Scan => (*at, kinded(6, 0), 0),
+        Doc::Scan => numbered(*at, SCAN, 0),
     }
 }
 
 /// The kind of an item's entry read in a [`Key`]: the one read a placed record's sequence is
 /// looked up by ([`Readers::placed_below`]).
 const ENTRY: u64 = 4;
+
+/// The kind of a [`Key`] for a scan, the last kind.
+const SCAN: u64 = 6;
 
 /// Whether `key` is an item's entry's.
 const fn entry(key: &Key) -> bool {

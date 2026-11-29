@@ -629,16 +629,38 @@ fn next(
     valued(name, items)
 }
 
+/// An [`alone`] row's N and its call period: a tree's write diffs every node, twice where the row
+/// counts its diff apart, so its rows run at 300 and 3000 writes with a call every 256; every
+/// other kind's at 1000 and 10 000, a call every 512.
+fn lone(name: &str) -> (usize, usize) {
+    if name == "tree" {
+        (300, 256)
+    } else {
+        (1000, 512)
+    }
+}
+
+/// The keystrokes a [`crowd`] or [`shared`] row of kind `name` types: 1000, and a second size that
+/// re-keys the field's chunks again and again; a tree's smaller, for its every write diffs every
+/// node. Neither row's verdict is a growth, so the second size need not be ten times the first.
+fn typed(name: &str) -> [usize; 2] {
+    if name == "tree" {
+        [1000, 2000]
+    } else {
+        [1000, 3000]
+    }
+}
+
 /// A field of kind `name` held in a store through `writes` offline writes, flushed every 64,
-/// with a call of 64 folded by the deployment every 512 and installed as a clean jump; then the
-/// store closed and opened again. Red unless every jump left the value the device wrote (a tree's
-/// as the device read it back, its new nodes' `_id`s minted), and the reopened field reads the
-/// same value with the same records.
+/// with a call of `period / 8` folded by the deployment every `period` and installed as a clean
+/// jump; then the store closed and opened again. Red unless every jump left the value the device
+/// wrote (a tree's as the device read it back, its new nodes' `_id`s minted), and the reopened
+/// field reads the same value with the same records.
 #[expect(
     clippy::too_many_lines,
     reason = "one row of the gate, its writes, jumps and reopen"
 )]
-fn row(name: &str, writes: usize) -> Out<Value> {
+fn row(name: &str, writes: usize, period: usize) -> Out<Value> {
     let mut random = Random::new(23);
     let dir = std::env::temp_dir().join(format!("bench-held-kinds-{name}-{writes}"));
     std::fs::remove_dir_all(&dir).ok();
@@ -708,9 +730,9 @@ fn row(name: &str, writes: usize) -> Out<Value> {
         } else {
             written
         };
-        if index % 512 == 511 {
-            field.mint(64);
-            let sent = field.send(64);
+        if index % period == period - 1 {
+            field.mint(period / 8);
+            let sent = field.send(period / 8);
             let records: Vec<(u32, i64, Vec<Edited>)> = sent
                 .iter()
                 .map(|(counter, edits)| (OWN, *counter, edits.clone()))
@@ -1856,10 +1878,10 @@ pub(super) fn raw(red: &mut Vec<String>) {
     }
 }
 
-/// The [`crowd`] rows: ten typists of each kind at 1k and 10k keystrokes.
+/// The [`crowd`] rows: ten typists of each kind at the sizes [`typed`] names.
 fn crowded(red: &mut Vec<String>) {
     for name in ["text", "rich", "list", "tree"] {
-        for keystrokes in [1000, 10_000] {
+        for keystrokes in typed(name) {
             let line = crowd(name, 10, keystrokes).unwrap_or_else(
                 |refused| json!({ "held": "kinds", "kind": name, "writers": 10, "crowd": true, "keystrokes": keystrokes, "refused": refused }),
             );
@@ -2606,7 +2628,8 @@ fn unlands(red: &mut Vec<String>) {
     }
 }
 
-/// Each kind's rows at N and 10N; a kind the engine does not fold yet answers its refusal.
+/// Each kind's rows: its growth rows at N and 10N, its typists' at the sizes [`typed`] names; a
+/// kind the engine does not fold yet answers its refusal.
 pub(super) fn run(red: &mut Vec<String>, only: Option<&str>) {
     if let Some(name) = only {
         isolate(red, &[name]);
@@ -2658,7 +2681,7 @@ pub(super) fn run(red: &mut Vec<String>, only: Option<&str>) {
         ("tree", true, false),
         ("tree", true, true),
     ] {
-        for keystrokes in [1000, 10_000] {
+        for keystrokes in typed(name) {
             let line = shared(name, keystrokes, late, lazy).unwrap_or_else(
                 |refused| json!({ "held": "kinds", "kind": name, "writers": 2, "late": late, "lazy": lazy, "keystrokes": keystrokes, "refused": refused }),
             );
@@ -2690,7 +2713,9 @@ pub(super) fn run(red: &mut Vec<String>, only: Option<&str>) {
 /// landing is bounded by what it moved, not counted by the jump: the chunk a lone writer's jump
 /// lands grows with the field until the deployment's bound cuts it.
 fn alone(red: &mut Vec<String>, name: &str) {
-    let rows = row(name, 1000).and_then(|small| Ok((small, row(name, 10_000)?)));
+    let (writes, period) = lone(name);
+    let rows =
+        row(name, writes, period).and_then(|small| Ok((small, row(name, writes * 10, period)?)));
     let (small, large) = match rows {
         Ok(rows) => rows,
         Err(refused) => {

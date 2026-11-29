@@ -20,8 +20,13 @@ type Readers = BTreeSet<(Rank, Dot)>;
 /// counter. Every id has one key and every key one id.
 pub(super) type ItemKey = (u64, i64);
 
-const MINTED: u64 = 1 << 33;
-const NAMED: u64 = 1 << 32;
+const NAMED: u64 = 1 << u32::BITS;
+const MINTED: u64 = NAMED << 1;
+
+/// The bits an [`ItemKey`]'s writer takes: a `u32` number, then [`NAMED`] and [`MINTED`].
+pub(super) const WRITER_BITS: u32 = u32::BITS + 2;
+
+const _: () = assert!((MINTED | NAMED | (NAMED - 1)) >> WRITER_BITS == 0);
 const LAST_RANK: Rank = (u64::MAX, u32::MAX, i64::MAX);
 const LAST_DOT: Dot = Dot {
     place: Place::Member(u32::MAX),
@@ -29,16 +34,16 @@ const LAST_DOT: Dot = Dot {
 };
 
 pub(super) fn item_key(id: &ItemId) -> ItemKey {
-    let who = match id.author.who() {
-        Who::Index(index) => u64::from(index),
-        Who::Named(place) => NAMED | u64::from(place),
+    let (named, number): (u64, u32) = match id.author.who() {
+        Who::Index(index) => (0, index),
+        Who::Named(place) => (NAMED, place),
     };
     let minter = if id.author.minter() == Minter::Deployment {
         MINTED
     } else {
         0
     };
-    (minter | who, id.counter)
+    (minter | named | u64::from(number), id.counter)
 }
 
 fn item_id((who, counter): ItemKey) -> ItemId {
