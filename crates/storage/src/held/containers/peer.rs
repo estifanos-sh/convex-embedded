@@ -348,7 +348,13 @@ impl Containers {
     /// The names `record`'s keyed ops reset, by container, and whether each reset covers the
     /// names under it.
     pub(super) fn resets_of(&self, record: &Draft) -> Result<Vec<Reset>, StorageError> {
-        let mut resets = Vec::new();
+        let keyed = record
+            .edits
+            .iter()
+            .flat_map(|edited| &edited.ops)
+            .filter(|op| matches!(op, sequence::chunk::op::Op::Keyed { .. }))
+            .count();
+        let mut resets = Vec::with_capacity(keyed);
         for edited in &record.edits {
             let Some(at) = self
                 .addresses
@@ -363,6 +369,7 @@ impl Containers {
                     && let Some((name, under)) = sequence::chunk::keyed::resets(kind, path, edit)
                         .map_err(crate::fields::engine)?
                 {
+                    let name = if under { name } else { self.shared(at, &name) };
                     resets.push((at, under, name));
                 }
             }

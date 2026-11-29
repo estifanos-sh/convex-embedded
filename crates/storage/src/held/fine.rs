@@ -265,10 +265,9 @@ impl Fine {
         self.all.clear();
     }
 
-    /// `name` of container `at` as this index keeps it, shared with every record that touched it
-    /// before, kept once.
-    pub(super) fn shared(&self, at: usize, name: &Arc<[u8]>) -> Arc<[u8]> {
-        Arc::clone(self.names.held((at, false), name).unwrap_or(name))
+    /// `name` of container `at` as this index keeps it, if it does.
+    pub(super) fn held(&self, at: usize, name: &[u8]) -> Option<&Arc<[u8]>> {
+        self.names.held((at, false), name)
     }
 
     /// Every item `id` renames put as the item it renames (docs/spec/sync/peers.yaml, Indexed);

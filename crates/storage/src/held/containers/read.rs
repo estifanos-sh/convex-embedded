@@ -17,6 +17,7 @@ use sequence::chunk::key::Who;
 use sequence::chunk::keyed::Directory;
 use sequence::chunk::op::Op;
 use sequence::chunk::router::Router;
+use std::sync::Arc;
 use value::Value;
 
 use super::{Base, Containers, Docs, Draft, Kept, Rank, Shown, Traces, merge};
@@ -60,10 +61,20 @@ impl Containers {
         }
         for (dot, at, name, touch) in traced.each() {
             if self.pending(dot).is_some() {
-                let name = self.fine.shared(at, name);
+                let name = self.shared(at, name);
                 self.note_reading(dot, at, Reading::Name(name, touch));
             }
         }
+    }
+
+    /// `name` of container `at` as the fine index or the resets keep it, shared with every record
+    /// that touched or reset it before, kept once.
+    pub(super) fn shared(&self, at: usize, name: &Arc<[u8]>) -> Arc<[u8]> {
+        let held = self
+            .fine
+            .held(at, name)
+            .or_else(|| self.frames.resets.names.held((at, false), name));
+        Arc::clone(held.unwrap_or(name))
     }
 
     /// `traced`, noted, emptied and kept for the next fold: its buffers keep their capacity, so a

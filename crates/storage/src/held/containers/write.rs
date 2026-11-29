@@ -334,6 +334,7 @@ impl Containers {
                 });
             }
         }
+        drop(reborn);
         let outside = Draft::new(0, Mutation::default(), 0, 0, edits);
         folded(self.fold_into(&[], &[], over, &[&outside], traced))?;
         Ok(outside)
