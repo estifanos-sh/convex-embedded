@@ -14,7 +14,7 @@ import type { Lineages } from "./lineage";
 import type { Marks } from "./marks";
 import { type Placements, unplaced } from "./query";
 import { Scan, type Step } from "./scan";
-import { Settle } from "./settle";
+import { Settles } from "./settles";
 import { Transport } from "./transport";
 import type { Runs as RunsLaw } from "../../../../docs/spec/mutations/replay.yaml";
 
@@ -124,7 +124,7 @@ export class Plan {
       ).values(),
     ];
     const { rows: read, at: snapshot } = await this.guarded.runQuery(
-      Settle.ROWS,
+      Settles.ROWS,
       { rows: named.map(({ table, rowId }) => ({ table, id: rowId })) },
       { useStaleSnapshot: true },
     );

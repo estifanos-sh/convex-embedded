@@ -53,9 +53,9 @@ import { Inserts } from "./inserts";
 import type { MutationCtx } from "./replicated";
 import { Run } from "./run";
 import { Declared } from "./declared";
-import { Settle } from "./settle";
 import { Schema } from "../sequence/schema";
-import { entryOf, Folds, valueOf, type Wake } from "./folds";
+import type { Wake } from "./folds";
+import { entryOf, Settles, valueOf } from "./settles";
 import { HeldKind } from "./held";
 import { digest } from "../component/chunked/version";
 import { Transport } from "./transport";
@@ -299,7 +299,7 @@ export class Mutation {
           wakes.set(key, wake);
         }
       }
-      for (const wake of wakes.values()) await Folds.wake(ctx, wake);
+      for (const wake of wakes.values()) await new Settles(ctx.scheduler).row(wake);
       const appended =
         logged.length === 0 && bump.length === 0
           ? { logged: [], named: [], woken: [] }
@@ -322,7 +322,7 @@ export class Mutation {
         const digest = hashValue(Domain.PLAIN, stored ?? null);
         if (log !== undefined && digest !== log.digest)
           stamped.push({ log: log.log, digest, raises: false });
-        if (woken.has(ref)) await Settle.wake(ctx, ref);
+        if (woken.has(ref)) await new Settles(ctx.scheduler).field(ref);
       }
       await run.capture.render(renders);
       await run.capture.unseat();
@@ -502,7 +502,8 @@ export class Mutation {
     const viewed = await this.#viewed(rendering, verdicts, run);
     const fresh = new Map<string, string>();
     for (const { ref } of [...verdicts, ...(run.source?.adopted ?? [])])
-      if (!replay.woken.has(ref) && !fresh.has(ref)) fresh.set(ref, await Settle.wake(ctx, ref));
+      if (!replay.woken.has(ref) && !fresh.has(ref))
+        fresh.set(ref, await new Settles(ctx.scheduler).field(ref));
     const woken = (ref: string): string | undefined => replay.woken.get(ref) ?? fresh.get(ref);
     const args: Logging = {
       writer,

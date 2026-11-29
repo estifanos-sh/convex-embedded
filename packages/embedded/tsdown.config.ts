@@ -37,6 +37,8 @@ const entry = {
   "internal/local": "src/local/generated.ts",
   "internal/platform": "src/bundler/platform.ts",
   "internal/replicated": "src/server/module.ts",
+  "internal/settle": "src/server/settled.ts",
+  "internal/transport": "src/server/transported.ts",
   local: "src/local.ts",
   "native/index": "src/native.ts",
   node: "src/node.ts",

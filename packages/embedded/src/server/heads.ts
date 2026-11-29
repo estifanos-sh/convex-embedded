@@ -26,6 +26,7 @@ import type { Refused } from "../component/sequenced/answers";
 import type { HeldAnswer, HeldCall, HeldField, Pushed, Wrote } from "./batch";
 import type { Landed } from "./batch";
 import { type Checked, Folds, type Place, type Wake } from "./folds";
+import { Settles } from "./settles";
 import { HeldKind } from "./held";
 import { Transport } from "./transport";
 import type { Installation } from "./installation";
@@ -471,7 +472,8 @@ export class Heads {
       woken.set(key, wake);
     }
     const wakes = new Map<string, string>();
-    for (const [key, wake] of woken) wakes.set(key, await Folds.wake(this.ctx, wake));
+    for (const [key, wake] of woken)
+      wakes.set(key, await new Settles(this.ctx.scheduler).row(wake));
     for (const holding of this.#fields.values()) {
       const last = holding.logged[holding.logged.length - 1];
       if (last === undefined) continue;

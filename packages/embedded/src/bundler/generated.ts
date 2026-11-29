@@ -196,7 +196,7 @@ export const local: ReturnType<typeof defineLocal<typeof schema>> = defineLocal(
       sources.set(
         at,
         `${HEADER}
-import { Runs, Transport } from "@estifanos-sh/convex-embedded/internal/replicated";
+import { Runs, Transport } from "@estifanos-sh/convex-embedded/internal/transport";
 
 import * as $app from "${Generated.#specifier(at, file)}";
 
@@ -253,7 +253,7 @@ ${prefix}${literal(this.#placed(moduleId, index), 2, prefix.length)},
     sources.set(
       settle,
       `${HEADER}
-import { Settle } from "@estifanos-sh/convex-embedded/internal/replicated";
+import { Settle } from "@estifanos-sh/convex-embedded/internal/settle";
 
 import { components } from "${mount.specifier(settle)}";
 import { analysis } from "${Generated.#specifier(settle, analysis)}";

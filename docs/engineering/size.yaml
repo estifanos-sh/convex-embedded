@@ -108,10 +108,15 @@ Deployment:
 
 Entry:
   rule: >-
-    Every module the bundler generates for the deployment (`_embedded/<module>`, its transport and
-    `_settle`) imports the package through one entry, `internal/replicated`. Convex's bundler splits
-    a chunk for each set of entry points that reach a file, an empty one for a file of re-exports:
-    a second entry for the transports split the package into four chunks where one entry leaves two.
+    A module the bundler generates for the deployment imports the package through the entry that
+    holds only what its functions run: the builders (`_embedded/<module>`) through
+    `internal/replicated`, a module's transport through `internal/transport`, `_settle` through
+    `internal/settle`. Convex's bundler places a file's code in the one chunk of the set of entry
+    points that reach it by import, whatever each of them uses, so a module loads every file its
+    imports reach: through one entry, `_settle` loaded every application module's code (621 KB
+    against 470 KB through its own), and every application module the run of a batch. A
+    registration that only schedules a fold or names its rows reaches it by reference
+    (`server/settles.ts`), never through `Settle` or `Folds`.
   from: [Deployment, principles.Cost]
 
 Analysis:

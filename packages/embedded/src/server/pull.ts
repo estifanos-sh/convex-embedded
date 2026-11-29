@@ -18,7 +18,8 @@ import { Lineage } from "../component/sequenced/lineage";
 import { listedValidator } from "../component/listed";
 import { hostedError } from "../lib/error";
 import { contractValidator, startedValidator } from "./batch";
-import { entryOf, placeArgs, valueOf } from "./folds";
+import { placeArgs } from "./folds";
+import { entryOf, valueOf } from "./settles";
 import { HeldKind } from "./held";
 import type { Installation } from "./installation";
 import {

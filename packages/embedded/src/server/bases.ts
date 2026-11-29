@@ -23,7 +23,7 @@ import { fieldValue } from "../schema/field";
 import { Row } from "../sequence/fold/row";
 import type { Installation } from "./installation";
 import type { Viewed } from "../component/viewed";
-import { Settle } from "./settle";
+import { Settles } from "./settles";
 import { Transport } from "./transport";
 import type {
   Adopted,
@@ -294,7 +294,7 @@ export class Bases {
       ...[...this.#held].flatMap(([at, row]) => (this.#fields.has(at) ? [] : [row])),
     ].filter(({ table, rowId }) => this.stale(table, rowId));
     const { rows: read, at } = await this.ctx.runQuery(
-      Settle.ROWS,
+      Settles.ROWS,
       { rows: rows.map(({ table, rowId }) => ({ table, id: rowId })) },
       { useStaleSnapshot: true },
     );

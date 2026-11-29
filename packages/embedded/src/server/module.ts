@@ -8,12 +8,6 @@ import type { Placements } from "./query";
 import type { EmbeddedMutationCtx, EmbeddedQueryCtx } from "./replicated";
 import { Surface } from "./surface";
 
-/** @public The type of the generated settle transport's `settled.folds`, which its declarations name. */
-export type { Folds } from "./folds";
-export { Settle } from "./settle";
-export { Runs } from "./runs";
-export { Transport } from "./transport";
-
 const PLACED = {
   query: { kind: "query", placement: "replicated", visibility: "public" },
   mutation: { kind: "mutation", placement: "replicated", visibility: "public" },

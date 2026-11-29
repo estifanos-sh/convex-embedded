@@ -32,6 +32,7 @@ import { Folds } from "./folds";
 import { HeldKind } from "./held";
 import { Installation } from "./installation";
 import { Serialized } from "./serialized";
+import { Settles } from "./settles";
 import { Lineages } from "./lineage";
 import { Principal } from "./principal";
 import type { ModuleOptions } from "./module";
@@ -45,7 +46,6 @@ import type {
   Shown,
   Unmoved,
   Wedged,
-  Woken,
 } from "../../../../docs/spec/fields/log.yaml";
 import type { Capability } from "../../../../docs/spec/fields/disclosure.yaml";
 import type { Unlogged } from "../../../../docs/spec/fields/merge.yaml";
@@ -107,12 +107,6 @@ const FLIP = 0;
 
 /** {@link Settled}, {@link Exit} */
 export class Settle {
-  static readonly ROWS = makeFunctionReference<
-    "query",
-    { rows: { table: string; id: string }[]; standing?: true },
-    { rows: (GenericDocument | null)[]; at: bigint }
-  >(`${MODULE}:rows`);
-
   /** {@link Stale}: the rows a record named, in one read ({@link Room}); under `standing`, only
    * each row's `_id`, for a caller that asks only whether it stands. */
   readonly rows: RegisteredQuery<
@@ -145,7 +139,7 @@ export class Settle {
   ): Promise<boolean[]> {
     if (rows.length === 0) return [];
     const { rows: read, at } = await ctx.runQuery(
-      Settle.ROWS,
+      Settles.ROWS,
       { rows: rows.map(({ table, rowId }) => ({ table, id: rowId })), standing: true },
       { useStaleSnapshot: true },
     );
@@ -407,13 +401,6 @@ export class Settle {
     return code;
   }
 
-  /** {@link Woken} */
-  static async wake(this: void, ctx: Pick<Ctx, "scheduler">, ref: string): Promise<string> {
-    return await ctx.scheduler.runAfter(0, makeFunctionReference<"mutation">(`${MODULE}:run`), {
-      ref,
-    });
-  }
-
   /** {@link Seeded}, {@link Capability}, {@link Unlogged} */
   static async seed(
     this: void,
@@ -470,7 +457,7 @@ export class Settle {
     });
     const out = [];
     for (const { seeded, ...grant } of answers) {
-      if (seeded) await Settle.wake(ctx, grant.field);
+      if (seeded) await new Settles(ctx.scheduler).field(grant.field);
       out.push(grant);
     }
     return out;

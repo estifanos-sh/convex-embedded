@@ -28,10 +28,10 @@ import type { Doc } from "../component/server";
 import { CURRENT_WIRE_CONTRACT_ID } from "../contract/wire";
 import { errorMessage, hostedError } from "../lib/error";
 import { DocumentSize } from "../lib/size";
-import { Schema } from "../sequence/schema";
 import type { Kind } from "../sequence/schema";
 import type { Landed } from "./batch";
 import type { Installation } from "./installation";
+import { entryOf, Settles, valueOf } from "./settles";
 import { Transport } from "./transport";
 import type { Exit, Holding, Snapshot, Wedged, Woken } from "../../../../docs/spec/fields/log.yaml";
 import type { Versioned } from "../../../../docs/spec/fields/merge.yaml";
@@ -91,23 +91,6 @@ export interface Checked {
   readonly stamp: string;
 }
 
-/** A row's version entry for `name`, as the fold wrote it beside the field. */
-export function entryOf(row: GenericDocument | null, name: string): Version | undefined {
-  const entries: unknown = row?.embedded;
-  if (typeof entries !== "object" || entries === null) return undefined;
-  const entry: unknown = Reflect.get(entries, name);
-  if (typeof entry !== "object" || entry === null) return undefined;
-  const counter: unknown = Reflect.get(entry, "counter");
-  const nonce: unknown = Reflect.get(entry, "nonce");
-  return typeof counter === "number" && typeof nonce === "string" ? { counter, nonce } : undefined;
-}
-
-/** A row's value of a field of `kind`, a missing one its kind's empty value. */
-export function valueOf(row: GenericDocument | null, name: string, kind: Kind): Value {
-  const value: Value | undefined = row?.[name];
-  return value ?? Schema.empty(kind) ?? null;
-}
-
 async function rowOf(ctx: Query, table: string, rowId: string): Promise<GenericDocument | null> {
   const id = ctx.db.normalizeId(table, rowId);
   return id === null ? null : await ctx.db.get(table, id);
@@ -125,7 +108,6 @@ export class Folds {
     ObjectType<ReturnType<typeof checkArgs>>,
     Checked
   >(`${MODULE}:checking`);
-  static readonly SETTLE = makeFunctionReference<"mutation", Wake, null>(`${MODULE}:settle`);
   static readonly FURTHER = makeFunctionReference<
     "query",
     { field: string; incs: number[]; version: Version },
@@ -260,11 +242,7 @@ export class Folds {
         if (folding.length === 0) return null;
         const id = ctx.db.normalizeId(table, rowId);
         const row = id === null ? null : await ctx.db.get(table, id);
-        const link = await ctx.scheduler.runAfter(0, Folds.SETTLE, {
-          table,
-          rowId,
-          fields: folding,
-        });
+        const link = await new Settles(ctx.scheduler).row({ table, rowId, fields: folding });
         const patch: Record<string, Value> = {};
         const entries: unknown = row?.embedded;
         const versions: Record<string, Version> = {};
@@ -403,10 +381,5 @@ export class Folds {
       if (chunks !== undefined) landed.push({ field: place.field, chunks });
     }
     return landed;
-  }
-
-  /** One wake of a row's held fields, scheduled by the call that logged their rows ({@link Woken}). */
-  static async wake(ctx: Mutation, wake: Wake): Promise<string> {
-    return await ctx.scheduler.runAfter(0, Folds.SETTLE, wake);
   }
 }
