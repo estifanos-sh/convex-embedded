@@ -49,6 +49,7 @@ mod keyrings;
 mod ops;
 pub mod outcome;
 mod owed;
+pub mod pages;
 pub(crate) mod rows;
 mod scope;
 pub(crate) mod session;

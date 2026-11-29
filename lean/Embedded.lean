@@ -8,5 +8,6 @@ import Embedded.Named
 import Embedded.Moved
 import Embedded.Session
 import Embedded.Outcome
+import Embedded.Pages
 import Embedded.Rebase
 import Embedded.Layout

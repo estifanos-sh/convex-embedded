@@ -11,6 +11,7 @@ use super::{
     backlog::Backlog,
     front::Front,
     ops::Waiter,
+    pages::{self, Effect, Event, Kept, Names, Seen},
     scope::{ResultKey, Scope},
     session::{Session, contract_failure, failure_parts},
     subscription::{PendingRemoteWrite, PullLane, RemoteWrite, Settling, WriteQueue},
@@ -3435,109 +3436,180 @@ impl RowsLane {
         else {
             return Ok(());
         };
-        let lists = watch.names(held);
         let answered = session.base.latest_results().stamp(&watch.subscriber_id);
         let fresh = answered.filter(|latest| Some(*latest) != watch.taken);
-        if !watch.spans(held) || (!lists && (watch.open || (answered.is_some() && fresh.is_none())))
-        {
-            return self.rewatch(session, page_id);
-        }
+        let fenced = fence.filter(|at| session.base.version().ts < *at);
+        let seen = match (
+            watch.spans(held),
+            watch.names(held),
+            watch.open,
+            answered.is_some(),
+            fresh.is_some(),
+            fenced.is_some(),
+        ) {
+            (false, ..) => Seen::Off,
+            (true, false, true, ..) | (true, false, false, true, false, _) => Seen::Drifted,
+            (true, _, _, _, false, _) => Seen::Taken,
+            (true, _, _, _, true, true) => Seen::Fenced,
+            (true, true, true, _, true, false) => Seen::Opened,
+            (true, false, false, _, true, false) => Seen::Drifts,
+            (true, true, false, _, true, false) => Seen::Names,
+        };
         let subscriber_id = watch.subscriber_id;
-        let Some(latest) = fresh else {
+        let (state, effects) = pages::State::Answered.step(Event::See(seen));
+        for effect in effects.iter() {
+            match effect {
+                Effect::Rewatch => return self.rewatch(session, page_id),
+                Effect::Fence => {
+                    self.fenced
+                        .extend(fenced.map(|at| (at, Arc::clone(page_id))));
+                }
+                Effect::Reopen => return self.reopened(session, page_id, &mut answers.0),
+                _ => {}
+            }
+        }
+        let (pages::State::Fetched(rel), Some(latest)) = (state, fresh) else {
             return Ok(());
         };
-        if let Some(at) = fence.filter(|at| session.base.version().ts < *at) {
-            self.fenced.insert((at, Arc::clone(page_id)));
-            return Ok(());
-        }
-        if watch.open {
-            return self.reopened(session, page_id, &mut answers.0);
-        }
+        self.take_up(
+            session,
+            page_id,
+            (rel, subscriber_id, latest),
+            answers,
+            settled,
+        )
+    }
+
+    /// Takes up the answer `latest` of `page_id`'s watch `subscriber_id`, fetched through a watch
+    /// that names the page's rows or not (docs/spec/sync/pages.yaml, Watch).
+    fn take_up(
+        &mut self,
+        session: &mut Session,
+        page_id: &Arc<str>,
+        (rel, subscriber_id, latest): (pages::Rel, SubscriberId, u64),
+        answers: &mut Answers,
+        settled: &mut Vec<SubscriberId>,
+    ) -> RemoteResult<()> {
         let Some(fetched) = self.fetched(session, page_id, subscriber_id)? else {
             return Ok(());
         };
-        let Some(held) = self.pages.get(&**page_id) else {
-            return Ok(());
-        };
-        let answer = match fetched {
-            Ok(Spanned::Holds)
-            | Err(RemoteError::Storage(storage::StorageError::Desync { .. }))
-                if !lists =>
-            {
-                return self.rewatch(session, page_id);
+        let mut desync = None;
+        let mut answer = None;
+        let event = match fetched {
+            Ok(Spanned::Holds) => Event::Take(pages::Answer::Holds, Names::Other),
+            Ok(Spanned::Split) => Event::Take(pages::Answer::Split, Names::Other),
+            Ok(Spanned::Rows(rows)) => {
+                let event = self.rows_named(page_id, &rows);
+                answer = Some(rows);
+                event
             }
-            Ok(Spanned::Rows(answer) | Spanned::Refused(answer)) => answer,
-            Ok(Spanned::Holds) => {
-                self.refusing.remove(&**page_id);
-                self.held(session, page_id, latest);
-                settled.push(subscriber_id);
-                return Ok(());
-            }
-            Ok(Spanned::Split) => {
-                self.refollow.remove(&**page_id);
-                self.took_alone(page_id, latest);
-                self.lapse(page_id);
-                self.backlog.push_back(Arc::clone(page_id));
-                return Ok(());
+            Ok(Spanned::Refused(refused)) => {
+                let event = self.refusal_named(page_id, &refused);
+                answer = Some(refused);
+                event
             }
             Err(error @ RemoteError::Storage(storage::StorageError::Desync { .. })) => {
-                self.refollow.remove(&**page_id);
-                self.took_alone(page_id, latest);
-                self.lapse(page_id);
-                self.desynced.push((Arc::clone(page_id), error));
-                return Ok(());
+                desync = Some(error);
+                Event::Desync
             }
             Err(error) => return Err(error),
         };
-        // docs/spec/queries/watches.yaml, StoreRefused
-        if self.refusing.contains_key(&**page_id) && matches!(*answer, PageAnswer::Rows { .. }) {
-            if self.refused(page_id, &answer) {
-                self.took_alone(page_id, latest);
-                self.stands(page_id, session.results_ts);
-            } else {
-                self.refusing.remove(&**page_id);
-                self.refollow.remove(&**page_id);
-                self.lapse(page_id);
-                self.backlog.push_back(Arc::clone(page_id));
+        let (_, effects) = pages::State::Fetched(rel).step(event);
+        for effect in effects.iter() {
+            match effect {
+                Effect::Rewatch => return self.rewatch(session, page_id),
+                Effect::Unrefuse => {
+                    self.refusing.remove(&**page_id);
+                }
+                Effect::Unfollow => {
+                    self.refollow.remove(&**page_id);
+                }
+                Effect::Took => self.took_alone(page_id, latest),
+                Effect::Lapse => self.lapse(page_id),
+                Effect::Rerun => self.backlog.push_back(Arc::clone(page_id)),
+                Effect::Desync => self
+                    .desynced
+                    .extend(desync.take().map(|error| (Arc::clone(page_id), error))),
+                Effect::Held => self.held(session, page_id, latest),
+                Effect::Stands => self.stands(page_id, session.results_ts),
+                Effect::Report => {
+                    if let Some(answer) = answer.take() {
+                        self.report_again(page_id, *answer, session.results_ts);
+                    }
+                }
+                Effect::Drift => self.drifted(page_id),
+                Effect::Settle => settled.push(subscriber_id),
+                Effect::Take(kept) => {
+                    let (Some(answer), Some(held)) = (answer.take(), self.pages.get(&**page_id))
+                    else {
+                        return Ok(());
+                    };
+                    let asked = match kept {
+                        Kept::Standing => held.standing(),
+                        Kept::Asked => held.asked(),
+                    };
+                    answers.0.push((answer.at(session.results_ts), asked));
+                    answers
+                        .1
+                        .push((Arc::clone(page_id), subscriber_id, Some(latest)));
+                }
+                Effect::Answer(_)
+                | Effect::Fence
+                | Effect::Reopen
+                | Effect::Watch
+                | Effect::Stage
+                | Effect::Stood
+                | Effect::Rehold
+                | Effect::Discard
+                | Effect::Refusing => {}
             }
-            settled.push(subscriber_id);
-            return Ok(());
         }
-        if self.refused_again(held, &answer) {
-            self.refusing.remove(&**page_id);
-            self.report_again(page_id, *answer, session.results_ts);
-            self.held(session, page_id, latest);
-            self.drifted(page_id, lists);
-            settled.push(subscriber_id);
-            return Ok(());
-        }
-        if held.holds(&answer) {
-            self.held(session, page_id, latest);
-            self.drifted(page_id, lists);
-            settled.push(subscriber_id);
-            return Ok(());
-        }
-        let asked = if answer.stands() {
-            held.standing()
-        } else {
-            held.asked()
-        };
-        if matches!(*answer, PageAnswer::Refused { .. }) {
-            self.refusing.remove(&**page_id);
-        }
-        answers.0.push((answer.at(session.results_ts), asked));
-        answers
-            .1
-            .push((Arc::clone(page_id), subscriber_id, Some(latest)));
         Ok(())
     }
 
+    /// What a fetched `rows` answer of `page_id` names against the page
+    /// (docs/spec/queries/watches.yaml, `StoreRefused`; docs/spec/sync/pages.yaml, Watch).
+    fn rows_named(&self, page_id: &str, answer: &PageAnswer) -> Event {
+        let part = if answer.stands() {
+            pages::Part::Stands
+        } else {
+            pages::Part::Whole
+        };
+        let names = if self.refusing.contains_key(page_id) {
+            if self.refused(page_id, answer) {
+                Names::Refused
+            } else {
+                Names::Refusing
+            }
+        } else if self
+            .pages
+            .get(page_id)
+            .is_some_and(|held| held.holds(answer))
+        {
+            Names::Held
+        } else {
+            Names::Other
+        };
+        Event::Take(pages::Answer::Rows(part), names)
+    }
+
+    /// What a fetched refusal of `page_id` names against the page (docs/spec/sync/pages.yaml,
+    /// Owed): a refusal it holds owed, or another.
+    fn refusal_named(&self, page_id: &str, answer: &PageAnswer) -> Event {
+        let again = self
+            .pages
+            .get(page_id)
+            .is_some_and(|held| self.refused_again(held, answer));
+        Event::Take(
+            pages::Answer::Refused,
+            if again { Names::Held } else { Names::Other },
+        )
+    }
+
     /// docs/spec/sync/pages.yaml, Watch
-    fn drifted(&mut self, page_id: &Arc<str>, lists: bool) {
-        if !lists {
-            self.unheld.insert(Arc::clone(page_id));
-            self.unwatched.insert(Arc::clone(page_id));
-        }
+    fn drifted(&mut self, page_id: &Arc<str>) {
+        self.unheld.insert(Arc::clone(page_id));
+        self.unwatched.insert(Arc::clone(page_id));
     }
 
     /// Subscribes `page_id`'s watch again naming what the page holds, unless a turn already will.

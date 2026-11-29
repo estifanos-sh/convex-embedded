@@ -26,6 +26,7 @@ import {
 import { contractValidator } from "./batch";
 import { Bounds } from "./bounds";
 import { Budget } from "./budget";
+import { Pages, type Read } from "./pages";
 import { Principal } from "./principal";
 import type { Line } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 import type { Reread } from "../../../../docs/spec/fields/log.yaml";
@@ -195,6 +196,8 @@ type SpanCovered = Pick<
   "query" | "args" | "cursor" | "endCursor" | "order" | "lo" | "hi" | "edge" | "boundary"
 >;
 type Order = "asc" | "desc";
+/** What a `rows` read found ({@link Watch}): its refusal, or the run's reduced rows and tails. */
+type Found = Read<Refused, { answered: Answered; tails: FieldTail[] }>;
 
 /** Where a run of a page's query starts, and where it ends when it is pinned. */
 interface Span {
@@ -577,24 +580,46 @@ export class Page {
   }
 
   private async answered(ctx: Reader, bounds: Bounds, request: RowsRequest): Promise<RowsAnswered> {
+    const answer = Pages.answer(await this.found(ctx, bounds, request));
+    switch (answer.kind) {
+      case "split":
+        return { split: true };
+      case "refused":
+        return Page.refused(answer.refused);
+      case "holds":
+        return { holds: true };
+      case "rows": {
+        const { answered, tails } = answer.rows;
+        return {
+          fingerprints: answered.prints,
+          ...(tails.length === 0 ? {} : { tails }),
+          ...(await this.answer(ctx, bounds, answered)),
+          ...answered.part,
+        };
+      }
+      default:
+        return answer satisfies never;
+    }
+  }
+
+  /** {@link Watch}: what the span's read carries past what `request` names. */
+  private async found(ctx: Reader, bounds: Bounds, request: RowsRequest): Promise<Found> {
     const spanned = await this.spanned(ctx, bounds, request);
-    if (!("answered" in spanned)) return spanned;
+    switch (spanned.kind) {
+      case "ran":
+        break;
+      default:
+        return spanned;
+    }
     const { answered, bytes } = spanned;
     const tails = await this.tails(ctx, request.follows ?? [], answered, bytes);
-    const known = Answer.known(request.known);
-    if (
-      answered.part === undefined &&
-      answered.changes.length === 0 &&
-      tails.length === 0 &&
-      answered.prints.byteLength === known.size * 8
-    )
-      return { holds: true };
-    return {
-      fingerprints: answered.prints,
-      ...(tails.length === 0 ? {} : { tails }),
-      ...(await this.answer(ctx, bounds, answered)),
-      ...answered.part,
-    };
+    const rows = { answered, tails };
+    if (answered.part !== undefined) return { kind: "whole", rows };
+    const carried =
+      answered.changes.length > 0 ||
+      tails.length > 0 ||
+      answered.prints.byteLength !== Answer.known(request.known).size * 8;
+    return carried ? { kind: "rows", rows } : { kind: "same" };
   }
 
   /** {@link Tail} */
@@ -662,7 +687,8 @@ export class Page {
     bounds: Bounds,
     request: RowsRequest,
   ): Promise<
-    { answered: Answered; bytes: number } | Exclude<RowsAnswered, { fingerprints: ArrayBuffer }>
+    | Exclude<Found, { kind: "same" | "rows" | "whole" }>
+    | { kind: "ran"; answered: Answered; bytes: number }
   > {
     wireContractId(request.contract);
     const covered = Page.covered(await bounds.open(request));
@@ -676,13 +702,13 @@ export class Page {
     };
     const pieces = await this.tile(ctx, bounds, covered, request.rows, ask, request.pin);
     const [only] = pieces;
-    if (pieces.length !== 1 || only?.run === undefined) return { split: true };
+    if (pieces.length !== 1 || only?.run === undefined) return { kind: "pieces" };
     const { run } = only;
-    if (run.refused !== undefined) return Page.refused(run.refused);
-    if (request.owed === true) return { split: true };
+    if (run.refused !== undefined) return { kind: "refused", refused: run.refused };
+    if (request.owed === true) return { kind: "owed" };
     if (run.continueCursor !== request.endCursor && request.endCursor !== null)
-      return { split: true };
-    return { answered: Page.answeredBy(run), bytes: run.bytes ?? 0 };
+      return { kind: "moved" };
+    return { kind: "ran", answered: Page.answeredBy(run), bytes: run.bytes ?? 0 };
   }
 
   /** The span a held page covers. */

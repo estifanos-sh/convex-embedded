@@ -48,7 +48,7 @@ const HELP = `node packages/embedded/bench/run.ts [options]   (lists are comma-s
                             or the product checks: the replication workloads against a private
                             local backend or a Convex cloud preview, in Node or Bun processes or
                             on browser devices
-  --domain register|staging|held|outbox|outcome
+  --domain register|staging|held|outbox|outcome|pages
                             with --race trace: the domain (staging has no port yet)
   --n N                     with --race trace: the trace's size (default 1000 for held and
                             outbox, 100 for the others)
@@ -957,6 +957,13 @@ const outcomePorts = (runner: string, harness: string): Port[] => [
   { name: "typescript", program: "node", args: [runner, "outcome"] },
 ];
 
+/** The pages domain's ports: the device's step (`bench/driver/src/pages.rs`) and the
+ * deployment's (`bench/walker/pages.ts`). */
+const pagesPorts = (runner: string, harness: string): Port[] => [
+  { name: "rust", program: harness, args: ["pages"] },
+  { name: "typescript", program: "node", args: [runner, "pages"] },
+];
+
 /** What a held landing's or placement's count per record may grow by from n to 10n ({@link Linear}): linear work
  * is flat per record, a quadratic grows tenfold. */
 const growth = 1.5;
@@ -1158,10 +1165,14 @@ const traceRace = async (
     });
   } else {
     const bench =
-      domain === "outbox" ? "bench-store" : domain === "outcome" ? "bench-driver" : "bench-merge";
+      domain === "outbox"
+        ? "bench-store"
+        : domain === "outcome" || domain === "pages"
+          ? "bench-driver"
+          : "bench-merge";
     await workspace.cargo("-p", bench, "--profile", "trace");
     const harness = join(workspace.target, `trace/${bench}`);
-    if (domain === "register" || domain === "outcome")
+    if (domain === "register" || domain === "outcome" || domain === "pages")
       await workspace.must(workspace.vp, ["build", "--config", "bench/walker.config.ts"], {
         cwd: workspace.package,
       });
@@ -1173,7 +1184,9 @@ const traceRace = async (
           ? outboxPorts(harness)
           : domain === "outcome"
             ? outcomePorts(runner, harness)
-            : heldPorts(harness);
+            : domain === "pages"
+              ? pagesPorts(runner, harness)
+              : heldPorts(harness);
     const [small, large] = sizes.map((size) => {
       const drawn = at(prefix, `${domain}-source-${seed}-${size}.json`);
       oracle.draw(seed, size, drawn);
