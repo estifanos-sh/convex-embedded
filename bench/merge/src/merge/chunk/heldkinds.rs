@@ -1052,18 +1052,20 @@ impl Typist {
 }
 
 /// How often [`crowd`]'s typists' calls were diffed against a base the view stood past, per
-/// keystroke, and the records each such base folded again beside those pending at it.
+/// keystroke, the records each such base folded beside those pending at it, and the bases folded
+/// again from the head rather than extended, with the records every base folded, per keystroke.
 fn bases(typists: &[Typist], keystrokes: usize) -> Value {
     based(typists.iter().map(|typist| &typist.device), keystrokes)
 }
 
 /// [`bases`] over `devices`.
 fn based<'a>(devices: impl Iterator<Item = &'a Containers>, keystrokes: usize) -> Value {
-    let (mut calls, mut folded, mut pending) = (0, 0, 0);
+    let (mut calls, mut folded, mut pending, mut rebased) = (0, 0, 0, 0);
     for device in devices {
         calls += device.folds.bases;
         folded += device.folds.based;
         pending += device.folds.pending;
+        rebased += device.folds.rebased;
     }
     let count = |n: u64| usize::try_from(n).unwrap_or(usize::MAX);
     json!({
@@ -1071,6 +1073,8 @@ fn based<'a>(devices: impl Iterator<Item = &'a Containers>, keystrokes: usize) -
         "calls/keystroke": ratio(count(calls), keystrokes),
         "folds/call": ratio(count(folded), count(calls)),
         "pending/call": ratio(count(pending), count(calls)),
+        "rebuilds/keystroke": ratio(count(rebased), keystrokes),
+        "folds/keystroke": ratio(count(folded), keystrokes),
     })
 }
 

@@ -43,6 +43,7 @@ impl Containers {
 
     /// Every record naming member `place` by its member index names it by `index`.
     pub(super) fn reindex(&mut self, place: u32, index: u32) {
+        self.unkeep();
         for record in self.records.values_mut().chain(self.foreign.values_mut()) {
             let mut renamed = false;
             for edited in &mut record.edits {
@@ -63,6 +64,7 @@ impl Containers {
     /// The view's writer index `from` put as `to` where it stands ([`Containers::renamed`]) when
     /// it was `ready`; a rename that fails leaves it to fold every record again.
     pub(super) fn rename(&mut self, ready: bool, from: u32, to: u32) {
+        self.unkeep();
         if ready && self.renamed(from, to).is_err() {
             self.stale = true;
             self.naming = true;

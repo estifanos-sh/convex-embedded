@@ -321,7 +321,7 @@ impl Field {
         match self {
             Self::Text(chars) => chars.refuse(counter).map(drop),
             Self::Kinds(containers) => {
-                containers.forget(Dot::own(counter));
+                containers.refuse(counter);
                 Ok(())
             }
         }

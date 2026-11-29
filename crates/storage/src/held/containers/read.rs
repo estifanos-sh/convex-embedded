@@ -19,7 +19,7 @@ use sequence::chunk::op::Op;
 use sequence::chunk::router::Router;
 use value::Value;
 
-use super::{Base, Containers, Docs, Draft, Rank, Shown, Traces, merge};
+use super::{Base, Containers, Docs, Draft, Kept, Rank, Shown, Traces, merge};
 
 impl Containers {
     /// The documents each record's fold read, kept beside it.
@@ -94,6 +94,7 @@ impl Containers {
 
     /// Record `dot` ranks `rank` from now on, in the read index and the fine one alike.
     pub(super) fn refile(&mut self, dot: Dot, rank: Rank) {
+        self.unkeep();
         if let Some((was, readings)) = self.readers.refile(dot, rank) {
             for (at, reading) in readings {
                 self.fine.unfile(was, dot, *at, reading);
@@ -176,22 +177,86 @@ impl Containers {
     }
 
     /// B(`version`, `client`) (build5.md §9.1) laid on the view: the window's containers folded
-    /// again, the rest the view's (`lean/Embedded/Rebase.lean`, `rebase_window`). The window holds
-    /// each container a landing past `version` changed, and those of every record a landing past
-    /// it folded or the client did not see, closed so that a record the client saw edits only
-    /// the window's containers or none. Each of those is taken back over the head, newest landing
-    /// first, a sequence container's by the ops that undo it and a keyed one's by the docs it
-    /// replaced, and over that every record the client saw that edits one, in rank order
-    /// (docs/spec/fields/base.yaml, Device). A call with no window is the view's, and allocates
-    /// nothing.
-    pub(super) fn base(&self, version: u64, client: u32) -> Result<Base, StorageError> {
+    /// again, the rest the view's (`lean/Embedded/Rebase.lean`, `rebase_window`), kept for the
+    /// client's next call past the same version (docs/spec/fields/base.yaml, Device). Whether the
+    /// call has a window: one with none is the view's, and allocates nothing. A kept base takes
+    /// the records laid since, in rank order past every one it folded, while none of them widens
+    /// its window; anything else that moved under it dropped it ([`Containers::unkeep`]), and it
+    /// is folded again.
+    pub(super) fn base(&mut self, version: u64, client: u32) -> Result<bool, StorageError> {
         if self.window(version, client) == 0 {
-            return Ok(Base {
-                over: Vec::new(),
-                window: Vec::new(),
-                folded: 0,
-            });
+            if self.kept.as_ref().is_some_and(|kept| kept.client == client) {
+                self.kept = None;
+            }
+            return Ok(false);
         }
+        if let Some(mut kept) = self.kept.take()
+            && kept.version == version
+            && kept.client == client
+            && self.extend(&mut kept)?
+        {
+            self.kept = Some(kept);
+            return Ok(true);
+        }
+        let kept = self.rebase(version, client)?;
+        self.folds.rebased += 1;
+        self.kept = Some(Box::new(kept));
+        Ok(true)
+    }
+
+    /// `kept` past the records laid since it stood, each one its client sees that edits its
+    /// window folded over it: whether it took them all, none widening the window, ranking below
+    /// a record it folded or refused by the fold.
+    fn extend(&self, kept: &mut Kept) -> Result<bool, StorageError> {
+        let laid: Vec<&Draft> = self
+            .records
+            .values()
+            .rev()
+            .take_while(|record| record.sequence > kept.at)
+            .collect();
+        let mut window = kept.base.window.clone();
+        let mut records = Vec::with_capacity(laid.len());
+        let mut last = kept.last;
+        for record in laid.into_iter().rev() {
+            let seen = Self::sees(kept.version, kept.client, record.client, record.sequence);
+            if seen && !self.edits_in(record, &window) {
+                continue;
+            }
+            let rank = self.rank(record);
+            if self.spread(record, &mut window) || (seen && last.is_some_and(|last| rank <= last)) {
+                return Ok(false);
+            }
+            if seen {
+                last = Some(rank);
+                records.push(record);
+            }
+        }
+        if !records.is_empty()
+            && self
+                .fold_into(
+                    &[],
+                    &[],
+                    &mut kept.base.over,
+                    &records,
+                    &mut Traces::default(),
+                )?
+                .is_some()
+        {
+            return Ok(false);
+        }
+        kept.base.folded = records.len() as u64;
+        kept.at = self.sequence;
+        kept.last = last;
+        Ok(true)
+    }
+
+    /// B(`version`, `client`) folded from the head. The window holds each container a landing
+    /// past `version` changed, and those of every record a landing past it folded or the client
+    /// did not see, closed so that a record the client saw edits only the window's containers or
+    /// none. Each of those is taken back over the head, newest landing first, a sequence
+    /// container's by the ops that undo it and a keyed one's by the docs it replaced, and over
+    /// that every record the client saw that edits one, in rank order.
+    fn rebase(&self, version: u64, client: u32) -> Result<Kept, StorageError> {
         let mut base = Base {
             over: vec![Docs::default(); self.head.len()],
             window: vec![false; self.head.len()],
@@ -260,16 +325,31 @@ impl Containers {
             .collect();
         records.sort_by_key(|record| self.rank(record));
         base.folded = records.len() as u64;
+        let last = records.last().map(|record| self.rank(record));
         records.insert(0, &undone);
         self.fold_into(&[], &[], &mut base.over, &records, &mut Traces::default())?;
-        Ok(base)
+        Ok(Kept {
+            version,
+            client,
+            at: self.sequence,
+            last,
+            base,
+        })
     }
 
-    /// `base` counted, when it had a window.
-    pub(super) fn counted(&mut self, base: &Base) {
-        if base.window.contains(&true) {
+    /// The kept base no longer stands: the head, a landing past it, or a pending record's rank,
+    /// ops or place moved.
+    pub(super) fn unkeep(&mut self) {
+        self.kept = None;
+    }
+
+    /// The call's base counted, when its window held a container.
+    pub(super) fn counted(&mut self, windowed: bool) {
+        if let (true, Some(kept)) = (windowed, &self.kept)
+            && kept.base.window.contains(&true)
+        {
             self.folds.bases += 1;
-            self.folds.based += base.folded;
+            self.folds.based += kept.base.folded;
             self.folds.pending += (self.records.len() + self.foreign.len()) as u64;
         }
     }
@@ -300,15 +380,19 @@ impl Containers {
         grew
     }
 
-    /// The containers as `base` shows them: each of its window from its fold over the head, the
-    /// rest from the view.
-    pub(super) fn under<'a>(&'a self, base: &'a Base) -> Shown<'a> {
-        self.stacked(&|at| {
-            if base.window.get(at).copied().unwrap_or_default() {
+    /// The containers as the kept base shows them when `windowed`: each of its window from its
+    /// fold over the head, the rest from the view.
+    pub(super) fn under(&self, windowed: bool) -> Shown<'_> {
+        let base = self
+            .kept
+            .as_ref()
+            .filter(|_| windowed)
+            .map(|kept| &kept.base);
+        self.stacked(&|at| match base {
+            Some(base) if base.window.get(at).copied().unwrap_or_default() => {
                 [base.over.get(at), None]
-            } else {
-                [self.view.get(at), None]
             }
+            _ => [self.view.get(at), None],
         })
     }
 
@@ -345,10 +429,16 @@ impl Containers {
         let author = self.author();
         let mut offs = self.offs;
         self.fresh()?;
-        let base = self.base(version, client)?;
-        self.counted(&base);
-        let mut edits = fold::diff(&self.kind, &self.under(&base), written, author, &mut offs)
-            .map_err(crate::fields::engine)?;
+        let windowed = self.base(version, client)?;
+        self.counted(windowed);
+        let mut edits = fold::diff(
+            &self.kind,
+            &self.under(windowed),
+            written,
+            author,
+            &mut offs,
+        )
+        .map_err(crate::fields::engine)?;
         self.offs = offs;
         if self.own.is_none() {
             let own = Who::Index(self.own_index());

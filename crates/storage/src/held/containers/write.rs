@@ -248,7 +248,10 @@ impl Containers {
         Ok((images, self.unkeyed(&records, refused)?))
     }
 
-    /// `theirs` as one write over the seed, folded into `over` ([`Containers::adopting`]).
+    /// `theirs` as one write over the seed, folded into `over` ([`Containers::adopting`]), under
+    /// the index the dictionary gives next past the seed's 0, as the deployment's adoption of an
+    /// outside write takes it (`Field.adopted`): an id it mints never names one of the seed's
+    /// items (fields/merge.yaml, Born) before [`Containers::placing`] renames it.
     fn outside(
         &self,
         theirs: &Value,
@@ -261,7 +264,7 @@ impl Containers {
         let writer = Writer::adopt("", (0, ""), digest.get(..32).unwrap_or(&digest));
         let edits = self.adopting(
             theirs,
-            (Author::device(Who::Index(0)), writer.tie()),
+            (Author::device(Who::Index(1)), writer.tie()),
             &mut 0,
         )?;
         let outside = Draft::new(0, Mutation::default(), 0, 0, edits);
@@ -488,6 +491,7 @@ impl Containers {
             self.owned(own);
         }
         self.sequence += 1;
+        self.unkeep();
         self.frames.absorb(&heads);
         let mut landing = Landed::default();
         for (address, head) in heads {

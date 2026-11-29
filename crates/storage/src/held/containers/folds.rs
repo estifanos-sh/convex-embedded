@@ -184,6 +184,7 @@ impl Containers {
     /// The view folded again from the head, every pending record in rank order, its read index
     /// and writers noted afresh.
     fn rebuild(&mut self) -> Result<(), StorageError> {
+        self.unkeep();
         let mut over = vec![Docs::default(); self.head.len()];
         let records = self.ranked();
         let mut traced = Traces::default();

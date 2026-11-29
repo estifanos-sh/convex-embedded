@@ -483,11 +483,12 @@ pub struct Folds {
     pub recut: u64,
     pub across: u64,
     /// Calls diffed against a base the view stood past (a landing or a record they did not see
-    /// since their version), the records their bases folded again, and the records pending at
-    /// them.
+    /// since their version), the records their bases folded, the records pending at them, and
+    /// the bases folded again from the head rather than extended.
     pub bases: u64,
     pub based: u64,
     pub pending: u64,
+    pub rebased: u64,
     pub asked: u64,
     pub reads: u64,
     pub sharing: u64,
@@ -497,12 +498,22 @@ pub struct Folds {
 }
 
 /// B(version, client) as [`Containers::base`] answers it: each container of its window, folded
-/// again over the head, in `over`; every other is the view's. `folded` counts the records it
-/// folded again.
+/// again over the head, in `over`; every other is the view's. `folded` counts the records the
+/// call folded.
 pub(super) struct Base {
     over: Vec<Docs>,
     window: Vec<bool>,
     folded: u64,
+}
+
+/// B(version, client) kept past the call it answered, standing at sequence `at`, `last` the rank
+/// of the last record it folded.
+pub(super) struct Kept {
+    version: u64,
+    client: u32,
+    at: u64,
+    last: Option<Rank>,
+    base: Base,
 }
 
 /// What each record's fold read, beside its counter and container: documents, and the keyed
@@ -771,6 +782,8 @@ pub struct Containers {
     unsent: i64,
     pub sequence: u64,
     retained: BTreeMap<u64, Landed>,
+    /// The last call's base, for its client's next call past the same version.
+    kept: Option<Box<Kept>>,
     pub acks: BTreeMap<u32, u64>,
     pub folds: Box<Folds>,
     /// The row's value while the deployment holds the field raw (docs/spec/fields/log.yaml, Raw).
@@ -901,6 +914,7 @@ impl Containers {
             windowed: std::cell::Cell::new(0),
             sequence: 0,
             retained: BTreeMap::new(),
+            kept: None,
             acks: BTreeMap::new(),
             folds: Box::default(),
             raw: None,

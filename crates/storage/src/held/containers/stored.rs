@@ -63,6 +63,7 @@ impl Containers {
     pub fn raw_as(&mut self, raw: Option<Value>) {
         let raw = raw.map(Box::new);
         if self.raw != raw {
+            self.unkeep();
             self.shifted.set(true);
             self.unsaved_raw = true;
         }
@@ -226,6 +227,7 @@ impl Containers {
         self.ranks.remove(&self.rank(&record));
         let landing = self.headed(&record, None)?;
         self.sequence += 1;
+        self.unkeep();
         self.retained.insert(self.sequence, landing);
         self.collect();
         Ok(())
@@ -474,6 +476,13 @@ impl Containers {
 
     pub(super) fn collect(&mut self) {
         let floor = self.floor();
+        if self
+            .retained
+            .first_key_value()
+            .is_some_and(|(at, _)| *at <= floor)
+        {
+            self.unkeep();
+        }
         self.retained = self.retained.split_off(&(floor + 1));
     }
 }

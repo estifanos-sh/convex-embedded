@@ -23,6 +23,19 @@ impl Containers {
     /// leaves nothing behind. Answers whether it held the record; one record is shared by the
     /// landing and the retained window, never copied.
     pub fn forget(&mut self, dot: Dot) -> bool {
+        self.depart(dot, false)
+    }
+
+    /// docs/spec/sync/peers.yaml, Released: the own record `counter` the deployment refused
+    /// leaves pending as [`Containers::forget`] has it leave, and every document it read folds
+    /// again: the head holds none of its ops, and its fold again over the head as it stood then,
+    /// without the pending records it folded after, may do none of what it did to the view (a
+    /// node under a parent a record below it inserted).
+    pub fn refuse(&mut self, counter: i64) {
+        self.depart(Dot::own(counter), true);
+    }
+
+    fn depart(&mut self, dot: Dot, refused: bool) -> bool {
         let Some(record) = (match dot.place {
             Place::Own => self.records.remove(&dot.counter),
             Place::Member(_) => self.foreign.remove(&dot),
@@ -30,10 +43,14 @@ impl Containers {
             return false;
         };
         self.unsaved_records.insert(dot);
+        self.unkeep();
         if record.hidden {
             return true;
         }
-        self.unnote(dot);
+        let reads = self.unnote(dot);
+        if refused {
+            self.dirty.extend(reads);
+        }
         self.frames.resets.unfile(dot);
         self.ranks.remove(&self.rank(&record));
         let record = Rc::new(record);
@@ -60,6 +77,7 @@ impl Containers {
             return;
         }
         self.session = session;
+        self.unkeep();
         self.stale |= self.own.is_none();
         if let (Some(me), Some(own)) = (session, self.own) {
             self.index(me, own);
@@ -219,6 +237,7 @@ impl Containers {
         record.writer = Some(writer);
         if !self.decided.contains_key(&author) {
             record.hidden = true;
+            self.unkeep();
             self.foreign.insert(dot, record);
             self.unsaved_records.insert(dot);
             return Ok(true);
@@ -417,6 +436,7 @@ impl Containers {
         folded?;
         self.frames.resets.file(dot, record.sequence, resets);
         self.ranks.insert(self.rank(&record), dot);
+        self.unkeep();
         self.foreign.insert(dot, record);
         self.unsaved_records.insert(dot);
         self.note(&traced);
