@@ -1,4 +1,4 @@
-import { revisionValidator } from "@estifanos-sh/convex-embedded/server";
+import { revisionValidator } from "@estifanos-sh/convex-embedded/values";
 import { paginationOptsValidator } from "convex/server";
 import { v } from "convex/values";
 
