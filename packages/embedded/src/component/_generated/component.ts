@@ -289,6 +289,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             pair?: {
               control?: { counter: number; nonce: string };
               row?: { counter: number; nonce: string };
+              seed?: string;
             };
             principal?: string;
             records: ArrayBuffer;
