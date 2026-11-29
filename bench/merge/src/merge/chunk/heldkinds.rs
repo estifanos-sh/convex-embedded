@@ -14,12 +14,12 @@ use sequence::Kind;
 use sequence::chunk::codec::Chunk;
 use sequence::chunk::fold::{Bound, Chunks as _, Content, Edited, Fold};
 use sequence::chunk::items::Ids;
-use sequence::chunk::key::Inc;
+use sequence::chunk::key::{Inc, Tie};
 use sequence::chunk::keyed::Slots;
 use sequence::chunk::rank::Rank;
 use sequence::chunk::values::Values;
 use serde_json::{Value, json};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use storage::held::{Containers, Doc, Docs, Dot, Field, Head, Mutation};
 use storage::{EmbeddedStore, FieldAt};
 use value::{Object, Writer as Bytes};
@@ -57,6 +57,9 @@ pub(super) struct Hosted {
     /// The bytes of every chunk, ids and slots document the deployment answered, which a device
     /// decodes from the answer (`remote/src/held.rs`, `land`).
     pub(super) answered: u64,
+    /// The tie the field's dictionary gives each writer's index, its first state's adoption at
+    /// index 0, which admission holds every place to ([`untied`]); none checks no tie.
+    ties: Option<BTreeMap<u32, Tie>>,
 }
 
 impl Hosted {
@@ -86,7 +89,13 @@ impl Hosted {
             version: 0,
             rekeys: 0,
             answered: 0,
+            ties: None,
         }
+    }
+
+    /// The field's dictionary gives `index` to the writer of tie `tie`.
+    fn name(&mut self, index: u32, tie: Tie) {
+        self.ties.get_or_insert_default().insert(index, tie);
     }
 
     /// The drops the head's index chunks keep after their puts met them, and the bytes every
@@ -192,6 +201,14 @@ impl Hosted {
             for (writer, counter, rank, edited) in ops {
                 if refused.contains(&counter) {
                     continue;
+                }
+                if forced.is_none()
+                    && let Some(ties) = &self.ties
+                    && let Some(why) = untied(ties, &edited.ops, writer)
+                {
+                    return Err(format!(
+                        "an honest record refused EMBEDDED_INVARIANT: {why}"
+                    ));
                 }
                 if forced.is_none()
                     && let Some(why) = unadmitted(&mut fold, &edited.ops, writer)?
@@ -358,6 +375,42 @@ fn unadmitted(
         }
     }
     Ok(None)
+}
+
+/// What the deployment's admission of a record refuses `EMBEDDED_INVARIANT` for its ties
+/// (`packages/embedded/src/component/chunked/field.ts`, `tied`): a place under a writer's index
+/// whose tie is not the one the field's dictionary gives it, the pusher's own at its own index, a
+/// place under another index spelling the pusher's tie, or an index the dictionary gives no one.
+fn untied(
+    ties: &BTreeMap<u32, Tie>,
+    ops: &[sequence::chunk::op::Op],
+    writer: u32,
+) -> Option<String> {
+    use sequence::chunk::key::Who;
+    let own = ties.get(&writer);
+    let mut unnamed = false;
+    for el in ops
+        .iter()
+        .flat_map(sequence::chunk::op::Op::spans)
+        .flat_map(|span| span.run.iter())
+    {
+        let (Some(author), Some(spelled)) = (el.author(), el.tie()) else {
+            continue;
+        };
+        let Who::Index(index) = author.who else {
+            continue;
+        };
+        match ties.get(&index) {
+            None => unnamed = true,
+            Some(held) if *held != spelled || (index != writer && Some(held) == own) => {
+                return Some(format!(
+                    "index {index} spells tie {spelled:016x}, held {held:016x}"
+                ));
+            }
+            Some(_) => {}
+        }
+    }
+    unnamed.then(|| "a place under an index the dictionary gives no writer".to_owned())
 }
 
 /// The field's value of `name` after `edits` of its items, one char or number each.
@@ -2200,6 +2253,271 @@ fn isolate(red: &mut Vec<String>, names: &[&str]) {
     }
 }
 
+/// The deployment's list field as a chunk answer at `page` carries it to a writer the field's
+/// dictionary has not named: its one container's router and id index, and every chunk and ids
+/// document, as `embedded:pull` spells them.
+fn listed(hosted: &Hosted, page: Page) -> Out<Chunks> {
+    let docs = hosted.docs.first().ok_or("a container")?;
+    let mut shelves = Bytes::new();
+    docs.index.write(&mut shelves).map_err(|e| e.to_string())?;
+    let mut encoded = Vec::with_capacity(docs.chunks.len() + docs.ids.len());
+    for chunk in docs.chunks.values() {
+        encoded.push((chunk.inc, chunk.encode().map_err(|e| e.to_string())?));
+    }
+    for ids in docs.ids.values() {
+        encoded.push((ids.number, ids.encode().map_err(|e| e.to_string())?));
+    }
+    Ok(Chunks::Started {
+        control: Version {
+            counter: u64::from(hosted.version),
+            nonce: u64::from(hosted.version) + 1,
+        },
+        page,
+        writer: writer(3),
+        own: None,
+        members: Vec::new(),
+        status: None,
+        containers: vec![Shape {
+            address: Vec::new(),
+            router: docs.router.clone(),
+            shelves: Some(shelves.finish()),
+        }],
+        docs: encoded,
+        maps: Vec::new(),
+        raw: None,
+    })
+}
+
+/// The list items of `value`, each an integer.
+fn items(value: &value::Value) -> Vec<i64> {
+    let value::Value::Array(items) = value else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(|item| match item {
+            value::Value::Int64(item) => Some(*item),
+            _ => None,
+        })
+        .collect()
+}
+
+/// docs/spec/fields/log.yaml, Unlanded: a list born `[]` that writers 1 and 2 started, `[1]`
+/// then `[1, 2]`, and a third device that holds no chunk answer (`stale`: one from before the
+/// field started, its page moved since) and seeds its field from the row as it renders, then
+/// writes `wrote` once, a 3 placed among them. The deployment admits a place only under the tie its dictionary gives
+/// the place's index, its first state's adoption of `[]` at index 0 ([`untied`]), so a record
+/// keyed against the device's seed, whose adoption of `[1, 2]` index 0 spells, is refused. As the
+/// push lane does, the record waits until its field is keyed ([`Held::keys`]), its chunks asked
+/// for meanwhile, and the started answer's landing ends the wait, keying it again on the log.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one row of the gate, its three writers and the answer that ends the wait"
+)]
+fn unlanded(stale: bool, late: bool, wrote: &[i64]) -> Out<Value> {
+    const NAME: &str = "order";
+    let kind = kind_of("list");
+    let born = Containers::empty(kind.clone()).map_err(held)?;
+    let mut hosted = Hosted::new(&born);
+    let mut hasher = value::Hasher::new(value::Domain::PLAIN);
+    hasher.value(&value::Value::Array(Vec::new()));
+    let digest = value::Hex::encode(&hasher.finish());
+    let adopted = sequence::Writer::adopt(NAME, (0, ""), digest.get(..32).unwrap_or(&digest));
+    hosted.name(0, adopted.tie());
+    let mut heads = Vec::new();
+    for (index, wrote) in [(1_u32, vec![1_i64]), (2, vec![1, 2])] {
+        let tie = super::world::TIE ^ u64::from(index);
+        hosted.name(index, tie);
+        let mut device = Containers::empty(kind.clone()).map_err(held)?;
+        device.retie(tie);
+        device.ack(0, 0);
+        if !heads.is_empty() {
+            device
+                .jump(merged(vec![heads.clone()]), Some(index))
+                .map_err(held)?;
+        }
+        device
+            .write(
+                &valued("list", &wrote),
+                device.sequence,
+                0,
+                Mutation::default(),
+            )
+            .map_err(held)?;
+        device.mint(usize::MAX);
+        let records: Vec<(u32, i64, Vec<Edited>)> = device
+            .send(usize::MAX)
+            .into_iter()
+            .map(|(counter, edits)| (index, counter, edits))
+            .collect();
+        let folded = hosted.fold(&records)?;
+        heads = merged(vec![heads, folded]);
+    }
+    let mut row = Containers::empty(kind.clone()).map_err(held)?;
+    row.jump(heads.clone(), None).map_err(held)?;
+    let rendered = row.read().map_err(held)?;
+    let own = writer(3);
+    hosted.name(3, own.tie());
+    if late {
+        let tie = super::world::TIE ^ 4;
+        hosted.name(4, tie);
+        let mut device = Containers::empty(kind.clone()).map_err(held)?;
+        device.retie(tie);
+        device.ack(0, 0);
+        device.jump(heads, Some(4)).map_err(held)?;
+        device
+            .write(
+                &valued("list", &[1, 2, 4]),
+                device.sequence,
+                0,
+                Mutation::default(),
+            )
+            .map_err(held)?;
+        device.mint(usize::MAX);
+        let records: Vec<(u32, i64, Vec<Edited>)> = device
+            .send(usize::MAX)
+            .into_iter()
+            .map(|(counter, edits)| (4, counter, edits))
+            .collect();
+        hosted.fold(&records)?;
+    }
+    let moved = Page {
+        row: Some(Version {
+            counter: u64::from(hosted.version),
+            nonce: 7,
+        }),
+        digest: 2,
+    };
+    let mut fields = Fields::new();
+    let mut device = Held::new(own);
+    if stale {
+        let unstarted = Page {
+            row: None,
+            digest: 0,
+        };
+        fields.insert(
+            NAME.to_owned(),
+            Field::seed(&kind, Some(&value::Value::Array(Vec::new())), NAME).map_err(held)?,
+        );
+        device.hold(NAME);
+        let first = Transition {
+            ts: 1,
+            pages: vec![(NAME.to_owned(), unstarted)],
+            chunks: vec![(NAME.to_owned(), Chunks::Unstarted { page: unstarted })],
+            ..Transition::default()
+        };
+        device
+            .transition(&mut fields, first)
+            .map_err(|e| e.to_string())?;
+        let paged = Transition {
+            ts: 2,
+            pages: vec![(NAME.to_owned(), moved)],
+            ..Transition::default()
+        };
+        device
+            .transition(&mut fields, paged)
+            .map_err(|e| e.to_string())?;
+    }
+    let mut seeded = Field::seed(&kind, Some(&rendered), NAME).map_err(held)?;
+    seeded.write_as(own);
+    let version = seeded.sequence();
+    let counter = seeded
+        .write(&valued("list", wrote), version, 0, Mutation::default())
+        .map_err(held)?
+        .ok_or("a record")?;
+    fields.insert(NAME.to_owned(), seeded);
+    let waited = !device.keys(&mut fields, NAME).map_err(|e| e.to_string())?;
+    let asked = device.wants(NAME).chunks.is_some();
+    let answer = Transition {
+        ts: 3,
+        chunks: vec![(NAME.to_owned(), listed(&hosted, moved)?)],
+        ..Transition::default()
+    };
+    device
+        .transition(&mut fields, answer)
+        .map_err(|e| e.to_string())?;
+    if !device.keys(&mut fields, NAME).map_err(|e| e.to_string())? {
+        return Err("the record still waits once the chunk answer landed".to_owned());
+    }
+    let mut cursor = None;
+    let (_, _, _, fence) = device
+        .minted(&mut fields, NAME, counter, &mut cursor)
+        .map_err(|e| e.to_string())?;
+    let call = device
+        .fly(&mut fields, &[(NAME.to_owned(), counter)], fence)
+        .map_err(|e| e.to_string())?;
+    let shown = fields.get_mut(NAME).ok_or("a list")?.read().map_err(held)?;
+    let records: Vec<(u32, i64, Vec<Edited>)> = call
+        .records
+        .iter()
+        .map(|(_, counter, edits)| (3, *counter, edits.clone()))
+        .collect();
+    let (refused, after) = match hosted.fold(&records) {
+        Ok(folded) => {
+            let mut probe = Containers::empty(kind).map_err(held)?;
+            probe.jump(merged(vec![folded]), None).map_err(held)?;
+            (None, items(&probe.read().map_err(held)?))
+        }
+        Err(refused) => (Some(refused), Vec::new()),
+    };
+    Ok(json!({
+        "held": "unlanded",
+        "kind": "list",
+        "answer": if stale { "unstarted, page moved" } else { "none" },
+        "late": late,
+        "row": items(&rendered),
+        "wrote": wrote,
+        "shown": items(&shown),
+        "waited": waited,
+        "asked": asked,
+        "refused": refused,
+        "after": after,
+        "duplicated": after.len().saturating_sub(wrote.len() + usize::from(late)),
+        "lost": wrote.iter().chain(late.then_some(&4)).filter(|item| !after.contains(item)).count(),
+    }))
+}
+
+/// [`unlanded`] with no answer, with one from before the field started, and with a 4 another
+/// writer appended after the device seeded (`late`), a 3 written last, between and first: red
+/// unless the record waited on its answer and was admitted, and the field ends as written beside
+/// the 4, each item once, on the deployment and the device alike.
+fn unlands(red: &mut Vec<String>) {
+    for ((stale, late), wrote) in [(false, false), (true, false), (false, true)]
+        .into_iter()
+        .flat_map(|case| [[1_i64, 2, 3], [1, 3, 2], [3, 1, 2]].map(|wrote| (case, wrote)))
+    {
+        let line = unlanded(stale, late, &wrote).unwrap_or_else(
+            |failed| json!({ "held": "unlanded", "kind": "list", "stale": stale, "late": late, "wrote": wrote, "failed": failed }),
+        );
+        println!("{line}");
+        let after: Vec<i64> = line
+            .get("after")
+            .and_then(Value::as_array)
+            .map_or_else(Vec::new, |items| {
+                items.iter().filter_map(Value::as_i64).collect()
+            });
+        let ours: Vec<i64> = after.iter().copied().filter(|item| *item != 4).collect();
+        let clean = line.get("refused") == Some(&Value::Null)
+            && line.get("waited") == Some(&Value::Bool(true))
+            && line.get("asked") == Some(&Value::Bool(true))
+            && ours == wrote
+            && after.len() == wrote.len() + usize::from(late)
+            && line.get("shown") == line.get("after");
+        if !clean {
+            red.push(format!(
+                "kinds list unlanded ({}): a first write keyed against a seed the log never had",
+                if stale {
+                    "stale answer"
+                } else if late {
+                    "late writer"
+                } else {
+                    "no answer"
+                }
+            ));
+        }
+    }
+}
+
 /// Each kind's rows at N and 10N; a kind the engine does not fold yet answers its refusal.
 pub(super) fn run(red: &mut Vec<String>, only: Option<&str>) {
     if let Some(name) = only {
@@ -2207,6 +2525,9 @@ pub(super) fn run(red: &mut Vec<String>, only: Option<&str>) {
         alone(red, name);
         if matches!(name, "text" | "rich" | "list") {
             rekeys(red, name);
+        }
+        if name == "list" {
+            unlands(red);
         }
         if name == "set" {
             splits(red);
@@ -2232,6 +2553,7 @@ pub(super) fn run(red: &mut Vec<String>, only: Option<&str>) {
     }
     raw(red);
     crowded(red);
+    unlands(red);
     isolate(
         red,
         &["text", "rich", "list", "tree", "map", "set", "count"],

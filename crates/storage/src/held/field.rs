@@ -47,7 +47,30 @@ impl Field {
                 value,
                 field,
             )?))),
-            (_, None) => Ok(Self::Kinds(Box::new(Containers::empty(kind.clone())?))),
+            (_, None) => {
+                let mut empty = Containers::empty(kind.clone())?;
+                empty.seed = crate::held::containers::Seed::Own;
+                Ok(Self::Kinds(Box::new(empty)))
+            }
+        }
+    }
+
+    /// docs/spec/fields/log.yaml, Unlanded: whether the field's records are keyed against its own
+    /// seed, which no chunk answer confirmed. A text keys its records at mint, against the head an
+    /// answer laid by then, so it keys nothing against a seed.
+    #[must_use]
+    pub const fn seeded(&self) -> bool {
+        match self {
+            Self::Text(_) => false,
+            Self::Kinds(containers) => containers.seeded(),
+        }
+    }
+
+    /// docs/spec/fields/log.yaml, Unlanded: an answer that the field is unstarted confirms the
+    /// seed, the deployment's first state being the seed of the same value (merge.yaml, Born).
+    pub fn stand(&mut self) {
+        if let Self::Kinds(containers) = self {
+            containers.stand();
         }
     }
 

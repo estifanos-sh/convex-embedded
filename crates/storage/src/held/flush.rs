@@ -60,13 +60,16 @@ impl Doc {
     }
 }
 
-/// What a held field's head holds: which representation, and the writer's index and counters.
+/// What a held field's head holds: which representation, the writer's index and counters, and
+/// whether the head is still the device's own seed no chunk answer confirmed
+/// (docs/spec/fields/log.yaml, Unlanded).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Writing {
     pub containers: bool,
     pub own: Option<u32>,
     pub counter: i64,
     pub offs: i64,
+    pub seeded: bool,
 }
 
 impl Writing {
@@ -77,6 +80,7 @@ impl Writing {
         out.option(self.own.as_ref(), &mut |out, own| out.u32(*own));
         out.i64(self.counter);
         out.i64(self.offs);
+        out.byte(u8::from(self.seeded));
         out.finish()
     }
 
@@ -87,12 +91,14 @@ impl Writing {
             let own = reader.option(&mut |reader| reader.u32())?;
             let counter = reader.i64()?;
             let offs = reader.i64()?;
+            let seeded = reader.bool()?;
             reader.finish()?;
             Ok(Self {
                 containers,
                 own,
                 counter,
                 offs,
+                seeded,
             })
         };
         read(&mut reader).map_err(|refusal| unread("a held field's head", &refusal))
@@ -298,6 +304,7 @@ impl Chars {
             own: self.own,
             counter: self.counter,
             offs: self.offs,
+            seeded: false,
         }
         .encode()
     }

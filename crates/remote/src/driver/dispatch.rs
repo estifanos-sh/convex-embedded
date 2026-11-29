@@ -176,6 +176,42 @@ struct Minting {
 }
 
 impl Minting {
+    /// Whether `envelope` goes now: its held fields keyed ([`Self::keys`]) and its frame stamped.
+    fn ready(
+        store: &EmbeddedStore,
+        held: &mut Held,
+        envelope: &PushEnvelope,
+    ) -> RemoteResult<bool> {
+        let framed = store.session().framed(envelope.counter)?;
+        Ok(Self::keys(store, held, envelope)? && store.session().stamped(framed, true)?)
+    }
+
+    /// docs/spec/fields/log.yaml, Unlanded: whether every held field `envelope` writes is keyed
+    /// against a state the deployment holds ([`Held::keys`]), or its record was minted already and
+    /// goes again as it went (docs/spec/sync/push.yaml, Lost); a record that is not waits, and
+    /// every one after it, until its field's chunk answer lands.
+    fn keys(store: &EmbeddedStore, held: &mut Held, envelope: &PushEnvelope) -> RemoteResult<bool> {
+        let fields = store.fields();
+        for entry in &envelope.held {
+            let keyed = fields.minted(&entry.held, |holds| {
+                let minted = holds
+                    .fields
+                    .get(&entry.held)
+                    .and_then(|field| field.record(entry.counter))
+                    .is_some_and(|record| record.phase != storage::held::Phase::Local);
+                if minted {
+                    return Ok(true);
+                }
+                held.keys(&mut holds.fields, &entry.held)
+                    .map_err(|error| storage::StorageError::Invariant(error.to_string()))
+            })?;
+            if !keyed {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     /// The held entries of `envelope` minted, each under its row's hosted id: what the call
     /// takes in once the record fits it.
     fn mint(
@@ -490,6 +526,9 @@ pub(crate) struct PushLane {
     /// docs/spec/sync/peers.yaml, Released: the held records placement filed since the held
     /// state last took them.
     placed: Vec<storage::PlacedHeld>,
+    /// docs/spec/fields/log.yaml, Unlanded: a held transition landed while a record waited on its
+    /// field's chunk answer, so the lane sends again.
+    pub(crate) keyed: bool,
 }
 
 impl PushLane {
@@ -702,7 +741,9 @@ impl PushLane {
         if !self.placed.is_empty() {
             held.placed(std::mem::take(&mut self.placed));
         }
+        let transitions = self.watch.transitions;
         told(&mut tick, self.watch.turn(session, held, paged)?);
+        self.keyed |= self.watch.transitions != transitions && held.waited();
         Ok(tick)
     }
 
@@ -1327,8 +1368,7 @@ impl PushLane {
             let entries = match went {
                 Entry::Asked => Vec::new(),
                 Entry::Pushed | Entry::Stub | Entry::Oversize => {
-                    let framed = store.session().framed(envelope.counter)?;
-                    if !store.session().stamped(framed, true)? {
+                    if !Minting::ready(store, held, &envelope)? {
                         break;
                     }
                     minting.mint(store, held, &mut envelope)?

@@ -430,10 +430,6 @@ impl Holding {
                 row: page.row,
             })
     }
-
-    fn keyable(&self) -> bool {
-        self.answered.is_some()
-    }
 }
 
 /// A minted record of a store that reopened, as its row keeps it.
@@ -532,6 +528,8 @@ pub struct Held {
     /// docs/spec/fields/conflicts.yaml, Front: the fields an own frame's gate waits on, whose
     /// chunks stay asked for until they land.
     gated: BTreeSet<String>,
+    /// Whether a record waited on its field's chunk answer since [`Held::waited`] last answered.
+    waiting: bool,
     pub lines: Lines,
     pub counts: Counts,
 }
@@ -555,6 +553,7 @@ impl Held {
             seen: 0,
             dirty: None,
             gated: BTreeSet::new(),
+            waiting: false,
             lines: Lines::default(),
             counts: Counts::default(),
         }
@@ -661,6 +660,43 @@ impl Held {
             (Some(_), None) => true,
             (None, _) => false,
         }
+    }
+
+    /// docs/spec/fields/log.yaml, Unlanded: whether a record of the field is keyed against a
+    /// state the deployment holds, so it may go: once a chunk answer landed on the state its
+    /// records are keyed against (build5.md §2.3). A seed the device made of the row stands on
+    /// an answer that the field is unstarted while the page agrees with it, the deployment's first
+    /// state being the seed of that value (merge.yaml, Born); a started field's answer keys its
+    /// records again as it lands ([`land`]), and one that landed before the seed is asked for again
+    /// from no version. The field is held, so its chunks are asked for while the record waits, and
+    /// that answer's landing ends the wait.
+    pub fn keys(&mut self, fields: &mut Fields, name: &str) -> Out<bool> {
+        self.hold(name);
+        let held = field(fields, name)?;
+        let holding = self
+            .fields
+            .get_mut(name)
+            .ok_or_else(|| broken("a held field"))?;
+        let keyed = match holding.answered {
+            Some(_) if !held.seeded() => true,
+            Some((None, _)) if Self::agrees(holding) => {
+                held.stand();
+                true
+            }
+            Some((Some(_), _)) => {
+                holding.answered = None;
+                mark(&mut self.dirty, name);
+                false
+            }
+            None | Some((None, _)) => false,
+        };
+        self.waiting |= !keyed;
+        Ok(keyed)
+    }
+
+    /// Whether a record waited on its field's chunk answer since this last answered.
+    pub fn waited(&mut self) -> bool {
+        std::mem::take(&mut self.waiting)
     }
 
     /// A local commit of `name`'s record `counter`, predicted to cost `micros` of user time.
@@ -773,15 +809,18 @@ impl Held {
         let (run, call) = (self.lines.run, self.lines.call);
         let most_runs = (self.lines.contexts.saturating_sub(self.lines.held_back)
             / self.lines.per_run.max(1)) as usize;
+        let named: BTreeSet<String> = self.order.values().map(|(name, _)| name.clone()).collect();
+        let mut keyed = BTreeSet::new();
+        for name in named {
+            if self.keys(fields, &name)? {
+                keyed.insert(name);
+            }
+        }
         let mut chosen: Vec<(u64, String, i64)> = Vec::new();
         let mut counts: BTreeMap<String, usize> = BTreeMap::new();
         let (mut runs, mut in_run, mut total) = (1usize, 0u64, 0u64);
         for (seq, (name, counter)) in &self.order {
-            let holding = self
-                .fields
-                .get(name)
-                .ok_or_else(|| broken("a record's field"))?;
-            if !holding.keyable() {
+            if !keyed.contains(name) {
                 break;
             }
             let micros = self
@@ -1416,6 +1455,8 @@ fn send_some(field: &mut Field, counters: &BTreeSet<i64>) -> Vec<(i64, Vec<Edite
 }
 
 /// A chunk answer lands on the field: an unstarted field stands at its seed; a started one
+/// whose head is still this device's own seed keys its unsent records again on the answer
+/// (docs/spec/fields/log.yaml, Unlanded); a started one
 /// takes the writer's index when the answer names it first, re-keys what the maps moved, then
 /// moves each answered chunk to the answer's: a head cell whose key the answer no longer holds
 /// leaves the head, and a key the answer holds that the view's head lacks is placed. One the
@@ -1779,13 +1820,15 @@ fn land_containers(
             head.maps.push(map);
         }
     }
-    field.jump(
-        heads
-            .into_iter()
-            .map(|(address, _, head)| (address, head))
-            .collect(),
-        own,
-    )?;
+    let heads = heads
+        .into_iter()
+        .map(|(address, _, head)| (address, head))
+        .collect();
+    if field.seeded() {
+        field.reseed(heads, own)?;
+    } else {
+        field.jump(heads, own)?;
+    }
     Ok(())
 }
 

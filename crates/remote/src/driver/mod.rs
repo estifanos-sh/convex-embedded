@@ -1762,6 +1762,9 @@ impl RemoteDriver {
             self.pushes
                 .held_turn(&mut self.session, &mut self.pulls.paged)?,
         );
+        if std::mem::take(&mut self.pushes.keyed) && !self.fenced {
+            tick.merge(self.pushes.dispatch(&mut self.session)?);
+        }
         if let Some(through) = self
             .session
             .results_ts

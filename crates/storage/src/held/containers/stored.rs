@@ -16,7 +16,7 @@ use sequence::{Kind, Writer};
 use value::{Domain, Hasher, Hex, Reader, Refusal, Value};
 
 use super::folds::Cut;
-use super::{Containers, Docs, Draft, Landed, Traces, ordinal};
+use super::{Containers, Docs, Draft, Landed, Seed, Traces, ordinal};
 use sequence::chunk::fold::Doc as Read;
 
 impl Containers {
@@ -56,6 +56,7 @@ impl Containers {
         }
         seeded.unsaved_shapes = (0..seeded.head.len()).collect();
         seeded.unsaved_directories = (0..seeded.head.len()).collect();
+        seeded.seed = Seed::Own;
         Ok(seeded)
     }
 
@@ -264,17 +265,22 @@ impl Containers {
             && self.unsaved_records.is_empty()
             && self.unsaved_maps.is_empty()
             && !self.unsaved_raw
+            && self.seed != Seed::Stood
     }
 
     /// What changed since the last flush, for its store to write ([`crate::held::Chars::flush`]'s
     /// layout, a doc of each container by its place among the field's).
     pub fn flush(&mut self) -> Result<Flush, StorageError> {
+        if self.seed == Seed::Stood {
+            self.seed = Seed::Landed;
+        }
         let mut flush = Flush {
             head: Writing {
                 containers: true,
                 own: self.own,
                 counter: self.counter,
                 offs: self.offs,
+                seeded: self.seed == Seed::Own,
             }
             .encode(),
             ..Flush::default()
@@ -355,6 +361,11 @@ impl Containers {
         field.own = writing.own;
         field.counter = writing.counter;
         field.offs = writing.offs;
+        field.seed = if writing.seeded {
+            Seed::Own
+        } else {
+            Seed::Landed
+        };
         let mut pages: Vec<FxHashMap<u32, &[u8]>> = vec![FxHashMap::default(); field.head.len()];
         for (at, doc, id, bytes) in &stored.docs {
             if *doc == Doc::Page {

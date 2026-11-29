@@ -686,6 +686,18 @@ impl Frames {
     }
 }
 
+/// docs/spec/fields/log.yaml, Unlanded: whose state the head is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Seed {
+    /// A chunk answer laid it, or confirmed the seed, as the store holds.
+    Landed,
+    /// The device's own seed of the row's value, which no chunk answer confirmed: a record keyed
+    /// against it waits, and the answer re-keys it.
+    Own,
+    /// An answer confirmed the seed since the last flush.
+    Stood,
+}
+
 pub struct Containers {
     pub kind: Kind,
     pub addresses: Vec<Vec<String>>,
@@ -758,6 +770,7 @@ pub struct Containers {
     pub folds: Box<Folds>,
     /// The row's value while the deployment holds the field raw (docs/spec/fields/log.yaml, Raw).
     pub raw: Option<Box<Value>>,
+    pub(crate) seed: Seed,
     /// What changed since the last flush: each doc by container, kind and number, each
     /// container's shape, each record.
     unsaved_docs: BTreeSet<(usize, Doc, Inc)>,
@@ -885,6 +898,7 @@ impl Containers {
             acks: BTreeMap::new(),
             folds: Box::default(),
             raw: None,
+            seed: Seed::Landed,
             unsaved_docs: BTreeSet::new(),
             unsaved_shapes: (0..head_len).collect(),
             unsaved_directories: (0..head_len).collect(),

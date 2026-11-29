@@ -1,17 +1,18 @@
-//! A client's write and jump.
+//! A client's write and jump, and the re-key of records a seed held.
 
 use crate::error::StorageError;
 use crate::held::fine::Reading;
 use crate::held::flush::{Doc, relaid};
-use crate::held::record::Mutation;
+use crate::held::record::{Mutation, Phase};
 use crate::held::view::lost;
 use rustc_hash::FxHashSet;
-use sequence::chunk::fold::{Content, Doc as Read};
-use sequence::chunk::key::Inc;
+use sequence::Writer;
+use sequence::chunk::fold::{self, Content, Doc as Read, Edited};
+use sequence::chunk::key::{Author, Inc, Who};
 use sequence::chunk::values::Valued;
-use value::Value;
+use value::{Domain, Hasher, Hex, Value};
 
-use super::{Containers, Docs, Draft, Head, Landed, undeclared};
+use super::{Containers, Docs, Draft, Head, Landed, Seed, Traces, undeclared};
 
 impl Containers {
     /// Writes the whole value `written` as `client`'s call in `mutation`, against its base at
@@ -29,9 +30,27 @@ impl Containers {
             return Ok(None);
         }
         self.counter += 1;
+        let stamp = self.frames.stamp;
+        if let Some(refused) = self.lay(self.counter, mutation, client, stamp, edits)? {
+            self.counter -= 1;
+            return Err(refused);
+        }
+        Ok(Some(self.counter))
+    }
+
+    /// The own record `counter` of `edits` enters the view at the next sequence, or the fold
+    /// refuses it and the view stands without it.
+    fn lay(
+        &mut self,
+        counter: i64,
+        mutation: Mutation,
+        client: u32,
+        stamp: u64,
+        edits: Vec<Edited>,
+    ) -> Result<Option<StorageError>, StorageError> {
         self.sequence += 1;
-        let mut record = Draft::new(self.counter, mutation, client, self.sequence, edits);
-        record.stamp = self.frames.stamp;
+        let mut record = Draft::new(counter, mutation, client, self.sequence, edits);
+        record.stamp = stamp;
         self.fresh()?;
         let mut view = std::mem::take(&mut self.view);
         let mut traced = self.traces.take().unwrap_or_default();
@@ -39,7 +58,6 @@ impl Containers {
         self.view = view;
         self.stale |= folded.is_err();
         if let Some(refused) = folded? {
-            self.counter -= 1;
             self.sequence -= 1;
             self.dirty.extend(
                 traced
@@ -48,7 +66,7 @@ impl Containers {
                     .filter(|(_, _, doc)| Reading::decode(doc).is_none())
                     .map(|(_, at, doc)| (at, doc)),
             );
-            return Err(refused);
+            return Ok(Some(refused));
         }
         self.ranks.insert(self.rank(&record), record.dot());
         self.folds.records += 1;
@@ -56,7 +74,103 @@ impl Containers {
         self.records.insert(record.counter, record);
         self.note(&traced);
         self.recycle(traced);
-        Ok(Some(self.counter))
+        Ok(None)
+    }
+
+    /// docs/spec/fields/log.yaml, Unlanded: the seed stands as the field's first state.
+    pub(crate) fn stand(&mut self) {
+        if self.seed == Seed::Own {
+            self.seed = Seed::Stood;
+        }
+    }
+
+    /// docs/spec/fields/log.yaml, Unlanded: whether the head is the device's own seed of the row's
+    /// value, which no chunk answer confirmed.
+    #[must_use]
+    pub const fn seeded(&self) -> bool {
+        matches!(self.seed, Seed::Own)
+    }
+
+    /// docs/spec/fields/log.yaml, Unlanded: the first chunk answer of a field another device
+    /// started lands on the seed this device keyed its records against, which the log never
+    /// held. The answer lands as a clean jump and each unsent record is keyed again on it, in
+    /// counter order, keeping its counter, which its queued push names: its write becomes the one
+    /// it would have been on the landed log, the value that log renders taken as one write over
+    /// the seed before every record, so what others wrote since the value the device seeded from
+    /// stands beside what it wrote.
+    pub fn reseed(
+        &mut self,
+        heads: Vec<(Vec<String>, Head)>,
+        own: Option<u32>,
+    ) -> Result<(), StorageError> {
+        self.stand();
+        let unsent: Vec<i64> = self
+            .records
+            .values()
+            .filter(|record| record.phase == Phase::Local)
+            .map(|record| record.counter)
+            .collect();
+        if unsent.is_empty() {
+            return self.jump(heads, own);
+        }
+        let mut landed = Self::empty(self.kind.clone())?;
+        landed.jump(heads.clone(), own)?;
+        let images = self.rebased(&landed.read()?, &unsent)?;
+        let mut taken = Vec::with_capacity(unsent.len());
+        for counter in &unsent {
+            let record = self.records.remove(counter).ok_or_else(|| lost("record"))?;
+            let dot = record.dot();
+            self.unnote(dot);
+            self.ranks.remove(&self.rank(&record));
+            self.unsaved_records.insert(dot);
+            taken.push(record);
+        }
+        self.stale = true;
+        self.jump(heads, own)?;
+        for (record, image) in taken.into_iter().zip(images) {
+            let edits = self.edits(&image, self.sequence, record.client)?;
+            let (counter, client, stamp) = (record.counter, record.client, record.stamp);
+            if let Some(refused) = self.lay(counter, record.mutation, client, stamp, edits)? {
+                return Err(refused);
+            }
+        }
+        Ok(())
+    }
+
+    /// The value the seed shows once each of the records `unsent` folds over it after `theirs`,
+    /// the landed log's value, taken as one outside write over the seed (merge.yaml, Born): the
+    /// fold's own merge of what others wrote since the value the device seeded from and what this
+    /// device wrote on it.
+    fn rebased(&self, theirs: &Value, unsent: &[i64]) -> Result<Vec<Value>, StorageError> {
+        let mut hasher = Hasher::new(Domain::PLAIN);
+        hasher.value(theirs);
+        let digest = Hex::encode(&hasher.finish());
+        let outside = Writer::adopt("", (0, ""), digest.get(..32).unwrap_or(&digest));
+        let mut minted = 0;
+        let edits = fold::diff(
+            &self.kind,
+            &self.shown(&[]),
+            theirs,
+            (Author::device(Who::Index(0)), outside.tie()),
+            &mut minted,
+        )
+        .map_err(crate::fields::engine)?;
+        let mut over = vec![Docs::default(); self.head.len()];
+        let mut traced = Traces::default();
+        let outside = Draft::new(0, Mutation::default(), 0, 0, edits);
+        if let Some(refused) = self.fold_into(&[], &[], &mut over, &[&outside], &mut traced)? {
+            return Err(refused);
+        }
+        let mut images = Vec::with_capacity(unsent.len());
+        for counter in unsent {
+            let record = self.records.get(counter).ok_or_else(|| lost("record"))?;
+            if let Some(refused) = self.fold_into(&[], &[], &mut over, &[record], &mut traced)? {
+                return Err(refused);
+            }
+            images
+                .push(fold::render(&self.kind, &self.shown(&over)).map_err(crate::fields::engine)?);
+        }
+        Ok(images)
     }
 
     /// A head lands as a clean jump: each container's docs the answer carries, by its address,
