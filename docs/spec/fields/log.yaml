@@ -1667,8 +1667,11 @@ Unlanded:
     will come. A held field (fields/merge.yaml, Holds) lands no log: a write of one whose
     chunks the device has not landed commits on its own seed of the row's value, and its record
     waits, with every record after it, for a chunk answer of the field, asked for meanwhile, whose
-    landing ends the wait. An answer that the field is unstarted, while the page agrees with it,
-    confirms the seed as the deployment's first state (fields/merge.yaml, Born); a started answer
+    landing ends the wait, as the read's refusal does, the record then going as it stands for the
+    deployment to judge; a device that reopens asks at once for every field with an unsent record.
+    An answer that the field is unstarted, while the page agrees with it or landed after the page
+    last moved (the row deleted, or no page holding it since), confirms the seed as the
+    deployment's first state (fields/merge.yaml, Born); a started answer
     that landed before the seed is asked for again from no version; and a started answer landing
     on the seed lays its chunks as the head and keys each unsent write again on them, in counter
     order under its own counter, the value they render taken as one outside write over the seed

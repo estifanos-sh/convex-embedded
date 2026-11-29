@@ -2305,7 +2305,7 @@ fn items(value: &value::Value) -> Vec<i64> {
 /// docs/spec/fields/log.yaml, Unlanded: a list born `[]` that writers 1 and 2 started, `[1]`
 /// then `[1, 2]`, and a third device that holds no chunk answer (`stale`: one from before the
 /// field started, its page moved since) and seeds its field from the row as it renders, then
-/// writes `wrote` once, a 3 placed among them. The deployment admits a place only under the tie its dictionary gives
+/// writes `wrote` once, a 3 placed among them, and `late` another writer wrote after it seeded. The deployment admits a place only under the tie its dictionary gives
 /// the place's index, its first state's adoption of `[]` at index 0 ([`untied`]), so a record
 /// keyed against the device's seed, whose adoption of `[1, 2]` index 0 spells, is refused. As the
 /// push lane does, the record waits until its field is keyed ([`Held::keys`]), its chunks asked
@@ -2314,7 +2314,7 @@ fn items(value: &value::Value) -> Vec<i64> {
     clippy::too_many_lines,
     reason = "one row of the gate, its three writers and the answer that ends the wait"
 )]
-fn unlanded(stale: bool, late: bool, wrote: &[i64]) -> Out<Value> {
+fn unlanded(stale: bool, late: Option<&[i64]>, wrote: &[i64]) -> Out<Value> {
     const NAME: &str = "order";
     let kind = kind_of("list");
     let born = Containers::empty(kind.clone()).map_err(held)?;
@@ -2358,7 +2358,7 @@ fn unlanded(stale: bool, late: bool, wrote: &[i64]) -> Out<Value> {
     let rendered = row.read().map_err(held)?;
     let own = writer(3);
     hosted.name(3, own.tie());
-    if late {
+    if let Some(late) = late {
         let tie = super::world::TIE ^ 4;
         hosted.name(4, tie);
         let mut device = Containers::empty(kind.clone()).map_err(held)?;
@@ -2367,7 +2367,7 @@ fn unlanded(stale: bool, late: bool, wrote: &[i64]) -> Out<Value> {
         device.jump(heads, Some(4)).map_err(held)?;
         device
             .write(
-                &valued("list", &[1, 2, 4]),
+                &valued("list", late),
                 device.sequence,
                 0,
                 Mutation::default(),
@@ -2472,21 +2472,36 @@ fn unlanded(stale: bool, late: bool, wrote: &[i64]) -> Out<Value> {
         "asked": asked,
         "refused": refused,
         "after": after,
-        "duplicated": after.len().saturating_sub(wrote.len() + usize::from(late)),
-        "lost": wrote.iter().chain(late.then_some(&4)).filter(|item| !after.contains(item)).count(),
+        "duplicated": after.len().saturating_sub(after.iter().collect::<BTreeSet<_>>().len()),
     }))
 }
 
-/// [`unlanded`] with no answer, with one from before the field started, and with a 4 another
-/// writer appended after the device seeded (`late`), a 3 written last, between and first: red
-/// unless the record waited on its answer and was admitted, and the field ends as written beside
-/// the 4, each item once, on the deployment and the device alike.
+/// One [`unlanded`] case: a stale answer, the other writer's late value, the device's write.
+type Unlanding<'a> = (bool, Option<&'a [i64]>, &'a [i64]);
+
+/// [`unlanded`] with no answer, with one from before the field started, and with another writer
+/// that wrote `late` after the device seeded: a 4 appended, the 1 removed. The device inserts a 3
+/// last, between and first, and also removes an item beside it: the 1 the other writer removed
+/// too, or the 2. Red unless the record waited on its answer and was admitted, and the field ends,
+/// on the deployment and the device alike, holding each item once: the row's items neither writer
+/// removed and the items either added, no removed one back, the device's in the order it wrote.
 fn unlands(red: &mut Vec<String>) {
-    for ((stale, late), wrote) in [(false, false), (true, false), (false, true)]
-        .into_iter()
-        .flat_map(|case| [[1_i64, 2, 3], [1, 3, 2], [3, 1, 2]].map(|wrote| (case, wrote)))
-    {
-        let line = unlanded(stale, late, &wrote).unwrap_or_else(
+    const LATE: &[i64] = &[1, 2, 4];
+    const GONE: &[i64] = &[2];
+    let inserts: [&[i64]; 3] = [&[1, 2, 3], &[1, 3, 2], &[3, 1, 2]];
+    let mut cases: Vec<Unlanding<'_>> = Vec::new();
+    for late in [None, Some(LATE), Some(GONE)] {
+        cases.extend(inserts.iter().map(|wrote| (false, late, *wrote)));
+    }
+    cases.extend(inserts.iter().map(|wrote| (true, None, *wrote)));
+    cases.extend([
+        (false, Some(LATE), &[2, 3][..]),
+        (false, Some(GONE), &[2, 3][..]),
+        (false, Some(GONE), &[1][..]),
+    ]);
+    let row: BTreeSet<i64> = BTreeSet::from([1, 2]);
+    for (stale, late, wrote) in cases {
+        let line = unlanded(stale, late, wrote).unwrap_or_else(
             |failed| json!({ "held": "unlanded", "kind": "list", "stale": stale, "late": late, "wrote": wrote, "failed": failed }),
         );
         println!("{line}");
@@ -2496,22 +2511,41 @@ fn unlands(red: &mut Vec<String>) {
             .map_or_else(Vec::new, |items| {
                 items.iter().filter_map(Value::as_i64).collect()
             });
-        let ours: Vec<i64> = after.iter().copied().filter(|item| *item != 4).collect();
+        let ours: BTreeSet<i64> = wrote.iter().copied().collect();
+        let theirs: BTreeSet<i64> = late.unwrap_or(&[1, 2]).iter().copied().collect();
+        let expected: BTreeSet<i64> = row
+            .intersection(&ours)
+            .copied()
+            .filter(|item| theirs.contains(item))
+            .chain(ours.difference(&row).copied())
+            .chain(theirs.difference(&row).copied())
+            .collect();
+        let held: BTreeSet<i64> = after.iter().copied().collect();
+        let order: Vec<i64> = after
+            .iter()
+            .copied()
+            .filter(|item| ours.contains(item))
+            .collect();
+        let kept: Vec<i64> = wrote
+            .iter()
+            .copied()
+            .filter(|item| expected.contains(item))
+            .collect();
         let clean = line.get("refused") == Some(&Value::Null)
             && line.get("waited") == Some(&Value::Bool(true))
             && line.get("asked") == Some(&Value::Bool(true))
-            && ours == wrote
-            && after.len() == wrote.len() + usize::from(late)
+            && after.len() == held.len()
+            && held == expected
+            && order == kept
             && line.get("shown") == line.get("after");
         if !clean {
             red.push(format!(
-                "kinds list unlanded ({}): a first write keyed against a seed the log never had",
-                if stale {
-                    "stale answer"
-                } else if late {
-                    "late writer"
-                } else {
-                    "no answer"
+                "kinds list unlanded ({}, wrote {wrote:?}): a first write keyed against a seed the log never had",
+                match (stale, late) {
+                    (true, _) => "stale answer",
+                    (false, Some(LATE)) => "late append",
+                    (false, Some(_)) => "late removal",
+                    (false, None) => "no answer",
                 }
             ));
         }

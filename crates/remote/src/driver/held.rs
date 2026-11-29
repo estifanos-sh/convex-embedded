@@ -244,8 +244,14 @@ impl Watch {
         self.seen = latest;
         let mut moved = !transition.pages.is_empty();
         for (want, subscriber) in &answered {
-            let Some(FunctionResult::Value(value)) = session.base.lift(*subscriber) else {
-                continue;
+            let value = match (session.base.lift(*subscriber), want) {
+                (Some(FunctionResult::Value(value)), _) => value,
+                (Some(_), Want::Chunks(name, _)) => {
+                    moved = true;
+                    transition.refused.push(name.clone());
+                    continue;
+                }
+                _ => continue,
             };
             let value = value.bytes();
             moved = true;

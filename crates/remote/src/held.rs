@@ -185,6 +185,8 @@ pub struct Transition {
     /// The fields whose chunk read is open and answered, its answer still valid at this
     /// transition though it moved none.
     pub current: Vec<String>,
+    /// The fields whose chunk read the deployment refused.
+    pub refused: Vec<String>,
 }
 
 /// A call: its records in order, each with its field and rows (one a container it changed), the
@@ -351,6 +353,11 @@ struct Holding {
     /// The pair the last applied chunk answer read; none before the first.
     answered: Option<(Option<Version>, Page)>,
     page: Option<Page>,
+    /// The transition a page answer last moved `page` at.
+    paged: u64,
+    /// The deployment refused the field's chunk read since an answer last landed, which ends a
+    /// record's wait on it (docs/spec/fields/log.yaml, Unlanded).
+    refused: bool,
     /// The last transition a chunk answer landed at: a pending record drops only once one has
     /// landed at or past the transition its status showed it folded, for a page pair an outside
     /// write restored can read as current while the chunks are not (build5.md §2.5).
@@ -598,6 +605,8 @@ impl Held {
             Holding {
                 answered: None,
                 page: None,
+                paged: 0,
+                refused: false,
                 chunked: 0,
                 landed: None,
                 pending: BTreeMap::new(),
@@ -665,11 +674,13 @@ impl Held {
     /// docs/spec/fields/log.yaml, Unlanded: whether a record of the field is keyed against a
     /// state the deployment holds, so it may go: once a chunk answer landed on the state its
     /// records are keyed against (build5.md §2.3). A seed the device made of the row stands on
-    /// an answer that the field is unstarted while the page agrees with it, the deployment's first
-    /// state being the seed of that value (merge.yaml, Born); a started field's answer keys its
-    /// records again as it lands ([`land`]), and one that landed before the seed is asked for again
-    /// from no version. The field is held, so its chunks are asked for while the record waits, and
-    /// that answer's landing ends the wait.
+    /// an answer that the field is unstarted while the page agrees with it or the answer landed
+    /// after the page last moved, the deployment's first state being the seed of that value
+    /// (merge.yaml, Born); a started field's answer keys its records again as it lands ([`land`]),
+    /// and one that landed before the seed is asked for again from no version. The field is held,
+    /// so its chunks are asked for while the record waits, and that answer's landing, or the
+    /// read's refusal, ends the wait: a refused read sends the record as it stands, for the
+    /// deployment to judge.
     pub fn keys(&mut self, fields: &mut Fields, name: &str) -> Out<bool> {
         self.hold(name);
         let held = field(fields, name)?;
@@ -678,8 +689,9 @@ impl Held {
             .get_mut(name)
             .ok_or_else(|| broken("a held field"))?;
         let keyed = match holding.answered {
+            _ if holding.refused => true,
             Some(_) if !held.seeded() => true,
-            Some((None, _)) if Self::agrees(holding) => {
+            Some((None, _)) if Self::agrees(holding) || holding.chunked > holding.paged => {
                 held.stand();
                 true
             }
@@ -1208,7 +1220,16 @@ impl Held {
             let Some(holding) = self.fields.get_mut(name) else {
                 continue;
             };
+            if holding.page != Some(*page) {
+                holding.paged = at;
+            }
             holding.page = Some(*page);
+        }
+        for name in &transition.refused {
+            mark(&mut self.dirty, name);
+            if let Some(holding) = self.fields.get_mut(name) {
+                holding.refused = true;
+            }
         }
         for (name, chunks) in transition.chunks {
             mark(&mut self.dirty, &name);
@@ -1529,6 +1550,7 @@ fn landing(
     }
     land(holding, field, chunks, current)?;
     holding.ask = false;
+    holding.refused = false;
     holding.chunked = at;
     if let Some((writer, status)) = read {
         holding.landed = Some((writer, ts, status));

@@ -679,30 +679,36 @@ impl PushLane {
     }
 
     /// The held state the store holds under `writer` as it opened: each held record whose push
-    /// the outbox holds no more was answered before it closed, and waits on its fold again.
+    /// the outbox holds no more was answered before it closed, and waits on its fold again; each
+    /// field with an unsent record is held, so every such field's chunks are asked for at once
+    /// rather than each once the record before it went (docs/spec/fields/log.yaml, Unlanded).
     fn resumed(session: &Session, writer: Writer) -> RemoteResult<Held> {
         session.store.read(|store| {
-            let (sent, _) = store.fields().held(&[], |holds| {
-                Ok(holds
-                    .fields
-                    .iter()
-                    .flat_map(|(name, field)| {
-                        field
-                            .recorded()
-                            .filter(|record| record.phase != storage::held::Phase::Local)
-                            .map(|record| {
-                                (
-                                    Resumed {
-                                        name: name.clone(),
-                                        counter: record.counter,
-                                        writer: record.writer,
-                                        answered: false,
-                                    },
-                                    record.mutation.id.clone(),
-                                )
-                            })
-                    })
-                    .collect::<Vec<_>>())
+            let ((sent, unsent), _) = store.fields().held(&[], |holds| {
+                let mut sent = Vec::new();
+                let mut unsent = Vec::new();
+                for (name, field) in &holds.fields {
+                    let mut local = false;
+                    for record in field.recorded() {
+                        if record.phase == storage::held::Phase::Local {
+                            local = true;
+                            continue;
+                        }
+                        sent.push((
+                            Resumed {
+                                name: name.clone(),
+                                counter: record.counter,
+                                writer: record.writer,
+                                answered: false,
+                            },
+                            record.mutation.id.clone(),
+                        ));
+                    }
+                    if local {
+                        unsent.push(name.clone());
+                    }
+                }
+                Ok((sent, unsent))
             })?;
             let queue = store.remote().envelope();
             let mut minted = Vec::with_capacity(sent.len());
@@ -710,7 +716,11 @@ impl PushLane {
                 record.answered = queue.seq(&mutation)?.is_none();
                 minted.push(record);
             }
-            Ok(Held::resume(writer, &minted))
+            let mut held = Held::resume(writer, &minted);
+            for name in &unsent {
+                held.hold(name);
+            }
+            Ok(held)
         })
     }
 
