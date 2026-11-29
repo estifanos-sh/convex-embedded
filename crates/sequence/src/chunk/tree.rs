@@ -170,8 +170,8 @@ pub fn diff(
         stretch: Vec::new(),
         lis: Lis::default(),
     };
-    let arrays = arrays(&order, &dirty)?;
-    for array in arrays.chunk_by(|a, b| a.0 == b.0) {
+    let arrays = arrays(&order, &view, &dirty)?;
+    for array in arrays.chunk_by(|a, b| a.slot == b.slot) {
         placing.array(array)?;
     }
     let mut ops = placing.ops;
@@ -182,11 +182,11 @@ pub fn diff(
 
 /// What one walk of a write reads off the view: the entries its nodes name, marked; the slots of
 /// the sibling arrays it changed, in pre-order of their parents (0 the roots, `p + 1` node `p`'s
-/// children); and its nodes' sets in pre-order, or the first a node refused, which the diff
-/// answers once every array is placed.
+/// children), each beside its stays' [`Ends`]; and its nodes' sets in pre-order, or the first a
+/// node refused, which the diff answers once every array is placed.
 struct Matched {
     marked: Bits,
-    dirty: Vec<usize>,
+    dirty: Vec<(usize, Ends)>,
     sets: Result<Vec<Op>, Error>,
 }
 
@@ -220,13 +220,21 @@ fn matched(order: &Order<'_>, view: &mut Viewed<'_>) -> Result<Matched, Error> {
         let stays = found.and_then(|found| view.sits(found, walk.frame().under));
         let array = walk.frame();
         match stays {
-            Some(place) if array.last.is_none_or(|last| last < place) => array.last = Some(place),
+            Some(place) if array.last.is_none_or(|last| last < place) => {
+                if array.dirty.is_none() {
+                    array.stays += 1;
+                }
+                array.last = Some(place);
+            }
             _ => {
-                if !array.dirty {
-                    array.dirty = true;
-                    dirty.push(slot);
+                if array.dirty.is_none() {
+                    array.dirty = Some(dirty.len());
+                    dirty.push((slot, Ends::rising(array.stays, array.last)));
                 }
             }
+        }
+        if let Some(((_, ends), place)) = array.dirty.and_then(|at| dirty.get_mut(at)).zip(stays) {
+            ends.stay(place);
         }
         if let Some((entry, _)) = found
             && let Ok(out) = &mut sets
@@ -237,11 +245,10 @@ fn matched(order: &Order<'_>, view: &mut Viewed<'_>) -> Result<Matched, Error> {
         }
         walk.push(Array {
             under: found.map_or(Under::New, |(_, placed)| Under::Held(placed.id)),
-            last: None,
-            dirty: false,
+            ..Array::default()
         });
     }
-    dirty.sort_unstable();
+    dirty.sort_unstable_by_key(|(slot, _)| *slot);
     twice.map_or(
         Ok(Matched {
             marked,
@@ -273,30 +280,110 @@ fn named(node: &Value) -> Option<ItemId> {
     }
 }
 
-/// The nodes of the sibling arrays `dirty` names, each beside its array's slot: grouped by slot in
-/// the order of `dirty`, each array in the write's order. One walk of the write gathers them, so
-/// an array is read once however deep its parent stands.
-fn arrays(order: &Order<'_>, dirty: &[usize]) -> Result<Vec<Member>, Error> {
-    let mut wanted = Bits::new(dirty.last().map_or_default(|last| last + 1));
-    for slot in dirty {
-        wanted.set(*slot);
-    }
+/// The nodes of the sibling arrays `dirty` names that a placement reads, each beside its array's
+/// slot: grouped by slot in the order of `dirty`, each array in the write's order. One walk of the
+/// write gathers them, so an array is read once however deep its parent stands. A stay an array
+/// keeps in place from either end ([`Ends`]) is gathered only where it bounds a node between,
+/// so an array allocates for the nodes it changed, not for its siblings
+/// (docs/spec/principles.yaml, Cost).
+fn arrays(
+    order: &Order<'_>,
+    view: &Viewed<'_>,
+    dirty: &[(usize, Ends)],
+) -> Result<Vec<Member>, Error> {
+    let changed = |slot: usize| dirty.binary_search_by_key(&slot, |(slot, _)| *slot).ok();
+    let mut gathered = vec![Gathered::default(); dirty.len()];
     let mut out = Vec::new();
-    let mut walk = Walk::new(order, ());
-    while let Step::Node(at, _, parent) = walk.next() {
-        walk.push(());
+    let mut walk = Walk::new(order, changed(0));
+    while let Step::Node(at, node, parent) = walk.next() {
         let slot = parent.map_or_default(|parent| parent + 1);
-        if wanted.get(slot) {
-            out.push((narrow(slot)?, narrow(at)?));
+        if let Some(((_, ends), gathered)) = walk
+            .frame()
+            .and_then(|index| dirty.get(index).zip(gathered.get_mut(index)))
+        {
+            let under = parent.map_or(Under::Root, |parent| {
+                order
+                    .node(parent)
+                    .and_then(named)
+                    .map_or(Under::New, Under::Held)
+            });
+            let place = view.stays(node, under);
+            gathered.gather(ends, place, (narrow(slot)?, narrow(at)?), &mut out);
         }
+        walk.push(changed(at + 1));
     }
-    out.sort_by_key(|(slot, _)| *slot);
+    out.sort_unstable_by_key(|member| (member.slot, member.at));
     Ok(out)
 }
 
-/// A node of a changed sibling array: its array's slot and its place in the write, as
-/// [`arrays`] gathers them, in the half the width a place needs at most.
-type Member = (u32, u32);
+/// A node of a changed sibling array as [`arrays`] gathers it: its array's slot, its place in the
+/// write, in the half the width a place needs at most, and what it is to its array.
+#[derive(Clone, Copy)]
+struct Member {
+    slot: u32,
+    at: u32,
+    role: Role,
+}
+
+/// What a gathered node is to its array: a stay kept in place from either end, a stay between the
+/// ends that one longest run of the middle may keep, or a node moved or put there.
+#[derive(Clone, Copy, PartialEq)]
+enum Role {
+    Edge,
+    Middle,
+    Open,
+}
+
+/// What [`arrays`] keeps of a changed sibling array as it walks it: the stays seen and those kept
+/// from the first, the last stay kept in place not yet gathered, and whether the last node
+/// gathered is one a later kept stay bounds.
+#[derive(Clone, Default)]
+struct Gathered {
+    seen: u32,
+    prefix: u32,
+    pending: Option<Member>,
+    open: bool,
+}
+
+impl Gathered {
+    /// The node at `at` of the array of `slot`, standing at `place` when it stays, gathered where a
+    /// placement reads it.
+    fn gather(
+        &mut self,
+        ends: &Ends,
+        place: Option<u32>,
+        (slot, at): (u32, u32),
+        out: &mut Vec<Member>,
+    ) {
+        let role = match place {
+            None => Role::Open,
+            Some(place) => {
+                let rank = self.seen;
+                self.seen += 1;
+                if !ends.sorted && rank < ends.lead && place < ends.after && rank == self.prefix {
+                    self.prefix += 1;
+                }
+                let suffix = ends.above.map_or_default(|above| ends.stays - above);
+                if ends.sorted || rank < self.prefix || rank >= ends.stays - suffix {
+                    Role::Edge
+                } else {
+                    Role::Middle
+                }
+            }
+        };
+        let member = Member { slot, at, role };
+        if role == Role::Edge && !self.open {
+            self.pending = Some(member);
+            return;
+        }
+        if role != Role::Edge {
+            out.extend(self.pending.take());
+        }
+        self.pending = None;
+        self.open = role != Role::Edge;
+        out.push(member);
+    }
+}
 
 fn narrow(at: usize) -> Result<u32, Error> {
     u32::try_from(at).map_err(|_| uncounted())
@@ -313,13 +400,15 @@ fn wide(at: u32) -> usize {
     usize::try_from(at).unwrap_or(usize::MAX)
 }
 
-/// What a sibling array is under, as [`matched`] walks it, and the last place its staying nodes
-/// stood at.
+/// What a sibling array is under, as [`matched`] walks it, the last place its staying nodes stood
+/// at while they rose, how many rose before it changed, and its place in the changed arrays once
+/// it changed, where its stays' [`Ends`] are kept.
 #[derive(Default)]
 struct Array {
     under: Under,
     last: Option<u32>,
-    dirty: bool,
+    stays: u32,
+    dirty: Option<usize>,
 }
 
 /// The parent a sibling array of the write hangs under.
@@ -733,15 +822,56 @@ struct Placing<'v, 'o, 'a> {
     lis: Lis,
 }
 
-/// What a sibling array's staying nodes hold alike with the view from either end: how many
-/// stays it holds, how many from the first stand before every later one in order, and how many
-/// from the last stand after every earlier one in order. Those keep their keys in every longest
-/// run of the array's view order, so only the stays between are collected for it.
+/// What a sibling array's staying nodes hold alike with the view from either end, as [`matched`]
+/// meets them in one walk: how many stays it holds, how many from the first rise while every
+/// earlier one did and the least place a stay after them stands at, and the first stay past which
+/// every stay stands after every earlier one. The stays from the first that stand before that
+/// least place, and those from that first stay on, keep their keys in every longest run of the
+/// array's view order, so only the stays between are matched for it.
+#[derive(Clone, Copy)]
 struct Ends {
-    stays: usize,
-    prefix: usize,
-    suffix: usize,
+    stays: u32,
+    lead: u32,
     sorted: bool,
+    after: u32,
+    above: Option<u32>,
+    last: Option<u32>,
+    before: Option<u32>,
+}
+
+impl Ends {
+    /// An array's ends once its first `stays` stays each rose, the last at `last`.
+    const fn rising(stays: u32, last: Option<u32>) -> Self {
+        Self {
+            stays,
+            lead: stays,
+            sorted: true,
+            after: u32::MAX,
+            above: if stays > 0 { Some(0) } else { None },
+            last,
+            before: None,
+        }
+    }
+
+    /// The array's next stay, standing at `place`.
+    fn stay(&mut self, place: u32) {
+        let rising = self.last.is_none_or(|last| last < place);
+        if self.sorted && rising {
+            self.lead += 1;
+        } else {
+            self.sorted = false;
+            self.after = self.after.min(place);
+        }
+        if !rising {
+            self.before = self.before.max(self.last);
+            self.above = None;
+        }
+        if self.above.is_none() && self.before.is_none_or(|before| place > before) {
+            self.above = Some(self.stays);
+        }
+        self.last = Some(place);
+        self.stays += 1;
+    }
 }
 
 impl Placing<'_, '_, '_> {
@@ -758,121 +888,54 @@ impl Placing<'_, '_, '_> {
             .ok_or_else(|| Error::mismatch("a tree's parent placed before its children"))
     }
 
-    /// The nodes of an array as `each` meets them: where each stands when it stays under `parent`.
-    fn members(&self, array: &[Member], parent: Option<ItemId>, each: &mut dyn FnMut(Option<u32>)) {
-        let under = parent.map_or(Under::Root, Under::Held);
-        for (_, at) in array {
-            each(
-                self.order
-                    .node(wide(*at))
-                    .and_then(|node| self.view.stays(node, under)),
-            );
-        }
-    }
-
-    /// The array's stays matched from either end.
-    fn ends(&self, array: &[Member], parent: Option<ItemId>) -> Ends {
-        let (mut stays, mut lead, mut sorted) = (0, 0, true);
-        let mut last: Option<u32> = None;
-        let mut after = u32::MAX;
-        let mut before: Option<u32> = None;
-        let mut above: Option<usize> = None;
-        self.members(array, parent, &mut |place| {
-            let Some(place) = place else {
-                return;
-            };
-            let rising = last.is_none_or(|last| last < place);
-            if sorted && rising {
-                lead += 1;
-            } else {
-                sorted = false;
-                after = after.min(place);
-            }
-            if !rising {
-                before = before.max(last);
-                above = None;
-            }
-            if above.is_none() && before.is_none_or(|before| place > before) {
-                above = Some(stays);
-            }
-            last = Some(place);
-            stays += 1;
-        });
-        let suffix = above.map_or_default(|above| stays - above);
-        let mut prefix = 0;
-        if !sorted {
-            let mut seen = 0;
-            self.members(array, parent, &mut |place| {
-                if let Some(place) = place {
-                    if seen < lead && place < after && seen == prefix {
-                        prefix += 1;
-                    }
-                    seen += 1;
-                }
-            });
-        }
-        Ends {
-            stays,
-            prefix,
-            suffix,
-            sorted,
-        }
-    }
-
-    /// One sibling array of the write, its nodes each beside the slot naming its parent: its nodes
-    /// that kept their parent and stand in one longest run of their view order keep their keys;
-    /// every other one is moved there or put, each stretch between two kept nodes minted between
-    /// their keys.
+    /// One sibling array of the write as [`arrays`] gathered it, its nodes each beside the slot
+    /// naming its parent: its nodes that kept their parent and stand in one longest run of their
+    /// view order keep their keys; every other one is moved there or put, each stretch between two
+    /// kept nodes minted between their keys.
     fn array(&mut self, array: &[Member]) -> Result<(), Error> {
-        let parent = self.under(array.first().map_or_default(|(slot, _)| wide(*slot)))?;
-        let ends = self.ends(array, parent);
-        let middle = if ends.sorted {
-            Vec::new()
-        } else {
-            let (from, to) = (ends.prefix, ends.stays - ends.suffix);
-            let mut seq = Vec::with_capacity(to.saturating_sub(from));
-            let mut seen = 0;
-            self.members(array, parent, &mut |place| {
-                if let Some(place) = place {
-                    if (from..to).contains(&seen) {
-                        seq.push(usize::try_from(place).unwrap_or(usize::MAX));
-                    }
-                    seen += 1;
-                }
-            });
-            let mut kept = vec![false; seq.len()];
-            for index in self.lis.increasing(&seq) {
-                if let Some(slot) = kept.get_mut(*index) {
-                    *slot = true;
-                }
-            }
-            kept
+        let parent = self.under(array.first().map_or_default(|member| wide(member.slot)))?;
+        let (view, order) = (self.view, self.order);
+        let under = parent.map_or(Under::Root, Under::Held);
+        let place = |member: &Member| {
+            order
+                .node(wide(member.at))
+                .and_then(|node| view.stays(node, under))
         };
+        let seq: Vec<usize> = array
+            .iter()
+            .filter(|member| member.role == Role::Middle)
+            .filter_map(place)
+            .map(|place| usize::try_from(place).unwrap_or(usize::MAX))
+            .collect();
+        let mut middle = vec![false; seq.len()];
+        for index in self.lis.increasing(&seq) {
+            if let Some(slot) = middle.get_mut(*index) {
+                *slot = true;
+            }
+        }
         let mut stretch = std::mem::take(&mut self.stretch);
         stretch.clear();
         let mut left: Option<Span> = None;
-        let mut seen = 0;
-        let (view, order) = (self.view, self.order);
-        let under = parent.map_or(Under::Root, Under::Held);
-        for (_, at) in array {
-            let at = wide(*at);
-            let (at, Some(node)) = (at, order.node(at)) else {
+        let mut rank = 0;
+        for member in array {
+            let at = wide(member.at);
+            let Some(node) = order.node(at) else {
                 continue;
             };
-            let place = view.stays(node, under);
-            let kept = place.is_some_and(|_| {
-                let rank = seen;
-                seen += 1;
-                ends.sorted
-                    || rank < ends.prefix
-                    || rank >= ends.stays - ends.suffix
-                    || middle.get(rank - ends.prefix).copied().unwrap_or(false)
-            });
-            if !kept {
+            let kept = match member.role {
+                Role::Edge => true,
+                Role::Open => false,
+                Role::Middle => {
+                    rank += 1;
+                    middle.get(rank - 1).copied().unwrap_or(false)
+                }
+            };
+            let place = if kept { place(member) } else { None };
+            let Some(place) = place else {
                 stretch.push((at, named(node)));
                 continue;
-            }
-            let key = place.and_then(|place| view.key(place));
+            };
+            let key = view.key(place);
             self.flush(&mut stretch, parent, left.as_ref(), key.as_ref())?;
             left = key;
         }

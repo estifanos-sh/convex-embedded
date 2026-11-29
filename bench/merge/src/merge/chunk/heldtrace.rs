@@ -121,6 +121,10 @@ struct Session {
     /// beside the placements and every byte they allocated.
     phases: Vec<(&'static str, [u64; 3])>,
     placed: [u64; 2],
+    /// With `HELD_PHASES` set, the same of the field's own writes, beside the writes and every
+    /// byte they allocated.
+    written: Vec<(&'static str, [u64; 3])>,
+    writes: [u64; 2],
 }
 
 fn count(json: &Json, what: &str) -> Out<usize> {
@@ -244,6 +248,8 @@ impl Session {
             broken: None,
             phases: Vec::new(),
             placed: [0, 0],
+            written: Vec::new(),
+            writes: [0, 0],
         })
     }
 
@@ -400,6 +406,7 @@ impl Session {
         member.field.frame_as(PRINCIPAL, Some(writer), stamp);
         member.field.write_as(writer);
         let version = member.field.sequence();
+        bench_trace::phases::clear();
         let (usage, counter) = bench_trace::HEAP.measure(|| {
             member
                 .field
@@ -408,6 +415,15 @@ impl Session {
         let counter = counter
             .map_err(held)?
             .ok_or("a write that wrote no record")?;
+        for (label, counts) in bench_trace::phases::peek() {
+            match self.written.iter_mut().find(|(each, _)| *each == label) {
+                Some((_, held)) => (0..3).for_each(|at| held[at] += counts[at]),
+                None => self.written.push((label, counts)),
+            }
+        }
+        self.writes[0] += 1;
+        self.writes[1] += usage.allocated;
+        let member = self.members.get_mut(me).ok_or("a member")?;
         member.stamp = stamp;
         let place = u32::try_from(me).map_err(|_| "member")?;
         let rows = member
@@ -808,6 +824,31 @@ pub(super) fn run(path: &str, plain: bool) -> Out<()> {
         println!("{line}");
     }
     let report = std::env::var_os("HELD_PHASES").is_some();
+    for session in &sessions {
+        let [writes, bytes] = session.writes;
+        if !report || session.written.is_empty() || writes == 0 {
+            continue;
+        }
+        let each = |n: u64| {
+            let hundredths = n * 100 / writes;
+            format!("{}.{:02}", hundredths / 100, hundredths % 100)
+        };
+        let phased: u64 = session.written.iter().map(|(_, [_, _, bytes])| bytes).sum();
+        eprintln!(
+            "writes {} writes {writes} bytes/write {} unphased {}",
+            session.name,
+            each(bytes),
+            each(bytes - phased)
+        );
+        for (label, [entries, blocks, bytes]) in &session.written {
+            eprintln!(
+                "  {label:<22} entries/write {} blocks {} bytes {}",
+                each(*entries),
+                each(*blocks),
+                each(*bytes)
+            );
+        }
+    }
     for session in &sessions {
         let [placements, bytes] = session.placed;
         if !report || session.phases.is_empty() || placements == 0 {
