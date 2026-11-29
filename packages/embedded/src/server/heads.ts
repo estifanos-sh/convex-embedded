@@ -41,6 +41,7 @@ import { HeldKind } from "./held";
 import { Transport } from "./transport";
 import type { Installation } from "./installation";
 import type {
+  Adopted,
   Applied,
   Behind,
   Holding,
@@ -630,7 +631,8 @@ export class Heads {
   /** The call's rows, one a field it logged, each with its settle's wake; and the markers its
    * fence made durable. A call that trusted its view and refused a held record logs with no row,
    * so its view is checked again ({@link Behind}). A field whose row the call's transaction writes
-   * (`holds`) folds in it ({@link Holding}), and answers the chunks of each it showed. */
+   * (`holds`) folds in it ({@link Holding}), and answers the chunks of each it showed. A row whose
+   * view adopted an outside write names the control version it stood on ({@link Adopted}). */
   async log(holds: (place: Place) => boolean, identity?: string): Promise<Landed[]> {
     const rows = [];
     const logged: Held[] = [];
@@ -656,6 +658,7 @@ export class Heads {
       logged.push(holding);
       const kept =
         holding.pending.length === 0 && !holds(holding.place) ? holding.head.kept : undefined;
+      const { field } = holding.head;
       rows.push({
         field: holding.place.field,
         records: stored(new Records(holding.logged).encode(this.call.writer)),
@@ -665,6 +668,7 @@ export class Heads {
         ...(holding.pair === undefined ? {} : { pair: holding.pair }),
         ...(holding.started ? {} : { seed: digest(holding.checked.value) }),
         ...(kept === undefined ? {} : { kept }),
+        ...(holding.started && field.adopting ? { stood: field.control.version.counter } : {}),
       });
     }
     if (

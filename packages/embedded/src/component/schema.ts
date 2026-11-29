@@ -401,6 +401,9 @@ export default defineSchema({
     /** The partition key of the principal whose device logged it, which ranks its framed
      * records (docs/spec/fields/conflicts.yaml, Keyed). */
     principal: v.optional(v.string()),
+    /** The control version counter its writer's view stood on where that view adopted an outside
+     * write, which orders the row after that write (docs/spec/fields/log.yaml, Adopted). */
+    stood: v.optional(v.number()),
   })
     .index("by_cursor", ["field", "ts", "seq"])
     .index("by_own", ["field", "writer", "ts", "seq"])

@@ -12,6 +12,8 @@ and no round trip but its checks. Words are split by one space; a list is its it
 - `new <slot> <kind>`; `copy <from> <to>`;
 - `seed <slot> <observed>`; `apply <slot> <owner|-> <intent>`; `refuse <slot> <owner>`;
 - `plain <slot> <part|-> <text|.> <fresh>`; `base <slot> <observed>`; `adopt <slot>`;
+- `ahead <slot> <owner|-> <intent> [| <intent>]... || <outside> [| <outside>]...`: a push's
+  intents ordered before the outside writes its view preceded (`Model.ahead`);
 - `differs <slot> <observed>`: one line, `ok` or `differs <how>`.
 
 An observed container is four words, its order (`t1,t2`), each token's `v` (`t1:0`), each
@@ -78,6 +80,11 @@ def intent (ws : Array String) (pos : Nat) : Except String Intent := do
   if ws.getD pos "" == "part" then return .part (ws.getD (pos + 1) "") (← op ws (pos + 2))
   return .flat (← op ws pos)
 
+/-- The intents of `ws` from `pos` to its end, each separated by `|`. -/
+def intents (ws : Array String) (pos : Nat) : Except String (Array Intent) :=
+  ((ws.extract pos ws.size).toList.splitOnP (· == "|")).toArray.filterMapM fun group =>
+    if group.isEmpty then pure none else (some ·) <$> intent group.toArray 0
+
 abbrev Slots := Std.HashMap String Slot
 
 def slot (slots : Slots) (name : String) : Except String Slot :=
@@ -103,6 +110,13 @@ def step (slots : Slots) (line : String) : Except String (Slots × Option String
     let i ← intent ws 3
     let i := s.model.ids i
     return (slots.insert name (s.change (nullable (ws.getD 2 "-")) (.apply i)), none)
+  | "ahead" =>
+    let s ← slot slots name
+    let rest := ws.extract 3 ws.size
+    let cut := (rest.findIdx? (· == "||")).getD rest.size
+    let own := (← intents (rest.extract 0 cut) 0).map s.model.ids
+    let outside := (← intents (rest.extract (cut + 1) rest.size) 0).map s.model.ids
+    return (slots.insert name (s.change (nullable (ws.getD 2 "-")) (.ahead own outside)), none)
   | "refuse" =>
     let s ← slot slots name
     return (slots.insert name (s.refuse (ws.getD 2 "")), none)

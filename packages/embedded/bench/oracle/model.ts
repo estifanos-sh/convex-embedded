@@ -9,7 +9,10 @@
  * - the tokens standing are exactly those inserted and not since deleted;
  * - two tokens a writer saw side by side, or wrote side by side, stay in that order;
  * - a map key, a list item's `v` and a tree node's `v` and `parent` are the last committed write's
- *   (Keyed: by stamp, which is commit order).
+ *   (Keyed: by stamp, which is commit order);
+ * - a deferred push whose view preceded outside writes not adopted yet, no row logged since them
+ *   having seen them, is ordered at its view, before them ({@link Model.ahead};
+ *   docs/spec/fields/sequencer.yaml, Lag).
  *
  * An object's nested containers ({@link PARTS}) are each a model of their own kind.
  *
@@ -253,6 +256,19 @@ export class Model {
       case "part":
         return this.#part(intent.part)?.apply(intent.intent);
     }
+  }
+
+  /** `effects`, a push's whose view preceded the outside writes `outside`, ordered before them:
+   * applied, then every register those writes set applied again. Inserts and deletes fold to one
+   * state in any order, so only a key's value and an item's `v` are written again. */
+  ahead(effects: readonly Intent[], outside: readonly Intent[]): void {
+    for (const intent of effects) this.apply(intent);
+    for (const intent of outside) if (Model.#register(intent)) this.apply(intent);
+  }
+
+  static #register(this: void, intent: Intent): boolean {
+    if (intent.op === "part") return Model.#register(intent.intent);
+    return intent.op === "assign" || intent.op === "set";
   }
 
   /** How `observed` differs from the model, or `undefined` where it does not. */

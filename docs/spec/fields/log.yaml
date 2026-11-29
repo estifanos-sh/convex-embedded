@@ -807,6 +807,16 @@ Adopted:
     the value, for only the field's root, rendered row and log tail, which the fold reads, tell a
     moved row: a step carries bytes the settle already read with the row, and unhosts nothing
     unless the row moved.
+    A row whose writer's view adopted, a push's or a hosted run's, names the control version
+    counter that view stood on (`stood`), and every other row names nothing. The fold's adoption
+    stands first, for every reader in the window derives the same one from the control version
+    and the row's value and later rows are keyed over its keys; it keeps the adoption's ops that
+    leave what the last folded wrote, a keyed op, a set, a move, a hang or a mark, and applies them
+    again under the adoption's writer just before the first row of its slice that names the
+    control's counter, or at the slice's end where none does and a row folded before. Nothing is
+    minted and no row moves: the rows before that one fold before the outside write, the rest
+    after it (fields/sequencer.yaml, Lag), and a field the fold starts in the same run takes its
+    first adoption alone, the seed its rows were keyed on (fields/merge.yaml, Born).
   from: [Hosted, Whole, Rendered, Shown, Parted]
 
 Raw:

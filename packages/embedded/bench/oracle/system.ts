@@ -95,6 +95,15 @@ interface Kept {
   seeded?: string;
 }
 
+/** The outside writes since the field's last fold, which its next fold adopts: the version the
+ * first committed at, what each wrote, and whether a row logged since saw them
+ * (docs/spec/fields/sequencer.yaml, Lag). */
+interface Window {
+  readonly at: number;
+  readonly writes: Intent[];
+  saw: boolean;
+}
+
 /** A write the deployment ran itself, its row flipped by a fold (a hosted run's). */
 interface Hosted {
   flipped?: string;
@@ -184,6 +193,7 @@ export class System {
   /** The version the field started at: no snapshot a step reads is older (a stale snapshot is a
    * recent one, and a field is started long before the writes a history draws). */
   #born = 0;
+  #window: Window | undefined;
   #log: string[] | undefined;
   readonly #deployment: Deployment;
 
@@ -527,7 +537,9 @@ export class System {
    * deployment's call path, its check read `stale` versions back: each record prepared, its
    * replayed handler run (a correction where it writes other than its ops render), judged, its
    * receipt filed, and the call's rows logged. A call its view or log reads unread is rolled back
-   * whole and sent again whole, as the device sends it ({@link Heads.unread}). */
+   * whole and sent again whole, as the device sends it ({@link Heads.unread}). Records keyed on
+   * an unstarted field's value the row no longer holds wait for the chunk answer: the device lands
+   * the field as it stands and keys them again there (docs/spec/fields/log.yaml, Unlanded). */
   async #push(d: number, stale: number): Promise<void> {
     const device = this.#devices[d];
     if (device === undefined || !device.online) return;
@@ -538,7 +550,10 @@ export class System {
         record.seeded !== undefined &&
         record.seeded !== digest(this.#row.value),
     );
-    if (waiting) await this.#rekey(d, this.#store.now);
+    if (waiting) {
+      device.at = this.#store.now;
+      await this.#rekey(d, device.at);
+    }
     const sending = device.records.filter(
       (record) => record.logged === undefined && record.code === undefined,
     );
@@ -547,11 +562,14 @@ export class System {
     const before = this.#row;
     let whole = false;
     let outcomes: readonly Outcome[] = [];
+    let view = checked;
     for (;;)
       try {
+        const now = this.#store.now;
         outcomes = await this.#store.write(
           async (ctx) => await this.#call(ctx, device, sending, checked, whole),
         );
+        view = this.#deployment.stale ? checked : now;
         break;
       } catch (error) {
         if (whole || !Heads.unread(error)) throw error;
@@ -559,6 +577,8 @@ export class System {
         whole = true;
       }
     let logged = false;
+    const window = this.#window;
+    const ahead = window !== undefined && !window.saw && view < window.at ? [...window.writes] : [];
     for (const outcome of outcomes) {
       const { record } = outcome;
       if ("code" in outcome) {
@@ -571,10 +591,9 @@ export class System {
       if (outcome.correction !== undefined) record.correction = outcome.correction;
       if (outcome.retracted === true) record.retracted = true;
       const effect = outcome.effect;
-      this.#change((model) => {
-        for (const intent of effect) model.apply(intent);
-      }, record);
+      this.#change((model) => model.ahead(effect, ahead), record);
     }
+    if (logged && window !== undefined && view >= window.at) window.saw = true;
     device.answered = this.#store.now;
     this.#commit(before, !logged && this.#settled[this.#settled.length - 1] === true);
     this.#say(
@@ -750,6 +769,7 @@ export class System {
     const owner: Hosted = {};
     const row = typeof logged === "string" ? logged : undefined;
     if (row !== undefined) this.#hostings.set(row, owner);
+    if (row !== undefined && this.#window !== undefined) this.#window.saw = true;
     this.#change((model) => model.apply(resolved), owner);
     this.#commit(
       row === undefined ? { ...before, value: next } : before,
@@ -778,6 +798,10 @@ export class System {
       else this.#change((model) => model.plain(plain.text, plain.fresh, plain.part));
     }
     await this.#store.write(async () => undefined);
+    if (!unstarted) {
+      this.#window ??= { at: this.#store.now, writes: [], saw: false };
+      this.#window.writes.push(intent);
+    }
     this.#commit(
       { ...before, value: next },
       unstarted && this.#settled[this.#settled.length - 1] === true,
@@ -787,6 +811,7 @@ export class System {
 
   async #settle(): Promise<void> {
     this.#change((model) => model.adopt());
+    this.#window = undefined;
     let folds = 0;
     if (process.env.ORACLE_DEBUG !== undefined)
       await this.#store.read(this.#store.now, async (ctx) => {

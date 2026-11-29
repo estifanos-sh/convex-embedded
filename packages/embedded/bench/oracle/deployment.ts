@@ -38,6 +38,8 @@ export class Deployment {
   };
   readonly #handlers = new Map<string, Handler>();
   #jobs = 0;
+  /** Whether the last push check read the stale snapshot: the view its push stood on. */
+  stale = false;
 
   constructor(
     private readonly store: Versions,
@@ -93,6 +95,8 @@ export class Deployment {
         options?: { useStaleSnapshot?: boolean },
       ) => {
         const run = this.#handler(reference);
+        if (named(reference) === named(Folds.CHECK))
+          this.stale = options?.useStaleSnapshot === true;
         if (options?.useStaleSnapshot !== true) return await run(this.ctx(ctx, stale), args);
         return await this.store.read(stale, async (read) => await run(this.ctx(read, stale), args));
       },

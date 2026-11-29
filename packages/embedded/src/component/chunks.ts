@@ -45,6 +45,8 @@ const rowValidator = () =>
     kept: v.optional(keptValidator()),
     /** The partition key of the principal the call's device signed in as. */
     principal: v.optional(v.string()),
+    /** The control version counter the call's view adopted an outside write over. */
+    stood: v.optional(v.number()),
   });
 
 const askedValidator = () => ({

@@ -16,7 +16,7 @@ import type { Id } from "../server";
 import type { Kept } from "./applied";
 import { type Store } from "./store";
 import type { Pair } from "./version";
-import type { Applied, Behind } from "../../../../../docs/spec/fields/log.yaml";
+import type { Adopted, Applied, Behind } from "../../../../../docs/spec/fields/log.yaml";
 
 export interface Logging {
   readonly writer: string;
@@ -31,6 +31,9 @@ export interface Logging {
     /** The writer's `S` once the row's records applied, which the log keeps beside it. */
     readonly kept?: Kept;
     readonly principal?: string;
+    /** The control version counter the call's view stood on where it adopted an outside write
+     * ({@link Adopted}). */
+    readonly stood?: number;
   }[];
   /** Markers whose refusals a fence made durable, all of whose counters `acked` covers (build4.md
    * §2). */
@@ -70,6 +73,7 @@ export class Log {
         ...(row.pair === undefined ? {} : { pair: row.pair }),
         ...(row.seed === undefined ? {} : { seed: row.seed }),
         ...(row.principal === undefined ? {} : { principal: row.principal }),
+        ...(row.stood === undefined ? {} : { stood: row.stood }),
       };
       const crossed = DocumentSize.refusal(DocumentSize.measure(logged, LIMITS.longestId));
       if (crossed !== undefined) throw inadmissible("limitExceeded", crossed);

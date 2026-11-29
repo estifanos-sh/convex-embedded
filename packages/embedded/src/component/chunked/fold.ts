@@ -18,6 +18,7 @@ import { ConvexError, type Value } from "convex/values";
 import { EmbeddedInvariantError } from "../../lib/error";
 import { LIMITS } from "../../lib/limits";
 import { Writer as Bytes } from "../../lib/writer";
+import type { Edited } from "../../sequence/chunk/fold";
 import type { Op } from "../../sequence/chunk/op";
 import { CHAIN, PRINCIPAL, Rank } from "../../sequence/chunk/rank";
 import type { Kind } from "../../sequence/schema";
@@ -29,6 +30,7 @@ import { Bodies } from "./bodies";
 import { type Store, stored } from "./store";
 import { type Cursor, UNFOLDED, type Version, sameVersion, digest } from "./version";
 import type {
+  Adopted,
   Collected,
   Holding,
   Prepared,
@@ -213,13 +215,18 @@ export class Folding {
    * before a failed isolated fold still stands, for that fold rolled back. `refused`: the flip the
    * slice's one record takes unapplied, its isolated fold having failed on it ({@link Isolated}).
    * A row value its kind does not take is adopted whole, and every record flips while it stands
-   * ({@link Raw}). */
+   * ({@link Raw}). An outside write's adoption stands first, and its order-dependent ops apply
+   * again just before the first row whose view stood on it, or at the slice's end, so each row
+   * folds on the side of the write its view was on; a field this run starts takes them once
+   * ({@link Adopted}). */
   async run(asked: Asked, read?: Doc<"chunkHeads"> | null, refused?: Flip): Promise<Answer> {
     let control = read === undefined ? await this.store.head(asked.field) : read;
+    let born = false;
     if (control === null) {
       if (asked.value === undefined) return await this.#orphans(asked, null);
       if ((await this.store.oldest(asked.field, UNFOLDED)) === null) return { kind: "idle" };
       control = await this.#start(asked, asked.value);
+      born = true;
     }
     const field = await Field.open(this.store, asked.field, asked.kind, control);
     if (field === undefined) throw new EmbeddedInvariantError("chunked: a control unread");
@@ -228,9 +235,12 @@ export class Folding {
     const adopter = await field.adopter(asked.value);
     const counter = control.version.counter + 1;
     let changed = false;
+    const adopting = control.writers;
+    let again: Edited[] = [];
     if (adopter !== undefined) {
       await this.#index(field, adopter.hex, given);
-      await field.adopted(asked.value);
+      const adopted = await field.adopted(asked.value);
+      if (!born) again = Folding.#ordered(field.kind, adopted);
       await this.#write(field, await field.finish(counter), field.state.head !== undefined);
       changed = true;
     } else {
@@ -259,7 +269,18 @@ export class Folding {
     let applied = 0;
     let more = rows.length >= ROWS;
     const bound = LIMITS.documentBytes - asked.rest;
+    let past = false;
+    const reapply = async (): Promise<void> => {
+      const ops = again;
+      again = [];
+      if (!past || ops.length === 0) return;
+      await field.need(ops, adopting);
+      if ((await field.apply(ops, adopting, await field.judge(ops, adopting))) !== undefined)
+        throw new EmbeddedInvariantError("chunked: an adoption's ops refused again");
+    };
     for (const row of rows) {
+      if (row.stood === control.version.counter) await reapply();
+      past = true;
       const own = await this.#index(field, row.writer, given);
       const decoded = Records.decode(row.records, row.writer);
       const records = decoded.records;
@@ -308,6 +329,7 @@ export class Folding {
         break;
       }
     }
+    await reapply();
     if (!more && narrowed === undefined)
       for (const row of own) {
         await this.#own(field, row, given, bound, control.seed);
@@ -433,6 +455,17 @@ export class Folding {
         edited.ops.every((op) => Folding.#commuting(kind, op)),
       ),
     );
+  }
+
+  /** The ops of an adoption's `edits` that leave what the last folded wrote, which it applies
+   * again where rows that did not see it end ({@link Adopted}). */
+  static #ordered(this: void, kind: Kind, edits: readonly Edited[]): Edited[] {
+    return edits
+      .map((edited) => ({
+        ...edited,
+        ops: edited.ops.filter((op) => !Folding.#commuting(kind, op)),
+      }))
+      .filter((edited) => edited.ops.length > 0);
   }
 
   /** Whether `op` of a field of `kind` folds to one state whatever rows fold before or after it:

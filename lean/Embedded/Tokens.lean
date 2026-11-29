@@ -14,7 +14,10 @@ judged by which tokens stand and the orders their writers saw, not by any one ti
 - the tokens standing are exactly those inserted and not since deleted;
 - two tokens a writer saw side by side, or wrote side by side, stay in that order;
 - a map key, a list item's `v` and a tree node's `v` and `parent` are the last committed write's
-  (docs/spec/fields/merge.yaml, Last: by stamp, which is commit order).
+  (docs/spec/fields/merge.yaml, Last: by stamp, which is commit order);
+- a deferred push whose view preceded outside writes not adopted yet, no row logged since them
+  having seen them, is ordered at its view, before them (`Model.ahead`;
+  docs/spec/fields/sequencer.yaml, Lag).
 
 An object's nested containers (`partKinds`) are each a flat model of their own kind.
 
@@ -309,6 +312,18 @@ def adopt (m : Model) : Model :=
 def seed (m : Model) (o : Observed) : Model :=
   { m with flat := m.flat.seed o.flat, parts := m.parts.map fun (n, p) => (n, p.seed (o.part n)) }
 
+/-- Whether `op` writes a register: a key's value or an item's `v`, the ops whose order decides
+what stands. -/
+def register : Intent → Bool
+  | .flat (.set ..) | .flat (.assign ..) | .part _ (.set ..) | .part _ (.assign ..) => true
+  | _ => false
+
+/-- `intents`, a push's whose view preceded the outside writes `outside`, ordered before them:
+applied, then every register those writes set applied again. Inserts and deletes fold to one
+state in any order. -/
+def ahead (m : Model) (intents outside : Array Intent) : Model :=
+  (outside.filter register).foldl Model.apply (intents.foldl Model.apply m)
+
 def differs (m : Model) (o : Observed) : Option String := Id.run do
   for (n, p) in m.parts do
     if let some d := p.differs (o.part n) then return some s!"{n}: {d}"
@@ -322,9 +337,11 @@ inductive Change where
   | plain (part : Option String) (text : String) (fresh : Array String)
   | base (o : Observed)
   | adopt
+  | ahead (intents outside : Array Intent)
 
 def Change.run (m : Model) : Change → Model
   | .apply i => m.apply i
+  | .ahead i o => m.ahead i o
   | .plain p t f => m.plainWrite p t f
   | .base o => m.base o
   | .adopt => m.adopt
@@ -368,5 +385,11 @@ end Slot
 /- Two inserts a writer made side by side, shown reversed, differ. -/
 #guard (((Model.new .list).apply (.flat (.insert #["t1", "t2"] none none none (some 0)))).differs
   { flat := { order := #["t2", "t1"], v := ({} : Std.HashMap String Int).insert "t1" 0 |>.insert "t2" 0 } }).isSome
+
+/- A push keyed `c := m1` on a view before a plain `c := m2` that commits first is ordered at its
+view: the plain write's value stands, where commit order would show the push's. -/
+#guard (((Model.new .map).apply (.flat (.assign "c" (some "m2")))).ahead
+  #[.flat (.assign "c" (some "m1"))] #[.flat (.assign "c" (some "m2"))]).differs
+  { flat := { keys := ({} : Std.HashMap String String).insert "c" "m2" } } == none
 
 end Embedded.Tokens

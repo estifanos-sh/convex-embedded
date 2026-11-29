@@ -4,11 +4,12 @@
  * on a stale snapshot, which the run's handler read rendered ({@link Hosting.view}); the write is
  * `diff(render(S) → written)` under the field's hosted writer,
  * logged as one row past the `hosted:{field}` counter, and flagged hosted so the table pass finds
- * it. A flip of a hosted record writes a log line, never a marker: no device holds it.
+ * it, naming the control version it stood on where `S` adopted an outside write ({@link Adopted}).
+ * A flip of a hosted record writes a log line, never a marker: no device holds it.
  */
 import type { Value } from "convex/values";
 
-import type { Behind } from "../../../../../docs/spec/fields/log.yaml";
+import type { Adopted, Behind } from "../../../../../docs/spec/fields/log.yaml";
 import { Author } from "../../sequence/chunk/key";
 import type { Kind } from "../../sequence/schema";
 import { Values } from "../../sequence/values";
@@ -137,6 +138,7 @@ export class Hosting {
       writer,
       records: stored(new Records([{ counter: at, ops }]).encode(writer)),
       hosted: hosted.table,
+      ...(field.adopting ? { stood: field.control.version.counter } : {}),
     });
   }
 
