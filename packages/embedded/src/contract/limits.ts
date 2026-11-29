@@ -110,7 +110,7 @@ export const LIMITS_DECLARATION = {
   pageIndexRanges: 24,
   /**
    * What the deployment's push of a record spends beyond what its handler's own reads and writes
-   * count (`server/call.ts`, `server/mutation.ts` `replay`), which a device's meter adds to its run
+   * count (`server/call.ts`, `server/replays.ts` `replay`), which a device's meter adds to its run
    * of a record it will push, so a run the replay would carry past a Convex limit is refused on the
    * device first; each counted on a cloud deployment with `getTransactionMetrics` (2026-11-26):
    * `start*`, what the call's admit, its first component call, pays once before any record runs:

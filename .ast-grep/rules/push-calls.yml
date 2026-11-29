@@ -15,6 +15,7 @@ files:
   - packages/embedded/src/server/run.ts
   - packages/embedded/src/server/bases.ts
   - packages/embedded/src/server/mutation.ts
+  - packages/embedded/src/server/replays.ts
   - packages/embedded/src/server/push.ts
   - packages/embedded/src/server/heads.ts
   - packages/embedded/src/server/ledger.ts

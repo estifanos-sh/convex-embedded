@@ -47,10 +47,10 @@ Rules:
 
 - `component/pages.ts`, `eras.ts`, `model.ts`: `docs/spec/sync/pages.yaml` (Stateless, Watch),
   `docs/spec/sync/reset.md` (eras), `docs/spec/fields/feeds.yaml` (manifests).
-- `server/page.ts`, `pull.ts`, `query.ts`, `seek.ts`, `range.ts`, `position.ts`, `hosted.ts`:
+- `server/page.ts`, `pull.ts`, `query.ts`, `queried.ts`, `seek.ts`, `range.ts`, `position.ts`, `hosted.ts`:
   `docs/spec/queries/pagination.yaml`, `docs/spec/sync/pages.yaml`, `docs/spec/fields/disclosure.yaml`.
 - `server/settle.ts`, `component/fields.ts`: `docs/spec/fields/log.yaml`, `docs/spec/fields/sequencer.yaml`.
-- `server/push.ts`, `batch.ts`, `mutation.ts`, `run.ts`, `bases.ts`, `capture.ts`, `inserts.ts`,
+- `server/push.ts`, `batch.ts`, `mutation.ts`, `replays.ts`, `run.ts`, `bases.ts`, `capture.ts`, `inserts.ts`,
   `ledger.ts` and `component/protocol.ts`: `docs/spec/mutations/replay.yaml`, `docs/spec/mutations/nested.yaml` (Seated), `docs/spec/mutations/admission.yaml`,
   `docs/spec/fields/base.yaml`.
 - `server/writes.ts`, `reads.ts`, `kinds.ts`: `docs/spec/fields/log.yaml`, `docs/spec/fields/hosted.yaml`, `docs/spec/fields/disclosure.yaml`.
@@ -96,7 +96,7 @@ Rules:
 - `storage/blobs.ts`, `storage/file.ts`, `native/blobs.ts`, `native/urls.ts`: `docs/spec/files/reads.yaml`, `docs/spec/files/storage.yaml`.
 - `storage/call.ts`, `native.ts`, `loop.ts`, `artifact.ts`, `binding.ts`: `docs/spec/sync/contracts.yaml` (storage contract).
 - `bundler/generated.ts`: `docs/spec/sync/pages.yaml` (Transport) and `docs/spec/mutations/replay.yaml` (Transport, Manifest: the generated `_embedded/` and
-  `_embedded/transport/`, `server/transport.ts`, `server/module.ts`); `bundler/plugin.ts`,
+  `_embedded/transport/`, `server/transport.ts`, `server/transports.ts`, `server/module.ts`); `bundler/plugin.ts`,
   `unplugin.ts`, `metro.ts`: `docs/engineering/size.yaml`, `docs/spec/runtime/shell.yaml`.
 
 ### Engine ports: `crates/sequence/` and `packages/embedded/src/sequence/`

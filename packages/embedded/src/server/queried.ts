@@ -30,7 +30,7 @@ import { Transport } from "./transport";
 export type QueryTransport = Infer<ReturnType<typeof transportValidator>>;
 export type QueryTransportResult = Infer<ReturnType<typeof transportResultValidator>>;
 
-export const transportValidator = () =>
+const transportValidator = () =>
   v.object({
     installation: v.string(),
     stack: v.array(v.string()),
@@ -45,7 +45,7 @@ export const transportValidator = () =>
     ask: v.optional(askValidator()),
   });
 
-export const transportResultValidator = () =>
+const transportResultValidator = () =>
   v.union(
     v.object({
       embeddedResult: v.literal("answered"),

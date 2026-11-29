@@ -372,7 +372,7 @@ fn missing() -> StorageError {
     StorageError::Invariant("a meter entry made a moment ago is gone".to_owned())
 }
 
-/// The deployment's replay of a record (`server/mutation.ts` `replay`) beyond what its handler's
+/// The deployment's replay of a record (`server/replays.ts` `replay`) beyond what its handler's
 /// reads and writes count, as `LIMITS` bounds each part (`contract/limits.ts`): what the push holds
 /// back, once; each insert's lineage rows, its reading again, and the `mints` pages its ids reach;
 /// each stored row a write reads again, unless the run's frame holds it; each
