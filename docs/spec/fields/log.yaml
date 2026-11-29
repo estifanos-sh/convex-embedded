@@ -1266,7 +1266,11 @@ Behind:
     chunk and dictionary entry the call's ops reach: a snapshot that predates the writer's last
     call holds neither that call's rows nor the head they folded into, one that predates the
     state the device keyed against holds no chunk or entry its ops name, and one where the field is
-    unstarted predates the start a record of the call keyed against when its pair names a control.
+    unstarted is trusted for nothing: its pair names no control and no row entry, so nothing on the
+    snapshot tells the value the device seeded its records on from an older one a plain write has
+    since replaced (Unlanded), and the push reads it again in its transaction, which reads the row
+    its records' replay reads, the field's absent control, and the writer's own rows, none of which
+    another device's push writes.
     The counters suffice because every call that changes `S`
     for its writer logs a row, and so raises `logged` past every counter that writer logged before:
     a change that writes `S` for a writer without logging breaks this rule. A reset clears the

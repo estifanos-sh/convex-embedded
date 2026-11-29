@@ -25,9 +25,6 @@ export interface Asked {
   readonly ops: readonly ArrayBuffer[];
   /** Every chunk, for a push whose correction needed chunks a first check did not read. */
   readonly whole?: boolean;
-  /** Whether a record of the call keyed against a control its chunk answer read, a started
-   * field's: a snapshot holding no control predates that start ({@link Behind}). */
-  readonly started?: boolean;
 }
 
 /** {@link Asked}'s documents, read on the check's stale snapshot. */
@@ -40,7 +37,8 @@ export class Check {
    * nested containers' keys, the writer's dictionary entry and the entry of each writer index the
    * call's ops name, its own unfolded rows or the state its last call kept of them
    * ({@link Applied}), its markers and admission. An answer whose snapshot predates the state the
-   * device keyed against, a chunk or a dictionary entry its ops name, is `behind`
+   * device keyed against, a chunk or a dictionary entry its ops name, is `behind`, and so is every
+   * answer on a field unstarted there: nothing on it names the value its records were seeded on
    * ({@link Behind}). */
   async read(asked: Asked): Promise<Snap> {
     const recorded = new Recorded(this.reads);
@@ -52,7 +50,7 @@ export class Check {
       recorded.kept =
         (await new Own(recorded).kept(asked.field, asked.writer, first)) !== undefined;
       if (!recorded.kept) await recorded.own(asked.field, asked.writer);
-      return asked.started === true ? { ...recorded.snap, behind: true } : recorded.snap;
+      return { ...recorded.snap, behind: true };
     }
     const named = await recorded.name(asked.field, asked.writer);
     const own = named?.index ?? PENDING;

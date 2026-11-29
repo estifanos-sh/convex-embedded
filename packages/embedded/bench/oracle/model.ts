@@ -6,7 +6,8 @@
  * tokens stand and the orders their writers saw, not by any one tie-break
  * (docs/spec/fields/merge.yaml, Fold; docs/spec/fields/conflicts.yaml, Siblings):
  *
- * - the tokens standing are exactly those inserted and not since deleted;
+ * - the tokens standing are exactly those inserted and not since deleted, a tree node only under a
+ *   parent that stands (docs/spec/fields/conflicts.yaml, Retracted: a node leaves with its subtree);
  * - two tokens a writer saw side by side, or wrote side by side, stay in that order;
  * - a map key, a list item's `v` and a tree node's `v` and `parent` are the last committed write's
  *   (Keyed: by stamp, which is commit order);
@@ -71,8 +72,6 @@ interface Token {
   present: boolean;
   v?: number;
   parent?: string | null;
-  /** A `set` committed after a `delete` of it: whether it stands again is the spec's choice. */
-  open?: true;
 }
 
 export class Model {
@@ -84,6 +83,11 @@ export class Model {
   #rendered: string[] = [];
   /** A text's row as plain writes left it since the last adoption, and the characters they minted. */
   #plain: { readonly text: string; readonly fresh: ReadonlySet<string> } | undefined;
+  /** A text's adoption since the head last rendered: the row's text it took, the tokens it minted,
+   * and the head's tokens it took out that no write deleted since. */
+  #adopted:
+    | { readonly text: string; readonly minted: readonly string[]; readonly out: Set<string> }
+    | undefined;
   #reminted = 0;
   /** A text's standing tokens by character, built when read, dropped when a token moves. */
   #index: Map<string, string> | undefined;
@@ -106,6 +110,8 @@ export class Model {
     out.#before.push(...this.#before);
     out.#rendered = [...this.#rendered];
     out.#plain = this.#plain;
+    const adopted = this.#adopted;
+    if (adopted !== undefined) out.#adopted = { ...adopted, out: new Set(adopted.out) };
     out.#reminted = this.#reminted;
     return out;
   }
@@ -156,14 +162,30 @@ export class Model {
     for (const [part, model] of this.#parts) model.base(observed.parts?.get(part) ?? NOTHING);
     if (this.kind !== "text") return;
     this.#rendered = observed.order.map((shown) => this.#standing(shown) ?? shown);
+    this.#adopted = undefined;
   }
 
-  /** The adoption of what plain writes left in the row since the last ({@link Model}). */
+  /** The adoption of what plain writes left in the row since the last ({@link Model}): the head's
+   * render taken to the row's text. A reader in the window adopts in its view alone, and every
+   * reader of one row text derives the same adoption (docs/spec/fields/log.yaml, Adopted), so an
+   * adoption of the text the last one took is that one, and one of another text stands in its
+   * place: what the last minted never stood, and what it took out stands again. */
   adopt(): void {
     for (const model of this.#parts.values()) model.adopt();
     const plain = this.#plain;
     if (plain === undefined) return;
     this.#plain = undefined;
+    if (this.#adopted?.text === plain.text) return;
+    if (this.#adopted !== undefined) {
+      for (const token of this.#adopted.minted) {
+        const held = this.#tokens.get(token);
+        if (held !== undefined) held.present = false;
+      }
+      for (const token of this.#adopted.out) {
+        const held = this.#tokens.get(token);
+        if (held !== undefined) held.present = true;
+      }
+    }
     const old = this.#rendered;
     const next = plain.text.split("");
     let prefix = 0;
@@ -181,9 +203,12 @@ export class Model {
     )
       suffix += 1;
     this.#index = undefined;
+    const out = new Set<string>();
     for (const token of old.slice(prefix, old.length - suffix)) {
       const held = this.#tokens.get(token);
-      if (held !== undefined) held.present = false;
+      if (held === undefined || !held.present) continue;
+      held.present = false;
+      out.add(token);
     }
     const tokens = next.slice(prefix, next.length - suffix).map((shown) => {
       if (plain.fresh.has(shown)) return shown;
@@ -196,6 +221,7 @@ export class Model {
       after: old[prefix - 1] ?? null,
       before: old[old.length - suffix] ?? null,
     });
+    this.#adopted = { text: plain.text, minted: tokens, out };
   }
 
   /** The row's first value, its tokens in order. */
@@ -239,14 +265,15 @@ export class Model {
       }
       case "delete": {
         const held = this.#tokens.get(intent.token);
-        if (held !== undefined) held.present = false;
+        if (held === undefined) return;
+        held.present = false;
+        this.#adopted?.out.delete(intent.token);
         return;
       }
       case "set": {
         const held = this.#tokens.get(intent.token);
         if (held === undefined) return;
         held.v = intent.v;
-        if (!held.present) held.open = true;
         return;
       }
       case "assign":
@@ -260,7 +287,9 @@ export class Model {
 
   /** `effects`, a push's whose view preceded the outside writes `outside`, ordered before them:
    * applied, then every register those writes set applied again. Inserts and deletes fold to one
-   * state in any order, so only a key's value and an item's `v` are written again. */
+   * state in any order, a deleted item rendering nothing whatever is set on it later
+   * (docs/spec/fields/conflicts.yaml, Tombstone), so only a key's value and an item's `v` are
+   * written again. */
   ahead(effects: readonly Intent[], outside: readonly Intent[]): void {
     for (const intent of effects) this.apply(intent);
     for (const intent of outside) if (Model.#register(intent)) this.apply(intent);
@@ -269,6 +298,15 @@ export class Model {
   static #register(this: void, intent: Intent): boolean {
     if (intent.op === "part") return Model.#register(intent.intent);
     return intent.op === "assign" || intent.op === "set";
+  }
+
+  /** Whether `token` stands: present and, in a tree, under a parent that stands, a root under
+   * none. */
+  #stands(token: string, depth = this.#tokens.size): boolean {
+    const held = this.#tokens.get(token);
+    if (held === undefined || !held.present) return false;
+    if (this.kind !== "tree" || held.parent === undefined || held.parent === null) return true;
+    return depth > 0 && this.#stands(held.parent, depth - 1);
   }
 
   /** How `observed` differs from the model, or `undefined` where it does not. */
@@ -284,15 +322,12 @@ export class Model {
       at.set(token, index);
     }
     const missing: string[] = [];
-    for (const [token, held] of this.#tokens) {
-      if (held.open === true) continue;
-      if (held.present && !at.has(token)) missing.push(token);
-    }
+    for (const token of this.#tokens.keys())
+      if (this.#stands(token) && !at.has(token)) missing.push(token);
     if (missing.length > 0)
       return `lost ${missing.length} token(s): ${show(missing.map((token) => this.#shown(token)))}`;
     const extra = observed.order.filter((shown) => {
-      const held = this.#tokens.get(this.#standing(shown) ?? shown);
-      return held === undefined || (!held.present && held.open !== true);
+      return !this.#stands(this.#standing(shown) ?? shown);
     });
     if (extra.length > 0)
       return `${extra.length} token(s) shown that no write left: ${show(extra)}`;
@@ -302,7 +337,7 @@ export class Model {
         return `order: ${JSON.stringify(this.#shown(x))} was written before ${JSON.stringify(this.#shown(y))}, shown after`;
     }
     for (const [token, held] of this.#tokens) {
-      if (!held.present || held.open === true) continue;
+      if (!this.#stands(token)) continue;
       if (held.v !== undefined && observed.v.get(token) !== held.v)
         return `${JSON.stringify(token)}.v: ${observed.v.get(token)} shown, ${held.v} last written`;
       if (held.parent !== undefined && observed.parent.get(token) !== held.parent)

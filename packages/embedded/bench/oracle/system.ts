@@ -33,6 +33,7 @@ import { Row as Chunk } from "../../src/sequence/chunk/op";
 import type { Tie } from "../../src/sequence/chunk/tie";
 import type { Kind as Shape } from "../../src/sequence/schema";
 import type { HeldCall, HeldField, Pushed, Wrote } from "../../src/server/batch";
+import { EntropyStream, withEntropy } from "../../src/lib/entropy";
 import { Heads } from "../../src/server/heads";
 import { Hosting } from "../../src/component/chunked/hosted";
 import { Deployment } from "./deployment";
@@ -45,6 +46,7 @@ import { Tokens } from "./values";
 const FIELD = "oracle:field";
 const PLACE = { table: "notes", rowId: "notes:1", name: "body" };
 const STARTER = "5e".repeat(16);
+const EPOCH = 1_700_000_000_000;
 const SHAPES: Record<Kind, Shape> = {
   text: { kind: "text" },
   list: { kind: "list", item: { kind: "map", fields: [] } },
@@ -288,7 +290,17 @@ export class System {
     if (differs !== undefined) this.#fail("read", `${where}: ${differs}`);
   }
 
+  /** The history run under the entropy its seed starts, as Convex seeds a mutation's draws, so a
+   * run, its shrink and its replay draw the same version nonces and adoption writers. */
   async run(): Promise<Ran> {
+    return await withEntropy(
+      EPOCH,
+      EntropyStream.seeded(`oracle:${this.history.seed}`),
+      async () => await this.#run(),
+    );
+  }
+
+  async #run(): Promise<Ran> {
     try {
       await this.#start();
       for (const [at, step] of this.history.steps.entries()) {
@@ -343,7 +355,12 @@ export class System {
       await new Log(written(ctx)).write({
         writer: STARTER,
         rows: [
-          { field: FIELD, records: buffer(new Records([]).encode(STARTER)), last: 0, wake: "w" },
+          {
+            field: FIELD,
+            records: buffer(new Records([{ counter: 1, ops: [] }]).encode(STARTER)),
+            last: 1,
+            wake: "w",
+          },
         ],
         forget: [],
       });
@@ -362,8 +379,9 @@ export class System {
     const row: Row =
       folded.kind === "folded" ? { value: folded.value, entry: folded.version } : { value: seed };
     this.#commit(row, false);
-    // The starter's row holds no record, so no fold passes it: it stands for a start before the
-    // history, and goes with it.
+    // The starter's row holds one record of no ops, as no push logs a row of none: the fold that
+    // starts the field gives its writer the dictionary's first index and counts it in the
+    // control, and deletes the row. It stands for a start before the history.
     await this.#store.write(async (ctx) => {
       for (const logged of await ctx.db.query("chunkRows").collect())
         if (logged.writer === STARTER) await ctx.db.delete("chunkRows", logged._id);
@@ -567,7 +585,7 @@ export class System {
       try {
         const now = this.#store.now;
         outcomes = await this.#store.write(
-          async (ctx) => await this.#call(ctx, device, sending, checked, whole),
+          async (ctx) => await this.#call(ctx, device, sending, checked, now, whole),
         );
         view = this.#deployment.stale ? checked : now;
         break;
@@ -579,6 +597,8 @@ export class System {
     let logged = false;
     const window = this.#window;
     const ahead = window !== undefined && !window.saw && view < window.at ? [...window.writes] : [];
+    if (outcomes.some((outcome) => !("code" in outcome)) && this.#after(view))
+      this.#change((model) => model.adopt());
     for (const outcome of outcomes) {
       const { record } = outcome;
       if ("code" in outcome) {
@@ -647,11 +667,19 @@ export class System {
     };
   }
 
+  /** Whether a push whose view stood at version `view` folds after the window's outside writes:
+   * it saw them, or a row logged before it did (docs/spec/fields/log.yaml, Adopted). */
+  #after(view: number): boolean {
+    const window = this.#window;
+    return window !== undefined && (window.saw || view >= window.at);
+  }
+
   async #call(
     ctx: Ctx,
     device: Device,
     sending: readonly Kept[],
     stale: number,
+    now: number,
     whole: boolean,
   ): Promise<Outcome[]> {
     const tie = writerTie(device.writer);
@@ -672,11 +700,14 @@ export class System {
     ]);
     const outcomes: Outcome[] = [];
     const model = this.#model.copy();
+    let viewed = false;
     for (const [at, record] of sending.entries()) {
       const held = fields[at];
       if (held === undefined) continue;
       const pushed = System.#pushed(record, held);
       const preparing = await heads.prepare(pushed, async () => undefined);
+      if (!viewed && this.#after(this.#deployment.stale ? stale : now)) model.adopt();
+      viewed = true;
       if (preparing.kind === "refused") {
         const { held: answers } = heads.reject(pushed);
         outcomes.push({ record, code: answers[0]?.code ?? "EMBEDDED_REJECTED" });
@@ -915,7 +946,11 @@ export class System {
   async #sync(d: number): Promise<void> {
     const device = this.#devices[d];
     if (device === undefined || !device.online) return;
-    device.at = this.#settled.lastIndexOf(true);
+    // A device never lands a state older than one it re-keyed its records on (a push's wait on
+    // its chunk answer moved it there): it holds the view it has until a newer one settles.
+    const settled = this.#settled.lastIndexOf(true);
+    if (settled < device.at) return;
+    device.at = settled;
     const shown = await this.#rekey(d, device.at);
     this.#hold(`d${d + 1}'s view after a sync`, shown, this.#view(device));
   }
@@ -927,7 +962,13 @@ export class System {
     const device = this.#devices[d];
     if (device === undefined) return null;
     const value = this.#rows[version]?.value ?? null;
-    const pending = this.#pending(device, version);
+    const standing = new Set(this.#pending(device, version));
+    // A record its handler will refuse is unsent like any other: its device keys it again too.
+    const pending = device.records.filter(
+      (record) =>
+        standing.has(record) ||
+        (record.refused && record.logged === undefined && record.code === undefined),
+    );
     const tie = writerTie(device.writer);
     return await this.#store.read(version, async (ctx) => {
       const unstarted = (await Field.open(queried(ctx), FIELD, this.#shape)) === undefined;

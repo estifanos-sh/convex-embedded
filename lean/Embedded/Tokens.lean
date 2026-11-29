@@ -11,7 +11,9 @@ Convex). Each text character, list item and tree node is a token minted once, so
 judged by which tokens stand and the orders their writers saw, not by any one tie-break
 (docs/spec/fields/merge.yaml, Fold; docs/spec/fields/conflicts.yaml, Siblings):
 
-- the tokens standing are exactly those inserted and not since deleted;
+- the tokens standing are exactly those inserted and not since deleted, a tree node only under
+  a parent that stands (docs/spec/fields/conflicts.yaml, Retracted: a node leaves with its
+  subtree);
 - two tokens a writer saw side by side, or wrote side by side, stay in that order;
 - a map key, a list item's `v` and a tree node's `v` and `parent` are the last committed write's
   (docs/spec/fields/merge.yaml, Last: by stamp, which is commit order);
@@ -86,8 +88,6 @@ structure Tok where
   present : Bool := true
   v : Option Int := none
   parent : Option (Option String) := none
-  /-- A `set` committed after a `delete` of it: whether it stands again is the spec's choice. -/
-  opened : Bool := false
 deriving Inhabited
 
 /-- One container's model. -/
@@ -104,6 +104,9 @@ structure Flat where
   /-- A text's row as plain writes left it since the last adoption, and the characters they
   minted. -/
   plain : Option (String × Std.HashSet String) := none
+  /-- A text's adoption since the head last rendered: the row's text it took, the tokens it
+  minted, and the head's tokens it took out that no write deleted since. -/
+  adopted : Option (String × Array String × Array String) := none
   reminted : Nat := 0
 deriving Inhabited
 
@@ -146,7 +149,7 @@ def plainWrite (m : Flat) (text : String) (fresh : Array String) : Flat :=
 def base (m : Flat) (o : Seen) : Flat :=
   if m.kind != .text then m else
     let idx := m.index
-    { m with rendered := o.order.map (m.standing idx) }
+    { m with rendered := o.order.map (m.standing idx), adopted := none }
 
 def siblings (m : Flat) (a b : String) : Bool :=
   if m.kind != .tree then true else
@@ -164,20 +167,36 @@ def apply (m : Flat) : Op → Flat
     return m
   | .delete t =>
     match m.tokens.get? t with
-    | some held => { m with tokens := m.tokens.insert t { held with present := false } }
+    | some held =>
+      { m with tokens := m.tokens.insert t { held with present := false },
+               adopted := m.adopted.map fun (text, minted, out) => (text, minted, out.filter (· != t)) }
     | none => m
   | .set t v =>
     match m.tokens.get? t with
     | some held =>
-      { m with tokens := m.tokens.insert t { held with v := some v, opened := held.opened || !held.present } }
+      { m with tokens := m.tokens.insert t { held with v := some v } }
     | none => m
   | .assign k none => { m with keys := m.keys.erase k }
   | .assign k (some value) => { m with keys := m.keys.insert k value }
 
-/-- The adoption of what plain writes left in the row since the last. -/
+/-- `t` standing or not. -/
+def mark (m : Flat) (present : Bool) (t : String) : Flat :=
+  match m.tokens.get? t with
+  | some held => { m with tokens := m.tokens.insert t { held with present } }
+  | none => m
+
+/-- The adoption of what plain writes left in the row since the last: the head's render taken to
+the row's text. A reader in the window adopts in its view alone, and every reader of one row text
+derives the same adoption (docs/spec/fields/log.yaml, Adopted), so an adoption of the text the last
+one took is that one, and one of another text stands in its place: what the last minted never
+stood, and what it took out stands again. -/
 def adopt (m : Flat) : Flat := Id.run do
   let some (text, fresh) := m.plain | return m
   let mut m := { m with plain := none }
+  if let some (last, minted, out) := m.adopted then
+    if last == text then return m
+    m := minted.foldl (fun m t => m.mark false t) m
+    m := out.foldl (fun m t => m.mark true t) m
   let old := m.rendered
   let next := (text.toList.map Char.toString).toArray
   let mut pre := 0
@@ -187,9 +206,12 @@ def adopt (m : Flat) : Flat := Id.run do
   while suf < old.size - pre && suf < next.size - pre &&
       m.shown (old.getD (old.size - 1 - suf) "") == next.getD (next.size - 1 - suf) "" do
     suf := suf + 1
+  let mut out := #[]
   for t in old.extract pre (old.size - suf) do
     if let some held := m.tokens.get? t then
-      m := { m with tokens := m.tokens.insert t { held with present := false } }
+      if held.present then
+        m := { m with tokens := m.tokens.insert t { held with present := false } }
+        out := out.push t
   let mut ts := #[]
   for s in next.extract pre (next.size - suf) do
     if fresh.contains s then ts := ts.push s
@@ -197,7 +219,7 @@ def adopt (m : Flat) : Flat := Id.run do
       m := { m with reminted := m.reminted + 1 }
       ts := ts.push s!"{s}#{m.reminted}"
   let after := if pre == 0 then none else old[pre - 1]?
-  return m.apply (.insert ts after old[old.size - suf]? none none)
+  return { m.apply (.insert ts after old[old.size - suf]? none none) with adopted := some (text, ts, out) }
 
 /-- The row's first value, its tokens in order. -/
 def seed (m : Flat) (o : Seen) : Flat := Id.run do
@@ -229,6 +251,20 @@ def jsKey : Option String → String
   | some v => v
   | none => "undefined"
 
+/-- Whether `t` stands: present and, in a tree, under a parent that stands, a root under none
+(docs/spec/fields/conflicts.yaml, Retracted: a node leaves with its subtree). -/
+def stands (m : Flat) (t : String) : Bool := go m.tokens.size t
+where
+  go : Nat → String → Bool
+    | 0, _ => false
+    | n + 1, t =>
+      match m.tokens.get? t with
+      | none => false
+      | some held =>
+        held.present && (m.kind != .tree || match held.parent with
+          | some (some p) => go n p
+          | _ => true)
+
 /-- How `o` differs from the model, or `none` where it does not. -/
 def differs (m : Flat) (o : Seen) : Option String := Id.run do
   let idx := m.index
@@ -240,13 +276,9 @@ def differs (m : Flat) (o : Seen) : Option String := Id.run do
     pos := pos.insert t i
   let mut missing := #[]
   for t in m.minted do
-    if let some held := m.tokens.get? t then
-      if !held.opened && held.present && !pos.contains t then missing := missing.push (m.shown t)
+    if m.stands t && !pos.contains t then missing := missing.push (m.shown t)
   if missing.size > 0 then return some s!"lost {missing.size} token(s): {showAll missing}"
-  let extra := o.order.filter fun s =>
-    match m.tokens.get? (m.standing idx s) with
-    | none => true
-    | some held => !held.present && !held.opened
+  let extra := o.order.filter fun s => !m.stands (m.standing idx s)
   if extra.size > 0 then return some s!"{extra.size} token(s) shown that no write left: {showAll extra}"
   for (x, y) in m.before do
     if let (some ax, some ay) := (pos.get? x, pos.get? y) then
@@ -254,7 +286,7 @@ def differs (m : Flat) (o : Seen) : Option String := Id.run do
         return some s!"order: {quote (m.shown x)} was written before {quote (m.shown y)}, shown after"
   for t in m.minted do
     let some held := m.tokens.get? t | continue
-    if !held.present || held.opened then continue
+    if !m.stands t then continue
     if let some v := held.v then
       if o.v.get? t != some v then
         return some s!"{quote t}.v: {js (o.v.get? t)} shown, {v} last written"
@@ -320,7 +352,8 @@ def register : Intent → Bool
 
 /-- `intents`, a push's whose view preceded the outside writes `outside`, ordered before them:
 applied, then every register those writes set applied again. Inserts and deletes fold to one
-state in any order. -/
+state in any order, a deleted item rendering nothing whatever is set on it later
+(docs/spec/fields/conflicts.yaml, Tombstone). -/
 def ahead (m : Model) (intents outside : Array Intent) : Model :=
   (outside.filter register).foldl Model.apply (intents.foldl Model.apply m)
 
@@ -391,5 +424,21 @@ view: the plain write's value stands, where commit order would show the push's. 
 #guard (((Model.new .map).apply (.flat (.assign "c" (some "m2")))).ahead
   #[.flat (.assign "c" (some "m1"))] #[.flat (.assign "c" (some "m2"))]).differs
   { flat := { keys := ({} : Std.HashMap String String).insert "c" "m2" } } == none
+
+/- A node inserted under one its writer's kept handler retracted stands with it nowhere: plain
+Convex holds a `{_id, parent}` row whose parent was never written, which no read of the tree
+from its roots reaches. -/
+#guard ((Model.new .tree).apply (.flat (.insert #["t2"] none none (some (some "t1")) (some 0)))).differs
+  {} == none
+
+/- A set a push ordered ahead of an outside delete of its item leaves nothing standing. -/
+#guard (((Model.new .list).seed { flat := { order := #["t1"], v := ({} : Std.HashMap String Int).insert "t1" 0 } }
+  |>.apply (.flat (.delete "t1"))).ahead #[.flat (.set "t1" 1)] #[.flat (.delete "t1")]).differs
+  { flat := { order := #["t1"], v := ({} : Std.HashMap String Int).insert "t1" 1 } } |>.isSome
+
+/- A text a hosted run or a push adopted in its view, written plainly again before the fold, never
+stood: the fold adopts the row's last text from the head's render. -/
+#guard (((((Model.new .text).plainWrite none "七" #["七"]).adopt).plainWrite none "" #[]).adopt).differs
+  {} == none
 
 end Embedded.Tokens

@@ -192,7 +192,6 @@ export const view = query({
           kind: kindValidator(),
           digest: v.string(),
           ops: v.array(v.bytes()),
-          started: v.optional(v.boolean()),
         }),
       ),
     };

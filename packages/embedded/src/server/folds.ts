@@ -77,9 +77,7 @@ export type Wake = ObjectType<ReturnType<typeof rowArgs>>;
 const checkArgs = () => ({
   writer: v.string(),
   whole: v.boolean(),
-  fields: v.array(
-    v.object({ ...placeArgs(), ops: v.array(v.bytes()), started: v.optional(v.boolean()) }),
-  ),
+  fields: v.array(v.object({ ...placeArgs(), ops: v.array(v.bytes()) })),
 });
 
 export interface Checked {
@@ -162,20 +160,13 @@ export class Folds {
           kind: Kind;
           digest: string;
           ops: ArrayBuffer[];
-          started?: boolean;
         }[] = [];
-        for (const { field, table, rowId, name, ops, started } of fields) {
+        for (const { field, table, rowId, name, ops } of fields) {
           const kind = kindOf({ table, name });
           const row = await rowOf(ctx, table, rowId);
           const value = valueOf(row, name, kind);
           rows.push({ value, entry: entryOf(row, name) });
-          asked.push({
-            field,
-            kind,
-            digest: digest(value),
-            ops,
-            ...(started === true ? { started } : {}),
-          });
+          asked.push({ field, kind, digest: digest(value), ops });
         }
         const why = Transport.BENCH_WHY;
         const before = why ? await ctx.meta.getTransactionMetrics() : undefined;
