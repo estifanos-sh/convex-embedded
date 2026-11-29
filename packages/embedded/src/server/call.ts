@@ -316,8 +316,6 @@ export class Call {
       shared = true;
       if (plan.stale(at, at)) plan.prepared.delete(at);
       if (!plan.prepared.has(at)) await plan.prepare(at, room, this.#through);
-      else if (plan.prepared.has(at + 1) && at + 1 < this.#bound && !plan.stale(at + 1, at))
-        await plan.headed(at, room);
       if (plan.prepared.has(at) && plan.prepared.has(at + 1) && at + 1 < this.#bound)
         return await this.#shared(at, pushed, { fields, rows, authored, limits, began, room });
       shared = false;

@@ -82,7 +82,7 @@ class UnplacedRow extends ConvexError<{ code: string; message: string }> {
 }
 
 export class Field {
-  readonly #pages: TreeRead = { nodes: new Map(), bodies: new Map() };
+  readonly #pages: TreeRead;
   #viewing: Ids | undefined;
   #folded: Container[] | undefined;
   readonly #read = new Map<string, Logged[]>();
@@ -101,8 +101,25 @@ export class Field {
     readonly rendered: Doc<"fieldRendered"> | null,
     readonly tail: Tail,
     readonly entered: boolean,
+    pages: TreeRead = { nodes: new Map(), bodies: new Map() },
   ) {
+    this.#pages = pages;
     this.lists = { held: tail.seeds, marks: tail.marks, tail };
+  }
+
+  /** {@link Walk}: the field over a copy of its tail, which a run's later records raise as they
+   * render, reading the pages this one read. */
+  again(): Field {
+    return new Field(
+      this.db,
+      this.ref,
+      this.kind,
+      this.root,
+      this.rendered,
+      Tail.decode(this.tail.wire),
+      this.entered,
+      this.#pages,
+    );
   }
 
   /** {@link TailLaw} */

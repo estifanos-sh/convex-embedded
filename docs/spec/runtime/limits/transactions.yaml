@@ -88,13 +88,15 @@ Room:
     every depth together, refuses the context past that room, the run failing whole whatever a
     handler caught. A later record with no room, or whose replay would pass it, ends the call at its
     boundary and runs first in the next, where no room bounds it (System), so the bound splits a
-    call and never refuses a record. The call counts every context it opens itself, each record's
+    call and never refuses a record; a run ends before a later record once one more as costly as
+    the costliest record before it in the run would pass the room (Ahead), so a run of records
+    alike never fails whole for the room and replays its records again. The call counts every context it opens itself, each record's
     lookup of the minted ids it names (fields/lineage.yaml, Shared), each find, refusal and fold,
     and what each replay answers it opened; a replay that throws answers nothing, since Convex
     rolls a thrown call back, so it is counted as opening all the call held for it. No record is
     counted by another's cost, and the room the call answers is what a fresh call holds at the
     costliest record's count, never less than the one record a fresh call runs whatever it opens.
-  from: [principles.Events, principles.OnePath]
+  from: [Ahead, principles.Events, principles.OnePath]
 
 Predicted:
   rule: >-

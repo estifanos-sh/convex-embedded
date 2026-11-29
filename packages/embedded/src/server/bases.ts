@@ -47,10 +47,15 @@ type Viewing = Installation["component"]["fields"]["view"];
 export type Seen = FunctionReturnType<Viewing>["fields"][number];
 type Ask = FunctionArgs<Viewing>["fields"][number];
 
+/** {@link Walk}: a walked view, and the render the walk answered a later record of its field as
+ * if the records before it rendered, which its run takes once one of them rendered it ({@link
+ * Runs}). */
+export type Walked = Seen & { readonly again?: Cut[] };
+
 /** {@link Runs} */
 export interface Prepared {
   readonly rows: readonly { table: string; rowId: string; row: GenericDocument | null }[];
-  readonly seen: readonly { field: string; view: Seen }[];
+  readonly seen: readonly { field: string; view: Walked }[];
   readonly behind: boolean;
   /** {@link Walk} */
   readonly from?: readonly { field: string; value?: Value | undefined }[];

@@ -1,9 +1,10 @@
 import { Row } from "../../sequence/fold/row";
+import { Absorbed } from "./absorbed";
 import { Bytes } from "./bytes";
 import { Routes } from "./route";
 import { Tail, type Tailed } from "./tail";
 import { View } from "./view";
-import type { Absorbed, Delta } from "../../../../../docs/spec/fields/log.yaml";
+import type { Absorbed as AbsorbedLaw, Delta } from "../../../../../docs/spec/fields/log.yaml";
 
 type Listed = Tailed["rows"][number];
 
@@ -53,27 +54,18 @@ export class Handed {
     return this;
   }
 
-  /** {@link Absorbed}: the rows past what every slot they write absorbs. */
+  /** {@link AbsorbedLaw}: the rows past what every slot they write absorbs. */
   #kept(rows: readonly Listed[]): Listed[] {
     if (this.#absorbed.size === 0) return [...rows];
     const bounds = new Map(
       [...this.#absorbed.values()].map(
-        ({ slot, after, through }) => [slot, [View.decode(after), View.decode(through)]] as const,
+        ({ slot, after, through }) =>
+          [slot, { after: View.decode(after), through: View.decode(through) }] as const,
       ),
     );
     return rows.filter((listed) => {
       const dot = this.#dot(listed);
-      return (
-        dot === undefined ||
-        !dot.slots.every((slot) => {
-          const held = bounds.get(slot);
-          return (
-            held !== undefined &&
-            dot.counter > held[0].get(dot.writer) &&
-            dot.counter <= held[1].get(dot.writer)
-          );
-        })
-      );
+      return dot === undefined || !Absorbed.covers(bounds, dot.writer, dot.counter, dot.slots);
     });
   }
 

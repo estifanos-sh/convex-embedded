@@ -28,7 +28,7 @@ import type {
   Transport as ReplayTransport,
 } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Turn } from "../../../../docs/spec/fields/merge.yaml";
-import type { Walk } from "../../../../docs/spec/fields/log.yaml";
+import type { Deferred, Walk } from "../../../../docs/spec/fields/log.yaml";
 
 type Ctx = GenericMutationCtx<GenericDataModel>;
 
@@ -90,6 +90,8 @@ export class Runs {
     const woken = new Map(common.woken.map(({ field, job }) => [field, job]));
     let owed: Partial<Usage> = {};
     const reserved = new Set<string>();
+    const rendered = new Set<string>();
+    let costliest = 0;
     const answered = { bytes: 0, largest: 0 };
     const count = (replayed: Replayed): void => {
       const bytes = DocumentSize.value(replayed);
@@ -152,13 +154,14 @@ export class Runs {
         break;
       }
       if (at > 0 && room !== undefined) {
-        if (opened.count >= room) {
+        if (opened.count >= room || opened.count + costliest > room) {
           ended = { at, why: "room" };
           break;
         }
         opened.room = room;
       }
       const before = Runs.#writes(metrics);
+      const opening = opened.count;
       const refs = record.pushed.fields.map(({ table, rowId, field }) =>
         Lineage.ref(table, rowId, field),
       );
@@ -191,7 +194,7 @@ export class Runs {
               return tail === undefined ? [] : [{ field, tail: tail.wire }];
             }),
             run: {
-              seen: record.seen,
+              seen: Runs.#taken(record.seen, rendered),
               rows: [
                 ...new Set(
                   [...own, ...holds].flatMap((held) => (held === undefined ? [] : [held])),
@@ -207,6 +210,7 @@ export class Runs {
           marks,
         );
         marks.add("replay", replaying);
+        costliest = Math.max(costliest, opened.count - opening);
         ran += 1;
         chain.step(record, from);
         for (const row of replayed.written) written.add(Runs.#key(row));
@@ -231,6 +235,7 @@ export class Runs {
           count(replayed);
           answers.push(replayed);
           hand(replayed.tails);
+          for (const ref of refs) rendered.add(ref);
           if (Runs.#restored(records.slice(at + 1), refs)) {
             ended = { at: at + 1, why: "rendered" };
             break;
@@ -292,6 +297,21 @@ export class Runs {
     return later.some(({ seen }) =>
       seen.some(({ field, view }) => refs.includes(field) && view.chained !== true),
     );
+  }
+
+  /** {@link Walk}, {@link Deferred}: the walk renders a field's later record as if the records
+   * before it on the field rendered, which holds once a record of the run rendered it, for every
+   * record of a row renders from its first that does; before that the record views. */
+  static #taken(
+    this: void,
+    seen: RunRequest["records"][number]["seen"],
+    rendered: ReadonlySet<string>,
+  ): RunRequest["records"][number]["seen"] {
+    return seen.map(({ field, view }) => {
+      if (view.again === undefined) return { field, view };
+      const { again, ...rest } = view;
+      return { field, view: rendered.has(field) ? { ...rest, rendered: again } : rest };
+    });
   }
 
   static #writes(this: void, metrics: TransactionMetrics): number {

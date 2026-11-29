@@ -17,21 +17,17 @@ import { Scan, type Step } from "./scan";
 import { Settle } from "./settle";
 import { Transport } from "./transport";
 import type { Runs as RunsLaw } from "../../../../docs/spec/mutations/replay.yaml";
-import type { Walk } from "../../../../docs/spec/fields/log.yaml";
 
 type Ctx = GenericMutationCtx<GenericDataModel>;
 type Pushed = Batch["records"][number];
 type Walked = { at: number; fields: RecordField[]; inserting: string[] };
 
-/** A record prepared to run with the records after it: the view its walk answered and the rows
- * and fields it names. */
+/** A record prepared to run with the records after it: the view its walk answered, the rows it
+ * names and, of each field, the record before it in the walk. */
 interface Ready {
   seen: Prepared["seen"];
   names: readonly string[];
   prior: ReadonlyMap<string, number>;
-  fields: RecordField[];
-  inserting: string[];
-  head: boolean;
 }
 
 /** The records of one push call prepared ahead to run together ({@link RunsLaw}), the rows they
@@ -72,21 +68,6 @@ export class Plan {
       const prior = entry.prior.get(field);
       return prior !== undefined && prior < from && this.leaves.get(field)?.at !== prior;
     });
-  }
-
-  /** {@link Walk}: a kept view's record that begins a run is walked again alone, for the
-   * render and the tail only a walk's first record is answered. */
-  async headed(at: number, room: number): Promise<void> {
-    const entry = this.prepared.get(at);
-    if (entry === undefined || entry.head || room - Plan.#RUN < 2) return;
-    const { views, ended } = await this.#viewed(
-      [{ at, fields: entry.fields, inserting: entry.inserting }],
-      (row) => this.gathered.get(`${row.table}\u0000${row.rowId}`)?.row ?? null,
-    );
-    const view = views[0];
-    Transport.why("prepare", at, 1, "headed", views.length, ended ?? "end");
-    if (view === undefined) this.prepared.delete(at);
-    else this.prepared.set(at, { ...entry, seen: view.seen, prior: new Map(), head: true });
   }
 
   async prepare(from: number, room: number, through: number): Promise<void> {
@@ -198,9 +179,6 @@ export class Plan {
         seen: views[k]?.seen ?? [],
         names: fields.map(key),
         prior,
-        fields,
-        inserting: walked[k]?.inserting ?? [],
-        head: k === 0,
       });
     }
   }
@@ -251,6 +229,7 @@ export class Plan {
     );
     this.marks.add("walk", walking);
     const views: { at: number; seen: Prepared["seen"] }[] = [];
+    const named = new Set<string>();
     for (const [k, cuts] of walk.records.entries()) {
       const entry = walked[k];
       if (entry === undefined) break;
@@ -258,6 +237,9 @@ export class Plan {
         at: entry.at,
         seen: entry.fields.map(({ ref }, j) => {
           const cut = cuts[j];
+          const later = named.has(ref);
+          named.add(ref);
+          const rendered = cut?.rendered;
           return {
             field: ref,
             view: {
@@ -266,7 +248,7 @@ export class Plan {
               cuts: cut?.step ?? [],
               through: cut?.own ?? [],
               ...(cut?.chained === true ? { chained: true } : {}),
-              ...(cut?.rendered === undefined ? {} : { rendered: cut.rendered }),
+              ...(rendered === undefined ? {} : later ? { again: rendered } : { rendered }),
               full: false,
               unstated: false,
               lagged: false,

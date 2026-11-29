@@ -1731,14 +1731,20 @@ Walk:
     transaction what its records' writes need (Tail), and a view later in the call reads again,
     off the transaction, what the walk read, once a run, over the tails the walk was asked with.
     The run is handed those tails once, and each record those of the fields it names, raised by the
-    rows the run logged before it (mutations/replay.yaml, Runs). The first record, behind none of
-    the run's rows, is answered too the render and the tail its own view would answer it (Rendered,
-    Shown), from what is shown raised by its row, before its row is admitted, so a run whose first
-    record renders views that record no more than a record alone, and its push opens no field its
-    view opened; a later record renders once the rows before it are logged. A run its call forms
-    of records an earlier walk viewed, past a run that ended short of them (mutations/replay.yaml,
-    Runs), walks its first record again alone, over the tails the call holds then, so it too is
-    answered the render and tail of a first record and based on its row's stored value. The record takes that
-    render and tail only when it renders: the tail was read off the transaction, and a record that
-    does not render hands its push no bound its call's other tails were not read to.
+    rows the run logged before it (mutations/replay.yaml, Runs). A field's first record of the
+    walk, behind none of the run's rows on it, is answered too the render and the tail its own view
+    would answer it (Rendered, Shown), from what is shown raised by its row, before its row is
+    admitted, and its push opens no field its view opened. Each later record of a text field is
+    answered its render as if the field's records before it rendered, on a copy of the field whose
+    tail holds them shown, reading the pages the walk read and dropping the rows its absorbed runs
+    hold as a tail handed on does (Absorbed), so a render routes only the rows past the runs and
+    what a run renders grows with its records, never with a record's place in it; it carries no
+    tail, for its push is handed the tails the records before it raised. A later record of a field
+    with any other route is answered no render, for a render of that field ends its run before a
+    later record naming it (mutations/replay.yaml, Runs). A record takes a first record's render
+    and tail only when it renders: the tail was read off the transaction, and a record that does
+    not render hands its push no bound its call's other tails were not read to. It takes a later
+    record's render only when a record of its run before it rendered the field, for a row's
+    records render from the first that does (Deferred); otherwise, a deferred record or a kept
+    view's (mutations/replay.yaml, Runs) before it on the field, it views as a record alone.
   from: [Tail, Delta, Faithful, Unplaced, mutations/replay.Runs, principles.Cost]

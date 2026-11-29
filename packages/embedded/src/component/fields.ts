@@ -98,6 +98,8 @@ import type { Admitted, Calls, Held, Runs } from "../../../../docs/spec/mutation
 import type { Admission, Asked, Resend } from "../../../../docs/spec/mutations/admission.yaml";
 import type { Replay, Room } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 
+export const experimental_reuseContext = true;
+
 const NOTHING = hashValue(Domain.PLAIN, null);
 
 const askValidator = () =>
@@ -316,11 +318,15 @@ export const walk = query({
           steps: (readonly [View, View])[];
           records: number[];
           left: View | undefined;
+          again: Field | undefined;
+          later: { index: number; closed: Row; seq: number }[];
         }> => ({
           held: await Field.open(ctx.db, field, kind, snapshot, Tail.decode(tail), false),
           steps: [],
           records: [],
           left: undefined,
+          again: undefined,
+          later: [],
         }),
       ),
     );
@@ -356,7 +362,7 @@ export const walk = query({
     const heldAt = Math.min(...logged.map((counter) => counter ?? Number.POSITIVE_INFINITY));
     let ended: string | undefined;
     let ran = 0;
-    const renders = new Map<number, { rendered: Cut[]; tail: Tailed }>();
+    const renders = new Map<string, { rendered: Cut[]; tail: Tailed }>();
     for (const [index, record] of records.entries()) {
       const admitted: {
         walked: (typeof opened)[number];
@@ -405,13 +411,15 @@ export const walk = query({
         break;
       }
       for (const { walked, field, closed, stated, past } of admitted) {
-        if (index === 0) {
+        if (walked.again === undefined) {
           const shown = walked.held.shown;
           shown.raise(author.hex, closed.counter);
           const rendered = await walked.held.through(shown, closed);
           if (rendered !== undefined)
-            renders.set(field, { rendered, tail: walked.held.tail.delta });
-        }
+            renders.set(`${index}\u0000${field}`, { rendered, tail: walked.held.tail.delta });
+          walked.again = walked.held.again();
+          walked.again.tail.logged(closed, record.seq, false, true);
+        } else walked.later.push({ index, closed, seq: record.seq });
         walked.held.tail.logged(closed, record.seq);
         prior.set(field, closed);
         walked.steps.push([walked.left ?? walked.held.shown, stated], [stated, past]);
@@ -432,6 +440,21 @@ export const walk = query({
       ran = unplaced;
       ended = `${unplaced}:unplaced`;
     }
+    const again = new Map<string, Cut[]>();
+    for (const [field, walked] of opened.entries()) {
+      const shows = walked.again;
+      if (shows === undefined || cuts[field]?.chained !== true) continue;
+      shows.tail.shed();
+      for (const { index, closed, seq } of walked.later) {
+        if (index >= ran) break;
+        const shown = shows.shown;
+        shown.raise(author.hex, closed.counter);
+        const rendered = await shows.through(shown, closed);
+        if (rendered !== undefined) again.set(`${index}\u0000${field}`, rendered);
+        shows.tail.logged(closed, seq, false, true);
+        shows.tail.shed();
+      }
+    }
     const next = opened.map(() => 0);
     const answered = [];
     for (const [index, { rows: named }] of records.slice(0, ran).entries()) {
@@ -442,8 +465,9 @@ export const walk = query({
         const walked = cuts[field];
         const step = walked?.cuts[at] ?? [];
         const moved = walked?.cuts[at + 1] ?? [];
-        const render = index === 0 ? renders.get(field) : undefined;
-        const rendered = render?.rendered;
+        const render = renders.get(`${index}\u0000${field}`);
+        const later = again.get(`${index}\u0000${field}`);
+        const rendered = render?.rendered ?? later;
         const minted = Lineage.minting(Lineage.values([...step, ...moved, ...(rendered ?? [])]));
         const pairs = await new Lineage(ctx.db).pairs(
           [...minted.keys()].filter((lineage) => !own.has(lineage)),
@@ -453,6 +477,7 @@ export const walk = query({
           own: moved,
           chained: walked?.chained === true,
           ...(render === undefined ? {} : render),
+          ...(later === undefined ? {} : { rendered: later }),
           ...(pairs.length === 0 ? {} : { named: pairs }),
         });
       }

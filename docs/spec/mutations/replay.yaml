@@ -148,10 +148,9 @@ Runs:
     or its held fields, whose id the call binds only
     once that record ran (storage/ids.md, Behind); a record a run ended before runs
     alone, and the call reads no record twice to find a run (principles.Cost): a run that ends
-    short of its walk keeps the views of the records after it: the next run's first record is
-    walked again alone, and each later record of it on a field the run before named is handed what
-    that field's last record of it left, the base of the next record on that field
-    (fields/log.yaml, Walk); only a record naming a row the call wrote, or one whose field's record
+    short of its walk keeps the views of the records after it: each record of the next run on a
+    field the run before named is handed what that field's last record of it left, the base of the
+    next record on that field, and renders from a view of its own (fields/log.yaml, Walk); only a record naming a row the call wrote, or one whose field's record
     before it in the walk ran alone, is prepared again; one `_settle:rows` reads
     every row the run names on the snapshot, which the run is handed once and each record its own
     of, one `fields/walk` answers each record what its own
@@ -161,9 +160,11 @@ Runs:
     in one `fields/push`. The run is handed once the call's tail of every field its records name,
     the tails the walk was asked with, and each record those of the fields it names, raised by the
     rows the run logged before it. A record that renders, or reads a field in the transaction,
-    behind unlogged records logs them first in that push; a record renders from a view on the
-    snapshot over its tails (fields/log.yaml, Snapshot), in the run's transaction, and the run goes
-    on past it, the records after it handed the tails its push raised. A record that leaves a field
+    behind unlogged records logs them first in that push; a record renders from the walk's view of
+    it where no record before it in its walk named the field or one of its run before it rendered
+    the field, for the walk renders a later record as if the ones before it rendered, and
+    otherwise from a view on the snapshot over its tails (fields/log.yaml, Snapshot, Walk), in the
+    run's transaction, and the run goes on past it, the records after it handed the tails its push raised. A record that leaves a field
     other than its ops would, a held field its handler left otherwise or a field whose head its push
     compiled, ends the run after itself, the call preparing the records after it again
     (fields/merge.yaml, Turn), and so does a record that renders a field a later record names on
