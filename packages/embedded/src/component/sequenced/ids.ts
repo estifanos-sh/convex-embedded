@@ -63,6 +63,15 @@ export class Ids {
     return key;
   }
 
+  async #before(writer: string, clock: number): Promise<End | undefined> {
+    const run = await this.db
+      .query("fieldIds")
+      .withIndex("by_lo", (q) => q.eq("field", this.field).eq("writer", writer).lte("lo", clock))
+      .order("desc")
+      .first();
+    return run !== null && run.hi === clock ? { id: run._id, k: run.k } : undefined;
+  }
+
   /** {@link Split} */
   async #moved(k: string, id: Id): Promise<string> {
     if (!this.moving.has(k)) return k;
@@ -91,7 +100,7 @@ export class Ids {
     [lo, hi]: readonly [number, number],
     k: string,
   ): Promise<void> {
-    const prior = this.#ends.get(`${writer}:${lo - 1}`);
+    const prior = this.#ends.get(`${writer}:${lo - 1}`) ?? (await this.#before(writer, lo - 1));
     if (prior?.k !== k) {
       await db.insert("fieldIds", { field: this.field, writer, lo, hi, k });
       return;

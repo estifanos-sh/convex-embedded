@@ -382,7 +382,8 @@ Itemized:
 Filed:
   rule: >-
     A placed run's ids are filed at the key of the page it lands in, and a run continuing the clocks
-    of a row its fold looked up at that key extends that row rather than filing another, so the ids
+    of a row its fold looked up at that key, or the one row ending just before it, read when no origin
+    named it, extends that row rather than filing another, so the ids
     filed at a page are about one row per run it holds, never one per push that typed into it, and a
     split page's ids are filed anew in a settle step of their own (Split), never in the fold that
     split it.

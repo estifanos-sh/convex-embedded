@@ -134,20 +134,45 @@ export class Placing {
     const stated = items
       .flatMap((item) => Placing.#ends(item))
       .filter((id): id is Id => id !== undefined && minter(id) === undefined);
-    const pages: (readonly [string, Fragment])[] = [];
+    const lying = new Map<string, [number, number, string][]>();
+    const lies = (id: Id): string | undefined => {
+      const spans = lying.get(id.writer.hex);
+      if (spans === undefined) return undefined;
+      let [low, high] = [0, spans.length];
+      while (low < high) {
+        const mid = (low + high) >>> 1;
+        if ((spans[mid]?.[0] ?? 0) <= id.clock) low = mid + 1;
+        else high = mid;
+      }
+      const span = spans[low - 1];
+      return span !== undefined && id.clock <= span[1] ? span[2] : undefined;
+    };
+    const read = new Set<string>();
     for (const id of stated) {
       if (known.has(id.key)) continue;
-      const held = pages.find(([, fragment]) => fragment.holds(id));
+      const held = lies(id);
       if (held !== undefined) {
-        known.set(id.key, ids.hold(id, held[0]));
+        known.set(id.key, ids.hold(id, held));
         continue;
       }
       const k = await ids.key(id);
       known.set(id.key, k);
-      const hit = k === undefined ? undefined : await tree.page(k, false);
+      if (k === undefined || read.has(k)) continue;
+      const hit = await tree.page(k, false);
       if (hit === undefined || hit.k !== k) continue;
+      read.add(k);
       await tree.load([hit]);
-      pages.push([k, Fragment.load([hit.body ?? EMPTY_PAGE])]);
+      for (const { first, len } of Fragment.load([hit.body ?? EMPTY_PAGE]).runs) {
+        const spans = lying.get(first.writer.hex) ?? [];
+        let [low, high] = [0, spans.length];
+        while (low < high) {
+          const mid = (low + high) >>> 1;
+          if ((spans[mid]?.[0] ?? 0) <= first.clock) low = mid + 1;
+          else high = mid;
+        }
+        spans.splice(low, 0, [first.clock, first.clock + len - 1, k]);
+        lying.set(first.writer.hex, spans);
+      }
     }
     const done: (Interval | undefined | null)[] = items.map(() => null);
     const interval = (at: number, seen: Set<number>): Interval | undefined => {
