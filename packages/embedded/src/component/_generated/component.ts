@@ -769,7 +769,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             };
             envelope: {
               args: any;
-              deployment: string;
               functionName: string;
               idPaths: any;
               inserts: any;
@@ -1082,7 +1081,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           clock: number;
           envelope: {
             args: any;
-            deployment: string;
             functionName: string;
             idPaths: any;
             inserts: any;
@@ -1199,7 +1197,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             clock: number;
             envelope: {
               args: any;
-              deployment: string;
               functionName: string;
               idPaths: any;
               inserts: any;
