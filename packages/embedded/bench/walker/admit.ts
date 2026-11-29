@@ -13,7 +13,6 @@ import {
   Admit,
   type Cause,
   type Check,
-  type Corrected,
   type Effect,
   type Event,
   type Fielded,
@@ -133,23 +132,12 @@ const decodeWrote = (name: string): Wrote => {
   }
 };
 
-const decodeCorrected = (name: string): Corrected => {
-  switch (name) {
-    case "minted":
-    case "unread":
-      return name;
-    default:
-      return broken(`no correction ${name}`);
-  }
-};
-
 const decodeFielded = (op: readonly Json[], plain: boolean): Fielded => {
   const kind = text(op[2]);
   if (plain) return { kind: "checked", check: { kind: "taken" }, view: "current" };
   switch (kind) {
     case "unheld":
     case "restored":
-    case "unreached":
       return { kind };
     case "checked":
       return {
@@ -171,9 +159,8 @@ const decodeEvent = (op: readonly Json[], plain: boolean): Event => {
       return { kind, fielded: decodeFielded(op, plain) };
     case "wrote":
       return { kind, wrote: decodeWrote(text(op[2])) };
-    case "corrected":
-      return { kind, corrected: decodeCorrected(text(op[2])) };
     case "ready":
+    case "corrected":
     case "ran":
     case "unrun":
     case "answer":

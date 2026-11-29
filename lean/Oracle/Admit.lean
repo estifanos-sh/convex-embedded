@@ -15,11 +15,11 @@ the step's effects. `packages/embedded/src/component/chunked/admit.ts` (through
 `packages/embedded/bench/walker/admit.ts`) prints the same lines over the real step.
 
 The trace: `domain`, `seed`, `n` and `ops`, each `["prepare", r, prep]` (`again`, `over`,
-`fresh`), `["field", r, f]` (`unheld`, `restored`, `unreached`) or `["field", r, "checked", check,
+`fresh`), `["field", r, f]` (`unheld`, `restored`) or `["field", r, "checked", check,
 view]` (`check` one of `raw`, `span`, `item`, `untied`, `crowded`, `unnamed`, `held`,
 `fold-invariant`, `fold-rejected`, `fold-inadmissible`, `taken`; `view` `current` or `stale`),
 `["ready", r]`, `["ran", r]`, `["unrun", r]`, `["wrote", r, w]` (`none`, `kept`, `other`),
-`["corrected", r, c]` (`minted`, `unread`), `["answer", r]`, `["reject", r]` or `["drop", r]`.
+`["corrected", r]`, `["answer", r]`, `["reject", r]` or `["drop", r]`.
 -/
 
 open Lean Embedded.Admit
@@ -93,15 +93,6 @@ def wroteOf : String → Except String Wrote
   | "other" => .ok .other
   | w => .error s!"no write {w}"
 
-def correctedName : Corrected → String
-  | .minted => "minted"
-  | .unread => "unread"
-
-def correctedOf : String → Except String Corrected
-  | "minted" => .ok .minted
-  | "unread" => .ok .unread
-  | c => .error s!"no correction {c}"
-
 def verdictJson : Verdict → Json
   | .applied => "applied"
   | .replaced => "replaced"
@@ -124,12 +115,10 @@ def stateJson : State → Json
   | .judged vs => Json.arr #["judged", verdictsJson vs]
   | .refused c k => Json.arr #["refused", Json.str (codeName c), causeJson k]
   | .rejected c k => Json.arr #["rejected", Json.str (codeName c), causeJson k]
-  | .unread => "unread"
 
 def effectJson : Effect → Json
   | .behind => "behind"
   | .refuse c k => Json.arr #["refuse", Json.str (codeName c), causeJson k]
-  | .unread => "unread"
   | .pend => "pend"
   | .ready => "ready"
   | .reuse => "reuse"
@@ -141,7 +130,6 @@ def effectJson : Effect → Json
 def fieldedJson (r : Nat) : Fielded → Json
   | .unheld => Json.arr #["field", toJson r, "unheld"]
   | .restored => Json.arr #["field", toJson r, "restored"]
-  | .unreached => Json.arr #["field", toJson r, "unreached"]
   | .checked c v =>
     Json.arr #["field", toJson r, "checked", Json.str (checkName c), Json.str (viewName v)]
 
@@ -152,7 +140,7 @@ def opJson (r : Nat) : Event → Json
   | .ran => Json.arr #["ran", toJson r]
   | .unrun => Json.arr #["unrun", toJson r]
   | .wrote w => Json.arr #["wrote", toJson r, Json.str (wroteName w)]
-  | .corrected c => Json.arr #["corrected", toJson r, Json.str (correctedName c)]
+  | .corrected => Json.arr #["corrected", toJson r]
   | .answer => Json.arr #["answer", toJson r]
   | .reject => Json.arr #["reject", toJson r]
   | .drop => Json.arr #["drop", toJson r]
@@ -168,7 +156,6 @@ def opOf (j : Json) : Except String (Nat × Event) := do
       match ← (at_ 2).getStr? with
       | "unheld" => pure (Event.field .unheld)
       | "restored" => pure (Event.field .restored)
-      | "unreached" => pure (Event.field .unreached)
       | "checked" => do
         let c ← checkOf (← (at_ 3).getStr?)
         let v ← viewOf (← (at_ 4).getStr?)
@@ -178,7 +165,7 @@ def opOf (j : Json) : Except String (Nat × Event) := do
     | "ran" => pure Event.ran
     | "unrun" => pure Event.unrun
     | "wrote" => do pure (Event.wrote (← wroteOf (← (at_ 2).getStr?)))
-    | "corrected" => do pure (Event.corrected (← correctedOf (← (at_ 2).getStr?)))
+    | "corrected" => pure Event.corrected
     | "answer" => pure Event.answer
     | "reject" => pure Event.reject
     | "drop" => pure Event.drop
@@ -228,7 +215,6 @@ def Gen.fielded (g : Gen) : Gen × Fielded :=
   let (g, v) := g.pick views .current
   if r < 3 then (g, .unheld)
   else if r < 7 then (g, .restored)
-  else if r < 10 then (g, .unreached)
   else if r < 22 then let (g, c) := g.pick checks .raw; (g, .checked c v)
   else (g, .checked .taken v)
 
@@ -242,7 +228,7 @@ def Gen.any (g : Gen) : Gen × Event :=
   | 3 => (g, .ran)
   | 4 => (g, .unrun)
   | 5 => let (g, w) := g.pick wrotes .none; (g, .wrote w)
-  | 6 => let (g, c) := g.pick #[Corrected.minted, .unread] .minted; (g, .corrected c)
+  | 6 => (g, .corrected)
   | 7 => (g, .answer)
   | 8 => (g, .reject)
   | _ => (g, .drop)
@@ -262,13 +248,13 @@ def Gen.event (g : Gen) (it : Record) : Gen × Event :=
   | .judging vs =>
     if vs.length < it.fields then let (g, w) := g.pick wrotes .none; (g, .wrote w)
     else (g, .answer)
-  | .correcting _ => if r < 92 then (g, .corrected .minted) else (g, .corrected .unread)
+  | .correcting _ => (g, .corrected)
   | .refused _ _ => if r < 65 then (g, .reject) else (g, .drop)
   | _ => g.any
 
 def Record.final (it : Record) : Bool :=
   match it.state with
-  | .judged _ | .rejected _ _ | .unread => true
+  | .judged _ | .rejected _ _ => true
   | _ => false
 
 def Gen.run (g : Gen) (i : Nat) (e : Event) : Gen :=

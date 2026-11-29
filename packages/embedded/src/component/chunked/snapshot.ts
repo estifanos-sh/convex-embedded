@@ -277,7 +277,7 @@ export class Snapshot implements Reads {
   }
 
   hostedField(): Promise<string | undefined> {
-    return Promise.resolve(undefined);
+    throw new EmbeddedInvariantError("chunked: a snapshot scans no hosted table");
   }
 
   admission(writer: string): Promise<Doc<"admissions"> | null> {

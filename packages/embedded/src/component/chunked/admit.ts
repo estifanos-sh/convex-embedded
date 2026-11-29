@@ -24,17 +24,14 @@ export type View = "current" | "stale";
 export type Prep = "again" | "over" | "fresh";
 
 /** How preparing finds one held field: its kind is not held, its pair is restored
- * ({@link Versioned}), its ops reach a chunk no read holds ({@link Behind}), or its ops checked. */
+ * ({@link Versioned}), or its ops checked. */
 export type Fielded =
-  | { readonly kind: "unheld" | "restored" | "unreached" }
+  | { readonly kind: "unheld" | "restored" }
   | { readonly kind: "checked"; readonly check: Check; readonly view: View };
 
 /** What the record's run left of one held field: nothing apart from `render(S + ops)`, what it
  * read kept where that is not `render(S + ops)`, or another value ({@link Prepared}). */
 export type Wrote = "none" | "kept" | "other";
-
-/** A correction's mint: its chunks read, or neither read nor answered at `S`'s version. */
-export type Corrected = "minted" | "unread";
 
 /** Which check a refusal names, as its receipt's reason does. */
 export type Cause =
@@ -47,16 +44,15 @@ export type Event =
   | { readonly kind: "prepare"; readonly prep: Prep }
   | { readonly kind: "field"; readonly fielded: Fielded }
   | { readonly kind: "wrote"; readonly wrote: Wrote }
-  | { readonly kind: "corrected"; readonly corrected: Corrected }
-  | { readonly kind: "ready" | "ran" | "unrun" | "answer" | "reject" | "drop" };
+  | { readonly kind: "ready" | "ran" | "corrected" | "unrun" | "answer" | "reject" | "drop" };
 
 export type State =
-  | { readonly kind: "arrived" | "preparing" | "prepared" | "ahead" | "unread" }
+  | { readonly kind: "arrived" | "preparing" | "prepared" | "ahead" }
   | { readonly kind: "judging" | "correcting" | "judged"; readonly verdicts: readonly Verdict[] }
   | { readonly kind: "refused" | "rejected"; readonly code: string; readonly cause: Cause };
 
 export type Effect =
-  | { readonly kind: "behind" | "unread" | "pend" | "ready" | "reuse" }
+  | { readonly kind: "behind" | "pend" | "ready" | "reuse" }
   | { readonly kind: "refuse" | "reject"; readonly code: string; readonly cause: Cause }
   | { readonly kind: "log"; readonly verdict: Verdict }
   | { readonly kind: "correct"; readonly wrote: Exclude<Wrote, "none"> }
@@ -74,10 +70,10 @@ export const INADMISSIBLE = "EMBEDDED_INADMISSIBLE";
 
 /**
  * A held record's admission on the deployment, from the moment its call reaches it until it is
- * answered, refused typed, or rolls its call back whole: one state union and one total step, the
+ * answered or refused typed: one state union and one total step, the
  * port of `lean/Embedded/Admit.lean`, held to it by
  * `node packages/embedded/bench/run.ts --race trace --domain admit`. A record is prepared one held
- * field at a time ({@link Prepared}, {@link Commands}, {@link Versioned}, {@link Behind}), judged
+ * field at a time ({@link Prepared}, {@link Commands}, {@link Versioned}), judged
  * one held field at a time once it ran ({@link Turn}), and answered with its verdicts up to the
  * last not applied ({@link Verdicts}); a refusal of a record prepared ahead of its run is dropped,
  * to be prepared again in its turn. `server/heads.ts` performs what a step returns and decides
@@ -162,7 +158,7 @@ export class Admit {
       case "correcting":
         switch (event.kind) {
           case "corrected":
-            return Admit.#corrected(state.verdicts, event.corrected);
+            return Admit.#corrected(state.verdicts);
           default:
             return this.#same();
         }
@@ -180,7 +176,6 @@ export class Admit {
         }
       case "judged":
       case "rejected":
-      case "unread":
         return this.#same();
       default:
         return Admit.#never(state);
@@ -220,8 +215,6 @@ export class Admit {
         return Admit.#refusing(INVARIANT, { kind: "unheld" });
       case "restored":
         return Admit.#refusing(REJECTED, { kind: "restored" });
-      case "unreached":
-        return Admit.#to({ kind: "unread" }, { kind: "unread" });
       case "checked": {
         const code = Admit.refusal(fielded.check);
         return code === undefined
@@ -253,19 +246,11 @@ export class Admit {
     }
   }
 
-  /** {@link Behind}: a correction whose chunks no read answers rolls the call back whole. */
-  static #corrected(this: void, verdicts: readonly Verdict[], corrected: Corrected): Stepped {
-    switch (corrected) {
-      case "minted":
-        return Admit.#to(
-          { kind: "judging", verdicts: [...verdicts, "replaced"] },
-          { kind: "log", verdict: "replaced" },
-        );
-      case "unread":
-        return Admit.#to({ kind: "unread" }, { kind: "unread" });
-      default:
-        return Admit.#never(corrected);
-    }
+  static #corrected(this: void, verdicts: readonly Verdict[]): Stepped {
+    return Admit.#to(
+      { kind: "judging", verdicts: [...verdicts, "replaced"] },
+      { kind: "log", verdict: "replaced" },
+    );
   }
 
   static #to(this: void, state: State, ...effects: Effect[]): Stepped {

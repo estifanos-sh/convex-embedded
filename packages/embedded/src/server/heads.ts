@@ -430,8 +430,6 @@ export class Heads {
             this.#cause(effect.cause, holding),
           );
           break;
-        case "unread":
-          throw new ConvexError({ embeddedUnread: true });
         case "pend":
           break;
         default:
@@ -596,11 +594,9 @@ export class Heads {
             minted = await holding.head.correct(
               effect.wrote === "kept" ? prepared.read : left?.written,
             );
-            effects.push(...this.#step(record, { kind: "corrected", corrected: "minted" }).effects);
+            effects.push(...this.#step(record, { kind: "corrected" }).effects);
             break;
           }
-          case "unread":
-            throw new ConvexError({ embeddedUnread: true });
           default:
             throw hostedError("EMBEDDED_INVARIANT", `a held record judged to ${effect?.kind}`);
         }
