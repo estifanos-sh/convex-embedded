@@ -335,6 +335,16 @@ export class Chunk {
     }
   }
 
+  /** The ids of mark `key`'s stretches that touch or cover the chars of a span it holds, by
+   * start. */
+  touching(router: Router, span: Span, key: string): number[] {
+    const held = this.text.held(router, span);
+    return this.marks.touching(
+      held.pieces.map((piece) => [piece.at, piece.len] as const),
+      key,
+    );
+  }
+
   /** The chars of a span it holds take the value of `id` under mark `key`, or lose the key when
    * there is none. Answers the segments its walk read. */
   paint(router: Router, span: Span, key: string, id: number | undefined): number {

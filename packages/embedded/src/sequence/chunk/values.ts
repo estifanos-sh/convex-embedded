@@ -1,6 +1,7 @@
 /**
- * A rich text's mark values, held once a field ({@link Held}): a mark op's value is given an id
- * when it is folded, past every id the field gave, and entered in the last value chunk; a chunk's
+ * A rich text's mark values, held once a field ({@link Held}): a mark op's value takes the id of
+ * an equal value of its key the chars it paints touch or cover, or else is given an id when it is
+ * folded, past every id the field gave, and entered in the last value chunk; a chunk's
  * mark section names the id, never the value, so a chunk's bytes are its chars and keys whatever
  * its marks hold. Each value stands in an entry of a value chunk with the number of stored chunks
  * that name it, value chunks in id order beside the router (`Valued`, `valued.ts`), each found by the

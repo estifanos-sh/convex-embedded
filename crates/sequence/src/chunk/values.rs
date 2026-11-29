@@ -1,6 +1,7 @@
 //! A rich text's mark values, held once a field (docs/spec/fields/log.yaml, Valued): a mark op's
-//! value is given an id when it is folded, past every id the field gave, and entered in the last
-//! value chunk; a chunk's mark section names the id, never the value, so a chunk's bytes are its
+//! value takes the id of an equal value of its key the chars it paints touch or cover, or else is
+//! given an id when it is folded, past every id the field gave, and entered in the last value
+//! chunk; a chunk's mark section names the id, never the value, so a chunk's bytes are its
 //! chars and keys whatever its marks hold. Each value stands in an entry of a value chunk with the
 //! number of stored chunks that name it, value chunks in id order beside the router (`Valued`),
 //! each found by the least id it may hold, so a fold reads only the value chunks of the ids it
@@ -22,7 +23,7 @@
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry as Held;
 
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 use value::{Reader, Refusal, Value, Writer as Bytes};
 
 use crate::error::Error;
@@ -197,12 +198,6 @@ impl Valued {
             .map(|shelf| shelf.number)
     }
 
-    /// Whether it shelves value chunk `number`: the chunk of the least id it may hold.
-    #[must_use]
-    pub fn holds(&self, number: Inc) -> bool {
-        self.shelves.iter().any(|shelf| shelf.number == number)
-    }
-
     /// The value chunks `counts` reaches: those of each id whose entry it changes.
     #[must_use]
     pub fn reached(&self, counts: &Counts) -> Vec<Inc> {
@@ -238,57 +233,66 @@ impl Valued {
                 .binary_search_by_key(&id, |entry| entry.id)
                 .map_err(|_| unvalued())?;
             let entry = values.entries.get_mut(at).ok_or_else(unvalued)?;
-            match u32::try_from(i64::from(entry.refs) + count) {
-                Ok(0) => {
-                    values.entries.remove(at);
-                }
-                Ok(refs) => entry.refs = refs,
-                Err(_) => return Err(unvalued()),
-            }
+            entry.refs = u32::try_from(i64::from(entry.refs) + count).map_err(|_| unvalued())?;
+        }
+        for values in held.values_mut() {
+            values.entries.retain(|entry| entry.refs > 0);
         }
         let mut out = Applied::default();
+        if held.is_empty() {
+            return Ok(out);
+        }
+        let mut count = self.shelves.len();
+        let mut placed: FxHashMap<Inc, Vec<Shelf>> = FxHashMap::default();
         for (number, values) in held {
-            let rank = self
-                .shelves
-                .iter()
-                .position(|shelf| shelf.number == number)
-                .ok_or_else(unvalued)?;
-            if values.entries.is_empty() && self.shelves.len() > 1 {
-                self.shelves.remove(rank);
+            if values.entries.is_empty() && count > 1 {
+                count -= 1;
+                placed.insert(number, Vec::new());
                 out.dropped.push(number);
                 continue;
             }
-            let mut made = vec![values];
-            let mut at = 0;
-            while let Some(values) = made.get_mut(at) {
+            let mut pending = vec![values];
+            let mut made = Vec::new();
+            while let Some(mut values) = pending.pop() {
                 if values.entries.len() < 2 || !bound.passed(|| Ok(values.measured()))? {
-                    at += 1;
+                    made.push(values);
                     continue;
                 }
                 let half = values.entries.split_off(values.entries.len() / 2);
                 *next += 1;
-                made.insert(
-                    at + 1,
-                    Values {
-                        number: *next,
-                        entries: half,
-                    },
-                );
-            }
-            let mut shelves = Vec::with_capacity(made.len());
-            for (part, values) in made.iter().enumerate() {
-                let first = match (part, self.shelves.get(rank)) {
-                    (0, Some(old)) => old.first,
-                    _ => values.entries.first().map_or_default(|entry| entry.id),
-                };
-                shelves.push(Shelf {
-                    number: values.number,
-                    first,
-                    version,
+                pending.push(Values {
+                    number: *next,
+                    entries: half,
                 });
+                pending.push(values);
             }
-            self.shelves.splice(rank..=rank, shelves);
+            count += made.len() - 1;
+            placed.insert(
+                number,
+                made.iter()
+                    .map(|values| Shelf {
+                        number: values.number,
+                        first: values.entries.first().map_or_default(|entry| entry.id),
+                        version,
+                    })
+                    .collect(),
+            );
             out.written.extend(made);
+        }
+        let mut shelves = Vec::with_capacity(count);
+        for shelf in self.shelves.drain(..) {
+            let Some(mut parts) = placed.remove(&shelf.number) else {
+                shelves.push(shelf);
+                continue;
+            };
+            if let Some(part) = parts.first_mut() {
+                part.first = shelf.first;
+            }
+            shelves.extend(parts);
+        }
+        self.shelves = shelves;
+        if !placed.is_empty() {
+            return Err(unvalued());
         }
         Ok(out)
     }

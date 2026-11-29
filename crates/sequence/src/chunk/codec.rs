@@ -638,6 +638,23 @@ impl Chunk {
         Ok(held.walked)
     }
 
+    /// The ids of mark `key`'s stretches that touch or cover the chars of a span it holds, by
+    /// start.
+    pub fn touching(
+        &self,
+        router: &Router,
+        span: &Span,
+        key: &str,
+    ) -> Result<Vec<u32>, crate::Error> {
+        let held = self.text.held(router, span)?;
+        let ranges: Vec<(usize, usize)> = held
+            .pieces
+            .iter()
+            .map(|piece| (piece.at, piece.len))
+            .collect();
+        Ok(self.marks.touching(&ranges, key))
+    }
+
     /// Its bytes; a mark section that names a char it does not hold is refused.
     pub fn write(&self, out: &mut Bytes) -> Result<(), crate::Error> {
         self.write_spelled(out, &mut Names::indexed())

@@ -390,14 +390,15 @@ export class Field {
     return field;
   }
 
-  /** The container whose router, index or directory names document `inc`. */
+  /** The container whose router, index, directory or value directory names document `inc`. */
   #holder(inc: Inc): Container {
     for (const part of this.#parts.values()) {
       const container = part.container;
       if (
         container.router.holds(inc) ||
         container.index.shelves.some((shelf) => shelf.number === inc) ||
-        container.directory.shelves.some((shelf) => shelf.number === inc)
+        container.directory.shelves.some((shelf) => shelf.number === inc) ||
+        container.valued.shelves.some((shelf) => shelf.number === inc)
       )
         return container;
     }
@@ -595,6 +596,7 @@ export class Field {
       for (const entry of container.router.entries) wanted.set(entry.inc, "chunk");
       for (const shelf of container.index.shelves) wanted.set(shelf.number, "ids");
       for (const shelf of container.directory.shelves) wanted.set(shelf.number, "slots");
+      for (const shelf of container.valued.shelves) wanted.set(shelf.number, "slots");
       if (!(await this.#read(container, wanted, further))) return false;
     }
     return true;

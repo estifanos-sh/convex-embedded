@@ -115,6 +115,7 @@ impl Containers {
                 ground: under,
                 head,
                 moved: std::mem::take(&mut traced.moved),
+                valued: FxHashSet::default(),
             };
             let mut fold = Fold::new(content, router, maps, &mut reader)
                 .reusing(std::mem::take(&mut traced.scratch))

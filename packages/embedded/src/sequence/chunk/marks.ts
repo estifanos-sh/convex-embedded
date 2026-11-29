@@ -338,6 +338,24 @@ export class Marks {
     return new Marks(out);
   }
 
+  /** The ids of mark `key`'s stretches that touch or cover chars of `ranges` (each a start and a
+   * length, in order and apart), by start. */
+  touching(ranges: readonly (readonly [number, number])[], key: string): number[] {
+    const found = this.stretches.filter((stretch) => {
+      if (stretch.len === 0 || stretch.key !== key) return false;
+      let [lo, hi] = [0, ranges.length];
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        const [at, len] = ranges[mid] ?? [0, 0];
+        if (at + len < stretch.start) lo = mid + 1;
+        else hi = mid;
+      }
+      const range = ranges[lo];
+      return range !== undefined && range[0] <= stretch.start + stretch.len;
+    });
+    return found.sort((a, b) => a.start - b.start).map((stretch) => stretch.id);
+  }
+
   /** Chars of `ranges` (each a start and a length, in order and apart) take the value of `id`
    * under mark `key`, or lose the key when there is none: the last paint of a char and key
    * stands. */

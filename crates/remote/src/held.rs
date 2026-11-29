@@ -18,7 +18,7 @@ use sequence::Writer;
 use sequence::chunk::codec::Chunk;
 use sequence::chunk::fold::{Content, Edited};
 use sequence::chunk::items::{Ids, Index};
-use sequence::chunk::key::Run;
+use sequence::chunk::key::{Inc, Run};
 use sequence::chunk::keyed::{Directory, Slots};
 use sequence::chunk::map::Map;
 use sequence::chunk::op::Op;
@@ -1725,27 +1725,42 @@ fn land_containers(
         }
         heads.push((shape.address, content, head));
     }
+    let valued: HashMap<Inc, usize> = heads
+        .iter()
+        .enumerate()
+        .flat_map(|(at, (_, _, head))| {
+            head.valued
+                .shelves
+                .iter()
+                .map(move |shelf| (shelf.number, at))
+        })
+        .collect();
     for (number, bytes) in docs {
-        let placed = heads.iter_mut().find_map(|(_, content, head)| {
-            if head.router.holds(number) {
-                let chunk = if matches!(content, Content::List | Content::Tree) {
-                    Chunk::decode_list(&bytes, number)
-                } else {
-                    Chunk::decode(&bytes, number)
-                };
-                return Some(chunk.map(|chunk| head.chunks.push(chunk)));
-            }
-            if head.index.get(number).is_some() {
-                return Some(Ids::decode(&bytes, number).map(|ids| head.ids.push(ids)));
-            }
-            if head.directory.get(number).is_some() {
-                return Some(Slots::decode(&bytes, number).map(|slots| head.slots.push(slots)));
-            }
-            if head.valued.holds(number) {
-                return Some(Values::decode(&bytes, number).map(|values| head.values.push(values)));
-            }
-            None
-        });
+        let placed = heads
+            .iter_mut()
+            .enumerate()
+            .find_map(|(at, (_, content, head))| {
+                if head.router.holds(number) {
+                    let chunk = if matches!(content, Content::List | Content::Tree) {
+                        Chunk::decode_list(&bytes, number)
+                    } else {
+                        Chunk::decode(&bytes, number)
+                    };
+                    return Some(chunk.map(|chunk| head.chunks.push(chunk)));
+                }
+                if head.index.get(number).is_some() {
+                    return Some(Ids::decode(&bytes, number).map(|ids| head.ids.push(ids)));
+                }
+                if head.directory.get(number).is_some() {
+                    return Some(Slots::decode(&bytes, number).map(|slots| head.slots.push(slots)));
+                }
+                if valued.get(&number) == Some(&at) {
+                    return Some(
+                        Values::decode(&bytes, number).map(|values| head.values.push(values)),
+                    );
+                }
+                None
+            });
         placed
             .ok_or_else(|| broken("a document no container names"))?
             .map_err(|_| broken("a document"))?;

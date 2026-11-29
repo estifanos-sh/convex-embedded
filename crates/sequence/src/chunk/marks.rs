@@ -382,7 +382,7 @@ fn position(n: usize) -> u32 {
     u32::try_from(n).unwrap_or(u32::MAX)
 }
 
-fn spelled(value: &Value) -> Vec<u8> {
+pub(super) fn spelled(value: &Value) -> Vec<u8> {
     let mut out = Bytes::new();
     value.write(&mut out);
     out.finish()
@@ -392,6 +392,26 @@ impl Marks {
     #[must_use]
     pub const fn new(stretches: Vec<Stretch>) -> Self {
         Self { stretches }
+    }
+
+    /// The ids of mark `key`'s stretches that touch or cover chars of `ranges` (each a start and a
+    /// length, in order and apart), by start.
+    #[must_use]
+    pub fn touching(&self, ranges: &[(usize, usize)], key: &str) -> Vec<u32> {
+        let mut found: Vec<&Stretch> = self
+            .stretches
+            .iter()
+            .filter(|stretch| stretch.len > 0 && stretch.key == key)
+            .filter(|stretch| {
+                let at = ranges
+                    .partition_point(|&(at, len)| position(at.saturating_add(len)) < stretch.start);
+                ranges
+                    .get(at)
+                    .is_some_and(|&(at, _)| position(at) <= stretch.end())
+            })
+            .collect();
+        found.sort_unstable_by_key(|stretch| stretch.start);
+        found.into_iter().map(|stretch| stretch.id).collect()
     }
 
     /// `n` unmarked chars come in at char `at`; a stretch across `at` is cut around them.

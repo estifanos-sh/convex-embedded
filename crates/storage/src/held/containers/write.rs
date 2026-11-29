@@ -8,6 +8,7 @@ use crate::held::view::lost;
 use rustc_hash::FxHashSet;
 use sequence::chunk::fold::{Content, Doc as Read};
 use sequence::chunk::key::Inc;
+use sequence::chunk::values::Valued;
 use value::Value;
 
 use super::{Containers, Docs, Draft, Head, Landed, undeclared};
@@ -165,7 +166,9 @@ impl Containers {
             if content == Content::Marks {
                 was.values = docs.named(was.chunks.values());
                 was.valued = docs.valued.clone();
-                self.stale |= head.valued.given != docs.valued.given;
+                let last = |valued: &Valued| valued.shelves.last().map(|shelf| shelf.number);
+                self.stale |= head.valued.given != docs.valued.given
+                    || last(&head.valued) != last(&docs.valued);
                 for values in head.values {
                     self.unsaved_docs.insert((at, Doc::Values, values.number));
                     docs.values.insert(values.number, values);

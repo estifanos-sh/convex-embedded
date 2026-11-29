@@ -2,6 +2,7 @@
 
 use super::super::codec::Chunk;
 use super::super::key::{El, Inc, resolve};
+use super::super::marks::spelled;
 use super::super::op::Op;
 use super::super::text::Span;
 use super::super::values::Entry;
@@ -106,9 +107,52 @@ impl Fold<'_> {
             .ok_or_else(|| Error::mismatch("a chunk the fold read"))
     }
 
+    /// The id a mark op paints `value` under `key` by over `pieces`: that of the first stretch of
+    /// the key a piece touches or covers whose value spells the same, by piece and then start, so
+    /// chars typed inside a mark name its value once; else a new one
+    /// (docs/spec/fields/log.yaml, Valued).
+    pub(super) fn painted(
+        &mut self,
+        key: &str,
+        value: &Value,
+        pieces: &[Span],
+    ) -> Result<u32, Error> {
+        let wanted = spelled(value);
+        for piece in pieces {
+            self.held(&piece.run)?;
+            let chunk = self
+                .held
+                .get(&inc_of(&piece.run)?)
+                .ok_or_else(|| Error::mismatch("a chunk the fold read"))?;
+            for id in chunk.touching(&self.router, piece, key)? {
+                if spelled(self.named(id)?) == wanted {
+                    return Ok(id);
+                }
+            }
+        }
+        self.give(value)
+    }
+
+    /// The value `id` names, read from its value chunk once a fold.
+    fn named(&mut self, id: u32) -> Result<&Value, Error> {
+        let number = self
+            .valued
+            .find(id)
+            .ok_or_else(|| Error::mismatch("a rich text's value chunk"))?;
+        if !self.held_values.contains_key(&number) && !self.seen_values.contains_key(&number) {
+            self.reads += 1;
+            self.seen_values.insert(number, self.reader.values(number)?);
+        }
+        self.held_values
+            .get(&number)
+            .or_else(|| self.seen_values.get(&number))
+            .and_then(|values| values.get(id))
+            .ok_or_else(|| Error::mismatch("a mark's value the field's values hold"))
+    }
+
     /// An id for `value`, a mark op's, entered in the last value chunk with no chunk naming it
     /// yet (docs/spec/fields/log.yaml, Valued).
-    pub(super) fn give(&mut self, value: &Value) -> Result<u32, Error> {
+    fn give(&mut self, value: &Value) -> Result<u32, Error> {
         let number = self
             .valued
             .shelves

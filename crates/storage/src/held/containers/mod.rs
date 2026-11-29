@@ -144,6 +144,8 @@ struct Over<'a> {
     ground: Option<&'a Docs>,
     head: &'a Docs,
     moved: FxHashSet<Read>,
+    /// The value chunks it moved out of the view, which a rich text's fold reads once each.
+    valued: FxHashSet<Inc>,
 }
 
 impl Over<'_> {
@@ -196,11 +198,13 @@ impl Chunks for Over<'_> {
     }
 
     fn values(&mut self, number: Inc) -> Result<Values, sequence::Error> {
+        if let Some(values) = self.view.values.remove(&number) {
+            self.valued.insert(number);
+            return Ok(values);
+        }
         Ok(self
-            .view
-            .values
-            .get(&number)
-            .or_else(|| self.ground.and_then(|ground| ground.values.get(&number)))
+            .ground
+            .and_then(|ground| ground.values.get(&number))
             .or_else(|| self.head.values.get(&number))
             .cloned()
             .unwrap_or_else(|| Values::new(number)))
@@ -221,6 +225,11 @@ impl Chunks for Over<'_> {
             Unchanged::Slots(slots) => {
                 if self.moved.remove(&Read::Slots(slots.number)) {
                     self.view.slots.insert(slots.number, slots);
+                }
+            }
+            Unchanged::Values(values) => {
+                if self.valued.remove(&values.number) {
+                    self.view.values.insert(values.number, values);
                 }
             }
         }

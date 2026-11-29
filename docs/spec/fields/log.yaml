@@ -482,9 +482,11 @@ Moved:
 
 Valued:
   rule: >-
-    A rich text holds each mark's value once a field, not once a chunk: a mark op's value is given
-    an id as a fold folds it, past every id the field gave, and entered in the field's last value
-    chunk, and a chunk's mark section names the id and its mark key, never the value, so a chunk's
+    A rich text holds each mark's value once a field, not once a chunk: a mark op's value takes the
+    id of the first stretch of its key that the chars it paints touch or cover, by piece and then
+    start, whose value spells the same, so chars typed inside a mark name its value once; else it is
+    given an id as a fold folds it, past every id the field gave, and entered in the field's last
+    value chunk. A chunk's mark section names the id and its mark key, never the value, so a chunk's
     bytes are its chars' and keys' and its cut the bound's whatever its marks' values hold. A value
     chunk holds its entries in id order, each its id, the number of stored chunks that name it and
     the value; the control holds the value chunks beside the rich text's router, each by the least
@@ -495,11 +497,12 @@ Valued:
     an op gave that no chunk it wrote names, is dropped in that finish, costing the chunks that
     stopped naming it, and a value chunk left empty leaves the directory and the store, but the
     last. A value chunk past the chunk bound splits in halves by id, and a value past half a
-    document stands alone in its chunk, which Parted cuts. Held values cost the distinct values the
-    live marks name, at most the row's bytes, and a field costs its chars and the distinct values'
-    bytes. A device's view enters its own records' values past the head's in its copy of the last
-    value chunk and drops none, for only a fold into the head takes a value back; a jump that gives
-    the head new ids folds the view again from the head.
+    document stands alone in its chunk, which Parted cuts. Held values cost one value an id stored
+    chunks name, an id standing for chars one paint or the typing inside it marked, and a field
+    costs its chars and those values' bytes. A device's view enters its own records' values past
+    the head's in its copy of the last value chunk, moved into a fold as every document is, and
+    drops none, for only a fold into the head takes a value back; a jump that gives the head new
+    ids or moves its last value chunk folds the view again from the head.
   from: [Parted, principles.Cost, principles.OnePath, fields/conflicts.Marks]
 
 Containers:

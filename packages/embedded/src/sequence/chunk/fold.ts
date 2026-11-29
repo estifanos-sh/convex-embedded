@@ -495,6 +495,17 @@ export class Fold {
     return Valued.lookup([values], id);
   }
 
+  /** The id a mark op paints `value` under `key` by over `pieces`: that of the first stretch of
+   * the key a piece touches or covers whose value spells the same, by piece and then start, so
+   * chars typed inside a mark name its value once; else a new one ({@link Held}). */
+  #painted(key: string, value: Value, pieces: readonly Span[]): number {
+    const wanted = Values.encode(value);
+    for (const piece of pieces)
+      for (const id of this.chunk(incOf(piece.run)).touching(this.router, piece, key))
+        if (Values.bytes(Values.encode(this.named(id)), wanted) === 0) return id;
+    return this.#give(value);
+  }
+
   /** An id for `value`, a mark op's, entered in the last value chunk with no chunk naming it
    * yet ({@link Held}). */
   #give(value: Value): number {
@@ -688,10 +699,10 @@ export class Fold {
       case "mark": {
         if (this.content !== "marks")
           throw new EmbeddedInvariantError("sequence: a mark on a container that holds no marks");
-        const id = op.value === undefined ? undefined : this.#give(op.value);
-        for (const span of op.spans)
-          for (const piece of this.current(span, names))
-            this.#walked += this.chunk(incOf(piece.run)).paint(this.router, piece, op.key, id);
+        const pieces = op.spans.flatMap((span) => this.current(span, names));
+        const id = op.value === undefined ? undefined : this.#painted(op.key, op.value, pieces);
+        for (const piece of pieces)
+          this.#walked += this.chunk(incOf(piece.run)).paint(this.router, piece, op.key, id);
         return;
       }
       case "ahead": {

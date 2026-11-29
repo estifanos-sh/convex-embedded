@@ -344,6 +344,9 @@ impl Fold<'_> {
         for (_, slots) in self.slots.drain().chain(self.seen_slots.drain()) {
             self.reader.unchanged(Unchanged::Slots(slots));
         }
+        for (_, values) in self.seen_values.drain() {
+            self.reader.unchanged(Unchanged::Values(values));
+        }
         let translated = self.translated.len();
         self.held.clear();
         self.translated.clear();

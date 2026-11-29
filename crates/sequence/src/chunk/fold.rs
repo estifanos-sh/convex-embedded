@@ -246,6 +246,7 @@ pub enum Unchanged {
     Chunk(Chunk),
     Ids(Ids),
     Slots(Slots),
+    Values(Values),
 }
 
 /// What a fold reads a container's chunks through, and a list's index chunks. A reader may move

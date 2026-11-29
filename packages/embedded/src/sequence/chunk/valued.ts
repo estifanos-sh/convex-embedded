@@ -86,41 +86,54 @@ export class Valued {
       if (entry?.id !== id) return unvalued();
       const refs = entry.refs + count;
       if (refs < 0) return unvalued();
-      if (refs === 0) values.entries.splice(at, 1);
-      else entry.refs = refs;
+      entry.refs = refs;
     }
+    for (const values of held.values())
+      values.entries = values.entries.filter((entry) => entry.refs > 0);
     const written: Values[] = [];
     const dropped: Inc[] = [];
+    if (held.size === 0) return { written, dropped };
+    let count = this.shelves.length;
+    const placed = new Map<Inc, Shelf[]>();
     for (const [number, values] of [...held].sort((a, b) => a[0] - b[0])) {
-      const rank = this.shelves.findIndex((shelf) => shelf.number === number);
-      const shelf = this.shelves[rank] ?? unvalued();
-      if (values.entries.length === 0 && this.shelves.length > 1) {
-        this.shelves.splice(rank, 1);
+      if (values.entries.length === 0 && count > 1) {
+        count -= 1;
+        placed.set(number, []);
         dropped.push(number);
         continue;
       }
-      const made = [values];
-      for (let at = 0; at < made.length;) {
-        const each = made[at] ?? unvalued();
+      const pending = [values];
+      const made: Values[] = [];
+      for (let each = pending.pop(); each !== undefined; each = pending.pop()) {
         if (each.entries.length < 2 || each.encode().length <= bound.bytes) {
-          at += 1;
+          made.push(each);
           continue;
         }
         const half = each.entries.splice(each.entries.length >> 1);
         next.inc += 1;
-        made.splice(at + 1, 0, new Values(next.inc, half));
+        pending.push(new Values(next.inc, half), each);
       }
-      this.shelves.splice(
-        rank,
-        1,
-        ...made.map((each, part) => ({
-          number: each.number,
-          first: part === 0 ? shelf.first : (each.entries[0]?.id ?? 0),
-          version,
-        })),
+      count += made.length - 1;
+      placed.set(
+        number,
+        made.map((each) => ({ number: each.number, first: each.entries[0]?.id ?? 0, version })),
       );
       written.push(...made);
     }
+    const shelves: Shelf[] = [];
+    for (const shelf of this.shelves) {
+      const parts = placed.get(shelf.number);
+      if (parts === undefined) {
+        shelves.push(shelf);
+        continue;
+      }
+      placed.delete(shelf.number);
+      const [part, ...rest] = parts;
+      if (part !== undefined) shelves.push({ ...part, first: shelf.first }, ...rest);
+    }
+    this.shelves.length = 0;
+    for (const shelf of shelves) this.shelves.push(shelf);
+    if (placed.size > 0) return unvalued();
     return { written, dropped };
   }
 
