@@ -129,8 +129,8 @@ fold every sequence of `lean/fixtures` and of a trace the oracle draws (`oracle 
 100`, its `nested` sequences first) the ports cover, line for line; each port's `plain` control,
 every record unframed, must part from the oracle on some line (docs/spec/fields/conflicts.yaml,
 Framed; `bench/runner/oracle.ts`).
-`run.ts --race trace --domain <register|staging|held|outbox> [--seed s] [--n n]` is one domain's trace race:
-the oracle draws the trace `s` names (default 1) at `n` (default 1000 for held and outbox, whose cost gates
+`run.ts --race trace --domain <register|staging|held|outcome|pages> [--seed s] [--n n]` is one domain's trace race:
+the oracle draws the trace `s` names (default 1) at `n` (default 1000 for held, whose cost gates
 need steady state, else 100) and at `10n`, each port of the
 domain prints its lines for both, and the race prints the first line each port parts at (with the
 trace's op that produced it) and one gate line per port and size, the parity's (no line parts) and
@@ -159,22 +159,8 @@ diverged views, index entries apart and whole refolds at none
 (docs/spec/principles.yaml, Cost). `chunk held session` keeps the plain rows at eight members, the
 trace drawing four: their counts at N and 10N, the reopen, the work-left and the refold checks;
 what a view shows is the trace's.
-The outbox domain (`lean/Oracle/Outbox.lean` over `lean/Embedded/Outbox.lean`, the survival
-function alone: `cut_sound`, `cut_synced`, `rot_kept`, `rot_sound` and `full_withdrawn` prove the
-calls a reopen finds a duplicate-free subsequence of the calls appended, holding every call
-acknowledged durable and unanswered, no unsynced one partially, a rotted frame's alone lost and a
-withdrawn append never held) draws a store's life up to its `n`th call: calls, answers to live
-ones, fences and reopens, power cuts keeping some frames past the last durable point (the next one
-torn now and then), rot of the last frame but one, and a full disk until space returns; its line
-per op is a call's or an answer's `ok` or `refused`, and after each reopen the calls the queue
-holds in commit order and whether the open emptied the store (docs/spec/storage/outbox.md, Cut,
-Tail, Rot, Withdrawn, Kept, Restored, Invariant). Its port, `bench-store trace`
-(`bench/store/src/trace.rs`), replays the trace on the real store on disk, each cut writing
-back the files as they stood at its point, rot flipping a byte of the frame in the current file of
-calls, a full disk refusing every write (`lsm::counted::Counts::fill`); its `plain` control skips
-the replay of the calls an emptied open carried, and parts first at a rot. Each line carries its
-`cost`, the bytes and operations of the store's files and the engine's read counters, gated per
-call appended and per reopen at `10n` within 1.5 times their count at `n`.
+The outbox, peer and admit models (`lean/Embedded/Outbox.lean`, `Peer.lean`, `Admit.lean`) keep their
+theorems and proofs and have no trace race: each is one engine, held by `--race oracle`.
 `run.ts --race nearby` is the `nearby` product check: two Node devices on the addon, each with a
 store of its own (laid out by `bench-peer book lay`) and an endpoint that advertises itself by DNS-SD and
 browses the local network, each told the other's key as its core's wanted set, whose `browse`

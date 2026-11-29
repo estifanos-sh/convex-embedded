@@ -340,7 +340,6 @@ dependencies = [
  "iroh-relay",
  "kernel",
  "rustls",
- "serde_json",
  "storage",
  "tokio",
  "value",

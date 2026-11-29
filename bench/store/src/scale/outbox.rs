@@ -160,7 +160,7 @@ fn full(n: usize) -> Result<bool, String> {
     Ok(pass)
 }
 
-/// Whether its calls stay live is the outbox trace's (`--race trace --domain outbox`: an answer
+/// Whether its calls stay live is this gate's (an answer
 /// refused on a disk refusing every write leaves its call in the next open's queue).
 fn withdrawn(n: usize) -> Result<bool, String> {
     let small = storage::withdrawn(n).map_err(|error| error.to_string())?;

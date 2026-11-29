@@ -39,7 +39,9 @@ A lane runs no release, wasm, native or mobile build, Gradle, xcodebuild, simula
 `vp run checks`: the landing gate (`land.sh`) runs the checks, and the end audit's runs happen once
 from the integration workspace over everything landed. A lane runs only the exact rows its task
 names, each once before and once after, and at most its own domain's
-`--race trace --domain <d>`; a red row is reported, not chased (owner, 2026-11-26: "make sure
+`--race trace --domain <d>`; red first and green after is the oracle's seeds
+(`--race oracle`), and a live run on cloud previews is the release audit's alone (owner,
+2026-11-29); a red row is reported, not chased (owner, 2026-11-26: "make sure
 those agents are just editing code and not looping on ci and tests"). The one exception is a measurement a design
 decision or a speed, memory or size claim depends on (`spike-method`): it runs once, through the
 machine-wide lock so it is quiet and never contends (`lockf /tmp/heavy.lock <command>`), and a

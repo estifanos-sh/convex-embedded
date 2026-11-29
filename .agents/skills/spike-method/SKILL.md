@@ -1,6 +1,6 @@
 ---
 name: spike-method
-description: How Convex Embedded measures and decides -- spikes and probes over debate, in-process interleaved A/B runs, counted work (allocations, documents read, store work units, bytes) over wall time on a loaded machine, no predictions and no warnings imported from other projects, a proven pattern that measures slow needs a named mechanism or the verdict is inconclusive, Codex reviews the result, and spike code on the measured path must be production-shaped, a rule's semantics modelled in Lean first (never a Python prototype) -- plus the design decisions already closed (no wasm engine inside Convex, no test or simulation suites, no SQLite, no compatibility shims, no per-host or threshold-switched second path, no design input from other local-first databases). Use before benchmarking, profiling, comparing two implementations, claiming a speed, size or memory win, answering "should we use X", or reopening an architecture question.
+description: How Convex Embedded measures and decides -- spikes and probes over debate, in-process interleaved A/B runs, counted work (allocations, documents read, store work units, bytes) over wall time on a loaded machine, no predictions and no warnings imported from other projects, a proven pattern that measures slow needs a named mechanism or the verdict is inconclusive, Codex reviews the result, and spike code on the measured path must be production-shaped, a rule's semantics modelled in Lean first (never a Python prototype) -- plus the design decisions already closed (no wasm engine inside Convex, no example suites (one seeded whole-system oracle), no SQLite, no compatibility shims, no per-host or threshold-switched second path, no design input from other local-first databases). Use before benchmarking, profiling, comparing two implementations, claiming a speed, size or memory win, answering "should we use X", or reopening an architecture question.
 ---
 
 # Spike method
@@ -93,11 +93,12 @@ Do not reopen these without new evidence of the kind above and the owner's word.
   engine there pays its instantiation per call. The deployment runs the TypeScript port
   (`packages/embedded/src/sequence`); the device runs Rust. Two ports, held to one output by
   `--race merge`.
-- **No test or simulation suites** (owner's decision, 2026-10-09). Quality comes from reading the
-  paths (audits, sweeps), cross-model review, the static gates, and the bench's product checks and
-  parity races. Do not add a test runner, a simulation harness, fixtures or snapshot files. The one
-  exception is the Lean model's oracle fixtures under `lean/fixtures/` (owner, 2026-11-25: the
-  Cedar model, a Lean executable spec as the parity oracle).
+- **One oracle, no example suites** (owner, 2026-11-29). Quality comes from reading the paths
+  (audits, sweeps), cross-model review, the static gates, the bench's product checks, the
+  two-engine parity races and the seeded whole-system oracle (`--race oracle`). Do not add a test
+  runner, example tests, fixtures or snapshot files; a new failure class goes into the oracle. The
+  one exception is the Lean model's oracle fixtures under `lean/fixtures/` (owner, 2026-11-25).
+  Single-engine models keep their Lean theorems and have no trace parity.
 - **No SQLite.** The store is our LSM engine (`crates/lsm`) under typed keyspaces on every host;
   the SQLite and Turso store paths were deleted.
 - **No compatibility shims.** Nothing ships for compatibility before release: a protocol or layout

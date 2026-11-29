@@ -15,7 +15,6 @@ iroh = { workspace = true }
 iroh-relay = { workspace = true }
 kernel = { workspace = true }
 rustls = { workspace = true }
-serde_json = { workspace = true }
 storage = { workspace = true }
 tokio = { workspace = true }
 value = { workspace = true }

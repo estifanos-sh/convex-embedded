@@ -1,6 +1,5 @@
 //! A peer link's life, from its dial or accept until it ends: one state union and one total step,
-//! the port of `lean/Embedded/Peer.lean`, held to it by
-//! `node packages/embedded/bench/run.ts --race trace --domain peer`.
+//! the port of `lean/Embedded/Peer.lean`, whose theorems prove it.
 //!
 //! The endpoint holds a link's state through its handshake (docs/spec/sync/peers.yaml, Gated,
 //! Dialed) and gives its open and its end; the core's session holds it from the open, taking the

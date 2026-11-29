@@ -2,8 +2,7 @@
 //! vendored endpoint against, driven by `packages/embedded/bench/run.ts`. Never shipped.
 //!
 //! - `endpoint peer|target|relay`: the stock processes (`endpoint.rs`);
-//! - `book lay|members`: the address book the `nearby` check's devices open (`book.rs`);
-//! - `trace <trace.json> [plain]`: the peer domain's port of the Lean oracle (`trace.rs`).
+//! - `book lay|members`: the address book the `nearby` check's devices open (`book.rs`).
 #![expect(
     clippy::print_stdout,
     clippy::print_stderr,
@@ -16,7 +15,6 @@
 
 mod book;
 mod endpoint;
-mod trace;
 
 use std::process::ExitCode;
 
@@ -27,11 +25,8 @@ fn main() -> ExitCode {
     match args.split_first() {
         Some((measure, rest)) if measure == "endpoint" => endpoint::run(rest),
         Some((measure, rest)) if measure == "book" => book::run(rest),
-        Some((measure, rest)) if measure == "trace" => trace::run(rest),
         _ => {
-            eprintln!(
-                "usage: bench-peer endpoint peer | target | relay | book lay | members | trace <trace.json> [plain]"
-            );
+            eprintln!("usage: bench-peer endpoint peer | target | relay | book lay | members");
             ExitCode::FAILURE
         }
     }

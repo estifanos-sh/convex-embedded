@@ -6,16 +6,12 @@
  * port's `plain` control (every record unframed, so no rank is compared) must part from the oracle
  * on some line, or the comparison would hold for a port that ranks nothing; the held domain's
  * (no own record waits) likewise, and its first parted line must be a landing, the only op a push
- * to the deployment is, or it would hold for a port that never waits; the outbox domain's (no
- * carried call replayed) at a rot, the one fault whose reopen empties the store; the outcome
+ * to the deployment is, or it would hold for a port that never waits; the outcome
  * domain's (every run applied) at a run, the one op that decides what a record settles as; the
  * pages domain's (every fetched answer taken up) at a take, the one op that decides whether a
- * page holds its answer; the peer domain's (every opened link a member's) at an admission, the one
- * op that decides whether a session takes a link; the admit domain's (every held field taken) at
- * a field's check, the one op that decides whether a held record is refused. A port that
- * stops on an error parts at every line it did not print. A held port's landing line, and every
- * outbox line, also carries its `cost`, counters the oracle has no model of: the comparison drops
- * it and sums it by field (the outbox's under its domain). A red also carries the trace
+ * page holds its answer. A port that stops on an error parts at every line it did not print. A
+ * held port's landing line also carries its `cost`, counters the oracle has no model of: the
+ * comparison drops it and sums it by field. A red also carries the trace
  * shrunk: cut at the first parted op, then delta debugging by halving chunks over the remaining
  * ops, a candidate kept only when the oracle accepts it and the port still parts, written beside
  * the trace as `.min.json`.
@@ -27,36 +23,22 @@ import { join } from "node:path";
 import { type Json, record, records } from "./json.ts";
 import type { Workspace } from "./workspace.ts";
 
-export type Domain =
-  | "register"
-  | "staging"
-  | "held"
-  | "outbox"
-  | "outcome"
-  | "pages"
-  | "peer"
-  | "admit";
+export type Domain = "register" | "staging" | "held" | "outcome" | "pages";
 
 export const decodeDomain = (input: string | undefined): Domain | undefined =>
   input === "register" ||
   input === "staging" ||
   input === "held" ||
-  input === "outbox" ||
   input === "outcome" ||
-  input === "pages" ||
-  input === "peer" ||
-  input === "admit"
+  input === "pages"
     ? input
     : undefined;
 
 /** The op a domain's plain control must first part at, and its name in a red. */
 const PLAIN: Partial<Record<Domain, readonly [op: string, name: string]>> = {
   held: ["land", "landing"],
-  outbox: ["rot", "rot"],
   outcome: ["ran", "run"],
   pages: ["take", "take-up"],
-  peer: ["admit", "admission"],
-  admit: ["field", "check"],
 };
 
 /** A program printing a domain's lines for the trace path after `args`, then `plain` for its

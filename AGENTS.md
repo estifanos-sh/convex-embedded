@@ -29,11 +29,11 @@ Claude Code under `.claude/skills`); load the ones your task touches:
 1. Read the code your task names and the spec rule it cites. Write the change.
 2. Compile once, at the end: `cargo fmt`, `vp fmt`, `cargo clippy -p <touched crate>
    --all-features`, `vp check`. A failing build is fixed and built once more.
-3. Run only the exact rows your task names, each once before and once after, and at most your own
-   domain's `node packages/embedded/bench/run.ts --race trace --domain <d>`. A red row is reported,
-   not chased.
+3. Red first, green after: the oracle's seeds (`node packages/embedded/bench/run.ts --race oracle`).
+   Beyond that, run only the exact rows your task names, each once before and once after, and at
+   most your own domain's `--race trace --domain <d>`. A red row is reported, not chased.
 4. Never run another race, a parity or fold sweep, `vp run checks`, `node tools/generate.ts`, a
-   platform build, a simulator or a deploy: the landing gate runs the checks and generate, and the
+   platform build, a simulator, a live run on cloud previews (the release audit's alone) or a deploy: the landing gate runs the checks and generate, and the
    integrator runs the scale gates and audits once on main (`lanes-and-landing`).
 5. Report what changed, what ran and its numbers, and what was not measured.
 
@@ -101,7 +101,8 @@ existing one fits, a paid service or credential, or shared infrastructure goes t
 7. **Cost is what is touched.** Every path costs what it reads, writes or returns times a
    logarithmic factor; a quadratic is a bug. A value keeps one representation inside the system.
 8. **Typed and measured.** Every visible failure is a typed lexicon code. Problems are found by
-   reading the paths and by cross-model review; there are no test suites. Size is reported, never
+   reading the paths, by cross-model review and by one seeded whole-system oracle
+   (`node packages/embedded/bench/run.ts --race oracle`); no example suites. Size is reported, never
    gated.
 9. **Nothing ships for compatibility before release.** A protocol or layout change rotates its
    contract and deletes the old path; no aliases or translation paths. The two exceptions are the

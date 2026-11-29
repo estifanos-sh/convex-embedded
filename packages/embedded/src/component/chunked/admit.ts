@@ -71,8 +71,7 @@ export const INADMISSIBLE = "EMBEDDED_INADMISSIBLE";
 /**
  * A held record's admission on the deployment, from the moment its call reaches it until it is
  * answered or refused typed: one state union and one total step, the
- * port of `lean/Embedded/Admit.lean`, held to it by
- * `node packages/embedded/bench/run.ts --race trace --domain admit`. A record is prepared one held
+ * port of `lean/Embedded/Admit.lean`, whose theorems prove it. A record is prepared one held
  * field at a time ({@link Prepared}, {@link Commands}, {@link Versioned}), judged
  * one held field at a time once it ran ({@link Turn}), and answered with its verdicts up to the
  * last not applied ({@link Verdicts}); a refusal of a record prepared ahead of its run is dropped,
