@@ -8,6 +8,8 @@ import { mutation, query } from "./server";
 import type { Members } from "../../../../docs/spec/sync/peers.yaml";
 import type { Retired } from "../../../../docs/spec/mutations/admission.yaml";
 
+export const experimental_reuseContext = true;
+
 /**
  * {@link Members}: the row of the device key `key`, which the caller proved it holds under its live
  * token as `principal`; one row a device, so the replica's row under an earlier key goes, and a

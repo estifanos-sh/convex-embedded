@@ -6,6 +6,8 @@ import { internalMutation, mutation, query } from "./server";
 import type { Rotated } from "../../../../docs/spec/sync/drift.yaml";
 import type { Sealed } from "../../../../docs/spec/sync/pages.yaml";
 
+export const experimental_reuseContext = true;
+
 /**
  * Where the component's state stands against this build's wire contract (`Stamp`), `stalled` for
  * a reset whose slice ended without scheduling the next, and `unsealed` for current state with no

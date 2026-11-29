@@ -6,6 +6,8 @@ import { Writer } from "../sequence/id";
 import { query } from "./server";
 import type { Resend } from "../../../../docs/spec/mutations/admission.yaml";
 
+export const experimental_reuseContext = true;
+
 /** {@link Resend} */
 export const through = query({
   get args() {

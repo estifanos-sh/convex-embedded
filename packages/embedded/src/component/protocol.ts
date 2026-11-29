@@ -6,6 +6,8 @@ import { Uploads, bindRequestValidator, reserveRequestValidator } from "./upload
 import { mutation, query } from "./server";
 import { Stamp } from "./stamp";
 
+export const experimental_reuseContext = true;
+
 /** Reserve a replica's upload of one file: the file already bound to it, or `null` to upload. */
 export const reserve = mutation({
   get args() {

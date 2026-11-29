@@ -32,6 +32,8 @@ import type { Holding, Isolated } from "../../../../docs/spec/fields/log.yaml";
 import type { Front } from "../../../../docs/spec/fields/conflicts.yaml";
 import type { Indexed, Moved, Released } from "../../../../docs/spec/sync/peers.yaml";
 
+export const experimental_reuseContext = true;
+
 const rowValidator = () =>
   v.object({
     field: v.string(),

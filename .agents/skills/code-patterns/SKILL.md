@@ -148,8 +148,9 @@ outcome, and every wait ends on its event.
 
 Lifecycle is `open` and `close`; a class holding a resource implements `Symbol.asyncDispose`
 (`packages/embedded/src/client/client.ts`). No module-level state, no side table (`WeakMap` from a
-value to its data): what belongs to a value is a field on it. A component function module does not
-export `experimental_reuseContext` (`docs/engineering/shape.yaml`, State).
+value to its data): what belongs to a value is a field on it. A module Convex registers functions from
+exports `experimental_reuseContext = true`, so it holds no request-dependent value
+(`docs/engineering/shape.yaml`, State).
 
 ## 8. Types are the boundary
 

@@ -1,0 +1,9 @@
+id: reuse-context-exact
+valid:
+  - "export const experimental_reuseContext = true;"
+  - "export const other = true;"
+invalid:
+  - "export const experimental_reuseContext = false;"
+  - "export const experimental_reuseContext = Boolean(flag);"
+  - "export { experimental_reuseContext } from './other';"
+  - "export let experimental_reuseContext = true;"

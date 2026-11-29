@@ -4,6 +4,8 @@ import { Writer } from "../sequence/id";
 import { internalMutation } from "./server";
 import type { Retired } from "../../../../docs/spec/mutations/admission.yaml";
 
+export const experimental_reuseContext = true;
+
 /**
  * {@link Retired}: the operator's retire of one replica, one fact: a `retired` row of its writer
  * and of each key its directory rows named, which replace them, so neither the replica nor that key

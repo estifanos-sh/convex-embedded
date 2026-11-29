@@ -8,6 +8,8 @@ import { Stamp } from "./stamp";
 import { internalMutation } from "./server";
 import type { Retired } from "../../../../docs/spec/mutations/admission.yaml";
 
+export const experimental_reuseContext = true;
+
 /** One step of the pass `marker` holds (`Pass`). */
 export const pass = internalMutation({
   get args() {

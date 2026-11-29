@@ -12,6 +12,8 @@ import { Reaper } from "./reaper";
 import { internalMutation, mutation, query } from "./server";
 import type { Appended, Retained } from "../../../../docs/spec/sync/keys.yaml";
 
+export const experimental_reuseContext = true;
+
 /** {@link Appended} */
 export const append = mutation({
   get args() {

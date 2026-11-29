@@ -6,6 +6,8 @@ import { query } from "./server";
 import type { Sealed } from "../../../../docs/spec/sync/pages.yaml";
 import type { Hosted, Refused } from "../../../../docs/spec/sync/reset.md";
 
+export const experimental_reuseContext = true;
+
 const keysValidator = () => v.object({ mac: v.bytes(), key: v.bytes(), caps: v.bytes() });
 
 /** {@link Sealed}: the keys a hosted run seals its cursors under; it reads no stamp ({@link Hosted}). */

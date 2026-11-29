@@ -1,6 +1,8 @@
 import { at, revisionFunctions as functions } from "./definitions";
 import { mutation, query } from "./server";
 
+export const experimental_reuseContext = true;
+
 export { at };
 
 export const create = mutation(functions.create);

@@ -1,0 +1,18 @@
+id: reuse-context-exact
+language: typescript
+severity: error
+message: A module exports `experimental_reuseContext` only as `export const experimental_reuseContext = true;`.
+note: |
+  docs/engineering/shape.yaml, State: Convex keeps a registering module's evaluated context across
+  calls, so the export is the constant `true` and never a value computed or a re-export.
+files:
+  - packages/embedded/src/**/*.ts
+ignores:
+  - packages/embedded/src/**/_generated/**
+rule:
+  kind: export_statement
+  has:
+    stopBy: end
+    regex: experimental_reuseContext
+  not:
+    regex: ^export const experimental_reuseContext = true;$
