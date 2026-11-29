@@ -273,15 +273,24 @@ export class Lists {
     mark: Doc<"fieldSeeded"> | undefined,
   ): AsyncGenerator<Doc<"fieldLists">> {
     const ts = mark?.ts ?? 0n;
-    if (mark !== undefined)
-      yield* db
-        .query("fieldLists")
-        .withIndex("by_cursor", (q) =>
-          q.eq("field", field).eq("slot", slot).eq("ts", ts).gt("seq", mark.seq),
-        );
-    yield* db
+    const same =
+      mark === undefined
+        ? undefined
+        : db
+            .query("fieldLists")
+            .withIndex("by_cursor", (q) =>
+              q.eq("field", field).eq("slot", slot).eq("ts", ts).gt("seq", mark.seq),
+            )
+            [Symbol.asyncIterator]();
+    const later = db
       .query("fieldLists")
-      .withIndex("by_cursor", (q) => q.eq("field", field).eq("slot", slot).gt("ts", ts));
+      .withIndex("by_cursor", (q) => q.eq("field", field).eq("slot", slot).gt("ts", ts))
+      [Symbol.asyncIterator]();
+    // Both ranges' first reads are issued together so Convex fetches them in one batch.
+    const [held, opened] = await Promise.all([same?.next(), later.next()]);
+    if (same !== undefined && held !== undefined)
+      for (let next = held; next.done !== true; next = await same.next()) yield next.value;
+    for (let next = opened; next.done !== true; next = await later.next()) yield next.value;
   }
 
   /** {@link Listed}: a row the seed cannot fold refuses it, and nothing is spent in its place. */

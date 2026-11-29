@@ -2,11 +2,12 @@ import type { Doc, QueryCtx } from "../server";
 import type { Listed } from "../../../../../docs/spec/fields/log.yaml";
 
 /**
- * A slot's marks, newest first ({@link Listed}), each read once by a seek past the one after it,
- * however many of a push's folds walk them: they write no mark, so what it read stands.
+ * A slot's marks, newest first ({@link Listed}), read once as one descending stream however many
+ * of a push's folds walk them: they write no mark, so what it read stands.
  */
 export class Marks {
   readonly #read: Promise<Doc<"fieldSeeded"> | null>[] = [];
+  #stream: AsyncIterator<Doc<"fieldSeeded">> | undefined;
 
   constructor(
     private readonly db: QueryCtx["db"],
@@ -27,37 +28,20 @@ export class Marks {
     if (held !== undefined) return held;
     const read =
       at === 0
-        ? this.#slot().order("desc").first()
-        : this.#at(at - 1).then(async (later) =>
-            later === null ? null : await this.#before(later),
-          );
+        ? this.#next()
+        : this.#at(at - 1).then(async (later) => (later === null ? null : await this.#next()));
     this.#read[at] = read;
     return read;
   }
 
-  async #before({ ts, seq }: Doc<"fieldSeeded">): Promise<Doc<"fieldSeeded"> | null> {
+  async #next(): Promise<Doc<"fieldSeeded"> | null> {
     const { db, field, slot } = this;
-    const same = await db
+    this.#stream ??= db
       .query("fieldSeeded")
-      .withIndex("by_slot", (q) =>
-        q.eq("field", field).eq("slot", slot).eq("ts", ts).lt("seq", seq),
-      )
+      .withIndex("by_slot", (q) => q.eq("field", field).eq("slot", slot))
       .order("desc")
-      .first();
-    return (
-      same ??
-      (await db
-        .query("fieldSeeded")
-        .withIndex("by_slot", (q) => q.eq("field", field).eq("slot", slot).lt("ts", ts))
-        .order("desc")
-        .first())
-    );
-  }
-
-  #slot() {
-    const { db, field, slot } = this;
-    return db
-      .query("fieldSeeded")
-      .withIndex("by_slot", (q) => q.eq("field", field).eq("slot", slot));
+      [Symbol.asyncIterator]();
+    const next = await this.#stream.next();
+    return next.done === true ? null : next.value;
   }
 }
