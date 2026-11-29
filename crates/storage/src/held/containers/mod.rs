@@ -399,9 +399,12 @@ struct Undo {
 }
 
 impl Undo {
-    fn ops(&self) -> &[Op] {
-        self.ops
-            .get_or_init(|| undone(self.content, &self.was, &self.now, &self.touched))
+    fn ops(&self) -> Result<&[Op], StorageError> {
+        if let Some(ops) = self.ops.get() {
+            return Ok(ops);
+        }
+        let made = undone(self.content, &self.was, &self.now, &self.touched)?;
+        Ok(self.ops.get_or_init(|| made))
     }
 }
 

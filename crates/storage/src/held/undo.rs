@@ -15,10 +15,18 @@ use sequence::chunk::text::{Seg, Span, count};
 use value::Value;
 
 use super::containers::Docs;
+use super::view::lost;
+use crate::error::StorageError;
 
 /// The ops that take `now`, a container's head after a landing, back to `was`, what the landing
-/// replaced, over the chunks it wrote, `touched`.
-pub(super) fn undone(content: Content, was: &Docs, now: &Docs, touched: &[Inc]) -> Vec<Op> {
+/// replaced, over the chunks it wrote, `touched`. A mark stretch of `was` whose value `was` does
+/// not hold is a refusal, never an op that would unmark it.
+pub(super) fn undone(
+    content: Content,
+    was: &Docs,
+    now: &Docs,
+    touched: &[Inc],
+) -> Result<Vec<Op>, StorageError> {
     let mut olds: Vec<&Chunk> = was.chunks.values().collect();
     olds.sort_by_key(|chunk| chunk.inc);
     let mut news: Vec<&Chunk> = touched
@@ -28,8 +36,8 @@ pub(super) fn undone(content: Content, was: &Docs, now: &Docs, touched: &[Inc]) 
     news.sort_by_key(|chunk| chunk.inc);
     match content {
         Content::Text | Content::Marks => chars(content, &olds, &news, was),
-        Content::List | Content::Tree => items(content, was, now, &olds, &news),
-        Content::Keyed => Vec::new(),
+        Content::List | Content::Tree => Ok(items(content, was, now, &olds, &news)),
+        Content::Keyed => Ok(Vec::new()),
     }
 }
 
@@ -46,7 +54,12 @@ fn spans(chunk: &Chunk) -> Vec<Span> {
         .collect()
 }
 
-fn chars(content: Content, olds: &[&Chunk], news: &[&Chunk], was: &Docs) -> Vec<Op> {
+fn chars(
+    content: Content,
+    olds: &[&Chunk],
+    news: &[&Chunk],
+    was: &Docs,
+) -> Result<Vec<Op>, StorageError> {
     let mut ops = Vec::new();
     let (lo, ln) = (segs_forward(olds).count(), segs_forward(news).count());
     let (prefix, suffix) = if content == Content::Marks {
@@ -88,7 +101,7 @@ fn chars(content: Content, olds: &[&Chunk], news: &[&Chunk], was: &Docs) -> Vec<
         });
     }
     if content != Content::Marks {
-        return ops;
+        return Ok(ops);
     }
     let mut keys: Vec<&str> = olds
         .iter()
@@ -121,15 +134,16 @@ fn chars(content: Content, olds: &[&Chunk], news: &[&Chunk], was: &Docs) -> Vec<
                 .valued
                 .find(stretch.id)
                 .and_then(|number| was.values.get(&number))
-                .and_then(|values| values.get(stretch.id));
+                .and_then(|values| values.get(stretch.id))
+                .ok_or_else(|| lost("value of a mark stretch"))?;
             ops.push(Op::Mark {
                 key: stretch.key.clone(),
-                value: value.cloned(),
+                value: Some(value.clone()),
                 spans: chunk.text.spans(from, from + stretch.len as usize),
             });
         }
     }
-    ops
+    Ok(ops)
 }
 
 /// Where `docs`' index chunk of `id` places it, when `docs` holds that chunk.
