@@ -44,6 +44,8 @@
     "packages/embedded/bench/native/index.tsx",
     "packages/embedded/bench/walker.ts",
     "packages/embedded/bench/walker.config.ts",
+    "packages/embedded/bench/oracle/main.ts",
+    "packages/embedded/bench/oracle/oracle.config.ts",
     "packages/embedded/bench/nearby.ts",
     "packages/embedded/bench/nearby.config.ts",
     "packages/embedded/bench/relayed.config.ts",

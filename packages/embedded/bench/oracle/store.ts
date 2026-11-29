@@ -1,0 +1,289 @@
+/**
+ * The component's tables as a versioned store: every committed mutation is a version, a query
+ * reads any earlier version (Convex's `useStaleSnapshot`), and a mutation reads and writes the
+ * latest one through its own overlay, which a throw discards whole. Tables are copied on write, a
+ * version holding the tables it did not touch by reference, so a history of a few dozen commits
+ * over a few hundred documents stays a few milliseconds.
+ */
+import { EmbeddedInvariantError } from "../../src/lib/error";
+import schema from "../../src/component/schema";
+
+type Doc = Record<string, unknown> & { _id: string; _creationTime: number };
+type Tables = ReadonlyMap<string, ReadonlyMap<string, Doc>>;
+type Bound = {
+  readonly field: string;
+  readonly op: "eq" | "gt" | "gte" | "lt" | "lte";
+  readonly value: unknown;
+};
+
+const PENDING = Object.freeze({ commitTs: true });
+
+const rank = (value: unknown): number => {
+  if (value === undefined) return 0;
+  if (value === null) return 1;
+  if (value === PENDING) return 9;
+  if (typeof value === "bigint") return 2;
+  if (typeof value === "number") return 3;
+  if (typeof value === "boolean") return 4;
+  if (typeof value === "string") return 5;
+  if (value instanceof ArrayBuffer) return 6;
+  if (Array.isArray(value)) return 7;
+  return 8;
+};
+
+const order = (a: unknown, b: unknown): number => {
+  const [ra, rb] = [rank(a), rank(b)];
+  if (ra !== rb) return ra - rb;
+  if (typeof a === "bigint" && typeof b === "bigint") return a < b ? -1 : a > b ? 1 : 0;
+  if (typeof a === "number" && typeof b === "number") return a - b;
+  if (typeof a === "boolean" && typeof b === "boolean") return Number(a) - Number(b);
+  if (typeof a === "string" && typeof b === "string") return a < b ? -1 : a > b ? 1 : 0;
+  if (a instanceof ArrayBuffer && b instanceof ArrayBuffer) {
+    const [x, y] = [new Uint8Array(a), new Uint8Array(b)];
+    for (let at = 0; at < Math.min(x.length, y.length); at++)
+      if (x[at] !== y[at]) return (x[at] ?? 0) - (y[at] ?? 0);
+    return x.length - y.length;
+  }
+  return 0;
+};
+
+class Scan implements AsyncIterable<Doc> {
+  #index = "by_creation_time";
+  readonly #bounds: Bound[] = [];
+  #desc = false;
+
+  constructor(
+    private readonly txn: Txn,
+    private readonly table: string,
+  ) {}
+
+  withIndex(index: string, range?: (q: unknown) => unknown): this {
+    this.#index = index;
+    const bounds = this.#bounds;
+    const builder = {
+      eq: (field: string, value: unknown) => (bounds.push({ field, op: "eq", value }), builder),
+      gt: (field: string, value: unknown) => (bounds.push({ field, op: "gt", value }), builder),
+      gte: (field: string, value: unknown) => (bounds.push({ field, op: "gte", value }), builder),
+      lt: (field: string, value: unknown) => (bounds.push({ field, op: "lt", value }), builder),
+      lte: (field: string, value: unknown) => (bounds.push({ field, op: "lte", value }), builder),
+    };
+    range?.(builder);
+    return this;
+  }
+
+  order(direction: "asc" | "desc"): this {
+    this.#desc = direction === "desc";
+    return this;
+  }
+
+  async *[Symbol.asyncIterator](): AsyncGenerator<Doc> {
+    const fields = this.txn.versions.fields(this.table, this.#index);
+    const held = [...this.txn.table(this.table).values()].filter((doc) =>
+      this.#bounds.every(({ field, op, value }) => {
+        const at = order(doc[field], value);
+        return op === "eq"
+          ? at === 0
+          : op === "gt"
+            ? at > 0
+            : op === "gte"
+              ? at >= 0
+              : op === "lt"
+                ? at < 0
+                : at <= 0;
+      }),
+    );
+    held.sort((a, b) => {
+      for (const field of fields) {
+        const at = order(a[field], b[field]);
+        if (at !== 0) return this.#desc ? -at : at;
+      }
+      return 0;
+    });
+    for (const doc of held) yield { ...doc };
+  }
+
+  async first(): Promise<Doc | null> {
+    for await (const doc of this) return doc;
+    return null;
+  }
+
+  async unique(): Promise<Doc | null> {
+    return await this.first();
+  }
+
+  async collect(): Promise<Doc[]> {
+    const out: Doc[] = [];
+    for await (const doc of this) out.push(doc);
+    return out;
+  }
+
+  async take(n: number): Promise<Doc[]> {
+    const out: Doc[] = [];
+    for await (const doc of this) {
+      if (out.length >= n) break;
+      out.push(doc);
+    }
+    return out;
+  }
+}
+
+/** One transaction: reads at its version, writes into tables it copied from it. */
+class Txn {
+  readonly #copied = new Map<string, Map<string, Doc>>();
+  readonly written = new Set<Doc>();
+
+  constructor(
+    private readonly base: Tables,
+    readonly versions: Versions,
+    readonly writable: boolean,
+  ) {}
+
+  table(name: string): ReadonlyMap<string, Doc> {
+    return this.#copied.get(name) ?? this.base.get(name) ?? new Map<string, Doc>();
+  }
+
+  #mutable(name: string): Map<string, Doc> {
+    if (!this.writable) throw new EmbeddedInvariantError(`oracle store: a query wrote ${name}`);
+    const held = this.#copied.get(name);
+    if (held !== undefined) return held;
+    const copy = new Map(this.base.get(name) ?? []);
+    this.#copied.set(name, copy);
+    return copy;
+  }
+
+  get tables(): Tables {
+    const out = new Map(this.base);
+    for (const [name, table] of this.#copied) out.set(name, table);
+    return out;
+  }
+
+  readonly db = {
+    query: (table: string) => new Scan(this, table),
+    get: async (table: string, id?: string) => {
+      const name = id === undefined ? table.split(":")[0] : table;
+      const held = this.table(name ?? "").get(id ?? table);
+      return held === undefined ? null : { ...held };
+    },
+    normalizeId: (table: string, id: string) => (id.startsWith(`${table}:`) ? id : null),
+    insert: async (table: string, value: Record<string, unknown>) => {
+      const created = this.versions.create();
+      const _id = `${table}:${created}`;
+      const doc: Doc = { ...value, _id, _creationTime: created };
+      this.#mutable(table).set(_id, doc);
+      this.written.add(doc);
+      return _id;
+    },
+    patch: async (table: string, id: string, value: Record<string, unknown>) => {
+      const tableOf = this.#mutable(table);
+      const held = tableOf.get(id);
+      if (held === undefined) throw new EmbeddedInvariantError(`oracle store: no ${id}`);
+      const doc: Doc = { ...held };
+      for (const [key, next] of Object.entries(value))
+        if (next === undefined) Reflect.deleteProperty(doc, key);
+        else doc[key] = next;
+      tableOf.set(id, doc);
+      this.written.add(doc);
+    },
+    replace: async (table: string, id: string, value: Record<string, unknown>) => {
+      const tableOf = this.#mutable(table);
+      const held = tableOf.get(id);
+      if (held === undefined) throw new EmbeddedInvariantError(`oracle store: no ${id}`);
+      const doc: Doc = { ...value, _id: held._id, _creationTime: held._creationTime };
+      tableOf.set(id, doc);
+      this.written.add(doc);
+    },
+    delete: async (table: string, id: string) => {
+      this.#mutable(table).delete(id);
+    },
+    vars: { commitTs: PENDING },
+  };
+}
+
+export interface Ctx {
+  readonly db: Txn["db"];
+  readonly meta: unknown;
+  readonly runQuery: (reference: unknown, args: { writers: string[] }) => Promise<number[]>;
+}
+
+/** Every committed version of the component's tables, oldest first. */
+export class Versions {
+  readonly #versions: Tables[] = [new Map()];
+  readonly #indexed = new Map<string, string[]>();
+  #created = 0;
+
+  /** The fields `index` of `table` orders by, as the component's schema declares them. */
+  fields(table: string, index: string): string[] {
+    if (index === "by_creation_time") return ["_creationTime"];
+    const key = `${table}.${index}`;
+    const held = this.#indexed.get(key);
+    if (held !== undefined) return held;
+    const declared = Object.entries(schema.tables).find(([name]) => name === table)?.[1];
+    const found = declared?.[" indexes"]().find(({ indexDescriptor }) => indexDescriptor === index);
+    if (found === undefined) throw new EmbeddedInvariantError(`oracle store: no index ${key}`);
+    const fields = [...found.fields, "_creationTime"];
+    this.#indexed.set(key, fields);
+    return fields;
+  }
+
+  create(): number {
+    this.#created += 1;
+    return this.#created;
+  }
+
+  /** The newest version's index. */
+  get now(): number {
+    return this.#versions.length - 1;
+  }
+
+  static #ts(version: number): bigint {
+    return 1_000_000n + 1_000n * BigInt(version);
+  }
+
+  #ctx(txn: Txn, version: number): Ctx {
+    const snapshot = Versions.#ts(version);
+    const left = { used: 0, remaining: Number.MAX_SAFE_INTEGER };
+    return {
+      db: txn.db,
+      meta: {
+        getSnapshotTs: () => snapshot,
+        getTransactionMetrics: async () => ({
+          bytesRead: left,
+          bytesWritten: left,
+          databaseQueries: left,
+          documentsRead: left,
+          documentsWritten: left,
+          functionsScheduled: left,
+          scheduledFunctionArgsBytes: left,
+        }),
+      },
+      // The fold's one nested query, its writers' stale lows: none past 0, as `walker checkread`.
+      runQuery: async (_: unknown, args: { writers: string[] }) => args.writers.map(() => 0),
+    };
+  }
+
+  /** A query at `version` (a stale snapshot when older than {@link now}). */
+  async read<T>(version: number, body: (ctx: Ctx) => Promise<T>): Promise<T> {
+    const base = this.#versions[Math.max(0, Math.min(version, this.now))];
+    if (base === undefined) throw new EmbeddedInvariantError("oracle store: no version");
+    const txn = new Txn(base, this, false);
+    return await body(this.#ctx(txn, Math.min(version, this.now)));
+  }
+
+  /** A mutation at the newest version, committed as the next one unless it throws. */
+  async write<T>(body: (ctx: Ctx) => Promise<T>): Promise<T> {
+    const base = this.#versions[this.now];
+    if (base === undefined) throw new EmbeddedInvariantError("oracle store: no version");
+    const txn = new Txn(base, this, true);
+    const out = await body(this.#ctx(txn, this.now));
+    const ts = Versions.#ts(this.now + 1);
+    for (const doc of txn.written)
+      for (const [key, held] of Object.entries(doc)) if (held === PENDING) doc[key] = ts;
+    this.#versions.push(txn.tables);
+    return out;
+  }
+
+  /** The documents of `table` at the newest version. */
+  count(table: string): number {
+    return this.#versions[this.now]?.get(table)?.size ?? 0;
+  }
+}

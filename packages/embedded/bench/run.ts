@@ -32,7 +32,7 @@ import { Workspace, type Step } from "./runner/workspace.ts";
 
 const HELP = `node packages/embedded/bench/run.ts [options]   (lists are comma-separated)
 
-  --race merge|scale|fields|nearby|slot|lease|trace|product
+  --race merge|scale|fields|nearby|slot|lease|trace|oracle|product
                             the fold and chunk parity of the merge engine (default),
                             every scale gate (the quadratics audit's and the G-series cost
                             laws), one table, failing on any red,
@@ -49,13 +49,17 @@ const HELP = `node packages/embedded/bench/run.ts [options]   (lists are comma-s
                             a second process's open waits for the first's close (bench/lease),
                             or one domain's trace: the Lean oracle draws it, its ports print
                             their lines for it at --n and 10x, line for line against the oracle's,
+                            or the whole-field oracle: --n generated histories from --seed run
+                            on the chunked component, held to a plain-Convex model, each failure
+                            class shrunk and printed with its replay (bench/oracle),
                             or the product checks: the replication workloads against a private
                             local backend or a Convex cloud preview, in Node or Bun processes or
                             on browser devices
   --domain register|staging|held|outbox|outcome|pages|peer|admit
                             with --race trace: the domain (staging has no port yet)
   --n N                     with --race trace: the trace's size (default 1000 for held and
-                            outbox, 100 for the others)
+                            outbox, 100 for the others); with --race oracle the histories
+                            (default 300)
   --host browser|node|bun   with --race product or slot: browsers (default), or Node or Bun
                             processes on the addon
   --venue backend|cloud     with --race product: replicating with a private local backend
@@ -68,7 +72,8 @@ const HELP = `node packages/embedded/bench/run.ts [options]   (lists are comma-s
                             runs them), each deployed first; with --host browser our preview alone
   --scales N,...            the product checks' notes
   --operations N            reads and writes per workload (default 200)
-  --seed N                  with --race trace the trace's seed (default 1)
+  --seed N                  with --race trace the trace's seed, with --race oracle the first
+                            history's (default 1)
   --browsers B,...          chromium, webkit (default chromium,webkit)
   --workloads W,...         with --race product: the replication workloads and product checks
                             (converge, kinds, drain-text, ..., typists-N[-fields-F]), in the
@@ -1518,6 +1523,24 @@ const main = async (): Promise<void> => {
     await traceRace(out(`trace-${domain}`), domain, seed, n);
     return;
   }
+  if (values.race === "oracle") {
+    const [seed] = numbers(values.seed ?? "1") ?? [];
+    const [n] = numbers(values.n ?? "300") ?? [];
+    if (seed === undefined || n === undefined) throw new Error("--seed and --n are one count each");
+    await workspace.must(workspace.vp, ["build", "--config", "bench/oracle/oracle.config.ts"], {
+      cwd: workspace.package,
+    });
+    const oracle = join(workspace.package, "node_modules/.cache/oracle-build/oracle.mjs");
+    const code = await workspace.run(
+      "node",
+      ["--no-warnings", oracle, String(n), String(seed), "all"],
+      {
+        cwd: workspace.package,
+      },
+    );
+    if (code !== 0) process.exitCode = code;
+    return;
+  }
   if (values.race === "lease") {
     const addon = await nodeBuild();
     await workspace.must("node", [join(nodeRunners(), "lease.mjs")], {
@@ -1560,7 +1583,7 @@ const main = async (): Promise<void> => {
   }
   if (values.race !== "product")
     throw new Error(
-      `--race is merge, scale, trace, fields, nearby, slot, lease or product, not ${values.race}`,
+      `--race is merge, scale, trace, oracle, fields, nearby, slot, lease or product, not ${values.race}`,
     );
   if (values.host === "node" || values.host === "bun") {
     if (values.venue === "backend") {

@@ -1,0 +1,327 @@
+/**
+ * Each kind's values as the oracle writes and reads them: its seed, a write drawn over a view
+ * (the next value and the {@link Intent} it means), and the {@link Observed} tokens of a value
+ * read back. Text tokens are single UTF-16 units from U+4E00, list and tree tokens an item's `k`,
+ * map values `m<n>`, each minted once a history.
+ */
+import type { Value } from "convex/values";
+
+import type { Intent, Kind, Observed } from "./model";
+
+type Item = Record<string, Value>;
+
+const KEYS = ["a", "b", "c", "d"] as const;
+
+const items = (value: Value | undefined): Item[] =>
+  Array.isArray(value)
+    ? value.flatMap((item) =>
+        typeof item === "object" &&
+        item !== null &&
+        !Array.isArray(item) &&
+        !(item instanceof ArrayBuffer)
+          ? [Object.fromEntries(Object.entries(item))]
+          : [],
+      )
+    : [];
+
+const text = (value: Value | undefined): string => (typeof value === "string" ? value : "");
+
+export class Tokens {
+  #next = 0;
+
+  #mint(kind: Kind): string {
+    this.#next += 1;
+    return kind === "text"
+      ? String.fromCharCode(0x4e00 + this.#next)
+      : kind === "map"
+        ? `m${this.#next}`
+        : `t${this.#next}`;
+  }
+
+  /** The row's first value: `size` items, a tree's nodes four to a parent by their index. */
+  seed(kind: Kind, size: number): Value {
+    switch (kind) {
+      case "text":
+        return Array.from({ length: size }, () => this.#mint(kind)).join("");
+      case "list":
+        return Array.from({ length: size }, () => ({ k: this.#mint(kind), v: 0 }));
+      case "tree":
+        return Array.from({ length: size }, (_, at) => ({
+          k: this.#mint(kind),
+          v: 0,
+          ...(at === 0 ? {} : { parent: Math.floor((at - 1) / 4) }),
+        }));
+      case "map": {
+        const out: Item = {};
+        for (const key of KEYS.slice(0, Math.min(size, KEYS.length))) out[key] = this.#mint(kind);
+        return out;
+      }
+    }
+  }
+
+  /** A write over `view` at fractions `pick` (what) and `at` (where). */
+  write(kind: Kind, view: Value, pick: number, at: number): { next: Value; intent: Intent } {
+    switch (kind) {
+      case "text": {
+        const held = text(view);
+        const units = held.split("");
+        if (pick < 0.6 || units.length === 0) {
+          const index = Math.floor(at * (units.length + 1));
+          const tokens = Array.from({ length: 1 + (Math.floor(pick * 5) % 3) }, () =>
+            this.#mint(kind),
+          );
+          const next = [...units.slice(0, index), ...tokens, ...units.slice(index)].join("");
+          return {
+            next,
+            intent: {
+              op: "insert",
+              tokens,
+              after: units[index - 1] ?? null,
+              before: units[index] ?? null,
+            },
+          };
+        }
+        const index = Math.min(units.length - 1, Math.floor(at * units.length));
+        const token = units[index] ?? "";
+        return {
+          next: [...units.slice(0, index), ...units.slice(index + 1)].join(""),
+          intent: { op: "delete", token },
+        };
+      }
+      case "list": {
+        const held = items(view);
+        if (pick < 0.5 || held.length === 0) {
+          const index = Math.floor(at * (held.length + 1));
+          const token = this.#mint(kind);
+          const next = [...held.slice(0, index), { k: token, v: 0 }, ...held.slice(index)];
+          return {
+            next,
+            intent: {
+              op: "insert",
+              tokens: [token],
+              after: Tokens.#k(held[index - 1]),
+              before: Tokens.#k(held[index]),
+              v: 0,
+            },
+          };
+        }
+        const index = Math.min(held.length - 1, Math.floor(at * held.length));
+        const token = Tokens.#k(held[index]) ?? "";
+        if (pick < 0.75)
+          return {
+            next: [...held.slice(0, index), ...held.slice(index + 1)],
+            intent: { op: "delete", token },
+          };
+        const v = this.#next + 1;
+        this.#next += 1;
+        return {
+          next: held.map((item, i) => (i === index ? { ...item, v } : item)),
+          intent: { op: "set", token, v },
+        };
+      }
+      case "tree": {
+        const held = items(view);
+        const ids = new Map<string, string>();
+        for (const item of held) {
+          const [id, k] = [item._id, item.k];
+          if (typeof id === "string" && typeof k === "string") ids.set(id, k);
+        }
+        const parentOf = (item: Item): string | null =>
+          typeof item.parent === "string"
+            ? (ids.get(item.parent) ?? null)
+            : typeof item.parent === "number"
+              ? Tokens.#k(held[item.parent])
+              : null;
+        if (pick >= 0.8 && held.length > 0) {
+          const index = Math.min(held.length - 1, Math.floor(at * held.length));
+          const token = Tokens.#k(held[index]) ?? "";
+          const v = this.#next + 1;
+          this.#next += 1;
+          return {
+            next: held.map((item, i) => (i === index ? { ...item, v } : item)),
+            intent: { op: "set", token, v },
+          };
+        }
+        const under =
+          pick < 0.4 || held.length === 0 ? undefined : held[Math.floor(at * held.length)];
+        const parent = under === undefined ? null : Tokens.#k(under);
+        const id = under?._id;
+        const siblings = held.filter((item) => parentOf(item) === parent);
+        const token = this.#mint(kind);
+        const node: Item = {
+          k: token,
+          v: 0,
+          ...(typeof id === "string"
+            ? { parent: id }
+            : under === undefined
+              ? {}
+              : { parent: held.indexOf(under) }),
+        };
+        return {
+          next: [...held, node],
+          intent: {
+            op: "insert",
+            tokens: [token],
+            after: Tokens.#k(siblings[siblings.length - 1]),
+            before: null,
+            parent,
+            v: 0,
+          },
+        };
+      }
+      case "map": {
+        const held: Item = {};
+        if (
+          typeof view === "object" &&
+          view !== null &&
+          !Array.isArray(view) &&
+          !(view instanceof ArrayBuffer)
+        )
+          for (const [key, value] of Object.entries(view))
+            if (value !== undefined) held[key] = value;
+        const key = KEYS[Math.min(KEYS.length - 1, Math.floor(at * KEYS.length))] ?? "a";
+        if (pick < 0.8) {
+          const value = this.#mint(kind);
+          return { next: { ...held, [key]: value }, intent: { op: "assign", key, value } };
+        }
+        if (!(key in held)) {
+          const value = this.#mint(kind);
+          return { next: { ...held, [key]: value }, intent: { op: "assign", key, value } };
+        }
+        const next = { ...held };
+        Reflect.deleteProperty(next, key);
+        return { next, intent: { op: "assign", key, value: null } };
+      }
+    }
+  }
+
+  /** `intent` written again over `view`, as a device keys an unsent write again on the state it
+   * landed (docs/spec/fields/log.yaml, Unlanded): the value it leaves, or `undefined` where the
+   * view no longer holds what it names (a tree node's parent). */
+  static apply(this: void, kind: Kind, view: Value, intent: Intent): Value | undefined {
+    switch (kind) {
+      case "text": {
+        const units = text(view).split("");
+        const find = (token: string | null): number =>
+          token === null ? -1 : units.indexOf(token.charAt(0));
+        if (intent.op === "delete") {
+          const at = find(intent.token);
+          return at < 0 ? view : [...units.slice(0, at), ...units.slice(at + 1)].join("");
+        }
+        if (intent.op !== "insert") return view;
+        const after = find(intent.after);
+        const before = find(intent.before);
+        const at = after >= 0 ? after + 1 : before >= 0 ? before : units.length;
+        const tokens = intent.tokens.map((token) => token.charAt(0));
+        return [...units.slice(0, at), ...tokens, ...units.slice(at)].join("");
+      }
+      case "list":
+      case "tree": {
+        const held = items(view);
+        const find = (token: string | null): number =>
+          token === null ? -1 : held.findIndex((item) => item.k === token);
+        switch (intent.op) {
+          case "delete": {
+            const at = find(intent.token);
+            return at < 0 ? view : [...held.slice(0, at), ...held.slice(at + 1)];
+          }
+          case "set": {
+            const at = find(intent.token);
+            return at < 0
+              ? view
+              : held.map((item, i) => (i === at ? { ...item, v: intent.v } : item));
+          }
+          case "insert": {
+            const nodes = intent.tokens.map((token): Item => ({ k: token, v: intent.v ?? 0 }));
+            if (kind === "tree") {
+              const parent = intent.parent ?? null;
+              const under = find(parent);
+              if (parent !== null && under < 0) return undefined;
+              const id = held[under]?._id;
+              const placed = nodes.map((node) =>
+                parent === null ? node : { ...node, parent: typeof id === "string" ? id : under },
+              );
+              return [...held, ...placed];
+            }
+            const after = find(intent.after);
+            const before = find(intent.before);
+            const at = after >= 0 ? after + 1 : before >= 0 ? before : held.length;
+            return [...held.slice(0, at), ...nodes, ...held.slice(at)];
+          }
+          default:
+            return view;
+        }
+      }
+      case "map": {
+        if (intent.op !== "assign") return view;
+        const held: Item = {};
+        if (
+          typeof view === "object" &&
+          view !== null &&
+          !Array.isArray(view) &&
+          !(view instanceof ArrayBuffer)
+        )
+          for (const [key, value] of Object.entries(view))
+            if (value !== undefined) held[key] = value;
+        if (intent.value === null) Reflect.deleteProperty(held, intent.key);
+        else held[intent.key] = intent.value;
+        return held;
+      }
+    }
+  }
+
+  /** Whether a plain writer can write `value` back by identity: every list or tree item carries
+   * the `_id` the field holds it by (docs/spec/fields/kinds.yaml, Opaque). */
+  static identified(this: void, kind: Kind, value: Value): boolean {
+    if (kind !== "list" && kind !== "tree") return true;
+    return items(value).every((item) => typeof item._id === "string");
+  }
+
+  static #k(this: void, item: Item | undefined): string | null {
+    return typeof item?.k === "string" ? item.k : null;
+  }
+
+  /** What a reader can tell of `value`, as tokens. */
+  static observe(this: void, kind: Kind, value: Value | undefined): Observed {
+    const v = new Map<string, number>();
+    const parent = new Map<string, string | null>();
+    const keys = new Map<string, string>();
+    switch (kind) {
+      case "text":
+        return { order: text(value).split(""), v, parent, keys };
+      case "list":
+      case "tree": {
+        const held = items(value);
+        const ids = new Map<string, string>();
+        for (const item of held)
+          if (typeof item._id === "string" && typeof item.k === "string") ids.set(item._id, item.k);
+        const order = held.map((item) => (typeof item.k === "string" ? item.k : "?"));
+        for (const item of held) {
+          if (typeof item.k !== "string") continue;
+          if (typeof item.v === "number") v.set(item.k, item.v);
+          if (kind === "tree")
+            parent.set(
+              item.k,
+              typeof item.parent === "string"
+                ? (ids.get(item.parent) ?? `?${item.parent}`)
+                : typeof item.parent === "number"
+                  ? (Tokens.#k(held[item.parent]) ?? `?${item.parent}`)
+                  : null,
+            );
+        }
+        return { order, v, parent, keys };
+      }
+      case "map":
+        if (
+          typeof value === "object" &&
+          value !== null &&
+          !Array.isArray(value) &&
+          !(value instanceof ArrayBuffer)
+        )
+          for (const [key, held] of Object.entries(value))
+            if (key !== "_id")
+              keys.set(key, typeof held === "string" ? held : JSON.stringify(held));
+        return { order: [], v, parent, keys };
+    }
+  }
+}

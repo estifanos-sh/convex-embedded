@@ -1,0 +1,193 @@
+/**
+ * A history: one row's collaborative field of one kind, started from a seed of `size` items,
+ * written by 2 or 3 devices and from outside, as a list of steps drawn from a seed and replayed
+ * from it alone. A step's choices are fractions, resolved against whatever view it lands on, so
+ * deleting steps or devices (the shrinker) leaves every other step meaningful.
+ */
+import { EmbeddedInvariantError } from "../../src/lib/error";
+import type { Kind } from "./model";
+
+export type Step =
+  /** A device writes over its own view: an insert, delete or set at fraction `at`. */
+  | { readonly t: "write"; readonly d: number; readonly pick: number; readonly at: number }
+  /** A device's unsent records go in one push, its check reading `stale` versions back. */
+  | { readonly t: "push"; readonly d: number; readonly stale: number }
+  /** A device writes and pushes at once, its handler refusing the write (unauthorised). */
+  | { readonly t: "refuse"; readonly d: number; readonly pick: number; readonly at: number }
+  /** A server mutation writes the field through the component's hosted path. */
+  | { readonly t: "hosted"; readonly pick: number; readonly at: number; readonly stale: number }
+  /** A write the component never saw: the row moved plainly, adopted by the next reader. */
+  | { readonly t: "plain"; readonly pick: number; readonly at: number }
+  /** The settle: the field's log folded into its head until idle, the row taking its value. */
+  | { readonly t: "settle" }
+  /** A device online reads the deployment's state as its new view. */
+  | { readonly t: "sync"; readonly d: number }
+  | { readonly t: "offline"; readonly d: number }
+  | { readonly t: "online"; readonly d: number };
+
+export interface History {
+  readonly seed: number;
+  readonly kind: Kind;
+  readonly size: number;
+  readonly devices: number;
+  readonly steps: readonly Step[];
+  /** The field unstarted when the history begins: the devices seed it from the row and their
+   * first writes wait for its log (docs/spec/fields/log.yaml, Unlanded); otherwise an earlier
+   * history started it from the seed value and every device landed it. */
+  readonly unstarted: boolean;
+}
+
+export const SIZES = [0, 5, 40, 400, 3000] as const;
+const KINDS: readonly Kind[] = ["text", "list", "tree", "map"];
+const STALE = [0, 0, 1, 2, 4] as const;
+
+/** splitmix32: one seed, one stream. */
+export class Random {
+  #state: number;
+
+  constructor(seed: number) {
+    this.#state = seed >>> 0;
+  }
+
+  next(): number {
+    this.#state = (this.#state + 0x9e3779b9) >>> 0;
+    let z = this.#state;
+    z = Math.imul(z ^ (z >>> 16), 0x85ebca6b) >>> 0;
+    z = Math.imul(z ^ (z >>> 13), 0xc2b2ae35) >>> 0;
+    return ((z ^ (z >>> 16)) >>> 0) / 0x1_0000_0000;
+  }
+
+  below(n: number): number {
+    return Math.floor(this.next() * n);
+  }
+
+  of<T>(items: readonly T[]): T {
+    const item = items[this.below(items.length)];
+    if (item === undefined) throw new EmbeddedInvariantError("Random.of: no items");
+    return item;
+  }
+}
+
+export class Histories {
+  static draw(this: void, seed: number): History {
+    const random = new Random(seed);
+    const kind = random.of(KINDS);
+    const roll = random.next();
+    const size = roll < 0.15 ? 0 : roll < 0.3 ? 5 : roll < 0.55 ? 40 : roll < 0.8 ? 400 : 3000;
+    const devices = 2 + random.below(2);
+    const length = 8 + random.below(23);
+    const steps: Step[] = [];
+    for (let at = 0; at < length; at += 1) {
+      const d = random.below(devices);
+      const pick = random.next();
+      const where = random.next();
+      const stale = random.of(STALE);
+      const roll = random.next();
+      steps.push(
+        roll < 0.34
+          ? { t: "write", d, pick, at: where }
+          : roll < 0.54
+            ? { t: "push", d, stale }
+            : roll < 0.59
+              ? { t: "refuse", d, pick, at: where }
+              : roll < 0.66
+                ? { t: "hosted", pick, at: where, stale }
+                : roll < 0.71
+                  ? { t: "plain", pick, at: where }
+                  : roll < 0.81
+                    ? { t: "settle" }
+                    : roll < 0.91
+                      ? { t: "sync", d }
+                      : roll < 0.955
+                        ? { t: "offline", d }
+                        : { t: "online", d },
+      );
+    }
+    return { seed, kind, size, devices, steps, unstarted: random.next() < 0.25 };
+  }
+
+  /** A history as `replay` takes it: the JSON a shrunk counterexample prints. */
+  static decode(this: void, input: unknown): History | undefined {
+    if (typeof input !== "object" || input === null) return undefined;
+    const field = (key: string): unknown => Reflect.get(input, key);
+    const [seed, kind, size, devices, steps] = ["seed", "kind", "size", "devices", "steps"].map(
+      field,
+    );
+    if (typeof seed !== "number" || typeof size !== "number" || typeof devices !== "number")
+      return undefined;
+    const known = KINDS.find((each) => each === kind);
+    if (known === undefined || !Array.isArray(steps)) return undefined;
+    const decoded: Step[] = [];
+    for (const step of steps) {
+      const t: unknown =
+        typeof step === "object" && step !== null ? Reflect.get(step, "t") : undefined;
+      const number = (key: string): number => {
+        const held: unknown = Reflect.get(step, key);
+        return typeof held === "number" ? held : 0;
+      };
+      const d = number("d");
+      switch (t) {
+        case "write":
+        case "refuse":
+          decoded.push({ t, d, pick: number("pick"), at: number("at") });
+          break;
+        case "push":
+          decoded.push({ t, d, stale: number("stale") });
+          break;
+        case "hosted":
+          decoded.push({ t, pick: number("pick"), at: number("at"), stale: number("stale") });
+          break;
+        case "plain":
+          decoded.push({ t, pick: number("pick"), at: number("at") });
+          break;
+        case "settle":
+          decoded.push({ t });
+          break;
+        case "sync":
+        case "offline":
+        case "online":
+          decoded.push({ t, d });
+          break;
+        default:
+          return undefined;
+      }
+    }
+    return {
+      seed,
+      kind: known,
+      size,
+      devices,
+      steps: decoded,
+      unstarted: field("unstarted") === true,
+    };
+  }
+
+  /** `history` without device `gone`, each later device's steps renumbered down. */
+  static without(this: void, history: History, gone: number): History {
+    const steps = history.steps.flatMap((step): Step[] => {
+      if (!("d" in step)) return [step];
+      if (step.d === gone) return [];
+      return [{ ...step, d: step.d > gone ? step.d - 1 : step.d }];
+    });
+    return { ...history, devices: history.devices - 1, steps };
+  }
+
+  static line(this: void, step: Step): string {
+    const f = (n: number): string => n.toFixed(3);
+    switch (step.t) {
+      case "write":
+      case "refuse":
+        return `${step.t} d${step.d + 1} pick=${f(step.pick)} at=${f(step.at)}`;
+      case "push":
+        return `push d${step.d + 1} stale=${step.stale}`;
+      case "hosted":
+        return `hosted pick=${f(step.pick)} at=${f(step.at)} stale=${step.stale}`;
+      case "plain":
+        return `plain pick=${f(step.pick)} at=${f(step.at)}`;
+      case "settle":
+        return "settle";
+      default:
+        return `${step.t} d${step.d + 1}`;
+    }
+  }
+}
