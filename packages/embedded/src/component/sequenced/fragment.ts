@@ -589,6 +589,18 @@ export class Fragment {
     return hi - lo;
   }
 
+  /** {@link Edges}: the UTF-16 units of what {@link width} counts. */
+  static units(this: void, run: Run, knows: Known): number {
+    const [lo, hi] = Fragment.#shown(run, knows);
+    if (hi - lo === run.len) return run.text.length;
+    if (run.text.length === run.len) return hi - lo;
+    return (
+      run.down
+        ? Scalars.slice(run.text, run.len - hi, run.len - lo)
+        : Scalars.slice(run.text, lo, hi)
+    ).length;
+  }
+
   /** {@link Edges} */
   static moved(this: void, run: Run, before: Known, after: Known, marked: boolean): boolean {
     const [lo, hi] = Fragment.#shown(run, before);
@@ -724,7 +736,7 @@ export class Fragment {
     keep: Known,
     floor: Known,
     deleted?: View,
-  ): { body: string; n: number; vis: number; live: number } {
+  ): { body: string; n: number; vis: number; u: number; live: number } {
     const writers = new Map<string, number>();
     const name = (hex: string): number => {
       const held = writers.get(hex);
@@ -740,12 +752,15 @@ export class Fragment {
         if (joined === undefined) parts.push(part);
         else parts[parts.length - 1] = joined;
       }
-    let [n, vis, live] = [0, 0, 0];
+    let [n, vis, u, live] = [0, 0, 0, 0];
     const stored: Stored["r"][number][] = [];
     for (const run of parts) {
       n += run.len;
       if (!run.dead) live += run.len;
-      if (!run.dead && run.deleters.length === 0) vis += run.len;
+      if (!run.dead && run.deleters.length === 0) {
+        vis += run.len;
+        u += run.text.length;
+      }
       if (!run.dead && deleted !== undefined)
         for (const { writer, counter, rise } of run.deleters)
           deleted.raise(writer, rise > 0 ? counter + rise * (run.len - 1) : counter);
@@ -780,6 +795,6 @@ export class Fragment {
       else if (named.length > 0) stored.push([...held, named]);
       else stored.push(held);
     }
-    return { body: JSON.stringify({ w: [...writers.keys()], r: stored }), n, vis, live };
+    return { body: JSON.stringify({ w: [...writers.keys()], r: stored }), n, vis, u, live };
   }
 }

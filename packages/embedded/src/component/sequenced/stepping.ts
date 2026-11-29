@@ -33,6 +33,8 @@ export class Stepping {
   readonly #marked = new Map<number, Marked[]>();
   #width: number[] = [];
   #widths = new Sums(0);
+  #unit: number[] = [];
+  #units = new Sums(0);
   #shown = new Sums(0);
   #view = new View();
 
@@ -67,10 +69,13 @@ export class Stepping {
   #reflect(view: View): void {
     const { runs } = this.fragment;
     this.#width = runs.map((run) => Fragment.width(run, view.knows));
+    this.#unit = runs.map((run) => Fragment.units(run, view.knows));
     this.#widths = new Sums(runs.length);
+    this.#units = new Sums(runs.length);
     this.#shown = new Sums(runs.length);
     for (const [at, width] of this.#width.entries()) {
       this.#widths.add(at, width);
+      this.#units.add(at, this.#unit[at] ?? 0);
       this.#shown.add(at, width > 0 ? 1 : 0);
     }
     this.#view = view.copy;
@@ -103,7 +108,11 @@ export class Stepping {
   step(
     before: View,
     after: View,
-  ): { spans: (readonly [from: number, to: number, rank: number])[]; scalars: number } {
+  ): {
+    spans: (readonly [from: number, to: number, rank: number, unit: number])[];
+    scalars: number;
+    units: number;
+  } {
     const { runs } = this.fragment;
     if (!this.#view.same(before)) this.#reflect(before);
     const touched = new Set<number>();
@@ -116,21 +125,25 @@ export class Stepping {
         return run !== undefined && Fragment.moved(run, before.knows, after.knows, marked.has(at));
       })
       .sort((a, b) => a - b);
-    const spans: (readonly [number, number, number])[] = [];
-    let open: readonly [number, number] | undefined;
+    const spans: (readonly [number, number, number, number])[] = [];
+    let open: readonly [number, number, number] | undefined;
     let last = -1;
     for (const at of changed) {
       if (open !== undefined && this.#shown.below(at) > this.#shown.below(last + 1)) {
-        spans.push([open[0], last + 1, open[1]]);
+        spans.push([open[0], last + 1, open[1], open[2]]);
         open = undefined;
       }
-      open ??= [at, this.#widths.below(at)];
+      open ??= [at, this.#widths.below(at), this.#units.below(at)];
       last = at;
     }
-    if (open !== undefined) spans.push([open[0], last + 1, open[1]]);
+    if (open !== undefined) spans.push([open[0], last + 1, open[1], open[2]]);
     const scalars = this.#widths.below(runs.length);
+    const units = this.#units.below(runs.length);
     for (const at of touched) {
       const run = runs[at];
+      const unit = run === undefined ? 0 : Fragment.units(run, after.knows);
+      this.#units.add(at, unit - (this.#unit[at] ?? 0));
+      this.#unit[at] = unit;
       const was = this.#width[at] ?? 0;
       const now = run === undefined ? 0 : Fragment.width(run, after.knows);
       if (now === was) continue;
@@ -139,7 +152,7 @@ export class Stepping {
       this.#shown.add(at, (now > 0 ? 1 : 0) - (was > 0 ? 1 : 0));
     }
     this.#view = after.copy;
-    return { spans, scalars };
+    return { spans, scalars, units };
   }
 
   marks(view: View): (at: number) => Mark[] {

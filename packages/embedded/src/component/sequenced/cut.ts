@@ -27,6 +27,7 @@ export const cutValidator = () =>
       path: v.array(stepValidator()),
       rich: v.boolean(),
       offset: v.number(),
+      unit: v.number(),
       before: v.string(),
       after: v.string(),
       marks: v.optional(v.array(stretchValidator())),
@@ -194,14 +195,12 @@ export class Cuts {
     const text = typeof body === "string" ? body : "";
     const ordered = [...cuts].sort((a, b) => a.offset - b.offset);
     const pieces: string[] = [];
-    let [unit, scalar] = [0, 0];
+    let unit = 0;
     for (const cut of ordered) {
-      const start = unit + Scalars.unit(text.slice(unit), cut.offset - scalar);
-      if (cut.offset < scalar || !text.startsWith(cut.before, start))
+      if (cut.unit < unit || !text.startsWith(cut.before, cut.unit))
         throw broken("a field's rendered value differs from its state");
-      pieces.push(text.slice(unit, start), cut.after);
-      unit = start + cut.before.length;
-      scalar = cut.offset + cut.removed;
+      pieces.push(text.slice(unit, cut.unit), cut.after);
+      unit = cut.unit + cut.before.length;
     }
     pieces.push(text.slice(unit));
     let marks = rich && Array.isArray(fields?.marks) ? [...fields.marks] : [];

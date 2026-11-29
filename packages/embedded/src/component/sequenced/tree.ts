@@ -13,6 +13,7 @@ export const entryValidator = () =>
     id: v.string(),
     n: v.number(),
     vis: v.number(),
+    u: v.number(),
     live: v.optional(v.number()),
     ts: v.commitTs(),
   });
@@ -32,6 +33,7 @@ interface Visit {
   readonly lo: string;
   readonly hi: string | undefined;
   readonly offset: number;
+  readonly units: number;
   readonly level: number;
   readonly kids: Map<number, Visit>;
   readonly pages: Map<number, Hit>;
@@ -50,7 +52,9 @@ export interface Hit {
   readonly id: string | undefined;
   readonly n: number;
   readonly vis: number;
+  readonly u: number;
   readonly offset: number;
+  readonly units: number;
   readonly stub?: boolean;
   body?: string;
   replace?: readonly Entry[];
@@ -87,6 +91,7 @@ export class Tree {
       lo: Keys.MIN,
       hi: undefined,
       offset: 0,
+      units: 0,
       level: container?.depth ?? 1,
       kids: new Map(),
       pages: new Map(),
@@ -115,7 +120,9 @@ export class Tree {
         id: undefined,
         n: 0,
         vis: 0,
+        u: 0,
         offset: 0,
+        units: 0,
       };
       this.#top.pages.set(0, empty);
       this.#hits = [empty];
@@ -128,11 +135,13 @@ export class Tree {
       const loads: Promise<void>[] = [];
       for (const node of level) {
         let offset = node.offset;
+        let units = node.units;
         node.entries.forEach((entry, at) => {
           const lo = at === 0 ? node.lo : entry.k;
           const hi = node.entries[at + 1]?.k ?? node.hi;
-          const before = offset;
+          const [before, unit] = [offset, units];
           offset += entry.vis;
+          units += entry.u;
           const moved = since !== undefined && (typeof entry.ts !== "bigint" || entry.ts >= since);
           if (!moved && !overlaps(want, lo, hi)) return;
           if (living(entry) === 0 && !overlaps(solid, lo, hi)) {
@@ -143,7 +152,9 @@ export class Tree {
               id: entry.id,
               n: entry.n,
               vis: 0,
+              u: 0,
               offset: before,
+              units: unit,
               stub: true,
               body: EMPTY,
             });
@@ -157,7 +168,9 @@ export class Tree {
               id: entry.id,
               n: entry.n,
               vis: entry.vis,
+              u: entry.u,
               offset: before,
+              units: unit,
             };
             node.pages.set(at, hit);
             hits.push(hit);
@@ -171,6 +184,7 @@ export class Tree {
                 lo,
                 hi,
                 offset: before,
+                units: unit,
                 level: node.level - 1,
                 kids: new Map(),
                 pages: new Map(),
@@ -193,12 +207,14 @@ export class Tree {
     const hits: Hit[] = [];
     const walk = async (node: Visit): Promise<void> => {
       let offset = node.offset;
+      let units = node.units;
       for (const [at, entry] of node.entries.entries()) {
         if (hits.length >= limit) return;
         const lo = at === 0 ? node.lo : entry.k;
         const hi = node.entries[at + 1]?.k ?? node.hi;
-        const before = offset;
+        const [before, unit] = [offset, units];
         offset += entry.vis;
+        units += entry.u;
         if (living(entry) === entry.vis || (hi !== undefined && hi <= after)) continue;
         if (node.level === 1) {
           if (entry.k <= after) continue;
@@ -209,7 +225,9 @@ export class Tree {
             id: entry.id,
             n: entry.n,
             vis: entry.vis,
+            u: entry.u,
             offset: before,
+            units: unit,
           };
           node.pages.set(at, hit);
           hits.push(hit);
@@ -222,6 +240,7 @@ export class Tree {
           lo,
           hi,
           offset: before,
+          units: unit,
           level: node.level - 1,
           kids: new Map(),
           pages: new Map(),
@@ -281,6 +300,7 @@ export class Tree {
     let lo = Keys.MIN;
     let hi: string | undefined;
     let offset = 0;
+    let units = 0;
     for (let level = this.depth; ; level--) {
       let at = -1;
       for (const [index, { k }] of entries.entries()) {
@@ -290,11 +310,24 @@ export class Tree {
       }
       const entry = entries[at];
       if (entry === undefined) return undefined;
-      for (const { vis } of entries.slice(0, at)) offset += vis;
+      for (const { vis, u } of entries.slice(0, at)) {
+        offset += vis;
+        units += u;
+      }
       lo = at === 0 ? lo : entry.k;
       hi = entries[at + 1]?.k ?? hi;
       if (level === 1)
-        return { k: entry.k, lo, hi, id: entry.id, n: entry.n, vis: entry.vis, offset };
+        return {
+          k: entry.k,
+          lo,
+          hi,
+          id: entry.id,
+          n: entry.n,
+          vis: entry.vis,
+          u: entry.u,
+          offset,
+          units,
+        };
       entries = (await this.#node(entry.id)).entries;
     }
   }
@@ -360,6 +393,7 @@ export class Tree {
         id,
         n: chunk.reduce((sum, { n }) => sum + n, 0),
         vis: chunk.reduce((sum, { vis }) => sum + vis, 0),
+        u: chunk.reduce((sum, { u }) => sum + u, 0),
         live: chunk.reduce((sum, entry) => sum + living(entry), 0),
         ts: chunk.reduce<Entry["ts"]>(
           (latest, { ts }) =>

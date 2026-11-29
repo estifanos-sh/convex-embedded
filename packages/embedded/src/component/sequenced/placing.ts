@@ -59,6 +59,8 @@ export interface Group {
   readonly hi: string | undefined;
   readonly offset: number;
   readonly shown: number;
+  readonly unit: number;
+  readonly units: number;
 }
 
 const merged = (intervals: readonly Interval[]): Interval[] => {
@@ -227,6 +229,8 @@ export class Placing {
         hi: held.at(-1)?.hi,
         offset: held[0]?.offset ?? 0,
         shown: held.reduce((sum, { vis }) => sum + vis, 0),
+        unit: held[0]?.units ?? 0,
+        units: held.reduce((sum, { u }) => sum + u, 0),
       })),
     );
     placing.#ids = ids;
@@ -258,6 +262,8 @@ export class Placing {
       hi: undefined,
       offset: 0,
       shown: hits.reduce((sum, { vis }) => sum + vis, 0),
+      unit: 0,
+      units: hits.reduce((sum, { u }) => sum + u, 0),
     };
     const placing = new Placing(
       tree,
@@ -545,11 +551,11 @@ export class Placing {
     await tree.load(hits);
     for (const hit of hits) {
       const { runs } = Fragment.load([hit.body ?? EMPTY_PAGE]);
-      const { body, n, vis, live } = Fragment.encode(runs, keep, floor, deleted);
+      const { body, n, vis, u, live } = Fragment.encode(runs, keep, floor, deleted);
       if (body === hit.body) continue;
       const id = await db.insert("fieldPages", { field, slot, k: hit.k, body });
       if (hit.id !== undefined) garbage.push(hit.id);
-      hit.replace = [{ k: hit.k, id, n, vis, live, ts: db.vars.commitTs }];
+      hit.replace = [{ k: hit.k, id, n, vis, u, live, ts: db.vars.commitTs }];
     }
   }
 
@@ -558,15 +564,17 @@ export class Placing {
     const out: Cut[] = [];
     const before = from.knows;
     const after = to.knows;
-    let shift = 0;
-    for (const [at, { fragment, offset: start, shown }] of this.groups.entries()) {
+    let [shift, moved] = [0, 0];
+    for (const [at, group] of this.groups.entries()) {
+      const { fragment } = group;
       const stepping = this.#stepping[at] ?? new Stepping(fragment, from);
       this.#stepping[at] = stepping;
-      const { spans, scalars } = stepping.step(from, to);
+      const { spans, scalars, units } = stepping.step(from, to);
       const [marked, marking] = [stepping.marks(from), stepping.marks(to)];
-      const offset = start + shift;
-      shift += scalars - shown;
-      for (const [from, to, rank] of spans) {
+      const [offset, unit] = [group.offset + shift, group.unit + moved];
+      shift += scalars - group.shown;
+      moved += units - group.units;
+      for (const [from, to, rank, place] of spans) {
         const [was, stretchedBefore, removed] = fragment.render(before, from, to, marked);
         const [now, stretches] = fragment.render(after, from, to, marking);
         if (was === now && JSON.stringify(stretchedBefore) === JSON.stringify(stretches)) continue;
@@ -577,12 +585,13 @@ export class Placing {
                 path: [...path],
                 rich,
                 offset: offset + rank,
+                unit: unit + place,
                 before: was,
                 after: now,
                 removed,
                 marks: stretches.map(([from, to, key, value]) => ({ from, to, key, value })),
               }
-            : Placing.#trimmed(path, offset + rank, was, now),
+            : Placing.#trimmed(path, offset + rank, unit + place, was, now),
         );
       }
     }
@@ -593,6 +602,7 @@ export class Placing {
     this: void,
     path: readonly string[],
     offset: number,
+    unit: number,
     was: string,
     now: string,
   ): Cut {
@@ -613,6 +623,7 @@ export class Placing {
       path: [...path],
       rich: false,
       offset: offset + Scalars.count(was.slice(0, prefix)),
+      unit: unit + prefix,
       before: gone,
       after: now.slice(prefix, now.length - suffix),
       removed: Scalars.count(gone),
@@ -648,10 +659,10 @@ export class Placing {
         if (encoded.length === 1 && encoded[0]?.body === hit.body) continue;
         const entries: Entry[] = [];
         const moved = new Map<string, (readonly [number, number, string])[]>();
-        for (const [part, { body, n, vis, live }] of encoded.entries()) {
+        for (const [part, { body, n, vis, u, live }] of encoded.entries()) {
           const k = keys[part] ?? hit.k;
           const id = await db.insert("fieldPages", { field, slot, k, body });
-          entries.push({ k, id, n, vis, live, ts: db.vars.commitTs });
+          entries.push({ k, id, n, vis, u, live, ts: db.vars.commitTs });
           for (const run of chunks[part] ?? []) {
             const span = [run.first.clock, run.first.clock + run.len - 1] as const;
             const hex = run.first.writer.hex;

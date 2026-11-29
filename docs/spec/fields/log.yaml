@@ -434,7 +434,10 @@ Edges:
   rule: >-
     A view answers a text as one cut per span of runs its two views render apart, the spans parted
     at each run both show alike and a plain text's trimmed to the scalars that differ, so what a view
-    returns and what applying it copies is what the rows changed, never the pages around it.
+    returns and what applying it copies is what the rows changed, never the pages around it. A cut
+    names its place twice, in scalars and in UTF-16 units, the units counted as the scalars are:
+    each tree entry holds the units of what it shows, `u`, beside `vis`, and a group's runs sum
+    theirs, so applying a cut copies around its place and never scans the text before it.
   from: [Runs, Rendered, principles.Cost]
 
 Absorbed:

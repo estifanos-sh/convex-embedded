@@ -5,6 +5,7 @@ import { hostedError } from "../lib/error";
 import { hashValue } from "../lib/hash";
 import { Row } from "../sequence/fold/row";
 import { Writer } from "../sequence/id";
+import { Values } from "../sequence/values";
 import type { Kind } from "../sequence/schema";
 import {
   type Doc,
@@ -92,6 +93,7 @@ import type {
   Woken,
 } from "../../../../docs/spec/fields/log.yaml";
 import type { Capability } from "../../../../docs/spec/fields/disclosure.yaml";
+import type { Compared } from "../../../../docs/spec/fields/cost.yaml";
 import type { Tail as TailLaw } from "../../../../docs/spec/fields/feeds.yaml";
 import type { Carried, Unhosted } from "../../../../docs/spec/fields/lineage.yaml";
 import type { Admitted, Calls, Held, Runs } from "../../../../docs/spec/mutations/replay.yaml";
@@ -1462,7 +1464,7 @@ export const lineages = query({
   handler: async (ctx, { rows }) => await new Lineage(ctx.db).of(rows),
 });
 
-/** {@link Calls} */
+/** {@link Calls}; {@link Compared}: the render leaves the row unmoved where the values are equal. */
 const hosting = async (
   db: QueryCtx["db"],
   value: Value | undefined,
@@ -1471,8 +1473,11 @@ const hosting = async (
   const hosted = new Map(
     (await new Lineage(db).pairs(Lineage.values(cuts))).map(({ id, lineage }) => [lineage, id]),
   );
-  const digest = hashValue(Domain.PLAIN, Lineage.hosting(Cuts.apply(value, cuts), hosted) ?? null);
-  return { digest, unmoved: digest === hashValue(Domain.PLAIN, value ?? null) };
+  const rendered = Lineage.hosting(Cuts.apply(value, cuts), hosted) ?? null;
+  return {
+    digest: hashValue(Domain.PLAIN, rendered),
+    unmoved: Values.equal(rendered, value ?? null),
+  };
 };
 
 /** {@link Unhosted}: each of `rows`' lineage, where the row's value is `held` rendered when its digest is `digest`. */

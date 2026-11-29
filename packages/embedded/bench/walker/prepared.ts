@@ -68,6 +68,7 @@ const insert = (offset: number, after: string): Cut => ({
   path: [],
   rich: false,
   offset,
+  unit: offset,
   before: "",
   after,
   removed: 0,

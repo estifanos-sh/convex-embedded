@@ -248,8 +248,8 @@ export class Ranks {
   async #unbury(span: Span, at: number): Promise<void> {
     const leaf = span.leaves[at];
     if (leaf === undefined) return;
-    const { k, lo, hi, id, n, vis, offset } = leaf.hit;
-    const hit: Hit = { k, lo, hi, id, n, vis, offset };
+    const { k, lo, hi, id, n, vis, u, offset, units } = leaf.hit;
+    const hit: Hit = { k, lo, hi, id, n, vis, u, offset, units };
     await this.tree.load([hit]);
     const page = Fragment.load([hit.body ?? ""]);
     const end = page.runs.at(-1);
@@ -273,10 +273,10 @@ export class Ranks {
     return span ?? (await this.#real(hit));
   }
 
-  async #real({ k, lo, hi, id, n, vis, offset }: Hit): Promise<Page> {
+  async #real({ k, lo, hi, id, n, vis, u, offset, units }: Hit): Promise<Page> {
     let fragment = this.#parsed.get(k);
     if (fragment === undefined) {
-      const hit: Hit = { k, lo, hi, id, n, vis, offset };
+      const hit: Hit = { k, lo, hi, id, n, vis, u, offset, units };
       await this.tree.load([hit]);
       fragment = Fragment.load([hit.body ?? ""]);
       this.#parsed.set(k, fragment);

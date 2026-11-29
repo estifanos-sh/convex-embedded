@@ -81,6 +81,7 @@ export class FindCost {
       path: [],
       rich: true,
       offset: stretches,
+      unit: stretches,
       before: "",
       after: "x",
       removed: 0,
