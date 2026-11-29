@@ -369,11 +369,41 @@ struct System<'a> {
     dir: PathBuf,
     step: usize,
     log: Option<Vec<String>>,
+    aligned: Aligned,
+}
+
+/// What the devices' seeded re-keys of a text did (`Folds`: `aligned`, `keyed`, `span`,
+/// `edits`, `steps`), summed.
+#[derive(Clone, Copy, Default)]
+struct Aligned {
+    texts: u64,
+    keyed: u64,
+    span: u64,
+    edits: u64,
+    steps: u64,
+}
+
+impl Aligned {
+    fn add(&mut self, other: Self) {
+        self.texts += other.texts;
+        self.keyed += other.keyed;
+        self.span += other.span;
+        self.edits += other.edits;
+        self.steps += other.steps;
+    }
+
+    fn line(self) -> String {
+        format!(
+            "{} texts re-keyed, {} chars kept by key, alignment N+M {} D {} steps {}",
+            self.texts, self.keyed, self.span, self.edits, self.steps
+        )
+    }
 }
 
 struct Ran {
     failure: Option<Failure>,
     commits: u32,
+    aligned: Aligned,
     /// Records the deployment answered replaced and retracted.
     replaced: u64,
     retracted: u64,
@@ -394,6 +424,7 @@ impl<'a> System<'a> {
             dir,
             step: 0,
             log: log.then(Vec::new),
+            aligned: Aligned::default(),
         }
     }
 
@@ -419,6 +450,7 @@ impl<'a> System<'a> {
         Ran {
             failure,
             commits: self.deployment.version,
+            aligned: self.aligned,
             replaced: self.deployment.replaced,
             retracted: self.deployment.retracted,
         }
@@ -429,10 +461,30 @@ impl<'a> System<'a> {
         for (at, step) in self.history.steps.iter().enumerate() {
             self.step = at;
             self.say(step.line());
-            self.take(step)?;
+            let took = self.take(step);
+            self.count();
+            took?;
         }
         self.step = self.history.steps.len();
-        self.end()
+        let ended = self.end();
+        self.count();
+        ended
+    }
+
+    /// Each device's re-key work since the last step, taken from its field.
+    fn count(&mut self) {
+        for device in &mut self.devices {
+            if let Ok(Field::Kinds(held)) = device.field() {
+                let folds = &mut held.folds;
+                self.aligned.add(Aligned {
+                    texts: std::mem::take(&mut folds.aligned),
+                    keyed: std::mem::take(&mut folds.keyed),
+                    span: std::mem::take(&mut folds.span),
+                    edits: std::mem::take(&mut folds.edits),
+                    steps: std::mem::take(&mut folds.steps),
+                });
+            }
+        }
     }
 
     fn guard<T>(&self, done: Out<T>) -> Result<T, Failure> {
@@ -1048,6 +1100,7 @@ pub fn run(args: &[String]) -> ExitCode {
                 ),
                 None => println!("replay: pass"),
             }
+            println!("replay: {}", ran.aligned.line());
             for line in lines {
                 println!("{line}");
             }
@@ -1079,6 +1132,7 @@ pub fn run(args: &[String]) -> ExitCode {
     let (mut runs, mut commits) = (0, 0u64);
     let mut kinds: BTreeMap<&str, (u32, f64)> = BTreeMap::new();
     let mut answered = [0u64; 2];
+    let mut aligned = Aligned::default();
     let mut first = None;
     for seed in from..from.saturating_add(count) {
         let history = History::draw(seed);
@@ -1091,6 +1145,7 @@ pub fn run(args: &[String]) -> ExitCode {
         commits += u64::from(ran.commits);
         answered[0] += ran.replaced;
         answered[1] += ran.retracted;
+        aligned.add(ran.aligned);
         let Some(failure) = ran.failure else {
             continue;
         };
@@ -1136,6 +1191,7 @@ pub fn run(args: &[String]) -> ExitCode {
         model.checks,
         first.unwrap_or_else(|| "none".to_owned())
     );
+    println!("twin: {}", aligned.line());
     if classes.is_empty() {
         ExitCode::SUCCESS
     } else {

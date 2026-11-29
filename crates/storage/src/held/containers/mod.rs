@@ -492,6 +492,14 @@ pub struct Folds {
     pub asked: u64,
     pub reads: u64,
     pub sharing: u64,
+    /// A seeded re-key's texts (docs/spec/fields/log.yaml, Unlanded): the containers it took to
+    /// the log's, the chars it kept by key, the chars its alignment compared (N + M), the chars
+    /// that alignment deleted and inserted (D), and the steps it took.
+    pub aligned: u64,
+    pub keyed: u64,
+    pub span: u64,
+    pub edits: u64,
+    pub steps: u64,
     /// What a list's and a tree's items cost a landing, in the box the counters are in so the
     /// field stays small.
     items: Itemwise,

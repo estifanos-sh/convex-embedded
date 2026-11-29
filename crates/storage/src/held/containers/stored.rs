@@ -9,7 +9,7 @@ use crate::held::view::lost;
 use rustc_hash::{FxHashMap, FxHashSet};
 use sequence::chunk::codec::Chunk;
 use sequence::chunk::fold::Content;
-use sequence::chunk::key::{Author, Inc, Who};
+use sequence::chunk::key::{Author, Inc, Tie, Who};
 use sequence::chunk::keyed::Slots;
 use sequence::chunk::values::{Valued, Values};
 use sequence::{Kind, Writer};
@@ -28,18 +28,24 @@ impl Containers {
     /// ([`Containers::adopting`]). A value its kind does not take leaves them empty and the field
     /// raw (docs/spec/fields/log.yaml, Raw).
     pub fn seed(kind: Kind, value: &Value, field: &str) -> Result<Self, StorageError> {
-        let mut next = 0;
-        let mut seeded = Self::first(kind, &mut next)?;
-        let mut counter = 0;
         let mut hasher = Hasher::new(Domain::PLAIN);
         hasher.value(value);
         let digest = Hex::encode(&hasher.finish());
         let adopter = Writer::adopt(field, (0, ""), digest.get(..32).unwrap_or(&digest));
-        let edits = match seeded.adopting(
-            value,
-            (Author::device(Who::Index(0)), adopter.tie()),
-            &mut counter,
-        ) {
+        Self::born(kind, value, (Author::device(Who::Index(0)), adopter.tie()))
+    }
+
+    /// The first state of a field of `kind` whose row holds `value`, adopted under `author`
+    /// ([`Containers::seed`]).
+    pub(super) fn born(
+        kind: Kind,
+        value: &Value,
+        author: (Author, Tie),
+    ) -> Result<Self, StorageError> {
+        let mut next = 0;
+        let mut seeded = Self::first(kind, &mut next)?;
+        let mut counter = 0;
+        let edits = match seeded.adopting(value, author, &mut counter) {
             Ok(edits) => edits,
             Err(StorageError::InvalidArgument(_)) => {
                 seeded.raw_as(Some(value.clone()));

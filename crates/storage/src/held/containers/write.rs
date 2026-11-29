@@ -10,7 +10,7 @@ use sequence::Writer;
 use sequence::chunk::codec::Chunk;
 use sequence::chunk::fold::{self, Content, Doc as Read, Edited};
 use sequence::chunk::items::ItemId;
-use sequence::chunk::key::{Author, Inc, Key, Run, Tie, Who};
+use sequence::chunk::key::{Author, El, Inc, Key, Run, Tie, Who};
 use sequence::chunk::map::{Map, Maps};
 use sequence::chunk::mint::{Minted, mint};
 use sequence::chunk::op::Op;
@@ -138,7 +138,15 @@ impl Containers {
             addresses: &answered,
             maps: &maps,
         };
-        let (images, mut unkeyed) = self.rebased(&theirs, &unsent)?;
+        let mut snakes = Snakes::default();
+        let rebased = self.rebased(&theirs, &unsent, &mut snakes);
+        let Snakes { counted, .. } = snakes;
+        self.folds.aligned += counted.aligned;
+        self.folds.keyed += counted.keyed;
+        self.folds.span += counted.span;
+        self.folds.edits += counted.edits;
+        self.folds.steps += counted.steps;
+        let (images, mut unkeyed) = rebased?;
         let heads = landed.answered(answered, maps)?;
         let mut taken = Vec::with_capacity(unsent.len());
         for counter in &unsent {
@@ -221,14 +229,19 @@ impl Containers {
     /// merge of what others wrote since the value the device seeded from and what this device
     /// wrote on it. A record the fold refuses is answered with what the seed showed once it held
     /// it, the rest folded without it; every record is, when the outside write is.
-    fn rebased(&self, theirs: &Theirs<'_>, unsent: &[i64]) -> Result<Rebased, StorageError> {
+    fn rebased(
+        &self,
+        theirs: &Theirs<'_>,
+        unsent: &[i64],
+        snakes: &mut Snakes,
+    ) -> Result<Rebased, StorageError> {
         let records = unsent
             .iter()
             .map(|counter| self.records.get(counter).ok_or_else(|| lost("record")))
             .collect::<Result<Vec<&Draft>, StorageError>>()?;
         let mut over = vec![Docs::default(); self.head.len()];
         let mut traced = Traces::default();
-        let outside = match self.outside(theirs, &mut over, &mut traced) {
+        let outside = match self.outside(theirs, &mut over, &mut traced, snakes) {
             Ok(outside) => outside,
             Err(refusal) => {
                 let refused = (0..records.len()).map(|at| (at, again(&refusal))).collect();
@@ -271,6 +284,7 @@ impl Containers {
         theirs: &Theirs<'_>,
         over: &mut [Docs],
         traced: &mut Traces,
+        snakes: &mut Snakes,
     ) -> Result<Draft, StorageError> {
         let mut hasher = Hasher::new(Domain::PLAIN);
         hasher.value(&theirs.value);
@@ -279,15 +293,21 @@ impl Containers {
         let author = (Author::device(Who::Index(1)), writer.tie());
         let mut counter = 0;
         let mut edits = self.adopting(&theirs.value, author, &mut counter)?;
+        let reborn = self.reborn(theirs)?;
+        let keying = reborn.as_ref().unwrap_or(self);
         for (at, (address, content)) in self.addresses.iter().zip(&self.contents).enumerate() {
             if *content != Content::Text {
                 continue;
             }
             edits.retain(|edited| edited.address != *address);
-            let (Some(seed), Some(now)) = (self.head.get(at), theirs.field.head.get(at)) else {
+            let (Some(seed), Some(keyed), Some(now)) = (
+                self.head.get(at),
+                keying.head.get(at),
+                theirs.field.head.get(at),
+            ) else {
                 return Err(lost("container"));
             };
-            let mut through = seed.maps.clone();
+            let mut through = keyed.maps.clone();
             for map in theirs
                 .addresses
                 .iter()
@@ -299,11 +319,13 @@ impl Containers {
             }
             let ops = kept(
                 &joined(seed),
+                &joined(keyed),
                 &joined(now),
                 &through,
                 &seed.router,
                 author,
                 &mut counter,
+                snakes,
             )?;
             if !ops.is_empty() {
                 edits.push(Edited {
@@ -315,6 +337,42 @@ impl Containers {
         let outside = Draft::new(0, Mutation::default(), 0, 0, edits);
         folded(self.fold_into(&[], &[], over, &[&outside], traced))?;
         Ok(outside)
+    }
+
+    /// The seed as the log's first state keys it: born again from the seed's value under the tie
+    /// of the writer at the dictionary's index 0, which the log's first state adopts the row under
+    /// (docs/spec/fields/merge.yaml, Born), where the seed's own adoption minted under another;
+    /// none where they agree or either holds no char of that index. A seed of a row the first
+    /// state rendered digests that row, its items' `_id`s with it, not the value the deployment
+    /// adopted, so only the log names that writer's tie.
+    fn reborn(&self, theirs: &Theirs<'_>) -> Result<Option<Self>, StorageError> {
+        let (Some(own), Some(first)) = (self.first_tie(), theirs.field.first_tie()) else {
+            return Ok(None);
+        };
+        if own == first {
+            return Ok(None);
+        }
+        let seeded = fold::render(&self.kind, &self.shown(&[])).map_err(crate::fields::engine)?;
+        Self::born(
+            self.kind.clone(),
+            &seeded,
+            (Author::device(Who::Index(0)), first),
+        )
+        .map(Some)
+    }
+
+    /// The tie of the writer at the dictionary's index 0, as a key of a text holds it.
+    fn first_tie(&self) -> Option<Tie> {
+        let first = Author::device(Who::Index(0));
+        self.contents
+            .iter()
+            .zip(&self.head)
+            .filter(|(content, _)| **content == Content::Text)
+            .flat_map(|(_, docs)| docs.chunks.values())
+            .flat_map(|chunk| chunk.text.segs.iter())
+            .flat_map(|seg| seg.run.iter())
+            .find(|el| el.author() == Some(first))
+            .and_then(El::tie)
     }
 
     /// docs/spec/fields/log.yaml, Unlanded: the ops that take the head to `value` as one outside
@@ -836,26 +894,53 @@ fn joined(docs: &Docs) -> Text {
 
 /// docs/spec/fields/log.yaml, Unlanded: the ops that take the seed's text `seed` to the landed
 /// text `now` as one outside write minted under `author`'s `counter`. Each char `now` holds under
-/// the key the seed holds it by, through `maps`, stands; between two that stand, the fewest chars
-/// deleted and inserted take the seed's to `now`'s ([`Snakes`]), across the whole text where the
-/// log holds none of the seed's keys. The write law's one window (docs/spec/fields/kinds.yaml,
+/// the key `keyed`, the seed as the log's first state keys it, holds the char at its place by,
+/// through `maps`, stands where it is the same character; between two that stand, the fewest
+/// chars deleted and inserted take the seed's to `now`'s ([`Snakes`]), across the whole text where
+/// the log holds none of those keys. The write law's one window (docs/spec/fields/kinds.yaml,
 /// Diff) would write anew every char between two edits others made apart, and a record keyed on
 /// one of them would delete or anchor on a char the log no longer shows.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one container's texts, its keys and the outside write's author, all read together"
+)]
 fn kept(
     seed: &Text,
+    keyed: &Text,
     now: &Text,
     maps: &Maps,
     router: &Router,
     author: (Author, Tie),
     counter: &mut i64,
+    snakes: &mut Snakes,
 ) -> Result<Vec<Op>, StorageError> {
     let engine = crate::fields::engine;
     let segs: Vec<&Seg> = seed.segs.iter().collect();
-    let shared = shared(&segs, now, maps)?;
+    let lookup: Vec<&Seg> = keyed.segs.iter().collect();
     let ours: Vec<char> = seed.render().chars().collect();
     let theirs: Vec<char> = now.render().chars().collect();
+    let same = |from: usize, landed: usize| {
+        ours.get(from)
+            .is_some_and(|char| theirs.get(landed) == Some(char))
+    };
+    let mut shared = Vec::new();
+    for (landed, from, len) in self::shared(&lookup, now, maps)? {
+        let mut at = 0;
+        while at < len {
+            let start = at;
+            while at < len && same(from + at, landed + at) {
+                at += 1;
+            }
+            if at > start {
+                shared.push((landed + start, from + start, at - start));
+            }
+            while at < len && !same(from + at, landed + at) {
+                at += 1;
+            }
+        }
+    }
     let mut matched = Vec::with_capacity(shared.len());
-    let mut snakes = Snakes::default();
+    snakes.counted.aligned += 1;
     let (mut s, mut n) = (0, 0);
     for (landed, from, len) in
         shared
@@ -871,6 +956,7 @@ fn kept(
             &mut matched,
         );
         matched.push((from, landed, len));
+        snakes.counted.keyed += len as u64;
         (s, n) = (from + len, landed + len);
     }
     matched.sort_unstable();
@@ -977,6 +1063,17 @@ fn shared(
 struct Snakes {
     forward: Vec<isize>,
     backward: Vec<isize>,
+    counted: Counted,
+}
+
+/// What a seeded re-key's alignment did, which [`Folds`](super::Folds) sums.
+#[derive(Default)]
+struct Counted {
+    aligned: u64,
+    keyed: u64,
+    span: u64,
+    edits: u64,
+    steps: u64,
 }
 
 impl Snakes {
@@ -988,6 +1085,8 @@ impl Snakes {
         (theirs, landed): (&[char], usize),
         matched: &mut Vec<(usize, usize, usize)>,
     ) {
+        let whole = ours.len() + theirs.len();
+        let mut kept = 0;
         let mut pending = vec![(0, ours.len(), 0, theirs.len())];
         while let Some((mut lo, mut hi, mut from, mut to)) = pending.pop() {
             let same =
@@ -995,6 +1094,7 @@ impl Snakes {
             let head = (0..(hi - lo).min(to - from))
                 .take_while(|i| same(lo + i, from + i))
                 .count();
+            kept += head;
             if head > 0 {
                 matched.push((mine + lo, landed + from, head));
                 (lo, from) = (lo + head, from + head);
@@ -1002,6 +1102,7 @@ impl Snakes {
             let tail = (0..(hi - lo).min(to - from))
                 .take_while(|i| same(hi - 1 - i, to - 1 - i))
                 .count();
+            kept += tail;
             if tail > 0 {
                 matched.push((mine + hi - tail, landed + to - tail, tail));
                 (hi, to) = (hi - tail, to - tail);
@@ -1018,6 +1119,8 @@ impl Snakes {
             pending.push((lo, lo + across, from, from + down));
             pending.push((lo + across, hi, from + down, to));
         }
+        self.counted.span += whole as u64;
+        self.counted.edits += (whole - 2 * kept) as u64;
     }
 
     /// Where a shortest edit of `ours` into `theirs`, which share no first and no last char,
@@ -1052,6 +1155,7 @@ impl Snakes {
         for step in 0..most {
             let mut diagonal = -step + start;
             while diagonal <= step - end {
+                self.counted.steps += 1;
                 let mut across = next(&self.forward, diagonal, step);
                 let mut down = across - diagonal;
                 while across < wide && down < tall && char_of(ours, across) == char_of(theirs, down)
@@ -1073,6 +1177,7 @@ impl Snakes {
             }
             let mut diagonal = -step + back_start;
             while diagonal <= step - back_end {
+                self.counted.steps += 1;
                 let mut across = next(&self.backward, diagonal, step);
                 let mut down = across - diagonal;
                 while across < wide
