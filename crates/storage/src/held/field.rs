@@ -57,7 +57,8 @@ impl Field {
 
     /// docs/spec/fields/log.yaml, Unlanded: whether the field's records are keyed against its own
     /// seed, which no chunk answer confirmed. A text keys its records at mint, against the head an
-    /// answer laid by then, so it keys nothing against a seed.
+    /// answer laid by then: its first record waits for that answer as any held field's does, but
+    /// holds no seed that answer keys again.
     #[must_use]
     pub const fn seeded(&self) -> bool {
         match self {

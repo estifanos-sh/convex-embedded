@@ -27,6 +27,7 @@ use sequence::chunk::text::Span;
 use sequence::chunk::values::{Valued, Values};
 use storage::held::{
     Cell, Chars, Containers, Dot, Field, Head, Mutation, Phase, Place, ROW_BOUND, Saved, State,
+    Unkeyed,
 };
 pub use storage::held::{Pair, Version};
 use value::{Hex, Reader, Value};
@@ -123,6 +124,18 @@ pub enum Code {
 }
 
 impl Code {
+    /// The code a store's refusal of a held record names.
+    #[must_use]
+    pub const fn refusing(refusal: &storage::StorageError) -> Self {
+        match refusal {
+            storage::StorageError::Inadmissible(storage::Refusal::LimitExceeded, _) => {
+                Self::LimitExceeded
+            }
+            storage::StorageError::Invariant(_) => Self::Invariant,
+            _ => Self::Rejected,
+        }
+    }
+
     /// The code a refusal names on the wire, if it is one a held record is refused with.
     #[must_use]
     pub fn decode(code: &str) -> Option<Self> {
@@ -537,6 +550,8 @@ pub struct Held {
     gated: BTreeSet<String>,
     /// Whether a record waited on its field's chunk answer since [`Held::waited`] last answered.
     waiting: bool,
+    /// The last queued push, by its commit and id, whose held fields a stopped dispatch held.
+    behind: Option<(i64, String)>,
     pub lines: Lines,
     pub counts: Counts,
 }
@@ -561,6 +576,7 @@ impl Held {
             dirty: None,
             gated: BTreeSet::new(),
             waiting: false,
+            behind: None,
             lines: Lines::default(),
             counts: Counts::default(),
         }
@@ -704,6 +720,17 @@ impl Held {
         };
         self.waiting |= !keyed;
         Ok(keyed)
+    }
+
+    /// docs/spec/fields/log.yaml, Unlanded: the last queued push whose held fields are held.
+    #[must_use]
+    pub const fn behind(&self) -> Option<&(i64, String)> {
+        self.behind.as_ref()
+    }
+
+    /// The queued pushes through `push` had their held fields held.
+    pub fn walked(&mut self, push: (i64, String)) {
+        self.behind = Some(push);
     }
 
     /// Whether a record waited on its field's chunk answer since this last answered.
@@ -1119,7 +1146,7 @@ impl Held {
                         }
                     }
                 }
-                self.answered(fields, ts, chunks, &mut done)?;
+                settled.extend(self.answered(fields, ts, chunks, &mut done)?);
                 for name in done {
                     let holding = self.holding(&name)?;
                     settled.extend(forget_folded(&name, holding, field(fields, &name)?)?);
@@ -1141,26 +1168,51 @@ impl Held {
         ts: u64,
         chunks: Vec<(String, Chunks)>,
         done: &mut BTreeSet<String>,
-    ) -> Out<()> {
+    ) -> Out<Vec<Settled>> {
+        let mut settled = Vec::new();
         if chunks.is_empty() {
-            return Ok(());
+            return Ok(settled);
         }
         self.seen += 1;
         let at = self.seen;
         for (name, chunks) in chunks {
             mark(&mut self.dirty, &name);
             if let Some(holding) = self.fields.get_mut(&name) {
-                landing(
+                let unkeyed = landing(
                     holding,
                     field(fields, &name)?,
                     chunks,
                     self.writer,
                     (ts, at),
                 )?;
+                settled.extend(self.unkeyed(&name, unkeyed));
                 done.insert(name);
             }
         }
-        Ok(())
+        Ok(settled)
+    }
+
+    /// docs/spec/fields/log.yaml, Unlanded: the records of `name` its re-key refused leave the
+    /// order unsent, each refused with its code.
+    fn unkeyed(&mut self, name: &str, unkeyed: Vec<Unkeyed>) -> Vec<Settled> {
+        if unkeyed.is_empty() {
+            return Vec::new();
+        }
+        let counters: BTreeSet<i64> = unkeyed.iter().map(|record| record.counter).collect();
+        self.order
+            .retain(|_, (field, counter)| field != name || !counters.contains(counter));
+        self.cost
+            .retain(|(field, counter), _| field != name || !counters.contains(counter));
+        unkeyed
+            .into_iter()
+            .map(|record| Settled::Refused {
+                field: name.to_owned(),
+                counter: record.counter,
+                code: Code::refusing(&record.refusal),
+                shown: record.shown,
+                mutation: record.mutation,
+            })
+            .collect()
     }
 
     fn holding(&mut self, name: &str) -> Out<&mut Holding> {
@@ -1234,13 +1286,14 @@ impl Held {
         for (name, chunks) in transition.chunks {
             mark(&mut self.dirty, &name);
             if let Some(holding) = self.fields.get_mut(&name) {
-                landing(
+                let unkeyed = landing(
                     holding,
                     field(fields, &name)?,
                     chunks,
                     self.writer,
                     (ts, at),
                 )?;
+                settled.extend(self.unkeyed(&name, unkeyed));
             }
         }
         for name in &transition.current {
@@ -1483,7 +1536,13 @@ fn send_some(field: &mut Field, counters: &BTreeSet<i64>) -> Vec<(i64, Vec<Edite
 /// leaves the head, and a key the answer holds that the view's head lacks is placed. One the
 /// deployment holds raw keeps its head and shows the row's value the answer carries in place of
 /// its chunks, until an answer of its kind lands (docs/spec/fields/log.yaml, Raw).
-fn land(holding: &mut Holding, field: &mut Field, chunks: Chunks, current: Writer) -> Out<()> {
+fn land(
+    holding: &mut Holding,
+    field: &mut Field,
+    chunks: Chunks,
+    current: Writer,
+) -> Out<Vec<Unkeyed>> {
+    let mut unkeyed = Vec::new();
     match chunks {
         Chunks::Unstarted { page } => {
             holding.answered = Some((None, page));
@@ -1503,14 +1562,16 @@ fn land(holding: &mut Holding, field: &mut Field, chunks: Chunks, current: Write
             if raw.is_none() {
                 match field {
                     Field::Text(chars) => land_text(chars, own, containers, &docs, maps)?,
-                    Field::Kinds(held) => land_containers(held, own, containers, docs, maps)?,
+                    Field::Kinds(held) => {
+                        unkeyed = land_containers(held, own, containers, docs, maps)?;
+                    }
                 }
             }
             field.raw_as(raw);
             holding.answered = Some((Some(control), page));
         }
     }
-    Ok(())
+    Ok(unkeyed)
 }
 
 /// Lands a chunk answer read at `ts` in the transition or answer `at`: the device's records its
@@ -1522,9 +1583,9 @@ fn landing(
     chunks: Chunks,
     current: Writer,
     (ts, at): (u64, u64),
-) -> Out<()> {
+) -> Out<Vec<Unkeyed>> {
     if holding.landed.is_some_and(|(_, landed, _)| ts < landed) {
-        return Ok(());
+        return Ok(Vec::new());
     }
     let read = match &chunks {
         Chunks::Started { writer, status, .. } => Some((*writer, *status)),
@@ -1548,7 +1609,7 @@ fn landing(
             }
         }
     }
-    land(holding, field, chunks, current)?;
+    let unkeyed = land(holding, field, chunks, current)?;
     holding.ask = false;
     holding.refused = false;
     holding.chunked = at;
@@ -1564,7 +1625,7 @@ fn landing(
             }
         }
     }
-    Ok(())
+    Ok(unkeyed)
 }
 
 /// A status of `writer` answered `admission`: its placed records enter the view under its index,
@@ -1751,7 +1812,7 @@ fn land_containers(
     containers: Vec<Shape>,
     docs: Vec<(u32, Vec<u8>)>,
     maps: Vec<Map>,
-) -> Out<()> {
+) -> Out<Vec<Unkeyed>> {
     let mut heads: Vec<(Vec<String>, Content, Head)> = Vec::with_capacity(containers.len());
     for shape in containers {
         let Some(at) = field
@@ -1847,11 +1908,10 @@ fn land_containers(
         .map(|(address, _, head)| (address, head))
         .collect();
     if field.seeded() {
-        field.reseed(heads, own)?;
-    } else {
-        field.jump(heads, own)?;
+        return Ok(field.reseed(heads, own)?);
     }
-    Ok(())
+    field.jump(heads, own)?;
+    Ok(Vec::new())
 }
 
 /// Records whose fold the chunks are at: a char of theirs the head never held was deleted by

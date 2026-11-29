@@ -29,7 +29,9 @@ Stamp:
     goes unframed, as one queued with no session open. The push that registers the store waits on
     nothing: it stamps each frame it carries as it is dispatched (`registering_goes`), and every
     other wait ends at a landing at or past the registration (`lands_opens`), the driver asking
-    for the chunks of each field a waiting frame's gate waits on meanwhile. A gate's state is kept
+    for the chunks of each field a waiting frame's gate waits on meanwhile; a read of them the
+    deployment refuses ends the wait as a landing does, the frame going as it stands for the
+    deployment to judge. A gate's state is kept
     in the store, so a gate open before a reopen is open after it, offline too; it cannot open
     offline for a frame writing a field of a kind other than a text while the store is
     unregistered, no push of it ever settled, nor while that field's chunks have not landed in a

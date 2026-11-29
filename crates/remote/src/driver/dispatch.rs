@@ -212,6 +212,55 @@ impl Minting {
         Ok(true)
     }
 
+    /// docs/spec/fields/log.yaml, Unlanded: every held field the records queued from `envelope`
+    /// on write is held, so the chunks of each field a waiting burst writes are asked for in the
+    /// one turn dispatch stops at it, rather than each once dispatch reaches its record. Each
+    /// queued record is walked once ([`Held::behind`]).
+    fn behind(store: &EmbeddedStore, held: &mut Held, envelope: &PushEnvelope) -> RemoteResult<()> {
+        let at = (envelope.commit_seq, envelope.mutation_id.clone());
+        let mut cursor = match held.behind() {
+            Some(walked) if *walked >= at => walked.clone(),
+            _ => {
+                for entry in &envelope.held {
+                    held.hold(&entry.held);
+                }
+                at
+            }
+        };
+        let queue = store.remote().envelope();
+        while let Some(item) = queue.after(Some((cursor.0, cursor.1.as_str())))? {
+            for entry in &item.push.held {
+                held.hold(&entry.field);
+            }
+            cursor = (item.push.commit_seq, item.push.mutation_id);
+        }
+        held.walked(cursor);
+        Ok(())
+    }
+
+    /// docs/spec/fields/log.yaml, Unlanded: whether a held record of `envelope` left its field
+    /// unsent, refused as its re-key keyed it on the field's first answer; each such entry
+    /// leaves the envelope, which goes as its stub, the deployment refusing it unrun.
+    fn unkeyed(store: &EmbeddedStore, envelope: &mut PushEnvelope) -> RemoteResult<bool> {
+        let fields = store.fields();
+        let written = envelope.held.len();
+        let mut kept = Vec::with_capacity(written);
+        for entry in std::mem::take(&mut envelope.held) {
+            let held = fields.minted(&entry.held, |holds| {
+                Ok(holds
+                    .fields
+                    .get(&entry.held)
+                    .is_some_and(|field| field.record(entry.counter).is_some()))
+            })?;
+            if held {
+                kept.push(entry);
+            }
+        }
+        let refused = kept.len() != written;
+        envelope.held = kept;
+        Ok(refused)
+    }
+
     /// The held entries of `envelope` minted, each under its row's hosted id: what the call
     /// takes in once the record fits it.
     fn mint(
@@ -259,6 +308,11 @@ struct Limit {
     below: Option<u64>,
     asked: Option<u64>,
 }
+
+/// docs/spec/fields/log.yaml, Unlanded: the reason a record goes as its stub once its re-key
+/// refused a held record it wrote.
+const UNKEYED: &str =
+    "a collaborative field's write was refused as it was keyed on the field's first answer";
 
 /// What the store holds to send now.
 enum Next {
@@ -1318,7 +1372,12 @@ impl PushLane {
     /// it goes once the upload maps it. A batch holds as many records as one Convex array and as
     /// many as the call's arguments hold within Convex's bound, `frame` being the call's without
     /// them; a record that alone crosses it goes as its `oversize` entry. A record whose call alone
-    /// the deployment failed untyped goes as its stub (`failed`).
+    /// the deployment failed untyped goes as its stub (`failed`), as one whose re-key refused a
+    /// held record it wrote does.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one walk of the queue, each record's every way of going beside the others"
+    )]
     fn next(
         store: &EmbeddedStore,
         (writer, held): (Writer, &mut Held),
@@ -1375,16 +1434,23 @@ impl PushLane {
             // docs/spec/sync/peers.yaml, Stamp: a frame waiting on its gate holds its record,
             // and every one after it, until a landing opens the gate, its fields' chunks asked
             // for meanwhile; the push that registers the store stamps as it goes.
+            let mut unkeyed = false;
             let entries = match went {
                 Entry::Asked => Vec::new(),
                 Entry::Pushed | Entry::Stub | Entry::Oversize => {
                     if !Minting::ready(store, held, &envelope)? {
+                        Minting::behind(store, held, &envelope)?;
                         break;
                     }
+                    unkeyed = Minting::unkeyed(store, &mut envelope)?;
                     minting.mint(store, held, &mut envelope)?
                 }
             };
-            let entry = failed.entry(&envelope, went);
+            let (went, entry) = if unkeyed {
+                (Entry::Stub, envelope.failed(UNKEYED))
+            } else {
+                (went, failed.entry(&envelope, went))
+            };
             let mut bytes = entry.measure();
             let (went, entry) = if used + bytes > room {
                 if !ready.is_empty() {

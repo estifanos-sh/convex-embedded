@@ -311,11 +311,16 @@ impl Watch {
 
     /// docs/spec/fields/conflicts.yaml, Front: tells the store the held fields whose chunks the
     /// query set at `ts` answered, only after the landing's commit, whose flush raised the clock
-    /// past what the chunks carry, so no stamp a gate opens for is drawn below them.
+    /// past what the chunks carry, so no stamp a gate opens for is drawn below them. A read the
+    /// deployment refused is answered too: its refusal ends the gate's wait as its chunks would,
+    /// the frame going as it stands for the deployment to judge (docs/spec/sync/peers.yaml,
+    /// Stamp). An answer the transition took up is still held, by its stamp.
     fn told(&self, session: &mut Session, ts: u64) -> RemoteResult<()> {
-        let base = &mut session.base;
+        let results = session.base.latest_results();
         let mut current = self.open.iter().filter_map(|(want, open)| match want {
-            Want::Chunks(name, _) if base.lift(open.subscriber).is_some() => Some(name.as_str()),
+            Want::Chunks(name, _) if results.stamp(&open.subscriber).is_some() => {
+                Some(name.as_str())
+            }
             _ => None,
         });
         session

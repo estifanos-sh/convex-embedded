@@ -59,6 +59,8 @@ mod send;
 mod stored;
 mod write;
 
+pub use write::Unkeyed;
+
 /// A device's fold never re-keys or splits: its chunks are the deployment's, and only the
 /// deployment's fold and a first state write new incarnations (docs/spec/fields/merge.yaml, Born).
 const UNBOUNDED: Bound = Bound {

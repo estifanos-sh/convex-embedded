@@ -1671,7 +1671,9 @@ Unlanded:
     chunks the device has not landed commits on its own seed of the row's value, and its record
     waits, with every record after it, for a chunk answer of the field, asked for meanwhile, whose
     landing ends the wait, as the read's refusal does, the record then going as it stands for the
-    deployment to judge; a device that reopens asks at once for every field with an unsent record.
+    deployment to judge; a device that reopens asks at once for every field with an unsent record,
+    and one whose push stops at a waiting record asks in that turn for every field the records
+    queued behind it write.
     An answer that the field is unstarted, while the page agrees with it or landed after the page
     last moved (the row deleted, or no page holding it since), confirms the seed as the
     deployment's first state (fields/merge.yaml, Born); a started answer
@@ -1679,8 +1681,13 @@ Unlanded:
     on the seed lays its chunks as the head and keys each unsent write again on them, in counter
     order under its own counter, the value they render taken as one outside write over the seed
     before every write, so what others wrote since the value the device seeded from stands beside
-    what it wrote. Offline the record stays local and unsent. A read of a
-    field whose value the row does not hold is refused offline (fields/disclosure.yaml, Manifest).
+    what it wrote; an item that outside write holds and the seed does not keeps the id the log
+    holds it by. A write the re-key refuses, by the fold or past a record's commands
+    (fields/kinds.yaml, Commands), leaves the field and is refused with its code, kept as a `rejected` revision of
+    what it showed (Settled), and its push goes as its stub, which the deployment refuses unrun;
+    the field's other writes are keyed without it, and the answer lands. One refused once the
+    answer stands as the head refuses each later write of the field with it, each keyed over it.
+    Offline the record stays local and unsent. A read of a field whose value the row does not hold is refused offline (fields/disclosure.yaml, Manifest).
   from:
     [
       Feed,
@@ -1689,6 +1696,7 @@ Unlanded:
       Whole,
       fields/merge.Head,
       fields/merge.Born,
+      fields/kinds.Commands,
       principles.NoLoss,
       principles.Deterministic,
       principles.Events,
