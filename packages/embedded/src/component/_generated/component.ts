@@ -375,7 +375,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             field: string;
             kind: any;
             ops: Array<ArrayBuffer>;
-            started?: boolean;
           }>;
           whole: boolean;
           writer: string;
