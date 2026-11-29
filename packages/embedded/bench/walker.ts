@@ -65,6 +65,8 @@
  *   outcome domain's TypeScript port (`walker/outcome.ts`).
  * - `pages <trace> [plain]` replays a pages trace through the deployment's step, the pages
  *   domain's TypeScript port (`walker/pages.ts`).
+ * - `admit <trace> [plain]` replays an admit trace through the deployment's step, the admit
+ *   domain's TypeScript port (`walker/admit.ts`).
  */
 import { FenceGate } from "./walker/fence";
 import { FieldLog } from "./walker/fieldlog";
@@ -104,6 +106,7 @@ import { UnplacedRun } from "./walker/unplaced";
 import { NamedSpell } from "./walker/named";
 import { OutcomeTrace } from "./walker/outcome";
 import { PagesTrace } from "./walker/pages";
+import { AdmitTrace } from "./walker/admit";
 
 const [command, ...rest] = process.argv.slice(2);
 if (command === "scale") {
@@ -114,6 +117,8 @@ if (command === "scale") {
   OutcomeTrace.run(rest[0], rest[1] === "plain");
 } else if (command === "pages" && rest[0] !== undefined) {
   PagesTrace.run(rest[0], rest[1] === "plain");
+} else if (command === "admit" && rest[0] !== undefined) {
+  AdmitTrace.run(rest[0], rest[1] === "plain");
 } else if (command === "chunk") {
   if (!ChunkParity.run(rest)) process.exitCode = 1;
 } else if (command === "named" && rest[0] !== undefined) {

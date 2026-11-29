@@ -1,0 +1,278 @@
+import type { Behind, Prepared, Raw } from "../../../../../docs/spec/fields/log.yaml";
+import type { Commands } from "../../../../../docs/spec/fields/kinds.yaml";
+import type { Turn, Verdicts, Versioned } from "../../../../../docs/spec/fields/merge.yaml";
+import type { Depth } from "../../../../../docs/spec/runtime/limits/fields.yaml";
+import type { Head } from "./head";
+
+/**
+ * A record's ops on one held field checked on `S`, in the order {@link Head.admit} decides: the
+ * row holds a value its kind does not take ({@link Raw}); a span or an item another author minted;
+ * a place whose tie is not its writer's; a placed key's chunk holding another writer under the
+ * pusher's tie; an index no writer holds; an insert, put or node at a key `S` holds; the fold's
+ * own refusal ({@link Depth}); or taken. `said` names what the case found, for its reason.
+ */
+export type Check =
+  | { readonly kind: "raw" | "crowded" | "unnamed" | "held" | "taken" }
+  | { readonly kind: "span" | "item" | "untied"; readonly said: string }
+  | { readonly kind: "fold"; readonly code: string };
+
+/** Whether the call trusted its view read on a stale snapshot ({@link Behind}). */
+export type View = "current" | "stale";
+
+/** How preparing finds a record before any field: every held field stands at what it was
+ * prepared ahead, its commands pass the bound ({@link Commands}), or it is prepared fresh. */
+export type Prep = "again" | "over" | "fresh";
+
+/** How preparing finds one held field: its kind is not held, its pair is restored
+ * ({@link Versioned}), its ops reach a chunk no read holds ({@link Behind}), or its ops checked. */
+export type Fielded =
+  | { readonly kind: "unheld" | "restored" | "unreached" }
+  | { readonly kind: "checked"; readonly check: Check; readonly view: View };
+
+/** What the record's run left of one held field: nothing apart from `render(S + ops)`, what it
+ * read kept where that is not `render(S + ops)`, or another value ({@link Prepared}). */
+export type Wrote = "none" | "kept" | "other";
+
+/** A correction's mint: its chunks read, or neither read nor answered at `S`'s version. */
+export type Corrected = "minted" | "unread";
+
+/** Which check a refusal names, as its receipt's reason does. */
+export type Cause =
+  | { readonly kind: "commands" | "unheld" | "restored" }
+  | { readonly kind: "admit"; readonly check: Check; readonly view: View };
+
+export type Verdict = "applied" | "replaced";
+
+export type Event =
+  | { readonly kind: "prepare"; readonly prep: Prep }
+  | { readonly kind: "field"; readonly fielded: Fielded }
+  | { readonly kind: "wrote"; readonly wrote: Wrote }
+  | { readonly kind: "corrected"; readonly corrected: Corrected }
+  | { readonly kind: "ready" | "ran" | "unrun" | "answer" | "reject" | "drop" };
+
+export type State =
+  | { readonly kind: "arrived" | "preparing" | "prepared" | "ahead" | "unread" }
+  | { readonly kind: "judging" | "correcting" | "judged"; readonly verdicts: readonly Verdict[] }
+  | { readonly kind: "refused" | "rejected"; readonly code: string; readonly cause: Cause };
+
+export type Effect =
+  | { readonly kind: "behind" | "unread" | "pend" | "ready" | "reuse" }
+  | { readonly kind: "refuse" | "reject"; readonly code: string; readonly cause: Cause }
+  | { readonly kind: "log"; readonly verdict: Verdict }
+  | { readonly kind: "correct"; readonly wrote: Exclude<Wrote, "none"> }
+  | { readonly kind: "answer"; readonly verdicts: readonly Verdict[] };
+
+/** A step: the state it leads to and its effects, in order. */
+export interface Stepped {
+  readonly state: State;
+  readonly effects: readonly Effect[];
+}
+
+export const INVARIANT = "EMBEDDED_INVARIANT";
+export const REJECTED = "EMBEDDED_REJECTED";
+export const INADMISSIBLE = "EMBEDDED_INADMISSIBLE";
+
+/**
+ * A held record's admission on the deployment, from the moment its call reaches it until it is
+ * answered, refused typed, or rolls its call back whole: one state union and one total step, the
+ * port of `lean/Embedded/Admit.lean`, held to it by
+ * `node packages/embedded/bench/run.ts --race trace --domain admit`. A record is prepared one held
+ * field at a time ({@link Prepared}, {@link Commands}, {@link Versioned}, {@link Behind}), judged
+ * one held field at a time once it ran ({@link Turn}), and answered with its verdicts up to the
+ * last not applied ({@link Verdicts}); a refusal of a record prepared ahead of its run is dropped,
+ * to be prepared again in its turn. `server/heads.ts` performs what a step returns and decides
+ * nothing it decided. An event a state does not take changes nothing and does nothing.
+ */
+export class Admit {
+  constructor(readonly state: State = { kind: "arrived" }) {}
+
+  /** The code `check` refuses with, none when it takes the record. */
+  static refusal(this: void, check: Check): string | undefined {
+    switch (check.kind) {
+      case "raw":
+        return REJECTED;
+      case "span":
+      case "item":
+      case "untied":
+      case "crowded":
+      case "unnamed":
+      case "held":
+        return INVARIANT;
+      case "fold":
+        return check.code;
+      case "taken":
+        return undefined;
+      default:
+        return Admit.#never(check);
+    }
+  }
+
+  /** {@link Verdicts}: `verdicts` up to the last that is not applied. */
+  static trim(this: void, verdicts: readonly Verdict[]): readonly Verdict[] {
+    return verdicts.slice(0, verdicts.lastIndexOf("replaced") + 1);
+  }
+
+  step(event: Event): Stepped {
+    const { state } = this;
+    switch (state.kind) {
+      case "arrived":
+        switch (event.kind) {
+          case "prepare":
+            return Admit.#prepared(event.prep, false);
+          default:
+            return this.#same();
+        }
+      case "ahead":
+        switch (event.kind) {
+          case "prepare":
+            return Admit.#prepared(event.prep, true);
+          default:
+            return this.#same();
+        }
+      case "preparing":
+        switch (event.kind) {
+          case "field":
+            return Admit.#fielded(event.fielded);
+          case "ready":
+            return Admit.#to({ kind: "prepared" }, { kind: "ready" });
+          default:
+            return this.#same();
+        }
+      case "prepared":
+        switch (event.kind) {
+          case "ran":
+            return Admit.#to({ kind: "judging", verdicts: [] });
+          case "unrun":
+            return Admit.#to({ kind: "ahead" });
+          default:
+            return this.#same();
+        }
+      case "judging":
+        switch (event.kind) {
+          case "wrote":
+            return Admit.#wrote(state.verdicts, event.wrote);
+          case "answer":
+            return Admit.#to(
+              { kind: "judged", verdicts: state.verdicts },
+              { kind: "answer", verdicts: Admit.trim(state.verdicts) },
+            );
+          default:
+            return this.#same();
+        }
+      case "correcting":
+        switch (event.kind) {
+          case "corrected":
+            return Admit.#corrected(state.verdicts, event.corrected);
+          default:
+            return this.#same();
+        }
+      case "refused":
+        switch (event.kind) {
+          case "reject":
+            return Admit.#to(
+              { kind: "rejected", code: state.code, cause: state.cause },
+              { kind: "reject", code: state.code, cause: state.cause },
+            );
+          case "drop":
+            return Admit.#to({ kind: "arrived" });
+          default:
+            return this.#same();
+        }
+      case "judged":
+      case "rejected":
+      case "unread":
+        return this.#same();
+      default:
+        return Admit.#never(state);
+    }
+  }
+
+  #same(): Stepped {
+    return { state: this.state, effects: [] };
+  }
+
+  /** {@link Prepared}, {@link Commands}: only a record prepared ahead is prepared again from what
+   * it was prepared. */
+  static #prepared(this: void, prep: Prep, ahead: boolean): Stepped {
+    switch (prep) {
+      case "again":
+        return ahead
+          ? Admit.#to({ kind: "prepared" }, { kind: "reuse" })
+          : { state: { kind: "arrived" }, effects: [] };
+      case "over": {
+        const refused = { code: INADMISSIBLE, cause: { kind: "commands" } } as const;
+        return Admit.#to(
+          { kind: "refused", ...refused },
+          { kind: "behind" },
+          { kind: "refuse", ...refused },
+        );
+      }
+      case "fresh":
+        return Admit.#to({ kind: "preparing" }, { kind: "behind" });
+      default:
+        return Admit.#never(prep);
+    }
+  }
+
+  static #fielded(this: void, fielded: Fielded): Stepped {
+    switch (fielded.kind) {
+      case "unheld":
+        return Admit.#refusing(INVARIANT, { kind: "unheld" });
+      case "restored":
+        return Admit.#refusing(REJECTED, { kind: "restored" });
+      case "unreached":
+        return Admit.#to({ kind: "unread" }, { kind: "unread" });
+      case "checked": {
+        const code = Admit.refusal(fielded.check);
+        return code === undefined
+          ? Admit.#to({ kind: "preparing" }, { kind: "pend" })
+          : Admit.#refusing(code, { kind: "admit", check: fielded.check, view: fielded.view });
+      }
+      default:
+        return Admit.#never(fielded);
+    }
+  }
+
+  static #refusing(this: void, code: string, cause: Cause): Stepped {
+    return Admit.#to({ kind: "refused", code, cause }, { kind: "refuse", code, cause });
+  }
+
+  /** {@link Turn}: a field left as `render(S + ops)` applies; any other value is corrected. */
+  static #wrote(this: void, verdicts: readonly Verdict[], wrote: Wrote): Stepped {
+    switch (wrote) {
+      case "none":
+        return Admit.#to(
+          { kind: "judging", verdicts: [...verdicts, "applied"] },
+          { kind: "log", verdict: "applied" },
+        );
+      case "kept":
+      case "other":
+        return Admit.#to({ kind: "correcting", verdicts }, { kind: "correct", wrote });
+      default:
+        return Admit.#never(wrote);
+    }
+  }
+
+  /** {@link Behind}: a correction whose chunks no read answers rolls the call back whole. */
+  static #corrected(this: void, verdicts: readonly Verdict[], corrected: Corrected): Stepped {
+    switch (corrected) {
+      case "minted":
+        return Admit.#to(
+          { kind: "judging", verdicts: [...verdicts, "replaced"] },
+          { kind: "log", verdict: "replaced" },
+        );
+      case "unread":
+        return Admit.#to({ kind: "unread" }, { kind: "unread" });
+      default:
+        return Admit.#never(corrected);
+    }
+  }
+
+  static #to(this: void, state: State, ...effects: Effect[]): Stepped {
+    return { state, effects };
+  }
+
+  static #never(this: void, value: never): never {
+    return value;
+  }
+}

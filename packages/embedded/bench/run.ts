@@ -52,7 +52,7 @@ const HELP = `node packages/embedded/bench/run.ts [options]   (lists are comma-s
                             or the product checks: the replication workloads against a private
                             local backend or a Convex cloud preview, in Node or Bun processes or
                             on browser devices
-  --domain register|staging|held|outbox|outcome|pages|peer
+  --domain register|staging|held|outbox|outcome|pages|peer|admit
                             with --race trace: the domain (staging has no port yet)
   --n N                     with --race trace: the trace's size (default 1000 for held and
                             outbox, 100 for the others)
@@ -1024,6 +1024,12 @@ const pagesPorts = (runner: string, harness: string): Port[] => [
   { name: "typescript", program: "node", args: [runner, "pages"] },
 ];
 
+/** The admit domain's port: the deployment's step (`bench/walker/admit.ts`); the device decides
+ * no part of a held record's admission. */
+const admitPorts = (runner: string): Port[] => [
+  { name: "typescript", program: "node", args: [runner, "admit"] },
+];
+
 /** The peer domain's port: the link's step (`bench/peer/src/trace.rs`). */
 const peerPorts = (harness: string): Port[] => [
   { name: "rust", program: harness, args: ["trace"] },
@@ -1236,10 +1242,12 @@ const traceRace = async (
           ? "bench-driver"
           : domain === "peer"
             ? "bench-peer"
-            : "bench-merge";
-    await workspace.cargo("-p", bench, "--profile", "trace");
-    const harness = join(workspace.target, `trace/${bench}`);
-    if (domain === "register" || domain === "outcome" || domain === "pages")
+            : domain === "admit"
+              ? undefined
+              : "bench-merge";
+    if (bench !== undefined) await workspace.cargo("-p", bench, "--profile", "trace");
+    const harness = join(workspace.target, `trace/${bench ?? "none"}`);
+    if (domain === "register" || domain === "outcome" || domain === "pages" || domain === "admit")
       await workspace.must(workspace.vp, ["build", "--config", "bench/walker.config.ts"], {
         cwd: workspace.package,
       });
@@ -1255,7 +1263,9 @@ const traceRace = async (
               ? pagesPorts(runner, harness)
               : domain === "peer"
                 ? peerPorts(harness)
-                : heldPorts(harness);
+                : domain === "admit"
+                  ? admitPorts(runner)
+                  : heldPorts(harness);
     const [small, large] = sizes.map((size) => {
       const drawn = at(prefix, `${domain}-source-${seed}-${size}.json`);
       oracle.draw(seed, size, drawn);
@@ -1499,7 +1509,7 @@ const main = async (): Promise<void> => {
     const domain = decodeDomain(values.domain);
     if (domain === undefined)
       throw new Error(
-        `--race trace --domain is register, staging, held, outbox or outcome, not ${values.domain}`,
+        `--race trace --domain is register, staging, held, outbox, outcome, pages, peer or admit, not ${values.domain}`,
       );
     const [seed] = numbers(values.seed ?? "1") ?? [];
     const [n] =

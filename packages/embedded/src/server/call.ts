@@ -322,13 +322,8 @@ export class Call {
       plan.prepared.delete(at);
       const { record: holdingRecord, preparing } = await this.#holding(pushed);
       if (preparing?.kind === "refused") {
-        await this.#refuse(
-          pushed,
-          Heads.rejected(preparing.code, preparing.cause),
-          [],
-          true,
-          preparing.held,
-        );
+        const { error, held } = this.#rejected(holdingRecord);
+        await this.#refuse(pushed, error, [], true, held);
         return 0;
       }
       const alone = this.#marks.now();
@@ -388,14 +383,15 @@ export class Call {
     const lineages = this.#lineages;
     const records: RunRequest["records"] = [];
     const held: Held[] = [];
-    let unheld: Extract<Preparing, { kind: "refused" }> | undefined;
+    let unheld: Entry | undefined;
     for (let next = at; next < this.#bound; next += 1) {
       const record = request.records[next];
       const seen = plan.prepared.get(next)?.seen;
       if (record === undefined || seen === undefined || (next > at && plan.stale(next, at))) break;
       const { record: holdingRecord, preparing } = await this.#holding(record);
       if (preparing?.kind === "refused") {
-        if (next === at) unheld = preparing;
+        if (next === at) unheld = holdingRecord;
+        else this.#heads?.drop(holdingRecord);
         break;
       }
       const { args: given, ...other } = record;
@@ -433,7 +429,8 @@ export class Call {
     }
     if (unheld !== undefined) {
       plan.prepared.clear();
-      await this.#refuse(pushed, Heads.rejected(unheld.code, unheld.cause), [], true, unheld.held);
+      const { error, held: answers } = this.#rejected(unheld);
+      await this.#refuse(pushed, error, [], true, answers);
       return 0;
     }
     this.#bound = Number.POSITIVE_INFINITY;
@@ -761,6 +758,13 @@ export class Call {
     this.#through = Math.max(this.#through, refused.readyThrough);
     if (Outcome.cuts(refused.outcome, "pushed"))
       this.#reclaimed = Math.max(this.#reclaimed ?? refused.readyThrough, refused.readyThrough);
+  }
+
+  /** {@link Heads.reject}: the receipt of a record a held field refused. */
+  #rejected(record: Entry): ReturnType<Heads["reject"]> {
+    if (this.#heads === undefined)
+      throw hostedError("EMBEDDED_INVARIANT", "a held record refused with no held fields");
+    return this.#heads.reject(record);
   }
 
   async #before({ table, rowId, name }: Place): Promise<Value | undefined> {

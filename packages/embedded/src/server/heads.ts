@@ -10,6 +10,15 @@ import { ConvexError, type Value } from "convex/values";
 import type { GenericDataModel, GenericMutationCtx } from "convex/server";
 
 import { Addressed } from "../component/chunked/addressed";
+import {
+  Admit,
+  type Cause,
+  type Event,
+  type Fielded,
+  type Prep,
+  type Stepped,
+  type Wrote as Left,
+} from "../component/chunked/admit";
 import type { Kept } from "../component/chunked/applied";
 import type { Further } from "../component/chunked/further";
 import { Head } from "../component/chunked/head";
@@ -61,15 +70,11 @@ export interface Prepared {
   readonly moved?: true;
 }
 
+/** A record prepared, or refused: the call answers the refusal ({@link Heads.reject}) or, for a
+ * record prepared ahead of its run, drops it ({@link Heads.drop}). */
 export type Preparing =
   | { readonly kind: "ready"; readonly held: readonly Prepared[] }
-  | {
-      readonly kind: "refused";
-      readonly code: string;
-      /** Which check refused it, which the receipt's reason names. */
-      readonly cause: string;
-      readonly held: readonly HeldAnswer[];
-    };
+  | { readonly kind: "refused" };
 
 /** A field's state across the call. */
 interface Held {
@@ -118,6 +123,10 @@ export class Heads {
   #current = false;
   #trusted: { logged: number | null; stamp: string } | undefined;
   #refused = false;
+  /** Each refused record's cause, as its receipt names it. */
+  readonly #causes = new Map<number, string>();
+  /** Each record's admission, by its counter. */
+  readonly #admits = new Map<number, Admit>();
 
   /** `places`: every held field the call's records carry; `held`: each record's entries. */
   constructor(
@@ -271,7 +280,7 @@ export class Heads {
   }
 
   /** What `record` was prepared ahead, where every held field it names stands at it. */
-  #again(record: Pushed): Prepared[] | undefined {
+  #stands(record: Pushed): Prepared[] | undefined {
     const out: Prepared[] = [];
     for (const held of record.held ?? []) {
       const holding = this.#fields.get(held.field);
@@ -282,6 +291,11 @@ export class Heads {
       if (next?.counter !== held.counter) return undefined;
       out.push(next.prepared);
     }
+    return out;
+  }
+
+  /** `record`'s fields past what it was prepared ahead. */
+  #reuse(record: Pushed): void {
     for (const held of record.held ?? []) {
       const holding = this.#fields.get(held.field);
       if (holding === undefined) continue;
@@ -290,7 +304,21 @@ export class Heads {
       if (held.cap !== undefined && held.upTo !== undefined)
         holding.grant = { upTo: held.upTo, cap: held.cap };
     }
-    return out;
+  }
+
+  /** `record`'s admission stepped by `event`, kept for its next. */
+  #step(record: Pushed, event: Event): Stepped {
+    const stepped = (this.#admits.get(record.counter) ?? new Admit()).step(event);
+    this.#admits.set(record.counter, new Admit(stepped.state));
+    return stepped;
+  }
+
+  static #commands(this: void, record: Pushed, edits: Map<string, Edited[]>): number {
+    let commands = 0;
+    for (const held of record.held ?? [])
+      for (const edited of edits.get(Heads.#key(held.field, held.counter)) ?? [])
+        commands += edited.ops.length;
+    return commands;
   }
 
   /** A record before its handler runs. `value`: a row's field as the call's earlier records left
@@ -300,45 +328,57 @@ export class Heads {
     value: (place: Place) => Promise<Value | undefined>,
   ): Promise<Preparing> {
     const again =
-      record.held === undefined || record.held.length === 0 ? undefined : this.#again(record);
-    if (again !== undefined) return { kind: "ready", held: again };
-    for (const held of record.held ?? []) {
-      const holding = this.#fields.get(held.field);
-      if (holding !== undefined) await this.#behind(holding);
+      record.held === undefined || record.held.length === 0 ? undefined : this.#stands(record);
+    const prep: Prep =
+      again !== undefined
+        ? "again"
+        : Heads.#commands(record, this.#edits) > LIMITS.recordCommands
+          ? "over"
+          : "fresh";
+    const touched: Held[] = [];
+    const stepped = this.#step(record, { kind: "prepare", prep });
+    const prepared = await this.#prepared(record, stepped, touched);
+    if (prepared !== undefined) return prepared;
+    switch (stepped.state.kind) {
+      case "prepared":
+        if (again !== undefined) return { kind: "ready", held: again };
+        throw hostedError("EMBEDDED_INVARIANT", "a held record prepared again unprepared");
+      case "preparing":
+        break;
+      default:
+        throw hostedError("EMBEDDED_INVARIANT", `a held record prepared ${stepped.state.kind}`);
     }
     const out: Prepared[] = [];
-    const touched: Held[] = [];
     const pending: [Held, Held["pending"][number]][] = [];
-    let commands = 0;
-    for (const held of record.held ?? [])
-      for (const edited of this.#edits.get(Heads.#key(held.field, held.counter)) ?? [])
-        commands += edited.ops.length;
-    if (commands > LIMITS.recordCommands)
-      return await this.#refuse(record, touched, "EMBEDDED_INADMISSIBLE", "commands");
     for (const held of record.held ?? []) {
       const kind = HeldKind.decode(this.installation.kinds.get(held.table)?.get(held.name));
       const edits = this.#edits.get(Heads.#key(held.field, held.counter));
-      if (kind === undefined || edits === undefined)
-        return await this.#refuse(record, touched, "EMBEDDED_INVARIANT", "unheld");
+      if (kind === undefined || edits === undefined) {
+        const unheld = this.#step(record, { kind: "field", fielded: { kind: "unheld" } });
+        return await this.#done(record, unheld, touched);
+      }
       let holding = this.#fields.get(held.field);
       if (holding === undefined) {
         holding = await this.#open(held, kind, value);
         this.#fields.set(held.field, holding);
       }
-      if (holding.head.restored(held.pair, holding.checked.entry))
-        return await this.#refuse(record, touched, "EMBEDDED_REJECTED", "restored");
+      if (holding.head.restored(held.pair, holding.checked.entry)) {
+        const restored = this.#step(record, { kind: "field", fielded: { kind: "restored" } });
+        return await this.#done(record, restored, touched);
+      }
       if (holding.pending.length === 0) Heads.#base(holding);
       const read = holding.shown ?? (await Heads.#render(holding));
       touched.push(holding);
-      if (!(await holding.head.reached(edits))) throw new ConvexError({ embeddedUnread: true });
-      const refused = await holding.head.admit(edits);
-      if (refused !== undefined)
-        return await this.#refuse(
-          record,
-          touched,
-          refused.code,
-          `admit: ${refused.reason}, ${this.#trusted === undefined ? "current" : "stale"} view`,
-        );
+      const fielded: Fielded = (await holding.head.reached(edits))
+        ? {
+            kind: "checked",
+            check: await holding.head.admit(edits),
+            view: this.#trusted === undefined ? "current" : "stale",
+          }
+        : { kind: "unreached" };
+      const checked = this.#step(record, { kind: "field", fielded });
+      const ended = await this.#prepared(record, checked, touched, holding);
+      if (ended !== undefined) return ended;
       const expected = await Heads.#render(holding);
       holding.shown = expected;
       if (held.edit !== undefined)
@@ -346,7 +386,7 @@ export class Heads {
       holding.pair = held.pair;
       if (held.cap !== undefined && held.upTo !== undefined)
         holding.grant = { upTo: held.upTo, cap: held.cap };
-      const prepared = {
+      const values = {
         table: held.table,
         rowId: held.rowId,
         name: held.name,
@@ -355,11 +395,75 @@ export class Heads {
         digest: digest(expected),
         ...(Values.equal(read, expected) ? {} : { moved: true as const }),
       };
-      pending.push([holding, { counter: held.counter, ops: edits, prepared, read }]);
-      out.push(prepared);
+      pending.push([holding, { counter: held.counter, ops: edits, prepared: values, read }]);
+      out.push(values);
     }
-    for (const [holding, prepared] of pending) holding.pending.push(prepared);
+    const ready = this.#step(record, { kind: "ready" });
+    for (const effect of ready.effects)
+      if (effect.kind === "ready")
+        for (const [holding, values] of pending) holding.pending.push(values);
     return { kind: "ready", held: out };
+  }
+
+  /** A preparing step's effects performed: none when the record goes on preparing. */
+  async #prepared(
+    record: Pushed,
+    stepped: Stepped,
+    touched: readonly Held[],
+    holding?: Held,
+  ): Promise<Preparing | undefined> {
+    let ended: Preparing | undefined;
+    for (const effect of stepped.effects)
+      switch (effect.kind) {
+        case "behind":
+          for (const held of record.held ?? []) {
+            const each = this.#fields.get(held.field);
+            if (each !== undefined) await this.#behind(each);
+          }
+          break;
+        case "reuse":
+          this.#reuse(record);
+          break;
+        case "refuse":
+          ended = await this.#refuse(
+            record,
+            touched,
+            effect.code,
+            this.#cause(effect.cause, holding),
+          );
+          break;
+        case "unread":
+          throw new ConvexError({ embeddedUnread: true });
+        case "pend":
+          break;
+        default:
+          throw hostedError("EMBEDDED_INVARIANT", `a held record prepared to ${effect.kind}`);
+      }
+    return ended;
+  }
+
+  /** A preparing step that ends the record's preparation, performed. */
+  async #done(record: Pushed, stepped: Stepped, touched: readonly Held[]): Promise<Preparing> {
+    const ended = await this.#prepared(record, stepped, touched);
+    if (ended === undefined)
+      throw hostedError("EMBEDDED_INVARIANT", "a held field refused unrefused");
+    return ended;
+  }
+
+  /** Which check a refusal names, as the receipt's reason does. */
+  #cause(cause: Cause, holding: Held | undefined): string {
+    switch (cause.kind) {
+      case "commands":
+      case "unheld":
+      case "restored":
+        return cause.kind;
+      case "admit": {
+        const reason = holding?.head.reason(cause.check) ?? cause.check.kind;
+        return `admit: ${reason}, ${cause.view} view`;
+      }
+      default:
+        return cause;
+    }
   }
 
   /** {@link Held.base}: `S` kept where the call holds no record pending. */
@@ -384,19 +488,35 @@ export class Heads {
   ): Promise<Preparing> {
     Transport.why("held", "refused", record.counter, code, cause);
     this.#refused = true;
+    this.#causes.set(record.counter, cause);
     for (const holding of new Set(touched)) await this.#rebuild(holding, [...holding.pending]);
-    return {
-      kind: "refused",
-      code,
-      cause,
-      held: (record.held ?? []).map(() => ({ verdict: "refused", code })),
-    };
+    return { kind: "refused" };
   }
 
-  /** A record refused for a held field's `code`, as the receipt's typed refusal carries it, its
-   * reason naming the check that refused it. */
-  static rejected(this: void, code: string, cause: string): Refused {
-    return { code: "EMBEDDED_REJECTED", reason: `a held field refused ${code} (${cause})` };
+  /** The receipt of a record refused for a held field's code, its reason naming the check that
+   * refused it, and each held field's answer. */
+  reject(record: Pushed): { readonly error: Refused; readonly held: readonly HeldAnswer[] } {
+    for (const effect of this.#step(record, { kind: "reject" }).effects)
+      switch (effect.kind) {
+        case "reject": {
+          const cause = this.#causes.get(record.counter) ?? effect.cause.kind;
+          return {
+            error: {
+              code: "EMBEDDED_REJECTED",
+              reason: `a held field refused ${effect.code} (${cause})`,
+            },
+            held: (record.held ?? []).map(() => ({ verdict: "refused", code: effect.code })),
+          };
+        }
+        default:
+          break;
+      }
+    throw hostedError("EMBEDDED_INVARIANT", "a held record rejected unrefused");
+  }
+
+  /** A refusal of a record prepared ahead of its run: it is prepared again in its turn. */
+  drop(record: Pushed): void {
+    this.#step(record, { kind: "drop" });
   }
 
   /** Whether `error` is a judge's unread throw, which ends the call rolled back whole. */
@@ -411,6 +531,8 @@ export class Heads {
    * once a record the call prepares or judges is not. */
   unrun(): void {
     for (const holding of this.#fields.values()) holding.ahead = holding.pending.length;
+    for (const [counter, admit] of this.#admits)
+      this.#admits.set(counter, new Admit(admit.step({ kind: "unrun" }).state));
   }
 
   /** The record ran and left `written` of each held field it names where that is not the record's
@@ -419,6 +541,8 @@ export class Heads {
    * verdicts up to the last one not applied ({@link Verdicts}), which the call's log keeps on the
    * record's receipt. */
   async judge(record: Pushed, written: (place: Place) => Wrote | undefined): Promise<HeldAnswer[]> {
+    if (this.#step(record, { kind: "ran" }).state.kind !== "judging")
+      throw hostedError("EMBEDDED_INVARIANT", "a held record judged unprepared");
     const answers: HeldAnswer[] = [];
     for (const held of record.held ?? []) {
       const holding = this.#fields.get(held.field);
@@ -433,7 +557,6 @@ export class Heads {
         throw hostedError("EMBEDDED_INVARIANT", "a held record judged out of its order");
       const { ops } = prepared;
       const left = written(holding.place);
-      const wrote = left?.kept === true ? prepared.read : left?.written;
       if (held.stamp !== undefined && !(Number.isSafeInteger(held.stamp) && held.stamp > 0))
         throw inadmissible("limitExceeded", "a frame stamped past 2^53 - 1");
       const stamped =
@@ -443,29 +566,66 @@ export class Heads {
               stamp: held.stamp,
               ...(record.chain === undefined ? {} : { chain: new Uint8Array(record.chain) }),
             };
-      if (wrote === undefined) {
-        holding.logged.push({ counter: held.counter, ops, ...stamped });
-        answers.push({ verdict: "applied" });
-        continue;
+      const wrote = Heads.#left(left);
+      const effects = [...this.#step(record, { kind: "wrote", wrote }).effects];
+      let minted: Edited[] | undefined;
+      while (effects.length > 0) {
+        const effect = effects.shift();
+        switch (effect?.kind) {
+          case "log":
+            switch (effect.verdict) {
+              case "applied":
+                holding.logged.push({ counter: held.counter, ops, ...stamped });
+                answers.push({ verdict: "applied" });
+                break;
+              case "replaced":
+                if (minted === undefined)
+                  throw hostedError("EMBEDDED_INVARIANT", "a held record replaced uncorrected");
+                holding.logged.push({ counter: held.counter, ops, correction: minted, ...stamped });
+                answers.push({
+                  verdict: "replaced",
+                  correction: stored(Addressed.encode(minted, writerTie(this.call.writer))),
+                });
+                break;
+              default:
+                return effect.verdict;
+            }
+            break;
+          case "correct": {
+            if (holding.pending.length > 0) {
+              await this.#rebuild(holding);
+              if ((await holding.head.admit(ops)).kind !== "taken")
+                throw hostedError(
+                  "EMBEDDED_INVARIANT",
+                  "a held record admitted once refused again",
+                );
+            }
+            holding.shown = undefined;
+            minted = await holding.head.correct(
+              effect.wrote === "kept" ? prepared.read : left?.written,
+            );
+            const corrected = minted === undefined ? "unread" : "minted";
+            effects.push(...this.#step(record, { kind: "corrected", corrected }).effects);
+            break;
+          }
+          case "unread":
+            throw new ConvexError({ embeddedUnread: true });
+          default:
+            throw hostedError("EMBEDDED_INVARIANT", `a held record judged to ${effect?.kind}`);
+        }
       }
-      if (holding.pending.length > 0) {
-        await this.#rebuild(holding);
-        if ((await holding.head.admit(ops)) !== undefined)
-          throw hostedError("EMBEDDED_INVARIANT", "a held record admitted once refused again");
-      }
-      holding.shown = undefined;
-      const correction = await holding.head.correct(wrote);
-      if (correction === undefined) throw new ConvexError({ embeddedUnread: true });
-      holding.logged.push({ counter: held.counter, ops, correction, ...stamped });
-      answers.push({
-        verdict: "replaced",
-        correction: stored(Addressed.encode(correction, writerTie(this.call.writer))),
-      });
     }
-    const last = answers.findLastIndex(({ verdict }) => verdict !== "applied");
-    const verdicts = answers.slice(0, last + 1);
+    let verdicts: HeldAnswer[] = [];
+    for (const effect of this.#step(record, { kind: "answer" }).effects)
+      if (effect.kind === "answer") verdicts = answers.slice(0, effect.verdicts.length);
     if (verdicts.length > 0) this.#verdicts.push({ counter: record.counter, held: verdicts });
     return verdicts;
+  }
+
+  /** {@link Carried}: what the handler left of a field, as its judge takes it. */
+  static #left(this: void, left: Wrote | undefined): Left {
+    if (left?.kept === true) return "kept";
+    return left?.written === undefined ? "none" : "other";
   }
 
   /** The call's rows, one a field it logged, each with its settle's wake; and the markers its

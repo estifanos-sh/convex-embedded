@@ -16,6 +16,7 @@ import { Values } from "../../sequence/values";
 import { EmbeddedInvariantError } from "../../lib/error";
 import { Hex } from "../../lib/digest";
 import { LIMITS } from "../../lib/limits";
+import { Admit, type Check } from "./admit";
 import type { Kept } from "./applied";
 import type { Asked } from "./check";
 import { Field, PENDING } from "./field";
@@ -27,12 +28,6 @@ import { type Snap, Snapshot } from "./snapshot";
 import { type Pair, type Version, sameVersion } from "./version";
 import type { Born, Versioned } from "../../../../../docs/spec/fields/merge.yaml";
 import type { Applied, Raw } from "../../../../../docs/spec/fields/log.yaml";
-
-/** Why {@link Head.admit} refused a record: its code and which of its cases fired. */
-export interface Refusal {
-  readonly code: string;
-  readonly reason: string;
-}
 
 /** How a record of the call stands after its check. */
 export type Verdict =
@@ -150,14 +145,14 @@ export class Head {
     return await this.field.need(edits, this.own, this.further);
   }
 
-  /** A record's ops checked and applied to `S`: a char, item or node any author but the pusher's
-   * device minted (C11), a place under a writer's index whose tie is not that writer's or whose
-   * index the dictionary does not give, a tie another writer's holds ({@link Field.tied}), or at a
-   * key `S` holds (build5.md §4.3), refuses it `EMBEDDED_INVARIANT`; one its fold refuses (a tree
-   * past its depth) refuses it with that refusal's code; and every record on a field whose row
-   * holds a value its kind does not take, `EMBEDDED_REJECTED` ({@link Raw}). */
-  async admit(edits: readonly Edited[]): Promise<Refusal | undefined> {
-    if (this.field.raw) return { code: "EMBEDDED_REJECTED", reason: "raw" };
+  /** A record's ops checked and applied to `S`, as the {@link Check} that decides it: a char,
+   * item or node any author but the pusher's device minted (C11), a place under a writer's index
+   * whose tie is not that writer's or whose index the dictionary does not give, a tie another
+   * writer's holds ({@link Field.tied}), or at a key `S` holds (build5.md §4.3), each an invariant;
+   * one its fold refuses (a tree past its depth), with that refusal's code; and every record on a
+   * field whose row holds a value its kind does not take, `raw` ({@link Raw}). */
+  async admit(edits: readonly Edited[]): Promise<Check> {
+    if (this.field.raw) return { kind: "raw" };
     const own = Author.device(this.own);
     for (const edited of edits)
       for (const op of edited.ops) {
@@ -165,34 +160,62 @@ export class Head {
         for (const span of op.spans) {
           const author = Runs.author(span.run);
           if (author?.resolved([this.own]).order(own) !== 0)
-            return this.#invariant(`${op.kind} span by ${Head.#named(author)}`);
+            return { kind: "span", said: `${op.kind} span by ${Head.#named(author)}` };
         }
         if (op.kind !== "insert")
           for (const item of op.items)
             if (item.id.author.resolved([this.own]).order(own) !== 0)
-              return this.#invariant(`${op.kind} item by ${Head.#named(item.id.author)}`);
+              return { kind: "item", said: `${op.kind} item by ${Head.#named(item.id.author)}` };
       }
     const field = this.field;
     await field.need(edits, this.own);
     const tied = await field.tied(edits, this.own, this.tie);
-    if (tied.kind === "untied")
-      return this.#invariant(
-        `index ${tied.index} spells tie ${Head.#tie(tied.spelled)}, held ${Head.#tie(tied.held)}, own ${Head.#tie(this.tie)}`,
-      );
-    if (tied.kind !== "tied") return this.#invariant(tied.kind);
+    switch (tied.kind) {
+      case "untied":
+        return {
+          kind: "untied",
+          said: `index ${tied.index} spells tie ${Head.#tie(tied.spelled)}, held ${Head.#tie(tied.held)}, own ${Head.#tie(this.tie)}`,
+        };
+      case "crowded":
+      case "unnamed":
+        return { kind: tied.kind };
+      case "tied":
+        break;
+      default:
+        return tied;
+    }
     const judged = await field.judge(edits, this.own);
-    if (judged.held) return this.#invariant("held key");
+    if (judged.held) return { kind: "held" };
     const refused = await field.apply(edits, this.own, judged);
-    return refused === undefined ? undefined : { code: Head.#code(refused), reason: "fold" };
+    return refused === undefined ? { kind: "taken" } : { kind: "fold", code: Head.#code(refused) };
   }
 
-  /** `EMBEDDED_INVARIANT` naming which of {@link admit}'s cases refused, on which kind of field,
-   * for which pusher's index. */
-  #invariant(reason: string): Refusal {
+  /** Which of {@link admit}'s cases refused: an invariant's names it, on which kind of field, for
+   * which pusher's index. */
+  reason(check: Check): string {
+    switch (check.kind) {
+      case "raw":
+      case "fold":
+      case "taken":
+        return check.kind;
+      case "span":
+      case "item":
+      case "untied":
+        return this.#invariant(check.said);
+      case "crowded":
+      case "unnamed":
+        return this.#invariant(check.kind);
+      case "held":
+        return this.#invariant("held key");
+      default:
+        return check;
+    }
+  }
+
+  #invariant(reason: string): string {
     const { field } = this;
     const state = `${this.started ? "started" : "unstarted"}${field.adopting ? " adopting" : ""}`;
-    const reasoned = `${reason} (${field.kind.kind}, own ${this.own}, ${field.control.writers} writers, ${state})`;
-    return { code: "EMBEDDED_INVARIANT", reason: reasoned };
+    return `${reason} (${field.kind.kind}, own ${this.own}, ${field.control.writers} writers, ${state})`;
   }
 
   static #tie(this: void, tie: Tie): string {
@@ -239,8 +262,8 @@ export class Head {
     ops: readonly Edited[],
     written: (argument: Value) => Value,
   ): Promise<Verdict> {
-    const refused = await this.admit(ops);
-    if (refused !== undefined) return { kind: "refused", code: refused.code };
+    const code = Admit.refusal(await this.admit(ops));
+    if (code !== undefined) return { kind: "refused", code };
     const expected = await this.render();
     if (expected === undefined) return { kind: "unread" };
     const wrote = written(expected);

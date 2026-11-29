@@ -10,5 +10,6 @@ import Embedded.Session
 import Embedded.Outcome
 import Embedded.Pages
 import Embedded.Peer
+import Embedded.Admit
 import Embedded.Rebase
 import Embedded.Layout
