@@ -5,6 +5,8 @@ import { Runs, Transport } from "@estifanos-sh/convex-embedded/internal/replicat
 
 import * as $app from "../../shapes.js";
 
+export const experimental_reuseContext = true;
+
 const $transports = Transport.of($app, "shapes", ["page", "seed", "set"]);
 
 export const { page, seed, set } = $transports;

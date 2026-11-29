@@ -5,6 +5,8 @@ import { Runs, Transport } from "@estifanos-sh/convex-embedded/internal/replicat
 
 import * as $app from "../../later.js";
 
+export const experimental_reuseContext = true;
+
 const $transports = Transport.of($app, "later", ["edit", "jobs", "put"]);
 
 export const { edit, jobs, put } = $transports;

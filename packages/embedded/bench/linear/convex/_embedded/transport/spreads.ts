@@ -5,6 +5,8 @@ import { Runs, Transport } from "@estifanos-sh/convex-embedded/internal/replicat
 
 import * as $app from "../../spreads.js";
 
+export const experimental_reuseContext = true;
+
 const $transports = Transport.of($app, "spreads", ["place", "rows", "seed", "spread"]);
 
 export const { place, rows, seed, spread } = $transports;

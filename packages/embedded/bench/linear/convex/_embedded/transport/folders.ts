@@ -5,6 +5,8 @@ import { Runs, Transport } from "@estifanos-sh/convex-embedded/internal/replicat
 
 import * as $app from "../../folders.js";
 
+export const experimental_reuseContext = true;
+
 const $transports = Transport.of($app, "folders", ["list", "nest", "nestLoose", "normalized"]);
 
 export const { list, nest, nestLoose, normalized } = $transports;

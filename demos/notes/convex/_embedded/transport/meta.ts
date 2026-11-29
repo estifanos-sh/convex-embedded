@@ -5,6 +5,8 @@ import { Runs, Transport } from "@estifanos-sh/convex-embedded/internal/replicat
 
 import * as $app from "../../meta.js";
 
+export const experimental_reuseContext = true;
+
 const $transports = Transport.of($app, "meta", ["get", "updateLikes", "updateTags"]);
 
 export const { get, updateLikes, updateTags } = $transports;

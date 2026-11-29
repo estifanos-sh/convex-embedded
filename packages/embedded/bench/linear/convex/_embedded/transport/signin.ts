@@ -5,6 +5,8 @@ import { Runs, Transport } from "@estifanos-sh/convex-embedded/internal/replicat
 
 import * as $app from "../../signin.js";
 
+export const experimental_reuseContext = true;
+
 const $transports = Transport.of($app, "signin", ["enroll", "read", "require"]);
 
 export const { enroll, read, require } = $transports;

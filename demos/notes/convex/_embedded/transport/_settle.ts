@@ -6,6 +6,8 @@ import { Settle } from "@estifanos-sh/convex-embedded/internal/replicated";
 import { components } from "../../_generated/api";
 import { analysis } from "../schema.js";
 
+export const experimental_reuseContext = true;
+
 const settled = new Settle({
   component: components.embedded,
   analysis,

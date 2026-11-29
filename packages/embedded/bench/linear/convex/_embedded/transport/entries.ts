@@ -5,6 +5,8 @@ import { Runs, Transport } from "@estifanos-sh/convex-embedded/internal/replicat
 
 import * as $app from "../../entries.js";
 
+export const experimental_reuseContext = true;
+
 const $transports = Transport.of($app, "entries", [
   "amounted",
   "forge",

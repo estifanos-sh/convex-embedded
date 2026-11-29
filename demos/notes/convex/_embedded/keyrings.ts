@@ -5,6 +5,8 @@ import { Keyrings } from "@estifanos-sh/convex-embedded/internal/keyrings";
 
 import { components } from "../_generated/api";
 
+export const experimental_reuseContext = true;
+
 const keyrings = new Keyrings(components.embedded);
 
 export const { append, entries, recipients, wrap, senders, find } = keyrings;
