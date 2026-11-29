@@ -418,12 +418,15 @@ impl HeldEntry {
             Some((rows, pair)) => (rows.as_slice(), *pair),
             None => (&[][..], crate::held::Pair::default()),
         };
-        let mut keyed = Vec::with_capacity(2);
+        let mut keyed = Vec::with_capacity(3);
         if let Some(control) = pair.control {
             keyed.push(("control", Json::Owned(version(control))));
         }
         if let Some(row) = pair.row {
             keyed.push(("row", Json::Owned(version(row))));
+        }
+        if let Some(seed) = pair.seed {
+            keyed.push(("seed", Json::Owned(Value::String(format!("{seed:032x}")))));
         }
         entry.push(("pair", Json::Object(keyed)));
         entry.push(("rowId", Json::Text(&self.row_id)));

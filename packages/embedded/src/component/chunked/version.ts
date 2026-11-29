@@ -9,6 +9,7 @@
  */
 import { type Infer, v } from "convex/values";
 
+import type { Unlanded } from "../../../../../docs/spec/fields/log.yaml";
 import { Domain } from "../../lib/domain";
 import { hashValue } from "../../lib/hash";
 
@@ -19,11 +20,13 @@ export type Version = Infer<ReturnType<typeof versionValidator>>;
 export const FIRST: Version = { counter: 0, nonce: "" };
 
 /** What a call's row of a field keyed against: its chunk answer's control version and the row's
- * version that answer read (build5.md §2.5). */
+ * version that answer read (build5.md §2.5), and, where that answer named the field unstarted,
+ * the {@link digest} of the row's value the device seeded it from ({@link Unlanded}). */
 export const pairValidator = () =>
   v.object({
     control: v.optional(versionValidator()),
     row: v.optional(versionValidator()),
+    seed: v.optional(v.string()),
   });
 export type Pair = Infer<ReturnType<typeof pairValidator>>;
 

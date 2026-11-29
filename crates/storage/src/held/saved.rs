@@ -132,7 +132,8 @@ impl Chars {
 
     /// The bytes of a pending record's row (`kept = zig(counter) lp(mutation id) u64(time bits)
     /// uv(inserts) (anchor lp(text))* uv(deletes) target* opt(lp(row) opt(writer) pair) uv(gone)
-    /// u32*`, a `pair` being `opt(u64 u64)` for its control's version, then for its row's).
+    /// u32*`, a `pair` being `opt(u64 u64)` for its control's version, then for its row's, then
+    /// `opt(raw 16)` for its seed's digest).
     pub fn encode(&self, record: &Record) -> Result<Vec<u8>, StorageError> {
         self.kept(record)?.encode()
     }
@@ -440,6 +441,13 @@ impl Kept {
                         }
                     }
                 }
+                match self.pair.seed {
+                    None => out.bool(false),
+                    Some(seed) => {
+                        out.bool(true);
+                        out.raw(&seed.to_be_bytes());
+                    }
+                }
             }
         }
         out.count(self.gone.len());
@@ -494,9 +502,16 @@ impl Kept {
                 None
             };
             let control = version(&mut reader)?;
+            let keyed = version(&mut reader)?;
+            let seed = if reader.bool()? {
+                Some(u128::from_be_bytes(reader.array()?))
+            } else {
+                None
+            };
             let pair = Pair {
                 control,
-                row: version(&mut reader)?,
+                row: keyed,
+                seed,
             };
             (Some(row), writer, pair)
         } else {

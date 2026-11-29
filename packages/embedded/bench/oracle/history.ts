@@ -19,8 +19,14 @@ export type Step =
       readonly at: number;
       readonly run?: number;
     }
-  /** A device's unsent records go in one push, its check reading `stale` versions back. */
-  | { readonly t: "push"; readonly d: number; readonly stale: number }
+  /** A device's unsent records go in one push, its check reading `stale` versions back; `raced`, a
+   * plain write that commits after the device found its records keyed and before its push does. */
+  | {
+      readonly t: "push";
+      readonly d: number;
+      readonly stale: number;
+      readonly raced?: { readonly pick: number; readonly at: number };
+    }
   /** A device writes and pushes at once, its handler refusing the write (unauthorised). */
   | { readonly t: "refuse"; readonly d: number; readonly pick: number; readonly at: number }
   /** A server mutation writes the field through the component's hosted path. */
@@ -110,7 +116,9 @@ export class Histories {
         roll < 0.34
           ? { t: "write", d, pick, at: where, run }
           : roll < 0.54
-            ? { t: "push", d, stale }
+            ? run < 0.2
+              ? { t: "push", d, stale, raced: { pick, at: where } }
+              : { t: "push", d, stale }
             : roll < 0.59
               ? { t: "refuse", d, pick, at: where }
               : roll < 0.66
@@ -156,9 +164,17 @@ export class Histories {
         case "refuse":
           decoded.push({ t, d, pick: number("pick"), at: number("at") });
           break;
-        case "push":
-          decoded.push({ t, d, stale: number("stale") });
+        case "push": {
+          const raced: unknown = Reflect.get(step, "raced");
+          const pick: unknown = typeof raced === "object" ? Reflect.get(Object(raced), "pick") : 0;
+          const at: unknown = typeof raced === "object" ? Reflect.get(Object(raced), "at") : 0;
+          decoded.push(
+            typeof raced === "object" && typeof pick === "number" && typeof at === "number"
+              ? { t, d, stale: number("stale"), raced: { pick, at } }
+              : { t, d, stale: number("stale") },
+          );
           break;
+        }
         case "hosted":
           decoded.push({ t, pick: number("pick"), at: number("at"), stale: number("stale") });
           break;
@@ -205,7 +221,7 @@ export class Histories {
       case "refuse":
         return `refuse d${step.d + 1} pick=${f(step.pick)} at=${f(step.at)}`;
       case "push":
-        return `push d${step.d + 1} stale=${step.stale}`;
+        return `push d${step.d + 1} stale=${step.stale}${step.raced === undefined ? "" : ` raced by plain pick=${f(step.raced.pick)} at=${f(step.raced.at)}`}`;
       case "hosted":
         return `hosted pick=${f(step.pick)} at=${f(step.at)} stale=${step.stale}`;
       case "plain":

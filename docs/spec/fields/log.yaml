@@ -1266,11 +1266,11 @@ Behind:
     chunk and dictionary entry the call's ops reach: a snapshot that predates the writer's last
     call holds neither that call's rows nor the head they folded into, one that predates the
     state the device keyed against holds no chunk or entry its ops name, and one where the field is
-    unstarted is trusted for nothing: its pair names no control and no row entry, so nothing on the
-    snapshot tells the value the device seeded its records on from an older one a plain write has
-    since replaced (Unlanded), and the push reads it again in its transaction, which reads the row
-    its records' replay reads, the field's absent control, and the writer's own rows, none of which
-    another device's push writes.
+    unstarted is trusted for nothing: its pair names no control and no row entry, only the digest
+    of the value the device seeded its records on, which a plain write may replace after the
+    snapshot (Unlanded), so the push reads it again in its transaction, which reads the row its
+    records' replay reads, the field's absent control, and the writer's own rows, none of which
+    another device's push writes, and judges that seed there.
     The counters suffice because every call that changes `S`
     for its writer logs a row, and so raises `logged` past every counter that writer logged before:
     a change that writes `S` for a writer without logging breaks this rule. A reset clears the
@@ -1713,7 +1713,12 @@ Unlanded:
     queued behind it write.
     An answer that the field is unstarted, while the page agrees with it or landed after the page
     last moved (the row deleted, or no page holding it since), confirms the seed as the
-    deployment's first state (fields/merge.yaml, Born); a started answer
+    deployment's first state (fields/merge.yaml, Born), and each record keyed on it carries in its
+    pair that answer's 16 B digest of the row's value. The push judges it in its transaction: a
+    field whose first state is not the seed of that value (a plain write replaced it after the
+    answer and before the push commits, or another push started the field from another value)
+    refuses the record `EMBEDDED_REJECTED` as a restored pair (fields/merge.yaml, Versioned), kept as
+    a `rejected` revision of what it showed, never applied to a value it was not keyed on; a started answer
     that landed before the seed is asked for again from no version; and a started answer landing
     on the seed lays its chunks as the head and keys each unsent write again on them, in counter
     order under its own counter, the value they render taken as one outside write over the seed

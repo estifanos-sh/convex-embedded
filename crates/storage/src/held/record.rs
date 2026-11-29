@@ -102,11 +102,14 @@ pub struct Version {
 }
 
 /// What a row keyed against: its chunk answer's control version and the row's version that
-/// answer read (build5.md §2.5).
+/// answer read (build5.md §2.5), and, where that answer named the field unstarted, the page
+/// digest of the row's value the device's seed of it stands on, which the deployment's first
+/// state must be the seed of (docs/spec/fields/log.yaml, Unlanded).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Pair {
     pub control: Option<Version>,
     pub row: Option<Version>,
+    pub seed: Option<u128>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

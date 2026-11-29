@@ -27,7 +27,7 @@ import type { Tie } from "../../sequence/chunk/tie";
 import { type Snap, Snapshot } from "./snapshot";
 import { type Pair, type Version, sameVersion } from "./version";
 import type { Born, Versioned } from "../../../../../docs/spec/fields/merge.yaml";
-import type { Applied, Raw } from "../../../../../docs/spec/fields/log.yaml";
+import type { Applied, Raw, Unlanded } from "../../../../../docs/spec/fields/log.yaml";
 
 /** How a record of the call stands after its check. */
 export type Verdict =
@@ -109,10 +109,14 @@ export class Head {
 
   /** The restored pair (build5.md §2.5): a call keyed against a row version other than the one
    * the control last wrote into the row, by a device whose control version is not the control's
-   * either ({@link Versioned}). */
+   * either ({@link Versioned}); or one keyed against its seed of a value the field's first state
+   * is not the seed of, a plain write having replaced it before the field started
+   * ({@link Unlanded}). */
   restored(pair: Pair | undefined, entry: Version | undefined): boolean {
-    const { version, row } = this.field.control;
-    if (pair === undefined || !this.started) return false;
+    const { version, row, seed } = this.field.control;
+    if (pair === undefined) return false;
+    if (pair.control === undefined && pair.seed !== undefined && pair.seed !== seed) return true;
+    if (!this.started) return false;
     return (
       sameVersion(pair.row, entry) &&
       !sameVersion(entry, row) &&

@@ -452,6 +452,7 @@ impl Holding {
             .map_or_else(Pair::default, |(control, page)| Pair {
                 control,
                 row: page.row,
+                seed: control.is_none().then_some(page.digest),
             })
     }
 }

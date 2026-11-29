@@ -1321,6 +1321,7 @@ impl Draft {
             pair: Pair {
                 control: None,
                 row: None,
+                seed: None,
             },
             author: None,
             stamp: 0,
@@ -1356,7 +1357,7 @@ impl Draft {
     /// Its bytes in its store: `zig(counter) lp(mutation id) u64(time bits) opt(u32 author)
     /// [opt(writer) bool(hidden) u64(push) where placed] u64(stamp) u64(frame) raw(chain 8) edits opt(opt(writer) pair)`, its edits as its author's frame spells
     /// them ([`session::written`]), the last present once minted, a `pair` being `opt(u64 u64)`
-    /// for its control's version, then for its row's.
+    /// for its control's version, then for its row's, then `opt(raw 16)` for its seed's digest.
     pub fn encode(&self) -> Result<Vec<u8>, StorageError> {
         let mut out = Bytes::new();
         out.i64(self.counter);
@@ -1387,6 +1388,9 @@ impl Draft {
                     out.u64(version.nonce);
                 });
             }
+            out.option(self.pair.seed.as_ref(), &mut |out, seed| {
+                out.raw(&seed.to_be_bytes());
+            });
         }
         Ok(out.finish())
     }
@@ -1439,6 +1443,7 @@ impl Draft {
             record.pair = Pair {
                 control: version(&mut reader)?,
                 row: version(&mut reader)?,
+                seed: reader.option(&mut |reader| reader.array().map(u128::from_be_bytes))?,
             };
         }
         reader.finish()?;

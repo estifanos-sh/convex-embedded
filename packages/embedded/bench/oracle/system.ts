@@ -95,6 +95,9 @@ interface Kept {
   /** The digest of the row value it was keyed on while the field was unstarted: its push waits
    * for the chunk answer while the row holds another (docs/spec/fields/log.yaml, Unlanded). */
   seeded?: string;
+  /** Refused as its push commits on a row a plain write moved off the value it was seeded on
+   * after the device found it keyed: its pair's seed is not the field's first state. */
+  reseeded?: true;
 }
 
 /** The outside writes since the field's last fold, which its next fold adopts: the version the
@@ -414,7 +417,7 @@ export class System {
         return await this.#push(step.d, 0);
       }
       case "push":
-        return await this.#push(step.d, step.stale);
+        return await this.#push(step.d, step.stale, step.raced);
       case "hosted":
         return await this.#hosted(step.pick, step.at, step.stale);
       case "plain":
@@ -448,7 +451,7 @@ export class System {
             "invariant",
             `record ${device.writer.slice(0, 2)}#${record.counter} refused ${record.code}`,
           );
-        if (!record.refused && record.flipped !== true)
+        if (!record.refused && record.flipped !== true && record.reseeded !== true)
           this.#fail(
             "refused",
             `record ${device.writer.slice(0, 2)}#${record.counter} refused ${record.code}, which the model applies`,
@@ -495,12 +498,13 @@ export class System {
       if (ops.length > 0) await opened.apply(ops, own, await opened.judge(ops, own));
   }
 
-  /** The pair a device's view at `ctx`'s version keys against. */
+  /** The pair a device's view at `ctx`'s version keys against: an unstarted field's names the
+   * digest of the row value its seed stands on. */
   #pair(opened: Field, stored: boolean, version: number): Pair {
-    const entry = this.#rows[version]?.entry;
+    const row = this.#rows[version];
     return {
-      ...(stored ? { control: opened.control.version } : {}),
-      ...(entry === undefined ? {} : { row: entry }),
+      ...(stored ? { control: opened.control.version } : { seed: digest(row?.value ?? null) }),
+      ...(row?.entry === undefined ? {} : { row: row.entry }),
     };
   }
 
@@ -557,8 +561,14 @@ export class System {
    * receipt filed, and the call's rows logged. A call its view or log reads unread is rolled back
    * whole and sent again whole, as the device sends it ({@link Heads.unread}). Records keyed on
    * an unstarted field's value the row no longer holds wait for the chunk answer: the device lands
-   * the field as it stands and keys them again there (docs/spec/fields/log.yaml, Unlanded). */
-  async #push(d: number, stale: number): Promise<void> {
+   * the field as it stands and keys them again there (docs/spec/fields/log.yaml, Unlanded). A
+   * `raced` plain write commits once the device found its records keyed and before its push does,
+   * so a record seeded on the value it replaced on a field still unstarted is refused. */
+  async #push(
+    d: number,
+    stale: number,
+    raced?: { readonly pick: number; readonly at: number },
+  ): Promise<void> {
     const device = this.#devices[d];
     if (device === undefined || !device.online) return;
     const waiting = device.records.some(
@@ -576,6 +586,11 @@ export class System {
       (record) => record.logged === undefined && record.code === undefined,
     );
     if (sending.length === 0) return;
+    if (raced !== undefined) await this.#plain(raced.pick, raced.at);
+    const unstarted = await this.#store.read(
+      this.#store.now,
+      async (ctx) => (await Field.open(queried(ctx), FIELD, this.#shape)) === undefined,
+    );
     const checked = Math.max(this.#born, this.#store.now - stale);
     const before = this.#row;
     let whole = false;
@@ -603,6 +618,13 @@ export class System {
       const { record } = outcome;
       if ("code" in outcome) {
         record.code = outcome.code;
+        if (
+          unstarted &&
+          outcome.code === "EMBEDDED_REJECTED" &&
+          record.seeded !== undefined &&
+          record.seeded !== digest(before.value)
+        )
+          record.reseeded = true;
         continue;
       }
       logged = true;
