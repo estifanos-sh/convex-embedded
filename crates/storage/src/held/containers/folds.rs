@@ -128,7 +128,11 @@ impl Containers {
             };
             for (record, ops) in edits() {
                 fold.ranked(self.framing(record));
+                #[cfg(feature = "counters")]
+                let recording = crate::Phase::enter("fold: record");
                 let refused = fold.record(ops, &[own]).map_err(crate::fields::engine)?;
+                #[cfg(feature = "counters")]
+                drop(recording);
                 if let Some(refused) = refused {
                     refusal.get_or_insert_with(|| crate::fields::engine(refused));
                 }

@@ -759,8 +759,10 @@ pub struct Containers {
     /// The writer's key counter: the next key or id a diff mints.
     pub offs: i64,
     pub records: BTreeMap<i64, Draft>,
-    /// Each other session member's record placed over the view, by its dot.
-    pub foreign: BTreeMap<Dot, Draft>,
+    /// Each other session member's record placed over the view, by its dot. Hashed, not ordered:
+    /// a placement's insert reuses the room a landing's removals left, where an ordered map's
+    /// nodes of whole records split and merge again; what reads them in order sorts their dots.
+    pub foreign: FxHashMap<Dot, Draft>,
     /// This member's place while a session is open, whose index its unindexed writer folds as.
     pub session: Option<u32>,
     /// The index of the field's dictionary each member's writer holds, by its place, once a
@@ -904,7 +906,7 @@ impl Containers {
             counter: 0,
             offs: 1,
             records: BTreeMap::new(),
-            foreign: BTreeMap::new(),
+            foreign: FxHashMap::default(),
             session: None,
             indexes: BTreeMap::new(),
             decided: BTreeMap::new(),

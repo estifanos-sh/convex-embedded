@@ -521,9 +521,13 @@ impl Field {
         let Self::Kinds(containers) = self else {
             return Ok(false);
         };
+        #[cfg(feature = "counters")]
+        let framed = crate::Phase::enter("place: frame rows");
         let edits = containers
             .unframed(rows, author.1.tie())
             .map_err(|refusal| super::flush::unread("a frame's held rows", &refusal))?;
+        #[cfg(feature = "counters")]
+        drop(framed);
         containers.place(
             author,
             counter,
@@ -599,19 +603,23 @@ impl Field {
     pub fn placed(&self) -> Vec<(u32, i64, Writer, u64, u64)> {
         match self {
             Self::Text(_) => Vec::new(),
-            Self::Kinds(containers) => containers
-                .foreign
-                .values()
-                .filter_map(|record| {
-                    Some((
-                        record.author?,
-                        record.counter,
-                        record.writer?,
-                        record.frame,
-                        record.push,
-                    ))
-                })
-                .collect(),
+            Self::Kinds(containers) => {
+                let mut placed: Vec<_> = containers
+                    .foreign
+                    .values()
+                    .filter_map(|record| {
+                        Some((
+                            record.author?,
+                            record.counter,
+                            record.writer?,
+                            record.frame,
+                            record.push,
+                        ))
+                    })
+                    .collect();
+                placed.sort_unstable_by_key(|(author, counter, ..)| (*author, *counter));
+                placed
+            }
         }
     }
 

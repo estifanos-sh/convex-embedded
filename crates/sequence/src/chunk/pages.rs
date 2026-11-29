@@ -92,6 +92,8 @@ fn step(n: usize) {
 )]
 fn own<T: Clone>(items: &mut Rc<Vec<T>>, more: usize) -> &mut Vec<T> {
     if Rc::get_mut(items).is_none() {
+        #[cfg(feature = "counters")]
+        let _copy = crate::Phase::enter("pages: copy");
         let mut copy = Vec::with_capacity(items.len() + more);
         copy.extend_from_slice(items);
         *items = Rc::new(copy);
@@ -99,6 +101,8 @@ fn own<T: Clone>(items: &mut Rc<Vec<T>>, more: usize) -> &mut Vec<T> {
     let items = Rc::make_mut(items);
     let need = items.len() + more;
     if need > items.capacity() {
+        #[cfg(feature = "counters")]
+        let _grow = crate::Phase::enter("pages: grow");
         if (items.capacity() * 2).max(need) <= rows::<T>() + 1 {
             items.reserve(more);
         } else {
@@ -106,6 +110,20 @@ fn own<T: Clone>(items: &mut Rc<Vec<T>>, more: usize) -> &mut Vec<T> {
         }
     }
     items
+}
+
+/// Room for one more child in a node's `kids`: grown as one vector does, but never past the one
+/// child more than [`NODE`] that splits the node, so a node copied at its length and then given a
+/// child allocates its width once more, not twice.
+fn room<K>(kids: &mut Vec<K>) {
+    if kids.len() < kids.capacity() {
+        return;
+    }
+    if kids.capacity() * 2 <= NODE + 1 {
+        kids.reserve(1);
+    } else {
+        kids.reserve_exact((NODE + 1).max(kids.len() + 1) - kids.len());
+    }
 }
 
 /// `item`'s bytes after `prev`, counted.
@@ -472,7 +490,11 @@ impl<T: Clone> Node<T> {
     /// A branch's counts move by its changed child's, for settling its children moves
     /// children between nodes and keeps their sum, so only a leaf counts its pages again.
     fn edit<R>(this: &mut Rc<Self>, index: usize, change: &mut Change<'_, T, R>) -> R {
+        #[cfg(feature = "counters")]
+        let copied = crate::Phase::enter("pages: node copy");
         let node = Rc::make_mut(this);
+        #[cfg(feature = "counters")]
+        drop(copied);
         let (out, moved) = match &mut node.kids {
             Kids::Pages(pages) => {
                 let (page, at) = place(pages.iter().map(|page| page.items.len()), index);
@@ -557,10 +579,12 @@ fn settle_nodes<T: Clone>(nodes: &mut Vec<Rc<Node<T>>>, kid: usize) {
         let mut at = kid + 1;
         while rest.width() > each {
             let after = rest.split(each);
+            room(nodes);
             nodes.insert(at, Rc::new(rest));
             at += 1;
             rest = after;
         }
+        room(nodes);
         nodes.insert(at, Rc::new(rest));
         return;
     }
@@ -1354,6 +1378,7 @@ impl<T: Clone + Weighed> Pages<T> {
                 let bytes = weight(&item, held.items.last());
                 if held.bytes + bytes > PAGE || held.items.len() >= rows::<T>() {
                     let (bytes, chars) = (weight(&item, None), item.chars());
+                    room(pages);
                     pages.push(Page {
                         items: Rc::new(vec![item]),
                         bytes,
@@ -1492,6 +1517,8 @@ fn settle<T: Clone + Weighed>(pages: &mut Vec<Page<T>>, page: usize) {
         return;
     }
     if (held.bytes > PAGE || held.items.len() > rows::<T>()) && held.items.len() > 1 {
+        #[cfg(feature = "counters")]
+        let _split = crate::Phase::enter("pages: split");
         let total = held.bytes;
         let items = own(&mut held.items, 0);
         let half = total / 2;
@@ -1523,6 +1550,7 @@ fn settle<T: Clone + Weighed>(pages: &mut Vec<Page<T>>, page: usize) {
         let chars = tally(&rest);
         held.bytes = left;
         held.chars = held.chars.saturating_sub(chars);
+        room(pages);
         pages.insert(
             page + 1,
             Page {

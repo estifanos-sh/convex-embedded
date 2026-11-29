@@ -46,7 +46,7 @@ pub(super) fn item_key(id: &ItemId) -> ItemKey {
     (minter | named | u64::from(number), id.counter)
 }
 
-fn item_id((who, counter): ItemKey) -> ItemId {
+pub(super) fn item_id((who, counter): ItemKey) -> ItemId {
     let number = u32::try_from(who & u64::from(u32::MAX)).unwrap_or_default();
     ItemId {
         author: Author::new(

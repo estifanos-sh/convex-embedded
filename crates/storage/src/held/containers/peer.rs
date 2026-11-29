@@ -220,6 +220,8 @@ impl Containers {
         if self.foreign.contains_key(&dot) || decided {
             return Ok(false);
         }
+        #[cfg(feature = "counters")]
+        let unspelt = crate::Phase::enter("place: unspell");
         let mut read = edits;
         for edited in &mut read {
             session::unspell(&mut edited.ops, Some(author))?;
@@ -227,7 +229,13 @@ impl Containers {
                 session::indexed(&mut edited.ops, *place, *index);
             }
         }
+        #[cfg(feature = "counters")]
+        drop(unspelt);
+        #[cfg(feature = "counters")]
+        let freshened = crate::Phase::enter("place: fresh");
         self.fresh()?;
+        #[cfg(feature = "counters")]
+        drop(freshened);
         self.sequence += 1;
         let mut record = Draft::new(counter, Mutation::default(), u32::MAX, self.sequence, read);
         record.author = Some(author);
@@ -275,7 +283,7 @@ impl Containers {
     fn entry_rest(&mut self, mine: Dot, seen: u64) -> Option<Dot> {
         let mut sharing = 0;
         let mut rest = None;
-        for &(at, doc) in self.readers.reads(mine).into_iter().flatten() {
+        for (at, doc) in self.readers.reads(mine) {
             let Read::Entry(id) = doc else {
                 continue;
             };
@@ -373,7 +381,7 @@ impl Containers {
         let at = self.decided.entry(author).or_insert(through);
         *at = (*at).max(through);
         let through = *at;
-        let shown: Vec<Dot> = self
+        let mut shown: Vec<Dot> = self
             .foreign
             .iter()
             .filter(|(_, record)| {
@@ -383,6 +391,7 @@ impl Containers {
             })
             .map(|(dot, _)| *dot)
             .collect();
+        shown.sort_unstable();
         if shown.is_empty() {
             return Ok(());
         }
@@ -409,15 +418,13 @@ impl Containers {
         let rank = self.rank_of(dot);
         self.readers
             .reads(dot)
-            .into_iter()
-            .flatten()
             .filter(|(at, doc)| {
                 matches!(doc, Read::Chunk(_))
                     && matches!(self.contents.get(*at), Some(Content::Text | Content::Marks))
             })
             .any(|read| {
                 self.readers
-                    .above(read, rank, None)
+                    .above(&read, rank, None)
                     .any(|reader| reader != dot)
             })
     }
@@ -428,21 +435,53 @@ impl Containers {
     /// write's outcome; one that crosses a record ranked above it ([`Self::crossed`]) folds again
     /// with it from the head, in rank order.
     pub(super) fn enter(&mut self, dot: Dot, record: Draft) -> Result<bool, StorageError> {
+        #[cfg(feature = "counters")]
+        let resetting = crate::Phase::enter("enter: resets");
         let resets = self.resets_of(&record)?;
+        #[cfg(feature = "counters")]
+        drop(resetting);
         let mut view = std::mem::take(&mut self.view);
         let mut traced = self.traces.take().unwrap_or_default();
+        #[cfg(feature = "counters")]
+        let folding = crate::Phase::enter("enter: fold");
         let folded = self.fold_into(&[], &[], &mut view, &[&record], &mut traced);
+        #[cfg(feature = "counters")]
+        drop(folding);
         self.view = view;
         self.stale |= folded.is_err();
         folded?;
+        #[cfg(feature = "counters")]
+        let filing = crate::Phase::enter("enter: file");
         self.frames.resets.file(dot, record.sequence, resets);
+        #[cfg(feature = "counters")]
+        drop(filing);
+        #[cfg(feature = "counters")]
+        let ranking = crate::Phase::enter("enter: ranks");
         self.ranks.insert(self.rank(&record), dot);
+        #[cfg(feature = "counters")]
+        drop(ranking);
+        #[cfg(feature = "counters")]
+        let keeping = crate::Phase::enter("enter: unkeep");
         self.unkeep();
+        #[cfg(feature = "counters")]
+        drop(keeping);
+        #[cfg(feature = "counters")]
+        let foreign = crate::Phase::enter("enter: foreign");
         self.foreign.insert(dot, record);
+        #[cfg(feature = "counters")]
+        drop(foreign);
+        #[cfg(feature = "counters")]
+        let _unsaved = crate::Phase::enter("enter: unsaved");
         self.unsaved_records.insert(dot);
+        #[cfg(feature = "counters")]
+        let noting = crate::Phase::enter("enter: note");
         self.note(&traced);
         self.recycle(traced);
+        #[cfg(feature = "counters")]
+        drop(noting);
         self.folds.records += 1;
+        #[cfg(feature = "counters")]
+        let _crossing = crate::Phase::enter("enter: crossed");
         if self.crossed(dot) {
             self.folds.items.tighten.insert(dot);
             self.fresh()?;
@@ -457,26 +496,22 @@ impl Containers {
     /// of one entry stand in rank order under its floor (fields/merge.yaml, Last) and fold in place.
     fn crossed(&self, dot: Dot) -> bool {
         let rank = self.rank_of(dot);
-        self.readers
-            .reads(dot)
-            .into_iter()
-            .flatten()
-            .any(|&(at, doc)| {
-                let Read::Entry(id) = doc else {
-                    return false;
-                };
-                if !self.fine.wrote_entry(at, &id, (rank, dot)) {
-                    return self.fine.written_above(at, &id, rank);
-                }
-                self.readers
-                    .above(&(at, doc), rank, None)
-                    .filter(|reader| *reader != dot)
-                    .any(|reader| {
-                        !self
-                            .fine
-                            .wrote_entry(at, &id, (self.rank_of(reader), reader))
-                    })
-            })
+        self.readers.reads(dot).any(|(at, doc)| {
+            let Read::Entry(id) = doc else {
+                return false;
+            };
+            if !self.fine.wrote_entry(at, &id, (rank, dot)) {
+                return self.fine.written_above(at, &id, rank);
+            }
+            self.readers
+                .above(&(at, doc), rank, None)
+                .filter(|reader| *reader != dot)
+                .any(|reader| {
+                    !self
+                        .fine
+                        .wrote_entry(at, &id, (self.rank_of(reader), reader))
+                })
+        })
     }
 
     /// docs/spec/sync/peers.yaml, Stamp: the greatest stamp of `principal`'s floors and of every

@@ -129,14 +129,26 @@ pub(super) fn read_from(
     names: &mut Names,
 ) -> Result<Vec<Edited>, Refusal> {
     let n = reader.count()?;
+    #[cfg(feature = "counters")]
+    let vec = crate::Phase::enter("rows: edits");
     let mut edits = Vec::with_capacity(n.min(reader.rest().len()));
+    #[cfg(feature = "counters")]
+    drop(vec);
     for _ in 0..n {
+        #[cfg(feature = "counters")]
+        let addressing = crate::Phase::enter("rows: address");
         let keys = reader.count()?;
         let mut address = Vec::with_capacity(keys.min(reader.rest().len()));
         for _ in 0..keys {
             address.push(reader.str()?);
         }
+        #[cfg(feature = "counters")]
+        drop(addressing);
+        #[cfg(feature = "counters")]
+        let resetting = crate::Phase::enter("rows: names");
         names.reset(reader.u32()?, own);
+        #[cfg(feature = "counters")]
+        drop(resetting);
         let ops = Row::read(reader.slice()?, names)?.ops;
         edits.push(Edited { address, ops });
     }

@@ -40,7 +40,11 @@ impl Containers {
             } else {
                 0
             };
+            #[cfg(feature = "counters")]
+            let reserving = crate::Phase::enter("note: reserve");
             self.readers.reserve(rank, dot, reads, readings);
+            #[cfg(feature = "counters")]
+            drop(reserving);
             for &(_, at, doc) in run {
                 match Reading::decode(&doc) {
                     Some(reading) => self.note_reading(dot, at, reading),

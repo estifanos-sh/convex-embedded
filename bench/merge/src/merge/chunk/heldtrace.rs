@@ -83,6 +83,10 @@ struct Session {
     /// The first op the port could not take, after which the field's every line is that error
     /// and the trace's other fields go on.
     broken: Option<String>,
+    /// With `HELD_PHASES` set, the bytes each named phase of the placements allocated, by label,
+    /// beside the placements and every byte they allocated.
+    phases: Vec<(&'static str, [u64; 3])>,
+    placed: [u64; 2],
 }
 
 fn count(json: &Json, what: &str) -> Out<usize> {
@@ -204,6 +208,8 @@ impl Session {
             indexed: BTreeSet::new(),
             landed: BTreeSet::new(),
             broken: None,
+            phases: Vec::new(),
+            placed: [0, 0],
         })
     }
 
@@ -646,8 +652,17 @@ fn take(
         Some("deliver") => {
             let me = at(2)?;
             let author = at(3)?;
+            bench_trace::phases::clear();
             let (usage, delivered) = bench_trace::HEAP.measure(|| session.deliver(me, author));
             delivered?;
+            for (label, counts) in bench_trace::phases::peek() {
+                match session.phases.iter_mut().find(|(each, _)| *each == label) {
+                    Some((_, held)) => (0..3).for_each(|at| held[at] += counts[at]),
+                    None => session.phases.push((label, counts)),
+                }
+            }
+            session.placed[0] += 1;
+            session.placed[1] += usage.allocated;
             let mut cost = Map::new();
             cost.insert("placements".to_owned(), json!(1));
             cost.insert("placedBytes".to_owned(), json!(usage.allocated));
@@ -717,6 +732,10 @@ pub(super) fn run(path: &str, plain: bool) -> Out<()> {
     let text = std::fs::read_to_string(path).map_err(|error| format!("{path}: {error}"))?;
     let trace: Json = serde_json::from_str(&text).map_err(|error| format!("{path}: {error}"))?;
     let members = count(&trace["members"], "members")?;
+    if std::env::var_os("HELD_PHASES").is_some() {
+        bench_trace::phased();
+        sequence::PHASES.get_or_init(|| (bench_trace::phases::enter, bench_trace::phases::leave));
+    }
     let mut sessions = Vec::new();
     for name in trace["fields"].as_array().ok_or("fields")? {
         sessions.push(Session::open(name.as_str().ok_or("a field")?, members)?);
@@ -750,6 +769,31 @@ pub(super) fn run(path: &str, plain: bool) -> Out<()> {
             },
         };
         println!("{line}");
+    }
+    for session in &sessions {
+        let [placements, bytes] = session.placed;
+        if session.phases.is_empty() || placements == 0 {
+            continue;
+        }
+        let each = |n: u64| {
+            let hundredths = n * 100 / placements;
+            format!("{}.{:02}", hundredths / 100, hundredths % 100)
+        };
+        let phased: u64 = session.phases.iter().map(|(_, [_, _, bytes])| bytes).sum();
+        eprintln!(
+            "phases {} placements {placements} bytes/placement {} unphased {}",
+            session.name,
+            each(bytes),
+            each(bytes - phased)
+        );
+        for (label, [entries, blocks, bytes]) in &session.phases {
+            eprintln!(
+                "  {label:<22} entries/placement {} blocks {} bytes {}",
+                each(*entries),
+                each(*blocks),
+                each(*bytes)
+            );
+        }
     }
     Ok(())
 }
