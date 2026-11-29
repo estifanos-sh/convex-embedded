@@ -4,6 +4,7 @@
 //! member orders two members' keys at one position as every other does. A frame spells them as
 //! names (docs/spec/fields/ids.yaml, Named): place 0 its author, place `1 + m` member `m`.
 
+use sequence::chunk::codec::Names;
 use sequence::chunk::fold::Edited;
 use sequence::chunk::items::ItemId;
 use sequence::chunk::key::{Author, El, Part, Run, Tie, Who};
@@ -108,15 +109,25 @@ pub(super) fn written(
     Ok(out.finish())
 }
 
-/// The edits [`written`] wrote under `own`, still spelled.
-pub(super) fn read(bytes: &[u8], own: Option<Tie>) -> Result<Vec<Edited>, Refusal> {
+/// The edits [`written`] wrote under `own`, still spelled, each row read against `names`.
+pub(super) fn read(
+    bytes: &[u8],
+    own: Option<Tie>,
+    names: &mut Names,
+) -> Result<Vec<Edited>, Refusal> {
     let mut reader = Reader::new(bytes);
-    let edits = read_from(&mut reader, own)?;
+    let edits = read_from(&mut reader, own, names)?;
     reader.finish()?;
     Ok(edits)
 }
 
-pub(super) fn read_from(reader: &mut Reader<'_>, own: Option<Tie>) -> Result<Vec<Edited>, Refusal> {
+/// [`read`] from `reader`: `names` is reset for each row's table, so a reader that keeps one
+/// allocates its ties and runs once.
+pub(super) fn read_from(
+    reader: &mut Reader<'_>,
+    own: Option<Tie>,
+    names: &mut Names,
+) -> Result<Vec<Edited>, Refusal> {
     let n = reader.count()?;
     let mut edits = Vec::with_capacity(n.min(reader.rest().len()));
     for _ in 0..n {
@@ -125,8 +136,8 @@ pub(super) fn read_from(reader: &mut Reader<'_>, own: Option<Tie>) -> Result<Vec
         for _ in 0..keys {
             address.push(reader.str()?);
         }
-        let places = reader.u32()?;
-        let ops = Row::decode(reader.slice()?, places, own)?.ops;
+        names.reset(reader.u32()?, own);
+        let ops = Row::read(reader.slice()?, names)?.ops;
         edits.push(Edited { address, ops });
     }
     Ok(edits)

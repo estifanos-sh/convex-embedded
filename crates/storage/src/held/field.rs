@@ -521,7 +521,8 @@ impl Field {
         let Self::Kinds(containers) = self else {
             return Ok(false);
         };
-        let edits = super::session::read(rows, Some(author.1.tie()))
+        let edits = containers
+            .unframed(rows, author.1.tie())
             .map_err(|refusal| super::flush::unread("a frame's held rows", &refusal))?;
         containers.place(
             author,

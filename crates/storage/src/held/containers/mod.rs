@@ -19,7 +19,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use rustc_hash::{FxHashMap, FxHashSet};
-use sequence::chunk::codec::Chunk;
+use sequence::chunk::codec::{self, Chunk};
 use sequence::chunk::fold::{
     self, Bound, Chunks, Content, Doc as Read, Edited, Fold, Names, Scratch, Touch, Unchanged,
     View, Views,
@@ -717,6 +717,9 @@ pub struct Containers {
     readers: Readers,
     /// What the last fold read, emptied: a placement's fold reuses its buffers.
     traces: Option<Box<Traces>>,
+    /// The name table a frame's rows are read against, reset for each: a placement allocates
+    /// none for its ties and runs.
+    rows: codec::Names,
     /// What each pending record's fold read of a keyed container by name, ordered by rank.
     fine: Box<Fine>,
     /// The pending records by rank.
@@ -873,6 +876,7 @@ impl Containers {
             naming: false,
             readers: Readers::default(),
             traces: None,
+            rows: codec::Names::named(0, None),
             fine: Box::default(),
             ranks: BTreeMap::new(),
             dirty: FxHashSet::default(),
@@ -1390,7 +1394,7 @@ impl Draft {
         let stamp = reader.u64()?;
         let frame = reader.u64()?;
         let chain = reader.array::<CHAIN>()?;
-        let mut edits = session::read_from(&mut reader, None)?;
+        let mut edits = session::read_from(&mut reader, None, &mut codec::Names::named(0, None))?;
         for edited in &mut edits {
             session::unspell(&mut edited.ops, author)
                 .map_err(|_| reader.refusal_at(0, "a held record's writers"))?;

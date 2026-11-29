@@ -6,9 +6,11 @@ use crate::held::session;
 use crate::held::view::lost;
 use sequence::Writer;
 use sequence::chunk::fold::{Content, Doc as Read, Edited};
+use sequence::chunk::key::Tie;
 use sequence::chunk::rank::{CHAIN, PRINCIPAL};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
+use value::Refusal;
 
 use super::{Containers, Draft, Landed, Rank, Reset};
 
@@ -162,6 +164,12 @@ impl Containers {
             .get(&counter)
             .map(|record| session::written(&record.edits, me, Some(self.tie)))
             .transpose()
+    }
+
+    /// The edits a frame's `rows` carry, as [`Self::framed`] wrote them under its author's tie
+    /// `own`, still spelled.
+    pub fn unframed(&mut self, rows: &[u8], own: Tie) -> Result<Vec<Edited>, Refusal> {
+        session::read(rows, Some(own), &mut self.rows)
     }
 
     /// docs/spec/sync/peers.yaml, Placed: member `author`'s record `counter`, pushed under

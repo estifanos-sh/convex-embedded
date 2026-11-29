@@ -17,29 +17,42 @@ use super::record::Dot;
 
 type Read = (usize, Doc);
 
-/// A read as the ordered sets key it: its container, its document's kind, and the document's
-/// number or its item's id, each kind in one order.
-type Key = (usize, u8, u64, i64);
+/// A read as the ordered sets key it: its container; its document's kind in the top byte over the
+/// document's number or its item's writer, which an item key holds below bit 34 and a number
+/// below bit 32; and its item's counter. Each kind is one range in one order.
+type Key = (usize, u64, i64);
+
+/// The bit a [`Key`]'s kind starts at.
+const KIND: u32 = 56;
+
+const fn kinded(kind: u64, number: u64) -> u64 {
+    (kind << KIND) | number
+}
 
 fn key((at, doc): &Read) -> Key {
-    let item = |tag: u8, id: &ItemId| {
+    let item = |kind: u64, id: &ItemId| {
         let (who, counter) = item_key(id);
-        (*at, tag, who, counter)
+        (*at, kinded(kind, who), counter)
     };
     match doc {
-        Doc::Chunk(inc) => (*at, 0, u64::from(*inc), 0),
-        Doc::Ids(inc) => (*at, 1, u64::from(*inc), 0),
-        Doc::Map(inc) => (*at, 2, u64::from(*inc), 0),
-        Doc::Slots(inc) => (*at, 3, u64::from(*inc), 0),
+        Doc::Chunk(inc) => (*at, kinded(0, u64::from(*inc)), 0),
+        Doc::Ids(inc) => (*at, kinded(1, u64::from(*inc)), 0),
+        Doc::Map(inc) => (*at, kinded(2, u64::from(*inc)), 0),
+        Doc::Slots(inc) => (*at, kinded(3, u64::from(*inc)), 0),
         Doc::Entry(id) => item(ENTRY, id),
         Doc::Item(id) => item(5, id),
-        Doc::Scan => (*at, 6, 0, 0),
+        Doc::Scan => (*at, kinded(6, 0), 0),
     }
 }
 
 /// The kind of an item's entry read in a [`Key`]: the one read a placed record's sequence is
 /// looked up by ([`Readers::placed_below`]).
-const ENTRY: u8 = 4;
+const ENTRY: u64 = 4;
+
+/// Whether `key` is an item's entry's.
+const fn entry(key: &Key) -> bool {
+    key.1 >> KIND == ENTRY
+}
 
 pub(super) const FIRST_RANK: Rank = (0, 0, i64::MIN);
 pub(super) const FIRST_DOT: Dot = Dot::own(i64::MIN);
@@ -130,7 +143,7 @@ impl Readers {
         self.docs.insert((at, rank, dot));
         if let Some(sequence) = placed {
             held.placed = Some(sequence);
-            if at.1 == ENTRY {
+            if entry(&at) {
                 self.placed.insert((at, sequence, dot));
             }
         }
@@ -271,7 +284,7 @@ impl Readers {
             }
             docs.insert((at, held.rank, dot));
             if let Some(sequence) = sequence
-                && at.1 == ENTRY
+                && entry(&at)
             {
                 placings.insert((at, sequence, dot));
             }
@@ -313,7 +326,7 @@ impl Readers {
             .collect();
         for (sequence, dot) in placed {
             self.placed.remove(&(from, sequence, dot));
-            if to.1 == ENTRY {
+            if entry(&to) {
                 self.placed.insert((to, sequence, dot));
             }
         }
@@ -376,7 +389,7 @@ impl Readers {
             held.reads.push(read);
             self.docs.insert((to, rank, dot));
             if let Some(sequence) = held.placed
-                && to.1 == ENTRY
+                && entry(&to)
             {
                 self.placed.insert((to, sequence, dot));
             }

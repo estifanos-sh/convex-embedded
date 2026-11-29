@@ -157,6 +157,16 @@ impl Names {
         }
     }
 
+    /// [`Self::named`] again, in place: a reader of many rows keeps one table, its ties cleared and
+    /// the room its ties and runs took kept, so a row it reads allocates only what the row holds.
+    pub fn reset(&mut self, places: u32, own: Option<Tie>) {
+        self.spelled = Spelled::Named(places);
+        self.own = own;
+        self.renames = true;
+        self.ties.clear();
+        self.weighed = false;
+    }
+
     /// A session frame's, against a table of `places` names, its author's tie `own`: its places
     /// named place 0 spell no tie, and an index stays an index.
     #[must_use]
@@ -407,16 +417,26 @@ pub fn read_spans(reader: &mut Reader<'_>, names: &mut Names) -> Result<Vec<Span
     let n = reader.count()?;
     let mut spans: Vec<Span> = Vec::with_capacity(n);
     for _ in 0..n {
-        let (run, _) = read_run(reader, spans.last().map(|prev| &prev.run), &[], names)?;
-        spans.push(Span {
-            run,
-            off: reader.i64()?,
-            // A length, not a count of items after it: a final delete's span names chars the
-            // message does not carry.
-            len: usize::try_from(reader.u32()?).unwrap_or(usize::MAX),
-        });
+        let span = read_span(reader, spans.last(), names)?;
+        spans.push(span);
     }
     Ok(spans)
+}
+
+/// One span of [`spans`], after `prev`.
+pub fn read_span(
+    reader: &mut Reader<'_>,
+    prev: Option<&Span>,
+    names: &mut Names,
+) -> Result<Span, Refusal> {
+    let (run, _) = read_run(reader, prev.map(|prev| &prev.run), &[], names)?;
+    Ok(Span {
+        run,
+        off: reader.i64()?,
+        // A length, not a count of items after it: a final delete's span names chars the
+        // message does not carry.
+        len: usize::try_from(reader.u32()?).unwrap_or(usize::MAX),
+    })
 }
 
 /// One chunk: an incarnation's live text and its marks, or a list's keys and their items, its

@@ -296,11 +296,14 @@ fn put(reader: &mut Reader<'_>, names: &mut Names) -> Result<(Vec<Span>, Vec<Ite
 /// A move's one key.
 fn one(reader: &mut Reader<'_>, names: &mut Names) -> Result<Span, Refusal> {
     let at = reader.at();
-    let mut spans = codec::read_spans(reader, names)?;
-    match (spans.pop(), spans.is_empty()) {
-        (Some(span), true) if span.len == 1 => Ok(span),
-        _ => Err(reader.refusal_at(at, "a move's one key")),
+    if reader.count()? != 1 {
+        return Err(reader.refusal_at(at, "a move's one key"));
     }
+    let span = codec::read_span(reader, None, names)?;
+    if span.len != 1 {
+        return Err(reader.refusal_at(at, "a move's one key"));
+    }
+    Ok(span)
 }
 
 fn parent(reader: &mut Reader<'_>, names: &mut Names) -> Result<Option<ItemId>, Refusal> {
@@ -361,8 +364,13 @@ impl Row {
     /// A row [`Self::encode`] wrote of the writer whose tie is `own`: the reader derives the tie of
     /// the row's own places from its writer, never from its bytes.
     pub fn decode(bytes: &[u8], places: u32, own: Option<Tie>) -> Result<Self, Refusal> {
+        Self::read(bytes, &mut Names::named(places, own))
+    }
+
+    /// [`Self::decode`] against `names`, which [`Names::reset`] readied for the row's table.
+    pub fn read(bytes: &[u8], names: &mut Names) -> Result<Self, Refusal> {
         let mut reader = Reader::new(bytes);
-        let ops = read_ops(&mut reader, &mut Names::named(places, own))?;
+        let ops = read_ops(&mut reader, names)?;
         reader.finish()?;
         Ok(Self { ops })
     }
