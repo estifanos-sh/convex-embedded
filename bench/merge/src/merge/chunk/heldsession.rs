@@ -590,7 +590,10 @@ pub(super) fn land(
             containers.index(*place, *place);
         }
         containers
-            .jump(heads.clone(), indexed.contains(&me).then_some(me))
+            .jump(
+                super::heldkinds::decoded(&heads)?,
+                indexed.contains(&me).then_some(me),
+            )
             .map_err(held)?;
         containers.freshen().map_err(held)?;
         released.landing_refolds += containers.folds.records - before;

@@ -1,10 +1,10 @@
 //! A sequence held as pages (arch/chunk-parts.md): runs of consecutive elements, each at most
-//! [`PAGE`] bytes and [`NODE`] elements, shared between copies until one of them writes it. A copy
+//! [`PAGE`] bytes and [`rows`] elements, shared between copies until one of them writes it. A copy
 //! of a chunk copies its pages' pointers, and a write copies the one page it reaches first when
 //! another copy holds it, so a fold of an unbounded chunk costs the pages its ops touch
-//! (docs/spec/fields/log.yaml, Paged), and that copy is at most [`NODE`] elements whatever an
-//! element weighs in memory against its encoding. A page is a part of one document, never one any
-//! key, map or record names.
+//! (docs/spec/fields/log.yaml, Paged), and that copy weighs in memory at most what a leaf node
+//! on its path does, whatever an element weighs against its encoding. A page is a part of one
+//! document, never one any key, map or record names.
 //!
 //! The pages are the leaves of a counted B-tree whose nodes, like the pages, are shared between
 //! copies until one writes them: each node keeps the elements and pages under it, so finding an
@@ -19,9 +19,24 @@ use std::rc::Rc;
 /// The page bound: the bytes a page holds at most, the bound a deployment's fold cuts a chunk at.
 pub const PAGE: usize = 4096;
 
-/// The elements a page, and the pages or nodes a node, holds before it splits, as
-/// `tree::NODE_CHILDREN`.
+/// The pages or nodes a node holds before it splits, as `tree::NODE_CHILDREN`.
 const NODE: usize = 32;
+
+/// The elements a page of `T` holds before it splits: as many as weigh in memory what a full leaf
+/// node does, [`NODE`] pages' handles, so the page a write copies costs no more than the leaf on
+/// its path however wide an element is; at most [`NODE`], and at least two, so a split leaves two
+/// pages.
+const fn rows<T>() -> usize {
+    let row = size_of::<T>();
+    let leaf = NODE * size_of::<Page<T>>();
+    if row == 0 || leaf / row > NODE {
+        NODE
+    } else if leaf / row < 2 {
+        2
+    } else {
+        leaf / row
+    }
+}
 
 /// An element's bytes as its chunk's codec spells it after `prev`, the element before it in its
 /// page: a page weighs what its elements encode to.
@@ -84,10 +99,10 @@ fn own<T: Clone>(items: &mut Rc<Vec<T>>, more: usize) -> &mut Vec<T> {
     let items = Rc::make_mut(items);
     let need = items.len() + more;
     if need > items.capacity() {
-        if (items.capacity() * 2).max(need) <= NODE + 1 {
+        if (items.capacity() * 2).max(need) <= rows::<T>() + 1 {
             items.reserve(more);
         } else {
-            items.reserve_exact((NODE + 1).max(need) - items.len());
+            items.reserve_exact((rows::<T>() + 1).max(need) - items.len());
         }
     }
     items
@@ -795,7 +810,7 @@ impl<T: Clone + Weighed> From<Vec<T>> for Pages<T> {
         let mut prev: Option<&T> = None;
         for item in &items {
             let weighs = weight(item, prev);
-            if n > 0 && (bytes + weighs > PAGE / 2 || n >= NODE / 2) {
+            if n > 0 && (bytes + weighs > PAGE / 2 || n >= rows::<T>() / 2) {
                 cuts.push((n, bytes));
                 (n, bytes) = (0, weight(item, None));
             } else {
@@ -1246,7 +1261,7 @@ impl<T: Clone + Weighed> Pages<T> {
             let at = at.min(held.items.len());
             if last && at >= held.items.len() {
                 let bytes = weight(&item, held.items.last());
-                if held.bytes + bytes > PAGE || held.items.len() >= NODE {
+                if held.bytes + bytes > PAGE || held.items.len() >= rows::<T>() {
                     let (bytes, chars) = (weight(&item, None), item.chars());
                     pages.push(Page {
                         items: Rc::new(vec![item]),
@@ -1385,7 +1400,7 @@ fn settle<T: Clone + Weighed>(pages: &mut Vec<Page<T>>, page: usize) {
         pages.remove(page);
         return;
     }
-    if (held.bytes > PAGE || held.items.len() > NODE) && held.items.len() > 1 {
+    if (held.bytes > PAGE || held.items.len() > rows::<T>()) && held.items.len() > 1 {
         let total = held.bytes;
         let items = own(&mut held.items, 0);
         let half = total / 2;
@@ -1411,7 +1426,7 @@ fn settle<T: Clone + Weighed>(pages: &mut Vec<Page<T>>, page: usize) {
             }
         }
         let joined = window(items, cut, cut + 1);
-        let mut rest = Vec::with_capacity(items.capacity().min(NODE + 1));
+        let mut rest = Vec::with_capacity(items.capacity().min(rows::<T>() + 1));
         rest.extend(items.drain(cut..));
         let right = total.saturating_sub(left + joined) + window(&rest, 0, 1);
         let chars = tally(&rest);
@@ -1433,7 +1448,7 @@ fn settle<T: Clone + Weighed>(pages: &mut Vec<Page<T>>, page: usize) {
         let (Some(a), Some(b)) = (pages.get(left), pages.get(right)) else {
             continue;
         };
-        if a.bytes + b.bytes <= PAGE / 2 && a.items.len() + b.items.len() <= NODE / 2 {
+        if a.bytes + b.bytes <= PAGE / 2 && a.items.len() + b.items.len() <= rows::<T>() / 2 {
             let b = pages.remove(right);
             let first = window(&b.items, 0, 1);
             if let Some(a) = pages.get_mut(left) {

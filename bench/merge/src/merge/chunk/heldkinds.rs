@@ -320,6 +320,60 @@ impl Hosted {
     }
 }
 
+/// `heads` as a device decodes them from the answer's bytes: each chunk, index chunk, keyed and
+/// value chunk its own, sharing no page with another member's, as one decode handed to every
+/// member would.
+pub(super) fn decoded(heads: &[(Vec<String>, Head)]) -> Out<Vec<(Vec<String>, Head)>> {
+    let fault = |refusal: value::Refusal| refusal.to_string();
+    heads
+        .iter()
+        .map(|(address, head)| {
+            let chunks = head
+                .chunks
+                .iter()
+                .map(|chunk| {
+                    let bytes = chunk.encode().map_err(|e| e.to_string())?;
+                    if chunk.items.is_some() {
+                        Chunk::decode_list(&bytes, chunk.inc).map_err(fault)
+                    } else {
+                        Chunk::decode(&bytes, chunk.inc).map_err(fault)
+                    }
+                })
+                .collect::<Out<_>>()?;
+            let ids = head
+                .ids
+                .iter()
+                .map(|ids| {
+                    let bytes = ids.encode().map_err(|e| e.to_string())?;
+                    Ids::decode(&bytes, ids.number).map_err(fault)
+                })
+                .collect::<Out<_>>()?;
+            let slots = head
+                .slots
+                .iter()
+                .map(|slots| Slots::decode(&slots.encode(), slots.number).map_err(fault))
+                .collect::<Out<_>>()?;
+            let values = head
+                .values
+                .iter()
+                .map(|values| Values::decode(&values.encode(), values.number).map_err(fault))
+                .collect::<Out<_>>()?;
+            let fresh = Head {
+                router: head.router.clone(),
+                chunks,
+                ids,
+                slots,
+                index: head.index.clone(),
+                directory: head.directory.clone(),
+                maps: head.maps.clone(),
+                valued: head.valued.clone(),
+                values,
+            };
+            Ok((address.clone(), fresh))
+        })
+        .collect()
+}
+
 /// What the deployment's admission of a record refuses `EMBEDDED_INVARIANT` before it folds
 /// (`packages/embedded/src/component/chunked/head.ts`, `admit`): a char, item or node another
 /// author minted, or one placed at a key the state holds already.
