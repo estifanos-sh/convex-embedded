@@ -72,13 +72,19 @@ export class ItemId {
     return typeof who === "number" ? `${who}` : `n${who.named}`;
   }
 
-  /** The id an item's `_id` spells ({@link ItemId.text}), or none for any other string. */
+  /** The id an item's `_id` spells ({@link ItemId.text}), named or indexed, or none for any other
+   * string. `crates/sequence/src/chunk/items.rs` (`ItemId::decode`) is the same: a canonical
+   * decimal, a writer within u32, a counter within the safe integers (the wire carries none past). */
   static decode(this: void, text: string): ItemId | undefined {
-    const spelled = /^([dp])(\d+)\.(-?\d+)$/u.exec(text);
+    const spelled = /^([dp])(n?)(0|[1-9]\d*)\.(0|-?[1-9]\d*)$/u.exec(text);
     if (spelled === null) return undefined;
-    const [, minter, who, counter] = spelled;
-    const author = minter === "d" ? Author.device(Number(who)) : Author.deployment(Number(who));
-    return new ItemId(author, Number(counter));
+    const [, minter, name, who, counter] = spelled;
+    const place = Number(who);
+    const at = Number(counter);
+    if (place > 0xffff_ffff || !Number.isSafeInteger(at)) return undefined;
+    const writer = name === "n" ? { named: place } : place;
+    const author = minter === "d" ? Author.device(writer) : Author.deployment(writer);
+    return new ItemId(author, at);
   }
 
   /** The id with a name read as the index `names` gives its place ({@link Author.resolved}). */

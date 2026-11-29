@@ -14,8 +14,11 @@ use value::{Large, Limits, Value};
 use crate::error::Error;
 use crate::schema::Kind;
 
-/// An item id's characters.
-const ITEM_ID: usize = 34;
+/// The most characters of an item id (`ItemId::text`): a minter, `n`, a u32 index or place of ten
+/// digits, a dot and a signed counter within 2^53 − 1 (a sign and 16 digits). The writer's index and the counter
+/// are fixed at commit, after this walk, so the bound stands for the text
+/// (docs/spec/runtime/limits/fields.yaml, Fits).
+const ITEM_ID: usize = 30;
 
 /// What a minted `_id` adds to an item's object: `"_id"`, its separator, and the id's text between
 /// a marker and a terminator.

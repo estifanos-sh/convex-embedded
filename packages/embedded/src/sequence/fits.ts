@@ -18,8 +18,10 @@ import { type Kind, Schema } from "./schema";
 import { type Fields, Values } from "./values";
 import type { Fits as FitsLaw, Items } from "../../../../docs/spec/runtime/limits/fields.yaml";
 
-/** An item id's characters. */
-const ITEM_ID = 34;
+/** The most characters of an item id (`ItemId.text`): a minter, `n`, a u32 index or place of ten
+ * digits, a dot and a signed counter within 2^53 − 1 (a sign and 16 digits). The writer's index and the counter
+ * are fixed at commit, after this walk, so the bound stands for the text ({@link FitsLaw}). */
+const ITEM_ID = 30;
 /** What a minted `_id` adds to an item's object: `"_id"`, its separator, and the id's text between a marker and a terminator. */
 const ID = 3 + 1 + 2 + ITEM_ID;
 /** What a node's `parent` renders beyond the index the write names it by: the parent's `_id` in place of a number. */
