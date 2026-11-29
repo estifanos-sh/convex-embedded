@@ -80,7 +80,6 @@ export class WrittenCost {
       scheduler: {},
     };
     const request: RunRequest = {
-      deployment: "written",
       replicaId: "1".repeat(32),
       replicaRoot: "1".repeat(32),
       contractId: CURRENT_WIRE_CONTRACT_ID,

@@ -170,10 +170,8 @@ impl Carries {
         };
         let partition = session.store.partition()?;
         let runtime = &session.config.runtime;
-        let deployment = session.config.deployment_url.origin();
         let batch = |records| Batch {
             carried: true,
-            deployment,
             epoch,
             partition: Some(&partition),
             replica: &id,
@@ -243,7 +241,7 @@ impl Carries {
             return;
         };
         let answered = match result {
-            FunctionResult::Value(value) => Self::decode(value.bytes()).ok(),
+            FunctionResult::Value(value) => Self::decode(value.bytes(), &sent).ok(),
             FunctionResult::ErrorMessage(_) | FunctionResult::ConvexError(_) => None,
         };
         let Some((verdicts, room)) = answered else {
@@ -281,20 +279,26 @@ impl Carries {
             }));
     }
 
-    /// A carried batch's answer: each record's outcome and `readyThrough`, and the room its
+    /// A carried batch's answer: each record of `sent`'s outcome and `readyThrough`, absent where
+    /// it is the record's own counter (docs/spec/sync/push.yaml, Answered), and the room its
     /// transaction held past them.
-    fn decode(value: &[u8]) -> RemoteResult<(Vec<(String, i64)>, usize)> {
+    fn decode(value: &[u8], sent: &[Carry]) -> RemoteResult<(Vec<(String, i64)>, usize)> {
         let batch = Spans::exact(value, "carried answer", &["answers", "room"])?;
         let room = batch.index("room")?;
         let answers = batch
             .array("answers")?
-            .map(|answer| {
+            .zip(sent)
+            .map(|(answer, record)| {
                 let answer = Spans::exact(
                     answer,
                     "carried record answer",
-                    &["outcome", "readyThrough", "rows"],
+                    &["outcome", "readyThrough"],
                 )?;
-                Ok((answer.string("outcome")?, answer.integer("readyThrough")?))
+                let through = match answer.present("readyThrough") {
+                    None => i64::try_from(record.push.counter).unwrap_or(i64::MAX),
+                    Some(_) => answer.integer("readyThrough")?,
+                };
+                Ok((answer.string("outcome")?, through))
             })
             .collect::<RemoteResult<_>>()?;
         Ok((answers, room))

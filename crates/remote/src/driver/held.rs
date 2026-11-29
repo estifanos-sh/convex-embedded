@@ -448,7 +448,7 @@ impl Watch {
 
     fn subscribe(&mut self, session: &mut Session, want: Want, args: Object) -> RemoteResult<()> {
         let request = args
-            .value("runtime", session.config.runtime.value())
+            .text("contract", &session.config.runtime.contract_id)
             .finish();
         let args = ::value::Object::from([("request".to_owned(), request)]);
         let subscriber = session

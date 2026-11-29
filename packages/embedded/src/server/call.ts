@@ -23,6 +23,7 @@ import {
   type BatchAnswer,
   type HeldAdmission,
   type HeldAnswer,
+  encodeAnswer,
   Envelopes,
   type Ran,
   type RecordAnswer,
@@ -159,14 +160,14 @@ export class Call {
     const key = this.#identity ?? EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY;
     if (request.partition === undefined ? request.acked < 0 : request.partition !== key)
       return {
-        answers: request.records.map(() => Call.#unbound()),
+        answers: request.records.map(() => encodeAnswer(Call.#unbound(), undefined)),
         room: await Call.#room(this.#meter, {}, undefined, {}, 0, { bytes: 0, largest: 0 }),
       };
     if (!(await this.#admit()))
       return {
         answers: [
-          ...(request.asked ?? []).map(() => Call.#unbound()),
-          ...request.records.map(() => Call.#unbound()),
+          ...(request.asked ?? []).map(() => encodeAnswer(Call.#unbound(), undefined)),
+          ...request.records.map(() => encodeAnswer(Call.#unbound(), undefined)),
         ],
         room: await Call.#room(this.#meter, {}, undefined, {}, 0, { bytes: 0, largest: 0 }),
       };
@@ -335,7 +336,6 @@ export class Call {
             [Transport.FIELD]: {
               replay: {
                 ...this.#marked,
-                deployment: request.deployment,
                 replicaId: request.replicaId,
                 replicaRoot: request.replicaRoot,
                 ...(this.#identity === undefined ? {} : { identity: this.#identity }),
@@ -459,7 +459,6 @@ export class Call {
     };
     const run: RunRequest = {
       ...this.#marked,
-      deployment: request.deployment,
       replicaId: request.replicaId,
       replicaRoot: request.replicaRoot,
       ...(this.#identity === undefined ? {} : { identity: this.#identity }),
@@ -657,16 +656,19 @@ export class Call {
       room,
       this.#cut ? "cut" : "end",
     );
+    const counters = [...(request.asked ?? []), ...request.records].map(({ counter }) => counter);
     if (request.carried === true)
       return {
-        answers: this.#answers.map(({ outcome, readyThrough }) => ({
-          outcome,
-          readyThrough,
-          rows: [],
-        })),
+        answers: this.#answers.map(({ outcome, readyThrough }, at) =>
+          encodeAnswer({ outcome, readyThrough, rows: [] }, counters[at]),
+        ),
         room,
       };
-    return { answers: this.#answers, room, ...(landed.length === 0 ? {} : { chunks: landed }) };
+    return {
+      answers: this.#answers.map((answer, at) => encodeAnswer(answer, counters[at])),
+      room,
+      ...(landed.length === 0 ? {} : { chunks: landed }),
+    };
   }
 
   #answer(held: RecordAnswer): void {
@@ -686,7 +688,7 @@ export class Call {
       writer: this.#writer,
       ...(this.#identity === undefined ? {} : { identity: this.#identity }),
       root: request.replicaRoot,
-      envelope: Envelopes.of(request.deployment, request.replicaId, this.contractId, {
+      envelope: Envelopes.of(request.replicaId, this.contractId, {
         ...pushed,
         args,
       }),

@@ -30,7 +30,7 @@ import { Push } from "../../src/server/push";
 import { Transport } from "../../src/server/transport";
 import { Id, Writer } from "../../src/sequence/id";
 import { Frontier, type Op, Row } from "../../src/sequence/fold/row";
-import type { Batch, Ran, Replayed, RunRequest } from "../../src/server/batch";
+import type { Ran, Replayed, RunRequest, SentBatch } from "../../src/server/batch";
 import type { Runs } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Walk } from "../../../../docs/spec/fields/log.yaml";
 
@@ -236,25 +236,20 @@ export class PreparedCost {
     const writer = Writer.replica("prepared");
     const row = PreparedCost.layout(layout, short);
     const model = new Model(short, why, row);
-    const batch: Batch = {
+    const batch: SentBatch = {
       kind: "batch",
-      deployment: "d",
-      epoch: 0 as never,
       replicaId: REPLICA,
-      replicaRoot: REPLICA,
-      runtime: {
-        schemaHash: "",
-        moduleGraphHash: "",
-        contractId: CURRENT_WIRE_CONTRACT_ID,
-      },
+      contract: CURRENT_WIRE_CONTRACT_ID,
       acked: 0,
       records: Array.from({ length: records }, (_, at) => ({
-        functionName: NAME,
-        args: {},
-        counter: at + 1,
-        clock: at + 1,
-        minted: 0,
-        fields: [
+        n: NAME,
+        a: {},
+        c: at + 1,
+        k: at + 1,
+        s: "",
+        t: 0,
+        p: new ArrayBuffer(8),
+        w: [
           {
             table: "notes",
             rowId: TableNumber.encode(NUMBER, PreparedCost.bits(row(at))),
@@ -266,14 +261,6 @@ export class PreparedCost {
               .slice().buffer,
           },
         ],
-        logicalFingerprint: "",
-        mutationTime: 0,
-        randomSeed: "",
-        inserts: [],
-        schedules: [],
-        uploads: [],
-        files: [],
-        revisionCheckpoints: [],
       })),
     };
     const push = new Push(installation);

@@ -136,7 +136,7 @@ fn minted(dir: &Path, n: usize) -> Result<(Option<String>, Option<String>), Stri
     let hosted = super::store::convex_id(HOSTED);
     deployment.commit(&answer(
         &format!(r#"{{"table":"notes","rowId":"{hosted}","fields":{{"body":"x"}}}}"#),
-        &format!(r#"{{"ordinal":0,"table":"notes","id":"{hosted}"}}"#),
+        &format!(r#""{hosted}""#),
     ));
     deployment.drain()?;
     if title(&deployment, &hosted)?.as_deref() != Some("") {

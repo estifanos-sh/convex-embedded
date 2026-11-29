@@ -172,7 +172,7 @@ export class FieldBorn {
     await gate.hosted.mutation(push, {
       request: {
         kind: "open",
-        runtime: this.#runtime,
+        contract: this.#contract,
         epoch: gate.epoch,
         fields: [
           {
@@ -206,8 +206,8 @@ export class FieldBorn {
     this.gate.check(failure?.failure === undefined, `${label}: wedged ${failure?.failure}`);
   }
 
-  get #runtime(): unknown {
-    return this.#author(this.#local(), "text").batch([]).request.runtime;
+  get #contract(): unknown {
+    return this.#author(this.#local(), "text").batch([]).request.contract;
   }
 
   /** {@link Inserted} */
@@ -348,7 +348,7 @@ export class FieldBorn {
     await gate.hosted.mutation(push, {
       request: {
         kind: "open",
-        runtime: this.#runtime,
+        contract: this.#contract,
         epoch: gate.epoch,
         fields: [
           {

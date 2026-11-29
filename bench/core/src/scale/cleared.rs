@@ -84,7 +84,7 @@ fn pushed(effects: &[Effect]) -> Vec<(String, String)> {
                 .map(move |record| {
                     (
                         replica.clone(),
-                        record["randomSeed"].as_str().unwrap_or_default().to_owned(),
+                        record["s"].as_str().unwrap_or_default().to_owned(),
                     )
                 })
         })

@@ -49,7 +49,6 @@ const putKind = makeFunctionReference<"mutation">("kinds:put");
 /** About 250 ms of user time: twice a push's 100 ms start and round trip, a quarter of Convex's second. */
 const SPINS = 75_000_000;
 const BEGUN_MS = 100;
-const RUNTIME = { schemaHash: "", moduleGraphHash: "", contractId: CURRENT_WIRE_CONTRACT_ID };
 
 const print = (line: string): void => {
   process.stdout.write(`${line}\n`);
@@ -642,7 +641,7 @@ export class FieldHeads {
       const answer = (await gate.hosted.mutation(push, {
         request: {
           kind: "open",
-          runtime: RUNTIME,
+          contract: CURRENT_WIRE_CONTRACT_ID,
           epoch: gate.epoch,
           fields: [
             {

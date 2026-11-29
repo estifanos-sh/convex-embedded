@@ -276,7 +276,7 @@ export class LineageCheck {
       stage = `page ${count}`;
       const request = {
         kind: "open",
-        runtime: { schemaHash: "", moduleGraphHash: "", contractId: CURRENT_WIRE_CONTRACT_ID },
+        contract: CURRENT_WIRE_CONTRACT_ID,
         functionName: "pulled:rows",
         args: { run, paginationOpts: { numItems: count, cursor: null } },
       };

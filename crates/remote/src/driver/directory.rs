@@ -103,7 +103,7 @@ impl Directory {
         }
         let mut row = Object::default()
             .text("kind", "directory")
-            .value("runtime", session.config.runtime.value())
+            .text("contract", &session.config.runtime.contract_id)
             .text("replicaId", session.replica()?.as_str())
             .value("key", Value::Bytes(listing.key.to_vec()))
             .value("proof", Value::Bytes(listing.proof.to_vec()));

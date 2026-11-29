@@ -10,6 +10,7 @@ import { Id, Writer } from "../../src/sequence/id";
 import { Frontier, Row } from "../../src/sequence/fold/row";
 import { PENDING } from "../../src/sequence/fold/rows";
 import { Lineage } from "../../src/component/sequenced/lineage";
+import { encodeSent } from "../sent";
 import { Author, type FieldLog } from "./fieldlog";
 import type { Authorization } from "../../../../docs/spec/principles.yaml";
 import type { Unplaced } from "../../../../docs/spec/fields/log.yaml";
@@ -25,7 +26,6 @@ const kick = makeFunctionReference<"mutation">("fieldlog:kick");
 const hold = makeFunctionReference<"mutation">("fieldlog:hold");
 const release = makeFunctionReference<"mutation">("fieldlog:release");
 const outsideDelete = makeFunctionReference<"mutation">("fieldlog:outsideDelete");
-const RUNTIME = { schemaHash: "", moduleGraphHash: "", contractId: CURRENT_WIRE_CONTRACT_ID };
 const TABLE = "notes";
 const FIELD = "plain";
 
@@ -85,7 +85,7 @@ export class Caller {
       const answer = (await this.hosted.query(pull, {
         request: {
           kind: "open",
-          runtime: RUNTIME,
+          contract: CURRENT_WIRE_CONTRACT_ID,
           functionName,
           args: { id },
         },
@@ -125,7 +125,12 @@ export class Caller {
   async span(id: string): Promise<Span | string> {
     try {
       const opened = (await this.hosted.query(pull, {
-        request: { kind: "open", runtime: RUNTIME, functionName: "guarded:read", args: { id } },
+        request: {
+          kind: "open",
+          contract: CURRENT_WIRE_CONTRACT_ID,
+          functionName: "guarded:read",
+          args: { id },
+        },
       })) as { spans: ({ dirty: boolean } & Span)[] };
       const [held] = opened.spans;
       if (held === undefined) return "no page";
@@ -141,7 +146,7 @@ export class Caller {
       const answer = (await this.hosted.query(pull, {
         request: {
           kind: "rows",
-          runtime: RUNTIME,
+          contract: CURRENT_WIRE_CONTRACT_ID,
           ...span,
           known: new ArrayBuffer(0),
           follows: [
@@ -177,7 +182,7 @@ export class Caller {
       const answer = (await this.hosted.mutation(push, {
         request: {
           kind: "open",
-          runtime: RUNTIME,
+          contract: CURRENT_WIRE_CONTRACT_ID,
           epoch: this.epoch,
           fields: [
             {
@@ -608,15 +613,14 @@ export class FieldAuth {
     const answer = (await this.#bob.hosted.mutation(push, {
       request: {
         kind: "batch",
-        deployment: this.gate.url,
-        epoch: this.gate.epoch,
+        ...(this.gate.epoch === null ? {} : { epoch: this.gate.epoch }),
         partition: this.#bob.partition,
         replicaId: author.replicaId,
-        replicaRoot: author.replicaId,
-        runtime: RUNTIME,
-        acked: -1,
+        contract: CURRENT_WIRE_CONTRACT_ID,
         records: [
-          this.#written(this.#bob.author(author.id, { cap: undefined, upTo: undefined }), "x"),
+          encodeSent(
+            this.#written(this.#bob.author(author.id, { cap: undefined, upTo: undefined }), "x"),
+          ),
         ],
       },
     })) as { answers: { outcome: string; fields?: unknown[] }[] };

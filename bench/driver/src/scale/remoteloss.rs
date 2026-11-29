@@ -173,9 +173,9 @@ impl Played {
     }
 
     fn carries(records: &[Json], at: usize) -> bool {
-        records.iter().any(|record| {
-            record.get("failed").is_none() && record["randomSeed"] == format!("m{at}").as_str()
-        })
+        records
+            .iter()
+            .any(|record| record.get("x").is_none() && record["s"] == format!("m{at}").as_str())
     }
 
     fn throws(&self, records: &[Json]) -> bool {
@@ -245,7 +245,7 @@ impl Played {
         record: &Json,
         stopped: &mut Option<i64>,
     ) -> String {
-        let counter = record["counter"].as_i64().unwrap_or(-1);
+        let counter = record["c"].as_i64().unwrap_or(-1);
         let spoiled = self.spoil_past.is_some_and(|past| counter > past);
         let row = self.replicas.entry(name.to_owned()).or_insert(Replica {
             ready_through: -1,
@@ -271,8 +271,8 @@ impl Played {
             row.acked = acked;
             row.receipts.retain(|held, _| *held > acked);
         }
-        let seed = record["randomSeed"].as_str().unwrap_or_default().to_owned();
-        if let Some(reason) = record.get("failed").and_then(Json::as_str) {
+        let seed = record["s"].as_str().unwrap_or_default().to_owned();
+        if let Some(reason) = record.get("x").and_then(Json::as_str) {
             self.reasons.push(reason.to_owned());
             let answer = format!(
                 r#"{{"outcome":"rejected","readyThrough":{counter},"rows":[],"error":{{"code":"EMBEDDED_REJECTED","reason":{}}}}}"#,
@@ -283,11 +283,11 @@ impl Played {
             }
             return answer;
         }
-        let names_file = record["args"].to_string().contains("_storage|")
+        let names_file = record["a"].to_string().contains("_storage|")
             && !self
                 .bound
                 .keys()
-                .any(|local| record["args"].to_string().contains(&format!("\"{local}\"")));
+                .any(|local| record["a"].to_string().contains(&format!("\"{local}\"")));
         if names_file {
             let answer = format!(
                 r#"{{"outcome":"rejected","readyThrough":{counter},"rows":[],"error":{{"code":"EMBEDDED_REJECTED","reason":"no such file"}}}}"#
@@ -302,14 +302,13 @@ impl Played {
         }
         *self.applied.entry(seed).or_default() += 1;
         let empty = Vec::new();
-        let inserts = record["inserts"]
+        let inserts = record["i"]
             .as_array()
             .unwrap_or(&empty)
             .iter()
-            .enumerate()
-            .map(|(ordinal, _)| {
+            .map(|_| {
                 let id = self.hosted();
-                format!(r#"{{"ordinal":{ordinal},"table":"notes","id":"{id}"}}"#)
+                format!(r#""{id}""#)
             })
             .collect::<Vec<_>>()
             .join(",");
@@ -322,7 +321,7 @@ impl Played {
         if spoiled {
             self.spoil_past = None;
             return format!(
-                r#"{{"outcome":"none","readyThrough":{counter},"rows":[],"effects":{{"inserts":[{{"ordinal":99,"table":"notes","id":"none"}}],"schedules":[],"uploads":[],"revisions":[]}}}}"#
+                r#"{{"outcome":"none","readyThrough":{counter},"rows":[],"effects":{{"inserts":[0],"schedules":[],"uploads":[],"revisions":[]}}}}"#
             );
         }
         answer
@@ -683,7 +682,7 @@ fn through(dir: &Path, n: usize) -> Result<(u64, u64, u64, u64), String> {
     row.receipts.insert(
         settled,
         format!(
-            r#"{{"outcome":"none","readyThrough":{settled},"rows":[],"effects":{{"inserts":[{{"ordinal":0,"table":"notes","id":"{}"}}],"schedules":[],"uploads":[],"revisions":[]}}}}"#,
+            r#"{{"outcome":"none","readyThrough":{settled},"rows":[],"effects":{{"inserts":["{}"],"schedules":[],"uploads":[],"revisions":[]}}}}"#,
             played.hosted()
         ),
     );

@@ -12,6 +12,7 @@ import {
 } from "../src/contract/wire";
 import { Hex } from "../src/lib/digest";
 import { Replica } from "./linear/replica";
+import { encodeSent } from "./sent";
 import { ReclaimCheck, type Wire } from "./reclaim";
 import type { Setting } from "./search";
 import { Verdict, type Row } from "./verdict";
@@ -34,7 +35,7 @@ const LIFETIME_MS = 24 * 60 * 60 * 1000;
 
 interface Answer {
   outcome: string;
-  readyThrough: number;
+  readyThrough?: number;
   error?: { code: string; data?: { code?: string; refusal?: string } };
 }
 
@@ -102,14 +103,13 @@ export class ForgedCheck {
       const answered = (await client.mutation(push, {
         request: {
           kind: "batch",
-          deployment: url,
-          epoch: epoch?.id ?? null,
+          ...(epoch?.id === undefined ? {} : { epoch: epoch.id }),
           ...(named === null ? {} : { partition: named ?? (await partition(client)) }),
           replicaId,
-          replicaRoot,
-          runtime: { schemaHash: "", moduleGraphHash: "", contractId: CURRENT_WIRE_CONTRACT_ID },
-          acked: (entries[0]?.counter ?? 0) - 1,
-          records,
+          ...(replicaRoot === replicaId ? {} : { replicaRoot }),
+          contract: CURRENT_WIRE_CONTRACT_ID,
+          ...((entries[0]?.counter ?? 0) > 0 ? { acked: (entries[0]?.counter ?? 0) - 1 } : {}),
+          records: records.map(encodeSent),
         },
       })) as { answers: Answer[] };
       return answered.answers;

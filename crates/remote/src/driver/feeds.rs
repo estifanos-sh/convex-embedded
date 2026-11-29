@@ -397,7 +397,7 @@ impl Feeds {
         }
         let args = Object::default()
             .text("kind", "open")
-            .value("runtime", session.config.runtime.value())
+            .text("contract", &session.config.runtime.contract_id)
             .value("epoch", crate::push::epoch(&epoch))
             .value("fields", Value::Array(vec![field.finish()]))
             .request();

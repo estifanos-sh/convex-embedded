@@ -12,6 +12,7 @@ import { Hasher, Hex } from "../src/lib/digest";
 import { Domain } from "../src/lib/domain";
 import { record, text } from "../src/lib/record";
 import { Marks } from "./marks";
+import { encodeSent } from "./sent";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
 import type { Carried, Retired } from "../../../docs/spec/mutations/admission.yaml";
@@ -19,7 +20,6 @@ import type { Members } from "../../../docs/spec/sync/peers.yaml";
 
 const push = makeFunctionReference<"mutation">("embedded:push");
 const pull = makeFunctionReference<"query">("embedded:pull");
-const RUNTIME = { schemaHash: "", moduleGraphHash: "", contractId: CURRENT_WIRE_CONTRACT_ID };
 const ED25519 = { name: "Ed25519" } as const;
 
 type Usage = { calls: number; read: number; written: number };
@@ -69,7 +69,7 @@ class Device {
     const proof = await crypto.subtle.sign(ED25519, this.signer, signed.slice());
     return {
       kind: "directory",
-      runtime: RUNTIME,
+      contract: CURRENT_WIRE_CONTRACT_ID,
       replicaId: this.replica,
       key: this.key.slice().buffer,
       relay,
@@ -201,16 +201,14 @@ export class DirectoryCheck {
     let counter = 0;
     const batch = (carried: boolean, acks: boolean) => ({
       kind: "batch",
-      deployment: url,
-      epoch: epoch?.id ?? null,
+      ...(epoch === null ? {} : { epoch: epoch.id }),
       partition: principal,
       replicaId: b.replica,
-      replicaRoot: b.replica,
-      runtime: RUNTIME,
-      acked: acks ? counter - 1 : -1,
+      contract: CURRENT_WIRE_CONTRACT_ID,
+      ...(acks && counter > 0 ? { acked: counter - 1 } : {}),
       ...(carried ? { carried: true } : {}),
       records: [
-        {
+        encodeSent({
           functionName: "notes:flag",
           args: { run: `${run}-${counter}` },
           counter,
@@ -219,7 +217,7 @@ export class DirectoryCheck {
           logicalFingerprint: new ArrayBuffer(8),
           mutationTime: Date.now(),
           randomSeed: `${run}-${counter}`,
-        },
+        }),
       ],
     });
     const send = async (

@@ -5,7 +5,7 @@ import { type GenericQueryCtx, type GenericDataModel } from "convex/server";
 import { Meter } from "../component/meter";
 import type { Usage } from "../lib/limit";
 import { boundaryValidator, pageInputValidator, type PageInput } from "../component/pages";
-import { currentRuntime } from "../contract/wire";
+import { wireContractId } from "../contract/wire";
 import { Limit } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
 import { DocumentSize } from "../lib/size";
@@ -23,7 +23,7 @@ import {
   type Start,
   unplaced,
 } from "./query";
-import { runtimeRequestValidator } from "./batch";
+import { contractValidator } from "./batch";
 import { Bounds } from "./bounds";
 import { Budget } from "./budget";
 import { Principal } from "./principal";
@@ -47,7 +47,7 @@ import type { Refused as Reset } from "../../../../docs/spec/sync/reset.md";
 export const openValidator = () =>
   v.object({
     kind: v.literal("open"),
-    runtime: runtimeRequestValidator(),
+    contract: contractValidator(),
     functionName: v.string(),
     args: v.any(),
     after: v.optional(
@@ -74,7 +74,7 @@ const spanFields = () => {
 export const rerunValidator = () =>
   v.object({
     kind: v.literal("rerun"),
-    runtime: runtimeRequestValidator(),
+    contract: contractValidator(),
     ...spanFields(),
     /** {@link Fingerprint}: the rows the device holds of the page, 8 bytes each, whose bodies stay. */
     known: v.bytes(),
@@ -115,7 +115,7 @@ export const pageResultValidator = () =>
 export const rowsRequestValidator = () =>
   v.object({
     kind: v.literal("rows"),
-    runtime: runtimeRequestValidator(),
+    contract: contractValidator(),
     ...spanFields(),
     owed: v.optional(v.literal(true)),
     /** {@link Fingerprint}: the rows the device holds, 8 bytes each. */
@@ -376,7 +376,7 @@ export class Page {
 
   /** {@link Stateless}, {@link Withheld}, {@link Reset}: any throw but a typed refusal fails the query. */
   async read(ctx: Reader, request: OpenRequest | RerunRequest): Promise<Snapshot> {
-    currentRuntime(request.runtime);
+    wireContractId(request.contract);
     const bounds = new Bounds(ctx, this.installation.component.rows.page);
     await bounds.read();
     let pieces: Piece[];
@@ -664,7 +664,7 @@ export class Page {
   ): Promise<
     { answered: Answered; bytes: number } | Exclude<RowsAnswered, { fingerprints: ArrayBuffer }>
   > {
-    currentRuntime(request.runtime);
+    wireContractId(request.contract);
     const covered = Page.covered(await bounds.open(request));
     const ask = {
       known: request.known,

@@ -9,7 +9,7 @@ import {
 import {
   CURRENT_WIRE_CONTRACT_ID,
   EMBEDDED_PROTOCOL_MISMATCH,
-  currentRuntime,
+  wireContractId,
   selectWireContractId,
 } from "../contract/wire";
 import { ReplicaId } from "../component/replicaid";
@@ -17,7 +17,7 @@ import { digest, versionValidator } from "../component/chunked/version";
 import { Lineage } from "../component/sequenced/lineage";
 import { listedValidator } from "../component/listed";
 import { hostedError } from "../lib/error";
-import { runtimeRequestValidator, startedValidator } from "./batch";
+import { contractValidator, startedValidator } from "./batch";
 import { entryOf, placeArgs, valueOf } from "./folds";
 import { HeldKind } from "./held";
 import type { Installation } from "./installation";
@@ -56,7 +56,7 @@ const pullRequestValidator = () =>
     }),
     v.object({
       kind: v.literal("resolve"),
-      runtime: runtimeRequestValidator(),
+      contract: contractValidator(),
       rows: v.array(v.object({ table: v.string(), lineage: v.string() })),
     }),
     v.object({
@@ -72,7 +72,7 @@ const pullRequestValidator = () =>
     rerunValidator(),
     v.object({
       kind: v.literal("chunks"),
-      runtime: runtimeRequestValidator(),
+      contract: contractValidator(),
       ...placeArgs(),
       writer: v.string(),
       version: v.optional(versionValidator()),
@@ -81,14 +81,14 @@ const pullRequestValidator = () =>
     }),
     v.object({
       kind: v.literal("status"),
-      runtime: runtimeRequestValidator(),
+      contract: contractValidator(),
       writer: v.string(),
       field: v.string(),
       record: v.optional(v.number()),
     }),
     v.object({
       kind: v.literal("markers"),
-      runtime: runtimeRequestValidator(),
+      contract: contractValidator(),
       writer: v.string(),
     }),
     /** {@link Members} */
@@ -248,7 +248,7 @@ export class Pull {
         }),
       };
     }
-    currentRuntime(args.runtime);
+    wireContractId(args.contract);
     if (args.kind === "chunks") return await this.chunks(ctx, args);
     if (args.kind === "status") {
       if (ReplicaId.decode(args.writer) === undefined)

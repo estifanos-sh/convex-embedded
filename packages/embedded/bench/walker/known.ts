@@ -116,7 +116,7 @@ export class KnownCost {
       edge: position(rows),
     });
     const span = {
-      runtime: { schemaHash: "", moduleGraphHash: "", contractId: CURRENT_WIRE_CONTRACT_ID },
+      contract: CURRENT_WIRE_CONTRACT_ID,
       query: QUERY,
       args: { paginationOpts: { numItems: rows, cursor: null } },
       cursor: null,

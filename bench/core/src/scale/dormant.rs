@@ -188,11 +188,9 @@ impl Deployment {
         let from = args["from"].as_f64().and_then(row).unwrap_or(0);
         let count = args["count"].as_f64().and_then(row).unwrap_or(0);
         let (mut inserts, mut rows) = (Vec::new(), Vec::new());
-        for (ordinal, at) in (from..from + count).enumerate() {
+        for at in from..from + count {
             let id = Self::id(at);
-            inserts.push(format!(
-                r#"{{"ordinal":{ordinal},"table":"watch","id":"{id}"}}"#
-            ));
+            inserts.push(format!(r#""{id}""#));
             rows.push(format!(
                 r#"{{"table":"watch","rowId":"{id}","fields":{}}}"#,
                 self.fields(at)
@@ -213,11 +211,11 @@ impl Deployment {
             .into_iter()
             .flatten()
             .map(|record| {
-                let counter = record["counter"].as_i64().unwrap_or(-1);
-                if record["functionName"] == "watch:seed" {
-                    return self.inserted(counter, &record["args"]);
+                let counter = record["c"].as_i64().unwrap_or(-1);
+                if record["n"] == "watch:seed" {
+                    return self.inserted(counter, &record["a"]);
                 }
-                let Some(at) = record["args"]["n"]
+                let Some(at) = record["a"]["n"]
                     .as_f64()
                     .and_then(row)
                     .filter(|at| *at < self.bodies.len())

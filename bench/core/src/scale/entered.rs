@@ -194,7 +194,7 @@ impl Deployment {
         }
         self.early += u64::from(self.holding);
         let records = request["records"].as_array().into_iter().flatten();
-        self.failed += records.filter(|record| !record["failed"].is_null()).count() as u64;
+        self.failed += records.filter(|record| !record["x"].is_null()).count() as u64;
         let refusal = match self.fault {
             Fault::Foreign => Some(
                 r#""result":"mismatch","errorData":{"code":"EMBEDDED_PROTOCOL_MISMATCH","message":"mismatch"}"#,
@@ -218,7 +218,7 @@ impl Deployment {
             .map_or_else(|| User::A.partition(), str::to_owned);
         let mut answers = Vec::new();
         for record in request["records"].as_array().into_iter().flatten() {
-            let counter = record["counter"].as_i64().unwrap_or(-1);
+            let counter = record["c"].as_i64().unwrap_or(-1);
             if named != self.user.partition() {
                 self.unbound += 1;
                 answers.push(format!(
@@ -228,13 +228,10 @@ impl Deployment {
                 continue;
             }
             self.admitted += 1;
-            let row = record["inserts"][0]["localId"]
-                .as_str()
-                .unwrap_or_default()
-                .to_owned();
+            let row = record["i"][0].as_str().unwrap_or_default().to_owned();
 
             answers.push(format!(
-                r#"{{"outcome":"none","readyThrough":{counter},"rows":[{{"table":"watch","rowId":"{row}","fields":{{"_id":"{row}","_creationTime":1,"run":"{RUN}","n":{FLIGHT},"body":"{FLIGHT}:"}}}}],"effects":{{"inserts":[{{"ordinal":0,"table":"watch","id":"{row}"}}],"schedules":[],"uploads":[],"revisions":[]}}}}"#
+                r#"{{"outcome":"none","readyThrough":{counter},"rows":[{{"table":"watch","rowId":"{row}","fields":{{"_id":"{row}","_creationTime":1,"run":"{RUN}","n":{FLIGHT},"body":"{FLIGHT}:"}}}}],"effects":{{"inserts":["{row}"],"schedules":[],"uploads":[],"revisions":[]}}}}"#
             ));
         }
         self.responses.push(format!(

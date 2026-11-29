@@ -344,7 +344,7 @@ export class ReclaimCheck {
     if (sent?.replicaId === undefined || sent.kind !== "batch") return;
     wire.batches.push({
       replicaId: sent.replicaId,
-      replicaRoot: sent.replicaRoot ?? "",
+      replicaRoot: sent.replicaRoot ?? sent.replicaId,
       records: sent.records?.length ?? 0,
     });
   }

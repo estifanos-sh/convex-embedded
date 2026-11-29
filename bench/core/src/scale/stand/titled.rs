@@ -251,8 +251,8 @@ impl Titled {
         let mut answers = Vec::new();
         let mut edited = false;
         for record in records {
-            let counter = record["counter"].as_i64().unwrap_or(-1);
-            let edit = record["functionName"].as_str() == Some("titles:edit");
+            let counter = record["c"].as_i64().unwrap_or(-1);
+            let edit = record["n"].as_str() == Some("titles:edit");
             if edit {
                 edited = true;
                 if let Some(writer) = request["held"]["writer"].as_str() {
@@ -260,7 +260,7 @@ impl Titled {
                 }
                 self.ran.insert((
                     request["replicaId"].as_str().unwrap_or_default().to_owned(),
-                    record["randomSeed"].as_str().unwrap_or_default().to_owned(),
+                    record["s"].as_str().unwrap_or_default().to_owned(),
                 ));
             }
             if self.reclaiming && edit {
@@ -280,15 +280,15 @@ impl Titled {
                 ));
                 continue;
             }
-            let inserts = match record["functionName"].as_str() {
-                Some("titles:seed") => format!(r#"[{{"ordinal":0,"table":"titles","id":"{id}"}}]"#),
-                Some("titles:edit") if record["args"]["id"].as_str() == Some(id.as_str()) => {
+            let inserts = match record["n"].as_str() {
+                Some("titles:seed") => format!(r#"["{id}"]"#),
+                Some("titles:edit") if record["a"]["id"].as_str() == Some(id.as_str()) => {
                     let mut title = self
                         .edited
                         .get(&at)
                         .cloned()
                         .unwrap_or_else(|| "s".to_owned());
-                    title.push_str(record["args"]["text"].as_str()?);
+                    title.push_str(record["a"]["text"].as_str()?);
                     self.edited.insert(at, title);
                     "[]".to_owned()
                 }

@@ -134,7 +134,7 @@ fn answering(dir: &Path, n: usize) -> Result<u64, String> {
             .into_iter()
             .flatten()
         {
-            let counter = record["counter"].as_i64().unwrap_or(0);
+            let counter = record["c"].as_i64().unwrap_or(0);
             answers.push(format!(
                 r#"{{"outcome":"none","readyThrough":{counter},"rows":[],"effects":{{"inserts":[],"schedules":[],"uploads":[],"revisions":[]}}}}"#
             ));

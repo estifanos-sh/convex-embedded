@@ -786,11 +786,11 @@ impl Played {
         let mut answers = Vec::with_capacity(records.len());
         let mut through = None;
         for record in &records {
-            let counter = record["counter"].as_i64().unwrap_or(-1);
+            let counter = record["c"].as_i64().unwrap_or(-1);
             let dot = u64::try_from(counter + 1).unwrap_or(0);
             let late = calls
                 .late
-                .filter(|(id, _)| record["randomSeed"].as_str() == Some(*id))
+                .filter(|(id, _)| record["s"].as_str() == Some(*id))
                 .map(|(_, copy)| copy);
             if let Some(copy) = late {
                 calls.late = None;
@@ -877,7 +877,7 @@ impl Played {
     /// Logs a pushed record's rows at `stamp`, counting the frontier entries that name no row.
     fn logs(&mut self, record: &serde_json::Value, stamp: u64) -> Result<usize, String> {
         let mut unstated = 0;
-        for field in record["fields"].as_array().into_iter().flatten() {
+        for field in record["w"].as_array().into_iter().flatten() {
             let bytes = field["row"]["$bytes"].as_str().unwrap_or("");
             let mut row = Row::decode(&super::driver::unbase64(bytes))
                 .map_err(|_| "a pushed row does not decode")?;
@@ -1049,7 +1049,7 @@ impl Played {
 
     /// The least counter of `writer` a pushed record's rows name.
     fn names(record: &serde_json::Value, writer: &Writer) -> u64 {
-        record["fields"]
+        record["w"]
             .as_array()
             .into_iter()
             .flatten()
@@ -1070,7 +1070,7 @@ impl Played {
     }
 
     fn minting(record: &serde_json::Value, same: bool, counter: u64) -> u64 {
-        let own = record["fields"]
+        let own = record["w"]
             .as_array()
             .into_iter()
             .flatten()
@@ -1179,7 +1179,7 @@ impl Played {
     fn merge(&mut self, request: &serde_json::Value) -> Result<String, String> {
         let mut answers = Vec::new();
         for record in request["records"].as_array().into_iter().flatten() {
-            for field in record["fields"].as_array().into_iter().flatten() {
+            for field in record["w"].as_array().into_iter().flatten() {
                 self.fielded += 1;
                 let bytes = super::driver::unbase64(field["row"]["$bytes"].as_str().unwrap_or(""));
                 let mut row = Row::decode(&bytes).map_err(|error| error.to_string())?;

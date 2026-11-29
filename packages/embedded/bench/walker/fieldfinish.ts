@@ -658,9 +658,12 @@ export class FieldFinish {
       const { answers } = (await gate.hosted.mutation(
         makeFunctionReference<"mutation">("embedded:push"),
         author.batch([record]),
-      )) as { answers: { outcome: string; readyThrough: number; error?: unknown }[] };
+      )) as { answers: { outcome: string; readyThrough?: number; error?: unknown }[] };
       const [answer] = answers;
-      author.acked = Math.max(author.acked, answer?.readyThrough ?? -1);
+      author.acked = Math.max(
+        author.acked,
+        answer === undefined ? -1 : (answer.readyThrough ?? Number(record.counter)),
+      );
       if (answer?.outcome === "merge") previous = { first, len: LIFETIME_TEXT };
       else gate.fail(`a replace at ${at} answered ${JSON.stringify(answer)}`);
     };

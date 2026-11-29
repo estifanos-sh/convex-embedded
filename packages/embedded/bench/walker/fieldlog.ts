@@ -9,6 +9,7 @@ import {
   EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
 } from "../../src/contract/wire";
 import { Lineage } from "../../src/component/sequenced/lineage";
+import { encodeSent } from "../sent";
 import { Writer } from "../../src/sequence/id";
 import type { Edit } from "../../src/sequence/op";
 import { Fold } from "../../src/sequence/fold/field";
@@ -78,14 +79,13 @@ export type Typed = keyof typeof TYPED;
 function decodeTyped(field: string): Typed | undefined {
   return field === "plain" || field === "body" ? field : undefined;
 }
-const RUNTIME = { schemaHash: "", moduleGraphHash: "", contractId: CURRENT_WIRE_CONTRACT_ID };
 const SEED_STEP = 64;
 const RECORD_COMMANDS = 256;
 const VALUE_BYTES = 1_048_576 - 1024;
 
 interface Answer {
   readonly outcome: string;
-  readonly readyThrough: number;
+  readonly readyThrough?: number;
   readonly stamp?: number;
   readonly error?: { readonly code?: string; readonly refusal?: string; readonly reason?: string };
   readonly effects?: { readonly inserts?: readonly { readonly id: string }[] };
@@ -347,14 +347,12 @@ export class Author {
     return {
       request: {
         kind: "batch",
-        deployment: this.gate.url,
-        epoch: this.gate.epoch,
+        ...(this.gate.epoch === null ? {} : { epoch: this.gate.epoch }),
         partition: this.partition,
         replicaId: this.replicaId,
-        replicaRoot: this.replicaId,
-        runtime: RUNTIME,
-        acked,
-        records,
+        contract: CURRENT_WIRE_CONTRACT_ID,
+        ...(acked < 0 ? {} : { acked }),
+        records: records.map(encodeSent),
       },
     };
   }
@@ -393,10 +391,14 @@ export class Author {
         this.batch(records.slice(answers.length)),
       )) as { answers: Answer[] };
       if (part.length === 0) break;
-      answers.push(...part);
-      for (const answer of part) this.acked = Math.max(this.acked, answer.readyThrough);
+      for (const answer of part) {
+        const at = answers.push(answer) - 1;
+        this.acked = Math.max(
+          this.acked,
+          answer.readyThrough ?? Number(records[at]?.counter ?? -1),
+        );
+      }
     }
-    for (const answer of answers) this.acked = Math.max(this.acked, answer.readyThrough);
     for (const [at, answer] of [...answers.entries()].reverse()) {
       if (answer.outcome === "merge") continue;
       this.fold.remove(this.writer, Number(records[at]?.counter ?? 0) + 1);
@@ -433,7 +435,9 @@ export class FieldLog {
 
   static async run(url: string, log: string): Promise<boolean> {
     const gate = new FieldLog(url, log);
-    await gate.hosted.mutation(push, { request: { kind: "reset", runtime: RUNTIME } });
+    await gate.hosted.mutation(push, {
+      request: { kind: "reset", contract: CURRENT_WIRE_CONTRACT_ID },
+    });
     const { epoch } = (await gate.hosted.query(pull, {
       request: { kind: "identity", contractIds: [CURRENT_WIRE_CONTRACT_ID] },
     })) as { epoch?: { id: string } | null };
@@ -678,7 +682,7 @@ export class FieldLog {
       const answer = (await this.hosted.query(pull, {
         request: {
           kind: "open",
-          runtime: RUNTIME,
+          contract: CURRENT_WIRE_CONTRACT_ID,
           functionName: "notes:titled",
           args: { run, paginationOpts: { numItems: count, cursor: null } },
         },
@@ -696,7 +700,7 @@ export class FieldLog {
     const { spans } = (await this.hosted.query(pull, {
       request: {
         kind: "open",
-        runtime: RUNTIME,
+        contract: CURRENT_WIRE_CONTRACT_ID,
         functionName: "notes:titled",
         args: { run, paginationOpts: { numItems: count, cursor: null } },
       },
@@ -704,7 +708,7 @@ export class FieldLog {
     const held = spans[0];
     if (held === undefined) throw new Error("no page opened");
     const { dirty: _dirty, ...span } = held;
-    const request = { kind: "rows", runtime: RUNTIME, ...span };
+    const request = { kind: "rows", contract: CURRENT_WIRE_CONTRACT_ID, ...span };
     const first = (await this.hosted.query(pull, {
       request: { ...request, known: new ArrayBuffer(0) },
     })) as { fingerprints: ArrayBuffer };
@@ -721,7 +725,7 @@ export class FieldLog {
     const { spans } = (await this.hosted.query(pull, {
       request: {
         kind: "open",
-        runtime: RUNTIME,
+        contract: CURRENT_WIRE_CONTRACT_ID,
         functionName: "notes:titled",
         args: { run, paginationOpts: { numItems: 1, cursor: null } },
       },
@@ -729,7 +733,7 @@ export class FieldLog {
     const held = spans[0];
     if (held === undefined) throw new Error("no page opened");
     const { dirty: _dirty, ...span } = held;
-    const request = { kind: "rows", runtime: RUNTIME, ...span };
+    const request = { kind: "rows", contract: CURRENT_WIRE_CONTRACT_ID, ...span };
     const first = (await this.hosted.query(pull, {
       request: { ...request, known: new ArrayBuffer(0) },
     })) as { fingerprints: ArrayBuffer };
@@ -1213,7 +1217,7 @@ export class FieldLog {
     const answer = (await this.hosted.query(pull, {
       request: {
         kind: "open",
-        runtime: RUNTIME,
+        contract: CURRENT_WIRE_CONTRACT_ID,
         functionName: "kinds:get",
         args: { run },
       },

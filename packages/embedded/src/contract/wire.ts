@@ -19,13 +19,6 @@ export function wireContractId(value: string): WireContractId {
   });
 }
 
-/** A replica's runtime stamp with its contract id proven current. */
-export function currentRuntime<T extends { contractId: string }>(
-  runtime: T,
-): T & { contractId: WireContractId } {
-  return { ...runtime, contractId: wireContractId(runtime.contractId) };
-}
-
 /** Selects an explicitly offered, exact contract. */
 export function selectWireContractId(
   offered: readonly string[] | undefined,

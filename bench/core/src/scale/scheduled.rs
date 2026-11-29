@@ -216,8 +216,8 @@ impl Played {
     }
 
     fn answer(&mut self, record: &serde_json::Value) -> String {
-        let args = record["args"].clone();
-        let schedules = record["schedules"]
+        let args = record["a"].clone();
+        let schedules = record["e"]
             .as_u64()
             .and_then(|count| usize::try_from(count).ok())
             .unwrap_or(0);
@@ -228,7 +228,7 @@ impl Played {
             (0..schedules).map(|_| self.mint()).collect()
         };
         self.pushed.push(Pushed {
-            function: record["functionName"].as_str().unwrap_or("").to_owned(),
+            function: record["n"].as_str().unwrap_or("").to_owned(),
             args: args.clone(),
             schedules,
             jobs: jobs.clone(),
@@ -241,17 +241,13 @@ impl Played {
         }
         let mut inserts = Vec::new();
         let mut rows = Vec::new();
-        for (ordinal, insert) in record["inserts"]
-            .as_array()
-            .map_or(&[][..], Vec::as_slice)
-            .iter()
-            .enumerate()
-        {
+        for insert in record["i"].as_array().map_or(&[][..], Vec::as_slice) {
             let id = self.mint();
-            let table = insert["table"].as_str().unwrap_or("");
-            inserts.push(format!(
-                r#"{{"ordinal":{ordinal},"table":"{table}","id":"{id}"}}"#
-            ));
+            let table = insert
+                .as_str()
+                .and_then(|minted| minted.split_once('|'))
+                .map_or("", |(table, _)| table);
+            inserts.push(format!(r#""{id}""#));
             let mut fields = serde_json::Map::new();
             fields.insert("run".to_owned(), args["run"].clone());
             if let Some(job) = jobs.first() {

@@ -60,13 +60,25 @@ Waiting:
     records, so the feed and the push never wait on each other.
   from: [Serial, principles.Events]
 
+Envelope:
+  rule: >-
+    A call names only what the deployment cannot derive of its device: its wire contract by id
+    alone, the one input of the device's runtime the deployment reads (sync/contracts.yaml), and,
+    of a batch, its replica, its root only where it is another, `acked` only once the device holds
+    an answer, and `epoch` only after a reset (sync/reset.md, Pushed). The deployment's own address
+    never goes: a deployment answers only its own pushes, and its claims (mutations/admission.yaml,
+    Claim) are compared on it alone.
+  from: [Batch, principles.Cost]
+
 Sent:
   rule: >-
-    A record goes as what the deployment cannot derive: a list it holds nothing in is absent, an
-    insert's ordinal is its place, its schedules and uploads are counts, and its logical
-    fingerprint is the fingerprint's first eight bytes, which its claim names
-    (mutations/admission.yaml, Claim).
-  from: [Batch, principles.Cost]
+    A record goes as what the deployment cannot derive, each key one letter: a list it holds
+    nothing in is absent, as are the ids it minted when none, an insert is the id the device minted
+    for it, which names its table, its ordinal its place, its schedules and uploads are counts, and
+    its logical fingerprint is the fingerprint's first eight bytes, which its claim names
+    (mutations/admission.yaml, Claim), sent in one byte string before the digest of each row it
+    wrote (Answered).
+  from: [Envelope, principles.Cost]
 
 Answered:
   rule: >-
@@ -84,7 +96,10 @@ Answered:
     Written) goes whole, a deleted one by its table and id. No hash goes down: the device names
     each answered row's plain hash from its own image or from the row (sync/pages.yaml, Lean), one
     hash a row as the store keeps it. Of the effects its receipt keeps, each list the run made
-    nothing in is absent from the answer, and the effects with them when all are.
+    nothing in is absent from the answer, and the effects with them when all are; its inserts are
+    the hosted id each of the record's inserts took, by its place, `null` for one the run made no
+    row for, its table the record's insert's. An answer's `readyThrough` is absent where it is the
+    counter of the record it answers, and its rows where it names none.
   from: [Sent, sync/pages.Lean, principles.Cost]
 
 Stub:
@@ -193,7 +208,8 @@ Closed:
 Forward:
   rule: >-
     A replicated mutation the deployment decides (mutations/online.yaml, Deployment) goes as one
-    `embedded:push` `forward` call naming its function, its arguments, its replica and root, and is
+    `embedded:push` `forward` call naming its function, its arguments, its replica and, where it is
+    another, its root (Envelope), and is
     sent at its barrier (mutations/online.yaml, Barrier) and answered as a hosted mutation is, under
     its request id: the deployment runs it as the
     application's own call (fields/hosted.yaml, Write), its value held to the function's return

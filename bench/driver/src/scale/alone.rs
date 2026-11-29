@@ -70,8 +70,8 @@ impl Played {
         if self.always
             || ran.len() > self.fits
             || ran.iter().any(|record| {
-                record.get("failed").is_none()
-                    && record["randomSeed"]
+                record.get("x").is_none()
+                    && record["s"]
                         .as_str()
                         .is_some_and(|seed| self.culprits.contains(seed))
             })
@@ -85,8 +85,8 @@ impl Played {
         let answers = ran
             .iter()
             .map(|record| {
-                let counter = record["counter"].as_i64().unwrap_or(0);
-                if record.get("failed").is_some() {
+                let counter = record["c"].as_i64().unwrap_or(0);
+                if record.get("x").is_some() {
                     self.stubs += 1;
                     format!(
                         r#"{{"outcome":"rejected","readyThrough":{counter},"rows":[],"error":{{"code":"EMBEDDED_REJECTED","reason":"failed"}}}}"#

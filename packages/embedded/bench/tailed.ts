@@ -59,12 +59,12 @@ export class TailedCheck {
       await hosted.mutation(edit, { id: first, pos: 0, remove: 0, text: `${at} ` });
 
     stage = "open";
-    const runtime = { schemaHash: "", moduleGraphHash: "", contractId: CURRENT_WIRE_CONTRACT_ID };
+    const contract = CURRENT_WIRE_CONTRACT_ID;
     const opened = record(
       await hosted.query(pull, {
         request: {
           kind: "open",
-          runtime,
+          contract,
           functionName: "titles:pair",
           args: { run, read: false },
         },
@@ -85,7 +85,7 @@ export class TailedCheck {
         await hosted.query(pull, {
           request: {
             kind: "rows",
-            runtime,
+            contract,
             ...span,
             known,
             ...result,

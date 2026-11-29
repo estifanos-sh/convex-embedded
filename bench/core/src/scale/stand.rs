@@ -483,7 +483,7 @@ impl Deployment {
                     .into_iter()
                     .flatten()
                     .map(|record| {
-                        let counter = record["counter"].as_i64().unwrap_or(-1);
+                        let counter = record["c"].as_i64().unwrap_or(-1);
                         let Some(at) = self.inserts.pop_front() else {
                             if let Some(answer) = self.patched(record, counter) {
                                 return answer;
@@ -493,11 +493,11 @@ impl Deployment {
                             );
                         };
                         let id = Self::id(at);
-                        if let Some(minted) = record["inserts"][0]["localId"].as_str() {
+                        if let Some(minted) = record["i"][0].as_str() {
                             self.mints.insert(minted.to_owned(), id.clone());
                         }
                         format!(
-                            r#"{{"outcome":"none","readyThrough":{counter},"rows":[{{"table":"watch","rowId":"{id}","fields":{{"_id":"{id}","_creationTime":{at},"run":"{RUN}","n":{at},"body":"{at}:"}}}}],"effects":{{"inserts":[{{"ordinal":0,"table":"watch","id":"{id}"}}],"schedules":[],"uploads":[],"revisions":[]}}}}"#
+                            r#"{{"outcome":"none","readyThrough":{counter},"rows":[{{"table":"watch","rowId":"{id}","fields":{{"_id":"{id}","_creationTime":{at},"run":"{RUN}","n":{at},"body":"{at}:"}}}}],"effects":{{"inserts":["{id}"],"schedules":[],"uploads":[],"revisions":[]}}}}"#
                         )
                     })
                     .collect();
@@ -530,7 +530,7 @@ impl Deployment {
     }
 
     fn patched(&mut self, record: &serde_json::Value, counter: i64) -> Option<String> {
-        let at = record["args"]["n"].as_f64().and_then(|n| {
+        let at = record["a"]["n"].as_f64().and_then(|n| {
             self.patches
                 .iter()
                 .position(|(at, _)| f64::from(*at).to_bits() == n.to_bits())

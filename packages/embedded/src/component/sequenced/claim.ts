@@ -9,7 +9,6 @@ import type { Claim as ClaimLaw } from "../../../../../docs/spec/mutations/admis
 /** What a push carries of the mutation a record ran, which its claim names. */
 export const envelopeValidator = () =>
   v.object({
-    deployment: v.string(),
     replicaId: v.string(),
     /** The replica's one counter across its fields: the record's. */
     mutationId: v.number(),
@@ -33,7 +32,6 @@ export class Claim {
     const text = (part: string) => new TextEncoder().encode(part);
     const value = (part: unknown) => Writer.encode((out) => out.value(part));
     const hasher = new Hasher(Domain.RECORD_CLAIM)
-      .bytes(text(push.deployment))
       .bytes(text(push.replicaId))
       .fixed(Bytes.u64(push.mutationId))
       .bytes(text(push.logicalFingerprint))

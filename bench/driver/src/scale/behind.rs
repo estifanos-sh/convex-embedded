@@ -132,7 +132,7 @@ fn folded(deployment: &mut Deployment, at: &mut u64, n: usize) -> Result<(), Str
             .map(|record| {
                 format!(
                     r#"{{"outcome":"none","readyThrough":{},"rows":[],"effects":{{"inserts":[],"schedules":[],"uploads":[],"revisions":[]}}}}"#,
-                    record["counter"].as_i64().unwrap_or(0)
+                    record["c"].as_i64().unwrap_or(0)
                 )
             })
             .collect::<Vec<_>>()

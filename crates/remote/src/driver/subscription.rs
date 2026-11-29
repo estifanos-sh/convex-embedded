@@ -437,7 +437,7 @@ impl PullLane {
             .collect();
         let args = Object::default()
             .text("kind", "resolve")
-            .value("runtime", session.config.runtime.value())
+            .text("contract", &session.config.runtime.contract_id)
             .value("rows", Value::Array(rows))
             .request();
         session.query(Waiter::Resolve, protocol::pull_function()?, args)?;

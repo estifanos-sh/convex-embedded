@@ -23,7 +23,7 @@ import { Meter, type Opened } from "../component/meter";
 import { Cuts, type Cut } from "../component/sequenced/cut";
 import { Handed } from "../component/sequenced/handed";
 import { Tail, type Tailed } from "../component/sequenced/tail";
-import { currentRuntime } from "../contract/wire";
+import { wireContractId } from "../contract/wire";
 import { Domain } from "../lib/domain";
 import { EmbeddedDefinitionError, errorMessage, hostedError, inadmissible } from "../lib/error";
 import { Limit } from "../lib/limit";
@@ -427,7 +427,7 @@ export class Mutation {
   ): Promise<Replayed | Pending> {
     const { component } = this.installation;
     const { pushed } = replay;
-    const runtime = currentRuntime({ contractId: replay.contractId });
+    const contractId = wireContractId(replay.contractId);
     const writer = Writer.replica(replay.replicaId).bytes.slice().buffer;
     const { identity } = replay;
     const carried =
@@ -508,7 +508,7 @@ export class Mutation {
       writer,
       ...(identity === undefined ? {} : { identity }),
       root: replay.replicaRoot,
-      envelope: Envelopes.of(replay.deployment, replay.replicaId, runtime.contractId, {
+      envelope: Envelopes.of(replay.replicaId, contractId, {
         ...pushed,
         args: authored,
         functionName,

@@ -154,30 +154,24 @@ impl Deployment {
                 let at = self.commits.pop_front().unwrap_or(self.version + 1);
                 let mut answers = Vec::new();
                 for record in request["records"].as_array().into_iter().flatten() {
-                    let counter = record["counter"].as_i64().unwrap_or(-1);
+                    let counter = record["c"].as_i64().unwrap_or(-1);
                     self.pushes += 1;
-                    let run = record["args"]["run"].as_str().unwrap_or(RUN).to_owned();
-                    let from = record["args"]["from"].as_f64().unwrap_or(1.0);
+                    let run = record["a"]["run"].as_str().unwrap_or(RUN).to_owned();
+                    let from = record["a"]["from"].as_f64().unwrap_or(1.0);
                     let (mut rows, mut inserts) = (Vec::new(), Vec::new());
-                    for (ordinal, insert) in record["inserts"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .enumerate()
+                    for (ordinal, insert) in
+                        record["i"].as_array().into_iter().flatten().enumerate()
                     {
                         self.minted += 1;
                         let id = super::store::convex_id(self.minted);
-                        if let Some(minted) = insert["localId"].as_str() {
-                            self.mints.insert(minted.to_owned(), id.clone());
-                        }
-                        let table = insert["table"].as_str().unwrap_or("watch");
+                        let minted = insert.as_str().unwrap_or_default();
+                        self.mints.insert(minted.to_owned(), id.clone());
+                        let table = minted.split_once('|').map_or("watch", |(table, _)| table);
                         let n = from + f64::from(u32::try_from(ordinal).unwrap_or(u32::MAX));
                         rows.push(format!(
                             r#"{{"table":"{table}","rowId":"{id}","fields":{{"_id":"{id}","_creationTime":1,"run":"{run}","n":{n},"body":"{n}:xx"}}}}"#
                         ));
-                        inserts.push(format!(
-                            r#"{{"ordinal":{ordinal},"table":"{table}","id":"{id}"}}"#
-                        ));
+                        inserts.push(format!(r#""{id}""#));
                         if table == "watch" {
                             self.rows.push((id, run.clone(), n));
                         }

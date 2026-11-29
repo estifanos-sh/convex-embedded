@@ -1036,14 +1036,9 @@ impl PushLane {
             answers,
             room,
             landed,
-        } = RecordAnswer::decode_batch(value)?;
+        } = RecordAnswer::decode_batch(value, call.sent.iter().map(|sent| &**sent))?;
         call.room = room;
         call.landed = landed;
-        if answers.len() > call.sent.len() {
-            return Err(RemoteError::protocol(
-                "embedded:push answered more records than its batch carried",
-            ));
-        }
         // docs/spec/fields/conflicts.yaml, Front: a record settled by this commit or before it
         // registered the store at or before it.
         let registers = answers.iter().zip(&call.went).any(|(answer, &entry)| {
@@ -1209,7 +1204,6 @@ impl PushLane {
         let (held, bound) = Self::held_of(&mut self.held, &self.watch, session, writer)?;
         let frame = Batch {
             carried: false,
-            deployment: session.config.deployment_url.origin(),
             epoch: &epoch,
             partition: partition.as_deref(),
             replica: &replica,
@@ -1245,7 +1239,6 @@ impl PushLane {
         let asked = ready.iter().any(Ready::asked);
         let args = Batch {
             carried: false,
-            deployment: session.config.deployment_url.origin(),
             epoch: &epoch,
             partition: partition.as_deref(),
             replica: &replica,

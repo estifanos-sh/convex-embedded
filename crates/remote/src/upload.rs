@@ -105,7 +105,7 @@ impl Upload<'_> {
             .text("kind", kind)
             .text("replicaId", self.replica.as_str())
             .text("localStorageId", &self.pending.local_storage_id)
-            .value("runtime", self.runtime.value())
+            .text("contract", &self.runtime.contract_id)
             .value("epoch", epoch(self.epoch))
     }
 }

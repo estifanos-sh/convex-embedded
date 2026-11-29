@@ -700,19 +700,29 @@ struct Wired {
     operations: u64,
 }
 
-/// The answer of each record `counters` names: each row the device's own by its place, or, when
-/// `whole`, as the deployment answered before: the existing case with its hash and every effects
-/// list, and with `refers` the referring row whole.
+/// The answer of each record `counters` names: each row the device's own by its place, its
+/// `readyThrough` the record's own counter and so absent, its inserts by place
+/// (docs/spec/sync/push.yaml, Answered), or, when `whole`, as the deployment answered before: the
+/// existing case with its hash and every effects list, each insert by ordinal and table, and with
+/// `refers` the referring row whole.
 fn answers(counters: &[u64], refers: Refer, whole: bool) -> String {
     counters
         .iter()
         .enumerate()
         .map(|(at, counter)| {
             let created = 1_764_000_000_000.25 + f64::from(u32::try_from(at).unwrap_or(0));
-            let table = "notes";
             let hosted = inserted(refers, at);
-            let insert = |id: &str| {
-                format!(r#"{{"ordinal":0,"table":"{table}","id":"{id}"}}"#)
+            let insert = |ordinal: usize, id: &str| {
+                if whole {
+                    format!(r#"{{"ordinal":{ordinal},"table":"notes","id":"{id}"}}"#)
+                } else {
+                    format!(r#""{id}""#)
+                }
+            };
+            let through = if whole {
+                format!(r#""readyThrough":{counter},"#)
+            } else {
+                String::new()
             };
             match refers {
                 Refer::Same => {
@@ -728,7 +738,9 @@ fn answers(counters: &[u64], refers: Refer, whole: bool) -> String {
                         format!(r#"{{"at":1,"creationTime":{created},"fields":{{"body":"b"}}}}"#)
                     };
                     format!(
-                        r#"{{"outcome":"none","readyThrough":{counter},"rows":[{{"at":0,"creationTime":{created},"fields":{{"body":"b"}}}},{second}],"effects":{{"inserts":[{{"ordinal":0,"table":"notes","id":"{hosted}"}},{{"ordinal":1,"table":"notes","id":"{child}"}}]}}}}"#
+                        r#"{{"outcome":"none",{through}"rows":[{{"at":0,"creationTime":{created},"fields":{{"body":"b"}}}},{second}],"effects":{{"inserts":[{},{}]}}}}"#,
+                        insert(0, &hosted),
+                        insert(1, &child)
                     )
                 }
                 Refer::Earlier if at % 2 == 1 => {
@@ -742,8 +754,8 @@ fn answers(counters: &[u64], refers: Refer, whole: bool) -> String {
                         format!(r#"{{"at":0,"creationTime":{created},"fields":{{"body":"b"}}}}"#)
                     };
                     format!(
-                        r#"{{"outcome":"none","readyThrough":{counter},"rows":[{row}],"effects":{{"inserts":[{}]}}}}"#,
-                        insert(&hosted)
+                        r#"{{"outcome":"none",{through}"rows":[{row}],"effects":{{"inserts":[{}]}}}}"#,
+                        insert(0, &hosted)
                     )
                 }
                 Refer::Alone | Refer::Earlier => {
@@ -762,8 +774,8 @@ fn answers(counters: &[u64], refers: Refer, whole: bool) -> String {
                         ""
                     };
                     format!(
-                        r#"{{"outcome":"none","readyThrough":{counter},"rows":[{row}],"effects":{{"inserts":[{}]{empty}}}}}"#,
-                        insert(&hosted)
+                        r#"{{"outcome":"none",{through}"rows":[{row}],"effects":{{"inserts":[{}]{empty}}}}}"#,
+                        insert(0, &hosted)
                     )
                 }
             }
@@ -846,7 +858,7 @@ fn wired(dir: &Path, n: usize, refers: Refer) -> Result<Wired, String> {
             }
             let counters: Vec<u64> = records
                 .iter()
-                .filter_map(|record| record["counter"].as_u64())
+                .filter_map(|record| record["c"].as_u64())
                 .collect();
             Some((frame.len(), parsed["requestId"].as_u64()?, counters))
         })
@@ -897,12 +909,41 @@ fn wired(dir: &Path, n: usize, refers: Refer) -> Result<Wired, String> {
     })
 }
 
-/// `bench-driver scale wire`: a push record's bytes on the wire and its answer's, each frame at 1
-/// and 6 records less the frame around them.
+/// Each frame's bytes at 1, 4 and 16 records, each record's share from 4 to 16, and the frame
+/// around one record.
+fn sizes([one, four, sixteen]: [&Wired; 3]) {
+    for each in [one, four, sixteen] {
+        println!(
+            "driver: wire: {} records: push {} B, answer {} B ({} B each row whole)",
+            each.records, each.push, each.answer, each.whole
+        );
+    }
+    let records = (sixteen.records - four.records).max(1);
+    let (push, answer) = (
+        (sixteen.push - four.push) / records,
+        (sixteen.answer - four.answer) / records,
+    );
+    println!(
+        "driver: wire: from {} to {} records: {push} B a record pushed, {answer} B answered; at 1, {} B the request around it, {} B the answer frame",
+        four.records,
+        sixteen.records,
+        one.push.saturating_sub(push),
+        one.answer.saturating_sub(answer)
+    );
+}
+
+/// `bench-driver scale wire`: a push record's bytes on the wire and its answer's, each frame at 1,
+/// 4 and 16 records (a call after a close carries half the queue, docs/spec/sync/push.yaml,
+/// Closed), each record's share from 4 to 16 and the frame around them at 1.
 pub fn wire() -> ExitCode {
     let dir = std::env::temp_dir().join(format!("remote-wire-{}", std::process::id()));
     let ran = (|| {
-        let plain = (wired(&dir, 1, Refer::Alone)?, wired(&dir, 6, Refer::Alone)?);
+        let four = wired(&dir, 8, Refer::Alone)?;
+        let plain = (
+            wired(&dir, 1, Refer::Alone)?,
+            wired(&dir, 32, Refer::Alone)?,
+        );
+        sizes([&plain.0, &four, &plain.1]);
         let same = (wired(&dir, 1, Refer::Same)?, wired(&dir, 6, Refer::Same)?);
         let earlier = (
             wired(&dir, 4, Refer::Earlier)?,

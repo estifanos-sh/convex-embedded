@@ -47,7 +47,7 @@ fn released(dir: &Path, n: usize) -> Result<(bool, bool), String> {
     let hosted = super::store::convex_id(HOSTED);
     deployment.commit_at(
         &format!(
-            r#"{{"outcome":"none","readyThrough":0,"rows":[{{"table":"notes","rowId":"{hosted}","fields":{{"body":"x"}}}}],"effects":{{"inserts":[{{"ordinal":0,"table":"notes","id":"{hosted}"}}],"schedules":[],"uploads":[],"revisions":[]}}}}"#
+            r#"{{"outcome":"none","readyThrough":0,"rows":[{{"table":"notes","rowId":"{hosted}","fields":{{"body":"x"}}}}],"effects":{{"inserts":["{hosted}"],"schedules":[],"uploads":[],"revisions":[]}}}}"#
         ),
         FIRST + APART,
     );

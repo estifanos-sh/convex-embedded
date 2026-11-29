@@ -145,7 +145,7 @@ export class PulledCheck {
     const pullOf = (numItems: number, id: number) => ({
       request: {
         kind: "open",
-        runtime: { schemaHash: "", moduleGraphHash: "", contractId: CURRENT_WIRE_CONTRACT_ID },
+        contract: CURRENT_WIRE_CONTRACT_ID,
         functionName: "pulled:rows",
         args: { run: table, paginationOpts: { numItems, cursor: null, id } },
       },
@@ -238,7 +238,7 @@ export class PulledCheck {
     }
 
     phase = "rerun";
-    const runtime = { schemaHash: "", moduleGraphHash: "", contractId: CURRENT_WIRE_CONTRACT_ID };
+    const contract = CURRENT_WIRE_CONTRACT_ID;
     const bytesOf = (value: Value): number => JSON.stringify(convexToJson(value)).length;
     const items = (value: unknown): Json[] =>
       Array.isArray(value) ? value.map(record).filter((item) => item !== undefined) : [];
@@ -248,7 +248,7 @@ export class PulledCheck {
         hosted.query(pull, {
           request: {
             kind: "open",
-            runtime,
+            contract,
             functionName: "pulled:rows",
             args: { run: on, paginationOpts: { numItems: asked, cursor: null, id } },
           },
@@ -275,11 +275,11 @@ export class PulledCheck {
         );
       const { dirty: _dirty, ...span } = input;
       await hosted.mutation(set, { run: on, n: Math.floor(asked / 2), body: `edited ${id}` });
-      const rerun = { request: { kind: "rerun", runtime, ...span, known } };
+      const rerun = { request: { kind: "rerun", contract, ...span, known } };
       const watch = {
         request: {
           kind: "rows",
-          runtime,
+          contract,
           ...span,
           known,
           ...(typeof first.resultHash === "string" ? { result: first.resultHash } : {}),

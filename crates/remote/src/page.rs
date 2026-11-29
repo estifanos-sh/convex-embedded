@@ -71,7 +71,7 @@ impl PageRequest {
         };
         request
             .text("kind", kind)
-            .value("runtime", runtime.value())
+            .text("contract", &runtime.contract_id)
             .request()
     }
 }
@@ -213,7 +213,7 @@ impl Span {
     ) -> ConvexArgs {
         let mut rows = Object::of(seam.clone())
             .text("kind", "rows")
-            .value("runtime", runtime.value())
+            .text("contract", &runtime.contract_id)
             .value("known", Value::Bytes(known));
         if let Some(result) = result {
             rows = rows.text("result", result);

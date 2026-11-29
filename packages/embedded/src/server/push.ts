@@ -8,7 +8,7 @@ import {
 
 import { ReplicaId } from "../component/replicaid";
 import { epochValidator } from "../component/sequenced/answers";
-import { currentRuntime } from "../contract/wire";
+import { wireContractId } from "../contract/wire";
 import { unbase64 } from "../lib/base64";
 import { Hasher, Hex } from "../lib/digest";
 import { Domain } from "../lib/domain";
@@ -18,10 +18,10 @@ import {
   type Batch,
   type BatchAnswer,
   batchAnswerValidator,
+  contractValidator,
   type Forwarded,
   forwardedValidator,
-  decodeSent,
-  runtimeRequestValidator,
+  decodeSentBatch,
   type SentBatch,
   sentBatchValidator,
 } from "./batch";
@@ -47,7 +47,7 @@ const pushRequestValidator = () =>
       localStorageId: v.string(),
       sha256: v.string(),
       size: v.number(),
-      runtime: runtimeRequestValidator(),
+      contract: contractValidator(),
       epoch: epochValidator(),
     }),
     v.object({
@@ -55,13 +55,13 @@ const pushRequestValidator = () =>
       replicaId: v.string(),
       localStorageId: v.string(),
       storageId: v.string(),
-      runtime: runtimeRequestValidator(),
+      contract: contractValidator(),
       epoch: epochValidator(),
     }),
     /** {@link Seeded} */
     v.object({
       kind: v.literal("open"),
-      runtime: runtimeRequestValidator(),
+      contract: contractValidator(),
       epoch: epochValidator(),
       fields: v.array(
         v.object({
@@ -74,21 +74,22 @@ const pushRequestValidator = () =>
         }),
       ),
     }),
-    v.object({ kind: v.literal("reset"), runtime: runtimeRequestValidator() }),
+    v.object({ kind: v.literal("reset"), contract: contractValidator() }),
     /** {@link Members}: `proof` is `key`'s signature of its principal and itself. */
     v.object({
       kind: v.literal("directory"),
-      runtime: runtimeRequestValidator(),
+      contract: contractValidator(),
       replicaId: v.string(),
       key: v.bytes(),
       relay: v.optional(v.string()),
       proof: v.bytes(),
     }),
+    /** {@link Forward}: its root absent where it is the replica. */
     v.object({
       kind: v.literal("forward"),
       replicaId: v.string(),
-      replicaRoot: v.string(),
-      runtime: runtimeRequestValidator(),
+      replicaRoot: v.optional(v.string()),
+      contract: contractValidator(),
       functionName: v.string(),
       args: v.any(),
     }),
@@ -145,7 +146,7 @@ export class Push {
           case "directory":
             return await this.list(ctx, request);
           case "reset":
-            currentRuntime(request.runtime);
+            wireContractId(request.contract);
             await ctx.runMutation(this.installation.component.contracts.reset, {});
             return null;
         }
@@ -155,13 +156,13 @@ export class Push {
 
   /** {@link CarriedLaw} */
   private async batch(ctx: Ctx, sent: SentBatch): Promise<BatchAnswer> {
-    const request: Batch = { ...sent, records: sent.records.map(decodeSent) };
+    const contractId = wireContractId(sent.contract);
+    const request = decodeSentBatch(sent);
     if (
       ReplicaId.decode(request.replicaId) === undefined ||
       ReplicaId.decode(request.replicaRoot) === undefined
     )
       throw replicaRefused();
-    const { contractId } = currentRuntime(request.runtime);
     if (request.carried === true) Push.#carried(request);
     return await new Call(ctx, request, this.installation, contractId).run();
   }
@@ -173,7 +174,7 @@ export class Push {
   private async list(ctx: Ctx, request: Extract<Request, { kind: "directory" }>): Promise<null> {
     const { replicaId, key, relay, proof } = request;
     if (ReplicaId.decode(replicaId) === undefined) throw replicaRefused();
-    currentRuntime(request.runtime);
+    wireContractId(request.contract);
     const principal = (await Principal.open(ctx))?.key;
     if (principal === undefined) throw peerRefused("A signed-out device holds no directory row.");
     const held = new Uint8Array(key);
@@ -235,10 +236,10 @@ export class Push {
   ): Promise<Forwarded> {
     if (
       ReplicaId.decode(request.replicaId) === undefined ||
-      ReplicaId.decode(request.replicaRoot) === undefined
+      ReplicaId.decode(request.replicaRoot ?? request.replicaId) === undefined
     )
       throw replicaRefused();
-    currentRuntime(request.runtime);
+    wireContractId(request.contract);
     const { functionName } = request;
     assertReplicated(this.installation.manifest, functionName, "mutation");
     const authored = recordOf(request.args) ?? {};
@@ -267,7 +268,7 @@ export class Push {
   ): Promise<UploadAnswer> {
     const { component } = this.installation;
     if (ReplicaId.decode(request.replicaId) === undefined) throw replicaRefused();
-    currentRuntime(request.runtime);
+    wireContractId(request.contract);
     if (request.localStorageId.length === 0) {
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", "An upload's localStorageId is empty.");
     }
@@ -320,7 +321,7 @@ export class Push {
 
   /** {@link Seeded} */
   private async open(ctx: Ctx, request: Extract<Request, { kind: "open" }>): Promise<OpenAnswer> {
-    currentRuntime(request.runtime);
+    wireContractId(request.contract);
     return { fields: await Settle.seed(ctx, this.installation, request.fields) };
   }
 }

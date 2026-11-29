@@ -184,7 +184,7 @@ export class SplitCost {
       },
     };
     const ctx = fake as unknown as GenericQueryCtx<GenericDataModel>;
-    const runtime = { schemaHash: "", moduleGraphHash: "", contractId: CURRENT_WIRE_CONTRACT_ID };
+    const contract = CURRENT_WIRE_CONTRACT_ID;
     const page = new Page(installation);
     const seen: number[] = [];
     const taken = (answer: Awaited<ReturnType<Page["read"]>>) => {
@@ -211,7 +211,7 @@ export class SplitCost {
     let pending = taken(
       await page.read(ctx, {
         kind: "open",
-        runtime,
+        contract,
         functionName: QUERY,
         args: {
           run: "split",
@@ -231,7 +231,7 @@ export class SplitCost {
         fresh();
         const answer = await page.read(ctx, {
           kind: "rerun",
-          runtime,
+          contract,
           ...span,
           known: new ArrayBuffer(0),
         });

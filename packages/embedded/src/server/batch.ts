@@ -1,8 +1,11 @@
 import { type Infer, v } from "convex/values";
 
 import { Hex } from "../lib/digest";
+import { hostedError } from "../lib/error";
+import { Minted } from "../lib/minted";
 import {
   admissionRowValidator,
+  answeredEffectsValidator,
   answerValidator,
   epochValidator,
   errorValidator,
@@ -22,6 +25,7 @@ import type { Held, Run, Runs } from "../../../../docs/spec/mutations/replay.yam
 import type {
   Answered,
   Carried,
+  Envelope as EnvelopeLaw,
   Forward as ForwardLaw,
   Sent,
 } from "../../../../docs/spec/sync/push.yaml";
@@ -33,16 +37,11 @@ import type { Front } from "../../../../docs/spec/fields/conflicts.yaml";
 import type { Room } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 
 /**
- * A runtime identity as every request carries it. The contract id is any string here, so a
- * replica built against another contract reaches the handler, where `currentRuntime` answers it
+ * The wire contract id every request carries ({@link EnvelopeLaw}). Any string here, so a replica
+ * built against another contract reaches the handler, where `wireContractId` answers it
  * `EMBEDDED_PROTOCOL_MISMATCH` rather than an untyped argument error.
  */
-export const runtimeRequestValidator = () =>
-  v.object({
-    schemaHash: v.string(),
-    moduleGraphHash: v.string(),
-    contractId: v.string(),
-  });
+export const contractValidator = () => v.string();
 
 /** {@link Written}, {@link Lowered} */
 export const pushedFieldValidator = () =>
@@ -166,36 +165,77 @@ export const pushedValidator = () =>
 export type Pushed = Infer<ReturnType<typeof pushedValidator>>;
 
 /**
- * A record as its device sends it ({@link Sent}): a list it holds nothing in is absent, an insert's
- * ordinal is its place, its schedules and uploads are counts, and its logical fingerprint is the
- * fingerprint's first eight bytes.
+ * A record as its device sends it ({@link Sent}), each key one letter: `n` its function, `a` its
+ * arguments, `c` its counter, `k` its clock, `m` the ids it minted (absent for none), `s` its seed,
+ * `t` its time, `p` its logical fingerprint's eight bytes then each row's print, `i` the id it
+ * minted for each row it inserted, which names the row's table, `w` its fields' rows, `h` its held
+ * fields, `d` its id paths, `e` and `u` how many functions it scheduled and upload URLs it made,
+ * `f` its files, `r` its revision checkpoints, `g` its author's chain, and `o` and `x` a stub's
+ * size and failure. A list it holds nothing in is absent.
  */
-export const sentValidator = () =>
-  v.object({
-    ...pushedValidator().omit("inserts", "schedules", "uploads").fields,
-    fields: v.optional(pushedValidator().fields.fields),
-    logicalFingerprint: v.bytes(),
-    inserts: v.optional(v.array(v.object({ table: v.string(), localId: v.optional(v.string()) }))),
-    schedules: v.optional(v.number()),
-    uploads: v.optional(v.number()),
-    files: v.optional(pushedValidator().fields.files),
-    revisionCheckpoints: v.optional(pushedValidator().fields.revisionCheckpoints),
+export const sentValidator = () => {
+  const pushed = pushedValidator().fields;
+  return v.object({
+    n: pushed.functionName,
+    a: pushed.args,
+    c: pushed.counter,
+    k: pushed.clock,
+    m: v.optional(v.number()),
+    s: pushed.randomSeed,
+    t: pushed.mutationTime,
+    p: v.bytes(),
+    i: v.optional(v.array(v.string())),
+    w: v.optional(pushed.fields),
+    h: pushed.held,
+    d: pushed.idPaths,
+    e: v.optional(v.number()),
+    u: v.optional(v.number()),
+    f: v.optional(pushed.files),
+    r: v.optional(pushed.revisionCheckpoints),
+    g: pushed.chain,
+    o: pushed.oversize,
+    x: pushed.failed,
   });
+};
 export type SentRecord = Infer<ReturnType<typeof sentValidator>>;
 
 /** {@link Sent}: the record `sent` spells, every list it left absent empty. */
 export function decodeSent(sent: SentRecord): Pushed {
   const ordinals = (count: number | undefined) =>
     Array.from({ length: count ?? 0 }, (_, ordinal) => ({ ordinal }));
+  const prints = new Uint8Array(sent.p);
+  if (prints.length < 8 || prints.length % 8 !== 0)
+    throw hostedError(
+      "EMBEDDED_INVALID_ARGUMENT",
+      "A record's prints are its fingerprint's eight bytes and eight bytes a row.",
+    );
+  const inserts = (sent.i ?? []).map((localId, ordinal) => {
+    const table = Minted.owner(localId);
+    if (table === undefined)
+      throw hostedError("EMBEDDED_INVALID_ARGUMENT", "A record's insert names no minted id.");
+    return { ordinal, table, localId };
+  });
   return {
-    ...sent,
-    fields: sent.fields ?? [],
-    logicalFingerprint: Hex.encode(sent.logicalFingerprint),
-    inserts: (sent.inserts ?? []).map((insert, ordinal) => ({ ordinal, ...insert })),
-    schedules: ordinals(sent.schedules),
-    uploads: ordinals(sent.uploads),
-    files: sent.files ?? [],
-    revisionCheckpoints: sent.revisionCheckpoints ?? [],
+    functionName: sent.n,
+    args: sent.a,
+    counter: sent.c,
+    clock: sent.k,
+    minted: sent.m ?? 0,
+    randomSeed: sent.s,
+    mutationTime: sent.t,
+    logicalFingerprint: Hex.encode(prints.subarray(0, 8)),
+    ...(prints.length > 8 ? { rows: prints.slice(8).buffer } : {}),
+    inserts,
+    fields: sent.w ?? [],
+    ...(sent.h === undefined ? {} : { held: sent.h }),
+    ...(sent.d === undefined ? {} : { idPaths: sent.d }),
+    schedules: ordinals(sent.e),
+    uploads: ordinals(sent.u),
+    files: sent.f ?? [],
+    revisionCheckpoints: sent.r ?? [],
+    ...(sent.g === undefined ? {} : { chain: sent.g }),
+    ...(sent.o === undefined ? {} : { oversize: sent.o }),
+    ...(sent.x === undefined ? {} : { failed: sent.x }),
   };
 }
 
@@ -209,12 +249,10 @@ export function decodeSent(sent: SentRecord): Pushed {
 const batchValidator = () =>
   v.object({
     kind: v.literal("batch"),
-    deployment: v.string(),
     epoch: epochValidator(),
     partition: v.optional(v.string()),
     replicaId: v.string(),
     replicaRoot: v.string(),
-    runtime: runtimeRequestValidator(),
     acked: v.number(),
     /** {@link Front}: one less than the least stamp among the device's frames not yet admitted,
      * its clock when none is; absent for a store with no session, or a carried batch. */
@@ -229,13 +267,33 @@ const batchValidator = () =>
   });
 export type Batch = Infer<ReturnType<typeof batchValidator>>;
 
-/** A batch as its device sends it, each record a {@link sentValidator}. */
+/**
+ * A batch as its device sends it ({@link EnvelopeLaw}): its wire contract, its root only where it
+ * is another than the replica, `acked` absent where it holds no answer, `epoch` absent before any
+ * reset, and each record a {@link sentValidator}.
+ */
 export const sentBatchValidator = () =>
   v.object({
-    ...batchValidator().fields,
+    ...batchValidator().omit("replicaRoot", "acked", "epoch").fields,
+    contract: contractValidator(),
+    replicaRoot: v.optional(v.string()),
+    acked: v.optional(v.number()),
+    epoch: v.optional(v.string()),
     records: v.array(sentValidator()),
   });
 export type SentBatch = Infer<ReturnType<typeof sentBatchValidator>>;
+
+/** {@link EnvelopeLaw}: the batch `sent` spells, its records decoded. */
+export function decodeSentBatch(sent: SentBatch): Batch {
+  const { contract: _, ...batch } = sent;
+  return {
+    ...batch,
+    replicaRoot: sent.replicaRoot ?? sent.replicaId,
+    acked: sent.acked ?? -1,
+    epoch: sent.epoch ?? null,
+    records: sent.records.map(decodeSent),
+  };
+}
 
 /** A record's answer: its settlement or refusal, and the rows it wrote as the deployment holds them. */
 export const recordAnswerValidator = () =>
@@ -244,6 +302,46 @@ export const recordAnswerValidator = () =>
     rows: v.array(changeValidator()),
   });
 export type RecordAnswer = Infer<ReturnType<typeof recordAnswerValidator>>;
+
+/**
+ * A record's answer as its device reads it ({@link Answered}): `readyThrough` absent where it is
+ * the record's own counter, `rows` absent where it names none, and its inserts the hosted id each
+ * of the record's inserts took, by its place, `null` for one the run made no row for.
+ */
+export const sentAnswerValidator = () =>
+  v.object({
+    ...answerValidator().omit("readyThrough", "effects").fields,
+    readyThrough: v.optional(v.number()),
+    effects: v.optional(
+      v.object({
+        ...answeredEffectsValidator().omit("inserts").fields,
+        inserts: v.optional(v.array(v.union(v.string(), v.null()))),
+      }),
+    ),
+    rows: v.optional(recordAnswerValidator().fields.rows),
+  });
+export type SentAnswer = Infer<ReturnType<typeof sentAnswerValidator>>;
+
+/** {@link Answered}: `answer` as the device reads it, the answer of the record of `counter`. */
+export function encodeAnswer(answer: RecordAnswer, counter: number | undefined): SentAnswer {
+  const { readyThrough, rows, effects, ...rest } = answer;
+  const sent: SentAnswer = rest;
+  if (readyThrough !== counter) sent.readyThrough = readyThrough;
+  if (rows.length > 0) sent.rows = rows;
+  if (effects !== undefined) {
+    const { inserts, ...made } = effects;
+    sent.effects = made;
+    if (inserts !== undefined && inserts.length > 0) {
+      const ids: (string | null)[] = [];
+      for (const { ordinal, id } of inserts) {
+        while (ids.length < ordinal) ids.push(null);
+        ids[ordinal] = id;
+      }
+      sent.effects.inserts = ids;
+    }
+  }
+  return sent;
+}
 
 const rowValidator = () => v.object({ table: v.string(), rowId: v.string() });
 
@@ -332,7 +430,7 @@ export type Landed = Infer<ReturnType<typeof landedValidator>>;
 /** {@link Carried} */
 export const batchAnswerValidator = () =>
   v.object({
-    answers: v.array(recordAnswerValidator()),
+    answers: v.array(sentAnswerValidator()),
     room: v.number(),
     chunks: v.optional(v.array(landedValidator())),
   });
@@ -344,7 +442,6 @@ export type BatchAnswer = Infer<ReturnType<typeof batchAnswerValidator>>;
  */
 export const replayValidator = () =>
   v.object({
-    deployment: v.string(),
     replicaId: v.string(),
     replicaRoot: v.string(),
     identity: v.optional(v.string()),
@@ -572,15 +669,8 @@ export class Envelopes {
     return stamp < Number.MAX_SAFE_INTEGER ? { stamp } : {};
   }
 
-  static of(
-    this: void,
-    deployment: string,
-    replicaId: string,
-    contractId: string,
-    pushed: Pushed,
-  ): Envelope {
+  static of(this: void, replicaId: string, contractId: string, pushed: Pushed): Envelope {
     return {
-      deployment,
       replicaId,
       mutationId: pushed.counter,
       logicalFingerprint: pushed.logicalFingerprint,

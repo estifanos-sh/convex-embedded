@@ -251,12 +251,12 @@ impl Deployment {
             .into_iter()
             .flatten()
             .map(|record| {
-                let counter = record["counter"].as_i64().unwrap_or(-1);
-                let at = record["args"]["n"]
+                let counter = record["c"].as_i64().unwrap_or(-1);
+                let at = record["a"]["n"]
                     .as_f64()
                     .and_then(|n| format!("{n}").parse::<usize>().ok());
-                if record["functionName"] == "watch:bump" {
-                    let body = record["args"]["body"].as_str().unwrap_or_default();
+                if record["n"] == "watch:bump" {
+                    let body = record["a"]["body"].as_str().unwrap_or_default();
                     if body == REFUSED {
                         return format!(
                             r#"{{"outcome":"rejected","readyThrough":{counter},"rows":[],"error":{{"code":"EMBEDDED_REJECTED","reason":"refused"}}}}"#
@@ -271,7 +271,7 @@ impl Deployment {
                         r#"{{"outcome":"none","readyThrough":{counter},"rows":[],"effects":{{"inserts":[],"schedules":[],"uploads":[],"revisions":[]}}}}"#
                     );
                 }
-                let checkpoint = record["revisionCheckpoints"]
+                let checkpoint = record["r"]
                     .as_array()
                     .and_then(|named| named.first());
                 let revisions = match (at, checkpoint) {

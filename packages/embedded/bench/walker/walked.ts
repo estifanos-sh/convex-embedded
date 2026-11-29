@@ -397,7 +397,7 @@ export class Walked {
             return {
               writer: DEVICE.bytes.slice().buffer,
               root: REPLICA,
-              envelope: Envelopes.of("walked", REPLICA, CURRENT_WIRE_CONTRACT_ID, {
+              envelope: Envelopes.of(REPLICA, CURRENT_WIRE_CONTRACT_ID, {
                 functionName: "notes:edit",
                 args: { id: OWNER.rowId },
                 counter,

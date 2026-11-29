@@ -933,7 +933,7 @@ impl Session {
     pub(crate) fn reset(&mut self) -> RemoteResult<()> {
         let args = Object::default()
             .text("kind", "reset")
-            .value("runtime", self.config.runtime.value())
+            .text("contract", &self.config.runtime.contract_id)
             .request();
         self.mutation(Waiter::Reset, protocol::push_function()?, args)?;
         Ok(())
