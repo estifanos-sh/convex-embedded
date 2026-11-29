@@ -578,6 +578,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 path: Array<string | number>;
                 removed: number;
                 rich: boolean;
+                unit: number;
               }
             | {
                 key: string;
@@ -665,6 +666,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   path: Array<string | number>;
                   removed: number;
                   rich: boolean;
+                  unit: number;
                 }
               | {
                   key: string;
@@ -825,6 +827,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                     path: Array<string | number>;
                     removed: number;
                     rich: boolean;
+                    unit: number;
                   }
                 | {
                     key: string;
@@ -982,6 +985,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                     path: Array<string | number>;
                     removed: number;
                     rich: boolean;
+                    unit: number;
                   }
                 | {
                     key: string;
@@ -1408,6 +1412,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   path: Array<string | number>;
                   removed: number;
                   rich: boolean;
+                  unit: number;
                 }
               | {
                   key: string;
@@ -1498,6 +1503,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   path: Array<string | number>;
                   removed: number;
                   rich: boolean;
+                  unit: number;
                 }
               | {
                   key: string;
@@ -1579,6 +1585,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   path: Array<string | number>;
                   removed: number;
                   rich: boolean;
+                  unit: number;
                 }
               | {
                   key: string;
@@ -1695,6 +1702,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                     path: Array<string | number>;
                     removed: number;
                     rich: boolean;
+                    unit: number;
                   }
                 | {
                     key: string;
@@ -1738,6 +1746,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                     path: Array<string | number>;
                     removed: number;
                     rich: boolean;
+                    unit: number;
                   }
                 | {
                     key: string;
@@ -1781,6 +1790,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                     path: Array<string | number>;
                     removed: number;
                     rich: boolean;
+                    unit: number;
                   }
                 | {
                     key: string;
