@@ -51,6 +51,21 @@ export function decodeSerializedAnalysis(value: unknown): SerializedAnalysis | u
   return { placements, tables: named };
 }
 
+/**
+ * The tables the placements `_embedded/schema.ts` carries place replicated and remote, read back
+ * from their JSON alone, or `undefined`: a call that queries no index reads no more of them.
+ */
+export function decodePlaced(
+  value: unknown,
+): Pick<EmbeddedSchemaPlacements, "replicatedTables" | "remoteTables"> | undefined {
+  const placements = record(value);
+  const replicatedTables = strings(placements?.replicatedTables);
+  const remoteTables = strings(placements?.remoteTables);
+  return replicatedTables === undefined || remoteTables === undefined
+    ? undefined
+    : { replicatedTables, remoteTables };
+}
+
 /** The placements `_embedded/schema.ts` carries, read back from its JSON, or `undefined`. */
 export function decodePlacements(value: unknown): EmbeddedSchemaPlacements | undefined {
   const placements = record(value);
@@ -104,6 +119,19 @@ function decodeIndexPlacements(value: unknown): EmbeddedIndexPlacements | undefi
     : { replicated, remote, local };
 }
 
+/**
+ * The collaborative fields of one store table `_embedded/schema.ts` carries, read back from its
+ * JSON alone (none when it declares none), or `undefined`: a call that writes a table reads no
+ * more of it.
+ */
+export function decodeMerged(value: unknown): Pick<TableDef, "mergeFields"> | undefined {
+  const table = record(value);
+  if (table === undefined) return undefined;
+  if (table.mergeFields === undefined) return {};
+  const mergeFields = whole(array(table.mergeFields)?.map(decodeMergeField));
+  return mergeFields === undefined ? undefined : { mergeFields };
+}
+
 /** One store table `_embedded/schema.ts` carries, read back from its JSON, or `undefined`. */
 export function decodeTable(value: unknown): TableDef | undefined {
   const table = record(value);
@@ -119,12 +147,9 @@ export function decodeTable(value: unknown): TableDef | undefined {
     indexes === undefined
   )
     return undefined;
-  const decoded: TableDef = { name, placement, columns, indexes };
-  if (table.mergeFields !== undefined) {
-    const mergeFields = whole(array(table.mergeFields)?.map(decodeMergeField));
-    if (mergeFields === undefined) return undefined;
-    decoded.mergeFields = mergeFields;
-  }
+  const merged = decodeMerged(table);
+  if (merged === undefined) return undefined;
+  const decoded: TableDef = { name, placement, columns, indexes, ...merged };
   if (table.sealedFields !== undefined) {
     const sealedFields = whole(array(table.sealedFields)?.map(decodeSealedField));
     if (sealedFields === undefined) return undefined;

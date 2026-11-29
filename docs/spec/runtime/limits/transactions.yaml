@@ -163,11 +163,13 @@ Guarded:
     `EMBEDDED_INADMISSIBLE` `limitExceeded`, typed and catchable, since a call crossing a limit as
     its modules load fails the transaction uncatchably; the run's later calls of a function of that
     module, and a replay's calls of the component module its push's admit loaded (Replay), load
-    nothing and start free. Each call is checked as it starts, never held to the end.
+    nothing and start free. Each call is checked once, as it starts, never held to the end.
     A call the handler makes counts the transaction as the handler reads its metrics, each read on
     the snapshot spent as the read it stands for (fields/log.yaml, Snapshot), so where a push read
-    `B` changes no outcome the handler sees; a call the deployment makes of its component counts it
-    as Convex does. The device checks the same at each nested call of its run of a record, a dry
+    `B` changes no outcome the handler sees, and that check covers the module the call reaches (a
+    replicated mutation's transport); a call the deployment makes of its component counts it
+    as Convex does, once a transaction for each module, the modules a handler's check covered
+    among them. The device checks the same at each nested call of its run of a record, a dry
     run's too, and of a page, beside what the replay is predicted to spend, and checks the
     deployment's own calls it predicts (a lookup, a collection pass) at each; the replay's settle
     after the handler starts free, its module loaded by the admit (Replay); a run with no record, a job a device that does

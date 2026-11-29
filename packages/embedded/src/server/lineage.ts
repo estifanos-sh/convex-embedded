@@ -351,6 +351,13 @@ export class Lineages {
     return [];
   }
 
+  /** {@link Addressed}: `table`'s number, as the id of a row of it the deployment read names it. */
+  learn(table: string, id: string): void {
+    if (this.#numbers.get(table) !== undefined) return;
+    const number = TableNumber.decode(id);
+    if (number !== undefined) this.#learn(table, number);
+  }
+
   #learn(table: string, number: number | undefined): void {
     this.#numbers.set(table, number);
     if (number !== undefined) this.#tables.set(number, table);

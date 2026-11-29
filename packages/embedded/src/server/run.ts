@@ -245,14 +245,17 @@ export class Run {
 
   /**
    * {@link Guarded}: the handler's first call of a module starts only while its metrics hold a
-   * call's load back; its later calls of that module load nothing and start free.
+   * call's load back; its later calls of that module load nothing and start free. `called` is the
+   * function the call reaches, a replicated mutation's transport, whose module the context's own
+   * guard then counts checked.
    */
-  async #guard(reference: unknown): Promise<void> {
+  async #guard(reference: unknown, called: unknown = reference): Promise<void> {
     const name = Meter.module(reference);
     if (this.#called.has(name)) return;
     const metrics = await this.ctx.meta.getTransactionMetrics();
     Meter.held(Meter.spent(metrics, this.#standing), Meter.CALL);
     this.#called.add(name);
+    this.opened.loaded?.add(Meter.module(called));
   }
 
   /** {@link Snapshot} */
@@ -395,8 +398,9 @@ export class Run {
     key: string | undefined,
   ): Promise<unknown> {
     await this.#seat();
-    await this.#guard(reference);
     const name = getFunctionName(reference);
+    const transport = Transport.reference<"mutation">(name);
+    await this.#guard(reference, transport);
     const replay = this.#snapshot(key);
     const carried = {
       ...args,
@@ -418,7 +422,7 @@ export class Run {
       throw (this.#late ??= inadmissible("limitExceeded", Limit.arguments(name, size)));
     let joined: Joined;
     try {
-      joined = await this.ctx.runMutation(Transport.reference<"mutation">(name), carried);
+      joined = await this.ctx.runMutation(transport, carried);
     } catch (error) {
       this.capture.clearMaterialized();
       this.opened.past ??= Meter.past(error);

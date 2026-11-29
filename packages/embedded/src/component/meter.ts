@@ -49,6 +49,8 @@ export interface Opened {
   /** The contexts the push handed a record's replay, its transport among them; none for a call's first record. */
   room?: number;
   past?: Error;
+  /** {@link Guarded}: the modules whose first call the transaction checked, whose later calls start free. */
+  loaded?: Set<string>;
 }
 
 /**
@@ -308,7 +310,8 @@ export class Meter {
     loaded: readonly unknown[] = [],
   ): Ctx | Reader {
     const meter = new Meter(ctx);
-    const called = new Set(loaded.map((reference) => Meter.module(reference)));
+    const called = opened === undefined ? new Set<string>() : (opened.loaded ??= new Set());
+    for (const reference of loaded) called.add(Meter.module(reference));
     const runQuery = async <
       Query extends
         | FunctionReference<"query", "public" | "internal">

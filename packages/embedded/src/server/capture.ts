@@ -9,8 +9,6 @@ import type {
   PaginationResult,
 } from "convex/server";
 
-import { hashValue } from "../lib/hash";
-import { Domain } from "../lib/domain";
 import { ensureReplicatedTable } from "../schema/define";
 import { fieldValue } from "../schema/field";
 import { EMBEDDED } from "../schema/table";
@@ -142,8 +140,8 @@ export class Capture implements HostedWriter {
     this.meter = new Meter(ctx);
     this.bounds = new Bounds(ctx, installation.component.rows.span, keys);
     this.lineages = new Lineages(ctx, installation);
-    this.tables = new Set([...installation.tableNames, ...installation.placements.remoteTables]);
-    this.#hosted = new Set(writes === undefined ? [] : installation.placements.remoteTables);
+    this.tables = new Set([...installation.tableNames, ...installation.remoteTables]);
+    this.#hosted = new Set(writes === undefined ? [] : installation.remoteTables);
     this.reads = paging && writes === undefined ? new Reads(installation.indexes) : undefined;
   }
 
@@ -357,17 +355,25 @@ export class Capture implements HostedWriter {
 
   /**
    * One patch of each row of `rows`, of the top fields whose value differs from what the row
-   * holds, none where nothing differs; first keeping, when `holding`, what each field held.
+   * holds, none where nothing differs; first keeping, when `holding`, what each field held. The
+   * rows are read in one turn, which Convex batches into one round trip, before any is patched.
    */
   async #put(
     rows: Rows,
     holding: boolean,
     compared: ReadonlyMap<string, Compared> = new Map(),
   ): Promise<number> {
+    const located = [...rows.values()].map(({ table, id, fields }) => ({
+      table,
+      fields,
+      id: this.real.normalizeId(table, id),
+    }));
+    const read = await Promise.all(
+      located.map(async ({ table, id }) => (id === null ? null : await this.row(table, id))),
+    );
     let put = 0;
-    for (const { table, id: rowId, fields } of rows.values()) {
-      const id = this.real.normalizeId(table, rowId);
-      const current = id === null ? null : await this.row(table, id);
+    for (const [at, { table, id, fields }] of located.entries()) {
+      const current = read[at] ?? null;
       if (id === null || current === null) continue;
       const key = memberKey(table, id);
       const held = this.#before.get(key) ?? new Map<string, unknown>();
@@ -381,7 +387,7 @@ export class Capture implements HostedWriter {
         if (
           known !== undefined && known.held === before
             ? known.unmoved
-            : hashValue(Domain.PLAIN, before ?? null) === hashValue(Domain.PLAIN, value ?? null)
+            : Value.equal(before ?? null, value ?? null)
         )
           continue;
         assignField(stored, field, value === undefined ? DELETE_FIELD : value);
@@ -554,8 +560,13 @@ export class Capture implements HostedWriter {
     this.#paged = true;
   }
 
-  /** A hosted row by its string id, or `null` when the id is not one of the table's. */
+  /**
+   * A hosted row by its string id, or `null` when the id is not one of the table's. A row the run
+   * holds is held under the id the table gave it, so only an id it holds no row of is normalized.
+   */
   async known(table: string, id: string): Promise<GenericDocument | null> {
+    const held = this.#rows.get(memberKey(table, id));
+    if (held !== undefined) return held;
     const found = this.real.normalizeId(table, id);
     return found === null ? null : this.row(table, found);
   }
@@ -598,6 +609,7 @@ export class Capture implements HostedWriter {
         : { row: await this.real.get(table, id), stale: false };
     (stale ? this.#snapshot : this.#transaction).add(key);
     this.#rows.set(key, current);
+    if (current !== null) this.lineages.learn(table, id);
     return current;
   }
 
@@ -626,6 +638,7 @@ export class Capture implements HostedWriter {
     const out: GenericDocument[] = [];
     for (const value of values) {
       const rowId = typeof value._id === "string" ? value._id : "";
+      this.lineages.learn(table, rowId);
       this.#handed.add(memberKey(table, rowId));
       const row: GenericDocument = { ...value };
       if (declared !== undefined) {

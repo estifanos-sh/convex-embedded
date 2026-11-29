@@ -4,7 +4,7 @@ import type {
   EmbeddedSchemaPlacements,
 } from "../schema/define";
 import type { TableDef } from "../storage/types";
-import type { Analyzed } from "./installation";
+import type { Analyzed, Placed } from "./installation";
 
 /** A schema's analysis as the schema itself computes it, at the first read, its tables by name. */
 export class Computed implements Analyzed {
@@ -17,12 +17,20 @@ export class Computed implements Analyzed {
     return this.#computed.placements;
   }
 
+  get placed(): Placed {
+    return this.placements;
+  }
+
   get names(): readonly string[] {
     return [...this.#named.keys()];
   }
 
   table(name: string): TableDef | undefined {
     return this.#named.get(name);
+  }
+
+  merged(name: string): Pick<TableDef, "mergeFields"> | undefined {
+    return this.table(name);
   }
 
   get #computed(): EmbeddedSchemaAnalysis {

@@ -10,12 +10,19 @@ import { Kinds } from "./kinds";
 /** A membership table's `e.readers` field, as the store schema declares it. */
 type Readers = NonNullable<StoreTables["tables"][number]["readers"]>;
 
+/** The tables a schema places replicated and remote, which every call of a replicated function reads. */
+export type Placed = Pick<EmbeddedSchemaPlacements, "replicatedTables" | "remoteTables">;
+
 /** What an installation reads of its schema's analysis: the placements, and each store table by name. */
 export interface Analyzed {
   readonly placements: EmbeddedSchemaPlacements;
+  /** The placements' tables alone, read without the rest of them. */
+  readonly placed: Placed;
   /** Every store table's name. */
   readonly names: readonly string[];
   table(name: string): TableDef | undefined;
+  /** A store table's collaborative fields, read without the rest of it. */
+  merged(name: string): Pick<TableDef, "mergeFields"> | undefined;
 }
 
 /**
@@ -38,7 +45,7 @@ class Derived {
         : new Map(table.indexes.map((index) => [index.name, index.fields]));
     });
     const mergeFields = new Lookup(names, (name) => {
-      const fields = schema.table(name)?.mergeFields;
+      const fields = schema.merged(name)?.mergeFields;
       return fields === undefined
         ? undefined
         : new Map(fields.map((field) => [field.field, field]));
@@ -65,7 +72,11 @@ class Derived {
   }
 
   get tableNames(): string[] {
-    return this.placements.replicatedTables;
+    return this.schema.placed.replicatedTables;
+  }
+
+  get remoteTables(): string[] {
+    return this.schema.placed.remoteTables;
   }
 }
 
@@ -103,6 +114,11 @@ export class Installation {
 
   get tableNames(): string[] {
     return this.derived.tableNames;
+  }
+
+  /** The tables only the deployment holds. */
+  get remoteTables(): string[] {
+    return this.derived.remoteTables;
   }
 
   /** The collaborative fields of each replicated table, by name. */
