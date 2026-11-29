@@ -54,7 +54,7 @@ class Draw {
 class Edited {
   constructor(
     readonly text: string[],
-    readonly marks: Map<string, Value>[],
+    readonly marks: (Map<string, Value> | undefined)[],
   ) {}
 
   static read(value: Value, rich: boolean): Edited {
@@ -63,7 +63,7 @@ class Edited {
     const scalars = Array.from(typeof text === "string" ? text : "");
     const doc = new Edited(
       scalars,
-      scalars.map(() => new Map()),
+      scalars.map(() => undefined),
     );
     const marks = Reflect.get(held ?? {}, "marks");
     for (const mark of Array.isArray(marks) ? marks : []) {
@@ -72,7 +72,7 @@ class Edited {
       );
       if (typeof from !== "number" || typeof to !== "number" || typeof key !== "string") continue;
       for (let at = from; at < Math.min(to, doc.text.length); at++)
-        doc.marks[at]?.set(key, set ?? null);
+        (doc.marks[at] ??= new Map()).set(key, set ?? null);
     }
     return doc;
   }
@@ -99,9 +99,15 @@ class Edited {
   }
 
   insert(at: number, glyph: string, carried: boolean): void {
-    const marks = carried && at > 0 ? new Map(this.marks[at - 1]) : new Map<string, Value>();
+    const before = carried && at > 0 ? this.marks[at - 1] : undefined;
+    const marks = before === undefined ? undefined : new Map(before);
     this.text.splice(at, 0, glyph);
     this.marks.splice(at, 0, marks);
+  }
+
+  paste(at: number, glyphs: readonly string[]): void {
+    this.text.splice(at, 0, ...glyphs);
+    this.marks.splice(at, 0, ...glyphs.map(() => undefined));
   }
 
   delete(at: number, len: number): void {
@@ -110,9 +116,9 @@ class Edited {
   }
 
   mark(from: number, to: number, key: string, value: Value | null): void {
-    for (let at = from; at < to; at++)
+    for (let at = from; at < to && at < this.marks.length; at++)
       if (value === null) this.marks[at]?.delete(key);
-      else this.marks[at]?.set(key, value);
+      else (this.marks[at] ??= new Map()).set(key, value);
   }
 }
 
@@ -254,11 +260,17 @@ export class Typing {
       device.back = draw.chance(30);
     }
     if (at === 0 && scene.paste > 0) {
-      for (let glyph = 0; glyph < scene.paste; glyph++) doc.insert(glyph, this.#glyph(), false);
+      doc.paste(
+        0,
+        Array.from({ length: scene.paste }, () => this.#glyph()),
+      );
       device.cursor = scene.paste;
     } else if (burst > 0) {
       const from = draw.below(len + 1);
-      for (let glyph = 0; glyph < burst; glyph++) doc.insert(from + glyph, this.#glyph(), false);
+      doc.paste(
+        from,
+        Array.from({ length: burst }, () => this.#glyph()),
+      );
     } else if (scene.backspace === true) {
       if (device.cursor < len && draw.chance(45)) doc.delete(device.cursor, 1);
       else doc.insert(device.cursor, this.#glyph(), false);

@@ -1498,7 +1498,7 @@ impl History {
             }
         }
         let start = Frontier::new(start.into_iter().filter(|(_, at)| *at > 0).collect());
-        let mut rows: HashMap<Writer, BTreeMap<u64, &Frontier>> = HashMap::new();
+        let mut rows: BTreeMap<Writer, BTreeMap<u64, &Frontier>> = BTreeMap::new();
         for entry in &self.log {
             if entry.applied != Some(false) {
                 rows.entry(entry.row.writer)
