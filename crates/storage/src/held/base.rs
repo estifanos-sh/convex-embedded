@@ -132,7 +132,7 @@ impl Chars {
     }
 
     /// The landings past `version` other than `client`'s own (build5.md §9.3): when there are
-    /// any, the kernel runs the handler again on [`Chars::rebase`]. Records commit in counter
+    /// any, the kernel runs the handler again on [`Chars::write`]. Records commit in counter
     /// order at rising sequences, so those past `version` are a suffix of them, the only ones it
     /// steps over.
     #[must_use]
@@ -281,40 +281,6 @@ impl Chars {
             }),
         }
         Ok(())
-    }
-
-    /// render(head ⊕ diff(B, `argument`)): the argument the handler runs on again when the
-    /// window is not empty (build5.md §9.3).
-    pub fn rebase(
-        &self,
-        argument: &Value,
-        version: u64,
-        client: u32,
-    ) -> Result<Value, StorageError> {
-        let edit = self.edit(text(argument)?, version, client)?;
-        let deleted: FxHashSet<Handle> = edit
-            .cells
-            .get(edit.from..edit.to)
-            .unwrap_or_default()
-            .iter()
-            .copied()
-            .collect();
-        let after = edit.after();
-        let mut out = String::new();
-        if after.is_none() {
-            out.push_str(&edit.text);
-        }
-        for piece in self.view.pieces() {
-            for (handle, char) in (piece.first..).zip(piece.text.chars()) {
-                if piece.hidden == 0 && !deleted.contains(&handle) {
-                    out.push(char);
-                }
-                if after == Some(handle) {
-                    out.push_str(&edit.text);
-                }
-            }
-        }
-        Ok(Value::String(out))
     }
 
     /// The field's plain value as the device shows it: head ⊕ pending.

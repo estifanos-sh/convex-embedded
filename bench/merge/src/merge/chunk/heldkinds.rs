@@ -449,7 +449,6 @@ fn row(name: &str, writes: usize) -> Out<Value> {
         (0u64, 0u64, 0u64, 0u64);
     let (mut rekey_bytes, mut jump_bytes, mut lands) = (0u64, 0u64, 0usize);
     let mut landed_bytes = 0usize;
-    let (mut rebases, mut rebase_bytes, mut rebase_fold_bytes) = (0usize, 0u64, 0u64);
     let (mut laid_bytes, mut whole_bytes) = (0usize, 0usize);
     let mut flush = |field: &mut Containers, store: &EmbeddedStore| -> Out<()> {
         let flush = field.flush().map_err(held)?;
@@ -497,21 +496,6 @@ fn row(name: &str, writes: usize) -> Out<Value> {
         diff_bytes += diff.allocated;
         write_bytes += refold.allocated + usage.allocated;
         fold_bytes += usage.allocated.saturating_sub(diff.allocated);
-        if index % 64 == 32 {
-            let (whole, done) = crate::HEAP.measure(|| field.rebase(&written, version, 0));
-            done.map_err(held)?;
-            let (based, done) = crate::HEAP.measure(|| field.based(version, 0));
-            done.map_err(held)?;
-            let (diff, done) = crate::HEAP.measure(|| field.diffed(&written, version, 0));
-            done.map_err(held)?;
-            let (read, done) = crate::HEAP.measure(|| field.read());
-            done.map_err(held)?;
-            rebases += 1;
-            rebase_bytes += whole.allocated;
-            rebase_fold_bytes += whole
-                .allocated
-                .saturating_sub(based.allocated + diff.allocated + read.allocated);
-        }
         last = if name == "tree" {
             field.read().map_err(held)?
         } else {
@@ -603,8 +587,6 @@ fn row(name: &str, writes: usize) -> Out<Value> {
         "landedBytes/jump": ratio(landed_bytes, lands),
         "landBytes/landedByte": ratio(usize::try_from(jump_bytes).unwrap_or(usize::MAX), landed_bytes),
         "refoldBytes/rekey": ratio(usize::try_from(rekey_bytes).unwrap_or(usize::MAX), hosted.rekeys),
-        "rebaseBytes/call": ratio(usize::try_from(rebase_bytes).unwrap_or(usize::MAX), rebases),
-        "rebaseFoldBytes/call": ratio(usize::try_from(rebase_fold_bytes).unwrap_or(usize::MAX), rebases),
         "rebuilt": live_folds.1,
         "movedFolds/write": per(live_folds.2),
         "spreadFolds/write": per(live_folds.3),
@@ -2223,7 +2205,6 @@ fn alone(red: &mut Vec<String>, name: &str) {
             "foldBytes/write",
             "refoldBytes/write",
             "landBytes/landedByte",
-            "rebaseFoldBytes/call",
             "reopenFolds/write",
             "storedBytes/write",
         ],

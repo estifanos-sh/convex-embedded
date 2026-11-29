@@ -1,15 +1,15 @@
-//! A client's write, rebase and jump.
+//! A client's write and jump.
 
 use crate::error::StorageError;
 use crate::held::fine::Reading;
 use crate::held::flush::{Doc, relaid};
 use crate::held::record::Mutation;
 use crate::held::view::lost;
-use sequence::chunk::fold::{self, Doc as Read};
+use sequence::chunk::fold::Doc as Read;
 use sequence::chunk::key::Inc;
 use value::Value;
 
-use super::{Containers, Docs, Draft, Head, Landed, Traces, undeclared};
+use super::{Containers, Docs, Draft, Head, Landed, undeclared};
 
 impl Containers {
     /// Writes the whole value `written` as `client`'s call in `mutation`, against its base at
@@ -55,46 +55,6 @@ impl Containers {
         self.note(&traced);
         self.recycle(traced);
         Ok(Some(self.counter))
-    }
-
-    /// render(head ⊕ diff(B, `argument`)): the argument the handler runs on again when the
-    /// window is not empty (build5.md §9.3). The diff folds over the view as a layer of its own,
-    /// holding only what it reads, so the view stays as it is.
-    pub fn rebase(
-        &mut self,
-        argument: &Value,
-        version: u64,
-        client: u32,
-    ) -> Result<Value, StorageError> {
-        self.fresh()?;
-        let base = self.base(version, client)?;
-        self.counted(&base);
-        let mut offs = self.offs;
-        let edits = fold::diff(
-            &self.kind,
-            &self.under(&base),
-            argument,
-            self.author(),
-            &mut offs,
-        )
-        .map_err(crate::fields::engine)?;
-        drop(base);
-        let mut over = vec![Docs::default(); self.head.len()];
-        let record = Draft::new(
-            self.counter + 1,
-            Mutation::default(),
-            client,
-            self.sequence + 1,
-            edits,
-        );
-        self.fold_into(
-            &[],
-            &self.view,
-            &mut over,
-            &[&record],
-            &mut Traces::default(),
-        )?;
-        fold::render(&self.kind, &self.layered(&self.view, &over)).map_err(crate::fields::engine)
     }
 
     /// A head lands as a clean jump: each container's docs the answer carries, by its address,

@@ -252,20 +252,6 @@ impl Field {
         }
     }
 
-    /// render(head ⊕ diff(B, `argument`)): the argument the handler runs on again when the
-    /// window is not empty (build5.md §9.3).
-    pub fn rebase(
-        &mut self,
-        argument: &Value,
-        version: u64,
-        client: u32,
-    ) -> Result<Value, StorageError> {
-        match self {
-            Self::Text(chars) => chars.rebase(argument, version, client),
-            Self::Kinds(containers) => containers.rebase(argument, version, client),
-        }
-    }
-
     /// Writes the whole value `written` as `client`'s call in `mutation`, against its base at
     /// `version`: a record of the edit, or none when it changes nothing.
     pub fn write(

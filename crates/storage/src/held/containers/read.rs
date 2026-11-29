@@ -313,7 +313,7 @@ impl Containers {
     }
 
     /// The landings past `version` and the other clients' calls committed past it: when there are
-    /// any, the kernel runs the handler again on [`Containers::rebase`] (build5.md §9.3).
+    /// any, the kernel runs the handler again on [`Containers::write`] (build5.md §9.3).
     /// Records commit in counter order at rising sequences, so those past `version` are a
     /// suffix of them, the only ones it steps over.
     #[must_use]
@@ -396,12 +396,6 @@ impl Containers {
     #[cfg(feature = "counters")]
     pub fn freshen(&mut self) -> Result<(), StorageError> {
         self.fresh()
-    }
-
-    /// The base [`Containers::rebase`] folds, alone: what a gate counts apart from its fold.
-    #[cfg(feature = "counters")]
-    pub fn based(&self, version: u64, client: u32) -> Result<(), StorageError> {
-        self.base(version, client).map(drop)
     }
 
     /// The diff [`Containers::write`] folds, alone and minting nothing: what a gate counts apart

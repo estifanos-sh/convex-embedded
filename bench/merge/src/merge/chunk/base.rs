@@ -8,8 +8,8 @@
 //!
 //! Every inserted char is a unique scalar, so the oracle reads identities: lost, resurrected,
 //! duplicated, a sampled hand-out out of the final order, a base other than the value the caller
-//! computed from, a rebase other than the view the write made, devices that end apart. Beside it:
-//! the window a write and `field.rebase`'s share, extra runs and bytes (§9.3); the landings a
+//! computed from, devices that end apart. Beside it:
+//! the window a write's share, extra runs (§9.3); the landings a
 //! field retains above its floor against `landing rate × flight` (§9.2), with an idle reader on
 //! every device acknowledging what it applies; the two-client case (§9.5), two clients of one
 //! writer on one store.
@@ -85,12 +85,10 @@ struct Counts {
     duplicated: usize,
     order: usize,
     based: usize,
-    rebased: usize,
     diverged: usize,
     pending: usize,
     windowed: usize,
     window: usize,
-    rebase_bytes: usize,
     landings: usize,
     retained: usize,
     retained_max: usize,
@@ -271,21 +269,10 @@ impl World {
                 self.counts.based += 1;
             }
             let window = device.field.window(version, id);
-            let rebased = if window > 0 {
+            if window > 0 {
                 self.counts.windowed += 1;
                 self.counts.window += window;
-                let value::Value::String(rebased) = device
-                    .field
-                    .rebase(&value::Value::String(written.clone()), version, id)
-                    .map_err(|error| held(&error))?
-                else {
-                    return Err("a text's rebase that is no string".to_owned());
-                };
-                self.counts.rebase_bytes += rebased.len();
-                Some(rebased)
-            } else {
-                None
-            };
+            }
             self.counts.calls += 1;
             if self.counts.calls % 7 == 0 {
                 self.handouts.push(written.chars().map(char_id).collect());
@@ -299,9 +286,6 @@ impl World {
                     storage::held::Mutation::default(),
                 )
                 .map_err(|error| held(&error))?;
-            if rebased.is_some_and(|rebased| rebased != device.field.render()) {
-                self.counts.rebased += 1;
-            }
             let client = device.clients.get_mut(at).ok_or("client")?;
             if authored.is_some() {
                 self.counts.records += 1;
@@ -490,12 +474,10 @@ fn line(name: &str, config: Config, seeds: u32) -> Out<(Value, usize)> {
             (&mut total.duplicated, c.duplicated),
             (&mut total.order, c.order),
             (&mut total.based, c.based),
-            (&mut total.rebased, c.rebased),
             (&mut total.diverged, c.diverged),
             (&mut total.pending, c.pending),
             (&mut total.windowed, c.windowed),
             (&mut total.window, c.window),
-            (&mut total.rebase_bytes, c.rebase_bytes),
             (&mut total.landings, c.landings),
             (&mut total.retained, c.retained),
             (&mut total.samples, c.samples),
@@ -514,14 +496,7 @@ fn line(name: &str, config: Config, seeds: u32) -> Out<(Value, usize)> {
         total.retained_max = total.retained_max.max(c.retained_max);
     }
     let t = &total;
-    let failed = t.lost
-        + t.resurrected
-        + t.duplicated
-        + t.order
-        + t.based
-        + t.rebased
-        + t.diverged
-        + t.pending;
+    let failed = t.lost + t.resurrected + t.duplicated + t.order + t.based + t.diverged + t.pending;
     let devices = config.writers * usize::try_from(seeds).unwrap_or(1);
     let rate = ratio(t.landings, rounds * config.writers);
     let flight = ratio(t.transition_flight, t.transitions) + ratio(t.ack_flight, t.acked);
@@ -539,13 +514,11 @@ fn line(name: &str, config: Config, seeds: u32) -> Out<(Value, usize)> {
             "duplicated": t.duplicated,
             "order": t.order,
             "baseMismatch": t.based,
-            "rebaseMismatch": t.rebased,
             "diverged": t.diverged,
             "pendingAtEnd": t.pending,
             "windowedShare": ratio(t.windowed, t.calls),
             "window/windowed": ratio(t.window, t.windowed),
             "extraRuns/write": ratio(t.windowed, t.records),
-            "rebaseBytes/write": ratio(t.rebase_bytes, t.records),
             "landings/device-round": rate,
             "flightRounds": flight,
             "retainedFormula": (rate * flight * 100.0).round() / 100.0,

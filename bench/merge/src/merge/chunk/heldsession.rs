@@ -1799,10 +1799,10 @@ impl Left {
 
 /// docs/spec/fields/base.yaml, Device; docs/spec/sync/peers.yaml, Released: a live client saw a
 /// record, its own or another member's, which then leaves pending, refused or folded. Its next
-/// whole value, written against the version it saw, runs as the kernel runs it, on the rebased
-/// argument when the window is not empty, and must re-author nothing of the record. The field
+/// whole value, written against the version it saw, diffs against that base and must re-author
+/// nothing of the record. The field
 /// starts with a value, so every landing replaces chunks the head held.
-fn rebased(name: &str, left: Left) -> Out<Json> {
+fn written(name: &str, left: Left) -> Out<Json> {
     let kind = kind_of(name);
     let start = if name == "count" {
         Value::Float64(5.0)
@@ -1900,14 +1900,8 @@ fn rebased(name: &str, left: Left) -> Out<Json> {
     };
     let after_left = field.read().map_err(held)?;
     let window = field.window(version, 0);
-    let (argument, at) = if window > 0 {
-        let rebased = field.rebase(&written, version, 0).map_err(held)?;
-        (rebased, field.sequence())
-    } else {
-        (written, version)
-    };
     field
-        .write(&argument, at, 0, Mutation::default())
+        .write(&written, version, 0, Mutation::default())
         .map_err(held)?;
     let after = field.read().map_err(held)?;
     Ok(json!({
@@ -1927,7 +1921,7 @@ fn rebased(name: &str, left: Left) -> Out<Json> {
 pub(super) fn released(red: &mut Vec<String>) -> Out<()> {
     for name in ["count", "list"] {
         for left in Left::ALL {
-            let line = rebased(name, left)?;
+            let line = written(name, left)?;
             println!("{line}");
             for key in ["wrongLeft", "wrongAfter"] {
                 if line[key] != json!(0) {
