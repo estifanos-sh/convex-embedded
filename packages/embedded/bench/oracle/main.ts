@@ -2,7 +2,8 @@
  * `oracle [count] [from]`, `oracle seed <n>`: generated histories against the deployment's real
  * chunked field ({@link System}), each held to the plain-Convex {@link Model}. A run draws seeds
  * `from`..`from + count - 1`, stops at the first failure, shrinks it (devices, the seed's size,
- * then steps, deleting while the same check fails with the same message shape) and prints the
+ * each handler's correction, then steps, deleting while the same check fails with the same message
+ * shape) and prints the
  * shortest failing history with its step log; `seed <n>` replays one seed and shrinks it. Every
  * line states the wall and CPU time it took, and the last the histories a second.
  */
@@ -58,6 +59,15 @@ class Shrink {
           break;
         }
       }
+      for (const [at, step] of held.steps.entries()) {
+        if (step.t !== "write" || (step.run ?? 0) < 0.7) continue;
+        const steps = held.steps.map((each, i) => (i === at ? { ...step, run: 0 } : each));
+        const plainer = { ...held, steps };
+        if (await this.#fails(plainer)) {
+          held = plainer;
+          moved = true;
+        }
+      }
       for (let chunk = Math.max(1, held.steps.length >> 1); chunk >= 1; chunk >>= 1)
         for (let at = held.steps.length - chunk; at >= 0; at -= chunk) {
           const steps = [...held.steps.slice(0, at), ...held.steps.slice(at + chunk)];
@@ -101,13 +111,18 @@ const listed = (name: string): Set<string> =>
 const skipped = listed("ORACLE_SKIP");
 /** `ORACLE_SETTLE_AFTER=hosted`: each such step followed by a settle, its window closed. */
 const settled = listed("ORACLE_SETTLE_AFTER");
+/** `ORACLE_RUN=0`: every write's replayed handler drawn at that fraction (0 writes what its ops
+ * render, so no correction), to tell whether a class needs a correction. */
+const pinned = process.env.ORACLE_RUN === undefined ? undefined : Number(process.env.ORACLE_RUN);
 const drawn = (seed: number): History => {
   const history = Histories.draw(seed);
   return {
     ...history,
-    steps: history.steps.flatMap((step): Step[] =>
-      skipped.has(step.t) ? [] : settled.has(step.t) ? [step, { t: "settle" }] : [step],
-    ),
+    steps: history.steps.flatMap((step): Step[] => {
+      if (skipped.has(step.t)) return [];
+      const run = step.t === "write" && pinned !== undefined ? { ...step, run: pinned } : step;
+      return settled.has(step.t) ? [run, { t: "settle" }] : [run];
+    }),
   };
 };
 

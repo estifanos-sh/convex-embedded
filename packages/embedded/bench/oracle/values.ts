@@ -6,11 +6,29 @@
  */
 import type { Value } from "convex/values";
 
-import type { Intent, Kind, Observed } from "./model";
+import { type Intent, type Kind, type Observed, PARTS } from "./model";
 
 type Item = Record<string, Value>;
+type Flat = Exclude<Kind, "object">;
 
 const KEYS = ["a", "b", "c", "d"] as const;
+/** The object's nested keys: the rest of its keys, and of its `meta`'s, are plain. */
+const NESTED = new Set(["title", "items", "nodes", "meta"]);
+
+const object = (value: Value | undefined): Item => {
+  const out: Item = {};
+  if (
+    typeof value === "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    !(value instanceof ArrayBuffer)
+  )
+    for (const [key, held] of Object.entries(value)) if (held !== undefined) out[key] = held;
+  return out;
+};
+
+const without = (item: Item, keys: (key: string) => boolean): Item =>
+  Object.fromEntries(Object.entries(item).filter(([key]) => !keys(key)));
 
 const items = (value: Value | undefined): Item[] =>
   Array.isArray(value)
@@ -25,6 +43,43 @@ const items = (value: Value | undefined): Item[] =>
     : [];
 
 const text = (value: Value | undefined): string => (typeof value === "string" ? value : "");
+
+/** An object's part `part` as its kind reads it: `meta` without its nested `note`, `top` the
+ * object's plain keys alone. */
+const part = (value: Value | undefined, name: string): Value => {
+  const held = object(value);
+  switch (name) {
+    case "meta":
+      return without(object(held.meta), (key) => key === "note");
+    case "note":
+      return object(held.meta).note ?? "";
+    case "top":
+      return without(held, (key) => key === "_id" || NESTED.has(key));
+    case "title":
+      return held.title ?? "";
+    default:
+      return held[name] ?? [];
+  }
+};
+
+/** `value` with its part `name` replaced by `next`. */
+const placed = (value: Value | undefined, name: string, next: Value): Value => {
+  const held = object(value);
+  switch (name) {
+    case "meta": {
+      const note = object(held.meta).note;
+      return { ...held, meta: { ...object(next), ...(note === undefined ? {} : { note }) } };
+    }
+    case "note":
+      return { ...held, meta: { ...object(held.meta), note: next } };
+    case "top":
+      return { ...without(held, (key) => !NESTED.has(key)), ...object(next) };
+    default:
+      return { ...held, [name]: next };
+  }
+};
+
+const kindOf = (name: string): Flat => PARTS.find(([each]) => each === name)?.[1] ?? "map";
 
 export class Tokens {
   #next = 0;
@@ -41,6 +96,16 @@ export class Tokens {
   /** The row's first value: `size` items, a tree's nodes four to a parent by their index. */
   seed(kind: Kind, size: number): Value {
     switch (kind) {
+      case "object": {
+        const meta = object(this.seed("map", size));
+        return {
+          ...object(this.seed("map", size)),
+          title: this.seed("text", size),
+          items: this.seed("list", size),
+          nodes: this.seed("tree", Math.min(size, 400)),
+          meta: { ...meta, note: this.seed("text", Math.min(size, 40)) },
+        };
+      }
       case "text":
         return Array.from({ length: size }, () => this.#mint(kind)).join("");
       case "list":
@@ -62,6 +127,13 @@ export class Tokens {
   /** A write over `view` at fractions `pick` (what) and `at` (where). */
   write(kind: Kind, view: Value, pick: number, at: number): { next: Value; intent: Intent } {
     switch (kind) {
+      case "object": {
+        const scaled = pick * PARTS.length;
+        const index = Math.min(PARTS.length - 1, Math.floor(scaled));
+        const [name, inner] = PARTS[index] ?? ["top", "map"];
+        const { next, intent } = this.write(inner, part(view, name), scaled - index, at);
+        return { next: placed(view, name, next), intent: { op: "part", part: name, intent } };
+      }
       case "text": {
         const held = text(view);
         const units = held.split("");
@@ -199,7 +271,14 @@ export class Tokens {
    * landed (docs/spec/fields/log.yaml, Unlanded): the value it leaves, or `undefined` where the
    * view no longer holds what it names (a tree node's parent). */
   static apply(this: void, kind: Kind, view: Value, intent: Intent): Value | undefined {
+    if (intent.op === "part") {
+      if (kind !== "object") return view;
+      const next = Tokens.apply(kindOf(intent.part), part(view, intent.part), intent.intent);
+      return next === undefined ? undefined : placed(view, intent.part, next);
+    }
     switch (kind) {
+      case "object":
+        return view;
       case "text": {
         const units = text(view).split("");
         const find = (token: string | null): number =>
@@ -273,6 +352,11 @@ export class Tokens {
   /** Whether a plain writer can write `value` back by identity: every list or tree item carries
    * the `_id` the field holds it by (docs/spec/fields/kinds.yaml, Opaque). */
   static identified(this: void, kind: Kind, value: Value): boolean {
+    if (kind === "object")
+      return (
+        Tokens.identified("list", part(value, "items")) &&
+        Tokens.identified("tree", part(value, "nodes"))
+      );
     if (kind !== "list" && kind !== "tree") return true;
     return items(value).every((item) => typeof item._id === "string");
   }
@@ -281,12 +365,40 @@ export class Tokens {
     return typeof item?.k === "string" ? item.k : null;
   }
 
+  /** A plain write's text, where `intent` writes one: the text it leaves, the text part it names
+   * in an object, and the characters it minted. */
+  static plain(
+    this: void,
+    kind: Kind,
+    next: Value,
+    intent: Intent,
+  ):
+    | { readonly text: string; readonly part?: string; readonly fresh: readonly string[] }
+    | undefined {
+    const fresh = (written: Intent): string[] =>
+      written.op === "insert" ? [...written.tokens] : [];
+    if (kind === "text" && typeof next === "string") return { text: next, fresh: fresh(intent) };
+    if (kind !== "object" || intent.op !== "part" || kindOf(intent.part) !== "text")
+      return undefined;
+    return { text: text(part(next, intent.part)), part: intent.part, fresh: fresh(intent.intent) };
+  }
+
   /** What a reader can tell of `value`, as tokens. */
   static observe(this: void, kind: Kind, value: Value | undefined): Observed {
     const v = new Map<string, number>();
     const parent = new Map<string, string | null>();
     const keys = new Map<string, string>();
     switch (kind) {
+      case "object":
+        return {
+          order: [],
+          v,
+          parent,
+          keys,
+          parts: new Map(
+            PARTS.map(([name, inner]) => [name, Tokens.observe(inner, part(value, name))] as const),
+          ),
+        };
       case "text":
         return { order: text(value).split(""), v, parent, keys };
       case "list":

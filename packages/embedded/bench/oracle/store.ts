@@ -8,7 +8,7 @@
 import { EmbeddedInvariantError } from "../../src/lib/error";
 import schema from "../../src/component/schema";
 
-type Doc = Record<string, unknown> & { _id: string; _creationTime: number };
+export type Doc = Record<string, unknown> & { _id: string; _creationTime: number };
 type Tables = ReadonlyMap<string, ReadonlyMap<string, Doc>>;
 type Bound = {
   readonly field: string;
@@ -136,6 +136,7 @@ class Txn {
     private readonly base: Tables,
     readonly versions: Versions,
     readonly writable: boolean,
+    private readonly version: number,
   ) {}
 
   table(name: string): ReadonlyMap<string, Doc> {
@@ -161,6 +162,8 @@ class Txn {
     query: (table: string) => new Scan(this, table),
     get: async (table: string, id?: string) => {
       const name = id === undefined ? table.split(":")[0] : table;
+      const outside = this.versions.outside(name ?? "", this.version);
+      if (outside !== undefined) return outside;
       const held = this.table(name ?? "").get(id ?? table);
       return held === undefined ? null : { ...held };
     },
@@ -205,9 +208,14 @@ export interface Ctx {
   readonly runQuery: (reference: unknown, args: { writers: string[] }) => Promise<number[]>;
 }
 
-/** Every committed version of the component's tables, oldest first. */
+/** Every committed version of the component's tables, oldest first; a table outside them (the
+ * application's), `outside` answers at a version. */
 export class Versions {
   readonly #versions: Tables[] = [new Map()];
+
+  constructor(
+    readonly outside: (table: string, version: number) => Doc | null | undefined = () => undefined,
+  ) {}
   readonly #indexed = new Map<string, string[]>();
   #created = 0;
 
@@ -235,12 +243,13 @@ export class Versions {
     return this.#versions.length - 1;
   }
 
-  static #ts(version: number): bigint {
+  /** The snapshot timestamp of `version`, the commit timestamp of the mutation it commits. */
+  static ts(version: number): bigint {
     return 1_000_000n + 1_000n * BigInt(version);
   }
 
   #ctx(txn: Txn, version: number): Ctx {
-    const snapshot = Versions.#ts(version);
+    const snapshot = Versions.ts(version);
     const left = { used: 0, remaining: Number.MAX_SAFE_INTEGER };
     return {
       db: txn.db,
@@ -265,17 +274,18 @@ export class Versions {
   async read<T>(version: number, body: (ctx: Ctx) => Promise<T>): Promise<T> {
     const base = this.#versions[Math.max(0, Math.min(version, this.now))];
     if (base === undefined) throw new EmbeddedInvariantError("oracle store: no version");
-    const txn = new Txn(base, this, false);
-    return await body(this.#ctx(txn, Math.min(version, this.now)));
+    const at = Math.max(0, Math.min(version, this.now));
+    const txn = new Txn(base, this, false, at);
+    return await body(this.#ctx(txn, at));
   }
 
   /** A mutation at the newest version, committed as the next one unless it throws. */
   async write<T>(body: (ctx: Ctx) => Promise<T>): Promise<T> {
     const base = this.#versions[this.now];
     if (base === undefined) throw new EmbeddedInvariantError("oracle store: no version");
-    const txn = new Txn(base, this, true);
+    const txn = new Txn(base, this, true, this.now);
     const out = await body(this.#ctx(txn, this.now));
-    const ts = Versions.#ts(this.now + 1);
+    const ts = Versions.ts(this.now + 1);
     for (const doc of txn.written)
       for (const [key, held] of Object.entries(doc)) if (held === PENDING) doc[key] = ts;
     this.#versions.push(txn.tables);

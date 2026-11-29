@@ -1,8 +1,10 @@
 /**
- * One history run against the deployment's real chunked field (`src/component/chunked`: the
- * check, the push's `Head` over its stale snapshot and `further`, the log, the fold, the hosted
- * write) over a versioned in-memory store, the steps a push and a settle take as `server/heads.ts`
- * and `component/chunks.ts` take them. A device is the engine's TypeScript port authoring its
+ * One history run against the deployment's real chunked field over a versioned in-memory store: a
+ * push is `server/heads.ts`'s `Heads` (its stale check through `server/folds.ts`, admission,
+ * each record prepared, its replayed handler's write judged and corrected where it is not what the
+ * ops render, the receipts and the component's log), a server mutation's write is the
+ * component's `chunks.hosted` over its stale `hostedState`, and a settle the fold, each through
+ * the {@link Deployment}'s handlers as Convex runs them. A device is the engine's TypeScript port authoring its
  * records over its own view (the head at the version it last synced, adopted, with its own
  * unfolded records applied pending), as `walker checkread` authors them; the device's Rust held
  * state is not in this process.
@@ -17,24 +19,26 @@
 import type { Value } from "convex/values";
 
 import { Addressed } from "../../src/component/chunked/addressed";
-import { Check } from "../../src/component/chunked/check";
 import { Field, PENDING } from "../../src/component/chunked/field";
 import { Folding } from "../../src/component/chunked/fold";
-import { FurtherReads } from "../../src/component/chunked/further";
-import { Head } from "../../src/component/chunked/head";
-import { Hosting } from "../../src/component/chunked/hosted";
 import { Log } from "../../src/component/chunked/log";
 import { ConvexReads } from "../../src/component/chunked/reads";
 import { Records, writerTie } from "../../src/component/chunked/records";
 import { ConvexStore } from "../../src/component/chunked/store";
-import { type Version, digest } from "../../src/component/chunked/version";
+import { type Pair, type Version, digest } from "../../src/component/chunked/version";
+import { Receipts } from "../../src/component/sequenced/receipts";
 import { Author } from "../../src/sequence/chunk/key";
 import type { Edited } from "../../src/sequence/chunk/fold";
+import { Row as Chunk } from "../../src/sequence/chunk/op";
+import type { Tie } from "../../src/sequence/chunk/tie";
 import type { Kind as Shape } from "../../src/sequence/schema";
-import type { History, Step } from "./history";
-import { Histories } from "./history";
+import type { HeldCall, HeldField, Pushed, Wrote } from "../../src/server/batch";
+import { Heads } from "../../src/server/heads";
+import { Deployment } from "./deployment";
+import type { Handler, History, Step } from "./history";
+import { Histories, decodeHandler } from "./history";
 import { type Intent, type Kind, Model, type Observed } from "./model";
-import { type Ctx, Versions } from "./store";
+import { type Ctx, type Doc, Versions } from "./store";
 import { Tokens } from "./values";
 
 const FIELD = "oracle:field";
@@ -45,6 +49,15 @@ const SHAPES: Record<Kind, Shape> = {
   list: { kind: "list", item: { kind: "map", fields: [] } },
   tree: { kind: "tree", item: { kind: "map", fields: [] } },
   map: { kind: "map", fields: [] },
+  object: {
+    kind: "map",
+    fields: [
+      ["title", { kind: "text" }],
+      ["items", { kind: "list", item: { kind: "map", fields: [] } }],
+      ["nodes", { kind: "tree", item: { kind: "map", fields: [] } }],
+      ["meta", { kind: "map", fields: [["note", { kind: "text" }]] }],
+    ],
+  },
 };
 
 interface Row {
@@ -57,6 +70,15 @@ interface Kept {
   readonly intent: Intent;
   ops: Edited[];
   readonly refused: boolean;
+  /** What its replayed handler writes. */
+  readonly handler: Handler;
+  /** What it did once its call judged it: its intent, and its handler's own write after it; none
+   * where the handler left the value it read. */
+  effect: readonly Intent[];
+  /** The deployment's correction, which its device applies after its ops. */
+  correction?: Edited[];
+  /** The control version and row entry its view keyed against ({@link Pair}). */
+  pair: Pair;
   /** The version whose commit logged it. */
   logged?: number;
   /** A refusal's code, typed or not. */
@@ -102,6 +124,11 @@ export interface Failure {
   readonly message: string;
 }
 
+/** A record's answer in a call: refused with a code, or logged with what it did. */
+type Outcome =
+  | { readonly record: Kept; readonly code: string }
+  | { readonly record: Kept; readonly effect: readonly Intent[]; readonly correction?: Edited[] };
+
 export interface Ran {
   readonly failure?: Failure;
   readonly steps: number;
@@ -129,7 +156,7 @@ class Stop {
 }
 
 export class System {
-  readonly #store = new Versions();
+  readonly #store = new Versions((table, version) => this.#outside(table, version));
   readonly #tokens = new Tokens();
   readonly #rows: Row[] = [];
   readonly #models: Model[] = [];
@@ -149,12 +176,14 @@ export class System {
    * recent one, and a field is started long before the writes a history draws). */
   #born = 0;
   #log: string[] | undefined;
+  readonly #deployment: Deployment;
 
   constructor(
     private readonly history: History,
     log = false,
   ) {
     this.#shape = SHAPES[history.kind];
+    this.#deployment = new Deployment(this.#store, PLACE, this.#shape);
     this.#model = new Model(history.kind);
     this.#devices = Array.from({ length: history.devices }, (_, at) => ({
       writer: `d${at + 1}`.repeat(16),
@@ -166,6 +195,19 @@ export class System {
       records: [],
     }));
     if (log) this.#log = [];
+  }
+
+  /** The application's row at `version`, as the deployment's reads of its table find it. */
+  #outside(table: string, version: number): Doc | null | undefined {
+    if (table !== PLACE.table) return undefined;
+    const row = this.#rows[version];
+    if (row === undefined) return null;
+    return {
+      _id: PLACE.rowId,
+      _creationTime: 0,
+      [PLACE.name]: row.value,
+      ...(row.entry === undefined ? {} : { embedded: { [PLACE.name]: row.entry } }),
+    };
   }
 
   get lines(): readonly string[] {
@@ -327,7 +369,7 @@ export class System {
   async #take(step: Step): Promise<void> {
     switch (step.t) {
       case "write":
-        return await this.#write(step.d, step.pick, step.at, false);
+        return await this.#write(step.d, step.pick, step.at, false, decodeHandler(step.run));
       case "refuse": {
         const device = this.#devices[step.d];
         if (device === undefined || !device.online) return;
@@ -397,7 +439,8 @@ export class System {
   #view(device: Device): Model {
     const model = (this.#models[device.at] ?? this.#model).copy();
     for (const record of this.#pending(device, device.at))
-      if (record.logged === undefined || record.logged > device.at) model.apply(record.intent);
+      if (record.logged === undefined || record.logged > device.at)
+        for (const intent of record.effect) model.apply(intent);
     return model;
   }
 
@@ -407,7 +450,29 @@ export class System {
     return (await queried(ctx).name(FIELD, writer))?.index ?? PENDING;
   }
 
-  async #write(d: number, pick: number, at: number, refused: boolean): Promise<void> {
+  /** A record of its device's applied to `opened` as its device holds it: its ops, then the
+   * correction its call answered. */
+  static async #land(opened: Field, held: Kept, own: number): Promise<void> {
+    for (const ops of [held.ops, held.correction ?? []])
+      if (ops.length > 0) await opened.apply(ops, own, await opened.judge(ops, own));
+  }
+
+  /** The pair a device's view at `ctx`'s version keys against. */
+  #pair(opened: Field, stored: boolean, version: number): Pair {
+    const entry = this.#rows[version]?.entry;
+    return {
+      ...(stored ? { control: opened.control.version } : {}),
+      ...(entry === undefined ? {} : { row: entry }),
+    };
+  }
+
+  async #write(
+    d: number,
+    pick: number,
+    at: number,
+    refused: boolean,
+    handler: Handler = { kind: "as" },
+  ): Promise<void> {
     const device = this.#devices[d];
     if (device === undefined) return;
     const tie = writerTie(device.writer);
@@ -418,8 +483,7 @@ export class System {
       const unstarted = (await Field.open(queried(ctx), FIELD, this.#shape)) === undefined;
       const opened = await this.#open(ctx, value);
       const own = await System.#own(ctx, device.writer);
-      for (const held of pending)
-        await opened.apply(held.ops, own, await opened.judge(held.ops, own));
+      for (const held of pending) await System.#land(opened, held, own);
       await opened.all();
       const view = await opened.render();
       const { next, intent } = this.#tokens.write(this.history.kind, view, pick, at);
@@ -432,12 +496,15 @@ export class System {
           intent: model.ids(intent),
           ops,
           refused,
+          handler,
+          effect: [model.ids(intent)],
+          pair: this.#pair(opened, !unstarted, device.at),
           ...(unstarted ? { seeded: digest(value) } : {}),
         },
         shown: await opened.render(),
       };
     });
-    if (!refused) device.counter += 1;
+    device.counter += 1;
     device.records.push(record);
     this.#say(`d${d + 1} #${record.counter} ${JSON.stringify(record.intent)}`);
     if (this.#settled[device.at] === true) {
@@ -446,6 +513,11 @@ export class System {
     }
   }
 
+  /** The device's unsent records in one push call, `server/heads.ts`'s `Heads` over the
+   * deployment's call path, its check read `stale` versions back: each record prepared, its
+   * replayed handler run (a correction where it writes other than its ops render), judged, its
+   * receipt filed, and the call's rows logged. A call its view or log reads unread is rolled back
+   * whole and sent again whole, as the device sends it ({@link Heads.unread}). */
   async #push(d: number, stale: number): Promise<void> {
     const device = this.#devices[d];
     if (device === undefined || !device.online) return;
@@ -461,100 +533,173 @@ export class System {
       (record) => record.logged === undefined && record.code === undefined,
     );
     if (sending.length === 0) return;
-    const tie = writerTie(device.writer);
-    const ops = sending.map((record) => buffer(Addressed.encode(record.ops, tie)));
-    let checked = Math.max(this.#born, this.#store.now - stale);
-    if (checked < device.answered) checked = this.#store.now;
-    const read = async (version: number) => {
-      const value = this.#rows[version]?.value ?? null;
-      const snap = await this.#store.read(
-        version,
-        async (ctx) =>
-          await new Check(queried(ctx)).read({
-            field: FIELD,
-            kind: this.#shape,
-            writer: device.writer,
-            digest: digest(value),
-            ops,
-            whole: false,
-          }),
-      );
-      return { value, snap };
-    };
-    let view = await read(checked);
-    if (view.snap.behind === true && checked !== this.#store.now) {
-      checked = this.#store.now;
-      view = await read(checked);
-    }
-    const asked = {
-      field: FIELD,
-      kind: this.#shape,
-      writer: device.writer,
-      digest: digest(view.value),
-      ops,
-    };
-    const further = {
-      bodies: async (named: string, incs: readonly number[], version: Version) =>
-        await this.#store.read(
-          checked,
-          async (ctx) => await new FurtherReads(queried(ctx)).bodies(named, [...incs], version),
-        ),
-    };
+    const checked = Math.max(this.#born, this.#store.now - stale);
     const before = this.#row;
-    const landed = await this.#store.write(async (ctx) => {
-      const head = await Head.open(view.snap, asked, this.#shape, view.value, further);
-      const logged = [];
-      let value: Value = view.value;
-      const applied: Kept[] = [];
-      for (const record of sending) {
-        if (record.refused) {
-          record.code = "EMBEDDED_REJECTED";
-          continue;
-        }
-        const verdict = await head.verdict(record.counter, record.ops, (expected) => {
-          value = expected;
-          return expected;
-        });
-        if (verdict.kind === "refused") {
-          record.code = verdict.code;
-          if (process.env.ORACLE_DEBUG !== undefined) {
-            const probe = await Head.open(view.snap, asked, this.#shape, view.value, further);
-            this.#say(`debug refusal: ${probe.reason(await probe.admit(record.ops))}`);
-          }
-          continue;
-        }
-        logged.push(verdict.logged);
-        applied.push(record);
+    let whole = false;
+    let outcomes: readonly Outcome[] = [];
+    for (;;)
+      try {
+        outcomes = await this.#store.write(
+          async (ctx) => await this.#call(ctx, device, sending, checked, whole),
+        );
+        break;
+      } catch (error) {
+        if (whole || !Heads.unread(error)) throw error;
+        this.#say(`d${d + 1}'s call read unread: sent again whole`);
+        whole = true;
       }
-      const last = logged[logged.length - 1];
-      if (last !== undefined)
-        await new Log(written(ctx)).write({
-          writer: device.writer,
-          rows: [
-            {
-              field: FIELD,
-              records: buffer(new Records(logged).encode(device.writer)),
-              last: last.counter,
-              wake: "w",
-              ...(view.snap.heads.length > 0 ? {} : { seed: digest(view.value) }),
-            },
-          ],
-          forget: [],
-          deployed: head.counter,
-        });
-      return { applied, value, logged: last !== undefined };
-    });
-    for (const record of landed.applied) {
+    let logged = false;
+    for (const outcome of outcomes) {
+      const { record } = outcome;
+      if ("code" in outcome) {
+        record.code = outcome.code;
+        continue;
+      }
+      logged = true;
       record.logged = this.#store.now;
-      this.#change((model) => model.apply(record.intent), record);
+      record.effect = outcome.effect;
+      if (outcome.correction !== undefined) record.correction = outcome.correction;
+      const effect = outcome.effect;
+      this.#change((model) => {
+        for (const intent of effect) model.apply(intent);
+      }, record);
     }
     device.answered = this.#store.now;
-    this.#commit(before, !landed.logged && this.#settled[this.#settled.length - 1] === true);
+    this.#commit(before, !logged && this.#settled[this.#settled.length - 1] === true);
     this.#say(
-      `d${d + 1} pushed ${sending.length} (checked at v${checked} of v${this.#store.now - 1}): ${sending.map((record) => record.code ?? "logged").join(", ")}`,
+      `d${d + 1} pushed ${sending.length}${whole ? " whole" : ""} (checked at v${checked} of v${this.#store.now - 1}): ${outcomes
+        .map((outcome) =>
+          "code" in outcome
+            ? outcome.code
+            : outcome.correction === undefined
+              ? "applied"
+              : `replaced (${outcome.record.handler.kind})`,
+        )
+        .join(", ")}`,
     );
   }
 
+  /** A record as its device sends its held field: its rows by container, its declared whole
+   * value's argument, and the pair it keyed against. */
+  static #held(record: Kept, tie: Tie): HeldField {
+    return {
+      ...PLACE,
+      field: FIELD,
+      counter: record.counter,
+      rows: record.ops.map((edited) => ({
+        address: [...edited.address],
+        row: buffer(new Chunk(edited.ops).encode(Chunk.OWN, tie)),
+      })),
+      argument: "value",
+      pair: record.pair,
+    };
+  }
+
+  static #pushed(record: Kept, held: HeldField): Pushed {
+    return {
+      functionName: "notes:edit",
+      args: {},
+      counter: record.counter,
+      clock: record.counter,
+      minted: 0,
+      fields: [],
+      held: [held],
+      logicalFingerprint: "",
+      mutationTime: 0,
+      randomSeed: "",
+      inserts: [],
+      schedules: [],
+      uploads: [],
+      files: [],
+      revisionCheckpoints: [],
+    };
+  }
+
+  async #call(
+    ctx: Ctx,
+    device: Device,
+    sending: readonly Kept[],
+    stale: number,
+    whole: boolean,
+  ): Promise<Outcome[]> {
+    const tie = writerTie(device.writer);
+    const call: HeldCall = {
+      writer: device.writer,
+      forget: [],
+      members: [],
+      whole,
+      ...(device.answered > 0 ? { after: Versions.ts(device.answered) } : {}),
+    };
+    const fields = sending.map((record) => System.#held(record, tie));
+    const heads: Heads = Reflect.construct(Heads, [
+      this.#deployment.ctx(ctx, stale),
+      this.#deployment.installation,
+      call,
+      [{ field: FIELD, ...PLACE }],
+      fields.map((held) => [held]),
+    ]);
+    const outcomes: Outcome[] = [];
+    const model = this.#model.copy();
+    for (const [at, record] of sending.entries()) {
+      const held = fields[at];
+      if (held === undefined) continue;
+      const pushed = System.#pushed(record, held);
+      const preparing = await heads.prepare(pushed, async () => undefined);
+      if (preparing.kind === "refused") {
+        const { held: answers } = heads.reject(pushed);
+        outcomes.push({ record, code: answers[0]?.code ?? "EMBEDDED_REJECTED" });
+        continue;
+      }
+      if (record.refused) {
+        heads.unrun();
+        outcomes.push({ record, code: "EMBEDDED_REJECTED" });
+        continue;
+      }
+      const expected = preparing.held[0]?.expected;
+      let wrote: Wrote | undefined;
+      let effect: Intent[] = [record.intent];
+      if (record.handler.kind === "kept") {
+        wrote = { ...PLACE, kept: true };
+        effect = [];
+      } else if (record.handler.kind === "more" && expected !== undefined) {
+        const { next, intent } = this.#tokens.write(
+          this.history.kind,
+          expected,
+          record.handler.pick,
+          record.handler.at,
+        );
+        const resolving = model.copy();
+        resolving.apply(record.intent);
+        effect = [record.intent, resolving.ids(intent)];
+        wrote = { ...PLACE, written: next };
+      }
+      for (const intent of effect) model.apply(intent);
+      const answer = (await heads.judge(pushed, () => wrote))[0];
+      if (answer?.verdict === "refused") {
+        outcomes.push({ record, code: answer.code ?? "EMBEDDED_REJECTED" });
+        continue;
+      }
+      const correction =
+        answer?.verdict === "replaced" && answer.correction !== undefined
+          ? Addressed.decode(new Uint8Array(answer.correction), tie)
+          : undefined;
+      outcomes.push({ record, effect, ...(correction === undefined ? {} : { correction }) });
+    }
+    const receipts: Receipts = Reflect.construct(Receipts, [ctx.db, device.writer]);
+    for (const { record } of outcomes)
+      await receipts.file({
+        counter: record.counter,
+        claim: "",
+        seed: new ArrayBuffer(0),
+        outcome: "merge",
+      });
+    await receipts.close();
+    await heads.log(() => false);
+    return outcomes;
+  }
+
+  /** A server mutation's write of the field, the component's `chunks.hosted` as
+   * `server/mutation.ts` calls it: its `S` read on a snapshot `stale` versions back. */
   async #hosted(pick: number, at: number, stale: number): Promise<void> {
     this.#change((model) => model.adopt());
     const before = this.#row;
@@ -566,30 +711,25 @@ export class System {
     });
     const { next, intent } = this.#tokens.write(this.history.kind, view, pick, at);
     const version = Math.max(this.#born, this.#store.now - stale);
-    const snap = await this.#store.read(
-      version,
-      async (ctx) => await Hosting.read(queried(ctx), FIELD, this.#shape, before.value),
-    );
-    const logged = await this.#store.write(async (ctx) => {
-      return await new Hosting(written(ctx)).write(
-        {
+    const logged = await this.#store.write(
+      async (ctx) =>
+        await this.#deployment.hosted(ctx, version, {
           field: FIELD,
           ...PLACE,
           kind: this.#shape,
           value: before.value,
           ...(before.entry === undefined ? {} : { entry: before.entry }),
           written: next,
-        },
-        snap,
-      );
-    });
+        }),
+    );
     const resolved = this.#model.ids(intent);
     const owner: Hosted = {};
-    if (logged !== null) this.#hostings.set(String(logged), owner);
+    const row = typeof logged === "string" ? logged : undefined;
+    if (row !== undefined) this.#hostings.set(row, owner);
     this.#change((model) => model.apply(resolved), owner);
     this.#commit(
-      logged === null ? { ...before, value: next } : before,
-      logged === null && this.#settled[this.#settled.length - 1] === true,
+      row === undefined ? { ...before, value: next } : before,
+      row === undefined && this.#settled[this.#settled.length - 1] === true,
     );
     this.#say(`hosted ${JSON.stringify(intent)} (read at v${version})`);
   }
@@ -608,10 +748,11 @@ export class System {
         model.apply(intent);
         model.base(shown);
       });
-    } else if (this.history.kind === "text" && typeof next === "string") {
-      const fresh = intent.op === "insert" ? intent.tokens : [];
-      this.#change((model) => model.plain(next, fresh));
-    } else this.#change((model) => model.apply(intent));
+    } else {
+      const plain = Tokens.plain(this.history.kind, next, intent);
+      if (plain === undefined) this.#change((model) => model.apply(intent));
+      else this.#change((model) => model.plain(plain.text, plain.fresh, plain.part));
+    }
     await this.#store.write(async () => undefined);
     this.#commit(
       { ...before, value: next },
@@ -745,7 +886,7 @@ export class System {
       const own = await System.#own(ctx, device.writer);
       for (const held of pending) {
         if (held.logged !== undefined) {
-          await opened.apply(held.ops, own, await opened.judge(held.ops, own));
+          await System.#land(opened, held, own);
           continue;
         }
         await opened.all();
@@ -758,6 +899,8 @@ export class System {
         }
         const minted = Field.spell(opened.diff(next, Author.device(own), tie, device.offs), own);
         held.ops = Addressed.decode(Addressed.encode(minted, tie), tie);
+        held.effect = [held.intent];
+        held.pair = this.#pair(opened, !unstarted, version);
         if (unstarted) held.seeded = digest(value);
         else delete held.seeded;
         await opened.apply(held.ops, own, await opened.judge(held.ops, own));

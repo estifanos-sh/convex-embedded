@@ -8,8 +8,17 @@ import { EmbeddedInvariantError } from "../../src/lib/error";
 import type { Kind } from "./model";
 
 export type Step =
-  /** A device writes over its own view: an insert, delete or set at fraction `at`. */
-  | { readonly t: "write"; readonly d: number; readonly pick: number; readonly at: number }
+  /** A device writes over its own view: an insert, delete or set at fraction `at`. Its replayed
+   * handler, `run`, writes what the record's ops render (below 0.7), that and a write of its own
+   * drawn from the same fraction (below 0.9), or leaves the value it read: either of the last two
+   * a correction ({@link Handler}). */
+  | {
+      readonly t: "write";
+      readonly d: number;
+      readonly pick: number;
+      readonly at: number;
+      readonly run?: number;
+    }
   /** A device's unsent records go in one push, its check reading `stale` versions back. */
   | { readonly t: "push"; readonly d: number; readonly stale: number }
   /** A device writes and pushes at once, its handler refusing the write (unauthorised). */
@@ -38,7 +47,7 @@ export interface History {
 }
 
 export const SIZES = [0, 5, 40, 400, 3000] as const;
-const KINDS: readonly Kind[] = ["text", "list", "tree", "map"];
+const KINDS: readonly Kind[] = ["text", "list", "tree", "map", "object"];
 const STALE = [0, 0, 1, 2, 4] as const;
 
 /** splitmix32: one seed, one stream. */
@@ -68,6 +77,19 @@ export class Random {
   }
 }
 
+/** What a record's replayed handler writes of its field ({@link Step} `write`'s `run`). */
+export type Handler =
+  | { readonly kind: "as" }
+  | { readonly kind: "more"; readonly pick: number; readonly at: number }
+  | { readonly kind: "kept" };
+
+export function decodeHandler(run: number | undefined): Handler {
+  if (run === undefined || run < 0.7) return { kind: "as" };
+  if (run >= 0.9) return { kind: "kept" };
+  const scaled = (run - 0.7) / 0.2;
+  return { kind: "more", pick: scaled, at: (scaled * 7.31) % 1 };
+}
+
 export class Histories {
   static draw(this: void, seed: number): History {
     const random = new Random(seed);
@@ -83,9 +105,10 @@ export class Histories {
       const where = random.next();
       const stale = random.of(STALE);
       const roll = random.next();
+      const run = random.next();
       steps.push(
         roll < 0.34
-          ? { t: "write", d, pick, at: where }
+          ? { t: "write", d, pick, at: where, run }
           : roll < 0.54
             ? { t: "push", d, stale }
             : roll < 0.59
@@ -128,6 +151,8 @@ export class Histories {
       const d = number("d");
       switch (t) {
         case "write":
+          decoded.push({ t, d, pick: number("pick"), at: number("at"), run: number("run") });
+          break;
         case "refuse":
           decoded.push({ t, d, pick: number("pick"), at: number("at") });
           break;
@@ -176,8 +201,9 @@ export class Histories {
     const f = (n: number): string => n.toFixed(3);
     switch (step.t) {
       case "write":
+        return `write d${step.d + 1} pick=${f(step.pick)} at=${f(step.at)} run=${decodeHandler(step.run).kind}`;
       case "refuse":
-        return `${step.t} d${step.d + 1} pick=${f(step.pick)} at=${f(step.at)}`;
+        return `refuse d${step.d + 1} pick=${f(step.pick)} at=${f(step.at)}`;
       case "push":
         return `push d${step.d + 1} stale=${step.stale}`;
       case "hosted":

@@ -11,6 +11,8 @@
  * - a map key, a list item's `v` and a tree node's `v` and `parent` are the last committed write's
  *   (Keyed: by stamp, which is commit order).
  *
+ * An object's nested containers ({@link PARTS}) are each a model of their own kind.
+ *
  * A device's own view offline is the model's state when it last synced, plus its unsent writes
  * applied in order (Principle 4).
  *
@@ -21,7 +23,18 @@
  * new token, and a concurrent write naming an old one meets it deleted.
  */
 
-export type Kind = "text" | "list" | "tree" | "map";
+export type Kind = "text" | "list" | "tree" | "map" | "object";
+
+/** An object's nested containers, each held as a model of its own kind: a text, a list and a tree
+ * of plain objects, a nested map with a text of its own, and the object's plain keys. */
+export const PARTS: readonly (readonly [string, Exclude<Kind, "object">])[] = [
+  ["title", "text"],
+  ["items", "list"],
+  ["nodes", "tree"],
+  ["meta", "map"],
+  ["note", "text"],
+  ["top", "map"],
+];
 
 /** A write as its author meant it, resolved against the view it was written on. */
 export type Intent =
@@ -35,7 +48,9 @@ export type Intent =
     }
   | { readonly op: "delete"; readonly token: string }
   | { readonly op: "set"; readonly token: string; readonly v: number }
-  | { readonly op: "assign"; readonly key: string; readonly value: string | null };
+  | { readonly op: "assign"; readonly key: string; readonly value: string | null }
+  /** A write of one of an object's {@link PARTS}. */
+  | { readonly op: "part"; readonly part: string; readonly intent: Intent };
 
 /** What a reader observes of a field, as tokens: decoded from the value it read. */
 export interface Observed {
@@ -43,7 +58,11 @@ export interface Observed {
   readonly v: ReadonlyMap<string, number>;
   readonly parent: ReadonlyMap<string, string | null>;
   readonly keys: ReadonlyMap<string, string>;
+  /** An object's parts, each as its kind is observed. */
+  readonly parts?: ReadonlyMap<string, Observed>;
 }
+
+const NOTHING: Observed = { order: [], v: new Map(), parent: new Map(), keys: new Map() };
 
 interface Token {
   present: boolean;
@@ -65,11 +84,20 @@ export class Model {
   #reminted = 0;
   /** A text's standing tokens by character, built when read, dropped when a token moves. */
   #index: Map<string, string> | undefined;
+  readonly #parts = new Map<string, Model>();
 
-  constructor(readonly kind: Kind) {}
+  constructor(readonly kind: Kind) {
+    if (kind === "object")
+      for (const [part, inner] of PARTS) this.#parts.set(part, new Model(inner));
+  }
+
+  #part(part: string): Model | undefined {
+    return this.#parts.get(part);
+  }
 
   copy(): Model {
     const out = new Model(this.kind);
+    for (const [part, model] of this.#parts) out.#parts.set(part, model.copy());
     for (const [token, held] of this.#tokens) out.#tokens.set(token, { ...held });
     for (const [key, value] of this.#keys) out.#keys.set(key, value);
     out.#before.push(...this.#before);
@@ -97,6 +125,8 @@ export class Model {
 
   /** `intent` as written over this state: each character it names, the token standing as it. */
   ids(intent: Intent): Intent {
+    if (intent.op === "part")
+      return { ...intent, intent: this.#part(intent.part)?.ids(intent.intent) ?? intent.intent };
     if (this.kind !== "text") return intent;
     const id = (shown: string | null): string | null =>
       shown === null ? null : (this.#standing(shown) ?? shown);
@@ -111,7 +141,8 @@ export class Model {
   }
 
   /** A plain write of a text: the row now holds `text`, `fresh` the characters it minted. */
-  plain(text: string, fresh: readonly string[]): void {
+  plain(text: string, fresh: readonly string[], part?: string): void {
+    if (part !== undefined) return this.#part(part)?.plain(text, fresh);
     const minted = new Set(this.#plain?.fresh ?? []);
     for (const each of fresh) minted.add(each);
     this.#plain = { text, fresh: minted };
@@ -119,12 +150,14 @@ export class Model {
 
   /** The head's render, as a settle showed it: the base the next adoption diffs from. */
   base(observed: Observed): void {
+    for (const [part, model] of this.#parts) model.base(observed.parts?.get(part) ?? NOTHING);
     if (this.kind !== "text") return;
     this.#rendered = observed.order.map((shown) => this.#standing(shown) ?? shown);
   }
 
   /** The adoption of what plain writes left in the row since the last ({@link Model}). */
   adopt(): void {
+    for (const model of this.#parts.values()) model.adopt();
     const plain = this.#plain;
     if (plain === undefined) return;
     this.#plain = undefined;
@@ -164,6 +197,7 @@ export class Model {
 
   /** The row's first value, its tokens in order. */
   seed(observed: Observed): void {
+    for (const [part, model] of this.#parts) model.seed(observed.parts?.get(part) ?? NOTHING);
     let last: string | undefined;
     for (const token of observed.order) {
       this.#tokens.set(token, {
@@ -216,12 +250,17 @@ export class Model {
         if (intent.value === null) this.#keys.delete(intent.key);
         else this.#keys.set(intent.key, intent.value);
         return;
+      case "part":
+        return this.#part(intent.part)?.apply(intent.intent);
     }
   }
 
-  /** Every token an insert minted that stands: what no-loss holds the final state to. */
   /** How `observed` differs from the model, or `undefined` where it does not. */
   differs(observed: Observed): string | undefined {
+    for (const [part, model] of this.#parts) {
+      const differs = model.differs(observed.parts?.get(part) ?? NOTHING);
+      if (differs !== undefined) return `${part}: ${differs}`;
+    }
     const at = new Map<string, number>();
     for (const [index, shown] of observed.order.entries()) {
       const token = this.#standing(shown) ?? shown;
