@@ -10,7 +10,8 @@
  * carried call replayed) at a rot, the one fault whose reopen empties the store; the outcome
  * domain's (every run applied) at a run, the one op that decides what a record settles as; the
  * pages domain's (every fetched answer taken up) at a take, the one op that decides whether a
- * page holds its answer. A port that
+ * page holds its answer; the peer domain's (every opened link a member's) at an admission, the one
+ * op that decides whether a session takes a link. A port that
  * stops on an error parts at every line it did not print. A held port's landing line, and every
  * outbox line, also carries its `cost`, counters the oracle has no model of: the comparison drops
  * it and sums it by field (the outbox's under its domain). A red also carries the trace
@@ -25,7 +26,7 @@ import { join } from "node:path";
 import { type Json, record, records } from "./json.ts";
 import type { Workspace } from "./workspace.ts";
 
-export type Domain = "register" | "staging" | "held" | "outbox" | "outcome" | "pages";
+export type Domain = "register" | "staging" | "held" | "outbox" | "outcome" | "pages" | "peer";
 
 export const decodeDomain = (input: string | undefined): Domain | undefined =>
   input === "register" ||
@@ -33,7 +34,8 @@ export const decodeDomain = (input: string | undefined): Domain | undefined =>
   input === "held" ||
   input === "outbox" ||
   input === "outcome" ||
-  input === "pages"
+  input === "pages" ||
+  input === "peer"
     ? input
     : undefined;
 
@@ -43,6 +45,7 @@ const PLAIN: Partial<Record<Domain, readonly [op: string, name: string]>> = {
   outbox: ["rot", "rot"],
   outcome: ["ran", "run"],
   pages: ["take", "take-up"],
+  peer: ["admit", "admission"],
 };
 
 /** A program printing a domain's lines for the trace path after `args`, then `plain` for its

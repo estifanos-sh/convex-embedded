@@ -3,6 +3,7 @@ import Oracle.Held
 import Oracle.Outbox
 import Oracle.Outcome
 import Oracle.Pages
+import Oracle.Peer
 import Oracle.Register
 import Oracle.Staging
 
@@ -13,13 +14,14 @@ import Oracle.Staging
 the canonical JSON lines (keys sorted) the domain's model gives for one; a port prints the same
 lines for the same trace. The domains are `register` (`Oracle/Register.lean`), `staging`
 (`Oracle/Staging.lean`), `held` (`Oracle/Held.lean`), `outbox` (`Oracle/Outbox.lean`),
-`outcome` (`Oracle/Outcome.lean`) and `pages` (`Oracle/Pages.lean`).
+`outcome` (`Oracle/Outcome.lean`), `pages` (`Oracle/Pages.lean`) and `peer`
+(`Oracle/Peer.lean`).
 -/
 
 open Lean
 
 def usage : String :=
-  "usage: oracle <register|staging|held|outbox|outcome|pages> gen <seed> <n> | oracle <register|staging|held|outbox|outcome|pages> check <trace.json>"
+  "usage: oracle <register|staging|held|outbox|outcome|pages|peer> gen <seed> <n> | oracle <register|staging|held|outbox|outcome|pages|peer> check <trace.json>"
 
 def domain : String → Option ((Nat → Nat → Json) × ((Json → IO Unit) → Json → ExceptT String IO Unit))
   | "register" => some (Oracle.Register.gen, Oracle.Register.check)
@@ -28,6 +30,7 @@ def domain : String → Option ((Nat → Nat → Json) × ((Json → IO Unit) �
   | "outbox" => some (Oracle.Outbox.gen, Oracle.Outbox.check)
   | "outcome" => some (Oracle.Outcome.gen, Oracle.Outcome.check)
   | "pages" => some (Oracle.Pages.gen, Oracle.Pages.check)
+  | "peer" => some (Oracle.Peer.gen, Oracle.Peer.check)
   | _ => none
 
 def main (args : List String) : IO UInt32 := do

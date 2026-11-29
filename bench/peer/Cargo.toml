@@ -10,10 +10,12 @@ publish.workspace = true
 
 [dependencies]
 bench-trace = { workspace = true }
+endpoint = { workspace = true }
 iroh = { workspace = true }
 iroh-relay = { workspace = true }
 kernel = { workspace = true }
 rustls = { workspace = true }
+serde_json = { workspace = true }
 storage = { workspace = true }
 tokio = { workspace = true }
 value = { workspace = true }

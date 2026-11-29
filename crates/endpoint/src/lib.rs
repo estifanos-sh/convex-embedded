@@ -24,6 +24,7 @@
 //! - no keep-alive: an idle link ends at QUIC's idle deadline, and a peer's keep-alive keeps it.
 
 mod backoff;
+pub mod peer;
 mod relay;
 mod socket;
 mod tls;
@@ -47,6 +48,7 @@ pub use relay::{MESSAGE, Outbound};
 pub use socket::{Held, PROTOCOL, Socket, Told};
 pub use unsent::Unsent;
 
+use peer::{Connected, Effect, Side, State};
 use relay::{Received, Relay};
 use tls::Tls;
 
@@ -335,11 +337,22 @@ impl Ended {
         }
     }
 
+    /// The end `name` spells, none when it spells none.
+    #[must_use]
+    pub fn decode(name: &str) -> Option<Self> {
+        match name {
+            "closed" => Some(Self::Closed),
+            "idle" => Some(Self::Idle),
+            "lost" => Some(Self::Lost),
+            _ => Refusal::decode(name).map(Self::Refused),
+        }
+    }
+
     /// A handshake refusal is QUIC's `CRYPTO_ERROR`, a TLS alert (RFC 9000 20.1), raised here or
     /// sent by the peer: no common protocol is another contract, and any other alert `identity`,
     /// the wrong key, no certificate or a handshake TLS could not complete. An application close
     /// with a reason's code is that refusal; any other transport error is a loss.
-    fn decode(reason: &ConnectionError) -> Self {
+    fn reason(reason: &ConnectionError) -> Self {
         let (code, otherwise) = match reason {
             ConnectionError::TimedOut => return Self::Idle,
             ConnectionError::ApplicationClosed(close) => {
@@ -388,15 +401,14 @@ enum Role {
     Peer {
         peer: Option<Key>,
         stream: Option<StreamId>,
-        dialed: bool,
-        opened: bool,
+        /// Where its life stands (`peer.rs`): its `Ended` given, the slot frees once the
+        /// connection drains.
+        state: State,
         blocked: bool,
         /// Bytes went into a stream opened before the handshake, which a rejected 0-RTT
         /// discards.
         early: bool,
         relay_path: Option<PathId>,
-        /// Its `Ended` was given; the slot frees once the connection drains.
-        gone: bool,
     },
     #[cfg_attr(
         not(feature = "stream"),
@@ -522,29 +534,28 @@ fn speaks(conn: &Connection, full: &[u8]) -> bool {
         .is_some_and(|protocol| protocol == full)
 }
 
-/// Closes `conn` under `refusal`'s code, before its link opens or carries a byte.
-fn refused(now: Instant, conn: &mut Connection, refusal: Refusal) -> Ended {
-    conn.close(now, VarInt::from_u32(refusal.code()), Bytes::new());
-    Ended::Refused(refusal)
-}
-
-/// A rejected 0-RTT discarded the stream a dialer opened before the handshake, and any bytes
-/// written to it: the stream opens again, or the link is lost when bytes went into it.
-fn rejected(
-    now: Instant,
-    conn: &mut Connection,
-    stream: &mut Option<StreamId>,
+/// What `conn`'s handshake proved as it completed, `peer` the key dialed, and the key proven: no
+/// key or another than the one dialed, another schema, a rejected 0-RTT that discarded the stream
+/// a dialer opened before the handshake with bytes in it or with none, or proven.
+fn connected(
+    conn: &Connection,
+    full: &[u8],
+    peer: Option<Key>,
+    stream: Option<StreamId>,
     early: bool,
-) -> Option<Ended> {
-    if conn.accepted_0rtt() || !stream.is_some_and(|id| id.initiator() == noq_proto::Side::Client) {
-        return None;
-    }
-    if early {
-        conn.close(now, VarInt::from_u32(0), Bytes::new());
-        return Some(Ended::Lost);
-    }
-    *stream = None;
-    None
+) -> (Connected, Option<Key>) {
+    let Some(proven) = proven(conn).filter(|proven| peer.is_none_or(|peer| peer == *proven)) else {
+        return (Connected::Unproven, None);
+    };
+    let discarded =
+        !conn.accepted_0rtt() && stream.is_some_and(|id| id.initiator() == noq_proto::Side::Client);
+    let connected = match (speaks(conn, full), discarded, early) {
+        (false, _, _) => Connected::Short,
+        (true, true, true) => Connected::Discarded,
+        (true, true, false) => Connected::Rewound,
+        (true, false, _) => Connected::Proven,
+    };
+    (connected, Some(proven))
 }
 
 /// iroh 1.4.1's transport (`endpoint/quic.rs`), with its keep-alive off: QUIC's loss, idle and probe
@@ -804,12 +815,10 @@ impl Endpoint {
             Role::Peer {
                 peer: Some(addr.key),
                 stream: None,
-                dialed: true,
-                opened: false,
+                state: State::Handshake(Side::Dialed),
                 blocked: false,
                 early: false,
                 relay_path,
-                gone: false,
             },
         );
         if let Some(index) = index {
@@ -834,8 +843,7 @@ impl Endpoint {
             };
             let Role::Peer {
                 peer: Some(peer),
-                dialed: true,
-                opened: true,
+                state: State::Opened(Side::Dialed),
                 ..
             } = &slot.role
             else {
@@ -874,20 +882,29 @@ impl Endpoint {
         let Role::Peer {
             stream,
             blocked,
-            opened,
+            state,
             early,
-            gone: false,
             ..
         } = &mut slot.role
         else {
             return 0;
+        };
+        let handshake = match state {
+            State::Handshake(_) | State::Withheld => true,
+            State::Opened(_)
+            | State::Refusing
+            | State::Linked
+            | State::Greeted
+            | State::Leaving
+            | State::Orphan => false,
+            State::Ended | State::Dropped => return 0,
         };
         let Some(id) = *stream else {
             *blocked = true;
             return 0;
         };
         let written = slot.conn.send_stream(id).write(bytes).unwrap_or(0);
-        *early |= !*opened && written > 0;
+        *early |= handshake && written > 0;
         self.counts.copied_send += written as u64;
         if written < bytes.len() {
             *blocked = true;
@@ -923,7 +940,7 @@ impl Endpoint {
             return;
         };
         slot.conn.close(now, code, Bytes::new());
-        self.gone(link, &mut slot, ended);
+        self.gone(now, link, &mut slot, ended);
         self.slots[link.0 as usize] = Some(slot);
     }
 
@@ -967,12 +984,10 @@ impl Endpoint {
                             Role::Peer {
                                 peer: None,
                                 stream: None,
-                                dialed: false,
-                                opened: false,
+                                state: State::Handshake(Side::Accepted),
                                 blocked: false,
                                 early: false,
                                 relay_path,
-                                gone: false,
                             },
                         ))
                     }
@@ -1131,8 +1146,7 @@ impl Endpoint {
                 continue;
             };
             let Role::Peer {
-                opened: true,
-                dialed,
+                state: State::Opened(side),
                 ..
             } = slot.role
             else {
@@ -1153,7 +1167,7 @@ impl Endpoint {
                 slot.conn.add_nat_traversal_address(mapped(*added)).ok();
             }
             slot.conn.handle_network_change(None, now);
-            if dialed && slot.conn.initiate_nat_traversal_round(now).is_ok() {
+            if side == Side::Dialed && slot.conn.initiate_nat_traversal_round(now).is_ok() {
                 self.counts.rounds += 1;
             }
             self.touch(u32::try_from(at).unwrap_or(u32::MAX));
@@ -1173,8 +1187,7 @@ impl Endpoint {
                 continue;
             };
             let Role::Peer {
-                opened: true,
-                dialed,
+                state: State::Opened(side),
                 ..
             } = slot.role
             else {
@@ -1192,7 +1205,7 @@ impl Endpoint {
                 reason = "a peer without NAT traversal, or at its limit of addresses, keeps the paths it has"
             )]
             slot.conn.add_nat_traversal_address(mapped(addr)).ok();
-            if dialed && slot.conn.initiate_nat_traversal_round(now).is_ok() {
+            if side == Side::Dialed && slot.conn.initiate_nat_traversal_round(now).is_ok() {
                 self.counts.rounds += 1;
             }
             self.touch(u32::try_from(at).unwrap_or(u32::MAX));
@@ -1284,9 +1297,7 @@ impl Endpoint {
             }
         }
         while let Some(event) = slot.conn.poll() {
-            if let Some(ended) = self.react(now, Link(at), &mut slot, event) {
-                self.gone(Link(at), &mut slot, ended);
-            }
+            self.react(now, Link(at), &mut slot, event);
         }
         self.read(Link(at), &mut slot);
         self.transmit(now, &mut slot, udp);
@@ -1302,94 +1313,65 @@ impl Endpoint {
             *armed = next;
         }
         if slot.conn.is_drained() {
-            self.gone(Link(at), &mut slot, Ended::Closed);
+            self.gone(now, Link(at), &mut slot, Ended::Closed);
             self.release(at, &slot);
         } else {
             self.slots[at as usize] = Some(slot);
         }
     }
 
-    /// One event of a connection: how its link ended, when it did.
-    fn react(&mut self, now: Instant, link: Link, slot: &mut Slot, event: Quic) -> Option<Ended> {
-        let conn = &mut slot.conn;
-        let (peer, stream, dialed, opened, blocked, early, relay_path) = match &mut slot.role {
+    /// One event of a connection.
+    fn react(&mut self, now: Instant, link: Link, slot: &mut Slot, event: Quic) {
+        let (peer, stream, state, early, relay_path) = match &slot.role {
             Role::Qad => {
-                match event {
-                    Quic::Path(PathEvent::ObservedAddr { addr, .. }) => {
-                        self.reflected(now, canonical(addr));
-                        self.counts.reflexive += 1;
-                        conn.close(
-                            now,
-                            VarInt::from_u32(QAD_CLOSE),
-                            Bytes::from_static(QAD_REASON),
-                        );
-                    }
-                    Quic::ConnectionLost { .. } => return Some(Ended::Lost),
-                    _ => {}
+                if let Quic::Path(PathEvent::ObservedAddr { addr, .. }) = event {
+                    self.reflected(now, canonical(addr));
+                    self.counts.reflexive += 1;
+                    slot.conn.close(
+                        now,
+                        VarInt::from_u32(QAD_CLOSE),
+                        Bytes::from_static(QAD_REASON),
+                    );
                 }
-                return None;
+                return;
             }
             Role::Peer {
                 peer,
                 stream,
-                dialed,
-                opened,
-                blocked,
+                state,
                 early,
                 relay_path,
                 ..
-            } => (peer, stream, *dialed, opened, blocked, *early, *relay_path),
+            } => (*peer, *stream, *state, *early, *relay_path),
         };
+        let dialer = state == State::Opened(Side::Dialed);
         match event {
             // A dialer on the short offer withheld its link at `Connected` and closes once the
             // handshake is confirmed, unless the acceptor's close came first: a close before then
             // is resent until the close timer ends it (86 datagrams to 8, `bench-peer endpoint gated`).
-            Quic::HandshakeConfirmed if dialed && !*opened => {
-                return Some(refused(now, conn, Refusal::Schema));
-            }
+            Quic::HandshakeConfirmed => self.live(now, link, slot, peer::Event::Confirmed, None),
             Quic::Connected => {
-                let Some(proven) =
-                    proven(conn).filter(|proven| peer.is_none_or(|peer| peer == *proven))
-                else {
-                    return Some(refused(now, conn, Refusal::Identity));
-                };
-                if !speaks(conn, &self.full) {
-                    return (!dialed).then(|| refused(now, conn, Refusal::Schema));
-                }
-                if let Some(lost) = rejected(now, conn, stream, early) {
-                    return Some(lost);
-                }
-                *peer = Some(proven);
-                *opened = true;
-                self.opened(link, conn, stream, proven, dialed);
+                let (connected, proven) = connected(&slot.conn, &self.full, peer, stream, early);
+                self.live(now, link, slot, peer::Event::Connected(connected), proven);
             }
             Quic::Stream(StreamEvent::Opened { dir: Dir::Bi }) if stream.is_none() => {
-                *stream = conn.streams().accept(Dir::Bi);
-                if std::mem::take(blocked) {
-                    self.events.push(Event::Writable { link });
+                let accepted = slot.conn.streams().accept(Dir::Bi);
+                self.streamed(link, slot, accepted);
+            }
+            Quic::Stream(StreamEvent::Available { dir: Dir::Bi }) if dialer && stream.is_none() => {
+                let opened = slot.conn.streams().open(Dir::Bi);
+                if opened.is_some() {
+                    self.streamed(link, slot, opened);
                 }
             }
-            Quic::Stream(StreamEvent::Available { dir: Dir::Bi })
-                if dialed && *opened && stream.is_none() =>
-            {
-                *stream = conn.streams().open(Dir::Bi);
-                if stream.is_some() && std::mem::take(blocked) {
-                    self.events.push(Event::Writable { link });
-                }
-            }
-            Quic::Stream(StreamEvent::Writable { .. }) => {
-                if std::mem::take(blocked) {
-                    self.events.push(Event::Writable { link });
-                }
-            }
-            Quic::NatTraversal(noq_proto::n0_nat_traversal::Event::AddressAdded(_))
-                if dialed && *opened =>
-            {
-                if conn.initiate_nat_traversal_round(now).is_ok() {
+            Quic::Stream(StreamEvent::Writable { .. }) => self.streamed(link, slot, stream),
+            Quic::NatTraversal(noq_proto::n0_nat_traversal::Event::AddressAdded(_)) if dialer => {
+                if slot.conn.initiate_nat_traversal_round(now).is_ok() {
                     self.counts.rounds += 1;
                 }
             }
             Quic::Path(PathEvent::Established { id, .. }) => {
+                let conn = &mut slot.conn;
                 let direct = conn
                     .network_path(id)
                     .is_ok_and(|path| relay_index(&path.remote()).is_none());
@@ -1404,10 +1386,82 @@ impl Endpoint {
                     }
                 }
             }
-            Quic::ConnectionLost { reason } => return Some(Ended::decode(&reason)),
+            Quic::ConnectionLost { reason } => {
+                self.live(
+                    now,
+                    link,
+                    slot,
+                    peer::Event::Ended(Ended::reason(&reason)),
+                    None,
+                );
+            }
             _ => {}
         }
-        None
+    }
+
+    /// A link's stream is `stream` now; a link that refused bytes takes them again.
+    fn streamed(&mut self, link: Link, slot: &mut Slot, now: Option<StreamId>) {
+        if let Role::Peer {
+            stream, blocked, ..
+        } = &mut slot.role
+        {
+            *stream = now;
+            if std::mem::take(blocked) {
+                self.events.push(Event::Writable { link });
+            }
+        }
+    }
+
+    /// Steps the link's life (`peer.rs`) and performs the endpoint's effects: the close under a
+    /// refusal's code or lost, the early stream opened again, the link's open with the key the
+    /// handshake proved, and its end, given once. The rest are the core's.
+    fn live(
+        &mut self,
+        now: Instant,
+        link: Link,
+        slot: &mut Slot,
+        event: peer::Event,
+        proven: Option<Key>,
+    ) {
+        let Role::Peer { state, .. } = &mut slot.role else {
+            return;
+        };
+        let (next, effects) = state.step(event);
+        *state = next;
+        for effect in effects.iter() {
+            match effect {
+                Effect::Refuse(refusal) => {
+                    slot.conn
+                        .close(now, VarInt::from_u32(refusal.code()), Bytes::new());
+                }
+                Effect::Lose => slot.conn.close(now, VarInt::from_u32(0), Bytes::new()),
+                Effect::Rewind => {
+                    if let Role::Peer { stream, .. } = &mut slot.role {
+                        *stream = None;
+                    }
+                }
+                Effect::Open => {
+                    if let (Some(proven), Role::Peer { peer, stream, .. }) =
+                        (proven, &mut slot.role)
+                    {
+                        *peer = Some(proven);
+                        let dialed = next == State::Opened(Side::Dialed);
+                        self.opened(link, &mut slot.conn, stream, proven, dialed);
+                    }
+                }
+                Effect::Ended(ended) => {
+                    self.counts.ended += 1;
+                    self.events.push(Event::Ended { link, ended });
+                }
+                Effect::Report(_)
+                | Effect::Close
+                | Effect::Count
+                | Effect::Uncount
+                | Effect::Hello
+                | Effect::Replay
+                | Effect::Part => {}
+            }
+        }
     }
 
     /// A link's handshake proved `peer`: it advertises this endpoint's addresses for NAT
@@ -1443,7 +1497,7 @@ impl Endpoint {
     fn read(&mut self, link: Link, slot: &mut Slot) {
         let Role::Peer {
             stream: Some(id),
-            opened: true,
+            state: State::Opened(_),
             ..
         } = slot.role
         else {
@@ -1489,25 +1543,10 @@ impl Endpoint {
         }
     }
 
-    /// Gives a link's `Ended` once: to a dialer always, to an acceptor once it was opened.
-    fn gone(&mut self, link: Link, slot: &mut Slot, ended: Ended) {
-        let Role::Peer {
-            dialed,
-            opened,
-            gone,
-            ..
-        } = &mut slot.role
-        else {
-            return;
-        };
-        if std::mem::replace(gone, true) {
-            return;
-        }
-        if *dialed || *opened {
-            *opened = false;
-            self.counts.ended += 1;
-            self.events.push(Event::Ended { link, ended });
-        }
+    /// The link ended: its `Ended` is given once, to a dialer always, to an acceptor once it was
+    /// opened (`peer.rs`).
+    fn gone(&mut self, now: Instant, link: Link, slot: &mut Slot, ended: Ended) {
+        self.live(now, link, slot, peer::Event::Ended(ended), None);
     }
 
     fn release(&mut self, at: u32, slot: &Slot) {

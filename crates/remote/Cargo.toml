@@ -17,6 +17,7 @@ counters = ["storage/counters"]
 
 [dependencies]
 base64 = { workspace = true }
+endpoint = { workspace = true }
 rustc-hash = { workspace = true }
 seal = { workspace = true }
 sequence = { workspace = true }

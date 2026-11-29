@@ -285,7 +285,7 @@ fn peered(dir: &Path, k: u64) -> Result<[i64; 5], String> {
     let mut links =
         remote::link::Links::open(&store, 0, seed, true).map_err(|error| error.to_string())?;
     links
-        .opened(&store, 9, [9; 32], true)
+        .opened(&store, 9, [9; 32])
         .map_err(|error| error.to_string())?;
     links.effects().for_each(drop);
     let verdict = Message::Verdict(Verdict {

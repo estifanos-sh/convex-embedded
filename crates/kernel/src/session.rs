@@ -7,20 +7,30 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use binding::CoreEffect;
+use endpoint::Ended;
+use endpoint::peer::{self, Admit, Event, Side, State};
 use remote::link::wire::{Records, Tip};
-use remote::link::{Effect, Links, Refusal};
+use remote::link::{Effect, Links};
 use remote::{CarriedAnswer, Carry};
 use storage::{EmbeddedStore, Member, StorageError};
 
 use crate::outbox::Outbox;
 
+/// A link the endpoint dialed or opened: its peer's key, whether this end dialed it, and where its
+/// life stands (`endpoint::peer`).
+struct Life {
+    peer: [u8; 32],
+    dialed: bool,
+    state: State,
+}
+
 pub(crate) struct Session {
     links: Links,
     key: [u8; 32],
     me: u32,
-    /// Each link the endpoint holds open, its peer's key and whether this end dialed it.
-    linked: BTreeMap<u32, ([u8; 32], bool)>,
-    /// The peers of `linked`, so a dial asks whether one is linked at its key's cost.
+    /// Each link the endpoint dialed or opened, until it ends.
+    lives: BTreeMap<u32, Life>,
+    /// The peers of the counted links, so a dial asks whether one is linked at its key's cost.
     peers: BTreeSet<[u8; 32]>,
     /// The keys a dial is in flight for.
     dialing: BTreeSet<[u8; 32]>,
@@ -68,7 +78,7 @@ impl Session {
             links,
             key,
             me,
-            linked: BTreeMap::new(),
+            lives: BTreeMap::new(),
             peers: BTreeSet::new(),
             dialing: BTreeSet::new(),
             held: BTreeSet::new(),
@@ -92,19 +102,98 @@ impl Session {
         (self.key, self.me)
     }
 
-    /// The endpoint's links close.
-    pub(crate) fn close(self, outbox: &mut Outbox) {
-        for link in self.linked.keys() {
-            outbox.effect(&CoreEffect::Unlink {
-                link: *link,
-                refusal: None,
-            });
+    /// The session closes, and the endpoint's links with it.
+    pub(crate) fn close(mut self, outbox: &mut Outbox) {
+        let links: Vec<u32> = self.lives.keys().copied().collect();
+        for link in links {
+            self.lived(link, Event::Shut, outbox);
         }
     }
 
     /// The member links whose handshake completed.
     pub(crate) fn links(&self) -> u32 {
-        u32::try_from(self.linked.len()).unwrap_or(u32::MAX)
+        let counted = self.lives.values().filter(|life| life.state.counted());
+        u32::try_from(counted.count()).unwrap_or(u32::MAX)
+    }
+
+    /// Steps `link`'s life and performs the session's effects: the link closed or refused, counted
+    /// or not, its refusal reported; answers its peer and the step's effects, whose link machine
+    /// effects the caller performs where the machine has not.
+    fn lived(
+        &mut self,
+        link: u32,
+        event: Event,
+        outbox: &mut Outbox,
+    ) -> Option<([u8; 32], peer::Effects)> {
+        let life = self.lives.get_mut(&link)?;
+        let (state, effects) = life.state.step(event);
+        life.state = state;
+        let peer = life.peer;
+        if matches!(state, State::Ended | State::Dropped) {
+            self.lives.remove(&link);
+        }
+        for effect in effects.iter() {
+            match effect {
+                peer::Effect::Refuse(refusal) => outbox.effect(&CoreEffect::Unlink {
+                    link,
+                    refusal: Some(refusal.name().to_owned()),
+                }),
+                peer::Effect::Close => outbox.effect(&CoreEffect::Unlink {
+                    link,
+                    refusal: None,
+                }),
+                peer::Effect::Count => {
+                    self.peers.insert(peer);
+                    self.refused = None;
+                }
+                peer::Effect::Uncount => {
+                    self.peers.remove(&peer);
+                }
+                peer::Effect::Report(refusal) => self.refused = Some(refusal.name()),
+                peer::Effect::Hello
+                | peer::Effect::Replay
+                | peer::Effect::Part
+                | peer::Effect::Lose
+                | peer::Effect::Rewind
+                | peer::Effect::Open
+                | peer::Effect::Ended(_) => {}
+            }
+        }
+        Some((peer, effects))
+    }
+
+    /// Steps `link`'s life, performing the session's effects and the link machine's: it takes
+    /// a member's link, and lets go of one that ended or yields.
+    fn live(
+        &mut self,
+        store: &EmbeddedStore,
+        link: u32,
+        event: Event,
+        outbox: &mut Outbox,
+    ) -> Result<(), StorageError> {
+        let Some((peer, effects)) = self.lived(link, event, outbox) else {
+            return Ok(());
+        };
+        for effect in effects.iter() {
+            match effect {
+                peer::Effect::Hello => {
+                    self.tell(outbox)?;
+                    self.links.opened(store, link, peer)?;
+                }
+                peer::Effect::Part => self.links.ended(store, link)?,
+                peer::Effect::Refuse(_)
+                | peer::Effect::Close
+                | peer::Effect::Count
+                | peer::Effect::Uncount
+                | peer::Effect::Report(_)
+                | peer::Effect::Replay
+                | peer::Effect::Lose
+                | peer::Effect::Rewind
+                | peer::Effect::Open
+                | peer::Effect::Ended(_) => {}
+            }
+        }
+        Ok(())
     }
 
     /// The record counter no record of this member's at or past may be pushed: the record of the
@@ -192,8 +281,20 @@ impl Session {
 
     /// A dial of `key` ended: it made a link, whose handshake `linked` reports, or none.
     pub(crate) fn dialed(&mut self, key: &[u8; 32], link: Option<u32>) {
-        if link.is_none() {
-            self.dialing.remove(key);
+        match link {
+            Some(link) => {
+                self.lives.insert(
+                    link,
+                    Life {
+                        peer: *key,
+                        dialed: true,
+                        state: State::Handshake(Side::Dialed),
+                    },
+                );
+            }
+            None => {
+                self.dialing.remove(key);
+            }
         }
     }
 
@@ -217,31 +318,29 @@ impl Session {
                 peer > self.key
             }
         };
-        if let Some((&other, &(_, other_dialed))) =
-            self.linked.iter().find(|(_, (held, _))| *held == peer)
-        {
-            if greater(dialed) || !greater(other_dialed) {
-                outbox.effect(&CoreEffect::Unlink {
-                    link,
-                    refusal: None,
-                });
-                return Ok(());
+        let twin = self
+            .lives
+            .iter()
+            .find(|(_, life)| life.peer == peer && life.state.counted())
+            .map(|(other, life)| (*other, greater(dialed) || !greater(life.dialed)));
+        let side = if dialed { Side::Dialed } else { Side::Accepted };
+        self.lives.insert(
+            link,
+            Life {
+                peer,
+                dialed,
+                state: State::Opened(side),
+            },
+        );
+        let admit = match (twin, member, self.links.exiles(&peer)) {
+            (Some((_, true)), _, _) => Admit::Spare,
+            (Some((other, false)), ..) => {
+                self.live(store, other, Event::Supersede, outbox)?;
+                admitted(member, self.links.exiles(&peer))
             }
-            self.linked.remove(&other);
-            self.peers.remove(&peer);
-            outbox.effect(&CoreEffect::Unlink {
-                link: other,
-                refusal: None,
-            });
-            self.links.ended(store, other)?;
-        }
-        if member {
-            self.linked.insert(link, (peer, dialed));
-            self.peers.insert(peer);
-            self.refused = None;
-        }
-        self.tell(outbox)?;
-        self.links.opened(store, link, peer, member)?;
+            (None, member, exiled) => admitted(member, exiled),
+        };
+        self.live(store, link, Event::Admit(admit), outbox)?;
         self.drain(outbox);
         Ok(())
     }
@@ -277,13 +376,8 @@ impl Session {
         ended: &str,
         outbox: &mut Outbox,
     ) -> Result<(), StorageError> {
-        if let Some(reason) = refusal(ended) {
-            self.refused = Some(reason);
-        }
-        if let Some((peer, _)) = self.linked.remove(&link) {
-            self.peers.remove(&peer);
-            self.links.ended(store, link)?;
-        }
+        let ended = Ended::decode(ended).unwrap_or(Ended::Lost);
+        self.live(store, link, Event::Ended(ended), outbox)?;
         self.drain(outbox);
         Ok(())
     }
@@ -457,14 +551,9 @@ impl Session {
                 Effect::Send { link, bytes } => {
                     outbox.effect(&CoreEffect::Transmit { link, bytes });
                 }
-                Effect::Refuse { link, refusal } => outbox.effect(&CoreEffect::Unlink {
-                    link,
-                    refusal: Some(reason(refusal).to_owned()),
-                }),
-                Effect::Close { link } => outbox.effect(&CoreEffect::Unlink {
-                    link,
-                    refusal: None,
-                }),
+                Effect::Link { link, event } => {
+                    self.lived(link, event, outbox);
+                }
                 Effect::Push { author, counter } if author == self.me => {
                     self.held.remove(&counter);
                 }
@@ -493,16 +582,12 @@ impl Session {
     }
 }
 
-const fn reason(refusal: Refusal) -> &'static str {
-    match refusal {
-        Refusal::Identity => "identity",
-        Refusal::Limit => "limit",
+/// What the session makes of an opened link no other link to its member stands before
+/// (docs/spec/sync/peers.yaml, Members).
+const fn admitted(member: bool, exiled: bool) -> Admit {
+    match (member, exiled) {
+        (false, _) => Admit::Stranger,
+        (true, true) => Admit::Exiled,
+        (true, false) => Admit::Member,
     }
-}
-
-/// The `EMBEDDED_PEER_REFUSED` reason an endpoint's name for a link's end is, when it is one.
-fn refusal(ended: &str) -> Option<&'static str> {
-    ["contract", "schema", "identity", "limit"]
-        .into_iter()
-        .find(|reason| *reason == ended)
 }

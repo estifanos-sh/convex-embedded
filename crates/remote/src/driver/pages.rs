@@ -163,28 +163,30 @@ pub enum Effect {
     Refusing,
 }
 
-/// A step's effects: at most five, in order.
+/// The most effects a step gives.
+const CAP: usize = 5;
+
+/// A step's effects, in order: each step's are an array whose length is checked against the cap
+/// as it compiles, so none is dropped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct Effects {
-    effects: [Option<Effect>; 5],
-    len: usize,
-}
+pub struct Effects([Option<Effect>; CAP]);
 
 impl Effects {
-    fn of(effects: &[Effect]) -> Self {
-        Self::default().and(effects)
+    fn of<const N: usize>(effects: [Effect; N]) -> Self {
+        Self::joined(effects, [])
     }
 
-    fn and(mut self, effects: &[Effect]) -> Self {
-        for (slot, effect) in self.effects.iter_mut().skip(self.len).zip(effects) {
-            *slot = Some(*effect);
-            self.len += 1;
+    fn joined<const N: usize, const M: usize>(first: [Effect; N], rest: [Effect; M]) -> Self {
+        const { assert!(N + M <= CAP, "a step's effects fit its array") };
+        let mut out = [None; CAP];
+        for (slot, effect) in out.iter_mut().zip(first.into_iter().chain(rest)) {
+            *slot = Some(effect);
         }
-        self
+        Self(out)
     }
 
     pub fn iter(&self) -> impl Iterator<Item = Effect> + '_ {
-        self.effects.iter().flatten().copied()
+        self.0.iter().flatten().copied()
     }
 }
 
@@ -216,18 +218,17 @@ impl State {
     #[must_use]
     pub fn step(self, event: Event) -> (Self, Effects) {
         match (self, event) {
-            (Self::Watched, Event::Read(read)) => (
-                Self::Answered,
-                Effects::of(&[Effect::Answer(read.answer())]),
-            ),
+            (Self::Watched, Event::Read(read)) => {
+                (Self::Answered, Effects::of([Effect::Answer(read.answer())]))
+            }
             (Self::Answered, Event::See(seen)) => seen_as(seen),
             (Self::Fetched(rel), Event::Take(answer, names)) => taken(rel, answer, names),
             (Self::Fetched(Rel::Drifts), Event::Desync) => {
-                (Self::Rewatch, Effects::of(&[Effect::Rewatch]))
+                (Self::Rewatch, Effects::of([Effect::Rewatch]))
             }
             (Self::Fetched(Rel::Names), Event::Desync) => (
                 Self::Desynced,
-                Effects::of(&[
+                Effects::of([
                     Effect::Unfollow,
                     Effect::Took,
                     Effect::Lapse,
@@ -236,21 +237,21 @@ impl State {
             ),
             (Self::Fenced, Event::Reach) => (Self::Answered, Effects::default()),
             (Self::Rewatch | Self::Reopened, Event::Watch) => {
-                (Self::Watched, Effects::of(&[Effect::Watch]))
+                (Self::Watched, Effects::of([Effect::Watch]))
             }
             (Self::Reopened, Event::Lands) | (Self::Rerun, Event::Ran) => {
-                (Self::Staged, Effects::of(&[Effect::Stage]))
+                (Self::Staged, Effects::of([Effect::Stage]))
             }
-            (Self::Staged, Event::Land) => (Self::Watched, Effects::of(&[Effect::Stood])),
+            (Self::Staged, Event::Land) => (Self::Watched, Effects::of([Effect::Stood])),
             (Self::Staged, Event::Untake) => (
                 Self::Rerun,
-                Effects::of(&[Effect::Rehold, Effect::Lapse, Effect::Rerun]),
+                Effects::of([Effect::Rehold, Effect::Lapse, Effect::Rerun]),
             ),
             (Self::Staged | Self::Desynced, Event::Discard) => {
-                (Self::Rerun, Effects::of(&[Effect::Discard]))
+                (Self::Rerun, Effects::of([Effect::Discard]))
             }
             (Self::Staged | Self::Desynced, Event::Refuse) => {
-                (Self::Watched, Effects::of(&[Effect::Refusing]))
+                (Self::Watched, Effects::of([Effect::Refusing]))
             }
             (
                 Self::Watched
@@ -282,10 +283,10 @@ impl State {
 /// docs/spec/sync/pages.yaml, Watch, Applied
 fn seen_as(seen: Seen) -> (State, Effects) {
     match seen {
-        Seen::Off | Seen::Drifted => (State::Rewatch, Effects::of(&[Effect::Rewatch])),
+        Seen::Off | Seen::Drifted => (State::Rewatch, Effects::of([Effect::Rewatch])),
         Seen::Taken => (State::Watched, Effects::default()),
-        Seen::Fenced => (State::Fenced, Effects::of(&[Effect::Fence])),
-        Seen::Opened => (State::Reopened, Effects::of(&[Effect::Reopen])),
+        Seen::Fenced => (State::Fenced, Effects::of([Effect::Fence])),
+        Seen::Opened => (State::Reopened, Effects::of([Effect::Reopen])),
         Seen::Drifts => (State::Fetched(Rel::Drifts), Effects::default()),
         Seen::Names => (State::Fetched(Rel::Names), Effects::default()),
     }
@@ -296,37 +297,37 @@ fn seen_as(seen: Seen) -> (State, Effects) {
 /// naming other rows only when it carries the rows (a bare `holds` waits for the read subscribed
 /// again); a refused page's answer naming its refused rows stands, any other reads it again.
 fn taken(rel: Rel, answer: Answer, names: Names) -> (State, Effects) {
-    let held = |first: &[Effect]| {
-        let rest: &[Effect] = match rel {
-            Rel::Drifts => &[Effect::Drift, Effect::Settle],
-            Rel::Names => &[Effect::Settle],
+    fn held<const N: usize>(rel: Rel, first: [Effect; N]) -> (State, Effects) {
+        let effects = match rel {
+            Rel::Drifts => Effects::joined(first, [Effect::Drift, Effect::Settle]),
+            Rel::Names => Effects::joined(first, [Effect::Settle]),
         };
-        (State::Watched, Effects::of(first).and(rest))
-    };
+        (State::Watched, effects)
+    }
     match (rel, answer, names) {
         (_, Answer::Split, _) => (
             State::Rerun,
-            Effects::of(&[Effect::Unfollow, Effect::Took, Effect::Lapse, Effect::Rerun]),
+            Effects::of([Effect::Unfollow, Effect::Took, Effect::Lapse, Effect::Rerun]),
         ),
-        (Rel::Drifts, Answer::Holds, _) => (State::Rewatch, Effects::of(&[Effect::Rewatch])),
+        (Rel::Drifts, Answer::Holds, _) => (State::Rewatch, Effects::of([Effect::Rewatch])),
         (Rel::Names, Answer::Holds, _) => (
             State::Watched,
-            Effects::of(&[Effect::Unrefuse, Effect::Held, Effect::Settle]),
+            Effects::of([Effect::Unrefuse, Effect::Held, Effect::Settle]),
         ),
         (_, Answer::Refused, Names::Held) => {
-            held(&[Effect::Unrefuse, Effect::Report, Effect::Held])
+            held(rel, [Effect::Unrefuse, Effect::Report, Effect::Held])
         }
         (_, Answer::Refused, Names::Refused | Names::Refusing | Names::Other) => (
             State::Staged,
-            Effects::of(&[Effect::Unrefuse, Effect::Take(Kept::Asked)]),
+            Effects::of([Effect::Unrefuse, Effect::Take(Kept::Asked)]),
         ),
         (_, Answer::Rows(_), Names::Refused) => (
             State::Watched,
-            Effects::of(&[Effect::Took, Effect::Stands, Effect::Settle]),
+            Effects::of([Effect::Took, Effect::Stands, Effect::Settle]),
         ),
         (_, Answer::Rows(_), Names::Refusing) => (
             State::Rerun,
-            Effects::of(&[
+            Effects::of([
                 Effect::Unrefuse,
                 Effect::Unfollow,
                 Effect::Lapse,
@@ -334,9 +335,9 @@ fn taken(rel: Rel, answer: Answer, names: Names) -> (State, Effects) {
                 Effect::Settle,
             ]),
         ),
-        (_, Answer::Rows(_), Names::Held) => held(&[Effect::Held]),
+        (_, Answer::Rows(_), Names::Held) => held(rel, [Effect::Held]),
         (_, Answer::Rows(part), Names::Other) => {
-            (State::Staged, Effects::of(&[Effect::Take(part.kept())]))
+            (State::Staged, Effects::of([Effect::Take(part.kept())]))
         }
     }
 }

@@ -1068,9 +1068,9 @@ fn p12(dir: &Path) -> Result<bool, Failed> {
     author.settled(&world.author.store, frame_s.counter, true, Vec::new())?;
     author.effects().for_each(drop);
     let before = world.others[0].store.fields().asking(8)?.len();
-    author.opened(&world.author.store, 7, b, true)?;
+    author.opened(&world.author.store, 7, b)?;
     let mut member = links(&world.others[0].store, 2, &[1, 2])?;
-    member.opened(&world.others[0].store, 7, a, true)?;
+    member.opened(&world.others[0].store, 7, a)?;
     let hello = sent(&mut member, 7);
     author.received(&world.author.store, 7, &hello)?;
     let replayed = sent(&mut author, 7);

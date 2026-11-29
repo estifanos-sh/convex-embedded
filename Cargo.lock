@@ -335,10 +335,12 @@ name = "bench-peer"
 version = "0.0.0"
 dependencies = [
  "bench-trace",
+ "endpoint",
  "iroh",
  "iroh-relay",
  "kernel",
  "rustls",
+ "serde_json",
  "storage",
  "tokio",
  "value",
@@ -2129,6 +2131,7 @@ version = "0.0.0"
 dependencies = [
  "base64 0.23.1",
  "binding",
+ "endpoint",
  "pack",
  "remote",
  "runtime",
@@ -3351,6 +3354,7 @@ name = "remote"
 version = "0.0.0"
 dependencies = [
  "base64 0.23.1",
+ "endpoint",
  "rustc-hash",
  "seal",
  "sequence",

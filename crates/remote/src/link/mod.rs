@@ -29,6 +29,7 @@ pub mod wire;
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use endpoint::peer::{Event, Fault, Hello};
 use rustc_hash::FxHashMap;
 use storage::push::{Frame, Image, Push};
 use storage::{EmbeddedStore, Given, Prior, Signature, StorageError};
@@ -36,32 +37,13 @@ use storage::{EmbeddedStore, Given, Prior, Signature, StorageError};
 use self::tree::Key;
 use self::wire::{Entry, Message, Note, Records, Replica, Tip, Verdict};
 
-/// A refusal of a link, each its QUIC application close code (docs/spec/sync/peers.yaml, Gated):
-/// another contract and another schema the handshake refuses before the machine hears the link.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Refusal {
-    Identity,
-    Limit,
-}
-
-impl Refusal {
-    #[must_use]
-    pub const fn code(self) -> u32 {
-        match self {
-            Self::Identity => 3,
-            Self::Limit => 4,
-        }
-    }
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub enum Effect {
     /// Bytes for a link's stream, in order.
     Send { link: u32, bytes: Vec<u8> },
-    /// Close a link with the refusal's code.
-    Refuse { link: u32, refusal: Refusal },
-    /// Close a link whose stream does not decode (`EMBEDDED_INVARIANT`).
-    Close { link: u32 },
+    /// What the machine decided of a link's life (`endpoint::peer`): its far end's `hello` held,
+    /// or the link refused or closed, which the machine let go of as it decided (`Links::ended`).
+    Link { link: u32, event: Event },
     /// Push `author`'s record `counter` to the deployment now: this member's own from its outbox,
     /// another member's as carried.
     Push { author: u32, counter: u64 },
@@ -583,19 +565,14 @@ impl Links {
             .collect()
     }
 
-    /// docs/spec/sync/peers.yaml, Members: a link to `peer` opened and its key is proven;
-    /// `member` is whether the session's directory names it.
+    /// docs/spec/sync/peers.yaml, Members: a link to the member `peer` opened, its key proven, and
+    /// the session took it (`endpoint::peer`, `Admit::Member`).
     pub fn opened(
         &mut self,
         store: &EmbeddedStore,
         link: u32,
         peer: Key,
-        member: bool,
     ) -> Result<(), StorageError> {
-        if !member || self.removed.contains(&peer) {
-            self.refuse(link, Refusal::Identity);
-            return Ok(());
-        }
         self.ends.insert(
             link,
             Link {
@@ -656,11 +633,6 @@ impl Links {
             .filter(|(_, open)| open.peer == key)
             .map(|(link, _)| *link)
             .collect();
-        for link in links {
-            self.refuse(link, Refusal::Identity);
-            self.upstreams.retain(|_, up| up.link() != link);
-            self.note(store, key, false)?;
-        }
         self.notes
             .retain(|(from, to), _| *from != key && *to != key);
         let gone: BTreeSet<u32> = self
@@ -679,6 +651,9 @@ impl Links {
         self.records.retain(|(author, _), _| !gone.contains(author));
         self.pushing.retain(|(author, _)| !gone.contains(author));
         self.released.retain(|author, _| !gone.contains(author));
+        for link in links {
+            self.part(store, link, Event::Removed)?;
+        }
         let mut leaves: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
         for author in &gone {
             if let Some(Up::Taking(link)) = self.upstreams.get(author).copied() {
@@ -982,14 +957,14 @@ impl Links {
         let buffer = std::mem::take(&mut open.buffer);
         let mut at = 0;
         let mut messages = Vec::new();
-        let mut ended = None;
+        let mut fault = None;
         while at < buffer.len() {
             let mut reader = value::Reader::new(buffer.get(at..).unwrap_or_default());
             let Ok(length) = reader.count() else {
                 break;
             };
             if length > BOUND {
-                ended = Some(Some(Refusal::Limit));
+                fault = Some(Fault::Oversize);
                 break;
             }
             let start = at + reader.at();
@@ -997,7 +972,7 @@ impl Links {
                 break;
             };
             let Ok(message) = Message::decode(body) else {
-                ended = Some(None);
+                fault = Some(Fault::Garbled);
                 break;
             };
             messages.push(message);
@@ -1016,7 +991,7 @@ impl Links {
                     signature, frame, ..
                 } if !self.signed(&frame, &signature) => {
                     self.counts.forged += 1;
-                    ended = Some(Some(Refusal::Identity));
+                    fault = Some(Fault::Forged);
                     break;
                 }
                 Message::Frame {
@@ -1052,19 +1027,17 @@ impl Links {
                         self.release(store)?;
                     }
                     self.message(store, link, other)?;
+                    if !self.ends.contains_key(&link) {
+                        break;
+                    }
                 }
             }
         }
         if arrived {
             self.release(store)?;
         }
-        match ended {
-            Some(Some(refusal)) => self.refuse(link, refusal),
-            Some(None) => {
-                self.ends.remove(&link);
-                self.effects.push(Effect::Close { link });
-            }
-            None => {}
+        if let Some(fault) = fault {
+            self.part(store, link, Event::Fault(fault))?;
         }
         self.flush_all(store)
     }
@@ -1186,6 +1159,10 @@ impl Links {
             return Ok(());
         };
         open.hello = true;
+        self.effects.push(Effect::Link {
+            link,
+            event: Event::Hello(Hello::Held),
+        });
         let mut replay: Vec<Vec<u8>> = self
             .verdicts
             .values()
@@ -1225,7 +1202,7 @@ impl Links {
             if let Some(mine) = store.session().chain(entry.author, entry.counter)?
                 && mine != theirs
             {
-                self.refuse(link, Refusal::Identity);
+                self.part(store, link, Event::Hello(Hello::Forked))?;
                 return Ok(false);
             }
         }
@@ -2037,10 +2014,19 @@ impl Links {
         self.send(link, bytes);
     }
 
-    fn refuse(&mut self, link: u32, refusal: Refusal) {
+    /// The machine refuses or closes `link` for `event` and lets go of it, as an end would
+    /// (docs/spec/sync/peers.yaml, Link: its waiting frames keep waiting; Carried: the records
+    /// handed over it come back), so it takes nothing more of the link.
+    fn part(&mut self, store: &EmbeddedStore, link: u32, event: Event) -> Result<(), StorageError> {
         self.counts.refused += 1;
-        self.ends.remove(&link);
-        self.effects.push(Effect::Refuse { link, refusal });
+        self.effects.push(Effect::Link { link, event });
+        self.ended(store, link)
+    }
+
+    /// Whether the account log removed the device `key` (docs/spec/sync/peers.yaml, Members).
+    #[must_use]
+    pub fn exiles(&self, key: &Key) -> bool {
+        self.removed.contains(key)
     }
 
     fn opened_links(&self) -> Vec<u32> {
