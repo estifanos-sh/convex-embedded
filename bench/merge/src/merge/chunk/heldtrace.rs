@@ -68,6 +68,40 @@ const PLACED: [(&str, &str); 4] = [
     ("named", "placedNamed"),
 ];
 
+/// The phases whose own bytes are the record as its frame spells it, decoded.
+const FRAME_ROWS: [&str; 5] = [
+    "rows: edits",
+    "rows: address",
+    "rows: names",
+    "rows: ops",
+    "place: frame rows",
+];
+
+/// The phases whose own bytes are a page's growth, a split and a node's copy; a page copy is
+/// counted by its entries, not its bytes.
+const PAGE_BYTES: [&str; 3] = ["pages: grow", "pages: split", "pages: node copy"];
+
+/// What a placement's `cost` carries for `arch/held-floor.md`'s floor: the frame rows' bytes, the
+/// reads the record filed, the pages it copied, and the bytes of growth, splits and node copies.
+const FLOOR: [&str; 4] = ["floorRows", "floorReads", "floorCopies", "floorPages"];
+
+/// The four counts of [`FLOOR`] out of one placement's phases.
+fn floored(phased: &[(&'static str, [u64; 3])]) -> [u64; 4] {
+    let sum = |labels: &[&str], at: usize| -> u64 {
+        phased
+            .iter()
+            .filter(|(label, _)| labels.contains(label))
+            .map(|(_, counts)| counts[at])
+            .sum()
+    };
+    [
+        sum(&FRAME_ROWS, 2),
+        sum(&["note: held"], 0),
+        sum(&["pages: copy"], 0),
+        sum(&PAGE_BYTES, 2),
+    ]
+}
+
 /// One field's session: its kind, whether its items move, each member and its writer, the
 /// deployment, every author's frames and the members the deployment has indexed.
 struct Session {
@@ -655,7 +689,9 @@ fn take(
             bench_trace::phases::clear();
             let (usage, delivered) = bench_trace::HEAP.measure(|| session.deliver(me, author));
             delivered?;
-            for (label, counts) in bench_trace::phases::peek() {
+            let phased = bench_trace::phases::peek();
+            let floor = floored(&phased);
+            for (label, counts) in phased {
                 match session.phases.iter_mut().find(|(each, _)| *each == label) {
                     Some((_, held)) => (0..3).for_each(|at| held[at] += counts[at]),
                     None => session.phases.push((label, counts)),
@@ -668,6 +704,9 @@ fn take(
             cost.insert("placedBytes".to_owned(), json!(usage.allocated));
             cost.insert("placedBlocks".to_owned(), json!(usage.blocks));
             cost.insert("placedLive".to_owned(), json!(usage.live));
+            for (name, counted) in FLOOR.iter().zip(floor) {
+                cost.insert((*name).to_owned(), json!(counted));
+            }
             for ((name, after), before) in FOLDS.iter().zip(session.folds()?).zip(before) {
                 if let Some((_, placed)) = PLACED.iter().find(|(each, _)| each == name) {
                     cost.insert((*placed).to_owned(), json!(after - before));
@@ -732,10 +771,8 @@ pub(super) fn run(path: &str, plain: bool) -> Out<()> {
     let text = std::fs::read_to_string(path).map_err(|error| format!("{path}: {error}"))?;
     let trace: Json = serde_json::from_str(&text).map_err(|error| format!("{path}: {error}"))?;
     let members = count(&trace["members"], "members")?;
-    if std::env::var_os("HELD_PHASES").is_some() {
-        bench_trace::phased();
-        sequence::PHASES.get_or_init(|| (bench_trace::phases::enter, bench_trace::phases::leave));
-    }
+    bench_trace::phased();
+    sequence::PHASES.get_or_init(|| (bench_trace::phases::enter, bench_trace::phases::leave));
     let mut sessions = Vec::new();
     for name in trace["fields"].as_array().ok_or("fields")? {
         sessions.push(Session::open(name.as_str().ok_or("a field")?, members)?);
@@ -770,9 +807,10 @@ pub(super) fn run(path: &str, plain: bool) -> Out<()> {
         };
         println!("{line}");
     }
+    let report = std::env::var_os("HELD_PHASES").is_some();
     for session in &sessions {
         let [placements, bytes] = session.placed;
-        if session.phases.is_empty() || placements == 0 {
+        if !report || session.phases.is_empty() || placements == 0 {
             continue;
         }
         let each = |n: u64| {

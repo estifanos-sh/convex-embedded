@@ -1062,16 +1062,32 @@ const heldCosts = [
  * with them until they split ({@link Paged}). */
 const chunkBytes = 4096;
 
-/** The held costs bounded at n and at 10n alike, per record: what a placement may allocate, 1.6x
- * its floor (`arch/research-1126/floors.md`, H1 and H2: about 700 bytes in about 10 blocks), the
+/** What a placement provably allocates, `arch/held-floor.md`: its frame rows as counted, `readBytes`
+ * for each document it read (an entry of the readers set, a key in the record's own list, and a
+ * B-tree's growth over a split cycle), and each page it was the first to write since a landing
+ * copied at `pageBytes` (a half-full page of `Placed`, 7 x 64 B) with the bytes its pages then grew,
+ * split and copied nodes for, summed over the placements and divided by them. */
+const readBytes = 80;
+const pageBytes = 448;
+const floorBound = 1.6;
+const placedFloor = (cost: Cost): number =>
+  ((cost.floorRows ?? 0) +
+    readBytes * (cost.floorReads ?? 0) +
+    pageBytes * (cost.floorCopies ?? 0) +
+    (cost.floorPages ?? 0)) /
+  Math.max(1, cost.placements ?? 0);
+
+/** The held costs bounded at n and at 10n alike, per record: what a placement may allocate or hold
+ * live, {@link floorBound} times its own {@link placedFloor} (H2 and H9, "floor"), and its blocks
+ * (`arch/research-1126/floors.md`, H1: about 10), the
  * trace's placements running through the whole session; and what a landing walks and decodes,
  * which grows only as its chunks fill, bounded by what a full chunk holds (an item encodes to a
  * byte at least) and by two full chunks a landing (H5), while `walked/decoded KB` holds the walk
  * linear in the bytes decoded. */
 const heldCeilings = [
-  ["H2 bytes allocated/placement", "placedBytes", "placements", 1, 1120],
+  ["H2 bytes allocated/placement", "placedBytes", "placements", 1, "floor"],
   ["H1 blocks allocated/placement", "placedBlocks", "placements", 1, 16],
-  ["H9 heap live/placement", "placedLive", "placements", 1, 1120],
+  ["H9 heap live/placement", "placedLive", "placements", 1, "floor"],
   ["H6 named refolds/naming (floor 0)", "named", "namings", 1, 0],
   ["walked/chunk", "walked", "chunks", 2, chunkBytes],
   ["decoded bytes/landed", "decoded", "landings", 1, 2 * chunkBytes],
@@ -1113,13 +1129,22 @@ const costGates = (
     });
     const ceilings = heldCeilings.map(([name, counter, records, each, ceiling]) => {
       const [at, atM] = [per(a, counter, records, each), per(b, counter, records, each)];
-      const pass = at <= ceiling && atM <= ceiling;
+      const [bound, boundM] =
+        ceiling === "floor"
+          ? [floorBound * placedFloor(a), floorBound * placedFloor(b)]
+          : [ceiling, ceiling];
+      const [limit, limitM] = [Math.round(bound * 100) / 100, Math.round(boundM * 100) / 100];
+      const pass = at <= bound && atM <= boundM;
       if (!pass)
         red.push(
-          `held trace ${field} ${name}: ${atM} at ${10 * n}, ${at} at ${n}, over ${ceiling}`,
+          `held trace ${field} ${name}: ${atM} at ${10 * n} (bound ${limitM}), ${at} at ${n} (bound ${limit})`,
         );
       const unit = records === "placements" ? "per placement" : "per record";
-      return { ...gate, gate: name, unit, at, atM, bound: `<= ${ceiling}`, pass };
+      const text =
+        ceiling === "floor"
+          ? `<= ${floorBound} x floor: ${limit} at ${n}, ${limitM} at ${10 * n}`
+          : `<= ${ceiling}`;
+      return { ...gate, gate: name, unit, at, atM, bound: text, pass };
     });
     const local = (["placedBytes", "placedBlocks"] as const).map((counter, at) => {
       const own = ["localBytes", "localBlocks"][at] ?? "";
