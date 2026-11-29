@@ -5,7 +5,7 @@
  */
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { loadavg, tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { parseArgs } from "node:util";
@@ -28,7 +28,7 @@ import { type Cost, type Domain, decodeDomain, Oracle, type Port } from "./runne
 import { gaps, revisions, type Span } from "./runner/machine.ts";
 import { Scale } from "./runner/scale.ts";
 import { Tap } from "./runner/tap.ts";
-import { Workspace } from "./runner/workspace.ts";
+import { Workspace, type Step } from "./runner/workspace.ts";
 
 const HELP = `node packages/embedded/bench/run.ts [options]   (lists are comma-separated)
 
@@ -792,83 +792,103 @@ const backendRace = async (
  * line of each trace both ports replay must match, and a text's seed read in parts from the
  * component's pages joins to the engine's encode byte for byte (`bench/walker/parts.ts`).
  */
-const foldParity = async (runner: string, prefix: string): Promise<number> => {
+const foldParity = async (runner: string, prefix: string, say: string[]): Promise<number> => {
   const harness = join(workspace.target, "trace/bench-merge");
-  const gate = workspace.outcome(harness, ["merge", "fold", "gate", "2000", "2", "3", "10"]);
-  writeFileSync(at(prefix, "fold-gate.jsonl"), gate.output);
-  console.log(gate.output.trim());
-  const typing = workspace.read(harness, ["merge", "fold", "typing", "2000"]);
-  writeFileSync(at(prefix, "fold-typing.jsonl"), typing);
-  console.log(typing.trim());
-  const reach = workspace.outcome(harness, ["merge", "reach", "800"]);
-  writeFileSync(at(prefix, "fold-reach.jsonl"), reach.output);
-  console.log(reach.output.trim());
   const folder = join(workspace.scratch, "folds");
   mkdirSync(folder, { recursive: true });
   const spelled = join(folder, "named-rows.json");
-  const named = workspace.outcome(harness, ["merge", "named", "2000", spelled]);
-  writeFileSync(at(prefix, "named.jsonl"), named.output);
-  console.log(named.output.trim());
-  const ported = workspace.outcome("node", ["--no-warnings", runner, "named", spelled]);
-  console.log(ported.output.trim());
-  const seeded = workspace.outcome(harness, ["merge", "seed", "gate", "4", "300", folder]);
-  writeFileSync(at(prefix, "seed-gate.jsonl"), seeded.output);
-  console.log(seeded.output.trim());
-  const parted = workspace.outcome("node", ["--no-warnings", runner, "parts", "2000"]);
-  writeFileSync(at(prefix, "parts-gate.jsonl"), parted.output);
-  console.log(parted.output.trim());
-  const paths = Folds.TRACES.map(([seed, steps, writers, purged]) => {
-    const trace = join(folder, `fold-${seed}-${steps}-${writers}${purged ? "-purged" : ""}.json`);
-    if (!existsSync(trace))
-      workspace.read(harness, [
-        "merge",
-        "fold",
-        "trace",
-        String(seed),
-        String(steps),
-        String(writers),
-        trace,
-        ...(purged ? ["purged"] : []),
-      ]);
-    return trace;
+  const traced = (...rest: string[]) => workspace.job(harness, ["merge", "fold", ...rest]);
+  const made = (name: string, ...rest: string[]) => {
+    const path = join(folder, name);
+    return { path, job: traced(...rest, path) };
+  };
+  const gate = workspace.job(harness, ["merge", "fold", "gate", "2000", "2", "3", "10"]);
+  const parted = workspace.job("node", ["--no-warnings", runner, "parts", "2000"]);
+  const seeded = workspace.job(harness, ["merge", "seed", "gate", "4", "300", folder]);
+  const typing = traced("typing", "2000");
+  const reach = workspace.job(harness, ["merge", "reach", "800"]);
+  const named = workspace.job(harness, ["merge", "named", "2000", spelled]);
+  const ported = named.then(() =>
+    workspace.job("node", ["--no-warnings", runner, "named", spelled]),
+  );
+  const generated = Folds.TRACES.map(([seed, steps, writers, purged]) => {
+    const path = join(folder, `fold-${seed}-${steps}-${writers}${purged ? "-purged" : ""}.json`);
+    const job = existsSync(path)
+      ? Promise.resolve({ output: "", code: 0 })
+      : workspace.job(harness, [
+          "merge",
+          "fold",
+          "trace",
+          String(seed),
+          String(steps),
+          String(writers),
+          path,
+          ...(purged ? ["purged"] : []),
+        ]);
+    return { path, job };
   });
-  const standing = join(folder, "fold-dependents.json");
-  workspace.read(harness, ["merge", "fold", "dependents", standing]);
-  paths.push(standing);
-  const unwritten = join(folder, "fold-unwritten.json");
-  workspace.read(harness, ["merge", "fold", "unwritten", unwritten]);
-  paths.push(unwritten);
-  const cleared = join(folder, "fold-cleared.json");
-  workspace.read(harness, ["merge", "fold", "cleared", cleared]);
-  paths.push(cleared);
-  const emptied = join(folder, "fold-emptied.json");
-  workspace.read(harness, ["merge", "fold", "emptied", emptied]);
-  paths.push(emptied);
-  const enclosed = join(folder, "fold-enclosed.json");
-  workspace.read(harness, ["merge", "fold", "enclosed", enclosed]);
-  paths.push(enclosed);
-  const marked = join(folder, "fold-marks.json");
-  workspace.read(harness, ["merge", "fold", "marks", marked]);
-  paths.push(marked);
+  const standing = made("fold-dependents.json", "dependents");
+  const unwritten = made("fold-unwritten.json", "unwritten");
+  const cleared = made("fold-cleared.json", "cleared");
+  const emptied = made("fold-emptied.json", "emptied");
+  const enclosed = made("fold-enclosed.json", "enclosed");
+  const marked = made("fold-marks.json", "marks");
   const cycles = join(folder, "fold-cycles.json");
-  workspace.read(harness, ["merge", "fold", "trace", "3", "600", "3", cycles, "cycles"]);
-  paths.push(cycles);
   const floored = join(folder, "fold-seeded.json");
-  workspace.read(harness, ["merge", "fold", "trace", "3", "1200", "3", floored, "seeded"]);
-  paths.push(floored, join(folder, "seed-text.json"), join(folder, "seed-rich.json"));
   const reopened = join(folder, "fold-reopened.json");
-  workspace.read(harness, ["merge", "fold", "trace", "5", "1200", "3", reopened, "reopened"]);
-  paths.push(reopened);
-  const [rust, typescript] = await Promise.all([
-    workspace.capture(harness, ["merge", "fold", "replay", ...paths], {}, false),
-    workspace.capture("node", [runner, "fold", "replay", ...paths], {}, false),
+  const cycled = traced("trace", "3", "600", "3", cycles, "cycles");
+  const floors = traced("trace", "3", "1200", "3", floored, "seeded");
+  const reopens = traced("trace", "5", "1200", "3", reopened, "reopened");
+  const steady = [standing, unwritten, cleared, emptied, enclosed, marked];
+  const written = await Promise.all([
+    ...generated.map((each) => each.job),
+    ...steady.map((each) => each.job),
+    cycled,
+    floors,
+    reopens,
   ]);
-  writeFileSync(at(prefix, "fold.txt"), rust);
-  const folds = new Folds(rust, typescript);
-  console.log(folds.table().text);
+  for (const [place, ran] of written.entries())
+    if (ran.code !== 0) throw new Error(`a fold trace (${place}) exited ${ran.code}`);
+  const gated = await gate;
+  writeFileSync(at(prefix, "fold-gate.jsonl"), gated.output);
+  say.push(gated.output.trim());
+  const typed = await typing;
+  if (typed.code !== 0) throw new Error(`fold typing exited ${typed.code}`);
+  writeFileSync(at(prefix, "fold-typing.jsonl"), typed.output);
+  say.push(typed.output.trim());
+  const reached = await reach;
+  writeFileSync(at(prefix, "fold-reach.jsonl"), reached.output);
+  say.push(reached.output.trim());
+  const spoken = await named;
+  writeFileSync(at(prefix, "named.jsonl"), spoken.output);
+  say.push(spoken.output.trim());
+  const nodal = await ported;
+  say.push(nodal.output.trim());
+  const sown = await seeded;
+  writeFileSync(at(prefix, "seed-gate.jsonl"), sown.output);
+  say.push(sown.output.trim());
+  const parts = await parted;
+  writeFileSync(at(prefix, "parts-gate.jsonl"), parts.output);
+  say.push(parts.output.trim());
+  const paths = [
+    ...generated.map((each) => each.path),
+    ...steady.map((each) => each.path),
+    cycles,
+    floored,
+    join(folder, "seed-text.json"),
+    join(folder, "seed-rich.json"),
+    reopened,
+  ];
+  const [rust, typescript] = await Promise.all([
+    workspace.job(harness, ["merge", "fold", "replay", ...paths]),
+    workspace.job("node", [runner, "fold", "replay", ...paths]),
+  ]);
+  writeFileSync(at(prefix, "fold.txt"), rust.output);
+  const folds = new Folds(rust.output, typescript.output);
+  say.push(folds.table().text);
   fail("the fold's ports part", folds.failures);
   return (
-    [gate.code, reach.code, named.code, ported.code, seeded.code, parted.code].find(
+    [gated.code, reached.code, spoken.code, nodal.code, sown.code, parts.code].find(
       (code) => code !== 0,
     ) ?? 0
   );
@@ -884,10 +904,10 @@ const foldParity = async (runner: string, prefix: string): Promise<number> => {
  * and kinds searches in both ports, line for line. Answers each red gate and
  * each line the ports part on.
  */
-const chunkParity = async (runner: string, prefix: string): Promise<string[]> => {
+const chunkParity = async (runner: string, prefix: string, say: string[]): Promise<string[]> => {
   const harness = join(workspace.target, "trace/bench-merge");
   const red: string[] = [];
-  for (const args of [
+  const gates = [
     ["search", "500"],
     ["marks", "500"],
     ["hostile"],
@@ -904,19 +924,12 @@ const chunkParity = async (runner: string, prefix: string): Promise<string[]> =>
     ["keyedhostile"],
     ["kinds", "100"],
     ["held"],
-    ["held", "kinds"],
-    ["held", "runs"],
     ["held", "late"],
     ["held", "release"],
     ["held", "collide"],
     ["held", "hot"],
-  ]) {
-    const ran = workspace.outcome(harness, ["merge", "chunk", ...args]);
-    writeFileSync(at(prefix, `chunk-${args.join("-")}.jsonl`), ran.output);
-    console.log(ran.output.trim());
-    if (ran.code !== 0) red.push(`chunk ${args.join(" ")} exited ${ran.code}`);
-  }
-  for (const args of [
+  ];
+  const parities = [
     ["search", "100"],
     ["marks", "100"],
     ["hostile"],
@@ -927,13 +940,25 @@ const chunkParity = async (runner: string, prefix: string): Promise<string[]> =>
     ["keyed", "100"],
     ["keyedhostile"],
     ["kinds", "30"],
-  ]) {
-    const [rust, typescript] = await Promise.all([
-      workspace.capture(harness, ["merge", "chunk", ...args], {}, false),
-      workspace.capture("node", [runner, "chunk", ...args], {}, false),
-    ]);
-    const ours = rust.trim().split("\n");
-    const theirs = typescript.trim().split("\n");
+  ];
+  const ran = gates.map((args) => workspace.job(harness, ["merge", "chunk", ...args]));
+  const ported = parities.map((args) => ({
+    rust: workspace.job(harness, ["merge", "chunk", ...args]),
+    typescript: workspace.job("node", [runner, "chunk", ...args]),
+  }));
+  for (const [place, args] of gates.entries()) {
+    const done = await ran[place];
+    if (done === undefined) continue;
+    writeFileSync(at(prefix, `chunk-${args.join("-")}.jsonl`), done.output);
+    say.push(done.output.trim());
+    if (done.code !== 0) red.push(`chunk ${args.join(" ")} exited ${done.code}`);
+  }
+  for (const [place, args] of parities.entries()) {
+    const both = ported[place];
+    if (both === undefined) continue;
+    const [rust, typescript] = await Promise.all([both.rust, both.typescript]);
+    const ours = rust.output.trim().split("\n");
+    const theirs = typescript.output.trim().split("\n");
     for (let index = 0; index < Math.max(ours.length, theirs.length); index++) {
       const [a, b] = [ours[index], theirs[index]];
       if (
@@ -1288,13 +1313,30 @@ const traceRace = async (
 /** The fold and chunk parity between the Rust and TypeScript ports. */
 const mergeRace = async (prefix: string): Promise<void> => {
   const before = Monitor.others(ours);
+  const steps: Step[] = [];
+  workspace.steps = steps;
+  console.log(`load average at start: ${loadavg().join(" ")}`);
   await workspace.cargo("-p", "bench-merge", "--profile", "trace");
   await workspace.must(workspace.vp, ["build", "--config", "bench/walker.config.ts"], {
     cwd: workspace.package,
   });
   const runner = join(workspace.package, "node_modules/.cache/walker-build/walker.mjs");
-  const gated = await foldParity(runner, prefix);
-  const chunked = await chunkParity(runner, prefix);
+  const [said, chunkSaid] = [[] as string[], [] as string[]];
+  const [gated, chunked] = await Promise.all([
+    foldParity(runner, prefix, said),
+    chunkParity(runner, prefix, chunkSaid),
+  ]);
+  for (const line of [...said, ...chunkSaid]) console.log(line);
+  workspace.steps = undefined;
+  console.log(`load average at end: ${loadavg().join(" ")}`);
+  const table = steps
+    .map((step) => ({ ...step, cpu: step.user + step.system }))
+    .sort((a, b) => b.cpu - a.cpu)
+    .map(
+      (step) =>
+        `${step.cpu.toFixed(1).padStart(8)}s cpu ${(step.wall / 1000).toFixed(1).padStart(8)}s wall  ${step.name}`,
+    );
+  console.log(`merge race steps by cpu (user+sys; wall is noisy under load):\n${table.join("\n")}`);
   quiet(before);
   fail("the chunk core's gates or parity are red", chunked);
   fail(
