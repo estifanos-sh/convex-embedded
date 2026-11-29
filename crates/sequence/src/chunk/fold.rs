@@ -34,6 +34,7 @@ use super::rank::{PRINCIPAL, Rank};
 use super::router::Router;
 use super::text::{Chars, Seg, Span, Text, count};
 use super::tree;
+use super::values::{Counts, Valued, Values};
 use crate::schema::Kind;
 
 mod keyed;
@@ -148,14 +149,15 @@ fn nested(kind: &Kind, path: &mut Vec<String>, out: &mut Vec<Vec<String>>) {
 }
 
 /// A container as it stands: its router, its chunks in router order (a text's may be a run of
-/// them, the window a diff reads), a tree's index chunks, and a keyed container's entry chunks in
-/// directory order.
+/// them, the window a diff reads), a tree's index chunks, a keyed container's entry chunks in
+/// directory order, and a rich text's value chunks in id order, every one its chunks name.
 #[derive(Clone, Copy)]
 pub struct View<'a> {
     pub router: &'a Router,
     pub chunks: &'a [&'a Chunk],
     pub ids: &'a [&'a Ids],
     pub slots: &'a [&'a Slots],
+    pub values: &'a [&'a Values],
 }
 
 impl<'a> View<'a> {
@@ -167,6 +169,7 @@ impl<'a> View<'a> {
             chunks,
             ids: &[],
             slots: &[],
+            values: &[],
         }
     }
 }
@@ -194,6 +197,7 @@ pub struct Seen<'a> {
     pub chunks: Vec<&'a Chunk>,
     pub ids: Vec<&'a Ids>,
     pub slots: Vec<&'a Slots>,
+    pub values: Vec<&'a Values>,
 }
 
 impl Seen<'_> {
@@ -204,6 +208,7 @@ impl Seen<'_> {
             chunks: &self.chunks,
             ids: &self.ids,
             slots: &self.slots,
+            values: &self.values,
         }
     }
 }
@@ -259,6 +264,12 @@ pub trait Chunks {
     }
 
     fn slots(&mut self, number: Inc) -> Result<Slots, Error> {
+        let _ = number;
+        Err(unindexed())
+    }
+
+    /// A rich text's value chunk.
+    fn values(&mut self, number: Inc) -> Result<Values, Error> {
         let _ = number;
         Err(unindexed())
     }
@@ -426,6 +437,12 @@ pub struct Folded {
     /// A keyed container's directory after it, and the chunks it wrote.
     pub directory: Directory,
     pub slots: Vec<Slots>,
+    /// A rich text's value directory after it, its ids given, the value chunks its ops entered
+    /// values in, and the chunks naming each id it wrote less those it read, which
+    /// [`Valued::apply`] adds to the value chunks (docs/spec/fields/log.yaml, Valued).
+    pub valued: Valued,
+    pub values: Vec<Values>,
+    pub counts: Counts,
     /// The chars and items its ahead ops kept for an insert or a put not folded yet, and those
     /// its inserts and puts met (docs/spec/sync/peers.yaml, Ahead).
     pub kept: usize,
@@ -520,6 +537,13 @@ pub struct Fold<'a> {
     seen: FxHashMap<Inc, Chunk>,
     seen_ids: FxHashMap<Inc, Ids>,
     seen_slots: FxHashMap<Inc, Slots>,
+    /// A rich text's value directory, the value chunks its ops entered values in and those
+    /// [`Fold::view`] read, and the ids its chunks name counted as the fold reads and writes them,
+    /// with the ids its ops gave.
+    valued: Valued,
+    held_values: FxHashMap<Inc, Values>,
+    seen_values: FxHashMap<Inc, Values>,
+    counts: Counts,
     /// What the ops read since [`Fold::traced`] last took it, kept when the fold was made
     /// [`Fold::tracing`].
     trace: FxHashSet<Doc>,
@@ -582,6 +606,10 @@ impl<'a> Fold<'a> {
             seen: FxHashMap::default(),
             seen_ids: FxHashMap::default(),
             seen_slots: FxHashMap::default(),
+            valued: Valued::default(),
+            held_values: FxHashMap::default(),
+            seen_values: FxHashMap::default(),
+            counts: Counts::default(),
             trace: FxHashSet::default(),
             tracing: false,
             named: Names::default(),
@@ -678,6 +706,19 @@ impl<'a> Fold<'a> {
     pub fn indexed(mut self, index: Index) -> Self {
         self.index = index;
         self
+    }
+
+    /// The fold of a rich text, its values found through `valued`.
+    #[must_use]
+    pub fn valued(mut self, valued: Valued) -> Self {
+        self.valued = valued;
+        self
+    }
+
+    /// The value chunks a finish reads: those of each id whose entry it changes.
+    #[must_use]
+    pub fn reached(&self) -> Vec<Inc> {
+        self.valued.reached(&self.counts)
     }
 
     /// The fold that answers, after each record, the documents it read ([`Fold::traced`]).
@@ -1105,7 +1146,7 @@ fn slice(marks: &Marks, lo: usize, hi: usize) -> Marks {
                 start: start - lo,
                 len: end - start,
                 key: stretch.key.clone(),
-                value: stretch.value.clone(),
+                id: stretch.id,
             });
         }
     }
@@ -1177,7 +1218,10 @@ fn value_of(kind: &Kind, view: &View<'_>) -> Result<Value, Error> {
         Kind::Text => Ok(Value::String(joined(view).render())),
         Kind::Rich => {
             let mut out = Object::new();
-            let marks = marks::shown(view.chunks).iter().map(Shown::value).collect();
+            let marks = marks::shown(view.chunks, view.values)?
+                .iter()
+                .map(Shown::value)
+                .collect();
             out.insert("marks", Value::Array(marks));
             out.insert("text", Value::String(joined(view).render()));
             Ok(Value::Object(out))
@@ -1295,7 +1339,7 @@ fn ops_of(
             let (mut ops, frame) = text_diff(&joined, text, author, counter, view.router)?;
             ops.extend(marks::diff(
                 &joined,
-                &marks::shown(view.chunks),
+                &marks::shown(view.chunks, view.values)?,
                 &frame,
                 &marks,
             ));

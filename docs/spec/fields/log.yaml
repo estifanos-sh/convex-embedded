@@ -322,7 +322,7 @@ Paged:
 
 Parted:
   rule: >-
-    Every document a chunked field writes, a chunk, an index or keyed chunk, and its control's state
+    Every document a chunked field writes, a chunk, an index, keyed or value chunk, and its control's state
     (the root's router, the directory beside it and its head chunk, and each nested container's
     router and directory, framed as one byte string; the head chunk inline only while the whole
     state fits one part, and otherwise a document of its own as every other chunk is, so a push
@@ -479,6 +479,28 @@ Moved:
     by them, a text nested in it descending the same entries. The earliest row present is the earliest
     a frontier lacks only because a log's rows are deleted together, never one by one (Collected).
   from: [Paged, Cursor, Reads, Collected, principles.Cost]
+
+Valued:
+  rule: >-
+    A rich text holds each mark's value once a field, not once a chunk: a mark op's value is given
+    an id as a fold folds it, past every id the field gave, and entered in the field's last value
+    chunk, and a chunk's mark section names the id and its mark key, never the value, so a chunk's
+    bytes are its chars' and keys' and its cut the bound's whatever its marks' values hold. A value
+    chunk holds its entries in id order, each its id, the number of stored chunks that name it and
+    the value; the control holds the value chunks beside the rich text's router, each by the least
+    id it may hold, the fold that last wrote it and the ids given, so a fold reads the value chunks
+    of the ids it touched and an answer carries those past the device's version. A container is
+    born with one empty value chunk. A finish adds to each entry its chunks naming the id that it
+    wrote less those it read; an entry left at none, a value no stored chunk names any more or one
+    an op gave that no chunk it wrote names, is dropped in that finish, costing the chunks that
+    stopped naming it, and a value chunk left empty leaves the directory and the store, but the
+    last. A value chunk past the chunk bound splits in halves by id, and a value past half a
+    document stands alone in its chunk, which Parted cuts. Held values cost the distinct values the
+    live marks name, at most the row's bytes, and a field costs its chars and the distinct values'
+    bytes. A device's view enters its own records' values past the head's in its copy of the last
+    value chunk and drops none, for only a fold into the head takes a value back; a jump that gives
+    the head new ids folds the view again from the head.
+  from: [Parted, principles.Cost, principles.OnePath, fields/conflicts.Marks]
 
 Containers:
   rule: >-

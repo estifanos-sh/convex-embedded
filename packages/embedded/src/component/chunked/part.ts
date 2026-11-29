@@ -26,6 +26,7 @@ import type { Rank } from "../../sequence/chunk/rank";
 import type { Router } from "../../sequence/chunk/router";
 import { type Front, type Slot, Slots } from "../../sequence/chunk/slots";
 import { Scalars, type Span } from "../../sequence/chunk/text";
+import type { Applied } from "../../sequence/chunk/valued";
 import { Values } from "../../sequence/values";
 import { BOUND, type Container } from "./container";
 
@@ -81,6 +82,7 @@ export class Part {
       container.index.clone(),
       container.directory.clone(),
       container.kind,
+      container.valued.clone(),
     );
   }
 
@@ -115,8 +117,21 @@ export class Part {
 
   /** Writes back what the fold touched, re-keying and splitting past {@link BOUND}, at
    * `version`. */
-  finish(next: Next, version: number): Folded {
+  finish(next: Next, version: number): { folded: Folded; applied: Applied } {
     const folded = this.#fold.finish(BOUND, next, version);
+    const reader = this.container.reader;
+    const applied = folded.counts.empty
+      ? { written: [], dropped: [] }
+      : folded.valued.apply(
+          folded.counts,
+          (number) =>
+            folded.values.find((values) => values.number === number) ??
+            reader.values?.(number) ??
+            unread(),
+          BOUND,
+          next,
+          version,
+        );
     this.container.wrote(
       folded.chunks,
       folded.ids,
@@ -125,9 +140,12 @@ export class Part {
       folded.index,
       folded.directory,
       folded.encoded,
+      applied.written,
+      folded.valued,
+      applied.dropped,
     );
     this.#fold = this.#open();
-    return folded;
+    return { folded, applied };
   }
 
   /** The container's value as `S` holds it before the fold's finish, from `old`, its value as the
@@ -219,7 +237,12 @@ export class Part {
       }
       for (const stretch of piece.chunk.marks.stretches)
         if (stretch.len > 0)
-          add(stretch.key, base + stretch.start, base + stretch.start + stretch.len, stretch.value);
+          add(
+            stretch.key,
+            base + stretch.start,
+            base + stretch.start + stretch.len,
+            this.#fold.named(stretch.id),
+          );
       base += piece.chunk.text.chars;
     }
     for (const mark of marks) {

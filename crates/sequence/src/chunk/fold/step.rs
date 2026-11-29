@@ -76,14 +76,17 @@ impl Fold<'_> {
                 if self.content != Content::Marks {
                     return Err(unmarked());
                 }
+                let id = match value {
+                    Some(value) => Some(self.give(value)?),
+                    None => None,
+                };
                 for span in spans {
                     pieces.clear();
                     self.current(span, names, pieces)?;
                     for piece in pieces.drain(..) {
                         self.held(&piece.run)?;
                         if let Some(chunk) = self.held.get_mut(&inc_of(&piece.run)?) {
-                            self.walked +=
-                                chunk.paint(&self.router, &piece, key, value.as_ref())?;
+                            self.walked += chunk.paint(&self.router, &piece, key, id)?;
                         }
                     }
                 }

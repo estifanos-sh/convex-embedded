@@ -37,6 +37,9 @@ pub enum Doc {
     /// The row's value while the deployment holds the field raw, at container 0 and number 0
     /// (docs/spec/fields/log.yaml, Raw).
     Raw = 7,
+    /// A rich text's value chunk at its number, and its value directory at number 0
+    /// (docs/spec/fields/log.yaml, Valued).
+    Values = 8,
 }
 
 impl Doc {
@@ -51,6 +54,7 @@ impl Doc {
             5 => Some(Self::Page),
             6 => Some(Self::Directory),
             7 => Some(Self::Raw),
+            8 => Some(Self::Values),
             _ => None,
         }
     }
@@ -419,7 +423,7 @@ impl Saved {
                     by_inc.insert(*number, chunk);
                 }
                 Doc::Map => maps.insert(unmapped(bytes)?),
-                Doc::Ids | Doc::Slots | Doc::Page | Doc::Directory => {
+                Doc::Ids | Doc::Slots | Doc::Page | Doc::Directory | Doc::Values => {
                     return Err(lost("text field's index"));
                 }
             }

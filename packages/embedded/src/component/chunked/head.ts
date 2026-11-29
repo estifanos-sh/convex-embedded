@@ -97,7 +97,7 @@ export class Head {
       if (!(await field.stand(kept, further))) throw new ConvexError({ embeddedUnread: true });
     } else {
       if ((await field.adopted(value)).length > 0) {
-        if (stored === undefined) field.finish(field.control.version.counter + 1);
+        if (stored === undefined) await field.finish(field.control.version.counter + 1);
         adopted = await field.render();
       }
       const held = reads.kept ? await reads.applied(asked.field, asked.writer) : null;

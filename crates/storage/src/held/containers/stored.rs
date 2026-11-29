@@ -6,14 +6,16 @@ use crate::held::flush::{
 };
 use crate::held::record::{Dot, Mutation};
 use crate::held::view::lost;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use sequence::chunk::codec::Chunk;
 use sequence::chunk::fold::{self, Content};
 use sequence::chunk::key::{Author, Inc, Who};
 use sequence::chunk::keyed::Slots;
+use sequence::chunk::values::{Valued, Values};
 use sequence::{Kind, Writer};
-use value::{Domain, Hasher, Hex, Refusal, Value};
+use value::{Domain, Hasher, Hex, Reader, Refusal, Value};
 
+use super::folds::Cut;
 use super::{Containers, Docs, Draft, Landed, Traces, ordinal};
 use sequence::chunk::fold::Doc as Read;
 
@@ -82,9 +84,14 @@ impl Containers {
         let mut landing = Landed::default();
         let mut over = vec![Docs::default(); self.head.len()];
         let cut = next.is_some();
-        if let Some(refused) =
-            self.fold_cut(&[], &[], &mut over, &[record], &mut Traces::default(), next)?
-        {
+        if let Some(refused) = self.fold_cut(
+            &[],
+            &[],
+            &mut over,
+            &[record],
+            &mut Traces::default(),
+            Cut::Head(next),
+        )? {
             return Err(refused);
         }
         for (at, folded) in over.into_iter().enumerate() {
@@ -124,6 +131,12 @@ impl Containers {
             head.router = folded.router;
             head.index = folded.index;
             head.directory = folded.directory;
+            if !folded.valued.shelves.is_empty() {
+                was.values = head.named(was.chunks.values());
+                was.valued = head.valued.clone();
+                self.revalue(at, folded.valued, folded.values)?;
+            }
+            let head = self.head.get_mut(at).ok_or_else(|| lost("container"))?;
             if cut {
                 let Docs { chunks, router, .. } = head;
                 chunks.retain(|inc, _| router.holds(*inc));
@@ -157,7 +170,7 @@ impl Containers {
             .collect();
         let cut = next.is_some();
         let mut traced = Traces::default();
-        let folded = self.fold_cut(&[], &[], &mut over, &[record], &mut traced, next);
+        let folded = self.fold_cut(&[], &[], &mut over, &[record], &mut traced, Cut::Head(next));
         let written = std::mem::take(&mut traced.written);
         for (at, folded) in over.into_iter().enumerate() {
             let head = self.head.get_mut(at).ok_or_else(|| lost("container"))?;
@@ -173,6 +186,10 @@ impl Containers {
             if !folded.directory.shelves().is_empty() {
                 head.directory = folded.directory;
             }
+            if !folded.valued.shelves.is_empty() {
+                self.revalue(at, folded.valued, folded.values)?;
+            }
+            let head = self.head.get_mut(at).ok_or_else(|| lost("container"))?;
             if cut {
                 let Docs { chunks, router, .. } = head;
                 chunks.retain(|inc, _| router.holds(*inc));
@@ -270,6 +287,11 @@ impl Containers {
                 0,
                 Some(shape(&docs.router, &docs.index)?),
             ));
+            if self.contents.get(at) == Some(&Content::Marks) {
+                flush
+                    .docs
+                    .push((ordinal(at)?, Doc::Values, 0, Some(docs.valued.encode())));
+            }
         }
         for at in std::mem::take(&mut self.unsaved_directories) {
             let docs = self.head.get(at).ok_or_else(|| lost("container"))?;
@@ -295,6 +317,7 @@ impl Containers {
                         .map_err(crate::fields::engine)?,
                 )],
                 Doc::Slots => vec![(doc, number, docs.slots.get(&number).map(Slots::encode))],
+                Doc::Values => vec![(doc, number, docs.values.get(&number).map(Values::encode))],
                 Doc::Map | Doc::Container | Doc::Page | Doc::Directory | Doc::Raw => {
                     vec![(doc, number, None)]
                 }
@@ -377,6 +400,15 @@ impl Containers {
                         .insert(*number, Slots::decode(bytes, *number).map_err(unread)?);
                 }
                 Doc::Map => docs.maps.insert(unmapped(bytes)?),
+                Doc::Values if *number == 0 => {
+                    let mut reader = Reader::new(bytes);
+                    docs.valued = Valued::read(&mut reader).map_err(unread)?;
+                    reader.finish().map_err(unread)?;
+                }
+                Doc::Values => {
+                    docs.values
+                        .insert(*number, Values::decode(bytes, *number).map_err(unread)?);
+                }
             }
         }
         for (_, bytes) in &stored.records {
@@ -401,6 +433,33 @@ impl Containers {
         field.unsaved_directories.clear();
         field.stale = true;
         Ok(field)
+    }
+
+    /// Container `at`'s head holding the value directory `valued` and the value chunks `values`
+    /// a fold into it wrote, each chunk it no longer shelves dropped, every one saved again.
+    fn revalue(
+        &mut self,
+        at: usize,
+        directory: Valued,
+        written: FxHashMap<Inc, Values>,
+    ) -> Result<(), StorageError> {
+        let head = self.head.get_mut(at).ok_or_else(|| lost("container"))?;
+        for (number, values) in written {
+            self.unsaved_docs.insert((at, Doc::Values, number));
+            head.values.insert(number, values);
+        }
+        let shelved: FxHashSet<Inc> = directory.shelves.iter().map(|shelf| shelf.number).collect();
+        let unsaved = &mut self.unsaved_docs;
+        head.values.retain(|number, _| {
+            let kept = shelved.contains(number);
+            if !kept {
+                unsaved.insert((at, Doc::Values, *number));
+            }
+            kept
+        });
+        head.valued = directory;
+        self.unsaved_shapes.insert(at);
+        Ok(())
     }
 
     pub(super) fn collect(&mut self) {

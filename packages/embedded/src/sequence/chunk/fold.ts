@@ -44,6 +44,9 @@ import type { Entry, Router } from "./router";
 import { Seats } from "./seats";
 import { Scalars, Seg, type Span, Text } from "./text";
 import { Tree } from "./tree";
+import { Counts } from "./counts";
+import { Valued } from "./valued";
+import type { Values as MarkValues } from "./values";
 import type {
   Cycle,
   Framed,
@@ -57,9 +60,9 @@ import type {
   Omitted,
   Opaque,
   Unwritten,
-  Values as Valued,
+  Values as Plain,
 } from "../../../../../docs/spec/fields/kinds.yaml";
-import type { Paged } from "../../../../../docs/spec/fields/log.yaml";
+import type { Paged, Valued as Held } from "../../../../../docs/spec/fields/log.yaml";
 import type { Ahead, Once } from "../../../../../docs/spec/sync/peers.yaml";
 import type { Depth } from "../../../../../docs/spec/runtime/limits/fields.yaml";
 
@@ -77,13 +80,14 @@ const unbuilt = (content: Content): never => {
 export type Address = readonly string[];
 
 /** A container as it stands: its router, its chunks in router order (a text's may be a run of
- * them, the window a diff reads), a tree's index chunks, and a keyed container's entry chunks in
- * directory order. */
+ * them, the window a diff reads), a tree's index chunks, a keyed container's entry chunks in
+ * directory order, and a rich text's value chunks in id order, every one its chunks name. */
 export interface View {
   readonly router: Router;
   readonly chunks: readonly Chunk[];
   readonly ids: readonly Ids[];
   readonly slots: readonly Slots[];
+  readonly values: readonly MarkValues[];
 }
 
 /** What a render and a diff read a field's containers through, each by its address. */
@@ -103,6 +107,8 @@ export interface Chunks {
   read(inc: Inc): Chunk;
   ids?(number: Inc): Ids;
   slots?(number: Inc): Slots;
+  /** A rich text's value chunk. */
+  values?(number: Inc): MarkValues;
 }
 
 const unindexed = (): never => {
@@ -167,6 +173,12 @@ export interface Folded {
   /** A keyed container's directory after it, and the chunks it wrote. */
   readonly directory: Directory;
   readonly slots: readonly Slots[];
+  /** A rich text's value directory after it, its ids given, the value chunks its ops entered
+   * values in, and the chunks naming each id it wrote less those it read, which
+   * {@link Valued.apply} adds to the value chunks ({@link Held}). */
+  readonly valued: Valued;
+  readonly values: readonly MarkValues[];
+  readonly counts: Counts;
   /** The bytes of each document it wrote that its bound check encoded, by number, which a store
    * writes as they are rather than encoding again. */
   readonly encoded: ReadonlyMap<Inc, Uint8Array>;
@@ -211,7 +223,7 @@ const slice = (marks: Marks, lo: number, hi: number): Marks => {
     const start = Math.max(stretch.start, lo);
     const end = Math.min(stretch.start + stretch.len, hi);
     if (start < end)
-      out.push({ start: start - lo, len: end - start, key: stretch.key, value: stretch.value });
+      out.push({ start: start - lo, len: end - start, key: stretch.key, id: stretch.id });
   }
   return new Marks(out);
 };
@@ -331,6 +343,12 @@ export class Fold {
   readonly #seen = new Map<Inc, Chunk>();
   readonly #seenIds = new Map<Inc, Ids>();
   readonly #seenSlots = new Map<Inc, Slots>();
+  /** The value chunks a rich text's ops entered values in and those {@link Fold.view} read, and
+   * the ids its chunks name counted as the fold reads and writes them, with the ids its ops
+   * gave. */
+  readonly #heldValues = new Map<Inc, MarkValues>();
+  readonly #seenValues = new Map<Inc, MarkValues>();
+  #named = new Counts();
   #kept = 0;
   #met = 0;
   /** The rank of the record folding, none for an unframed one, and the place of the op folding
@@ -343,7 +361,8 @@ export class Fold {
   #marked = false;
 
   /** `index`: a list's id index, through which its ops find their items. `directory` and `kind`: a
-   * keyed container's, through which its ops find their entries. */
+   * keyed container's, through which its ops find their entries. `valued`: a rich text's value
+   * directory, through which its values are found. */
   constructor(
     readonly content: Content,
     readonly router: Router,
@@ -352,6 +371,7 @@ export class Fold {
     readonly index: Index = new Index(),
     readonly directory: Directory = new Directory(),
     readonly kind: Kind = { kind: "cell" },
+    readonly valued: Valued = new Valued(),
   ) {
     this.#keyeds = new Keyeds(kind);
   }
@@ -384,6 +404,7 @@ export class Fold {
         held = this.reader.read(inc);
         this.#reads += 1;
       } else this.#seen.delete(inc);
+      if (this.content === "marks") this.#named.count(held, -1);
       this.#held.set(inc, held);
       this.#touched.push(inc);
     }
@@ -451,7 +472,63 @@ export class Fold {
       this.#seenSlots.set(shelf.number, read);
       return read;
     });
-    return { router: this.router, chunks, ids, slots };
+    const values = (this.content === "marks" ? this.valued.shelves : []).map((shelf) => {
+      const held = this.#heldValues.get(shelf.number) ?? this.#seenValues.get(shelf.number);
+      if (held !== undefined) return held;
+      const read = this.reader.values?.(shelf.number) ?? unindexed();
+      this.#reads += 1;
+      this.#seenValues.set(shelf.number, read);
+      return read;
+    });
+    return { router: this.router, chunks, ids, slots, values };
+  }
+
+  /** The value `id` names, its value chunk's ({@link Held}). */
+  named(id: number): Value {
+    const number = this.valued.find(id) ?? unindexed();
+    let values = this.#heldValues.get(number) ?? this.#seenValues.get(number);
+    if (values === undefined) {
+      values = this.reader.values?.(number) ?? unindexed();
+      this.#reads += 1;
+      this.#seenValues.set(number, values);
+    }
+    return Valued.lookup([values], id);
+  }
+
+  /** An id for `value`, a mark op's, entered in the last value chunk with no chunk naming it
+   * yet ({@link Held}). */
+  #give(value: Value): number {
+    const number = this.valued.shelves[this.valued.shelves.length - 1]?.number ?? unindexed();
+    let values = this.#heldValues.get(number);
+    if (values === undefined) {
+      values = this.#seenValues.get(number);
+      this.#seenValues.delete(number);
+      if (values === undefined) {
+        values = this.reader.values?.(number) ?? unindexed();
+        this.#reads += 1;
+      }
+      this.#heldValues.set(number, values);
+    }
+    const id = this.valued.give(values.last);
+    values.entries.push({ id, refs: 0, value });
+    this.#named.given.add(id);
+    this.#named.counts.set(id, this.#named.counts.get(id) ?? 0);
+    return id;
+  }
+
+  /** Chunk `inc` held as `S` left it, its ids counted as `stored`, its bytes as stored, names
+   * them. */
+  stand(inc: Inc, stored: Chunk): void {
+    const held = this.holds(inc);
+    const chunk = this.chunk(inc);
+    if (held || this.content !== "marks") return;
+    this.#named.count(chunk, 1);
+    this.#named.count(stored, -1);
+  }
+
+  /** The value chunks a finish reads: those of each id whose entry it changes. */
+  get reached(): Inc[] {
+    return this.valued.reached(this.#named);
   }
 
   /** A span of a record by a call whose table `names` gives each place its index, in the keys of
@@ -608,18 +685,15 @@ export class Fold {
           for (const piece of this.current(span, names))
             this.#walked += this.chunk(incOf(piece.run)).strike(this.router, piece);
         return;
-      case "mark":
+      case "mark": {
         if (this.content !== "marks")
           throw new EmbeddedInvariantError("sequence: a mark on a container that holds no marks");
+        const id = op.value === undefined ? undefined : this.#give(op.value);
         for (const span of op.spans)
           for (const piece of this.current(span, names))
-            this.#walked += this.chunk(incOf(piece.run)).paint(
-              this.router,
-              piece,
-              op.key,
-              op.value,
-            );
+            this.#walked += this.chunk(incOf(piece.run)).paint(this.router, piece, op.key, id);
         return;
+      }
       case "ahead": {
         if (op.op.kind !== "delete") return unkinded(this.content);
         for (const span of op.op.spans) {
@@ -1311,6 +1385,12 @@ export class Fold {
     );
     const [slots, restocked] = this.#restock(bound, next, version, encoded);
     const splits = shelvedSplits + restocked;
+    if (this.content === "marks") for (const chunk of chunks) this.#named.count(chunk, 1);
+    const counts = this.#named;
+    this.#named = new Counts();
+    const values = [...this.#heldValues.values()].sort((a, b) => a.number - b.number);
+    this.#heldValues.clear();
+    this.#seenValues.clear();
     return {
       router: this.router,
       chunks,
@@ -1329,6 +1409,9 @@ export class Fold {
       climbed: this.#climbed,
       directory: this.directory,
       slots,
+      valued: this.valued,
+      values,
+      counts,
       encoded,
       kept: this.#kept,
       met: this.#met,
@@ -1409,7 +1492,7 @@ export class Fold {
 
   /** The views of a field of one container, at its root. */
   static alone(this: void, router: Router, chunks: readonly Chunk[]): Views {
-    const view: View = { router, chunks, ids: [], slots: [] };
+    const view: View = { router, chunks, ids: [], slots: [], values: [] };
     return {
       view: (address) => {
         if (address.length > 0)
@@ -1541,7 +1624,7 @@ export class Fold {
       case "rich": {
         let text = "";
         for (const chunk of view.chunks) text += chunk.text.render();
-        const marks = Marks.shown(view.chunks).map(({ from, key, to, value }) => ({
+        const marks = Marks.shown(view.chunks, view.values).map(({ from, key, to, value }) => ({
           from,
           key,
           to,
@@ -1568,7 +1651,7 @@ export class Fold {
   }
 
   /** How a list's or tree's items of `item` are told apart: an object item by its `_id`, a plain
-   * value by value and occurrence ({@link Valued}). */
+   * value by value and occurrence ({@link Plain}). */
   static #identity(item: Kind): Identity {
     if (item.kind === "value") return "value";
     if (item.kind === "map" && item.fields.length === 0) return "id";
@@ -1634,7 +1717,7 @@ export class Fold {
         const [text, marks] = Marks.written(written);
         const joined = Fold.#joined(view);
         const [ops, frame] = Fold.#text(joined, text, author, tie, counter, view.router);
-        return [...ops, ...Marks.diff(joined, Marks.shown(view.chunks), frame, marks)];
+        return [...ops, ...Marks.diff(joined, Marks.shown(view.chunks, view.values), frame, marks)];
       }
       case "list": {
         const identity = Fold.#identity(kind.item);

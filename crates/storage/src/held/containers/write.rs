@@ -5,7 +5,8 @@ use crate::held::fine::Reading;
 use crate::held::flush::{Doc, relaid};
 use crate::held::record::Mutation;
 use crate::held::view::lost;
-use sequence::chunk::fold::Doc as Read;
+use rustc_hash::FxHashSet;
+use sequence::chunk::fold::{Content, Doc as Read};
 use sequence::chunk::key::Inc;
 use value::Value;
 
@@ -160,13 +161,37 @@ impl Containers {
                 }
                 docs.maps.insert(map);
             }
+            let content = *self.contents.get(at).ok_or_else(|| lost("container"))?;
+            if content == Content::Marks {
+                was.values = docs.named(was.chunks.values());
+                was.valued = docs.valued.clone();
+                self.stale |= head.valued.given != docs.valued.given;
+                for values in head.values {
+                    self.unsaved_docs.insert((at, Doc::Values, values.number));
+                    docs.values.insert(values.number, values);
+                }
+                let shelved: FxHashSet<Inc> = head
+                    .valued
+                    .shelves
+                    .iter()
+                    .map(|shelf| shelf.number)
+                    .collect();
+                let unsaved = &mut self.unsaved_docs;
+                docs.values.retain(|number, _| {
+                    let kept = shelved.contains(number);
+                    if !kept {
+                        unsaved.insert((at, Doc::Values, *number));
+                    }
+                    kept
+                });
+                docs.valued = head.valued;
+            }
             docs.router = head.router;
             docs.index = head.index;
             if relaid(&docs.directory, &head.directory) {
                 self.unsaved_directories.insert(at);
             }
             docs.directory = head.directory;
-            let content = *self.contents.get(at).ok_or_else(|| lost("container"))?;
             landing.keep(at, content, was, docs, &touched);
         }
         self.retained.insert(self.sequence, landing);

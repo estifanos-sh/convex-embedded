@@ -3,15 +3,16 @@
 //!
 //! ```text
 //! marks   = uv(entries)                    -- 0: no marks, and nothing follows
-//!           entry*   = lp(mark key) value  -- the product value codec; a cleared mark is absent
+//!           entry*   = lp(mark key) uv(id) -- the id of a value the field's values hold
 //!           uv(stretches)
 //!           stretch* = uv(start − previous start) uv(length) uv(entry)
 //! ```
 //!
-//! The bytes are canonical, so both ports write one spelling of one state: a stretch is a maximal
-//! run of chars holding one entry; the table is in order of first appearance in char order, then
-//! by mark key bytes within a char; stretches sort by (start, entry). Two stretches of one mark key
-//! never overlap.
+//! A stretch names its value by id (`values.rs`), so a chunk's size is its chars' and keys',
+//! whatever its marks' values hold (docs/spec/fields/log.yaml, Valued). The bytes are canonical,
+//! so both ports write one spelling of one state: a stretch is a maximal run of chars holding one
+//! entry; the table is in order of first appearance in char order, then by mark key bytes within a
+//! char; stretches sort by (start, entry). Two stretches of one mark key never overlap.
 
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 
@@ -23,6 +24,7 @@ use crate::error::Error;
 use super::codec::Chunk;
 use super::op::Op;
 use super::text::{Span, Text};
+use super::values::{Values, lookup};
 
 /// One mark of a rich text's value: chars `from` to `to` hold `value` under `key`
 /// (docs/spec/fields/kinds.yaml, Rich).
@@ -123,10 +125,9 @@ impl<'a> Cursor<'a> {
     }
 }
 
-/// A rich text's marks from its chunks in router order: each a maximal run of one key's one
-/// value, by `from`, then key.
-#[must_use]
-pub fn shown(chunks: &[&Chunk]) -> Vec<Shown> {
+/// A rich text's marks from its chunks in router order, each value as `values` holds its id:
+/// each a maximal run of one key's one value, by `from`, then key.
+pub fn shown(chunks: &[&Chunk], values: &[&Values]) -> Result<Vec<Shown>, Error> {
     let mut keyed: BTreeMap<&str, Stretches> = BTreeMap::new();
     let mut base = 0;
     for chunk in chunks {
@@ -138,7 +139,7 @@ pub fn shown(chunks: &[&Chunk]) -> Vec<Shown> {
             keyed.entry(&stretch.key).or_default().push((
                 start,
                 start + stretch.len as usize,
-                stretch.value.clone(),
+                lookup(values, stretch.id)?.clone(),
             ));
         }
         base += chunk.text.chars();
@@ -175,7 +176,7 @@ pub fn shown(chunks: &[&Chunk]) -> Vec<Shown> {
         }
     }
     out.sort_by(|a, b| a.from.cmp(&b.from).then_with(|| a.key.cmp(&b.key)));
-    out
+    Ok(out)
 }
 
 /// A rich text's written value: its text and its marks in their written order, each `to` held
@@ -356,13 +357,14 @@ fn keys_of(view: &Text, frame: &Frame, from: usize, to: usize) -> Vec<Span> {
     out
 }
 
-/// Chars `start` to `start + len` of a chunk hold `value` under mark `key`.
+/// Chars `start` to `start + len` of a chunk hold the value the field's values give `id`, under
+/// mark `key`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Stretch {
     pub start: u32,
     pub len: u32,
     pub key: String,
-    pub value: Value,
+    pub id: u32,
 }
 
 impl Stretch {
@@ -374,11 +376,6 @@ impl Stretch {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Marks {
     pub stretches: Vec<Stretch>,
-}
-
-struct Entry<'a> {
-    key: &'a str,
-    value: Vec<u8>,
 }
 
 fn position(n: usize) -> u32 {
@@ -409,7 +406,7 @@ impl Marks {
                     start: at.saturating_add(n),
                     len: stretch.end() - at,
                     key: stretch.key.clone(),
-                    value: stretch.value.clone(),
+                    id: stretch.id,
                 });
                 stretch.len = at - stretch.start;
             }
@@ -430,9 +427,10 @@ impl Marks {
         });
     }
 
-    /// Chars of `ranges` (each a start and a length, in order and apart) take `value` under mark
-    /// `key`, or lose the key when there is none: the last paint of a char and key stands.
-    pub fn paint(&mut self, ranges: &[(usize, usize)], key: &str, value: Option<&Value>) {
+    /// Chars of `ranges` (each a start and a length, in order and apart) take the value of `id`
+    /// under mark `key`, or lose the key when there is none: the last paint of a char and key
+    /// stands.
+    pub fn paint(&mut self, ranges: &[(usize, usize)], key: &str, id: Option<u32>) {
         if ranges.is_empty() {
             return;
         }
@@ -460,7 +458,7 @@ impl Marks {
                         start,
                         len: lo - start,
                         key: stretch.key.clone(),
-                        value: stretch.value.clone(),
+                        id: stretch.id,
                     });
                 }
                 start = start.max(hi);
@@ -470,17 +468,17 @@ impl Marks {
                     start,
                     len: stretch.end() - start,
                     key: stretch.key,
-                    value: stretch.value,
+                    id: stretch.id,
                 });
             }
         }
-        if let Some(value) = value {
+        if let Some(id) = id {
             for &(lo, hi) in &ranges {
                 own.push(Stretch {
                     start: lo,
                     len: hi - lo,
                     key: key.to_owned(),
-                    value: value.clone(),
+                    id,
                 });
             }
         }
@@ -489,7 +487,7 @@ impl Marks {
         for stretch in own {
             if let Some(last) = merged.last_mut()
                 && last.end() == stretch.start
-                && spelled(&last.value) == spelled(&stretch.value)
+                && last.id == stretch.id
             {
                 last.len += stretch.len;
                 continue;
@@ -503,69 +501,61 @@ impl Marks {
     /// The section of a chunk of `chars` chars, in the canonical spelling, whatever order and
     /// splitting its stretches stand in.
     pub fn write(&self, out: &mut Bytes, chars: usize) -> Result<(), Error> {
-        let mut sorted: Vec<(&Stretch, Vec<u8>)> = self
+        let mut sorted: Vec<&Stretch> = self
             .stretches
             .iter()
             .filter(|stretch| stretch.len > 0)
-            .map(|stretch| (stretch, spelled(&stretch.value)))
             .collect();
         if sorted.is_empty() {
             out.count(0);
             return Ok(());
         }
-        sorted.sort_by(|(a, x), (b, y)| {
+        sorted.sort_by(|a, b| {
             a.key
                 .as_bytes()
                 .cmp(b.key.as_bytes())
                 .then(a.start.cmp(&b.start))
-                .then_with(|| x.cmp(y))
+                .then(a.id.cmp(&b.id))
         });
-        let mut merged: Vec<(Stretch, Vec<u8>)> = Vec::with_capacity(sorted.len());
-        for (stretch, value) in sorted {
+        let mut merged: Vec<Stretch> = Vec::with_capacity(sorted.len());
+        for stretch in sorted {
             if usize::try_from(stretch.end()).unwrap_or(usize::MAX) > chars {
                 return Err(Error::invalid("a mark past its chunk's chars"));
             }
-            if let Some((last, spelled)) = merged.last_mut() {
+            if let Some(last) = merged.last_mut() {
                 if last.key == stretch.key && stretch.start < last.end() {
                     return Err(Error::invalid("two stretches of one mark key overlap"));
                 }
-                if last.key == stretch.key && stretch.start == last.end() && *spelled == value {
+                if last.key == stretch.key && stretch.start == last.end() && last.id == stretch.id {
                     last.len += stretch.len;
                     continue;
                 }
             }
-            merged.push((stretch.clone(), value));
+            merged.push(stretch.clone());
         }
-        merged.sort_by(|(a, _), (b, _)| {
+        merged.sort_by(|a, b| {
             a.start
                 .cmp(&b.start)
                 .then_with(|| a.key.as_bytes().cmp(b.key.as_bytes()))
         });
-        let mut table: Vec<Entry<'_>> = Vec::new();
-        let mut slots: FxHashMap<(&str, &[u8]), usize> = FxHashMap::default();
+        let mut table: Vec<(&str, u32)> = Vec::new();
+        let mut slots: FxHashMap<(&str, u32), usize> = FxHashMap::default();
         let mut entries: Vec<usize> = Vec::with_capacity(merged.len());
-        for (stretch, value) in &merged {
+        for stretch in &merged {
             let slot = *slots
-                .entry((stretch.key.as_str(), value.as_slice()))
+                .entry((stretch.key.as_str(), stretch.id))
                 .or_insert_with(|| {
-                    table.push(Entry {
-                        key: &stretch.key,
-                        value: value.clone(),
-                    });
+                    table.push((&stretch.key, stretch.id));
                     table.len() - 1
                 });
             entries.push(slot);
         }
-        let mut order: Vec<(usize, &Stretch)> = entries
-            .iter()
-            .copied()
-            .zip(merged.iter().map(|(stretch, _)| stretch))
-            .collect();
+        let mut order: Vec<(usize, &Stretch)> = entries.iter().copied().zip(&merged).collect();
         order.sort_by(|(x, a), (y, b)| a.start.cmp(&b.start).then(x.cmp(y)));
         out.count(table.len());
-        for entry in &table {
-            out.str(entry.key);
-            out.raw(&entry.value);
+        for (key, id) in &table {
+            out.str(key);
+            out.u32(*id);
         }
         out.count(order.len());
         let mut start = 0;
@@ -583,10 +573,10 @@ impl Marks {
         if n == 0 {
             return Ok(Self::default());
         }
-        let mut table = Vec::with_capacity(n);
+        let mut table = Vec::with_capacity(n.min(reader.rest().len()));
         for _ in 0..n {
             let key = reader.str()?;
-            table.push((key, Value::read(reader)?));
+            table.push((key, reader.u32()?));
         }
         let count = reader.count()?;
         let mut stretches: Vec<Stretch> = Vec::with_capacity(count);
@@ -598,7 +588,7 @@ impl Marks {
             // An index into the table, not a count of items after it: a short chunk's last
             // stretch may name an entry past the bytes left.
             let entry = usize::try_from(reader.u32()?).unwrap_or(usize::MAX);
-            let Some((key, value)) = table.get(entry) else {
+            let Some((key, id)) = table.get(entry) else {
                 return Err(reader.refusal_at(at, "a mark entry the section names"));
             };
             let end = usize::try_from(start.saturating_add(len)).unwrap_or(usize::MAX);
@@ -609,7 +599,7 @@ impl Marks {
                 start,
                 len,
                 key: key.clone(),
-                value: value.clone(),
+                id: *id,
             });
         }
         Ok(Self { stretches })

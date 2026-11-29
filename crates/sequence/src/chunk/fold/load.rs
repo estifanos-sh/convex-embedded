@@ -4,7 +4,9 @@ use super::super::codec::Chunk;
 use super::super::key::{El, Inc, resolve};
 use super::super::op::Op;
 use super::super::text::Span;
+use super::super::values::Entry;
 use crate::error::Error;
+use value::Value;
 
 use super::{Content, Doc, Fold, Seen, inc_of};
 
@@ -38,6 +40,16 @@ impl Fold<'_> {
                 self.reads += 1;
                 self.seen_slots
                     .insert(shelf.number, self.reader.slots(shelf.number)?);
+            }
+        }
+        let valued = (self.content == Content::Marks).then_some(&self.valued.shelves);
+        for shelf in valued.iter().flat_map(|valued| valued.iter()) {
+            if !self.held_values.contains_key(&shelf.number)
+                && !self.seen_values.contains_key(&shelf.number)
+            {
+                self.reads += 1;
+                self.seen_values
+                    .insert(shelf.number, self.reader.values(shelf.number)?);
             }
         }
         let unseen = || Error::mismatch("a chunk the fold's view read");
@@ -74,6 +86,16 @@ impl Fold<'_> {
                         .ok_or_else(unseen)
                 })
                 .collect::<Result<_, _>>()?,
+            values: valued
+                .iter()
+                .flat_map(|valued| valued.iter())
+                .map(|shelf| {
+                    self.held_values
+                        .get(&shelf.number)
+                        .or_else(|| self.seen_values.get(&shelf.number))
+                        .ok_or_else(unseen)
+                })
+                .collect::<Result<_, _>>()?,
         })
     }
 
@@ -82,6 +104,39 @@ impl Fold<'_> {
         self.held
             .get_mut(&inc)
             .ok_or_else(|| Error::mismatch("a chunk the fold read"))
+    }
+
+    /// An id for `value`, a mark op's, entered in the last value chunk with no chunk naming it
+    /// yet (docs/spec/fields/log.yaml, Valued).
+    pub(super) fn give(&mut self, value: &Value) -> Result<u32, Error> {
+        let number = self
+            .valued
+            .shelves
+            .last()
+            .map(|shelf| shelf.number)
+            .ok_or_else(|| Error::mismatch("a rich text's value chunk"))?;
+        if !self.held_values.contains_key(&number) {
+            let values = if let Some(values) = self.seen_values.remove(&number) {
+                values
+            } else {
+                self.reads += 1;
+                self.reader.values(number)?
+            };
+            self.held_values.insert(number, values);
+        }
+        let values = self
+            .held_values
+            .get_mut(&number)
+            .ok_or_else(|| Error::mismatch("a rich text's value chunk"))?;
+        let id = self.valued.give(values.last());
+        values.entries.push(Entry {
+            id,
+            refs: 0,
+            value: value.clone(),
+        });
+        self.counts.given.insert(id);
+        self.counts.counts.entry(id).or_default();
+        Ok(id)
     }
 
     pub(super) fn load(&mut self, inc: Inc) -> Result<(), Error> {
@@ -94,6 +149,9 @@ impl Fold<'_> {
                 self.reads += 1;
                 self.reader.read(inc)?
             };
+            if self.content == Content::Marks {
+                self.counts.count(&chunk, -1);
+            }
             self.held.insert(inc, chunk);
             self.touched.push(inc);
         }

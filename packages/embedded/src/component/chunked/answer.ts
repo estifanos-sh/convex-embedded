@@ -148,6 +148,13 @@ export class Answers {
               inc: shelf.number,
               chunk: await container.document(shelf.number, "slots"),
             });
+      if (container.content === "marks")
+        for (const shelf of container.valued.shelves)
+          if (shelf.version > since)
+            chunks.push({
+              inc: shelf.number,
+              chunk: await container.document(shelf.number, "slots"),
+            });
     }
     const directory = root.shelves;
     const routed = new Set(

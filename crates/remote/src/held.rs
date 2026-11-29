@@ -24,6 +24,7 @@ use sequence::chunk::map::Map;
 use sequence::chunk::op::Op;
 use sequence::chunk::router::Router;
 use sequence::chunk::text::Span;
+use sequence::chunk::values::{Valued, Values};
 use storage::held::{
     Cell, Chars, Containers, Dot, Field, Head, Mutation, Phase, Place, ROW_BOUND, Saved, State,
 };
@@ -1715,7 +1716,11 @@ fn land_containers(
                     head.directory =
                         Directory::read(&mut reader).map_err(|_| broken("a directory"))?;
                 }
-                Content::Text | Content::Marks => {}
+                Content::Marks => {
+                    head.valued =
+                        Valued::read(&mut reader).map_err(|_| broken("a value directory"))?;
+                }
+                Content::Text => {}
             }
         }
         heads.push((shape.address, content, head));
@@ -1735,6 +1740,9 @@ fn land_containers(
             }
             if head.directory.get(number).is_some() {
                 return Some(Slots::decode(&bytes, number).map(|slots| head.slots.push(slots)));
+            }
+            if head.valued.holds(number) {
+                return Some(Values::decode(&bytes, number).map(|values| head.values.push(values)));
             }
             None
         });

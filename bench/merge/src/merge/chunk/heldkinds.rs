@@ -12,13 +12,14 @@ use remote::held::{
 };
 use sequence::Kind;
 use sequence::chunk::codec::Chunk;
-use sequence::chunk::fold::{Bound, Content, Edited, Fold};
+use sequence::chunk::fold::{Bound, Chunks as _, Content, Edited, Fold};
 use sequence::chunk::items::Ids;
 use sequence::chunk::key::Inc;
 use sequence::chunk::keyed::Slots;
 use sequence::chunk::rank::Rank;
+use sequence::chunk::values::Values;
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use storage::held::{Containers, Doc, Docs, Dot, Field, Head, Mutation};
 use storage::{EmbeddedStore, FieldAt};
 use value::{Object, Writer as Bytes};
@@ -72,6 +73,7 @@ impl Hosted {
                     .map(|entry| entry.inc)
                     .chain(docs.index.shelves().iter().map(|shelf| shelf.number))
                     .chain(docs.directory.shelves().iter().map(|shelf| shelf.number))
+                    .chain(docs.valued.shelves.iter().map(|shelf| shelf.number))
             })
             .max()
             .unwrap_or(0);
@@ -184,7 +186,8 @@ impl Hosted {
             fold = match content {
                 Content::List | Content::Tree => fold.indexed(index),
                 Content::Keyed => fold.keyed(directory, kind),
-                Content::Text | Content::Marks => fold,
+                Content::Marks => fold.valued(docs.valued.clone()),
+                Content::Text => fold,
             };
             for (writer, counter, rank, edited) in ops {
                 if refused.contains(&counter) {
@@ -201,9 +204,34 @@ impl Hosted {
                     refused.insert(counter);
                 }
             }
-            let folded = fold
+            let mut folded = fold
                 .finish(&BOUND, &mut self.next, self.version)
                 .map_err(|e| e.to_string())?;
+            let mut entered: HashMap<Inc, Values> = folded
+                .values
+                .drain(..)
+                .map(|values| (values.number, values))
+                .collect();
+            let applied = folded
+                .valued
+                .apply(
+                    &folded.counts,
+                    &mut |number| match entered.remove(&number) {
+                        Some(values) => Ok(values),
+                        None => reader.values(number),
+                    },
+                    &BOUND,
+                    &mut self.next,
+                    self.version,
+                )
+                .map_err(|e| e.to_string())?;
+            for number in &applied.dropped {
+                docs.values.remove(number);
+            }
+            for values in entered.into_values().chain(applied.written.iter().cloned()) {
+                docs.values.insert(values.number, values);
+            }
+            docs.valued = folded.valued.clone();
             self.rekeys += folded.maps.len();
             for map in &folded.maps {
                 docs.chunks.remove(&map.inc);
@@ -229,7 +257,15 @@ impl Hosted {
                 index: folded.index,
                 directory: folded.directory,
                 maps: folded.maps,
+                valued: folded.valued,
+                values: Vec::with_capacity(applied.written.len()),
             };
+            for values in &applied.written {
+                let bytes = values.encode();
+                self.answered += bytes.len() as u64;
+                head.values
+                    .push(Values::decode(&bytes, values.number).map_err(|e| e.to_string())?);
+            }
             for chunk in &folded.chunks {
                 let bytes = chunk.encode().map_err(|e| e.to_string())?;
                 self.answered += bytes.len() as u64;

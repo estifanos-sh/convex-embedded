@@ -25,7 +25,7 @@
 
 use std::rc::Rc;
 
-use value::{Reader, Refusal, Value, Writer as Bytes};
+use value::{Reader, Refusal, Writer as Bytes};
 
 use super::items::{Item, Items};
 use rustc_hash::FxHashMap;
@@ -619,14 +619,14 @@ impl Chunk {
         Ok(())
     }
 
-    /// The chars of a span it holds take `value` under mark `key`, or lose the key when there is
-    /// none. Answers the segments its walk read.
+    /// The chars of a span it holds take the value of `id` under mark `key`, or lose the key when
+    /// there is none. Answers the segments its walk read.
     pub fn paint(
         &mut self,
         router: &Router,
         span: &Span,
         key: &str,
-        value: Option<&Value>,
+        id: Option<u32>,
     ) -> Result<usize, crate::Error> {
         let held = self.text.held(router, span)?;
         let ranges: Vec<(usize, usize)> = held
@@ -634,7 +634,7 @@ impl Chunk {
             .iter()
             .map(|piece| (piece.at, piece.len))
             .collect();
-        self.marks.paint(&ranges, key, value);
+        self.marks.paint(&ranges, key, id);
         Ok(held.walked)
     }
 

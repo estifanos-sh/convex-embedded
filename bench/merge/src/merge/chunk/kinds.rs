@@ -23,6 +23,7 @@ use sequence::chunk::map::Maps;
 use sequence::chunk::op::{Op, Row};
 use sequence::chunk::router::{Entry, Router};
 use sequence::chunk::text::Text;
+use sequence::chunk::values::{Valued, Values};
 use serde_json::json;
 use value::{Object, Value};
 
@@ -159,6 +160,7 @@ struct Store {
     chunks: HashMap<Inc, Chunk>,
     ids: HashMap<Inc, Ids>,
     slotted: HashMap<Inc, Slots>,
+    values: HashMap<Inc, Values>,
 }
 
 impl Chunks for Store {
@@ -182,6 +184,13 @@ impl Chunks for Store {
             .cloned()
             .ok_or_else(|| sequence::Error::missing(format!("kinds: keyed chunk {number}")))
     }
+
+    fn values(&mut self, number: Inc) -> Result<Values, sequence::Error> {
+        self.values
+            .get(&number)
+            .cloned()
+            .ok_or_else(|| sequence::Error::missing(format!("kinds: value chunk {number}")))
+    }
 }
 
 /// One container of the field on the deployment.
@@ -191,6 +200,7 @@ struct Container {
     router: Router,
     index: Index,
     directory: Directory,
+    valued: Valued,
     store: Store,
     maps: Maps,
     next: Inc,
@@ -204,6 +214,7 @@ struct Held<'a> {
     chunks: Vec<&'a Chunk>,
     ids: Vec<&'a Ids>,
     slots: Vec<&'a Slots>,
+    values: Vec<&'a Values>,
 }
 
 impl Container {
@@ -224,6 +235,7 @@ impl Container {
             },
             index: Index::default(),
             directory: Directory::empty(1),
+            valued: Valued::default(),
             store: Store::default(),
             maps: Maps::default(),
             next: 1,
@@ -231,8 +243,14 @@ impl Container {
             refused: 0,
         };
         match content {
-            Content::Text | Content::Marks => {
+            Content::Text => {
                 out.store.chunks.insert(1, Chunk::new(1, Text::default()));
+            }
+            Content::Marks => {
+                out.store.chunks.insert(1, Chunk::new(1, Text::default()));
+                out.next += 1;
+                out.valued = Valued::empty(out.next);
+                out.store.values.insert(out.next, Values::new(out.next));
             }
             Content::List | Content::Tree => {
                 out.store
@@ -282,6 +300,12 @@ impl Container {
                 .iter()
                 .filter_map(|shelf| self.store.slotted.get(&shelf.number))
                 .collect(),
+            values: self
+                .valued
+                .shelves
+                .iter()
+                .filter_map(|shelf| self.store.values.get(&shelf.number))
+                .collect(),
         }
     }
 
@@ -300,7 +324,8 @@ impl Container {
         };
         let mut fold = Fold::new(self.content, router, &self.maps, &mut self.store)
             .indexed(self.index.clone())
-            .keyed(self.directory.clone(), &self.kind);
+            .keyed(self.directory.clone(), &self.kind)
+            .valued(self.valued.clone());
         let mut refused = 0;
         let mut last = None;
         for (own, ops) in records {
@@ -310,9 +335,35 @@ impl Container {
             let seen = fold.view().map_err(fault)?;
             last = Some(shown(seen.view())?);
         }
-        let folded = fold
+        let mut folded = fold
             .finish(&BOUND, &mut self.next, self.version)
             .map_err(fault)?;
+        let mut entered: HashMap<Inc, Values> = folded
+            .values
+            .drain(..)
+            .map(|values| (values.number, values))
+            .collect();
+        let store = &mut self.store;
+        let applied = folded
+            .valued
+            .apply(
+                &folded.counts,
+                &mut |number| match entered.remove(&number) {
+                    Some(values) => Ok(values),
+                    None => store.values(number),
+                },
+                &BOUND,
+                &mut self.next,
+                self.version,
+            )
+            .map_err(fault)?;
+        for number in applied.dropped {
+            self.store.values.remove(&number);
+        }
+        for values in entered.into_values().chain(applied.written) {
+            self.store.values.insert(values.number, values);
+        }
+        self.valued = folded.valued;
         self.refused += refused;
         for chunk in folded.chunks {
             self.store.chunks.insert(chunk.inc, chunk);
@@ -350,6 +401,7 @@ impl Container {
             parts.push(ids.encode().map_err(fault)?);
         }
         parts.extend(held.slots.iter().map(|slots| slots.encode()));
+        parts.extend(held.values.iter().map(|values| values.encode()));
         let mut bytes = 0;
         for part in parts {
             bytes += part.len();
@@ -412,6 +464,7 @@ fn views<'a>(held: &'a [(Vec<String>, Held<'a>)]) -> Vec<(Vec<String>, View<'a>)
                     chunks: &each.chunks,
                     ids: &each.ids,
                     slots: &each.slots,
+                    values: &each.values,
                 },
             )
         })

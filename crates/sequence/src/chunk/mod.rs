@@ -11,6 +11,7 @@
 //! - `map`: K4's re-key maps and the translation of a stale key.
 //! - `text`: a text's segments.
 //! - `marks`, `codec`: a chunk's mark section and its bytes.
+//! - `values`: a rich text's mark values, held once a field, which marks name by id.
 //! - `keyed`: a map's keys, a set's members, a count and a cell: their entries, fold and diff.
 //! - `items`: a list's items, their ids and the id index.
 //! - `list`: a list's value, its diff and its ids minted again at a reset.
@@ -41,4 +42,5 @@ pub mod rank;
 pub mod router;
 pub mod text;
 pub mod tree;
+pub mod values;
 pub mod writers;

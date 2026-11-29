@@ -344,7 +344,7 @@ impl Translated {
         }
         for (key, value, spans) in &self.marks {
             for span in spans {
-                view.paint(router, span, key, value.as_ref())
+                view.paint(router, span, key, named(value.as_ref()))
                     .map_err(fault)?;
             }
         }
@@ -843,13 +843,13 @@ impl Dev {
             let mut marked = Vec::new();
             for (key, value, spans) in &marks {
                 for span in spans {
-                    esc.paint(&self.router, span, key, value.as_ref())
+                    esc.paint(&self.router, span, key, named(value.as_ref()))
                         .map_err(fault)?;
                 }
                 let spans = through(spans);
                 for span in &spans {
                     fresh
-                        .paint(&self.router, span, key, value.as_ref())
+                        .paint(&self.router, span, key, named(value.as_ref()))
                         .map_err(fault)?;
                 }
                 marked.push(Op::Mark {
@@ -922,6 +922,18 @@ impl Dev {
 
 /// The mark oracle: each surviving char's value under each mark key is the last committed op
 /// whose author saw that char, none when it cleared it.
+/// The id a chunk names a mark's value by: here the FNV-1a hash of its spelling's hex, which
+/// stands in for the id a field's values give it, so equal values share one and the walker needs
+/// no table (`bench/walker/chunk.ts` names them alike).
+pub(super) fn named(value: Option<&Value>) -> Option<u32> {
+    let value = value?;
+    let mut hash: u32 = 0x811c_9dc5;
+    for byte in value::Hex::encode(&value.encode()).bytes() {
+        hash = (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193);
+    }
+    Some(hash)
+}
+
 pub(super) fn marks_against(world: &World, head: &Chunk) -> Out<Faults> {
     let mut oracle: HashMap<(u32, &str), Vec<u8>> = HashMap::new();
     let mut ever: HashSet<(u32, &str)> = HashSet::new();
@@ -933,7 +945,8 @@ pub(super) fn marks_against(world: &World, head: &Chunk) -> Out<Faults> {
             ever.insert((*id, mark.key.as_str()));
             match &mark.value {
                 Some(value) => {
-                    oracle.insert((*id, mark.key.as_str()), value.encode());
+                    let named = named(Some(value)).unwrap_or_default();
+                    oracle.insert((*id, mark.key.as_str()), named.to_le_bytes().to_vec());
                 }
                 None => {
                     oracle.remove(&(*id, mark.key.as_str()));
@@ -946,7 +959,7 @@ pub(super) fn marks_against(world: &World, head: &Chunk) -> Out<Faults> {
     for stretch in &head.marks.stretches {
         let start = usize::try_from(stretch.start).unwrap_or(usize::MAX);
         let len = usize::try_from(stretch.len).unwrap_or(0);
-        let value = stretch.value.encode();
+        let value = stretch.id.to_le_bytes().to_vec();
         for at in start..start + len {
             let id = ids.get(at).ok_or("a stretch past the head's chars")?;
             if store

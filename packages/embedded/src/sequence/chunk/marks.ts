@@ -1,20 +1,21 @@
 /**
  * A chunk's mark section (wmarkspike.md, build3.md §9): positional stretches over its chars, each
- * naming an entry of a table of mark keys and values.
+ * naming an entry of a table of mark keys and value ids.
  *
  * ```text
  * marks   = uv(0)                                   -- unmarked: 1 B
- *         | uv(entries) (lp(key) value)* uv(stretches) (u32(gap) u32(len) uv(entry))*
+ *         | uv(entries) (lp(key) uv(id))* uv(stretches) (u32(gap) u32(len) uv(entry))*
  * ```
  *
- * The spelling is canonical whatever order or splitting the stretches stand in: adjacent
- * stretches of one key and value are one, stretches sort by start then entry, and the table
- * holds its entries in first appearance in char order, a start's entries by their mark key's
- * bytes. `crates/sequence/src/chunk/marks.rs` is the same.
+ * A stretch names its value by the id the field's values give it (`values.ts`, {@link Valued}),
+ * so a chunk's size is its chars' and keys' whatever its marks' values hold. The spelling is
+ * canonical whatever order or splitting the stretches stand in: adjacent stretches of one key and
+ * id are one, stretches sort by start then entry, and the table holds its entries in first
+ * appearance in char order, a start's entries by their mark key's bytes.
+ * `crates/sequence/src/chunk/marks.rs` is the same.
  */
 import type { Value } from "convex/values";
 
-import { Hex } from "../../lib/digest";
 import { EmbeddedInvalidArgumentError, EmbeddedInvariantError } from "../../lib/error";
 import type { Reader } from "../../lib/reader";
 import { Writer as Bytes } from "../../lib/writer";
@@ -22,15 +23,19 @@ import { Values } from "../values";
 import type { Chunk } from "./codec";
 import type { Op } from "./op";
 import { Scalars, type Span, type Text } from "./text";
+import { Valued } from "./valued";
+import type { Values as MarkValues } from "./values";
 import type { Marks as Covered } from "../../../../../docs/spec/fields/conflicts.yaml";
 import type { Diff, Rich } from "../../../../../docs/spec/fields/kinds.yaml";
+import type { Valued as Held } from "../../../../../docs/spec/fields/log.yaml";
 
-/** Chars `start` to `start + len` of a chunk hold `value` under mark `key`. */
+/** Chars `start` to `start + len` of a chunk hold the value the field's values give `id`, under
+ * mark `key` ({@link Held}). */
 export interface Stretch {
   readonly start: number;
   readonly len: number;
   readonly key: string;
-  readonly value: Value;
+  readonly id: number;
 }
 
 const spelled = (value: Value): Uint8Array => {
@@ -94,20 +99,19 @@ class Cursor {
   }
 }
 
-interface Spelled {
+interface Merged {
   start: number;
   len: number;
   readonly key: string;
-  readonly value: Value;
-  readonly spelled: Uint8Array;
+  readonly id: number;
 }
 
 export class Marks {
   constructor(readonly stretches: readonly Stretch[]) {}
 
-  /** A rich text's marks from its chunks in router order: each a maximal run of one key's one
-   * value, by `from`, then key. */
-  static shown(this: void, chunks: readonly Chunk[]): Shown[] {
+  /** A rich text's marks from its chunks in router order, each value as `values` holds its id:
+   * each a maximal run of one key's one value, by `from`, then key. */
+  static shown(this: void, chunks: readonly Chunk[], values: readonly MarkValues[]): Shown[] {
     const keyed = new Map<string, Stretches>();
     let base = 0;
     for (const chunk of chunks) {
@@ -115,7 +119,11 @@ export class Marks {
         if (stretch.len === 0) continue;
         let held = keyed.get(stretch.key);
         if (held === undefined) keyed.set(stretch.key, (held = []));
-        held.push([base + stretch.start, base + stretch.start + stretch.len, stretch.value]);
+        held.push([
+          base + stretch.start,
+          base + stretch.start + stretch.len,
+          Valued.lookup(values, stretch.id),
+        ]);
       }
       base += chunk.text.chars;
     }
@@ -330,12 +338,13 @@ export class Marks {
     return new Marks(out);
   }
 
-  /** Chars of `ranges` (each a start and a length, in order and apart) take `value` under mark
-   * `key`, or lose the key when there is none: the last paint of a char and key stands. */
+  /** Chars of `ranges` (each a start and a length, in order and apart) take the value of `id`
+   * under mark `key`, or lose the key when there is none: the last paint of a char and key
+   * stands. */
   paint(
     ranges: readonly (readonly [number, number])[],
     key: string,
-    value: Value | undefined,
+    id: number | undefined,
   ): Marks {
     if (ranges.length === 0) return this;
     const kept: Stretch[] = [];
@@ -356,17 +365,12 @@ export class Marks {
       }
       if (start < end) own.push({ ...stretch, start, len: end - start });
     }
-    if (value !== undefined)
-      for (const [start, len] of ranges) own.push({ start, len, key, value });
+    if (id !== undefined) for (const [start, len] of ranges) own.push({ start, len, key, id });
     own.sort((a, b) => a.start - b.start);
     const merged: Stretch[] = [];
     for (const stretch of own) {
       const last = merged[merged.length - 1];
-      if (
-        last !== undefined &&
-        last.start + last.len === stretch.start &&
-        bytes(spelled(last.value), spelled(stretch.value)) === 0
-      )
+      if (last !== undefined && last.start + last.len === stretch.start && last.id === stretch.id)
         merged[merged.length - 1] = { ...last, len: last.len + stretch.len };
       else merged.push(stretch);
     }
@@ -375,18 +379,17 @@ export class Marks {
 
   /** The section of a chunk of `chars` chars, in the canonical spelling. */
   write(out: Bytes, chars: number): void {
-    const sorted: Spelled[] = this.stretches
+    const sorted: Merged[] = this.stretches
       .filter((stretch) => stretch.len > 0)
-      .map((stretch) => ({ ...stretch, spelled: spelled(stretch.value) }));
+      .map((stretch) => ({ ...stretch }));
     if (sorted.length === 0) {
       out.count(0);
       return;
     }
     sorted.sort(
-      (a, b) =>
-        Scalars.compare(a.key, b.key) || sign(a.start, b.start) || bytes(a.spelled, b.spelled),
+      (a, b) => Scalars.compare(a.key, b.key) || sign(a.start, b.start) || sign(a.id, b.id),
     );
-    const merged: Spelled[] = [];
+    const merged: Merged[] = [];
     for (const stretch of sorted) {
       if (stretch.start + stretch.len > chars)
         throw new EmbeddedInvariantError("sequence: a mark past its chunk's chars");
@@ -394,7 +397,7 @@ export class Marks {
       if (last !== undefined && last.key === stretch.key) {
         if (stretch.start < last.start + last.len)
           throw new EmbeddedInvariantError("sequence: two stretches of one mark key overlap");
-        if (stretch.start === last.start + last.len && bytes(last.spelled, stretch.spelled) === 0) {
+        if (stretch.start === last.start + last.len && last.id === stretch.id) {
           last.len += stretch.len;
           continue;
         }
@@ -402,11 +405,11 @@ export class Marks {
       merged.push({ ...stretch });
     }
     merged.sort((a, b) => sign(a.start, b.start) || Scalars.compare(a.key, b.key));
-    const table: Spelled[] = [];
+    const table: Merged[] = [];
     const slots = new Map<string, number>();
     const entries: number[] = [];
     for (const stretch of merged) {
-      const name = `${stretch.key}\u0000${Hex.encode(stretch.spelled)}`;
+      const name = `${stretch.key}\u0000${stretch.id}`;
       let slot = slots.get(name);
       if (slot === undefined) {
         slot = table.length;
@@ -420,7 +423,7 @@ export class Marks {
     out.count(table.length);
     for (const entry of table) {
       out.str(entry.key);
-      out.raw(entry.spelled);
+      out.u32(entry.id);
     }
     out.count(order.length);
     let start = 0;
@@ -435,10 +438,10 @@ export class Marks {
   static read(this: void, reader: Reader, chars: number): Marks {
     const n = reader.count();
     if (n === 0) return new Marks([]);
-    const table: { key: string; value: Value }[] = [];
+    const table: { key: string; id: number }[] = [];
     for (let at = 0; at < n; at++) {
       const key = reader.str();
-      table.push({ key, value: reader.value() });
+      table.push({ key, id: reader.u32() });
     }
     const count = reader.count();
     const stretches: Stretch[] = [];
@@ -450,7 +453,7 @@ export class Marks {
       // name an entry past the bytes left.
       const entry = table[reader.u32()] ?? reader.refuse("a mark entry the section names");
       if (len === 0 || start + len > chars) reader.refuse("a stretch within its chunk");
-      stretches.push({ start, len, key: entry.key, value: entry.value });
+      stretches.push({ start, len, key: entry.key, id: entry.id });
     }
     return new Marks(stretches);
   }

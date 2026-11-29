@@ -96,7 +96,7 @@ Omitted:
 Rich:
   rule: >-
     A rich text is `{ text, marks }`; its insert seeds characters alone (`EMBEDDED_INVALID_ARGUMENT`
-    with marks).
+    with marks). Its marks' values are held once a field (fields/log.yaml, Valued).
   from: [fields/conflicts.Marks]
 
 Normalized:

@@ -7,17 +7,27 @@ use crate::held::record::Dot;
 use crate::held::view::{inc_of, lost};
 use rustc_hash::{FxHashMap, FxHashSet};
 use sequence::chunk::codec::Chunk;
-use sequence::chunk::fold::{Content, Doc as Read, Fold, Folded};
+use sequence::chunk::fold::{Bound, Chunks, Content, Doc as Read, Fold, Folded};
 use sequence::chunk::items::{Ids, ItemId};
 use sequence::chunk::key::Inc;
 use sequence::chunk::keyed::Slots;
 use sequence::chunk::text::{Chars, Seg, Text};
+use sequence::chunk::values::Values;
 use std::collections::BTreeSet;
 
 use super::{
     Containers, Docs, Draft, Landing, Over, Rank, Scratch, Traces, UNBOUNDED, holds, item_at,
     standing_key,
 };
+
+/// Where a fold's cut lands: a view, which never re-keys and whose rich texts' value chunks take
+/// no counts back, or the head, whose value chunks take the counts of the chunks naming each id as
+/// the deployment's fold's do, its splits numbered from the field's counter when one is given
+/// (docs/spec/fields/log.yaml, Valued).
+pub(super) enum Cut<'a> {
+    View,
+    Head(Option<&'a mut Inc>),
+}
 
 impl Containers {
     /// Folds `records` into `over`, the containers' overlay of `ground` (none, or the view a fold
@@ -33,11 +43,11 @@ impl Containers {
         records: &[&Draft],
         traced: &mut Traces,
     ) -> Result<Option<StorageError>, StorageError> {
-        self.fold_cut(before, ground, over, records, traced, None)
+        self.fold_cut(before, ground, over, records, traced, Cut::View)
     }
 
     /// [`Containers::fold_into`], each container finished under [`BOUND`] with its re-keys and
-    /// splits numbered from the field's counter `next` when one is given: a first state's cut
+    /// splits numbered from the field's counter when `cut` gives one: a first state's cut
     /// (docs/spec/fields/merge.yaml, Born). Without one it never re-keys.
     pub(super) fn fold_cut(
         &self,
@@ -46,8 +56,12 @@ impl Containers {
         over: &mut [Docs],
         records: &[&Draft],
         traced: &mut Traces,
-        mut next: Option<&mut Inc>,
+        cut: Cut<'_>,
     ) -> Result<Option<StorageError>, StorageError> {
+        let (mut next, headed) = match cut {
+            Cut::View => (None, false),
+            Cut::Head(next) => (next, true),
+        };
         let mut refusal = None;
         let own = self.own_index();
         for (at, head) in self.head.iter().enumerate() {
@@ -108,7 +122,8 @@ impl Containers {
             fold = match content {
                 Content::List | Content::Tree => fold.indexed(index),
                 Content::Keyed => fold.keyed(directory, kind),
-                Content::Text | Content::Marks => fold,
+                Content::Marks => fold.valued(head.valued.clone()),
+                Content::Text => fold,
             };
             for (record, ops) in edits() {
                 fold.ranked(self.framing(record));
@@ -124,9 +139,12 @@ impl Containers {
                 Some(next) => (&BOUND, next),
                 None => (&UNBOUNDED, &mut never),
             };
-            let folded = fold
+            let mut folded = fold
                 .finish(bound, counter, 0)
                 .map_err(crate::fields::engine)?;
+            if content == Content::Marks {
+                revalued(&mut folded, &mut reader, headed.then_some((bound, counter)))?;
+            }
             traced.moved = reader.moved;
             traced.moved.clear();
             if !(folded.chunks.is_empty() && folded.ids.is_empty() && folded.slots.is_empty()) {
@@ -589,4 +607,43 @@ fn written(
     docs.index = std::mem::take(&mut folded.index);
     docs.directory = std::mem::take(&mut folded.directory);
     folded.into_scratch()
+}
+
+/// The rich text's value chunks a fold entered, kept in its view, and with `head` (the bound and
+/// counter its splits take) the counts its finish names applied to them (docs/spec/fields/log.yaml,
+/// Valued).
+fn revalued(
+    folded: &mut Folded,
+    reader: &mut Over<'_>,
+    head: Option<(&Bound, &mut Inc)>,
+) -> Result<(), StorageError> {
+    let mut valued = std::mem::take(&mut folded.valued);
+    let mut entered: FxHashMap<Inc, Values> = folded
+        .values
+        .drain(..)
+        .map(|values| (values.number, values))
+        .collect();
+    if let Some((bound, counter)) = head {
+        let applied = valued
+            .apply(
+                &folded.counts,
+                &mut |number| match entered.remove(&number) {
+                    Some(chunk) => Ok(chunk),
+                    None => reader.values(number),
+                },
+                bound,
+                counter,
+                0,
+            )
+            .map_err(crate::fields::engine)?;
+        entered.extend(
+            applied
+                .written
+                .into_iter()
+                .map(|values| (values.number, values)),
+        );
+    }
+    reader.view.values.extend(entered);
+    reader.view.valued = valued;
+    Ok(())
 }

@@ -34,6 +34,8 @@ import { Router } from "../../src/sequence/chunk/router";
 import { Directory } from "../../src/sequence/chunk/shelves";
 import { Slots } from "../../src/sequence/chunk/slots";
 import { Scalars, Text } from "../../src/sequence/chunk/text";
+import { Valued } from "../../src/sequence/chunk/valued";
+import { Values as MarkValues } from "../../src/sequence/chunk/values";
 import { type Kind, Schema } from "../../src/sequence/schema";
 import { Values } from "../../src/sequence/values";
 import { Random, TIE } from "./chunk";
@@ -140,6 +142,7 @@ class Store implements Chunks {
   readonly chunks = new Map<Inc, Chunk>();
   readonly shelves = new Map<Inc, Ids>();
   readonly slotted = new Map<Inc, Slots>();
+  readonly valued = new Map<Inc, MarkValues>();
 
   read(inc: Inc): Chunk {
     const chunk = this.chunks.get(inc);
@@ -158,6 +161,12 @@ class Store implements Chunks {
     if (slots === undefined) throw new EmbeddedInvariantError(`kinds: keyed chunk ${number}`);
     return slots.clone();
   }
+
+  values(number: Inc): MarkValues {
+    const values = this.valued.get(number);
+    if (values === undefined) throw new EmbeddedInvariantError(`kinds: value chunk ${number}`);
+    return MarkValues.decode(values.encode(), number);
+  }
 }
 
 /** One container of the field on the deployment. */
@@ -165,6 +174,7 @@ class Container {
   router: Router;
   index = new Index();
   directory = Directory.empty(1);
+  valued = new Valued();
   readonly store = new Store();
   readonly maps = new KeyMaps();
   readonly next: Next = { inc: 1 };
@@ -174,9 +184,13 @@ class Container {
   constructor(readonly kind: Kind) {
     const content = Fold.content(kind);
     this.router = new Router(content === "keyed" ? [] : [{ inc: 1, version: 0, chars: 0 }]);
-    if (content === "text" || content === "marks")
+    if (content === "text") this.store.chunks.set(1, new Chunk(1, new Text()));
+    else if (content === "marks") {
       this.store.chunks.set(1, new Chunk(1, new Text()));
-    else if (content === "list" || content === "tree") {
+      this.next.inc += 1;
+      this.valued = Valued.empty(this.next.inc);
+      this.store.valued.set(this.next.inc, new MarkValues(this.next.inc));
+    } else if (content === "list" || content === "tree") {
       this.store.chunks.set(1, Chunk.list(1, new Text(), []));
       const [index, ids] = List.index([], BOUND, this.next, 0, new ItemId(DEPLOYMENT, 0));
       this.index = index;
@@ -190,6 +204,7 @@ class Container {
       chunks: this.router.entries.flatMap((entry) => this.store.chunks.get(entry.inc) ?? []),
       ids: this.index.shelves.flatMap((shelf) => this.store.shelves.get(shelf.number) ?? []),
       slots: this.directory.shelves.flatMap((shelf) => this.store.slotted.get(shelf.number) ?? []),
+      values: this.valued.shelves.flatMap((shelf) => this.store.valued.get(shelf.number) ?? []),
     };
   }
 
@@ -208,6 +223,7 @@ class Container {
       this.index.clone(),
       this.directory.clone(),
       this.kind,
+      this.valued.clone(),
     );
     let last: Uint8Array | undefined;
     for (const [own, ops] of records) {
@@ -215,6 +231,18 @@ class Container {
       last = shown(fold.view());
     }
     const folded = fold.finish(BOUND, this.next, this.version);
+    const entered = new Map(folded.values.map((values) => [values.number, values]));
+    const applied = folded.valued.apply(
+      folded.counts,
+      (number) => entered.get(number) ?? this.store.values(number),
+      BOUND,
+      this.next,
+      this.version,
+    );
+    for (const number of applied.dropped) this.store.valued.delete(number);
+    for (const values of [...entered.values(), ...applied.written])
+      this.store.valued.set(values.number, values);
+    this.valued = folded.valued;
     for (const chunk of folded.chunks) this.store.chunks.set(chunk.inc, chunk);
     for (const map of folded.maps) {
       this.store.chunks.delete(map.inc);
@@ -240,6 +268,7 @@ class Container {
       ...view.chunks.map((chunk) => chunk.encode()),
       ...view.ids.map((ids) => ids.encode()),
       ...view.slots.map((slots) => slots.encode()),
+      ...view.values.map((values) => values.encode()),
     ];
     for (const part of parts) {
       bytes += part.length;

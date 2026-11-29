@@ -23,7 +23,6 @@
  * codec, its incarnation included and its offset whole, so spans stand in any offset order
  * (spikes-review F12). `crates/sequence/src/chunk/codec.rs` is the same.
  */
-import type { Value } from "convex/values";
 
 import { Reader } from "../../lib/reader";
 import { Writer as Bytes } from "../../lib/writer";
@@ -336,14 +335,14 @@ export class Chunk {
     }
   }
 
-  /** The chars of a span it holds take `value` under mark `key`, or lose the key when there is
-   * none. Answers the segments its walk read. */
-  paint(router: Router, span: Span, key: string, value: Value | undefined): number {
+  /** The chars of a span it holds take the value of `id` under mark `key`, or lose the key when
+   * there is none. Answers the segments its walk read. */
+  paint(router: Router, span: Span, key: string, id: number | undefined): number {
     const held = this.text.held(router, span);
     this.marks = this.marks.paint(
       held.pieces.map((piece) => [piece.at, piece.len] as const),
       key,
-      value,
+      id,
     );
     return held.walked;
   }

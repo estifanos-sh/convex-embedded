@@ -216,7 +216,7 @@ class Translated {
     for (const span of this.dels) view.strike(router, span);
     for (const seg of this.ins) view.place(router, new Seg(seg.run, seg.off, seg.len, seg.text));
     for (const [key, value, spans] of this.marks)
-      for (const span of spans) view.paint(router, span, key, value);
+      for (const span of spans) view.paint(router, span, key, named(value));
   }
 }
 
@@ -270,6 +270,15 @@ const spelled = (value: Value): string => {
   const out = new Bytes();
   out.value(value);
   return Hex.encode(out.finish());
+};
+
+/** The id a chunk names a mark's value by: here its spelling's FNV-1a hash, which stands in for
+ * the id a field's values give it, so equal values share one and the walker needs no table. */
+const named = (value: Value | undefined): number | undefined => {
+  if (value === undefined) return undefined;
+  let hash = 0x811c9dc5;
+  for (const char of spelled(value)) hash = Math.imul(hash ^ char.charCodeAt(0), 0x01000193) >>> 0;
+  return hash;
 };
 
 /** A mark section's canonical bytes over a whole view: equal marks on equal chars, whatever their
@@ -345,13 +354,13 @@ const marksAgainst = (world: World, head: Chunk): Faults => {
       const name = `${id}|${mark.key}`;
       ever.add(name);
       if (mark.value === undefined) oracle.delete(name);
-      else oracle.set(name, spelled(mark.value));
+      else oracle.set(name, String(named(mark.value)));
     }
   }
   const ids = Array.from(head.text.render(), charId);
   const store = new Map<string, string>();
   for (const stretch of head.marks.stretches) {
-    const value = spelled(stretch.value);
+    const value = String(stretch.id);
     for (let at = stretch.start; at < stretch.start + stretch.len; at++) {
       const id = ids[at];
       if (id === undefined) throw new EmbeddedInvariantError("a stretch past the head's chars");
@@ -581,10 +590,10 @@ class Dev {
       const ops: Op[] = [];
       if (spans.length > 0) ops.push({ kind: "delete", spans });
       const marked: Op[] = [];
-      for (const [key, value, named] of marks) {
-        for (const span of named) esc.paint(this.router, span, key, value);
-        const mapped = through(named);
-        for (const span of mapped) fresh.paint(this.router, span, key, value);
+      for (const [key, value, keyed] of marks) {
+        for (const span of keyed) esc.paint(this.router, span, key, named(value));
+        const mapped = through(keyed);
+        for (const span of mapped) fresh.paint(this.router, span, key, named(value));
         marked.push({ kind: "mark", key, value, spans: mapped });
       }
       const first = ins[0];
@@ -965,7 +974,7 @@ const stretches = (r: Random, chars: number): Stretch[] => {
     const overlaps = held.some(
       (each) => each.key === key && each.start < start + len && start < each.start + each.len,
     );
-    if (!overlaps) held.push({ start, len, key, value });
+    if (!overlaps) held.push({ start, len, key, id: named(value) ?? 0 });
   }
   return held;
 };
@@ -977,7 +986,7 @@ const split = (r: Random, held: readonly Stretch[]): Stretch[] => {
     const end = stretch.start + stretch.len;
     while (start < end) {
       const len = 1 + r.below(end - start);
-      pieces.push({ start, len, key: stretch.key, value: stretch.value });
+      pieces.push({ start, len, key: stretch.key, id: stretch.id });
       start += len;
     }
   }
@@ -1110,7 +1119,7 @@ const shortLine = (): Record<string, unknown> => {
     start: 1,
     len: 1,
     key: `k${at}`,
-    value: BigInt(at),
+    id: at,
   }));
   const bytes = new Chunk(
     1,

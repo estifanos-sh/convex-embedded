@@ -103,7 +103,7 @@ fn stretches(r: &mut Random, chars: usize) -> Vec<Stretch> {
                 start,
                 len,
                 key: key.to_owned(),
-                value,
+                id: super::world::named(Some(&value)).unwrap_or_default(),
             });
         }
     }
@@ -122,7 +122,7 @@ fn split(r: &mut Random, held: &[Stretch]) -> Vec<Stretch> {
                 start,
                 len,
                 key: stretch.key.clone(),
-                value: stretch.value.clone(),
+                id: stretch.id,
             });
             start += len;
         }
@@ -277,7 +277,7 @@ fn short() -> Out<serde_json::Value> {
                 start: 1,
                 len: 1,
                 key: format!("k{at}"),
-                value: Value::Int64(at),
+                id: u32::try_from(at).unwrap_or_default(),
             })
             .collect(),
     );

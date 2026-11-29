@@ -1,7 +1,7 @@
 /**
  * One container of a chunked field as a reader holds it (build2.md §5): its kind, its router, a
- * list's or tree's id index or a keyed container's directory, and the chunks, index chunks and
- * entry chunks it read. Each is a `chunkBodies` document by its number, which the field's one
+ * list's or tree's id index, a keyed container's directory or a rich text's value directory, and
+ * the chunks, index chunks, entry chunks and value chunks it read. Each is a `chunkBodies` document by its number, which the field's one
  * `next` counter gives, so one index finds every one, its parts joined ({@link Parted}). A fold
  * reads them through {@link reader}.
  */
@@ -17,6 +17,8 @@ import { Author, type Inc } from "../../sequence/chunk/key";
 import { List } from "../../sequence/chunk/list";
 import { Router } from "../../sequence/chunk/router";
 import { Text } from "../../sequence/chunk/text";
+import { Valued } from "../../sequence/chunk/valued";
+import { Values as MarkValues } from "../../sequence/chunk/values";
 import type { Kind } from "../../sequence/schema";
 import { Parts } from "./parts";
 import type { Reads } from "./store";
@@ -25,8 +27,8 @@ import type { Paged, Parted } from "../../../../../docs/spec/fields/log.yaml";
 /** {@link Paged}: a chunk is written again past 4 KB (build2.md §5), or past its run bound. */
 export const BOUND: Bound = { bytes: 4096, chars: 4096, runs: Fold.RUNS };
 
-/** What a container's document holds: a chunk, a list's or tree's index chunk, or a keyed
- * container's entry chunk. */
+/** What a container's document holds: a chunk, a list's or tree's index chunk, or a chunk its
+ * directory shelves, a keyed container's entry chunk or a rich text's value chunk. */
 export type Holding = "chunk" | "ids" | "slots";
 
 const listed = (content: Content): boolean => content === "list" || content === "tree";
@@ -40,6 +42,8 @@ interface Empty {
   readonly chunk?: Chunk;
   readonly ids?: Ids;
   readonly slots?: Slots;
+  readonly valued?: Valued;
+  readonly values?: MarkValues;
 }
 
 export class Container {
@@ -47,6 +51,7 @@ export class Container {
   readonly #chunks = new Map<Inc, Chunk>();
   readonly #ids = new Map<Inc, Ids>();
   readonly #slots = new Map<Inc, Slots>();
+  readonly #values = new Map<Inc, MarkValues>();
   /** Each document's bytes as stored: a fold reads and writes the decoded documents themselves,
    * so none is held twice decoded. */
   readonly #stored = new Map<Inc, Uint8Array>();
@@ -61,6 +66,7 @@ export class Container {
     public router: Router,
     public index: Index,
     public directory: Directory,
+    public valued: Valued,
     private readonly field: string,
     private readonly store: Reads,
     /** The chunk the container's head holds inline, its router's first, and its bytes. */
@@ -89,6 +95,8 @@ export class Container {
     const index = listed(content) && shelves !== undefined ? Index.read(shelves) : new Index();
     const keyed =
       content === "keyed" && shelves !== undefined ? Directory.read(shelves) : new Directory();
+    const valued =
+      content === "marks" && shelves !== undefined ? Valued.read(shelves) : new Valued();
     shelves?.finish();
     const first = routed.first;
     const chunk =
@@ -98,7 +106,7 @@ export class Container {
             chunk: listed(content) ? Chunk.decodeList(head, first) : Chunk.decode(head, first),
             bytes: head,
           };
-    return new Container(kind, routed, index, keyed, field, store, chunk);
+    return new Container(kind, routed, index, keyed, valued, field, store, chunk);
   }
 
   /** The first state of a container of `kind` that holds nothing, its documents numbered past
@@ -115,6 +123,17 @@ export class Container {
         slots: new Slots(number),
       };
     const router = new Router([{ inc: number, version: 0, chars: 0 }]);
+    if (content === "marks") {
+      next.inc += 1;
+      return {
+        router,
+        index: new Index(),
+        directory: new Directory(),
+        chunk: new Chunk(number, new Text()),
+        valued: Valued.empty(next.inc),
+        values: new MarkValues(next.inc),
+      };
+    }
     if (!listed(content))
       return {
         router,
@@ -134,22 +153,24 @@ export class Container {
   }
 
   /** The bytes a control holds beside a container's router: a list's or tree's index, a keyed
-   * container's directory, none for a text. */
+   * container's directory, a rich text's value directory, none for a text. */
   static shelved(
     this: void,
     content: Content,
     index: Index,
     directory: Directory,
+    valued: Valued,
   ): Uint8Array | undefined {
-    if (content === "text" || content === "marks") return undefined;
+    if (content === "text") return undefined;
     const out = new Bytes();
     if (content === "keyed") directory.write(out);
+    else if (content === "marks") valued.write(out);
     else index.write(out);
     return out.finish();
   }
 
   get shelves(): Uint8Array | undefined {
-    return Container.shelved(this.content, this.index, this.directory);
+    return Container.shelved(this.content, this.index, this.directory, this.valued);
   }
 
   routed(): Uint8Array {
@@ -165,6 +186,7 @@ export class Container {
       read: (inc) => this.#reached(this.#chunks, inc, "chunk"),
       ids: (number) => this.#reached(this.#ids, number, "ids"),
       slots: (number) => this.#reached(this.#slots, number, "slots"),
+      values: (number) => this.#reached(this.#values, number, "slots"),
     };
   }
 
@@ -176,7 +198,14 @@ export class Container {
   }
 
   holds(number: Inc, part: Holding): boolean {
-    return (part === "chunk" ? this.#chunks : part === "ids" ? this.#ids : this.#slots).has(number);
+    switch (part) {
+      case "chunk":
+        return this.#chunks.has(number);
+      case "ids":
+        return this.#ids.has(number);
+      case "slots":
+        return (this.content === "marks" ? this.#values : this.#slots).has(number);
+    }
   }
 
   /** Reads each document `wanted` names that it does not hold, together. */
@@ -217,6 +246,7 @@ export class Container {
     for (const [number, chunk] of this.#chunks) each(number, "chunk", chunk.encode());
     for (const [number, ids] of this.#ids) each(number, "ids", ids.encode());
     for (const [number, slots] of this.#slots) each(number, "slots", slots.encode());
+    for (const [number, values] of this.#values) each(number, "slots", values.encode());
     return out;
   }
 
@@ -228,6 +258,8 @@ export class Container {
 
   #decode(number: Inc, part: Holding, bytes: Uint8Array): void {
     if (part === "ids") this.#ids.set(number, Ids.decode(bytes, number));
+    else if (part === "slots" && this.content === "marks")
+      this.#values.set(number, MarkValues.decode(bytes, number));
     else if (part === "slots") this.#slots.set(number, Slots.decode(bytes, number));
     else
       this.#chunks.set(
@@ -242,6 +274,7 @@ export class Container {
     for (const entry of this.router.entries) wanted.set(entry.inc, "chunk");
     for (const shelf of this.index.shelves) wanted.set(shelf.number, "ids");
     for (const shelf of this.directory.shelves) wanted.set(shelf.number, "slots");
+    for (const shelf of this.valued.shelves) wanted.set(shelf.number, "slots");
     await this.load(wanted);
   }
 
@@ -285,6 +318,20 @@ export class Container {
     return this.directory.shelves.map((shelf) => this.#held(this.#slots, shelf.number));
   }
 
+  /** The value chunks that hold the ids `chunks` name, in id order: each one it has not read is
+   * {@link missing}. */
+  named(chunks: readonly Chunk[]): MarkValues[] {
+    const numbers = new Set<Inc>();
+    for (const chunk of chunks)
+      for (const stretch of chunk.marks.stretches) {
+        const number = this.valued.find(stretch.id);
+        if (number !== undefined) numbers.add(number);
+      }
+    return this.valued.shelves
+      .filter((shelf) => numbers.has(shelf.number))
+      .map((shelf) => this.#reached(this.#values, shelf.number, "slots"));
+  }
+
   #held<T>(from: Map<Inc, T>, number: Inc): T {
     const held = from.get(number);
     if (held === undefined)
@@ -302,6 +349,9 @@ export class Container {
     index: Index,
     directory: Directory,
     encoded: ReadonlyMap<Inc, Uint8Array>,
+    values: readonly MarkValues[] = [],
+    valued: Valued = this.valued,
+    dropped: readonly Inc[] = [],
   ): void {
     for (const chunk of chunks) {
       this.#chunks.set(chunk.inc, chunk);
@@ -315,8 +365,17 @@ export class Container {
       this.#slots.set(each.number, each);
       this.#stored.set(each.number, encoded.get(each.number) ?? each.encode());
     }
+    for (const each of values) {
+      this.#values.set(each.number, each);
+      this.#stored.set(each.number, encoded.get(each.number) ?? each.encode());
+    }
+    for (const number of dropped) {
+      this.#values.delete(number);
+      this.#stored.delete(number);
+    }
     this.router = router;
     this.index = index;
     this.directory = directory;
+    this.valued = valued;
   }
 }

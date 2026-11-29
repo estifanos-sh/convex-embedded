@@ -7,12 +7,14 @@ use super::super::map::Map;
 use super::super::op::Op;
 use super::super::router::Entry;
 use super::super::text::{Chars, Seg, Span, count};
+use super::super::values::Values;
 use crate::error::Error;
 use rustc_hash::FxHashMap;
 use value::Value;
 
 use super::{
-    Bound, Doc, Fold, Folded, Scratch, Touched, Unchanged, inc_of, rekey, shelve, unkinded, unread,
+    Bound, Content, Doc, Fold, Folded, Scratch, Touched, Unchanged, inc_of, rekey, shelve,
+    unkinded, unread,
 };
 
 impl Fold<'_> {
@@ -326,6 +328,13 @@ impl Fold<'_> {
             version,
         )?;
         self.restock(bound, next, version, &mut splits, &mut slots)?;
+        if self.content == Content::Marks {
+            for chunk in &chunks {
+                self.counts.count(chunk, 1);
+            }
+        }
+        let mut values: Vec<Values> = self.held_values.drain().map(|(_, values)| values).collect();
+        values.sort_unstable_by_key(|values| values.number);
         for (_, chunk) in self.seen.drain() {
             self.reader.unchanged(Unchanged::Chunk(chunk));
         }
@@ -389,6 +398,9 @@ impl Fold<'_> {
             climbed: self.climbed,
             directory: self.directory,
             slots,
+            valued: self.valued,
+            values,
+            counts: self.counts,
             kept: self.kept,
             met: self.met,
             scratch,

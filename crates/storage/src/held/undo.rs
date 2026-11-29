@@ -27,7 +27,7 @@ pub(super) fn undone(content: Content, was: &Docs, now: &Docs, touched: &[Inc]) 
         .collect();
     news.sort_by_key(|chunk| chunk.inc);
     match content {
-        Content::Text | Content::Marks => chars(content, &olds, &news),
+        Content::Text | Content::Marks => chars(content, &olds, &news, was),
         Content::List | Content::Tree => items(content, was, now, &olds, &news),
         Content::Keyed => Vec::new(),
     }
@@ -46,7 +46,7 @@ fn spans(chunk: &Chunk) -> Vec<Span> {
         .collect()
 }
 
-fn chars(content: Content, olds: &[&Chunk], news: &[&Chunk]) -> Vec<Op> {
+fn chars(content: Content, olds: &[&Chunk], news: &[&Chunk], was: &Docs) -> Vec<Op> {
     let mut ops = Vec::new();
     let (lo, ln) = (segs_forward(olds).count(), segs_forward(news).count());
     let (prefix, suffix) = if content == Content::Marks {
@@ -117,9 +117,14 @@ fn chars(content: Content, olds: &[&Chunk], news: &[&Chunk]) -> Vec<Op> {
         }
         for stretch in &chunk.marks.stretches {
             let from = stretch.start as usize;
+            let value = was
+                .valued
+                .find(stretch.id)
+                .and_then(|number| was.values.get(&number))
+                .and_then(|values| values.get(stretch.id));
             ops.push(Op::Mark {
                 key: stretch.key.clone(),
-                value: Some(stretch.value.clone()),
+                value: value.cloned(),
                 spans: chunk.text.spans(from, from + stretch.len as usize),
             });
         }

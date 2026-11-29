@@ -224,7 +224,7 @@ export class Folding {
     if (adopter !== undefined) {
       await this.#index(field, adopter.hex, given);
       await field.adopted(asked.value);
-      await this.#write(field, field.finish(counter), field.state.head !== undefined);
+      await this.#write(field, await field.finish(counter), field.state.head !== undefined);
       changed = true;
     } else {
       await field.adopted(asked.value);
@@ -311,7 +311,10 @@ export class Folding {
       narrowed === undefined || narrowed === 0 || applied < limit ? undefined : 2 * narrowed;
     const value = await field.value(asked.value);
     const drained = !more && !ordered;
-    const folded = field.finish(counter, drained ? await this.#fronts([...rows, ...own]) : []);
+    const folded = await field.finish(
+      counter,
+      drained ? await this.#fronts([...rows, ...own]) : [],
+    );
     const version: Version = { counter, nonce: this.store.nonce() };
     const shown = outside || digest(value) !== digest(asked.value);
     const placed = field.state;
@@ -496,7 +499,7 @@ export class Folding {
     const name = field.field;
     const bodies = new Bodies(this.store, name);
     let wrote = false;
-    for (const { address, folded, container } of written) {
+    for (const { address, folded, applied, container } of written) {
       for (const chunk of folded.chunks) {
         const headed = address.length === 0 && chunk.inc === head;
         if (headed && inline) continue;
@@ -506,6 +509,9 @@ export class Folding {
       for (const ids of folded.ids) await bodies.write(ids.number, container.bytes(ids.number));
       for (const slots of folded.slots)
         await bodies.write(slots.number, container.bytes(slots.number));
+      for (const values of applied.written)
+        await bodies.write(values.number, container.bytes(values.number));
+      for (const number of applied.dropped) await bodies.delete(number);
       for (const map of folded.maps) {
         const out = new Bytes();
         map.write(out);

@@ -34,6 +34,7 @@ use sequence::chunk::pages::Page;
 use sequence::chunk::rank::{CHAIN, PRINCIPAL, Rank as Framed};
 use sequence::chunk::router::{Entry, Router};
 use sequence::chunk::text::{Span, Text, count};
+use sequence::chunk::values::{Valued, Values};
 use sequence::{Kind, SAFE, Writer};
 use value::{Reader, Refusal, Value, Writer as Bytes};
 
@@ -77,6 +78,9 @@ pub struct Head {
     pub index: Index,
     pub directory: Directory,
     pub maps: Vec<Map>,
+    /// A rich text's value directory and the value chunks past the device's version.
+    pub valued: Valued,
+    pub values: Vec<Values>,
 }
 
 /// One container's documents.
@@ -89,6 +93,11 @@ pub struct Docs {
     pub slots: FxHashMap<Inc, Slots>,
     pub index: Index,
     pub directory: Directory,
+    /// A rich text's value directory and its value chunks: a layer's, the value chunks its folds
+    /// entered values in, each id past every id the head gave until a jump moves the head's
+    /// (docs/spec/fields/log.yaml, Valued).
+    pub valued: Valued,
+    pub values: FxHashMap<Inc, Values>,
 }
 
 impl Chunks for Docs {
@@ -114,6 +123,14 @@ impl Chunks for Docs {
             .get(&number)
             .cloned()
             .unwrap_or_else(|| Slots::new(number, Vec::new())))
+    }
+
+    fn values(&mut self, number: Inc) -> Result<Values, sequence::Error> {
+        Ok(self
+            .values
+            .get(&number)
+            .cloned()
+            .unwrap_or_else(|| Values::new(number)))
     }
 }
 
@@ -176,6 +193,17 @@ impl Chunks for Over<'_> {
             .or_else(|| self.head.slots.get(&number))
             .cloned()
             .unwrap_or_else(|| Slots::new(number, Vec::new())))
+    }
+
+    fn values(&mut self, number: Inc) -> Result<Values, sequence::Error> {
+        Ok(self
+            .view
+            .values
+            .get(&number)
+            .or_else(|| self.ground.and_then(|ground| ground.values.get(&number)))
+            .or_else(|| self.head.values.get(&number))
+            .cloned()
+            .unwrap_or_else(|| Values::new(number)))
     }
 
     fn unchanged(&mut self, doc: Unchanged) {
@@ -242,9 +270,47 @@ impl Docs {
                     docs.ids.insert(ids.number, ids);
                 }
             }
-            Content::Text | Content::Marks => {}
+            Content::Marks => {
+                *next += 1;
+                docs.valued = Valued::empty(*next);
+                docs.values.insert(*next, Values::new(*next));
+            }
+            Content::Text => {}
         }
         Ok(docs)
+    }
+
+    /// The entries of the values `chunks` name, each in a copy of the value chunk that holds it:
+    /// what takes a landing back reads a mark's value by, once the head may hold it no longer.
+    pub(super) fn named<'a>(
+        &self,
+        chunks: impl Iterator<Item = &'a Chunk>,
+    ) -> FxHashMap<Inc, Values> {
+        let mut out: FxHashMap<Inc, Values> = FxHashMap::default();
+        let mut ids: Vec<u32> = chunks
+            .flat_map(|chunk| chunk.marks.stretches.iter().map(|stretch| stretch.id))
+            .collect();
+        ids.sort_unstable();
+        ids.dedup();
+        for id in ids {
+            let Some(number) = self.valued.find(id) else {
+                continue;
+            };
+            let Some(entry) = self.values.get(&number).and_then(|values| {
+                let at = values
+                    .entries
+                    .binary_search_by_key(&id, |entry| entry.id)
+                    .ok()?;
+                values.entries.get(at)
+            }) else {
+                continue;
+            };
+            out.entry(number)
+                .or_insert_with(|| Values::new(number))
+                .entries
+                .push(entry.clone());
+        }
+        out
     }
 }
 
@@ -715,6 +781,7 @@ pub(super) struct Shown<'a> {
     chunks: Vec<Vec<&'a Chunk>>,
     ids: Vec<Vec<&'a Ids>>,
     slots: Vec<Vec<&'a Slots>>,
+    values: Vec<Vec<&'a Values>>,
 }
 
 impl Views for Shown<'_> {
@@ -729,12 +796,14 @@ impl Views for Shown<'_> {
             self.chunks.get(at),
             self.ids.get(at),
             self.slots.get(at),
+            self.values.get(at),
         ) {
-            (Some(router), Some(chunks), Some(ids), Some(slots)) => Ok(View {
+            (Some(router), Some(chunks), Some(ids), Some(slots), Some(values)) => Ok(View {
                 router,
                 chunks,
                 ids,
                 slots,
+                values,
             }),
             _ => Err(sequence::Error::mismatch(
                 "a container the held field does not hold",
@@ -898,6 +967,7 @@ impl Containers {
             chunks: Vec::with_capacity(self.head.len()),
             ids: Vec::with_capacity(self.head.len()),
             slots: Vec::with_capacity(self.head.len()),
+            values: Vec::with_capacity(self.head.len()),
         };
         for (at, head) in self.head.iter().enumerate() {
             let layers = layers(at);
@@ -942,6 +1012,17 @@ impl Containers {
                         layers()
                             .find_map(|docs| docs.slots.get(&shelf.number))
                             .or_else(|| head.slots.get(&shelf.number))
+                    })
+                    .collect(),
+            );
+            shown.values.push(
+                head.valued
+                    .shelves
+                    .iter()
+                    .filter_map(|shelf| {
+                        layers()
+                            .find_map(|docs| docs.values.get(&shelf.number))
+                            .or_else(|| head.values.get(&shelf.number))
                     })
                     .collect(),
             );

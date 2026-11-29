@@ -31,6 +31,7 @@ import {
 import { ItemId } from "../../sequence/chunk/items";
 import { Keyeds } from "../../sequence/chunk/keyed";
 import { Tree } from "../../sequence/chunk/tree";
+import { type Applied as Wrote, Valued } from "../../sequence/chunk/valued";
 import { Author, type El, type Inc, Key, OWN, type Run, Runs } from "../../sequence/chunk/key";
 import { KeyMap, KeyMaps } from "../../sequence/chunk/map";
 import { Marks, type Shown } from "../../sequence/chunk/marks";
@@ -156,6 +157,8 @@ export interface First {
 export interface Written {
   readonly address: Address;
   readonly folded: Folded;
+  /** A rich text's value chunks its finish wrote and emptied. */
+  readonly applied: Wrote;
   readonly container: Container;
 }
 
@@ -342,7 +345,14 @@ export class Field {
     for (const address of Fold.addresses(kind)) {
       const at = declared(kind, address);
       const empty = Container.empty(at, next);
-      const directory = Container.shelved(Fold.content(at), empty.index, empty.directory);
+      const directory = Container.shelved(
+        Fold.content(at),
+        empty.index,
+        empty.directory,
+        empty.valued ?? new Valued(),
+      );
+      if (empty.values !== undefined)
+        bodies.push({ inc: empty.values.number, holding: "slots", chunk: empty.values.encode() });
       if (empty.ids !== undefined)
         bodies.push({ inc: empty.ids.number, holding: "ids", chunk: empty.ids.encode() });
       if (empty.slots !== undefined)
@@ -907,15 +917,17 @@ export class Field {
 
   /** Writes back every document the fold touched in each container, re-keying and splitting past
    * the chunk bound, at `version`, the keyed chunks dropping each principal's floors at or below
-   * its front in `fronts`. */
-  finish(version: number, fronts: readonly Front[] = []): Written[] {
+   * its front in `fronts`: a rich text's value chunks its finish reaches read first. */
+  async finish(version: number, fronts: readonly Front[] = []): Promise<Written[]> {
+    for (const part of this.#parts.values())
+      await part.container.load(new Map(part.fold.reached.map((number) => [number, "slots"])));
     const next = { inc: this.next };
     const written: Written[] = [];
     for (const part of this.#parts.values()) {
       part.collect(fronts);
       written.push({
         address: part.address,
-        folded: part.finish(next, version),
+        ...part.finish(next, version),
         container: part.container,
       });
     }
@@ -1018,7 +1030,13 @@ export class Field {
     let end = covering.past;
     const last = covering.entries[covering.entries.length - 1];
     if (last !== undefined) end = last.at + part.fold.chunk(last.inc).text.chars;
-    const view = { router: part.fold.router, chunks, ids: [], slots: [] };
+    const view = {
+      router: part.fold.router,
+      chunks,
+      ids: [],
+      slots: [],
+      values: part.container.named(chunks),
+    };
     return Fold.ops(
       kind,
       view,
@@ -1144,8 +1162,9 @@ export class Field {
       const part = this.#part(doc.address);
       const container = part.container;
       if (!(await this.#read(container, new Map([[doc.inc, doc.holding]]), further))) return false;
+      const stored = doc.holding === "chunk" ? container.chunk(doc.inc) : undefined;
       container.stand(doc.inc, doc.holding, new Uint8Array(doc.bytes));
-      if (doc.holding === "chunk") part.fold.chunk(doc.inc);
+      if (stored !== undefined) part.fold.stand(doc.inc, stored);
       if (doc.holding === "ids")
         for (const entry of container.idsAt(doc.inc)?.entries ?? [])
           await this.#map(incOf(entry.run));
