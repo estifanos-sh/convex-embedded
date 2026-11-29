@@ -7,7 +7,7 @@
  * Deployment }` at the admission row's counter, at kept anchors. The deployment never takes a base
  * from the device (wbase.md §1): `S` is its own.
  */
-import { ConvexError, type Value } from "convex/values";
+import type { Value } from "convex/values";
 
 import type { Edited } from "../../sequence/chunk/fold";
 import { Author, Runs } from "../../sequence/chunk/key";
@@ -33,10 +33,7 @@ import type { Applied, Raw } from "../../../../../docs/spec/fields/log.yaml";
 export type Verdict =
   | { readonly kind: "applied"; readonly logged: Logged }
   | { readonly kind: "replaced"; readonly logged: Logged }
-  | { readonly kind: "refused"; readonly code: string }
-  /** The correction needs chunks no snapshot at `S`'s control version answered: the push reads
-   * `S` again whole and judges the call again. */
-  | { readonly kind: "unread" };
+  | { readonly kind: "refused"; readonly code: string };
 
 /** The field's `S` on the push's side, from the check's documents, which each record of the call
  * moves on. */
@@ -56,7 +53,6 @@ export class Head {
     private readonly snap: Snapshot,
     /** The row's value, which the chunks render as the control stands once adopted. */
     private readonly value: Value,
-    private readonly further: Further | undefined,
   ) {
     this.#counter = counter;
     this.tie = writerTie(writer);
@@ -73,8 +69,9 @@ export class Head {
   }
 
   /** `S` before the call's first record: adopted, then the writer's own unfolded rows; or, given
-   * `kept`, a state the call kept of it ({@link Applied}), standing as that left it, rolled back
-   * whole when a document it moved is neither read nor answered at `S`'s control version. An
+   * `kept`, a state the call kept of it ({@link Applied}), standing as that left it. Every read
+   * past the check's reads `further`'s documents at `S`'s control version, or rolls the call back
+   * whole ({@link Snapshot}). An
    * unstarted field stands at its first state, its adoption finished under the bound as the fold
    * that starts it finishes it, the state a device seeding it keys against ({@link Born}). */
   static async open(
@@ -86,7 +83,7 @@ export class Head {
     further?: Further,
     kept?: Pick<Kept, "docs" | "bytes">,
   ): Promise<Head> {
-    const reads = new Snapshot(snap);
+    const reads = new Snapshot(snap, further);
     const admission = await reads.admission(asked.writer);
     const counter = admission?.deployed ?? 0;
     const stored = await Field.open(reads, asked.field, kind);
@@ -96,7 +93,7 @@ export class Head {
     const own = named?.index ?? PENDING;
     let adopted = value;
     if (kept !== undefined) {
-      if (!(await field.stand(kept, further))) throw new ConvexError({ embeddedUnread: true });
+      await field.stand(kept);
     } else {
       if ((await field.adopted(value)).length > 0) {
         if (stored === undefined) await field.finish(field.control.version.counter + 1);
@@ -107,16 +104,7 @@ export class Head {
         throw new EmbeddedInvariantError("chunked: a kept state its check read unheld");
       await new Own(reads).apply(field, asked.writer, own, held ?? undefined);
     }
-    return new Head(
-      field,
-      stored !== undefined,
-      own,
-      asked.writer,
-      counter,
-      reads,
-      adopted,
-      further,
-    );
+    return new Head(field, stored !== undefined, own, asked.writer, counter, reads, adopted);
   }
 
   /** The restored pair (build5.md §2.5): a call keyed against a row version other than the one
@@ -133,16 +121,9 @@ export class Head {
   }
 
   /** `render(S)`: the value with the chunks `S` moved rendered again, the rest as the row holds
-   * it, so a check renders no chunk it did not read (T1); none when a chunk it needs is neither
-   * read nor answered at `S`'s control version. */
-  async render(): Promise<Value | undefined> {
-    return await this.field.spliced(this.value, this.further);
-  }
-
-  /** Whether every chunk `edits` reach is read, past the snapshot's own at `S`'s control version:
-   * a correction earlier in the call moves what a later record's ops reach. */
-  async reached(edits: readonly Edited[]): Promise<boolean> {
-    return await this.field.need(edits, this.own, this.further);
+   * it, so a check renders no chunk it did not read (T1). */
+  async render(): Promise<Value> {
+    return await this.field.spliced(this.value);
   }
 
   /** A record's ops checked and applied to `S`, as the {@link Check} that decides it: a char,
@@ -235,21 +216,12 @@ export class Head {
   }
 
   /** The correction that takes `S + ops` to what the handler wrote, minted under the pusher's
-   * deployment author from its counter, applied to `S` and spelled as the row logs it: none when
-   * the chunks it spans are neither read nor answered at `S`'s control version. */
-  async correct(written: Value): Promise<Edited[] | undefined> {
+   * deployment author from its counter, applied to `S` and spelled as the row logs it. */
+  async correct(written: Value): Promise<Edited[]> {
     const field = this.field;
     const counter = { next: this.#counter };
     const author = Author.deployment(this.own);
-    const edits = await field.correction(
-      this.value,
-      written,
-      author,
-      this.tie,
-      counter,
-      this.further,
-    );
-    if (edits === undefined) return undefined;
+    const edits = await field.correction(this.value, written, author, this.tie, counter);
     this.#counter = counter.next;
     const refused = await field.apply(edits, this.own, await field.judge(edits, this.own));
     if (refused !== undefined) throw refused;
@@ -265,11 +237,9 @@ export class Head {
     const code = Admit.refusal(await this.admit(ops));
     if (code !== undefined) return { kind: "refused", code };
     const expected = await this.render();
-    if (expected === undefined) return { kind: "unread" };
     const wrote = written(expected);
     if (Values.equal(wrote, expected)) return { kind: "applied", logged: { counter, ops } };
     const correction = await this.correct(wrote);
-    if (correction === undefined) return { kind: "unread" };
     return { kind: "replaced", logged: { counter, ops, correction } };
   }
 

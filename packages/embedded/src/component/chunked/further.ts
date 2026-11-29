@@ -26,8 +26,6 @@ export class FurtherReads implements Further {
   ): Promise<readonly Doc<"chunkBodies">[] | undefined> {
     const control = await this.reads.head(field);
     if (control === null || !sameVersion(control.version, version)) return undefined;
-    const out: Doc<"chunkBodies">[] = [];
-    for (const inc of incs) out.push(...(await this.reads.body(field, inc)));
-    return out;
+    return (await this.reads.parts(field, incs)).flat();
   }
 }

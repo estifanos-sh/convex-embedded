@@ -38,9 +38,9 @@ export interface Reads {
   /** The snapshot this store reads at. */
   readonly snapshot: bigint;
   head(field: string): Promise<Doc<"chunkHeads"> | null>;
-  /** Document `inc`'s parts in order, none when it is unstored ({@link Parted}); number 0 holds
-   * the control's state past its first part. */
-  body(field: string, inc: number): Promise<Doc<"chunkBodies">[]>;
+  /** Each of documents `incs`' parts in order, none for one unstored ({@link Parted}); number 0
+   * holds the control's state past its first part. */
+  parts(field: string, incs: readonly number[]): Promise<Doc<"chunkBodies">[][]>;
   map(field: string, inc: number): Promise<Doc<"chunkMaps"> | null>;
   name(field: string, writer: string): Promise<Doc<"chunkNames"> | null>;
   /** The writer the field's dictionary gives index `index`. */

@@ -27,7 +27,7 @@ export class Bodies {
 
   /** Every part of document `inc` deleted. */
   async delete(inc: number): Promise<void> {
-    for (const doc of await this.store.body(this.field, inc))
+    for (const doc of (await this.store.parts(this.field, [inc])).flat())
       await this.store.delete("chunkBodies", doc._id);
   }
 
@@ -41,7 +41,7 @@ export class Bodies {
 
   /** Document `inc`'s parts numbered from `from` reconciled with `pieces`. */
   async #parts(inc: number, pieces: readonly Uint8Array[], from: number): Promise<void> {
-    const held = await this.store.body(this.field, inc);
+    const held = (await this.store.parts(this.field, [inc])).flat();
     for (const [at, piece] of pieces.entries()) {
       const doc = held[at];
       const part = from + at;

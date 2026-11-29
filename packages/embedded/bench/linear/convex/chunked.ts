@@ -27,12 +27,12 @@ import type { Driving } from "../../../src/component/chunked/answer";
 import { Chain } from "../../../src/component/chunked/chain";
 import type { Further } from "../../../src/component/chunked/further";
 import { Head } from "../../../src/component/chunked/head";
+import { Heads } from "../../../src/server/heads";
 import { type Logged, Records, writerTie } from "../../../src/component/chunked/records";
 import { type Snap, Snapshot } from "../../../src/component/chunked/snapshot";
 import { type Version, digest, versionValidator } from "../../../src/component/chunked/version";
 import type { Doc } from "../../../src/component/server";
 import { Addressed } from "../../../src/component/chunked/addressed";
-import { EmbeddedInvariantError } from "../../../src/lib/error";
 import { Schema } from "../../../src/sequence/schema";
 import { Values } from "../../../src/sequence/values";
 
@@ -178,7 +178,6 @@ export const push = mutation({
           Addressed.decode(new Uint8Array(bytes), writerTie(writer)),
           (argument) => argument,
         );
-        if (verdict.kind === "unread") return undefined;
         if (verdict.kind === "refused") verdicts.push(verdict.code);
         else {
           verdicts.push(verdict.kind);
@@ -187,9 +186,11 @@ export const push = mutation({
       }
       return { head, logged, verdicts };
     };
-    const judged = (await judge(false)) ?? (await judge(true));
-    if (judged === undefined) throw new EmbeddedInvariantError("chunked: a whole S unread");
-    const { head, logged, verdicts } = judged;
+    const stale = await judge(false).catch((error: unknown) => {
+      if (Heads.unread(error)) return undefined;
+      throw error;
+    });
+    const { head, logged, verdicts } = stale ?? (await judge(true));
     const first = logged[0];
     const last = logged[logged.length - 1];
     if (first === undefined || last === undefined) return verdicts;

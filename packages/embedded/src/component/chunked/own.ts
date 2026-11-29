@@ -5,7 +5,6 @@
  */
 import { ConvexError } from "convex/values";
 
-import { EmbeddedInvariantError } from "../../lib/error";
 import type { Doc } from "../server";
 import type { Field } from "./field";
 import { Records } from "./records";
@@ -42,8 +41,7 @@ export class Own {
     if (kept !== undefined) {
       if (field.adopting || kept.seed !== field.control.seed)
         throw new ConvexError({ embeddedUnread: true });
-      if (!(await field.stand(kept)))
-        throw new EmbeddedInvariantError("chunked: a kept document unread");
+      await field.stand(kept);
       return;
     }
     for (const row of await this.reads.own(field.field, writer)) {

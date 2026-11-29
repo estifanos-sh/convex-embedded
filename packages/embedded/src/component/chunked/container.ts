@@ -211,7 +211,10 @@ export class Container {
   /** Reads each document `wanted` names that it does not hold, together. */
   async load(wanted: ReadonlyMap<Inc, Holding>): Promise<void> {
     const unread = [...wanted].filter(([number, part]) => !this.holds(number, part));
-    const docs = await Promise.all(unread.map(([number]) => this.store.body(this.field, number)));
+    const docs = await this.store.parts(
+      this.field,
+      unread.map(([number]) => number),
+    );
     for (const [at, [number, part]] of unread.entries()) {
       const parts = docs[at];
       if (parts === undefined || parts.length === 0)

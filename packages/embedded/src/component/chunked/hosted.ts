@@ -37,8 +37,8 @@ export class Hosting {
   constructor(private readonly store: Store) {}
 
   /** `S`'s documents on a stale snapshot: the counter and every document {@link Hosting.write}'s
-   * `S` reads for `value`, read the way it reads them. A {@link Snapshot} answers a document it did
-   * not keep as absent, so a read that reached fewer would leave the write a document unstored. */
+   * `S` reads for `value`, read by the one function it reads them with. A {@link Snapshot} answers
+   * no read its recording did not make. */
   static async read(
     this: void,
     reads: Reads,

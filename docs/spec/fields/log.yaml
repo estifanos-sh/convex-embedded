@@ -1259,14 +1259,21 @@ Behind:
     last call answered since its driver opened trusts no snapshot older than it, which its log
     would roll back whole; a call naming none is judged by the counters and the stamp alone.
     Otherwise it reads `S` again in its
-    transaction, whose reads a fold then meets. A correction spanning chunks the check did not read reads them with
-    `useStaleSnapshot` on a control at `S`'s version, or, the control moved there, reads `S` whole
-    and judges the call again: its device sends it again with its check reading every chunk, once,
+    transaction, whose reads a fold then meets. The push builds `S` from the check's snapshot,
+    which answers only the reads the check made: each document it read, and each read that found
+    none or read a range, by its key; a field whose control the check found none of holds no
+    chunk, map or dictionary entry. A read of `S` past them (a correction's chunks, a chunk, index
+    chunk or keyed chunk a fold reaches once a correction or a refusal moved `S` from the state the
+    check applied the call's ops to) reads its chunks with `useStaleSnapshot` on a control at `S`'s
+    version, and any other read, or a chunk read once the control moved there, reads `S` whole and
+    judges the call again: its device sends it again with its check reading every chunk, once,
     and a call so read that still reaches a chunk none of its reads holds failed untyped
-    (sync/push.yaml, Untyped), its records ending as their stubs, never sent whole again. A hosted run reads the hosted writer's `S` the same way, every chunk,
-    and trusts it when its `hosted:{field}` counter is the transaction's and its control is the one
-    the row's value renders, or the one the row's entry names; otherwise it reads `S` in its
-    transaction.
+    (sync/push.yaml, Untyped), its records ending as their stubs, never sent whole again. No read
+    of a snapshot answers a document it never read as absent. A hosted run reads the hosted
+    writer's `S` the same way, every chunk, its stale read and its write standing `S` through one
+    function, and a read its snapshot never made is an invariant there; it trusts that snapshot
+    when its `hosted:{field}` counter is the transaction's and its control is the one the row's
+    value renders, or the one the row's entry names; otherwise it reads `S` in its transaction.
   from: [Snapshot, Exit, runtime/meta.Stale, principles.NoLoss]
 
 Prepared:

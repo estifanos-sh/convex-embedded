@@ -261,7 +261,7 @@ export class Heads {
       ...kept.map((pending) => pending.ops),
     ];
     for (const ops of again) {
-      if (!(await head.reached(ops))) throw new ConvexError({ embeddedUnread: true });
+      await head.field.need(ops, head.own);
       await head.field.apply(ops, head.own, await head.field.judge(ops, head.own));
     }
     holding.head = head;
@@ -367,19 +367,17 @@ export class Heads {
         return await this.#done(record, restored, touched);
       }
       if (holding.pending.length === 0) Heads.#base(holding);
-      const read = holding.shown ?? (await Heads.#render(holding));
+      const read = holding.shown ?? (await holding.head.render());
       touched.push(holding);
-      const fielded: Fielded = (await holding.head.reached(edits))
-        ? {
-            kind: "checked",
-            check: await holding.head.admit(edits),
-            view: this.#trusted === undefined ? "current" : "stale",
-          }
-        : { kind: "unreached" };
+      const fielded: Fielded = {
+        kind: "checked",
+        check: await holding.head.admit(edits),
+        view: this.#trusted === undefined ? "current" : "stale",
+      };
       const checked = this.#step(record, { kind: "field", fielded });
       const ended = await this.#prepared(record, checked, touched, holding);
       if (ended !== undefined) return ended;
-      const expected = await Heads.#render(holding);
+      const expected = await holding.head.render();
       holding.shown = expected;
       if (held.edit !== undefined)
         throw hostedError("EMBEDDED_INVARIANT", "a declared argument's edit apart from its row");
@@ -472,12 +470,6 @@ export class Heads {
     holding.base = field.adopting
       ? undefined
       : { kept: { docs: field.moved, bytes: field.bytes }, logged: holding.logged.length };
-  }
-
-  static async #render(holding: Held): Promise<Value> {
-    const value = await holding.head.render();
-    if (value === undefined) throw new ConvexError({ embeddedUnread: true });
-    return value;
   }
 
   async #refuse(
@@ -604,8 +596,7 @@ export class Heads {
             minted = await holding.head.correct(
               effect.wrote === "kept" ? prepared.read : left?.written,
             );
-            const corrected = minted === undefined ? "unread" : "minted";
-            effects.push(...this.#step(record, { kind: "corrected", corrected }).effects);
+            effects.push(...this.#step(record, { kind: "corrected", corrected: "minted" }).effects);
             break;
           }
           case "unread":

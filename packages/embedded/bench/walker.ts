@@ -67,6 +67,8 @@
  *   domain's TypeScript port (`walker/pages.ts`).
  * - `admit <trace> [plain]` replays an admit trace through the deployment's step, the admit
  *   domain's TypeScript port (`walker/admit.ts`).
+ * - `checkread` runs a push's and a hosted run's `S` over their checks' stale snapshots where the
+ *   write reaches a document the check never read (`walker/checkread.ts`).
  */
 import { FenceGate } from "./walker/fence";
 import { FieldLog } from "./walker/fieldlog";
@@ -107,6 +109,7 @@ import { NamedSpell } from "./walker/named";
 import { OutcomeTrace } from "./walker/outcome";
 import { PagesTrace } from "./walker/pages";
 import { AdmitTrace } from "./walker/admit";
+import { CheckRead } from "./walker/checkread";
 
 const [command, ...rest] = process.argv.slice(2);
 if (command === "scale") {
@@ -119,6 +122,8 @@ if (command === "scale") {
   PagesTrace.run(rest[0], rest[1] === "plain");
 } else if (command === "admit" && rest[0] !== undefined) {
   AdmitTrace.run(rest[0], rest[1] === "plain");
+} else if (command === "checkread") {
+  if (!(await CheckRead.run())) process.exitCode = 1;
 } else if (command === "chunk") {
   if (!ChunkParity.run(rest)) process.exitCode = 1;
 } else if (command === "named" && rest[0] !== undefined) {
