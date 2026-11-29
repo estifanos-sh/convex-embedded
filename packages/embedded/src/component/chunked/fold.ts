@@ -119,11 +119,17 @@ const cursorPast = (row: Doc<"chunkRows">): Cursor => ({
 
 export class Folding {
   #flips = 0;
+  #control: Doc<"chunkHeads"> | undefined;
   /** Each writer's index, or none where the dictionary has none, read once a fold however many of
    * its rows the slice holds. */
   readonly #named = new Map<string, number | undefined>();
 
   constructor(private readonly store: Store) {}
+
+  /** The field's control as this fold last wrote it, none before it wrote one. */
+  get control(): Doc<"chunkHeads"> | undefined {
+    return this.#control;
+  }
 
   /** The dictionary entries of the writers not read yet, read together. */
   async #read(field: string, writers: Iterable<string>): Promise<void> {
@@ -320,13 +326,13 @@ export class Folding {
     const placed = field.state;
     await this.#write(field, folded, placed.head !== undefined);
     const state = await new Bodies(this.store, asked.field).state(placed.encode(), control.parts);
-    await this.store.patch("chunkHeads", control._id, {
+    const patch = {
       version,
       ...(shown ? { row: version } : {}),
       digest: digest(value),
       state: state.state,
       parts: state.parts,
-      raw: field.raw ? true : undefined,
+      raw: field.raw ? (true as const) : undefined,
       next: field.next,
       writers: given.n,
       bytes: field.bytes,
@@ -334,7 +340,9 @@ export class Folding {
       narrowed: doubled,
       wedge: undefined,
       ...(asked.job === undefined ? {} : { job: asked.job, bound: this.store.commit }),
-    });
+    };
+    await this.store.patch("chunkHeads", control._id, patch);
+    this.#control = { ...control, ...patch };
     return { kind: "folded", value, version, shown, records: applied, flipped: this.#flips, more };
   }
 

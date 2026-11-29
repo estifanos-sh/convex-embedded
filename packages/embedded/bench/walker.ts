@@ -69,6 +69,7 @@
  *   domain's TypeScript port (`walker/admit.ts`).
  * - `checkread` runs a push's and a hosted run's `S` over their checks' stale snapshots where the
  *   write reaches a document the check never read (`walker/checkread.ts`).
+ * - `heads` counts the `chunkHeads` documents a holding push reads and writes (`walker/heads.ts`).
  */
 import { FenceGate } from "./walker/fence";
 import { FieldLog } from "./walker/fieldlog";
@@ -110,6 +111,7 @@ import { OutcomeTrace } from "./walker/outcome";
 import { PagesTrace } from "./walker/pages";
 import { AdmitTrace } from "./walker/admit";
 import { CheckRead } from "./walker/checkread";
+import { HeadsCost } from "./walker/heads";
 
 const [command, ...rest] = process.argv.slice(2);
 if (command === "scale") {
@@ -124,6 +126,8 @@ if (command === "scale") {
   AdmitTrace.run(rest[0], rest[1] === "plain");
 } else if (command === "checkread") {
   if (!(await CheckRead.run())) process.exitCode = 1;
+} else if (command === "heads") {
+  if (!(await HeadsCost.run())) process.exitCode = 1;
 } else if (command === "chunk") {
   if (!ChunkParity.run(rest)) process.exitCode = 1;
 } else if (command === "named" && rest[0] !== undefined) {

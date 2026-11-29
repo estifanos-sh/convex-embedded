@@ -382,7 +382,8 @@ export const hold = mutation({
     const ready = new Map<string, number | undefined>();
     for (const { answer, ...asked } of fields) {
       const kind = ensureKind(asked.kind);
-      const folded = await new Folding(new ConvexStore(ctx)).run({ ...asked, kind });
+      const folding = new Folding(new ConvexStore(ctx));
+      const folded = await folding.run({ ...asked, kind });
       const reached =
         answer !== undefined &&
         folded.kind === "folded" &&
@@ -400,6 +401,7 @@ export const hold = mutation({
             answer.version,
             answer.writer,
             answer.members.map((writer) => ({ writer, ready: ready.get(writer) })),
+            folding.control,
           )
         : undefined;
       if (chunks?.kind !== "started") {

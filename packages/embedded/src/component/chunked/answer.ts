@@ -98,7 +98,8 @@ export class Answers {
 
   /** `version`: the device's control version, absent for a device holding at most the field's
    * seed, whose records keyed against it take every re-key map. A version is an identity, so a
-   * device whose counter is not behind the control's takes every chunk. */
+   * device whose counter is not behind the control's takes every chunk. `read`: the control as
+   * the caller's transaction wrote it, read here when not given. */
   async chunks(
     field: string,
     kind: Kind,
@@ -107,8 +108,9 @@ export class Answers {
     version?: Version,
     writer?: string,
     members: readonly Asked[] = [],
+    read?: Doc<"chunkHeads">,
   ): Promise<Chunks> {
-    const held = await Field.open(this.reads, field, kind);
+    const held = await Field.open(this.reads, field, kind, read);
     if (held === undefined) return { kind: "unstarted" };
     const control = held.control;
     const adopted = (await held.adopted(value)).length > 0;
