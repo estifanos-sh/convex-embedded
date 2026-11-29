@@ -10,6 +10,8 @@
 //! dropped, one drop a retracted subtree, after every placement, so a node the write keeps from a
 //! dropped subtree is moved out first.
 
+#[cfg(feature = "counters")]
+use std::cell::Cell;
 use std::cmp::Ordering;
 
 use rustc_hash::FxHashMap;
@@ -34,6 +36,42 @@ pub struct Standing<'a> {
     pub key: Span,
     pub item: &'a Item,
     pub parent: Option<ItemId>,
+}
+
+#[cfg(feature = "counters")]
+thread_local! {
+    /// The id lookups, entry reads and reads at a place in key order tree diffs have made on this
+    /// thread. Bench counters only: shipped builds hold no state.
+    static LOOKS: Cell<[u64; 3]> = const { Cell::new([0; 3]) };
+}
+
+/// The id lookups, entry reads and reads at a place in key order made on this thread so far.
+#[cfg(feature = "counters")]
+#[must_use]
+pub fn looks() -> [u64; 3] {
+    LOOKS.with(Cell::get)
+}
+
+#[derive(Clone, Copy)]
+enum Look {
+    Find,
+    Entry,
+    Place,
+}
+
+#[cfg_attr(
+    not(feature = "counters"),
+    expect(unused_variables, reason = "counted only by the bench")
+)]
+fn look(which: Look) {
+    #[cfg(feature = "counters")]
+    LOOKS.with(|looks| {
+        let mut counts = looks.get();
+        if let Some(count) = counts.get_mut(which as usize) {
+            *count += 1;
+        }
+        looks.set(counts);
+    });
 }
 
 /// The keys of a written node that place it rather than hold its value.
@@ -93,10 +131,11 @@ pub fn render<'a>(chunks: &[&'a Chunk], ids: &[&Ids]) -> Result<Vec<Standing<'a>
 /// the author's writer's tie: each sibling array's moves and puts, the write's arrays in
 /// pre-order, then drops, then sets (docs/spec/fields/kinds.yaml, Diff: `tree`).
 ///
-/// The view is read where it stands: each node is found through the id index and its item and key
-/// by its place in key order, one word an entry, and only a sibling array the write changed is
-/// collected, its siblings matched in place from either end of its run, so a write allocates for
-/// what it changed (docs/spec/principles.yaml, Cost). A write in pre-order, as a read gives it, is
+/// The view is read where it stands: each node is found through the id index, one descent a
+/// lookup, and its item and key by its place in key order, one word an entry, and only a sibling
+/// array the write changed is collected, its siblings matched in place from either end of its
+/// run, so a write costs the nodes it reads times a descent and allocates for what it changed
+/// (docs/spec/principles.yaml, Cost). A write in pre-order, as a read gives it, is
 /// walked as written; one in any other order is put in pre-order first ([`crate::flat::preorder`]).
 pub fn diff(
     chunks: &[&Chunk],
@@ -111,8 +150,12 @@ pub fn diff(
         Some(order) => order,
         None => Order::Sorted(crate::flat::preorder(written)?),
     };
-    let marked = match matched(&order, &mut view) {
-        Ok(marked) => marked,
+    let Matched {
+        marked,
+        dirty,
+        sets,
+    } = match matched(&order, &mut view) {
+        Ok(matched) => matched,
         Err(error) => return Err(refused(written, &mut view).unwrap_or(error)),
     };
     let mut placing = Placing {
@@ -127,44 +170,86 @@ pub fn diff(
         stretch: Vec::new(),
         lis: Lis::default(),
     };
-    let arrays = arrays(&order, &dirty(&order, &view))?;
+    let arrays = arrays(&order, &dirty)?;
     for array in arrays.chunk_by(|a, b| a.0 == b.0) {
         placing.array(array)?;
     }
     let mut ops = placing.ops;
     view.drops(&marked, &mut ops);
-    let mut walk = Walk::new(&order, ());
-    while let Step::Node(_, node, _) = walk.next() {
-        walk.push(());
-        if let Some((_, item)) = named(node).and_then(|id| view.found(&id)) {
-            assigned(item, node, NODE, &mut ops)?;
-        }
-    }
+    ops.extend(sets?);
     Ok(ops)
 }
 
+/// What one walk of a write reads off the view: the entries its nodes name, marked; the slots of
+/// the sibling arrays it changed, in pre-order of their parents (0 the roots, `p + 1` node `p`'s
+/// children); and its nodes' sets in pre-order, or the first a node refused, which the diff
+/// answers once every array is placed.
+struct Matched {
+    marked: Bits,
+    dirty: Vec<usize>,
+    sets: Result<Vec<Op>, Error>,
+}
+
 /// Each written node's `_id` checked as a read gives it, standing in the view and named once, in
-/// pre-order: the entries they name marked.
-fn matched(order: &Order<'_>, view: &mut Viewed<'_>) -> Result<Bits, Error> {
+/// pre-order, each found once: the entries they name marked, the arrays the write changed and the
+/// sets it makes. An array is changed where a node of it is new, moved there, or stands before a
+/// sibling it stood after; every other array keeps each of its nodes' keys and authors nothing.
+fn matched(order: &Order<'_>, view: &mut Viewed<'_>) -> Result<Matched, Error> {
     let mut marked = Bits::new(view.entries.len());
     let mut twice = None;
-    let mut walk = Walk::new(order, ());
-    while let Step::Node(_, node, _) = walk.next() {
-        walk.push(());
-        let Some(id) = super::fold::listed(node, &|_| true)? else {
-            continue;
+    let mut dirty = Vec::new();
+    let mut sets = Ok(Vec::new());
+    let mut walk = Walk::new(order, Array::default());
+    while let Step::Node(_, node, parent) = walk.next() {
+        let found = match super::fold::listed(node, &|_| true)? {
+            None => None,
+            Some(id) => {
+                let found = view.entries.find(&id);
+                let Some(found) = found.filter(|found| view.stands(*found)) else {
+                    return Err(super::fold::listed(node, &|_| false)
+                        .err()
+                        .unwrap_or_else(|| unheld(&id)));
+                };
+                if marked.set(found.0) && twice.is_none() {
+                    twice = Some(id);
+                }
+                Some(found)
+            }
         };
-        let entry = view.entries.find(&id);
-        let Some(entry) = entry.filter(|entry| view.stands(*entry)) else {
-            return Err(super::fold::listed(node, &|_| false)
-                .err()
-                .unwrap_or_else(|| unheld(&id)));
-        };
-        if marked.set(entry) && twice.is_none() {
-            twice = Some(id);
+        let slot = parent.map_or_default(|parent| parent + 1);
+        let stays = found.and_then(|found| view.sits(found, walk.frame().under));
+        let array = walk.frame();
+        match stays {
+            Some(place) if array.last.is_none_or(|last| last < place) => array.last = Some(place),
+            _ => {
+                if !array.dirty {
+                    array.dirty = true;
+                    dirty.push(slot);
+                }
+            }
         }
+        if let Some((entry, _)) = found
+            && let Ok(out) = &mut sets
+            && let Some(item) = view.place(entry).and_then(|place| view.item(place))
+            && let Err(error) = assigned(item, node, NODE, out)
+        {
+            sets = Err(error);
+        }
+        walk.push(Array {
+            under: found.map_or(Under::New, |(_, placed)| Under::Held(placed.id)),
+            last: None,
+            dirty: false,
+        });
     }
-    twice.map_or(Ok(marked), |id| Err(unheld(&id)))
+    dirty.sort_unstable();
+    twice.map_or(
+        Ok(Matched {
+            marked,
+            dirty,
+            sets,
+        }),
+        |id| Err(unheld(&id)),
+    )
 }
 
 /// A refusal of a write walked as written spelled as a write put in pre-order spells it: a node
@@ -186,37 +271,6 @@ fn named(node: &Value) -> Option<ItemId> {
         Some(Value::String(named)) => ItemId::decode(named),
         _ => None,
     }
-}
-
-/// The slots of the sibling arrays the write changed, in pre-order of their parents (0 the roots,
-/// `p + 1` node `p`'s children): an array is changed where a node of it is new, moved there, or
-/// stands before a sibling it stood after. Every other array keeps each of its nodes' keys and
-/// authors nothing.
-fn dirty(order: &Order<'_>, view: &Viewed<'_>) -> Vec<usize> {
-    let mut out = Vec::new();
-    let mut walk = Walk::new(order, Array::default());
-    while let Step::Node(_, node, parent) = walk.next() {
-        let slot = parent.map_or_default(|parent| parent + 1);
-        let stays = view.stays(node, walk.frame().under);
-        let array = walk.frame();
-        match stays {
-            Some(place) if array.last.is_none_or(|last| last < place) => array.last = Some(place),
-            _ => {
-                if !array.dirty {
-                    array.dirty = true;
-                    out.push(slot);
-                }
-            }
-        }
-        let under = named(node).map_or(Under::New, Under::Held);
-        walk.push(Array {
-            under,
-            last: None,
-            dirty: false,
-        });
-    }
-    out.sort_unstable();
-    out
 }
 
 /// The nodes of the sibling arrays `dirty` names, each beside its array's slot: grouped by slot in
@@ -259,7 +313,7 @@ fn wide(at: u32) -> usize {
     usize::try_from(at).unwrap_or(usize::MAX)
 }
 
-/// What a sibling array is under, as [`dirty`] walks it, and the last place its staying nodes
+/// What a sibling array is under, as [`matched`] walks it, and the last place its staying nodes
 /// stood at.
 #[derive(Default)]
 struct Array {
@@ -276,6 +330,9 @@ enum Under {
     Held(ItemId),
     New,
 }
+
+/// A written node's entry as the view holds it: its number and itself.
+type Held<'a> = (usize, &'a Placed);
 
 /// The view as a diff reads it: the index's entries, and the place in key order of the item each
 /// names, which a standing node's key and item are read at.
@@ -303,22 +360,23 @@ impl<'a> Viewed<'a> {
             return Err(unentered());
         }
         let mut starts = Vec::with_capacity(chunks.len() + 1);
+        let mut places = vec![NOWHERE; entries.len()];
         let mut total = 0;
         for chunk in chunks {
             starts.push(total);
-            total += chunk
-                .items
-                .as_ref()
-                .map_or_default(|items| chunk.text.chars().min(items.list.len()));
-        }
-        starts.push(total);
-        let mut places = vec![NOWHERE; entries.len()];
-        for (place, (_, item)) in super::list::forward(chunks, 0).enumerate() {
-            let entry = entries.find(&item.id).ok_or_else(unentered)?;
-            if let Some(slot) = places.get_mut(entry) {
-                *slot = u32::try_from(place).unwrap_or(NOWHERE);
+            let Some(items) = &chunk.items else {
+                continue;
+            };
+            let paired = chunk.text.chars().min(items.list.len());
+            for item in items.list.range(0..paired) {
+                let (entry, _) = entries.find(&item.id).ok_or_else(unentered)?;
+                if let Some(slot) = places.get_mut(entry) {
+                    *slot = u32::try_from(total).unwrap_or(NOWHERE);
+                }
+                total += 1;
             }
         }
+        starts.push(total);
         Ok(Self {
             chunks,
             known: Bits::new(entries.len()),
@@ -337,39 +395,41 @@ impl<'a> Viewed<'a> {
             .filter(|place| *place != NOWHERE)
     }
 
-    /// The key and item at `place` in key order.
-    fn at(&self, place: u32) -> Option<(Span, &'a Item)> {
+    /// The chunk holding `place` in key order, and the place in it.
+    fn chunk(&self, place: u32) -> Option<(&'a Chunk, usize)> {
         let place = usize::try_from(place).ok()?;
         let chunk = self
             .starts
             .partition_point(|start| *start <= place)
             .checked_sub(1)?;
-        let first = self.starts.get(chunk).copied()?;
-        super::list::forward(self.chunks.get(chunk..=chunk)?, place - first).next()
+        Some((self.chunks.get(chunk)?, place - self.starts.get(chunk)?))
     }
 
-    /// A standing node's key and item, by its id.
-    fn found(&self, id: &ItemId) -> Option<(Span, &'a Item)> {
-        self.entries
-            .find(id)
-            .and_then(|entry| self.place(entry))
-            .and_then(|place| self.at(place))
+    /// The key at `place` in key order: one descent of its chunk's segments.
+    fn key(&self, place: u32) -> Option<Span> {
+        look(Look::Place);
+        let (chunk, at) = self.chunk(place)?;
+        let (_, seg, before) = chunk.text.segs.seek(at)?;
+        Some(Span {
+            run: Run::clone(&seg.run),
+            off: seg.off + count(at - before),
+            len: 1,
+        })
     }
 
-    /// The parent the entry names, none for a root.
-    fn parent(&self, entry: usize) -> Option<ItemId> {
-        self.entries
-            .get(entry)
-            .and_then(|placed| placed.node.as_ref())
-            .and_then(|node| node.parent)
+    /// The item at `place` in key order: one descent of its chunk's items.
+    fn item(&self, place: u32) -> Option<&'a Item> {
+        look(Look::Place);
+        let (chunk, at) = self.chunk(place)?;
+        chunk.items.as_ref()?.list.get(at)
     }
 
     /// Whether the entry's node renders: its item held, and its parent's node rendering, or none.
     /// Each entry is climbed once a diff.
-    fn stands(&mut self, entry: usize) -> bool {
+    fn stands(&mut self, (entry, placed): Held<'a>) -> bool {
         let mut climb = std::mem::take(&mut self.climb);
         climb.clear();
-        let mut at = entry;
+        let (mut at, mut placed) = (entry, placed);
         let stands = loop {
             if self.known.get(at) {
                 break self.standing.get(at);
@@ -378,10 +438,10 @@ impl<'a> Viewed<'a> {
             if self.place(at).is_none() || climb.len() > self.entries.len() {
                 break false;
             }
-            match self.parent(at) {
+            match parent(placed) {
                 None => break true,
                 Some(parent) => match self.entries.find(&parent) {
-                    Some(next) => at = next,
+                    Some(next) => (at, placed) = next,
                     None => break false,
                 },
             }
@@ -399,8 +459,14 @@ impl<'a> Viewed<'a> {
     /// The place a written node stands at when it stays under the array's parent `under`: a node
     /// the view holds whose parent is that one.
     fn stays(&self, node: &Value, under: Under) -> Option<u32> {
-        let entry = self.entries.find(&named(node)?)?;
-        let parent = self.parent(entry);
+        self.entries
+            .find(&named(node)?)
+            .and_then(|found| self.sits(found, under))
+    }
+
+    /// [`Viewed::stays`] of the node an entry the view holds names.
+    fn sits(&self, (entry, placed): Held<'a>, under: Under) -> Option<u32> {
+        let parent = parent(placed);
         let same = match under {
             Under::Root => parent.is_none(),
             Under::Held(id) => parent == Some(id),
@@ -416,29 +482,29 @@ impl<'a> Viewed<'a> {
         let mut dropped = Bits::new(self.entries.len());
         let mut climbed = Bits::new(self.entries.len());
         let mut nodes: Vec<(usize, u32, usize)> = Vec::new();
-        for entry in 0..self.entries.len() {
+        for (entry, placed) in self.entries.iter().enumerate() {
             if marked.get(entry) || self.place(entry).is_none() {
                 continue;
             }
-            let kept = self
-                .parent(entry)
-                .is_none_or(|parent| self.entries.find(&parent).is_some_and(|at| marked.get(at)));
+            let kept = parent(placed).is_none_or(|parent| {
+                self.entries
+                    .find(&parent)
+                    .is_some_and(|(at, _)| marked.get(at))
+            });
             if !kept {
                 continue;
             }
             dropped.set(entry);
-            let mut at = entry;
+            let (mut at, mut placed) = (entry, placed);
             while !climbed.set(at) {
-                let up = self
-                    .parent(at)
-                    .and_then(|parent| self.entries.find(&parent));
+                let up = parent(placed).and_then(|parent| self.entries.find(&parent));
                 nodes.push((
-                    up.map_or_default(|up| up + 1),
+                    up.map_or_default(|(up, _)| up + 1),
                     self.place(at).unwrap_or(NOWHERE),
                     at,
                 ));
                 match up {
-                    Some(up) => at = up,
+                    Some(next) => (at, placed) = next,
                     None => break,
                 }
             }
@@ -461,30 +527,47 @@ impl<'a> Viewed<'a> {
     }
 }
 
+/// The parent an entry names, none for a root.
+fn parent(placed: &Placed) -> Option<ItemId> {
+    placed.node.as_ref().and_then(|node| node.parent)
+}
+
 /// The id index's entries numbered in id order across its chunks.
 struct Entries<'a> {
     ids: &'a [&'a Ids],
     /// The entries before each chunk.
     starts: Vec<usize>,
+    /// Each chunk holding entries, by its place in `ids`, beside its last entry's id: an id
+    /// stands in the first whose last is not before it.
+    lasts: Vec<(usize, ItemId)>,
 }
 
 impl<'a> Entries<'a> {
     fn new(ids: &'a [&'a Ids]) -> Self {
         let mut starts = Vec::with_capacity(ids.len() + 1);
+        let mut lasts = Vec::with_capacity(ids.len());
         let mut total = 0;
-        for each in ids {
+        for (chunk, each) in ids.iter().enumerate() {
             starts.push(total);
             total += each.entries.len();
+            if let Some(last) = each.entries.last() {
+                lasts.push((chunk, last.id));
+            }
         }
         starts.push(total);
-        Self { ids, starts }
+        Self { ids, starts, lasts }
     }
 
     fn len(&self) -> usize {
         self.starts.last().copied().unwrap_or(0)
     }
 
+    fn iter(&self) -> impl Iterator<Item = &'a Placed> {
+        self.ids.iter().flat_map(|each| each.entries.iter())
+    }
+
     fn get(&self, at: usize) -> Option<&'a Placed> {
+        look(Look::Entry);
         let chunk = self
             .starts
             .partition_point(|start| *start <= at)
@@ -493,18 +576,21 @@ impl<'a> Entries<'a> {
         self.ids.get(chunk)?.entries.get(at - first)
     }
 
-    /// The number of `id`'s entry.
-    fn find(&self, id: &ItemId) -> Option<usize> {
-        let (mut low, mut high) = (0, self.len());
-        while low < high {
-            let mid = low + (high - low) / 2;
-            match self.get(mid)?.id.order(id) {
-                Ordering::Less => low = mid + 1,
-                Ordering::Greater => high = mid,
-                Ordering::Equal => return Some(mid),
-            }
-        }
-        None
+    /// `id`'s entry and its number: its chunk found among the chunks' last ids, then one descent
+    /// of that chunk's entries.
+    fn find(&self, id: &ItemId) -> Option<Held<'a>> {
+        look(Look::Find);
+        let at = self
+            .lasts
+            .partition_point(|(_, last)| last.order(id) == Ordering::Less);
+        let (chunk, _) = self.lasts.get(at)?;
+        let (at, placed) = self
+            .ids
+            .get(*chunk)?
+            .entries
+            .search_by(|entry| entry.id.order(id))
+            .ok()?;
+        Some((self.starts.get(*chunk)? + at, placed))
     }
 }
 
@@ -786,7 +872,7 @@ impl Placing<'_, '_, '_> {
                 stretch.push((at, named(node)));
                 continue;
             }
-            let key = place.and_then(|place| view.at(place)).map(|(key, _)| key);
+            let key = place.and_then(|place| view.key(place));
             self.flush(&mut stretch, parent, left.as_ref(), key.as_ref())?;
             left = key;
         }

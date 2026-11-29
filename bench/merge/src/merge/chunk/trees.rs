@@ -53,6 +53,23 @@ fn same(a: &Value, b: &Value) -> bool {
     a.encode() == b.encode()
 }
 
+/// The keys of `len` nodes of `run` from its first offset: one segment, or one a node with
+/// `apart`.
+fn keyed(run: &Run, len: usize, apart: bool) -> Text {
+    let width = if apart { 1 } else { len };
+    Text::new(
+        (0..len)
+            .step_by(width.max(1))
+            .map(|off| Seg {
+                run: Run::clone(run),
+                off: i64::try_from(off).unwrap_or(i64::MAX),
+                len: width,
+                text: Chars::default(),
+            })
+            .collect(),
+    )
+}
+
 /// The deployment's tree: its router, chunks and id index, folded a round at a time.
 #[derive(Clone)]
 pub(super) struct Tree {
@@ -76,6 +93,19 @@ impl Tree {
     /// `n` nodes in key chunks of `per`: node 0 a root, each later one a root with odds 0.1 and
     /// otherwise a child of a random earlier node above the last level, ids the deployment's.
     fn new(n: usize, per: usize, bound: Bound, levels: usize, random: &mut Random) -> Out<Self> {
+        Self::seeded(n, per, bound, levels, random, false)
+    }
+
+    /// [`Tree::new`], each node's key a segment of its own with `apart`, as a field typed one node
+    /// a write holds them until a fold re-keys it.
+    fn seeded(
+        n: usize,
+        per: usize,
+        bound: Bound,
+        levels: usize,
+        random: &mut Random,
+        apart: bool,
+    ) -> Out<Self> {
         let mut parents: Vec<Option<usize>> = Vec::with_capacity(n);
         let mut level: Vec<usize> = Vec::with_capacity(n);
         for at in 0..n {
@@ -116,12 +146,7 @@ impl Tree {
                     value: valued(u64::try_from(*node).unwrap_or(0)),
                 })
                 .collect();
-            let keys = Text::new(vec![Seg {
-                run,
-                off: 0,
-                len: group.len(),
-                text: Chars::default(),
-            }]);
+            let keys = keyed(&run, group.len(), apart);
             chunks.push(Chunk::list(inc, keys, Items { list: items }));
         }
         if chunks.is_empty() {
@@ -1360,5 +1385,87 @@ pub(super) fn cost(nodes: usize, writers: usize) -> Out<serde_json::Value> {
         "chunkBytesANode": ratio(chunk_bytes, live),
         "indexBytesANode": ratio(index_bytes, live),
         "liveNodes": live,
+    }))
+}
+
+/// One whole-tree write of a one-node change, a key set (`set`) or a leaf nested under a node
+/// (`nest`), against a tree of `nodes` in chunks of 100, each node's key a segment of its own with
+/// `apart`: the id lookups, entry reads, reads at a place, page tree steps and ops the diff
+/// counted, each by the written nodes, and the median of 9 in-process diffs.
+pub(super) fn diffcost(nodes: usize, apart: bool, case: &str) -> Out<serde_json::Value> {
+    let bound = Bound {
+        bytes: 4096,
+        chars: NONE,
+        runs: Bound::RUNS,
+    };
+    let mut random = Random::new(11);
+    let tree = Tree::seeded(nodes, 100, bound, 7, &mut random, apart)?;
+    let standing = tree.render()?;
+    let mut drawn = Drawn::new(&standing);
+    let order = drawn.order();
+    let (chosen, _, _) = order.get(order.len() / 2).copied().ok_or("a node")?;
+    if case == "set" {
+        if let Some((_, Value::Object(object), _)) = drawn.nodes.get_mut(chosen) {
+            object.insert("a", Value::Float64(1.5));
+        }
+    } else {
+        drawn.nodes.push((None, valued(u64::MAX >> 12), Vec::new()));
+        let node = drawn.nodes.len() - 1;
+        drawn.attach(node, Some(chosen), 0);
+    }
+    let written = drawn.written();
+    let (chunks, shelves) = (tree.chunks(), tree.shelves());
+    let author = (Author::device(Who::Index(1)), writer(1).tie());
+    let looks = tree::looks();
+    let steps = sequence::chunk::pages::steps();
+    let mut counter = 1;
+    let ops = tree::diff(
+        &chunks,
+        &shelves,
+        &written,
+        author,
+        &mut counter,
+        &tree.router,
+    )
+    .map_err(fault)?;
+    let steps = sequence::chunk::pages::steps() - steps;
+    let looked = tree::looks();
+    let [finds, entries, places] = [0, 1, 2].map(|at| {
+        let after = looked.get(at).copied().unwrap_or(0);
+        usize::try_from(after - looks.get(at).copied().unwrap_or(0)).unwrap_or(usize::MAX)
+    });
+    let mut times = Vec::with_capacity(9);
+    for _ in 0..9 {
+        let mut counter = 1;
+        let start = std::time::Instant::now();
+        tree::diff(
+            &chunks,
+            &shelves,
+            &written,
+            author,
+            &mut counter,
+            &tree.router,
+        )
+        .map_err(fault)?;
+        times.push(start.elapsed().as_secs_f64() * 1000.0);
+    }
+    times.sort_by(f64::total_cmp);
+    let n = written.len();
+    let steps = usize::try_from(steps).unwrap_or(usize::MAX);
+    Ok(json!({
+        "treediff": case,
+        "nodes": n,
+        "apart": apart,
+        "segments": chunks.iter().map(|chunk| chunk.text.segs.len()).sum::<usize>(),
+        "indexChunks": shelves.len(),
+        "ops": ops.len(),
+        "finds": finds,
+        "entryReads": entries,
+        "placeReads": places,
+        "steps": steps,
+        "finds/node": ratio(finds, n),
+        "entryReads/node": ratio(entries, n),
+        "steps/node": ratio(steps, n),
+        "ms": times.get(4).map(|ms| (ms * 1000.0).round() / 1000.0),
     }))
 }

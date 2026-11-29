@@ -45,6 +45,9 @@
 //! - `chunk treecost` counts arch/writers/wtree.md's trees with real chunks and whole-tree writes
 //!   at 2,000 and 20,000 nodes and 10 and 100 writers: documents an op within 1.5x of the spike's
 //!   5.65 and within 1.5x at 10x nodes, nothing lost, duplicated or misplaced;
+//! - `chunk treediff` counts one whole-tree write of a one-node change at 1,000 and 10,000 nodes:
+//!   id lookups, entry reads, reads at a place and page tree steps a written node, red when 10x
+//!   the nodes takes past 2x the steps a node;
 //! - `chunk keyed <seeds>` runs the keyed search (`keyed.rs`) over every config with
 //!   its intent oracle (a count the sum of every increment meant, each set member and value as the
 //!   last committed write meant it) and prints one line each. `bench/walker.ts chunk keyed`
@@ -377,6 +380,39 @@ fn treed(seeds: &str) -> Result<(), String> {
 /// arch/writers/wtree.md's index layout: documents an op, the most of its eight rows.
 const TREE_SPIKE: f64 = 5.65;
 
+/// A one-node change's whole-tree write at 1,000 and 10,000 nodes, keys one segment a chunk or one
+/// a node: red when 10x the nodes takes past 2x the page steps a written node, for a write's cost
+/// is the nodes it reads times a log factor (docs/spec/principles.yaml, Cost).
+fn treediff() -> Result<(), String> {
+    let mut red = Vec::new();
+    for apart in [false, true] {
+        for case in ["set", "nest"] {
+            let mut per = Vec::new();
+            for nodes in [1000, 10_000] {
+                let line = trees::diffcost(nodes, apart, case)?;
+                println!("{line}");
+                per.push(
+                    line.get("steps/node")
+                        .and_then(serde_json::Value::as_f64)
+                        .unwrap_or(0.0),
+                );
+            }
+            if let [small, large] = per.as_slice()
+                && *large > 2.0 * small.max(1.0)
+            {
+                red.push(format!(
+                    "{case}, apart {apart}: {small} -> {large} steps a node"
+                ));
+            }
+        }
+    }
+    if red.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("chunk treediff: {}", red.join("; ")))
+    }
+}
+
 /// Documents an op at 2,000 and 20,000 nodes by 10 and 100 writers: red when 10x the nodes reads
 /// past 1.5x the documents an op, or a row past 1.5x the spike's.
 fn treecost() -> Result<(), String> {
@@ -600,6 +636,7 @@ pub(crate) fn run(arguments: &[String]) -> Result<(), String> {
         [command, rest @ ..] if command == "laws" => laws::run(rest.first().map(String::as_str)),
         [command, seeds, rest @ ..] if command == "trees" => treed(seeds),
         [command] if command == "treecost" => treecost(),
+        [command] if command == "treediff" => treediff(),
         [command, seeds, rest @ ..] if command == "keyed" => keyed(seeds),
         [command] if command == "keyedcost" => keyedcost(),
         [command] if command == "keyedhostile" => keyedhostile(),
@@ -610,7 +647,7 @@ pub(crate) fn run(arguments: &[String]) -> Result<(), String> {
                 .map_err(|error| format!("{seeds}: {error}"))?,
         ),
         _ => Err(
-            "usage: chunk search <seeds> | chunk marks <seeds> | chunk hostile | chunk ahead | chunk markcost | chunk codec | chunk typing | chunk containers | chunk lists <seeds> | chunk listcost | chunk laws | chunk trees <seeds> | chunk treecost | chunk keyed <seeds> | chunk keyedcost | chunk keyedhostile | chunk oracle <fixture> [plain] | chunk kinds <seeds>"
+            "usage: chunk search <seeds> | chunk marks <seeds> | chunk hostile | chunk ahead | chunk markcost | chunk codec | chunk typing | chunk containers | chunk lists <seeds> | chunk listcost | chunk laws | chunk trees <seeds> | chunk treecost | chunk treediff | chunk keyed <seeds> | chunk keyedcost | chunk keyedhostile | chunk oracle <fixture> [plain] | chunk kinds <seeds>"
                 .to_owned(),
         ),
     }

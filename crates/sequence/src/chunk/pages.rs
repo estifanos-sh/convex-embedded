@@ -393,6 +393,49 @@ impl<T> Node<T> {
             }
         }
     }
+
+    /// The element `order` finds under this node with its index, or the index it would stand at,
+    /// the elements in its order: one descent, each level's child the first whose last element
+    /// is not before it, as [`Node::partition_point`] takes it.
+    fn search(&self, order: &dyn Fn(&T) -> std::cmp::Ordering) -> Result<(usize, &T), usize> {
+        let before = |each: &T| order(each) == std::cmp::Ordering::Less;
+        let mut node = self;
+        let mut skipped = 0;
+        loop {
+            match &node.kids {
+                Kids::Nodes(nodes) => {
+                    let kid = nodes.partition_point(|node| {
+                        node.last_page()
+                            .and_then(|page| page.items.last())
+                            .is_some_and(before)
+                    });
+                    step(kid);
+                    skipped += nodes.iter().take(kid).map(|node| node.len).sum::<usize>();
+                    node = nodes.get(kid).ok_or(skipped)?;
+                }
+                Kids::Pages(pages) => {
+                    let kid = pages.partition_point(|page| {
+                        step(1);
+                        page.items.last().is_some_and(before)
+                    });
+                    step(kid);
+                    skipped += pages
+                        .iter()
+                        .take(kid)
+                        .map(|page| page.items.len())
+                        .sum::<usize>();
+                    let page = pages.get(kid).ok_or(skipped)?;
+                    let at = page.items.partition_point(before);
+                    return match page.items.get(at) {
+                        Some(each) if order(each) == std::cmp::Ordering::Equal => {
+                            Ok((skipped + at, each))
+                        }
+                        _ => Err(skipped + at),
+                    };
+                }
+            }
+        }
+    }
 }
 
 /// A leaf a descent found: its pages, the elements before it and under it, and its parent's other
@@ -1052,11 +1095,17 @@ impl<T> Pages<T> {
         &self,
         order: impl Fn(&T) -> std::cmp::Ordering,
     ) -> Result<usize, usize> {
-        let at = self.partition_point(|each| order(each) == std::cmp::Ordering::Less);
-        match self.get(at) {
-            Some(each) if order(each) == std::cmp::Ordering::Equal => Ok(at),
-            _ => Err(at),
-        }
+        self.search_by(order).map(|(at, _)| at)
+    }
+
+    /// [`Pages::binary_search_by`] with the element it finds, from the one descent that finds it.
+    pub fn search_by(
+        &self,
+        order: impl Fn(&T) -> std::cmp::Ordering,
+    ) -> Result<(usize, &T), usize> {
+        self.root
+            .as_deref()
+            .map_or(Err(0), |node| node.search(&order))
     }
 }
 
@@ -1103,6 +1152,48 @@ impl<T: Clone + Weighed> Pages<T> {
                             page.chars
                                 .saturating_sub(span(&page.items, at, page.items.len()))
                         };
+                }
+            }
+        }
+    }
+
+    /// The element holding char `chars`, the first the chars before and in it pass: its index,
+    /// itself and the chars before it, from one descent summing the nodes and pages it passes;
+    /// none past the last char.
+    #[must_use]
+    pub fn seek(&self, chars: usize) -> Option<(usize, &T, usize)> {
+        let mut node = self.root.as_deref()?;
+        let (mut index, mut before) = (0, 0);
+        loop {
+            match &node.kids {
+                Kids::Nodes(nodes) => {
+                    let mut next = None;
+                    for kid in nodes {
+                        step(1);
+                        if before + kid.chars > chars {
+                            next = Some(kid);
+                            break;
+                        }
+                        (index, before) = (index + kid.len, before + kid.chars);
+                    }
+                    node = next?;
+                }
+                Kids::Pages(pages) => {
+                    for page in pages {
+                        step(1);
+                        if before + page.chars <= chars {
+                            (index, before) = (index + page.items.len(), before + page.chars);
+                            continue;
+                        }
+                        for each in page.items.iter() {
+                            if before + each.chars() > chars {
+                                return Some((index, each, before));
+                            }
+                            (index, before) = (index + 1, before + each.chars());
+                        }
+                        return None;
+                    }
+                    return None;
                 }
             }
         }

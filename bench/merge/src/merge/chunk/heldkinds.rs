@@ -1054,11 +1054,16 @@ impl Typist {
 /// How often [`crowd`]'s typists' calls were diffed against a base the view stood past, per
 /// keystroke, and the records each such base folded again beside those pending at it.
 fn bases(typists: &[Typist], keystrokes: usize) -> Value {
+    based(typists.iter().map(|typist| &typist.device), keystrokes)
+}
+
+/// [`bases`] over `devices`.
+fn based<'a>(devices: impl Iterator<Item = &'a Containers>, keystrokes: usize) -> Value {
     let (mut calls, mut folded, mut pending) = (0, 0, 0);
-    for typist in typists {
-        calls += typist.device.folds.bases;
-        folded += typist.device.folds.based;
-        pending += typist.device.folds.pending;
+    for device in devices {
+        calls += device.folds.bases;
+        folded += device.folds.based;
+        pending += device.folds.pending;
     }
     let count = |n: u64| usize::try_from(n).unwrap_or(usize::MAX);
     json!({
@@ -1197,6 +1202,7 @@ fn crowd(name: &str, writers: usize, keystrokes: usize) -> Out<Value> {
     reason = "one row of the gate, its typists, rounds and oracle"
 )]
 fn shared(name: &str, keystrokes: usize, late: bool, lazy: bool) -> Out<Value> {
+    let start = std::time::Instant::now();
     let mut random = Random::new(29);
     let mut devices = [
         Containers::empty(kind_of(name)).map_err(held)?,
@@ -1317,6 +1323,8 @@ fn shared(name: &str, keystrokes: usize, late: bool, lazy: bool) -> Out<Value> {
         "lost": lost,
         "apart": one != two,
         "chars": one.len(),
+        "bases": based(devices.iter(), keystrokes),
+        "ms": start.elapsed().as_millis(),
     }))
 }
 

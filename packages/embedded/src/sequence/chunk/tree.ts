@@ -98,13 +98,18 @@ const partition = (lo: number, hi: number, low: (at: number) => boolean): number
 class Entries {
   /** The entries before each chunk. */
   readonly #starts: number[] = [];
+  /** Each chunk holding entries, by its place in `ids`, beside its last entry's id: an id stands
+   * in the first whose last is not before it. */
+  readonly #lasts: [number, ItemId][] = [];
 
   constructor(readonly ids: readonly Ids[]) {
     let total = 0;
-    for (const each of ids) {
+    ids.forEach((each, chunk) => {
       this.#starts.push(total);
       total += each.entries.length;
-    }
+      const last = each.entries[each.entries.length - 1];
+      if (last !== undefined) this.#lasts.push([chunk, last.id]);
+    });
     this.#starts.push(total);
   }
 
@@ -118,19 +123,16 @@ class Entries {
     return this.ids[chunk]?.entries[at - (this.#starts[chunk] ?? 0)];
   }
 
-  /** The number of `id`'s entry. */
+  /** The number of `id`'s entry: its chunk found among the chunks' last ids, then a binary search
+   * of that chunk's entries. */
   find(id: ItemId): number | undefined {
-    let [lo, hi] = [0, this.length];
-    while (lo < hi) {
-      const mid = (lo + hi) >>> 1;
-      const entry = this.get(mid);
-      if (entry === undefined) return undefined;
-      const order = entry.id.order(id);
-      if (order === 0) return mid;
-      if (order < 0) lo = mid + 1;
-      else hi = mid;
-    }
-    return undefined;
+    const lasts = this.#lasts;
+    const [chunk] =
+      lasts[partition(0, lasts.length, (at) => (lasts[at]?.[1].order(id) ?? 0) < 0)] ?? [];
+    const entries = chunk === undefined ? undefined : this.ids[chunk]?.entries;
+    if (chunk === undefined || entries === undefined) return undefined;
+    const at = partition(0, entries.length, (index) => (entries[index]?.id.order(id) ?? 0) < 0);
+    return entries[at]?.id.order(id) === 0 ? (this.#starts[chunk] ?? 0) + at : undefined;
   }
 }
 
@@ -166,16 +168,19 @@ class Viewed implements Standings {
     this.entries = new Entries(ids);
     for (const each of ids)
       for (const entry of each.entries) if (entry.node === undefined) unentered();
+    this.#places = new Uint32Array(this.entries.length).fill(NOWHERE);
     let total = 0;
     for (const chunk of chunks) {
       this.#starts.push(total);
-      total += chunk.items === undefined ? 0 : Math.min(chunk.text.chars, chunk.items.length);
+      const items = chunk.items ?? [];
+      const paired = Math.min(chunk.text.chars, items.length);
+      for (let at = 0; at < paired; at++) {
+        const item = items[at];
+        if (item !== undefined) this.#places[this.entries.find(item.id) ?? unentered()] = total;
+        total++;
+      }
     }
     this.#starts.push(total);
-    this.#places = new Uint32Array(this.entries.length).fill(NOWHERE);
-    let place = 0;
-    for (const [, item] of List.forward(chunks, 0))
-      this.#places[this.entries.find(item.id) ?? unentered()] = place++;
     this.#known = new Bits(this.entries.length);
     this.#standing = new Bits(this.entries.length);
   }
@@ -197,25 +202,30 @@ class Viewed implements Standings {
     return this.at(place)?.[0];
   }
 
+  /** A standing node's item, by its id: read at its place in its chunk's items. */
   item(id: ItemId): Item | undefined {
-    return this.found(id)?.[1];
+    const entry = this.entries.find(id);
+    const place = entry === undefined ? undefined : this.place(entry);
+    const chunk = place === undefined ? undefined : this.#chunk(place);
+    return place === undefined || chunk === undefined
+      ? undefined
+      : this.chunks[chunk]?.items?.[place - (this.#starts[chunk] ?? 0)];
+  }
+
+  /** The chunk holding `place` in key order. */
+  #chunk(place: number): number | undefined {
+    const chunk =
+      partition(0, this.#starts.length, (index) => (this.#starts[index] ?? 0) <= place) - 1;
+    return chunk < 0 ? undefined : chunk;
   }
 
   /** The key and item at `place` in key order. */
   at(place: number): [Span, Item] | undefined {
-    const chunk =
-      partition(0, this.#starts.length, (index) => (this.#starts[index] ?? 0) <= place) - 1;
-    const held = this.chunks[chunk];
-    if (held === undefined) return undefined;
+    const chunk = this.#chunk(place);
+    const held = chunk === undefined ? undefined : this.chunks[chunk];
+    if (chunk === undefined || held === undefined) return undefined;
     for (const each of List.forward([held], place - (this.#starts[chunk] ?? 0))) return each;
     return undefined;
-  }
-
-  /** A standing node's key and item, by its id. */
-  found(id: ItemId): [Span, Item] | undefined {
-    const entry = this.entries.find(id);
-    const place = entry === undefined ? undefined : this.place(entry);
-    return place === undefined ? undefined : this.at(place);
   }
 
   /** The parent the entry names, none for a root. */
@@ -465,6 +475,17 @@ interface Ends {
   readonly prefix: number;
   readonly suffix: number;
   readonly sorted: boolean;
+}
+
+/** What one walk of a write reads off the view: the entries its nodes name, marked; the slots of
+ * the sibling arrays it changed, in pre-order of their parents (0 the roots, `p + 1` node `p`'s
+ * children); and its nodes' sets in pre-order, or the first a node refused, which the diff throws
+ * once every array is placed. */
+interface Matched {
+  readonly marked: Bits;
+  readonly dirty: readonly number[];
+  readonly sets: Op[];
+  readonly refusal: { readonly error: unknown } | undefined;
 }
 
 /** What a diff's placements read and mint: the view, the write, the writer's counter, the ops so
@@ -717,14 +738,14 @@ export class Tree {
     router: Router,
   ): Op[] {
     const order = Order.decode(written) ?? new Order(written, Flat.decode(written));
-    let marked: Bits;
+    let matched: Matched;
     try {
-      marked = Tree.#matched(order, view);
+      matched = Tree.#matched(order, view);
     } catch (error) {
       throw Tree.#refused(written, view) ?? error;
     }
     const placing = new Placing(view, order, author, tie, counter, router);
-    const arrays = Tree.#arrays(order, Tree.#dirty(order, view));
+    const arrays = Tree.#arrays(order, matched.dirty);
     for (let from = 0; from < arrays.length;) {
       const slot = arrays[from]?.[0];
       let to = from + 1;
@@ -733,38 +754,58 @@ export class Tree {
       from = to;
     }
     const ops = placing.ops;
-    view.drops(marked, ops);
-    const walk = new Walk(order, undefined);
-    for (let at = walk.next(); at !== undefined; at = walk.next()) {
-      walk.push(undefined);
-      const node = order.node(at);
-      const id = node === undefined ? undefined : named(node);
-      const item = id === undefined ? undefined : view.item(id);
-      if (node !== undefined && item !== undefined) List.assigned(item, node, NODE, ops);
-    }
+    view.drops(matched.marked, ops);
+    if (matched.refusal !== undefined) throw matched.refusal.error;
+    for (const set of matched.sets) ops.push(set);
     return ops;
   }
 
   /** Each written node's `_id` checked as a read gives it, standing in the view and named once,
-   * in pre-order: the entries they name marked. */
-  static #matched(order: Order, view: Standings): Bits {
+   * in pre-order, in one walk: the entries they name marked, the arrays the write changed and the
+   * sets it makes. An array is changed where a node of it is new, moved there, or stands before a
+   * sibling it stood after; every other array keeps each of its nodes' keys and authors nothing. */
+  static #matched(order: Order, view: Standings): Matched {
     const marked = new Bits(view.length);
     let twice: ItemId | undefined;
-    const walk = new Walk(order, undefined);
+    const dirty: number[] = [];
+    const sets: Op[] = [];
+    let refusal: { readonly error: unknown } | undefined;
+    const walk = new Walk<Array>(order, {
+      under: "root",
+      last: undefined,
+      dirty: false,
+    });
     for (let at = walk.next(); at !== undefined; at = walk.next()) {
-      walk.push(undefined);
       const node = order.node(at) ?? null;
       const id = listed(node, true);
-      if (id === undefined) continue;
-      const entry = view.find(id);
-      if (entry === undefined || !view.stands(entry)) {
-        listed(node, false);
-        throw List.unheld(id);
+      if (id !== undefined) {
+        const entry = view.find(id);
+        if (entry === undefined || !view.stands(entry)) {
+          listed(node, false);
+          throw List.unheld(id);
+        }
+        if (marked.set(entry) && twice === undefined) twice = id;
       }
-      if (marked.set(entry) && twice === undefined) twice = id;
+      const slot = walk.parent === undefined ? 0 : walk.parent + 1;
+      const array = walk.frame;
+      const stays = view.stays(node, array.under);
+      if (stays !== undefined && (array.last === undefined || array.last < stays))
+        array.last = stays;
+      else if (!array.dirty) {
+        array.dirty = true;
+        dirty.push(slot);
+      }
+      const item = id === undefined || refusal !== undefined ? undefined : view.item(id);
+      if (item !== undefined)
+        try {
+          List.assigned(item, node, NODE, sets);
+        } catch (error) {
+          refusal = { error };
+        }
+      walk.push({ under: id ?? "new", last: undefined, dirty: false });
     }
     if (twice !== undefined) throw List.unheld(twice);
-    return marked;
+    return { marked, dirty: dirty.sort((a, b) => a - b), sets, refusal };
   }
 
   /** A refusal of a write walked as written spelled as a write put in pre-order spells it: a node
@@ -776,33 +817,6 @@ export class Tree {
       return error;
     }
     return undefined;
-  }
-
-  /** The slots of the sibling arrays the write changed, in pre-order of their parents (0 the
-   * roots, `p + 1` node `p`'s children): an array is changed where a node of it is new, moved
-   * there, or stands before a sibling it stood after. Every other array keeps each of its nodes'
-   * keys and authors nothing. */
-  static #dirty(order: Order, view: Standings): number[] {
-    const out: number[] = [];
-    const walk = new Walk<Array>(order, {
-      under: "root",
-      last: undefined,
-      dirty: false,
-    });
-    for (let at = walk.next(); at !== undefined; at = walk.next()) {
-      const node = order.node(at) ?? null;
-      const slot = walk.parent === undefined ? 0 : walk.parent + 1;
-      const array = walk.frame;
-      const stays = view.stays(node, array.under);
-      if (stays !== undefined && (array.last === undefined || array.last < stays))
-        array.last = stays;
-      else if (!array.dirty) {
-        array.dirty = true;
-        out.push(slot);
-      }
-      walk.push({ under: named(node) ?? "new", last: undefined, dirty: false });
-    }
-    return out.sort((a, b) => a - b);
   }
 
   /** The nodes of the sibling arrays `dirty` names, each beside its array's slot: grouped by slot

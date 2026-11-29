@@ -76,7 +76,7 @@ pub fn render<'a>(chunks: &[&'a Chunk]) -> Vec<&'a Item> {
 }
 
 /// [`keyed`]'s items one at a time from the `start`-th, nothing collected: the chunks before it
-/// are passed by their counts and the segments before it by a descent, not walked.
+/// are passed by their counts and the segments before it by one descent, not walked.
 pub(super) fn forward<'a>(
     chunks: &[&'a Chunk],
     mut start: usize,
@@ -90,21 +90,11 @@ pub(super) fn forward<'a>(
             let skip = start.min(paired);
             start -= skip;
             let segs = &chunk.text.segs;
-            let from = if skip == paired {
-                segs.len()
-            } else {
-                let (mut low, mut high) = (0, segs.len());
-                while low < high {
-                    let mid = low + (high - low) / 2;
-                    if segs.chars_before(mid + 1) <= skip {
-                        low = mid + 1;
-                    } else {
-                        high = mid;
-                    }
-                }
-                low
-            };
-            let mut first = segs.chars_before(from);
+            let sought = (skip < paired).then(|| segs.seek(skip)).flatten();
+            let (from, mut first) = sought.map_or_else(
+                || (segs.len(), segs.chars()),
+                |(from, _, first)| (from, first),
+            );
             segs.range(from..segs.len()).flat_map(move |seg| {
                 let base = first;
                 first += seg.len;
