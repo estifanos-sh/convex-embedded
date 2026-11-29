@@ -51,12 +51,15 @@ const HELP = `node packages/embedded/bench/run.ts [options]   (lists are comma-s
                             their lines for it at --n and 10x, line for line against the oracle's,
                             or the whole-field oracle: --n generated histories from --seed run
                             on the chunked component, held to a plain-Convex model, each failure
-                            class shrunk and printed with its replay (bench/oracle),
+                            class shrunk and printed with its replay (bench/oracle), and the
+                            same histories on the device's real held state, its store crashed
+                            and reopened, held to the Lean token model (bench-store twin),
                             or the product checks: the replication workloads against a private
                             local backend or a Convex cloud preview, in Node or Bun processes or
                             on browser devices
   --domain register|staging|held|outbox|outcome|pages|peer|admit
                             with --race trace: the domain (staging has no port yet)
+  --side deployment|device  with --race oracle: one side alone (default both)
   --n N                     with --race trace: the trace's size (default 1000 for held and
                             outbox, 100 for the others); with --race oracle the histories
                             (default 300)
@@ -246,6 +249,7 @@ const { values } = parseArgs({
     operations: { type: "string" },
     seed: { type: "string" },
     domain: { type: "string" },
+    side: { type: "string" },
     n: { type: "string" },
     browsers: { type: "string" },
     workloads: { type: "string" },
@@ -1527,18 +1531,33 @@ const main = async (): Promise<void> => {
     const [seed] = numbers(values.seed ?? "1") ?? [];
     const [n] = numbers(values.n ?? "300") ?? [];
     if (seed === undefined || n === undefined) throw new Error("--seed and --n are one count each");
-    await workspace.must(workspace.vp, ["build", "--config", "bench/oracle/oracle.config.ts"], {
-      cwd: workspace.package,
-    });
-    const oracle = join(workspace.package, "node_modules/.cache/oracle-build/oracle.mjs");
-    const code = await workspace.run(
-      "node",
-      ["--no-warnings", oracle, String(n), String(seed), "all"],
-      {
+    const side = values.side ?? "both";
+    if (side !== "both" && side !== "deployment" && side !== "device")
+      throw new Error(`--side is deployment or device, not ${side}`);
+    if (side !== "device") {
+      await workspace.must(workspace.vp, ["build", "--config", "bench/oracle/oracle.config.ts"], {
         cwd: workspace.package,
-      },
-    );
-    if (code !== 0) process.exitCode = code;
+      });
+      const oracle = join(workspace.package, "node_modules/.cache/oracle-build/oracle.mjs");
+      const code = await workspace.run(
+        "node",
+        ["--no-warnings", oracle, String(n), String(seed), "all"],
+        {
+          cwd: workspace.package,
+        },
+      );
+      if (code !== 0) process.exitCode = code;
+    }
+    if (side !== "deployment") {
+      await workspace.must("lake", ["build", "oracle"], { cwd: join(workspace.root, "lean") });
+      await workspace.cargo("-p", "bench-store", "--profile", "trace");
+      const code = await workspace.run(
+        join(workspace.target, "trace/bench-store"),
+        ["twin", String(n), String(seed), "all"],
+        { cwd: workspace.root },
+      );
+      if (code !== 0) process.exitCode = code;
+    }
     return;
   }
   if (values.race === "lease") {

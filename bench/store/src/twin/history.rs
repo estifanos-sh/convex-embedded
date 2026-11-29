@@ -1,0 +1,351 @@
+//! A history as the TypeScript oracle draws it (`packages/embedded/bench/oracle/history.ts`):
+//! the same splitmix32 stream and the same draw, so a seed names the same history on both sides,
+//! and the same replay JSON. The twin's own steps (`crash`, `reopen`, `reconnect`) are drawn
+//! after, from a second stream of the same seed, between the drawn steps: the TypeScript oracle
+//! has no device store to crash, and its histories are the twin's with those removed.
+
+use serde_json::{Value as Json, json};
+
+use super::Kind;
+
+/// splitmix32: one seed, one stream.
+pub(super) struct Random(u32);
+
+impl Random {
+    pub(super) const fn new(seed: u32) -> Self {
+        Self(seed)
+    }
+
+    pub(super) fn next(&mut self) -> f64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9);
+        let mut z = self.0;
+        z = (z ^ (z >> 16)).wrapping_mul(0x85eb_ca6b);
+        z = (z ^ (z >> 13)).wrapping_mul(0xc2b2_ae35);
+        f64::from(z ^ (z >> 16)) / 4_294_967_296.0
+    }
+
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_precision_loss,
+        reason = "a draw below a small count"
+    )]
+    pub(super) fn below(&mut self, n: usize) -> usize {
+        (self.next() * n as f64).floor() as usize
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Step {
+    Write {
+        d: usize,
+        pick: f64,
+        at: f64,
+        run: f64,
+    },
+    Push {
+        d: usize,
+        stale: u32,
+    },
+    Refuse {
+        d: usize,
+        pick: f64,
+        at: f64,
+    },
+    Hosted {
+        pick: f64,
+        at: f64,
+        stale: u32,
+    },
+    Plain {
+        pick: f64,
+        at: f64,
+    },
+    Settle,
+    Sync {
+        d: usize,
+    },
+    Offline {
+        d: usize,
+    },
+    Online {
+        d: usize,
+    },
+    /// The device's process ends without a close; its store opens again.
+    Crash {
+        d: usize,
+    },
+    /// The device's store closes and opens again.
+    Reopen {
+        d: usize,
+    },
+    /// The device's call reaches the deployment, the answer is lost with the socket, and the
+    /// call goes again on the next one.
+    Reconnect {
+        d: usize,
+    },
+}
+
+impl Step {
+    pub(super) const fn device(&self) -> Option<usize> {
+        match self {
+            Self::Write { d, .. }
+            | Self::Push { d, .. }
+            | Self::Refuse { d, .. }
+            | Self::Sync { d }
+            | Self::Offline { d }
+            | Self::Online { d }
+            | Self::Crash { d }
+            | Self::Reopen { d }
+            | Self::Reconnect { d } => Some(*d),
+            Self::Hosted { .. } | Self::Plain { .. } | Self::Settle => None,
+        }
+    }
+
+    const fn with(&self, d: usize) -> Self {
+        match *self {
+            Self::Write { pick, at, run, .. } => Self::Write { d, pick, at, run },
+            Self::Push { stale, .. } => Self::Push { d, stale },
+            Self::Refuse { pick, at, .. } => Self::Refuse { d, pick, at },
+            Self::Sync { .. } => Self::Sync { d },
+            Self::Offline { .. } => Self::Offline { d },
+            Self::Online { .. } => Self::Online { d },
+            Self::Crash { .. } => Self::Crash { d },
+            Self::Reopen { .. } => Self::Reopen { d },
+            Self::Reconnect { .. } => Self::Reconnect { d },
+            Self::Hosted { pick, at, stale } => Self::Hosted { pick, at, stale },
+            Self::Plain { pick, at } => Self::Plain { pick, at },
+            Self::Settle => Self::Settle,
+        }
+    }
+
+    pub(super) fn line(&self) -> String {
+        let f = |n: f64| format!("{n:.3}");
+        match self {
+            Self::Write { d, pick, at, run } => format!(
+                "write d{} pick={} at={} run={}",
+                d + 1,
+                f(*pick),
+                f(*at),
+                if *run < 0.7 {
+                    "as"
+                } else if *run >= 0.9 {
+                    "kept"
+                } else {
+                    "more"
+                }
+            ),
+            Self::Refuse { d, pick, at } => {
+                format!("refuse d{} pick={} at={}", d + 1, f(*pick), f(*at))
+            }
+            Self::Push { d, stale } => format!("push d{} stale={stale}", d + 1),
+            Self::Hosted { pick, at, stale } => {
+                format!("hosted pick={} at={} stale={stale}", f(*pick), f(*at))
+            }
+            Self::Plain { pick, at } => format!("plain pick={} at={}", f(*pick), f(*at)),
+            Self::Settle => "settle".to_owned(),
+            Self::Sync { d } => format!("sync d{}", d + 1),
+            Self::Offline { d } => format!("offline d{}", d + 1),
+            Self::Online { d } => format!("online d{}", d + 1),
+            Self::Crash { d } => format!("crash d{}", d + 1),
+            Self::Reopen { d } => format!("reopen d{}", d + 1),
+            Self::Reconnect { d } => format!("reconnect d{}", d + 1),
+        }
+    }
+
+    fn encode(&self) -> Json {
+        match self {
+            Self::Write { d, pick, at, run } => {
+                json!({"t": "write", "d": d, "pick": pick, "at": at, "run": run})
+            }
+            Self::Refuse { d, pick, at } => json!({"t": "refuse", "d": d, "pick": pick, "at": at}),
+            Self::Push { d, stale } => json!({"t": "push", "d": d, "stale": stale}),
+            Self::Hosted { pick, at, stale } => {
+                json!({"t": "hosted", "pick": pick, "at": at, "stale": stale})
+            }
+            Self::Plain { pick, at } => json!({"t": "plain", "pick": pick, "at": at}),
+            Self::Settle => json!({"t": "settle"}),
+            Self::Sync { d } => json!({"t": "sync", "d": d}),
+            Self::Offline { d } => json!({"t": "offline", "d": d}),
+            Self::Online { d } => json!({"t": "online", "d": d}),
+            Self::Crash { d } => json!({"t": "crash", "d": d}),
+            Self::Reopen { d } => json!({"t": "reopen", "d": d}),
+            Self::Reconnect { d } => json!({"t": "reconnect", "d": d}),
+        }
+    }
+
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a replay's small counts"
+    )]
+    fn decode(step: &Json) -> Option<Self> {
+        let number = |key: &str| step.get(key).and_then(Json::as_f64).unwrap_or(0.0);
+        let d = number("d") as usize;
+        let (pick, at, stale) = (number("pick"), number("at"), number("stale") as u32);
+        Some(match step.get("t")?.as_str()? {
+            "write" => Self::Write {
+                d,
+                pick,
+                at,
+                run: number("run"),
+            },
+            "refuse" => Self::Refuse { d, pick, at },
+            "push" => Self::Push { d, stale },
+            "hosted" => Self::Hosted { pick, at, stale },
+            "plain" => Self::Plain { pick, at },
+            "settle" => Self::Settle,
+            "sync" => Self::Sync { d },
+            "offline" => Self::Offline { d },
+            "online" => Self::Online { d },
+            "crash" => Self::Crash { d },
+            "reopen" => Self::Reopen { d },
+            "reconnect" => Self::Reconnect { d },
+            _ => return None,
+        })
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct History {
+    pub seed: u32,
+    pub kind: Kind,
+    pub size: usize,
+    pub devices: usize,
+    pub steps: Vec<Step>,
+    pub unstarted: bool,
+}
+
+pub(super) const SIZES: [usize; 5] = [0, 5, 40, 400, 3000];
+const KINDS: [Kind; 5] = [Kind::Text, Kind::List, Kind::Tree, Kind::Map, Kind::Object];
+const STALE: [u32; 5] = [0, 0, 1, 2, 4];
+/// The twin's own steps: one before a drawn step this often.
+const DEVICE_STEPS: f64 = 0.15;
+
+impl History {
+    /// `history.ts`, `Histories.draw`, word for word, then the twin's own steps.
+    pub(super) fn draw(seed: u32) -> Self {
+        let mut random = Random::new(seed);
+        let kind = KINDS[random.below(KINDS.len()) % KINDS.len()];
+        let roll = random.next();
+        let size = if roll < 0.15 {
+            0
+        } else if roll < 0.3 {
+            5
+        } else if roll < 0.55 {
+            40
+        } else if roll < 0.8 {
+            400
+        } else {
+            3000
+        };
+        let devices = 2 + random.below(2);
+        let length = 8 + random.below(23);
+        let mut drawn = Vec::with_capacity(length);
+        for _ in 0..length {
+            let d = random.below(devices);
+            let pick = random.next();
+            let at = random.next();
+            let stale = STALE[random.below(STALE.len()) % STALE.len()];
+            let roll = random.next();
+            let run = random.next();
+            drawn.push(if roll < 0.34 {
+                Step::Write { d, pick, at, run }
+            } else if roll < 0.54 {
+                Step::Push { d, stale }
+            } else if roll < 0.59 {
+                Step::Refuse { d, pick, at }
+            } else if roll < 0.66 {
+                Step::Hosted { pick, at, stale }
+            } else if roll < 0.71 {
+                Step::Plain { pick, at }
+            } else if roll < 0.81 {
+                Step::Settle
+            } else if roll < 0.91 {
+                Step::Sync { d }
+            } else if roll < 0.955 {
+                Step::Offline { d }
+            } else {
+                Step::Online { d }
+            });
+        }
+        let unstarted = random.next() < 0.25;
+        let mut own = Random::new(seed ^ 0x7417_0000);
+        let mut steps = Vec::with_capacity(length + length / 4);
+        for step in drawn {
+            if own.next() < DEVICE_STEPS {
+                let d = own.below(devices);
+                let which = own.next();
+                steps.push(if which < 0.4 {
+                    Step::Crash { d }
+                } else if which < 0.7 {
+                    Step::Reopen { d }
+                } else {
+                    Step::Reconnect { d }
+                });
+            }
+            steps.push(step);
+        }
+        Self {
+            seed,
+            kind,
+            size,
+            devices,
+            steps,
+            unstarted,
+        }
+    }
+
+    pub(super) fn encode(&self) -> Json {
+        json!({
+            "seed": self.seed,
+            "kind": self.kind.name(),
+            "size": self.size,
+            "devices": self.devices,
+            "steps": self.steps.iter().map(Step::encode).collect::<Vec<_>>(),
+            "unstarted": self.unstarted,
+        })
+    }
+
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a replay's small counts"
+    )]
+    pub(super) fn decode(input: &Json) -> Option<Self> {
+        let kind = KINDS
+            .into_iter()
+            .find(|kind| Some(kind.name()) == input.get("kind").and_then(Json::as_str))?;
+        Some(Self {
+            seed: input.get("seed")?.as_f64()? as u32,
+            kind,
+            size: input.get("size")?.as_f64()? as usize,
+            devices: input.get("devices")?.as_f64()? as usize,
+            steps: input
+                .get("steps")?
+                .as_array()?
+                .iter()
+                .map(Step::decode)
+                .collect::<Option<_>>()?,
+            unstarted: input.get("unstarted").and_then(Json::as_bool) == Some(true),
+        })
+    }
+
+    /// The history without device `gone`, each later device's steps renumbered down.
+    pub(super) fn without(&self, gone: usize) -> Self {
+        let steps = self
+            .steps
+            .iter()
+            .filter_map(|step| match step.device() {
+                Some(d) if d == gone => None,
+                Some(d) if d > gone => Some(step.with(d - 1)),
+                _ => Some(step.clone()),
+            })
+            .collect();
+        Self {
+            devices: self.devices - 1,
+            steps,
+            ..self.clone()
+        }
+    }
+}

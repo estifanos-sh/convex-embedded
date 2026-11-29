@@ -353,6 +353,7 @@ dependencies = [
  "bench-trace",
  "heap",
  "lsm",
+ "remote",
  "seal",
  "sequence",
  "serde_json",

@@ -7,6 +7,7 @@ import Oracle.Pages
 import Oracle.Peer
 import Oracle.Register
 import Oracle.Staging
+import Oracle.Tokens
 
 /-!
 # `lake exe oracle`: the models as oracles
@@ -16,7 +17,8 @@ the canonical JSON lines (keys sorted) the domain's model gives for one; a port 
 lines for the same trace. The domains are `register` (`Oracle/Register.lean`), `staging`
 (`Oracle/Staging.lean`), `held` (`Oracle/Held.lean`), `outbox` (`Oracle/Outbox.lean`),
 `outcome` (`Oracle/Outcome.lean`), `pages` (`Oracle/Pages.lean`), `peer`
-(`Oracle/Peer.lean`) and `admit` (`Oracle/Admit.lean`).
+(`Oracle/Peer.lean`) and `admit` (`Oracle/Admit.lean`). `oracle tokens serve` is the token model
+(`Oracle/Tokens.lean`), a whole-system oracle's reads streamed to it one command a line.
 -/
 
 open Lean
@@ -37,6 +39,7 @@ def domain : String → Option ((Nat → Nat → Json) × ((Json → IO Unit) �
 
 def main (args : List String) : IO UInt32 := do
   match args with
+  | ["tokens", "serve"] => Oracle.Tokens.serve
   | [d, "gen", seed, n] =>
     match domain d, seed.toNat?, n.toNat? with
     | some (gen, _), some s, some k => IO.println (gen s k).compress; return 0
