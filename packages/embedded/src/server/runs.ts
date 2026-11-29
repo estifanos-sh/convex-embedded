@@ -28,6 +28,7 @@ import type {
   Transport as ReplayTransport,
 } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Turn } from "../../../../docs/spec/fields/merge.yaml";
+import type { Walk } from "../../../../docs/spec/fields/log.yaml";
 
 type Ctx = GenericMutationCtx<GenericDataModel>;
 
@@ -230,6 +231,10 @@ export class Runs {
           count(replayed);
           answers.push(replayed);
           hand(replayed.tails);
+          if (Runs.#restored(records.slice(at + 1), refs)) {
+            ended = { at: at + 1, why: "rendered" };
+            break;
+          }
         }
         if (Runs.#replaced(replayed) && at + 1 < records.length) {
           ended = { at: at + 1, why: "replaced" };
@@ -273,6 +278,19 @@ export class Runs {
     return (
       ("outcome" in replayed && replayed.outcome === "head") ||
       (replayed.heads ?? []).some(({ written, kept }) => written !== undefined || kept === true)
+    );
+  }
+
+  /** {@link Walk}: a field whose route is not text answers each record a view from what is shown,
+   * which a later record applies to the stored value, so a render that stored `refs` leaves a
+   * later record naming one of them applying the render's ops twice. */
+  static #restored(
+    this: void,
+    later: readonly RunRequest["records"][number][],
+    refs: readonly string[],
+  ): boolean {
+    return later.some(({ seen }) =>
+      seen.some(({ field, view }) => refs.includes(field) && view.chained !== true),
     );
   }
 

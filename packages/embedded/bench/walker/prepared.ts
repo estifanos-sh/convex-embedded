@@ -39,9 +39,12 @@ const NAME = "notes:edit";
 const REPLICA = "1".repeat(32);
 
 type Why = "line" | "bytes" | "rendered" | "replaced";
-/** `rows`: a row a record; `typed`: one row; `rendering`: one row, the record ending each run
- * rendering a row of its own, which its render writes. */
-type Layout = "rows" | "typed" | "rendering";
+/** `rows`: a row a record; `typed`: one row; `rendering`: one row, the second record of each run
+ * rendering a row of its own, which its render writes and the run goes on past; `listed`: one
+ * row whose field is not text, so no record is chained, the twentieth of each forty rendering,
+ * writing no row
+ * the call would then keep its later records from running on. */
+type Layout = "rows" | "typed" | "rendering" | "listed";
 
 interface Counts {
   rows: number;
@@ -83,6 +86,7 @@ class Model {
     private readonly short: number,
     private readonly why: Why,
     private readonly row: (at: number) => number,
+    private readonly layout: Layout,
   ) {}
 
   /** The chars every record of `at`'s row before it typed. */
@@ -140,7 +144,7 @@ class Model {
           return rows.map(() => ({
             step: first && typed.length > 0 ? [insert(0, typed)] : [],
             own: [insert(typed.length, char(at))],
-            chained: true,
+            chained: this.layout !== "listed",
             ...(k === 0 ? { rendered: [] } : {}),
           }));
         }),
@@ -150,8 +154,12 @@ class Model {
     throw new EmbeddedInvariantError(`prepared: a query ${name}`);
   }
 
-  private mutation(name: string, args: unknown): Ran {
-    if (name.endsWith("receipts/refuse"))
+  private mutation(
+    name: string,
+    args: unknown,
+  ): Ran | { bound: true; answers: []; admission: null } {
+    if (name.endsWith("fields/admit")) return { bound: true, answers: [], admission: null };
+    if (name.endsWith("/refuse"))
       throw new EmbeddedInvariantError(
         `prepared: a refusal ${JSON.stringify((args as { error: unknown }).error)}`,
       );
@@ -159,9 +167,9 @@ class Model {
       throw new EmbeddedInvariantError(`prepared: a mutation ${name}`);
     const run = (args as Record<string, RunRequest>)[Transport.FIELD];
     if (run === undefined) throw new EmbeddedInvariantError("prepared: a run without its request");
-    const taken = Math.min(this.short, run.records.length);
+    let taken = Math.min(this.short, run.records.length);
+    let why: Why = this.why;
     this.counts.runs += 1;
-    this.counts.settled += taken;
     if (run.records[0]?.seen.some(({ view }) => !("rendered" in view)) === true)
       this.counts.unrendered += 1;
     const read = new Map(run.rows.map((held) => [`${held.table}\u0000${held.rowId}`, held]));
@@ -179,17 +187,21 @@ class Model {
         this.counts.differ += 1;
         continue;
       }
-      for (const { field } of record.seen)
-        if (chain.left(field) !== this.typed(at) + char(at)) this.counts.differ += 1;
-      const rendering = this.why === "rendered" && k === taken - 1;
+      if (this.layout !== "listed")
+        for (const { field } of record.seen)
+          if (chain.left(field) !== this.typed(at) + char(at)) this.counts.differ += 1;
+      const rendering =
+        (this.layout === "listed" && at % 40 === 19) ||
+        (this.layout === "rendering" && this.row(at) !== 0);
       answers.push({
         outcome: "merge",
         readyThrough: 0,
         admission: null,
         rows: [],
-        written: rendering
-          ? record.pushed.fields.map(({ table, rowId }) => ({ table, rowId }))
-          : [],
+        written:
+          rendering && this.layout === "rendering"
+            ? record.pushed.fields.map(({ table, rowId }) => ({ table, rowId }))
+            : [],
         tails: [],
         woken: [],
         born: [],
@@ -198,11 +210,26 @@ class Model {
         unmetered: Meter.UNREAD,
         contexts: 0,
       });
+      const later = run.records.slice(k + 1, taken);
+      if (
+        rendering &&
+        later.some(({ seen }) =>
+          seen.some(
+            ({ field, view }) =>
+              record.seen.some((own) => own.field === field) && view.chained !== true,
+          ),
+        )
+      ) {
+        taken = k + 1;
+        why = "rendered";
+        break;
+      }
     }
+    this.counts.settled += answers.length;
     return {
       answers,
       contexts: 1,
-      ...(taken < run.records.length ? { ended: { at: taken, why: this.why } } : {}),
+      ...(taken < run.records.length ? { ended: { at: taken, why } } : {}),
     };
   }
 }
@@ -224,8 +251,8 @@ export class PreparedCost {
 
   static layout(layout: Layout, short: number): (at: number) => number {
     if (layout === "rows") return (at) => at + 1;
-    if (layout === "typed") return () => 0;
-    return (at) => (at % short === short - 1 ? at + 1 : 0);
+    if (layout === "typed" || layout === "listed") return () => 0;
+    return (at) => (at % short === 1 ? at + 1 : 0);
   }
 
   static async run(records: number, short: number, why: Why, layout: Layout): Promise<Counts> {
@@ -235,7 +262,7 @@ export class PreparedCost {
     });
     const writer = Writer.replica("prepared");
     const row = PreparedCost.layout(layout, short);
-    const model = new Model(short, why, row);
+    const model = new Model(short, why, row, layout);
     const batch: SentBatch = {
       kind: "batch",
       replicaId: REPLICA,
@@ -279,7 +306,7 @@ export class PreparedCost {
     const lines: string[] = [];
     let flat = true;
     for (const [layout, why] of [
-      ["rows", "rendered"],
+      ["rows", "replaced"],
       ["typed", "line"],
     ] as const) {
       const [small, large] = [
@@ -302,7 +329,8 @@ export class PreparedCost {
       ["line", "typed"],
       ["bytes", "typed"],
       ["replaced", "typed"],
-      ["rendered", "rendering"],
+      ["replaced", "rendering"],
+      ["rendered", "listed"],
     ] as const) {
       const [kept, whole] = [
         await PreparedCost.run(10 * n, k, why, layout),

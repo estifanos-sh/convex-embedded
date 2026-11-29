@@ -164,7 +164,9 @@ Runs:
     on past it, the records after it handed the tails its push raised. A record that leaves a field
     other than its ops would, a held field its handler left otherwise or a field whose head its push
     compiled, ends the run after itself, the call preparing the records after it again
-    (fields/merge.yaml, Turn). A record that
+    (fields/merge.yaml, Turn), and so does a record that renders a field a later record names on
+    a route other than text, whose view is from what is shown, not from what the render left
+    (fields/log.yaml, Walk). A record that
     throws before it wrote, scheduled or stored anything ends the run before itself and is refused;
     one that throws after it
     wrote fails the run with its index, the records before it run again as a run and it is refused
