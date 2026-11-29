@@ -75,30 +75,26 @@ const fn touched(touch: Touch) -> u8 {
 /// The names at one place: each one's number and the entries filed under it.
 type Numbers = FxHashMap<Arc<[u8]>, (u64, usize)>;
 
+/// Where names stand: a container and a flag the owner of the numbering reads. One non-generic
+/// body serves every owner, so it is compiled once.
+pub(super) type Stand = (usize, bool);
+
 /// Names by where they stand, each held once and numbered while an ordered set files any entry
 /// under it: a name's entries are one range of that set, keyed by a number rather than the name,
 /// and the count of them lets the name go with its last.
-pub(super) struct Numbered<K> {
-    names: FxHashMap<K, Numbers>,
+#[derive(Default)]
+pub(super) struct Numbered {
+    names: FxHashMap<Stand, Numbers>,
     given: u64,
 }
 
-impl<K> Default for Numbered<K> {
-    fn default() -> Self {
-        Self {
-            names: FxHashMap::default(),
-            given: 0,
-        }
-    }
-}
-
-impl<K: Copy + Eq + std::hash::Hash> Numbered<K> {
+impl Numbered {
     pub(super) fn clear(&mut self) {
         self.names.clear();
     }
 
     /// `name`'s number at `at`, given now when it has none.
-    pub(super) fn number(&mut self, at: K, name: &Arc<[u8]>) -> u64 {
+    pub(super) fn number(&mut self, at: Stand, name: &Arc<[u8]>) -> u64 {
         let names = self.names.entry(at).or_default();
         if let Some((number, _)) = names.get(&**name) {
             return *number;
@@ -109,7 +105,7 @@ impl<K: Copy + Eq + std::hash::Hash> Numbered<K> {
     }
 
     /// The number of `name` at `at`, if anything is filed under it.
-    pub(super) fn find(&self, at: K, name: &[u8]) -> Option<u64> {
+    pub(super) fn find(&self, at: Stand, name: &[u8]) -> Option<u64> {
         self.names
             .get(&at)
             .and_then(|names| names.get(name))
@@ -117,7 +113,7 @@ impl<K: Copy + Eq + std::hash::Hash> Numbered<K> {
     }
 
     /// `name` as it is held at `at`, if it is.
-    pub(super) fn held(&self, at: K, name: &[u8]) -> Option<&Arc<[u8]>> {
+    pub(super) fn held(&self, at: Stand, name: &[u8]) -> Option<&Arc<[u8]>> {
         self.names
             .get(&at)
             .and_then(|names| names.get_key_value(name))
@@ -125,7 +121,7 @@ impl<K: Copy + Eq + std::hash::Hash> Numbered<K> {
     }
 
     /// One more entry filed under `name` at `at`.
-    pub(super) fn filed(&mut self, at: K, name: &[u8]) {
+    pub(super) fn filed(&mut self, at: Stand, name: &[u8]) {
         if let Some((_, filed)) = self
             .names
             .get_mut(&at)
@@ -136,7 +132,7 @@ impl<K: Copy + Eq + std::hash::Hash> Numbered<K> {
     }
 
     /// One entry under `name` at `at` gone: the name with its last.
-    pub(super) fn unfiled(&mut self, at: K, name: &[u8]) {
+    pub(super) fn unfiled(&mut self, at: Stand, name: &[u8]) {
         let Some(names) = self.names.get_mut(&at) else {
             return;
         };
@@ -191,7 +187,7 @@ impl Reading {
 #[derive(Default)]
 pub(super) struct Fine {
     /// Each touched name by container.
-    names: Numbered<usize>,
+    names: Numbered,
     /// The records that touched each name, by how: one ordered set of `(name, touch, rank,
     /// record)`, so a name's readers of one touch are one range of it and a reader costs one
     /// entry, not a set of its own.
@@ -218,7 +214,7 @@ impl Fine {
     /// `name` of container `at` as this index keeps it, shared with every record that touched it
     /// before, kept once.
     pub(super) fn shared(&self, at: usize, name: &Arc<[u8]>) -> Arc<[u8]> {
-        Arc::clone(self.names.held(at, name).unwrap_or(name))
+        Arc::clone(self.names.held((at, false), name).unwrap_or(name))
     }
 
     /// Every item `id` renames put as the item it renames (docs/spec/sync/peers.yaml, Indexed);
@@ -246,9 +242,9 @@ impl Fine {
     pub(super) fn file(&mut self, rank: Rank, dot: Dot, at: usize, doc: &Reading) {
         match doc {
             Reading::Name(name, touch) => {
-                let number = self.names.number(at, name);
+                let number = self.names.number((at, false), name);
                 if self.touches.insert(((number, touched(*touch)), rank, dot)) {
-                    self.names.filed(at, name);
+                    self.names.filed((at, false), name);
                 }
             }
             Reading::Scan => {
@@ -265,10 +261,10 @@ impl Fine {
     pub(super) fn unfile(&mut self, rank: Rank, dot: Dot, at: usize, doc: &Reading) {
         match doc {
             Reading::Name(name, touch) => {
-                if let Some(number) = self.names.find(at, name)
+                if let Some(number) = self.names.find((at, false), name)
                     && self.touches.remove(&((number, touched(*touch)), rank, dot))
                 {
-                    self.names.unfiled(at, name);
+                    self.names.unfiled((at, false), name);
                 }
             }
             Reading::Scan => {
@@ -320,7 +316,7 @@ impl Fine {
     }
 
     fn named(&self, at: usize, name: &[u8]) -> Option<u64> {
-        self.names.find(at, name)
+        self.names.find((at, false), name)
     }
 
     /// The records that touched name `number` as `touch`, least rank first.

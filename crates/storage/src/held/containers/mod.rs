@@ -573,7 +573,7 @@ struct Itemwise {
 #[derive(Default)]
 struct Resets {
     /// Each reset name by container and whether the reset covers the names under it.
-    names: Numbered<(usize, bool)>,
+    names: Numbered,
     /// The placed records that reset each name, by the sequence each was placed at: one ordered
     /// set of `(name, sequence, record)`, so a name's resets are one range of it and a reset
     /// costs one entry, not a set of its own.
