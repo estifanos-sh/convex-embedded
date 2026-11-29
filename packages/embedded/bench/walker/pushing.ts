@@ -1,4 +1,4 @@
-import { Mutation } from "../../src/server/mutation";
+import { Replays } from "../../src/server/replays";
 import type { Tail } from "../../../../docs/spec/fields/log.yaml";
 
 /** {@link Tail}: the tail rows one `fields.push` of a run carries for k records naming one list. */
@@ -17,7 +17,7 @@ export class PushingCost {
     const run = Array.from({ length: records }, () => ({
       tails: [{ field: "kinds:0:nested", tail }],
     }));
-    return Mutation.pushing(run).tails.reduce((sum, { tail: held }) => sum + held.rows.length, 0);
+    return Replays.pushing(run).tails.reduce((sum, { tail: held }) => sum + held.rows.length, 0);
   }
 
   static lines(): { lines: string[]; flat: boolean } {

@@ -21,7 +21,8 @@ import { Chain } from "./chain";
 import { Marks } from "./marks";
 import { Lineage } from "../component/sequenced/lineage";
 import { type Pending, type Ran, type Replayed, type RunRequest } from "./batch";
-import { type Logging, type Logs, Mutation } from "./mutation";
+import { Mutation } from "./mutation";
+import { type Logging, type Logs, Replays } from "./replays";
 import { Transport } from "./transport";
 import type {
   Runs as RunsLaw,
@@ -36,7 +37,7 @@ type Ctx = GenericMutationCtx<GenericDataModel>;
 export class Runs {
   constructor(
     private readonly ctx: Ctx,
-    private readonly replaying: ReadonlyMap<string, Mutation>,
+    private readonly replaying: ReadonlyMap<string, Replays>,
   ) {}
 
   /** The module's shared run of a call's records, its transport ({@link ReplayTransport}). */
@@ -51,11 +52,11 @@ export class Runs {
       Object.entries(app).flatMap(([name, value]) => {
         const held =
           (typeof value === "function" || (typeof value === "object" && value !== null)) &&
-          Transport.REPLAY in value
-            ? value[Transport.REPLAY]
+          Transport.KEY in value
+            ? value[Transport.KEY]
             : undefined;
-        return held instanceof Mutation
-          ? [[name === "default" ? module : `${module}:${name}`, held] as const]
+        return held instanceof Mutation && Transport.visibility(value) === "public"
+          ? [[name === "default" ? module : `${module}:${name}`, new Replays(held, true)] as const]
           : [];
       }),
     );
@@ -122,13 +123,13 @@ export class Runs {
       const pushing = marks.now();
       const { records: logged, spent } = await guarded.runMutation(
         first.installation.component.fields.push,
-        { ...Mutation.pushing(pushed), admission, ...(marks.on ? { marked: true } : {}) },
+        { ...Replays.pushing(pushed), admission, ...(marks.on ? { marked: true } : {}) },
       );
       admission = logged.at(-1)?.admission ?? admission;
       marks.add("push", pushing);
       marks.merge(spent, "push");
       for (const [at, deferred] of held.entries()) {
-        const replayed = Mutation.logged(deferred, logged[at] ?? Runs.#fewer());
+        const replayed = Replays.logged(deferred, logged[at] ?? Runs.#fewer());
         answered.largest = Math.max(answered.largest, DocumentSize.value(replayed));
         answers.push(replayed);
         hand(replayed.tails);

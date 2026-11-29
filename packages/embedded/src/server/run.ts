@@ -1,6 +1,6 @@
 import { getFunctionName } from "convex/server";
 import type { GenericDataModel, GenericMutationCtx } from "convex/server";
-import type { GenericId, Value as ConvexValue } from "convex/values";
+import type { GenericId } from "convex/values";
 
 import { EntropyStream, withEntropy } from "../lib/entropy";
 import { hostedError, inadmissible } from "../lib/error";
@@ -10,13 +10,12 @@ import { LIMITS } from "../lib/limits";
 import { Value } from "../client/value";
 import { Allocations } from "./allocation";
 import { Meter, type Opened, type Read } from "../component/meter";
-import { Bases } from "./bases";
+import type { Bases } from "./bases";
 import type { Counters, Filed, Join, Joined, JoinReplay, Replaying } from "./batch";
 import { Capture } from "./capture";
 import { applicationName, componentPath } from "./hosted";
 import type { Named } from "../component/sequenced/lineage";
 import { Rows } from "../component/sequenced/dropped";
-import type { Handed } from "../component/sequenced/handed";
 import type { Installation } from "./installation";
 import { assertReplicated, mutationCall, queryCall, replicatedRunQuery } from "./query";
 import type { MutationCtx } from "./replicated";
@@ -41,8 +40,7 @@ export interface Replayed {
   readonly replay: Replaying;
   /** Each file the record carries as its device's run stored it, by ordinal. */
   readonly files: readonly Filed[];
-  /** {@link Runs} */
-  readonly log?: () => Promise<ReadonlyMap<string, Handed>>;
+  readonly source: (capture: () => Capture) => Bases;
 }
 
 /** {@link RunLaw} */
@@ -95,28 +93,7 @@ export class Run {
           };
     this.#before = replayed?.replay.unmetered ?? joining?.unmetered ?? Meter.UNREAD;
     const replay = replayed?.replay;
-    this.source =
-      replay === undefined
-        ? undefined
-        : new Bases(
-            ctx,
-            installation,
-            Bases.named(replay.pushed.fields),
-            (replay.pushed.held ?? []).map(({ table, rowId }) => ({ table, rowId })),
-            replay.written,
-            async (table: string, field: string, value: ConvexValue) =>
-              await this.capture.lineages.hosted(table, field, value),
-            (table: string, field: string, value: ConvexValue) =>
-              this.capture.lineages.placed(table, field, value),
-            (pairs) => this.capture.lineages.hand(pairs, []),
-            async (table: string, rowId: string) => await this.capture.base(table, rowId),
-            replay.tails,
-            replay.pushed.inserts.flatMap(({ localId }) =>
-              localId === undefined ? [] : [localId],
-            ),
-            replay.run,
-            replayed?.log,
-          );
+    this.source = replayed?.source(() => this.capture);
     this.capture = new Capture(ctx, installation, this.source, ctx.db);
     if (replay !== undefined) this.capture.lineages.hand(replay.named, replay.numbers);
     if (this.source !== undefined)

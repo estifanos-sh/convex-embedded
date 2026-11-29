@@ -27,7 +27,6 @@ ignores:
   - packages/embedded/src/server/kinds.ts # 1 hit
   - packages/embedded/src/server/numbers.ts # 1 hit
   - packages/embedded/src/server/runs.ts # 1 hit
-  - packages/embedded/src/server/transport.ts # 2 hits
 rule:
   any:
     - kind: method_definition

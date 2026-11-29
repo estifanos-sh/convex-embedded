@@ -6,4 +6,4 @@ import type { Deployment } from "../../../../docs/engineering/size.yaml";
  * batch ({@link Deployment}).
  */
 export { Runs } from "./runs";
-export { Transport } from "./transport";
+export { Transports } from "./transports";

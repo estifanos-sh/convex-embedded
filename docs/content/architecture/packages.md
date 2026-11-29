@@ -84,7 +84,7 @@ order of Convex's own runtime. The bundler compiles it into the pack's `shim` se
 function registers twice:
 as a plain Convex function, whose `ctx.db` captures reads and renders collaborative fields, and as
 an internal transport the device's records replay through. The generated
-`_embedded/transport/<module>.ts` in the application exports each transport (`Transport.of`), and
+`_embedded/transport/<module>.ts` in the application exports each transport (`Transports.register`), and
 `_embedded/<module>.ts` builds the module's `replicated` and `revisions` through
 `server/module.ts`, without the endpoints.
 

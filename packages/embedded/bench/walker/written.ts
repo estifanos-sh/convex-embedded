@@ -17,6 +17,7 @@ import { Computed } from "../../src/server/computed";
 import { Installation } from "../../src/server/installation";
 import { Declared } from "../../src/server/declared";
 import { Mutation } from "../../src/server/mutation";
+import { Replays } from "../../src/server/replays";
 import { Runs } from "../../src/server/runs";
 import type { RunRequest } from "../../src/server/batch";
 import { Touches } from "./touches";
@@ -121,7 +122,10 @@ export class WrittenCost {
     };
     const touches = new Touches();
     const stubs: object = { ctx };
-    const ran = await new Runs(Reflect.get(stubs, "ctx"), new Map([[NAME, mutation]])).run(request);
+    const ran = await new Runs(
+      Reflect.get(stubs, "ctx"),
+      new Map([[NAME, new Replays(mutation, true)]]),
+    ).run(request);
     touches.close();
     if (ran.answers.length !== records || ran.refused !== undefined || ran.ended !== undefined)
       throw new EmbeddedInvariantError(

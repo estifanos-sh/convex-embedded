@@ -4,7 +4,6 @@ import {
   type EmbeddedErrorCode,
   hostedError,
   RedactedError,
-  redacted,
 } from "../lib/error";
 import { record } from "../lib/record";
 import type { ComponentApi } from "../component/_generated/component";
@@ -17,7 +16,7 @@ import type {
   QueryBuilder,
   RegisteredQuery,
 } from "convex/server";
-import { getFunctionName, internalQueryGeneric } from "convex/server";
+import { getFunctionName } from "convex/server";
 import {
   asObjectValidator,
   ConvexError,
@@ -28,11 +27,12 @@ import {
 } from "convex/values";
 
 import { Value } from "../client/value";
-import { Answer, answeredValidator, askValidator, type Answered, type Ask } from "./answer";
-import { keysValidator, type Keyring } from "./bounds";
+import type { Answered, Ask } from "./answer";
+import type { QueryTransport, QueryTransportResult } from "./queried";
+import { type Keyring } from "./bounds";
 import { Capture } from "./capture";
 import { Lineages } from "./lineage";
-import { boundaryValidator, readValidator } from "../component/pages";
+import { boundaryValidator } from "../component/pages";
 import type { Read } from "./reads";
 import { componentPath, referencePath } from "./hosted";
 import { GET_SESSION } from "./session";
@@ -41,7 +41,6 @@ import { Transport } from "./transport";
 import { Meter } from "../component/meter";
 import { Limit, type Usage } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
-import { DocumentSize } from "../lib/size";
 import { REPLICA_TABLE } from "../component/revision";
 import type { Internal } from "../../../../docs/spec/runtime/meta.yaml";
 import type { Principal } from "../../../../docs/spec/sync/auth/partitions.yaml";
@@ -78,12 +77,10 @@ export type Placements = Readonly<
     >
   >
 >;
-type QueryTransport = Infer<ReturnType<typeof transportValidator>>;
 export type Boundary = Infer<ReturnType<typeof boundaryValidator>>;
 export type Start = Infer<ReturnType<typeof startValidator>>;
 export type Measured = Infer<ReturnType<typeof measuredValidator>>;
 
-type QueryTransportResult = Infer<ReturnType<typeof transportResultValidator>>;
 export type QueryRow = Infer<ReturnType<typeof trackedRowValidator>> & {
   /** {@link Unreturned} */
   withheld?: true;
@@ -99,28 +96,15 @@ export type QueryDefinition<Ctx> = {
   handler: (ctx: Ctx, ...args: never) => unknown;
 };
 
-type QueryHandler = (
+export type QueryArgs = Extract<ReturnType<typeof asObjectValidator>, { kind: "object" }>;
+
+export type QueryHandler = (
   ctx: GenericQueryCtx<GenericDataModel>,
   args: Record<string, unknown>,
 ) => unknown;
 
-const transportValidator = () =>
-  v.object({
-    installation: v.string(),
-    stack: v.array(v.string()),
-    /** A page's run: a handler that throws answers the reads it made before the throw. */
-    page: v.optional(v.boolean()),
-    /** Where the run's first paginated read starts, when no hosted cursor names it. */
-    boundary: v.optional(boundaryValidator()),
-    /** The boundary a page's end is pinned past: the run's paginated read counts its rows up to it. */
-    measure: v.optional(boundaryValidator()),
-    keys: v.optional(keysValidator()),
-    /** {@link Reduced}: a page's own run, never a nested one, answers what its read is built from. */
-    ask: v.optional(askValidator()),
-  });
-
 /** {@link Stand} */
-const mintedValidator = () =>
+export const mintedValidator = () =>
   v.object({
     cursor: v.string(),
     table: v.string(),
@@ -130,12 +114,13 @@ const mintedValidator = () =>
 export type Minted = Infer<ReturnType<typeof mintedValidator>>;
 
 /** The hosted cursor a boundary resolved to, and the bound its page's coverage starts past. */
-const startValidator = () => v.object({ cursor: v.union(v.string(), v.null()), near: v.bytes() });
+export const startValidator = () =>
+  v.object({ cursor: v.union(v.string(), v.null()), near: v.bytes() });
 
 /** The rows a paginated read returned up to a measured boundary, and whether it read past it. */
-const measuredValidator = () => v.object({ rows: v.number(), reached: v.boolean() });
+export const measuredValidator = () => v.object({ rows: v.number(), reached: v.boolean() });
 
-const trackedRowValidator = () =>
+export const trackedRowValidator = () =>
   v.object({
     table: v.string(),
     rowId: v.string(),
@@ -148,49 +133,11 @@ const trackedRowValidator = () =>
     embedded: v.optional(v.any()),
   });
 
-const transportResultValidator = () =>
-  v.union(
-    v.object({
-      embeddedResult: v.literal("answered"),
-      answered: v.optional(answeredValidator()),
-      /** `answered` as Convex sizes a return. */
-      bytes: v.optional(v.number()),
-      continueCursor: v.union(v.string(), v.null()),
-      isDone: v.boolean(),
-      reads: v.array(readValidator()),
-      start: v.optional(startValidator()),
-      measured: v.optional(measuredValidator()),
-      journaled: v.optional(v.literal(true)),
-    }),
-    v.object({
-      embeddedResult: v.literal("eligible"),
-      result: v.any(),
-      rows: v.array(trackedRowValidator()),
-      reads: v.array(readValidator()),
-      start: v.optional(startValidator()),
-      measured: v.optional(measuredValidator()),
-      journaled: v.optional(v.literal(true)),
-      minted: v.optional(v.array(mintedValidator())),
-    }),
-    v.object({
-      embeddedResult: v.literal("refused"),
-      message: v.string(),
-      /** A `ConvexError`'s data as its Convex JSON text, which its caller rethrows whole. */
-      data: v.optional(v.string()),
-      reads: v.array(readValidator()),
-      /** The run spent its call's one Convex `paginate` (`Capture.journaled`). */
-      journaled: v.optional(v.literal(true)),
-    }),
-    v.object({
-      embeddedResult: v.literal("ineligible"),
-      reason: v.union(v.literal("foreign"), v.literal("cycle")),
-    }),
-  );
-
 /**
  * Registers one replicated query: the application's function, with exactly the arguments and return
- * value it declared, and beside it, for the generated module to export (`Transport`), the internal
- * query a page's run calls, which runs the same handler and answers what it read with its result.
+ * value it declared. It carries its `QueryRun`, from which the generated transport module registers
+ * the internal query a page's run calls, which runs the same handler and answers what it read with
+ * its result (`Transports`).
  */
 export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
   base: QueryBuilder<GenericDataModel, Visibility>,
@@ -206,7 +153,7 @@ export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
   }
   // The overload typed the handler's context by the application's data model; the projected
   // context built here is dynamic, so the handler takes it as the generic one.
-  const run = new QueryRun(installation, definition.handler as QueryHandler);
+  const run = new QueryRun(installation, definition.handler as QueryHandler, args);
   const registered = base({
     args,
     ...(definition.returns === undefined ? {} : { returns: definition.returns }),
@@ -216,100 +163,15 @@ export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
       return ran.value;
     },
   });
-  const visibility =
-    "isPublic" in registered && registered.isPublic === true ? "public" : "internal";
-  const transport = internalQueryGeneric({
-    get args() {
-      return args.extend({ [Transport.FIELD]: transportValidator() });
-    },
-    get returns() {
-      return transportResultValidator();
-    },
-    handler: async (
-      called: GenericQueryCtx<GenericDataModel>,
-      {
-        [Transport.FIELD]: transport,
-        ...authored
-      }: Record<string, unknown> & { [Transport.FIELD]: QueryTransport },
-    ): Promise<QueryTransportResult> => {
-      const ctx = Transport.ctx(Meter.guard(called), visibility);
-      const { name } = await ctx.meta.getFunctionMetadata();
-      if (transport.stack.includes(name)) return ineligible("cycle");
-      if (componentIdentity(installation.component) !== transport.installation)
-        return ineligible("foreign");
-      const stack = [...transport.stack, name];
-      let ran = await run.carried(ctx, authored, transport, stack);
-      let answered: Answered | undefined;
-      if (
-        ran.kind === "returned" &&
-        transport.ask !== undefined &&
-        !QueryRun.discards(ran, transport)
-      ) {
-        try {
-          answered = await Answer.of(
-            ctx,
-            installation,
-            ran.value,
-            ran.capture.read(ran.value),
-            ran.capture.minted,
-            transport.ask,
-          );
-        } catch (thrown) {
-          ran = {
-            kind: "thrown",
-            error: (await new Meter(ctx).refuse(thrown)) ?? thrown,
-            capture: ran.capture,
-          };
-        }
-      }
-      if (ran.kind === "thrown") {
-        if (transport.page !== true) throw ran.error;
-        // A query cannot read its request's id, so its redaction names none.
-        const disclosed = redacted(ran.error);
-        return {
-          embeddedResult: "refused",
-          message: disclosed.message,
-          ...("data" in disclosed ? carried(name, disclosed.data) : {}),
-          reads: ran.capture?.reads?.list() ?? [],
-          ...(ran.capture?.journaled === true ? { journaled: true as const } : {}),
-        };
-      }
-      const { capture } = ran;
-      if (transport.ask !== undefined) {
-        const result = record(ran.value);
-        return {
-          embeddedResult: "answered",
-          ...(answered === undefined ? {} : { answered }),
-          ...(answered === undefined ? {} : { bytes: DocumentSize.value(answered) }),
-          continueCursor: typeof result?.continueCursor === "string" ? result.continueCursor : null,
-          isDone: result?.isDone !== false,
-          reads: capture.reads?.list() ?? [],
-          ...(capture.start === undefined ? {} : { start: capture.start }),
-          ...(capture.measured === undefined ? {} : { measured: capture.measured }),
-          ...(capture.journaled ? { journaled: true as const } : {}),
-        };
-      }
-      return {
-        embeddedResult: "eligible",
-        result: ran.value,
-        rows: capture.read(ran.value),
-        reads: capture.reads?.list() ?? [],
-        ...(capture.start === undefined ? {} : { start: capture.start }),
-        ...(capture.measured === undefined ? {} : { measured: capture.measured }),
-        ...(capture.journaled ? { journaled: true as const } : {}),
-        ...(capture.minted.length === 0 ? {} : { minted: capture.minted }),
-      };
-    },
-  });
   return Object.assign(registered, {
     __embeddedHandler: definition.handler,
     __embeddedPlacement: "replicated" as const,
-    [Transport.KEY]: transport,
+    [Transport.KEY]: run,
   });
 }
 
 /** How one run of a replicated query ended: its handler's value, or what it threw. */
-type Ran =
+export type Ran =
   | { kind: "returned"; value: unknown; capture: Capture }
   | { kind: "thrown"; error: unknown; capture: Capture | undefined };
 
@@ -319,10 +181,11 @@ type Ran =
  * transport's, which captures what the run read, and runs each replicated query it calls through
  * that query's transport.
  */
-class QueryRun {
+export class QueryRun {
   constructor(
-    private readonly installation: Installation,
+    readonly installation: Installation,
     private readonly handler: QueryHandler,
+    readonly args: QueryArgs,
   ) {}
 
   /** {@link Hosted} */
@@ -570,7 +433,7 @@ function withTransport(args: unknown, transport: QueryTransport): Record<string,
   return { ...args, [Transport.FIELD]: transport };
 }
 
-function componentIdentity(component: EmbeddedComponent): string {
+export function componentIdentity(component: EmbeddedComponent): string {
   const path = referencePath(component.fields.tails);
   if (path === undefined) {
     throw hostedError(
@@ -604,41 +467,6 @@ function nestedRefusal(
   return refused.data === undefined
     ? new RedactedError(refused.message)
     : new ConvexError(Value.convex(Value.parse(refused.data)));
-}
-
-/**
- * A `ConvexError`'s data as Convex hands it from a function to its caller (convex-js
- * `serializeConvexErrorData`, convex-backend `deserialize_udf_custom_error`): its Convex JSON as
- * text, so an answer carrying it nests no deeper than the data itself. Data that is no Convex value
- * within Convex's bounds (64 levels of nesting, 1,024 fields an object, 8,192 items an array)
- * Convex replaces with its own error, which redacts to the same message and carries none.
- */
-function errorData(data: unknown): { data?: string } {
-  try {
-    return { data: JSON.stringify(Value.json(data)) };
-  } catch {
-    return {};
-  }
-}
-
-/**
- * `data` as the refused run of `name` carries it ({@link errorData}), or in its place Convex's
- * refusal of a return of `name` it would make too large, `limitExceeded`: a refused run returns
- * its data alone, which the read's answer sizes beside what its runs returned (`Page.carried`).
- */
-function carried(name: string, data: unknown): { data?: string } {
-  const kept = errorData(data);
-  if (kept.data === undefined) return kept;
-  const bytes = DocumentSize.value(kept.data);
-  if (bytes <= LIMITS.functionResultBytes) return kept;
-  const message = Limit.result(name, bytes);
-  return errorData({ code: "EMBEDDED_INADMISSIBLE", refusal: "limitExceeded", message });
-}
-
-function ineligible(
-  reason: Extract<QueryTransportResult, { embeddedResult: "ineligible" }>["reason"],
-): QueryTransportResult {
-  return { embeddedResult: "ineligible", reason };
 }
 
 /** A transport's answer, which Convex checked against the transport's return validator. */

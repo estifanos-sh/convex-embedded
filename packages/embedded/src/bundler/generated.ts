@@ -183,7 +183,7 @@ export const local: ReturnType<typeof defineLocal<typeof schema>> = defineLocal(
         .sort();
       const at = path.join(this.project.transportDir, `${moduleId}.ts`);
       const named = names.filter((name) => name !== "default");
-      const call = `const $transports = Transport.of($app, ${JSON.stringify(moduleId)}, `;
+      const call = `const $transports = new Transports($app, ${JSON.stringify(moduleId)}).register(`;
       const exported = [
         REUSE,
         `${call}${literal(names, 0, call.length + 1)});`,
@@ -196,7 +196,7 @@ export const local: ReturnType<typeof defineLocal<typeof schema>> = defineLocal(
       sources.set(
         at,
         `${HEADER}
-import { Runs, Transport } from "@estifanos-sh/convex-embedded/internal/transport";
+import { Runs, Transports } from "@estifanos-sh/convex-embedded/internal/transport";
 
 import * as $app from "${Generated.#specifier(at, file)}";
 

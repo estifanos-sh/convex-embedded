@@ -3,12 +3,9 @@ import {
   type FunctionMetadata,
   type FunctionReference,
   type FunctionVisibility,
-  type RegisteredMutation,
-  type RegisteredQuery,
 } from "convex/server";
 
 import { WIRE_SURFACE } from "../contract/generated";
-import { EmbeddedDefinitionError } from "../lib/error";
 import type { Transport as TransportLaw } from "../../../../docs/spec/sync/pages.yaml";
 import type {
   Transport as ReplayTransport,
@@ -34,7 +31,6 @@ export class Transport {
   static readonly KEY = "__embeddedTransport";
   /** The argument a transport takes beside the function's own; reserved from applications. */
   static readonly FIELD = "embeddedTransport";
-  static readonly REPLAY = "__embeddedReplay";
   /** {@link Runs} */
   static readonly RUN = "embeddedRun";
 
@@ -95,70 +91,12 @@ export class Transport {
     return { ...ctx, meta: { ...meta, getFunctionMetadata } };
   }
 
-  /** What a registered function or transport declares itself: a query, a mutation, or neither. */
-  private static kind(this: void, value: unknown): "query" | "mutation" | undefined {
-    if (typeof value !== "function" && (typeof value !== "object" || value === null))
-      return undefined;
-    if ("isQuery" in value && value.isQuery === true) return "query";
-    if ("isMutation" in value && value.isMutation === true) return "mutation";
-    return undefined;
-  }
-
-  /**
-   * The transport of each of `names`, the replicated functions of `module` (`app`) its generated
-   * transport module exports. Convex evaluates that module as it analyzes a deploy, so a module
-   * the bundler generated from another version of `app`, where `names` are not exactly the
-   * exports carrying a transport, refuses the deploy there, naming the functions, instead of
-   * leaving a replicated function no device's record or page reaches. A transport counts only
-   * when it is of its function's kind, which is what the returned type names it by.
-   *
-   * @throws `EMBEDDED_DEFINITION` when `names` are not `app`'s replicated functions.
-   */
-  static of<
-    App extends Readonly<Record<string, unknown>>,
-    const Names extends readonly (keyof App & string)[],
-  >(
-    this: void,
-    app: App,
-    module: string,
-    names: Names,
-  ): { readonly [Name in Names[number]]: Carried<App[Name]> };
-  static of(
-    this: void,
-    app: Readonly<Record<string, unknown>>,
-    module: string,
-    names: readonly string[],
-  ): Readonly<Record<string, unknown>> {
-    const generated = new Set(names);
-    const carried = new Map(
-      Object.entries(app).flatMap(([name, value]) => {
-        const transport =
-          (typeof value === "function" || (typeof value === "object" && value !== null)) &&
-          Transport.KEY in value
-            ? value[Transport.KEY]
-            : undefined;
-        return transport !== undefined && Transport.kind(transport) === Transport.kind(value)
-          ? [[name, transport]]
-          : [];
-      }),
-    );
-    const stale = [...new Set([...carried.keys(), ...names])].filter(
-      (name) => carried.has(name) !== generated.has(name),
-    );
-    if (stale.length > 0)
-      throw new EmbeddedDefinitionError(
-        `${Transport.MODULE}/${module} was generated for another version of ${module} (${stale.map((name) => `${module}:${name}`).join(", ")}): run the Convex Embedded bundler (\`vite build\`, or the Metro or unplugin build) before deploying.`,
-      );
-    return Object.fromEntries(carried);
+  /** The visibility Convex registered `value` with. */
+  static visibility(this: void, value: unknown): FunctionVisibility {
+    return typeof value === "function" || (typeof value === "object" && value !== null)
+      ? "isPublic" in value && value.isPublic === true
+        ? "public"
+        : "internal"
+      : "internal";
   }
 }
-
-/**
- * A replicated function's transport as its generated module types it, so Convex's generated api
- * names it an internal function of the function's own kind.
- */
-type Carried<Function> = Function extends { isQuery: true }
-  ? RegisteredQuery<"internal", Record<string, unknown>, unknown>
-  : Function extends { isMutation: true }
-    ? RegisteredMutation<"internal", Record<string, unknown>, unknown>
-    : never;
