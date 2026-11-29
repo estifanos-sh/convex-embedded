@@ -67,7 +67,11 @@ import type { Indexed } from "../../../../../docs/spec/sync/peers.yaml";
 export const PENDING = 2 ** 30;
 
 /** What {@link Field.tied} found: every tie its writer's, one not, or an index no writer holds. */
-export type Tied = "tied" | "untied" | "unnamed";
+/** What {@link Field.tied} found: `untied` names the index and the tie its place spells beside
+ * the one the field derives for it. */
+export type Tied =
+  | { readonly kind: "tied" | "crowded" | "unnamed" }
+  | { readonly kind: "untied"; readonly index: number; readonly spelled: Tie; readonly held: Tie };
 
 /** An outside write's adoption: the value's digest, the writer it mints under and its ops; or,
  * for a value its kind does not take, none ({@link Raw}). */
@@ -741,7 +745,8 @@ export class Field {
    * pusher's `tie` at its own index `own`, and at every other the tie of the writer the dictionary
    * gives it, or this field's adoption's; and whether no other writer a place names or a placed
    * key's chunk holds carries the pusher's tie, two ties colliding. A row spells those ties, which
-   * the fold derives and never trusts ({@link Indexed}); `unnamed` where an index is neither. */
+   * the fold derives and never trusts ({@link Indexed}); `unnamed` where an index is neither,
+   * `crowded` where a placed key's chunk holds another writer under the pusher's tie. */
   async tied(edits: readonly Edited[], own: number, tie: Tie): Promise<Tied> {
     for (const edited of edits)
       for (const op of edited.ops)
@@ -769,12 +774,13 @@ export class Field {
             const held = index === own ? tie : this.#ties.get(index);
             if (held === undefined) unnamed = true;
             else if (!held.equal(element.tie) || (index !== own && held.equal(tie)))
-              return "untied";
+              return { kind: "untied", index, spelled: element.tie, held };
           }
-          if (PLACING.has(op.kind) && Field.#crowds(fold, span, own, tie, tables)) return "untied";
+          if (PLACING.has(op.kind) && Field.#crowds(fold, span, own, tie, tables))
+            return { kind: "crowded" };
         }
     }
-    return unnamed ? "unnamed" : "tied";
+    return { kind: unnamed ? "unnamed" : "tied" };
   }
 
   /** Whether an index but `own` carries `tie` among the places `edits` spell or in a chunk a key

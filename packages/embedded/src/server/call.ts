@@ -322,7 +322,13 @@ export class Call {
       plan.prepared.delete(at);
       const { record: holdingRecord, preparing } = await this.#holding(pushed);
       if (preparing?.kind === "refused") {
-        await this.#refuse(pushed, Heads.rejected(preparing.code), [], true, preparing.held);
+        await this.#refuse(
+          pushed,
+          Heads.rejected(preparing.code, preparing.cause),
+          [],
+          true,
+          preparing.held,
+        );
         return 0;
       }
       const alone = this.#marks.now();
@@ -427,7 +433,7 @@ export class Call {
     }
     if (unheld !== undefined) {
       plan.prepared.clear();
-      await this.#refuse(pushed, Heads.rejected(unheld.code), [], true, unheld.held);
+      await this.#refuse(pushed, Heads.rejected(unheld.code, unheld.cause), [], true, unheld.held);
       return 0;
     }
     this.#bound = Number.POSITIVE_INFINITY;

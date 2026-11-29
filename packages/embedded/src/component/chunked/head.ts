@@ -14,6 +14,7 @@ import { Author, Runs } from "../../sequence/chunk/key";
 import type { Kind } from "../../sequence/schema";
 import { Values } from "../../sequence/values";
 import { EmbeddedInvariantError } from "../../lib/error";
+import { Hex } from "../../lib/digest";
 import { LIMITS } from "../../lib/limits";
 import type { Kept } from "./applied";
 import type { Asked } from "./check";
@@ -26,6 +27,12 @@ import { type Snap, Snapshot } from "./snapshot";
 import { type Pair, type Version, sameVersion } from "./version";
 import type { Born, Versioned } from "../../../../../docs/spec/fields/merge.yaml";
 import type { Applied, Raw } from "../../../../../docs/spec/fields/log.yaml";
+
+/** Why {@link Head.admit} refused a record: its code and which of its cases fired. */
+export interface Refusal {
+  readonly code: string;
+  readonly reason: string;
+}
 
 /** How a record of the call stands after its check. */
 export type Verdict =
@@ -149,27 +156,53 @@ export class Head {
    * key `S` holds (build5.md §4.3), refuses it `EMBEDDED_INVARIANT`; one its fold refuses (a tree
    * past its depth) refuses it with that refusal's code; and every record on a field whose row
    * holds a value its kind does not take, `EMBEDDED_REJECTED` ({@link Raw}). */
-  async admit(edits: readonly Edited[]): Promise<string | undefined> {
-    if (this.field.raw) return "EMBEDDED_REJECTED";
+  async admit(edits: readonly Edited[]): Promise<Refusal | undefined> {
+    if (this.field.raw) return { code: "EMBEDDED_REJECTED", reason: "raw" };
     const own = Author.device(this.own);
     for (const edited of edits)
       for (const op of edited.ops) {
         if (op.kind !== "insert" && op.kind !== "put" && op.kind !== "nest") continue;
         for (const span of op.spans) {
           const author = Runs.author(span.run);
-          if (author?.resolved([this.own]).order(own) !== 0) return "EMBEDDED_INVARIANT";
+          if (author?.resolved([this.own]).order(own) !== 0)
+            return this.#invariant(`${op.kind} span by ${Head.#named(author)}`);
         }
         if (op.kind !== "insert")
           for (const item of op.items)
-            if (item.id.author.resolved([this.own]).order(own) !== 0) return "EMBEDDED_INVARIANT";
+            if (item.id.author.resolved([this.own]).order(own) !== 0)
+              return this.#invariant(`${op.kind} item by ${Head.#named(item.id.author)}`);
       }
     const field = this.field;
     await field.need(edits, this.own);
-    if ((await field.tied(edits, this.own, this.tie)) !== "tied") return "EMBEDDED_INVARIANT";
+    const tied = await field.tied(edits, this.own, this.tie);
+    if (tied.kind === "untied")
+      return this.#invariant(
+        `index ${tied.index} spells tie ${Head.#tie(tied.spelled)}, held ${Head.#tie(tied.held)}, own ${Head.#tie(this.tie)}`,
+      );
+    if (tied.kind !== "tied") return this.#invariant(tied.kind);
     const judged = await field.judge(edits, this.own);
-    if (judged.held) return "EMBEDDED_INVARIANT";
+    if (judged.held) return this.#invariant("held key");
     const refused = await field.apply(edits, this.own, judged);
-    return refused === undefined ? undefined : Head.#code(refused);
+    return refused === undefined ? undefined : { code: Head.#code(refused), reason: "fold" };
+  }
+
+  /** `EMBEDDED_INVARIANT` naming which of {@link admit}'s cases refused, on which kind of field,
+   * for which pusher's index. */
+  #invariant(reason: string): Refusal {
+    const { field } = this;
+    const state = `${this.started ? "started" : "unstarted"}${field.adopting ? " adopting" : ""}`;
+    const reasoned = `${reason} (${field.kind.kind}, own ${this.own}, ${field.control.writers} writers, ${state})`;
+    return { code: "EMBEDDED_INVARIANT", reason: reasoned };
+  }
+
+  static #tie(this: void, tie: Tie): string {
+    return Hex.encode(tie.encode()).slice(0, 8);
+  }
+
+  static #named(this: void, author: Author | undefined): string {
+    if (author === undefined) return "no author";
+    const who = typeof author.who === "number" ? `${author.who}` : `name ${author.who.named}`;
+    return `${who}/${author.minter}`;
   }
 
   static #code(refused: Error): string {
@@ -206,8 +239,8 @@ export class Head {
     ops: readonly Edited[],
     written: (argument: Value) => Value,
   ): Promise<Verdict> {
-    const code = await this.admit(ops);
-    if (code !== undefined) return { kind: "refused", code };
+    const refused = await this.admit(ops);
+    if (refused !== undefined) return { kind: "refused", code: refused.code };
     const expected = await this.render();
     if (expected === undefined) return { kind: "unread" };
     const wrote = written(expected);

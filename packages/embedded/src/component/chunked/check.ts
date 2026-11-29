@@ -62,7 +62,7 @@ export class Check {
       for (const bytes of asked.ops) {
         const ops = Addressed.decode(new Uint8Array(bytes), tie);
         if (!(await field.knows(ops, own))) return { ...recorded.snap, behind: true };
-        if ((await field.tied(ops, own, tie)) === "unnamed")
+        if ((await field.tied(ops, own, tie)).kind === "unnamed")
           return { ...recorded.snap, behind: true };
       }
       return recorded.snap;
@@ -75,7 +75,7 @@ export class Check {
       const ops = Addressed.decode(new Uint8Array(bytes), tie);
       if (!(await field.knows(ops, own))) return { ...recorded.snap, behind: true };
       await field.need(ops, own);
-      if ((await field.tied(ops, own, tie)) === "unnamed")
+      if ((await field.tied(ops, own, tie)).kind === "unnamed")
         return { ...recorded.snap, behind: true };
       const judged = await field.judge(ops, own);
       if (!judged.held) await field.apply(ops, own, judged);

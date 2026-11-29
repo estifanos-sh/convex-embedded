@@ -63,7 +63,13 @@ export interface Prepared {
 
 export type Preparing =
   | { readonly kind: "ready"; readonly held: readonly Prepared[] }
-  | { readonly kind: "refused"; readonly code: string; readonly held: readonly HeldAnswer[] };
+  | {
+      readonly kind: "refused";
+      readonly code: string;
+      /** Which check refused it, which the receipt's reason names. */
+      readonly cause: string;
+      readonly held: readonly HeldAnswer[];
+    };
 
 /** A field's state across the call. */
 interface Held {
@@ -326,7 +332,13 @@ export class Heads {
       touched.push(holding);
       if (!(await holding.head.reached(edits))) throw new ConvexError({ embeddedUnread: true });
       const refused = await holding.head.admit(edits);
-      if (refused !== undefined) return await this.#refuse(record, touched, refused, "admit");
+      if (refused !== undefined)
+        return await this.#refuse(
+          record,
+          touched,
+          refused.code,
+          `admit: ${refused.reason}, ${this.#trusted === undefined ? "current" : "stale"} view`,
+        );
       const expected = await Heads.#render(holding);
       holding.shown = expected;
       if (held.edit !== undefined)
@@ -376,13 +388,15 @@ export class Heads {
     return {
       kind: "refused",
       code,
+      cause,
       held: (record.held ?? []).map(() => ({ verdict: "refused", code })),
     };
   }
 
-  /** A record refused for a held field's `code`, as the receipt's typed refusal carries it. */
-  static rejected(this: void, code: string): Refused {
-    return { code: "EMBEDDED_REJECTED", reason: `a held field refused ${code}` };
+  /** A record refused for a held field's `code`, as the receipt's typed refusal carries it, its
+   * reason naming the check that refused it. */
+  static rejected(this: void, code: string, cause: string): Refused {
+    return { code: "EMBEDDED_REJECTED", reason: `a held field refused ${code} (${cause})` };
   }
 
   /** Whether `error` is a judge's unread throw, which ends the call rolled back whole. */
