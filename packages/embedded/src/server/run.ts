@@ -13,6 +13,7 @@ import { Meter, type Opened, type Read } from "../component/meter";
 import type { Bases } from "./bases";
 import type { Counters, Filed, Join, Joined, JoinReplay, Replaying } from "./batch";
 import { Capture } from "./capture";
+import { Views } from "./views";
 import { applicationName, componentPath } from "./hosted";
 import type { Named } from "../component/sequenced/lineage";
 import { Rows } from "../component/sequenced/dropped";
@@ -94,7 +95,15 @@ export class Run {
     this.#before = replayed?.replay.unmetered ?? joining?.unmetered ?? Meter.UNREAD;
     const replay = replayed?.replay;
     this.source = replayed?.source(() => this.capture);
-    this.capture = new Capture(ctx, installation, this.source, ctx.db);
+    this.capture = new Capture(
+      ctx,
+      installation,
+      this.source,
+      ctx.db,
+      false,
+      undefined,
+      replayed === undefined && joining === undefined ? new Views(ctx, installation) : undefined,
+    );
     if (replay !== undefined) this.capture.lineages.hand(replay.named, replay.numbers);
     if (this.source !== undefined)
       this.capture.lineages.expect(

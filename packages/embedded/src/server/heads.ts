@@ -117,6 +117,8 @@ export class Heads {
   readonly #edits = new Map<string, Edited[]>();
   /** Every record's rows of a field as its check reads them, one encoding a record. */
   readonly #ops = new Map<string, ArrayBuffer[]>();
+  /** The fields a record of the call keyed against a started field's control ({@link Behind}). */
+  readonly #started = new Set<string>();
   readonly #verdicts: { counter: number; held: HeldAnswer[] }[] = [];
   #viewed: Map<string, Checked["fields"][number]> | undefined;
   /** The view read the call's own snapshot, the one its records' replays read their rows on. */
@@ -144,6 +146,7 @@ export class Heads {
           ops: Row.decode(new Uint8Array(row), Row.OWN, own).ops,
         }));
         this.#edits.set(Heads.#key(entry.field, entry.counter), edits);
+        if (entry.pair.control !== undefined) this.#started.add(entry.field);
         const ops = this.#ops.get(entry.field) ?? [];
         ops.push(stored(Addressed.encode(edits, own)));
         this.#ops.set(entry.field, ops);
@@ -174,7 +177,11 @@ export class Heads {
     const asking = {
       writer: this.call.writer,
       whole: this.call.whole,
-      fields: this.places.map((place) => ({ ...place, ops: this.#ops.get(place.field) ?? [] })),
+      fields: this.places.map((place) => ({
+        ...place,
+        ops: this.#ops.get(place.field) ?? [],
+        ...(this.#started.has(place.field) ? { started: true } : {}),
+      })),
     };
     let checked = this.call.whole
       ? await this.ctx.runQuery(Folds.CHECK, asking)

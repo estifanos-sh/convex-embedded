@@ -925,8 +925,14 @@ Removed:
 Hosted:
   rule: >-
     A run no device made writes its collaborative values whole into its rows, each a row under the
-    deployment's writer at head compiled from what the row rendered, counter one past what is
-    shown, compiled on a stale snapshot as a push reads (Snapshot), so a fold it overlaps conflicts
+    deployment's writer at head compiled from what the run's reads of the field rendered: the
+    hosted writer's `S`, the adopted row with that writer's own unfolded rows below the counter its
+    read stood on and no other writer's, read on a stale snapshot that joins no read set, so a
+    mutation or a scheduled chain reads the hosted writes committed before it, as Convex's does,
+    while a query renders them at the fold (fields/sequencer.yaml, Lag). Its counter is one past what is
+    shown and one past the row before it, so no two of its rows share a dot, and a write that
+    leaves `S` as it stands logs no row. It is compiled on a stale snapshot as a push reads
+    (Snapshot), so a fold it overlaps conflicts
     it only by the row (Control). The compile answers the snapshot it read, and one older than the
     run's own, which Convex may choose (runtime/meta.yaml, Stale), would miss a row and a
     deployment dot committed past it, so the run then compiles in its transaction, the same
@@ -1248,8 +1254,10 @@ Behind:
     calls logged, which each call's log writes. The push reads that row in its transaction, which
     it writes, and trusts `S` only when both name the same counter and the snapshot holds every
     chunk and dictionary entry the call's ops reach: a snapshot that predates the writer's last
-    call holds neither that call's rows nor the head they folded into, and one that predates the
-    state the device keyed against holds no chunk or entry its ops name. The counters suffice because every call that changes `S`
+    call holds neither that call's rows nor the head they folded into, one that predates the
+    state the device keyed against holds no chunk or entry its ops name, and one where the field is
+    unstarted predates the start a record of the call keyed against when its pair names a control.
+    The counters suffice because every call that changes `S`
     for its writer logs a row, and so raises `logged` past every counter that writer logged before:
     a change that writes `S` for a writer without logging breaks this rule. A reset clears the
     counters with what they count (sync/reset.md), so the check also reads the state's stamp and

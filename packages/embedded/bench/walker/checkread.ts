@@ -9,7 +9,7 @@
  */
 import type { Value } from "convex/values";
 
-import type { Snapshot } from "../../../../docs/spec/fields/log.yaml";
+import type { Behind, Snapshot } from "../../../../docs/spec/fields/log.yaml";
 import { Addressed } from "../../src/component/chunked/addressed";
 import { Check } from "../../src/component/chunked/check";
 import { Field, PENDING } from "../../src/component/chunked/field";
@@ -260,12 +260,54 @@ const hosted = async (): Promise<string> => {
   }
 };
 
+/** {@link Behind}: a call keyed against the field a fold started from a value a plain write left,
+ * checked on a snapshot from before both, where the field is unstarted at the value before: its
+ * ops name the start's adoption at an index the seed of that value gives its own adoption, which
+ * the push's `Head` refuses `EMBEDDED_INVARIANT` there, so the check answers `behind` for a call
+ * naming a started field's control, and the push reads `S` again in its transaction. */
+const unstarted = async (): Promise<string> => {
+  const field = "checkread:unstarted";
+  const kind: Kind = { kind: "list", item: { kind: "value" } };
+  const seed = items(5);
+  const before = new Store();
+  const after = new Store();
+  const start = await started(after, field, kind, ["outside", ...seed]);
+  const next = [...list(start).slice(0, 2), "device", ...list(start).slice(2)];
+  const ops = await record(after, field, kind, start, [], next);
+  const tie = writerTie(DEVICE);
+  const asked = {
+    field,
+    kind,
+    writer: DEVICE,
+    digest: digest(seed),
+    ops: [buffer(Addressed.encode(ops, tie))],
+    started: true,
+  };
+  try {
+    const snap = await before.run(async (ctx) => await new Check(reads(ctx)).read(asked));
+    if (snap.behind === true) return "checkread unstarted: behind";
+    const head = await Head.open(snap, asked, kind, seed);
+    let shown: Value = null;
+    const verdict = await head.verdict(1, ops, (held) => {
+      shown = held;
+      return held;
+    });
+    return `checkread unstarted: trusted, ${verdict.kind === "refused" ? `refused ${verdict.code}` : `${verdict.kind}, render(S + ops) ${JSON.stringify(shown)} for ${JSON.stringify(next)}`}`;
+  } catch (error) {
+    return `checkread unstarted: threw ${error instanceof Error ? error.message : JSON.stringify(error)}`;
+  }
+};
+
 export class CheckRead {
   static async run(this: void): Promise<boolean> {
     let threw = false;
-    for (const line of [...(await Promise.all(CASES.map(run))), await hosted()]) {
+    for (const line of [
+      ...(await Promise.all(CASES.map(run))),
+      await hosted(),
+      await unstarted(),
+    ]) {
       process.stdout.write(`${line}\n`);
-      if (line.includes("threw")) threw = true;
+      if (line.includes("threw") || line.includes("trusted")) threw = true;
     }
     return !threw;
   }

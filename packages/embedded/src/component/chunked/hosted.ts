@@ -1,7 +1,8 @@
 /**
  * A hosted (c) run's write of a chunked field (build3.md §6, build5.md §4.2, §8): `S` is the head
  * adopted per `adopt(control version, row value)` and the hosted writer's own unfolded rows, read
- * on a stale snapshot; the write is `diff(render(S) → written)` under the field's hosted writer,
+ * on a stale snapshot, which the run's handler read rendered ({@link Hosting.view}); the write is
+ * `diff(render(S) → written)` under the field's hosted writer,
  * logged as one row past the `hosted:{field}` counter, and flagged hosted so the table pass finds
  * it. A flip of a hosted record writes a log line, never a marker: no device holds it.
  */
@@ -31,6 +32,17 @@ export interface Hosted {
   /** The row's `embedded` entry for the field, read with `value`. */
   readonly entry?: Version;
   readonly written: Value;
+  /** The hosted counter on the snapshot the handler read the field on, when it read it: `S` holds
+   * only the own rows logged below it, the ones the handler read. */
+  readonly seen?: number;
+}
+
+/** What a hosted run's handler reads of a field: the hosted counter on its snapshot, and the
+ * render of `S` where the hosted writer has unfolded rows there, else none, the row's value
+ * standing for it. */
+export interface Viewed {
+  readonly counter: number;
+  readonly value?: Value;
 }
 
 export class Hosting {
@@ -52,50 +64,72 @@ export class Hosting {
     return recorded.snap;
   }
 
-  /** `S` adopted per `value` with the hosted writer's own rows applied, every document read: none
-   * when the field is unstarted. */
+  /** {@link Viewed}, read on a stale snapshot: the hosted run's reads of the field answer its own
+   * earlier runs' unfolded rows, as a device's view answers its own records. */
+  static async view(
+    this: void,
+    reads: Reads,
+    field: string,
+    kind: Kind,
+    value: Value,
+  ): Promise<Viewed> {
+    const counter = (await reads.hosted(field))?.counter ?? 0;
+    if ((await reads.own(field, new Authors(field).hosted.hex)).length === 0) return { counter };
+    const stood = await Hosting.#stand(reads, field, kind, value);
+    return stood === undefined ? { counter } : { counter, value: await stood.field.render() };
+  }
+
+  /** `S` adopted per `value` with the hosted writer's own rows below `seen` applied, every
+   * document read: none when the field is unstarted. */
   static async #stand(
     this: void,
     reads: Reads,
     field: string,
     kind: Kind,
     value: Value,
-  ): Promise<{ readonly field: Field; readonly own: number } | undefined> {
+    seen = Number.POSITIVE_INFINITY,
+  ): Promise<{ readonly field: Field; readonly own: number; readonly rows: number } | undefined> {
     const opened = await Field.open(reads, field, kind);
     if (opened === undefined) return undefined;
     const writer = new Authors(field).hosted.hex;
     const own = (await reads.name(field, writer))?.index ?? PENDING;
     await opened.adopted(value);
-    for (const row of await reads.own(field, writer))
+    let rows = 0;
+    for (const row of await reads.own(field, writer)) {
+      if (row.seq >= seen) continue;
+      rows += 1;
       for (const record of Records.decode(row.records, row.writer).records) {
         const ops = [...record.ops, ...(record.correction ?? [])];
         await opened.need(ops, own);
         await opened.apply(ops, own, await opened.judge(ops, own));
       }
+    }
     await opened.all();
-    return { field: opened, own };
+    return { field: opened, own, rows };
   }
 
-  /** The run's row, or none, the row then written plainly, its field unstarted. `snap` stands for
-   * `S` by {@link Behind}; otherwise the run reads `S` in its transaction. */
-  async write(hosted: Hosted, snap?: Snap): Promise<Id<"chunkRows"> | null> {
+  /** The run's row; `unchanged` where it writes what `S` renders; or none, the row then written
+   * plainly, its field unstarted. `snap` stands for `S` by {@link Behind}; otherwise the run reads
+   * `S` in its transaction. */
+  async write(hosted: Hosted, snap?: Snap): Promise<Id<"chunkRows"> | "unchanged" | null> {
     const counter = await this.store.hosted(hosted.field);
     const stale = snap === undefined ? undefined : new Snapshot(snap);
     const reads =
       stale !== undefined && (await Hosting.#trusts(stale, hosted, counter)) ? stale : this.store;
-    if (Values.equal(hosted.value, hosted.written)) return null;
-    const stood = await Hosting.#stand(reads, hosted.field, hosted.kind, hosted.value);
+    const stood = await Hosting.#stand(reads, hosted.field, hosted.kind, hosted.value, hosted.seen);
     if (stood === undefined) return null;
+    if (stood.rows === 0 && Values.equal(hosted.value, hosted.written)) return "unchanged";
     const { field, own } = stood;
     const hoster = new Authors(hosted.field).hosted;
     const writer = hoster.hex;
     const next = { next: counter?.counter ?? 0 };
     const ops = Field.spell(field.diff(hosted.written, Author.device(own), hoster.tie, next), own);
-    if (ops.length === 0) return null;
-    if (counter === null)
-      await this.store.insert("chunkHosted", { field: hosted.field, counter: next.next });
-    else await this.store.patch("chunkHosted", counter._id, { counter: next.next });
+    if (ops.length === 0) return "unchanged";
     const at = counter?.counter ?? 0;
+    const moved = Math.max(next.next, at + 1);
+    if (counter === null)
+      await this.store.insert("chunkHosted", { field: hosted.field, counter: moved });
+    else await this.store.patch("chunkHosted", counter._id, { counter: moved });
     return await this.store.insert("chunkRows", {
       field: hosted.field,
       ts: this.store.commit,

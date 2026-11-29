@@ -34,6 +34,7 @@ import type { Tie } from "../../src/sequence/chunk/tie";
 import type { Kind as Shape } from "../../src/sequence/schema";
 import type { HeldCall, HeldField, Pushed, Wrote } from "../../src/server/batch";
 import { Heads } from "../../src/server/heads";
+import { Hosting } from "../../src/component/chunked/hosted";
 import { Deployment } from "./deployment";
 import type { Handler, History, Step } from "./history";
 import { Histories, decodeHandler } from "./history";
@@ -703,12 +704,16 @@ export class System {
   async #hosted(pick: number, at: number, stale: number): Promise<void> {
     this.#change((model) => model.adopt());
     const before = this.#row;
-    const view = await this.#store.read(this.#store.now, async (ctx) => {
-      if ((await Field.open(queried(ctx), FIELD, this.#shape)) === undefined) return before.value;
+    const viewed = await this.#store.read(this.#store.now, async (ctx) => {
+      if ((await Field.open(queried(ctx), FIELD, this.#shape)) === undefined)
+        return { value: before.value, seen: undefined };
+      const shown = await Hosting.view(queried(ctx), FIELD, this.#shape, before.value);
+      if (shown.value !== undefined) return { value: shown.value, seen: shown.counter };
       const opened = await this.#open(ctx, before.value);
       await opened.all();
-      return await opened.render();
+      return { value: await opened.render(), seen: shown.counter };
     });
+    const view = viewed.value;
     const { next, intent } = this.#tokens.write(this.history.kind, view, pick, at);
     const version = Math.max(this.#born, this.#store.now - stale);
     const logged = await this.#store.write(
@@ -720,6 +725,7 @@ export class System {
           value: before.value,
           ...(before.entry === undefined ? {} : { entry: before.entry }),
           written: next,
+          ...(viewed.seen === undefined ? {} : { seen: viewed.seen }),
         }),
     );
     const resolved = this.#model.ids(intent);

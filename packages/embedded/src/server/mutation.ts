@@ -141,6 +141,7 @@ export class Mutation {
         const row = await run.capture.base(table, rowId);
         const entry = entryOf(row, field);
         const written = value ?? Schema.empty(kind) ?? null;
+        const seen = run.capture.views?.seen(ref);
         const hosted = await ctx.runMutation(component.chunks.hosted, {
           field: ref,
           table,
@@ -150,9 +151,10 @@ export class Mutation {
           value: valueOf(row, field, kind),
           ...(entry === undefined ? {} : { entry }),
           written,
+          ...(seen === undefined ? {} : { seen }),
         });
         if (hosted === null) renders.push({ table, rowId, field, value: written });
-        else {
+        else if (hosted !== "unchanged") {
           const key = `${table}\u0000${rowId}`;
           const wake = wakes.get(key) ?? { table, rowId, fields: [] };
           wake.fields.push({ field: ref, name: field });

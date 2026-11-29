@@ -31,6 +31,7 @@ import { LIMITS } from "../lib/limits";
 import { Value } from "../client/value";
 import { Turn } from "./turn";
 import { Budget } from "./budget";
+import type { Views } from "./views";
 import type {
   Collected,
   Deferred,
@@ -135,6 +136,8 @@ export class Capture implements HostedWriter {
     /** Whether a query's run records its paginated read: a page's run does. */
     paging = false,
     keys?: Keyring,
+    /** A hosted run's reads of its held fields ({@link Views}). */
+    readonly views?: Views,
   ) {
     this.real = ctx.db;
     this.meter = new Meter(ctx);
@@ -636,6 +639,10 @@ export class Capture implements HostedWriter {
     if (declared === undefined && this.writes === undefined && this.reads === undefined)
       return queried ? values : values.map((value) => Value.clone(value));
     const out: GenericDocument[] = [];
+    const viewed =
+      declared === undefined || this.views === undefined
+        ? undefined
+        : await this.views.read(table, values);
     for (const value of values) {
       const rowId = typeof value._id === "string" ? value._id : "";
       this.lineages.learn(table, rowId);
@@ -646,6 +653,7 @@ export class Capture implements HostedWriter {
           (await this.source?.overlay(table, value)) ?? {},
         ))
           assignField(row, field, held ?? DELETE_FIELD);
+        for (const [field, read] of viewed?.get(rowId) ?? []) assignField(row, field, read);
         for (const [field, read] of this.#heads.get(memberKey(table, rowId)) ?? [])
           assignField(row, field, read);
         for (const [field, written] of this.ledger.written(table, rowId))

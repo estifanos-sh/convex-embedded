@@ -15,7 +15,7 @@ import { keptValidator } from "./chunked/applied";
 import { Check } from "./chunked/check";
 import { FurtherReads } from "./chunked/further";
 import { type Answer, Folding } from "./chunked/fold";
-import { Hosting } from "./chunked/hosted";
+import { Hosting, type Viewed } from "./chunked/hosted";
 import { Tabled } from "./chunked/pass";
 import { Log } from "./chunked/log";
 import { type Snap, snapValidator } from "./chunked/snapshot";
@@ -190,6 +190,7 @@ export const view = query({
           kind: kindValidator(),
           digest: v.string(),
           ops: v.array(v.bytes()),
+          started: v.optional(v.boolean()),
         }),
       ),
     };
@@ -441,7 +442,8 @@ export const narrow = mutation({
 });
 
 /** A hosted (c) run's write of one field: `S` read stale inside, its row logged (build3.md §6);
- * none when the field is unstarted, its value then written into the row plainly. */
+ * `unchanged` when it writes what `S` renders; none when the field is unstarted, its value then
+ * written into the row plainly. */
 export const hosted = mutation({
   get args() {
     return {
@@ -453,12 +455,13 @@ export const hosted = mutation({
       value: v.any(),
       entry: v.optional(versionValidator()),
       written: v.any(),
+      seen: v.optional(v.number()),
     };
   },
   get returns() {
-    return v.union(v.null(), v.id("chunkRows"));
+    return v.union(v.null(), v.literal("unchanged"), v.id("chunkRows"));
   },
-  handler: async (ctx, args): Promise<Id<"chunkRows"> | null> => {
+  handler: async (ctx, args): Promise<Id<"chunkRows"> | "unchanged" | null> => {
     const snap: Snap = await ctx.runQuery(
       internal.chunks.hostedState,
       { field: args.field, kind: args.kind, value: args.value },
@@ -489,6 +492,26 @@ export const lows = internalQuery({
       lows.push(admission?.low ?? 0);
     }
     return lows;
+  },
+});
+
+/** What a hosted run's handler reads of each field it reads ({@link Viewed}), on the stale
+ * snapshot the run asks with. */
+export const hostedView = query({
+  get args() {
+    return {
+      fields: v.array(v.object({ field: v.string(), kind: kindValidator(), value: v.any() })),
+    };
+  },
+  get returns() {
+    return v.array(v.object({ counter: v.number(), value: v.optional(v.any()) }));
+  },
+  handler: async (ctx, args): Promise<Viewed[]> => {
+    const reads = new ConvexReads(ctx);
+    const out: Viewed[] = [];
+    for (const { field, kind, value } of args.fields)
+      out.push(await Hosting.view(reads, field, ensureKind(kind), value));
+    return out;
   },
 });
 

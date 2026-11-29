@@ -77,7 +77,9 @@ export type Wake = ObjectType<ReturnType<typeof rowArgs>>;
 const checkArgs = () => ({
   writer: v.string(),
   whole: v.boolean(),
-  fields: v.array(v.object({ ...placeArgs(), ops: v.array(v.bytes()) })),
+  fields: v.array(
+    v.object({ ...placeArgs(), ops: v.array(v.bytes()), started: v.optional(v.boolean()) }),
+  ),
 });
 
 export interface Checked {
@@ -155,13 +157,25 @@ export class Folds {
       },
       handler: async (ctx: Query, { writer, whole, fields }) => {
         const rows: { value: Value; entry: Version | undefined }[] = [];
-        const asked: { field: string; kind: Kind; digest: string; ops: ArrayBuffer[] }[] = [];
-        for (const { field, table, rowId, name, ops } of fields) {
+        const asked: {
+          field: string;
+          kind: Kind;
+          digest: string;
+          ops: ArrayBuffer[];
+          started?: boolean;
+        }[] = [];
+        for (const { field, table, rowId, name, ops, started } of fields) {
           const kind = kindOf({ table, name });
           const row = await rowOf(ctx, table, rowId);
           const value = valueOf(row, name, kind);
           rows.push({ value, entry: entryOf(row, name) });
-          asked.push({ field, kind, digest: digest(value), ops });
+          asked.push({
+            field,
+            kind,
+            digest: digest(value),
+            ops,
+            ...(started === true ? { started } : {}),
+          });
         }
         const why = Transport.BENCH_WHY;
         const before = why ? await ctx.meta.getTransactionMetrics() : undefined;

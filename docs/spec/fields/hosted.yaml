@@ -3,8 +3,10 @@
 
 Write:
   rule: >-
-    Each field it writes is a row of the field's hosted writer at head, compiled from what its row
-    renders (fields/log.yaml, Hosted), in the mutation's own transaction, so later queries read it.
+    Each field it writes is a row of the field's hosted writer at head, compiled from what its
+    reads of the field rendered, the row with the hosted writer's own unfolded rows (fields/log.yaml,
+    Hosted), in the mutation's own transaction, so later mutations read it, and queries once its
+    settle folds it (fields/sequencer.yaml, Lag).
   from: [principles.Convex, fields/log.Hosted]
   checked: [hosted]
 
