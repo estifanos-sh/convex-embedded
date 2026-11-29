@@ -1036,7 +1036,9 @@ impl Links {
         if arrived {
             self.release(store)?;
         }
-        if let Some(fault) = fault {
+        if let Some(fault) = fault
+            && self.ends.contains_key(&link)
+        {
             self.part(store, link, Event::Fault(fault))?;
         }
         self.flush_all(store)

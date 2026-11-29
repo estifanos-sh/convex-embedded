@@ -142,11 +142,7 @@ pub struct Effects([Option<Effect>; CAP]);
 impl Effects {
     fn of<const N: usize>(effects: [Effect; N]) -> Self {
         const { assert!(N <= CAP, "a step's effects fit its array") };
-        let mut out = [None; CAP];
-        for (slot, effect) in out.iter_mut().zip(effects) {
-            *slot = Some(effect);
-        }
-        Self(out)
+        Self::filled(&effects, None, &[])
     }
 
     /// A link's end, its refusal reported, then `rest`.
@@ -156,12 +152,19 @@ impl Effects {
             Ended::Refused(refusal) => Some(Effect::Report(refusal)),
             Ended::Closed | Ended::Idle | Ended::Lost => None,
         };
+        Self::filled(&[Effect::Ended(ended)], report, &rest)
+    }
+
+    #[inline(never)]
+    fn filled(first: &[Effect], middle: Option<Effect>, rest: &[Effect]) -> Self {
         let mut out = [None; CAP];
-        let all = [Some(Effect::Ended(ended)), report]
-            .into_iter()
-            .chain(rest.map(Some));
+        let all = first
+            .iter()
+            .copied()
+            .chain(middle)
+            .chain(rest.iter().copied());
         for (slot, effect) in out.iter_mut().zip(all) {
-            *slot = effect;
+            *slot = Some(effect);
         }
         Self(out)
     }

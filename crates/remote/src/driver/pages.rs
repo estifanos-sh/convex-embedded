@@ -173,14 +173,20 @@ pub struct Effects([Option<Effect>; CAP]);
 
 impl Effects {
     fn of<const N: usize>(effects: [Effect; N]) -> Self {
-        Self::joined(effects, [])
+        const { assert!(N <= CAP, "a step's effects fit its array") };
+        Self::filled(&effects, &[])
     }
 
     fn joined<const N: usize, const M: usize>(first: [Effect; N], rest: [Effect; M]) -> Self {
         const { assert!(N + M <= CAP, "a step's effects fit its array") };
+        Self::filled(&first, &rest)
+    }
+
+    #[inline(never)]
+    fn filled(first: &[Effect], rest: &[Effect]) -> Self {
         let mut out = [None; CAP];
-        for (slot, effect) in out.iter_mut().zip(first.into_iter().chain(rest)) {
-            *slot = Some(effect);
+        for (slot, effect) in out.iter_mut().zip(first.iter().chain(rest)) {
+            *slot = Some(*effect);
         }
         Self(out)
     }
