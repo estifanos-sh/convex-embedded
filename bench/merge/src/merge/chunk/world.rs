@@ -20,6 +20,7 @@ use sequence::chunk::op::Op;
 use sequence::chunk::pages::Pages;
 use sequence::chunk::router::{Entry, Router};
 use sequence::chunk::text::{Seg, Span, Text, count};
+use sequence::chunk::values::{Valued, Values};
 use sequence::chunk::writers::Writers;
 use value::Value;
 
@@ -119,10 +120,11 @@ pub(super) struct Rec {
     pub(super) sent: bool,
 }
 
-/// The chunks a deployment stores, read by incarnation and counted.
+/// The chunks and value chunks a deployment stores, read by number and counted.
 #[derive(Default)]
 pub(super) struct Store {
     pub(super) chunks: HashMap<Inc, Chunk>,
+    pub(super) values: HashMap<Inc, Values>,
     pub(super) reads: usize,
 }
 
@@ -134,11 +136,20 @@ impl Chunks for Store {
             .cloned()
             .ok_or_else(|| sequence::Error::missing(format!("chunk {inc}")))
     }
+
+    fn values(&mut self, number: Inc) -> Result<Values, sequence::Error> {
+        self.reads += 1;
+        self.values
+            .get(&number)
+            .cloned()
+            .ok_or_else(|| sequence::Error::missing(format!("value chunk {number}")))
+    }
 }
 
-/// A container on the deployment: its router, chunks and maps.
+/// A container on the deployment: its router, chunks, maps and value directory.
 pub(super) struct Container {
     pub(super) router: Router,
+    pub(super) valued: Valued,
     pub(super) store: Store,
     pub(super) maps: Maps,
     pub(super) next: Inc,
@@ -162,7 +173,8 @@ pub(super) struct Container {
 
 impl Container {
     /// The text `seed` as its first state, born under `bound` (docs/spec/fields/merge.yaml,
-    /// Born): one chunk of incarnation 1 cut by the fold's own re-key.
+    /// Born): one chunk of incarnation 1 cut by the fold's own re-key, and one value chunk
+    /// numbered past them (docs/spec/fields/log.yaml, Valued).
     pub(super) fn new(seed: &str, bound: Bound) -> Out<Self> {
         let run: Run = Rc::from([El::inc(1)].as_slice());
         let segs = if seed.is_empty() {
@@ -195,8 +207,11 @@ impl Container {
         for chunk in born.chunks {
             store.chunks.insert(chunk.inc, chunk);
         }
+        next += 1;
+        store.values.insert(next, Values::new(next));
         Ok(Self {
             router: born.router,
+            valued: Valued::empty(next),
             store,
             maps,
             next,
@@ -236,15 +251,42 @@ impl Container {
             self.router.clone(),
             &self.maps,
             &mut self.store,
-        );
+        )
+        .valued(self.valued.clone());
         for ((_, ops), own) in records.iter().zip(&tables) {
             for op in *ops {
                 fold.step(op, own).map_err(fault)?;
             }
         }
-        let folded = fold
+        let mut folded = fold
             .finish(&self.bound, &mut self.next, self.version)
             .map_err(fault)?;
+        let mut entered: HashMap<Inc, Values> = folded
+            .values
+            .drain(..)
+            .map(|values| (values.number, values))
+            .collect();
+        let store = &mut self.store;
+        let applied = folded
+            .valued
+            .apply(
+                &folded.counts,
+                &mut |number| match entered.remove(&number) {
+                    Some(values) => Ok(values),
+                    None => store.values(number),
+                },
+                &self.bound,
+                &mut self.next,
+                self.version,
+            )
+            .map_err(fault)?;
+        for number in applied.dropped {
+            self.store.values.remove(&number);
+        }
+        for values in entered.into_values().chain(applied.written) {
+            self.store.values.insert(values.number, values);
+        }
+        self.valued = std::mem::take(&mut folded.valued);
         self.walked += folded.walked;
         self.translated += folded.translated;
         self.kept += folded.kept;
@@ -276,8 +318,9 @@ impl Container {
         Ok(())
     }
 
-    /// Every chunk in router order, as one text and its marks.
-    pub(super) fn head(&self) -> Chunk {
+    /// Every chunk in router order, as one text and its marks, each mark naming its value as
+    /// [`named`] does: the id a device's view names it by.
+    pub(super) fn head(&self) -> Out<Chunk> {
         let mut segs = Vec::new();
         let mut stretches = Vec::new();
         let mut base = 0u32;
@@ -287,22 +330,44 @@ impl Container {
                 for stretch in &chunk.marks.stretches {
                     stretches.push(Stretch {
                         start: stretch.start + base,
+                        id: named(Some(self.value(stretch.id)?)).unwrap_or_default(),
                         ..stretch.clone()
                     });
                 }
                 base += u32::try_from(chunk.text.chars()).unwrap_or(u32::MAX);
             }
         }
-        Chunk {
+        Ok(Chunk {
             inc: 0,
             text: Text::new(segs),
             marks: Marks::new(stretches),
             items: None,
             ahead: Text::default(),
-        }
+        })
     }
 
-    /// The chunks' bytes and the router's, FNV-1a, for the ports to compare.
+    /// Every chunk's text in router order.
+    pub(super) fn text(&self) -> Text {
+        Text::new(
+            self.router
+                .entries()
+                .iter()
+                .filter_map(|entry| self.store.chunks.get(&entry.inc))
+                .flat_map(|chunk| chunk.text.segs.iter().cloned())
+                .collect(),
+        )
+    }
+
+    /// The value the field's value chunks hold for `id`.
+    fn value(&self, id: u32) -> Out<&Value> {
+        self.valued
+            .find(id)
+            .and_then(|number| self.store.values.get(&number))
+            .and_then(|values| values.get(id))
+            .ok_or_else(|| format!("a mark's id {id} no value chunk holds"))
+    }
+
+    /// The chunks' bytes, the router's and the value chunks', FNV-1a, for the ports to compare.
     pub(super) fn digest(&self, hash: &mut u32) -> Out<usize> {
         let mut bytes = 0;
         let mut out = value::Writer::new();
@@ -313,6 +378,11 @@ impl Container {
                 let encoded = chunk.encode().map_err(fault)?;
                 bytes += encoded.len();
                 all.extend(encoded);
+            }
+        }
+        for shelf in &self.valued.shelves {
+            if let Some(values) = self.store.values.get(&shelf.number) {
+                all.extend(values.encode());
             }
         }
         for byte in all {
@@ -514,7 +584,7 @@ impl World {
             self.applied.push(rec);
         }
         if !self.quiet {
-            let head = self.field.head();
+            let head = self.field.head()?;
             self.snapshots.push(head.text.render());
             if marked {
                 let faults = marks_against(self, &head)?;
@@ -562,18 +632,18 @@ fn section(view: &Chunk) -> Out<Vec<u8>> {
 }
 
 impl Dev {
-    pub(super) fn new(index: usize, world: &World) -> Self {
-        Self {
+    pub(super) fn new(index: usize, world: &World) -> Out<Self> {
+        Ok(Self {
             writer: writer(index),
             index: None,
             chars: 1,
-            head: world.field.head(),
+            head: world.field.head()?,
             router: world.field.router.clone(),
             since: world.field.version,
             pending: Vec::new(),
             seen: None,
             offline: false,
-        }
+        })
     }
 
     pub(super) const fn author(&self) -> (Author, Tie) {
@@ -773,7 +843,7 @@ impl Dev {
     }
 
     pub(super) fn sync(&mut self, world: &mut World) -> Out<()> {
-        self.head = world.field.head();
+        self.head = world.field.head()?;
         self.router = world.field.router.clone();
         self.since = world.field.version;
         if self.index.is_none() {
@@ -922,9 +992,9 @@ impl Dev {
 
 /// The mark oracle: each surviving char's value under each mark key is the last committed op
 /// whose author saw that char, none when it cleared it.
-/// The id a chunk names a mark's value by: here the FNV-1a hash of its spelling's hex, which
-/// stands in for the id a field's values give it, so equal values share one and the walker needs
-/// no table (`bench/walker/chunk.ts` names them alike).
+/// The id a device's view names a mark's value by, and [`Container::head`] the deployment's: the
+/// FNV-1a hash of its spelling's hex, so equal values share one whichever ids the field's value
+/// chunks gave them (`bench/walker/chunk.ts` names them alike).
 pub(super) fn named(value: Option<&Value>) -> Option<u32> {
     let value = value?;
     let mut hash: u32 = 0x811c_9dc5;
@@ -1018,7 +1088,7 @@ impl Checked {
 }
 
 pub(super) fn check(world: &World, devices: &mut [Dev]) -> Out<Checked> {
-    let head = world.field.head();
+    let head = world.field.head()?;
     let text = head.text.render();
     let mut pos: HashMap<u32, usize> = HashMap::new();
     let mut dup = 0;

@@ -23,7 +23,7 @@ fn ten() -> Out<World> {
         runs: usize::MAX,
     };
     let mut world = World::new(5, bound, Random::new(1), 0.0)?;
-    let mut d = Dev::new(1, &world);
+    let mut d = Dev::new(1, &world)?;
     for at in [1, 3, 5, 7, 9] {
         d.kind(&mut world, at, 1)?;
     }
@@ -33,8 +33,8 @@ fn ten() -> Out<World> {
 }
 
 fn row(world: &mut World, op: &Op) -> serde_json::Value {
-    let chars = world.field.head().text.chars();
-    let segments = world.field.head().text.segs.len();
+    let chars = world.field.text().chars();
+    let segments = world.field.text().segs.len();
     let before = world.field.walked;
     let hostile = writer(99);
     let mut writers = std::mem::take(&mut world.writers);
@@ -46,7 +46,10 @@ fn row(world: &mut World, op: &Op) -> serde_json::Value {
     if let Err(error) = folded {
         return json!({ "chars": chars, "segments": segments, "error": error });
     }
-    let head = world.field.head();
+    let head = match world.field.head() {
+        Ok(head) => head,
+        Err(error) => return json!({ "chars": chars, "segments": segments, "error": error }),
+    };
     let walked = world.field.walked - before;
     json!({
         "chars": chars,

@@ -126,7 +126,7 @@ pub(super) fn containers(nodes0: usize, writers: usize, ops_each: usize) -> Out<
                     let router = out.finish().len();
                     check_router += router;
                     check_chunk += bytes - router;
-                    let head = node.content.head().text;
+                    let head = node.content.text();
                     let n = head.chars();
                     let op = if insert {
                         let pos = edits.below(n + 1);
@@ -241,7 +241,7 @@ pub(super) fn containers(nodes0: usize, writers: usize, ops_each: usize) -> Out<
     let (mut chars, mut chunks, mut content_bytes, mut segments) = (0, 0, 0, 0);
     for id in &live {
         if let Some(node) = nodes.get(id) {
-            let head = node.content.head().text;
+            let head = node.content.text();
             chars += head.chars();
             segments += head.segs.len();
             chunks += node.content.router.entries().len();

@@ -374,7 +374,7 @@ impl World {
     }
 
     fn judge(&mut self) {
-        let head = self.deployment.field.head().text.render();
+        let head = self.deployment.field.text().render();
         let mut seen: FxHashMap<u32, usize> = FxHashMap::default();
         for (at, id) in head.chars().map(char_id).enumerate() {
             if seen.insert(id, at).is_some() {

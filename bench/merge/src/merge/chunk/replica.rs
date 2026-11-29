@@ -63,7 +63,7 @@ impl Deployment {
     pub(super) fn new(seed: &str, bound: Bound) -> Out<Self> {
         let field = Container::new(seed, bound)?;
         let mut ever = FxHashSet::default();
-        for seg in &field.head().text.segs {
+        for seg in &field.text().segs {
             for k in 0..seg.len {
                 ever.insert((
                     Run::clone(&seg.run),
@@ -737,7 +737,7 @@ impl Contract {
             reopened: self.counts.reopened,
             ..Failures::default()
         };
-        let head = self.deployment.field.head().text;
+        let head = self.deployment.field.text();
         let final_ids = ids(&head.render());
         let mut position: FxHashMap<u32, usize> = FxHashMap::default();
         for (at, id) in final_ids.iter().enumerate() {

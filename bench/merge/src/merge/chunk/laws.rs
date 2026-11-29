@@ -649,7 +649,7 @@ fn churn() -> Out<Vec<String>> {
 
 /// One insert of `len` chars at `at` of the deployment's head, minted as `counter`'s writer would.
 fn inserted(deployment: &Deployment, at: usize, counter: &mut i64) -> Out<Vec<Op>> {
-    let head = deployment.field.head().text;
+    let head = deployment.field.text();
     let left = at.checked_sub(1).and_then(|index| head.at(index));
     let right = head.at(at);
     let left = left.as_ref().map(|span| Key::char(&span.run, span.off));
@@ -699,7 +699,7 @@ fn landed(long: usize, n: usize) -> Out<(u64, u64)> {
     let (usage, jumped) =
         HEAP.measure(|| field.jump(folded.router, &folded.chunks, folded.made, None, &[]));
     jumped.map_err(held)?;
-    if field.render() != deployment.field.head().text.render() {
+    if field.render() != deployment.field.text().render() {
         return Err(format!(
             "{long} chars, {n} inserts: the device's view is not the head"
         ));

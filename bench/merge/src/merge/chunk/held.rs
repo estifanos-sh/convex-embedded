@@ -53,7 +53,7 @@ fn typed(chars: usize, random: &mut Random) -> Out<Container> {
     let mut counters = [0i64; 10];
     let mut typed = 0;
     while typed < chars / 2 {
-        let head = field.head().text;
+        let head = field.text();
         let n = head.chars();
         let mut records = Vec::new();
         for _ in 0..100 {
@@ -107,7 +107,7 @@ fn per(n: u64, d: usize) -> f64 {
 fn install(chars: usize) -> Out<(Value, Chars)> {
     let mut random = Random::new(7);
     let deployment = typed(chars, &mut random)?;
-    let head = deployment.head().text;
+    let head = deployment.text();
     let chars_live = head.chars();
     let mut stored = 0;
     let mut chunks = Vec::new();
@@ -481,7 +481,7 @@ fn feed(chars: usize) -> Out<Value> {
     let (steps0, compared0) = (steps(&field), field.view.compared);
     for _ in 0..landings {
         for _ in 0..5 {
-            let head = deployment.field.head().text;
+            let head = deployment.field.text();
             let at = random.below(head.chars() + 1);
             let left = at.checked_sub(1).and_then(|index| head.at(index));
             let right = head.at(at);
@@ -514,7 +514,7 @@ fn feed(chars: usize) -> Out<Value> {
             .jump(folded.router, &folded.chunks, folded.made, None, &[])
             .map_err(held)?;
     }
-    if field.render() != deployment.field.head().text.render() {
+    if field.render() != deployment.field.text().render() {
         return Err(format!("feed {chars}: the device's view is not the head"));
     }
     Ok(json!({
@@ -599,7 +599,7 @@ fn nest(writes: usize, authoring: bool) -> Out<Value> {
             field.forget(*counter).map_err(held)?;
         }
     }
-    if field.render() != deployment.field.head().text.render() {
+    if field.render() != deployment.field.text().render() {
         return Err(format!("nest {writes}: the device's view is not the head"));
     }
     Ok(json!({

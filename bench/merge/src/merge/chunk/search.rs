@@ -263,7 +263,7 @@ fn fuzz(seed: u32, o: &Config, marks: bool) -> Out<Ran> {
     let mut world = World::new(o.seed_len, bound, Random::new(seed), o.refuse)?;
     let mut devices: Vec<Dev> = (0..o.devices)
         .map(|index| Dev::new(index + 1, &world))
-        .collect();
+        .collect::<Out<_>>()?;
     let mut carets = vec![0usize; o.devices];
     for _ in 0..o.steps {
         let which = world.random.below(devices.len());

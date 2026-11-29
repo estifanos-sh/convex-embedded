@@ -73,7 +73,7 @@ pub(super) fn typists(run: &Typists) -> Out<serde_json::Value> {
     world.letters = true;
     let mut devices: Vec<Dev> = (0..run.writers)
         .map(|index| Dev::new(index + 1, &world))
-        .collect();
+        .collect::<Out<_>>()?;
     let mut carets = vec![0usize; run.writers];
     for (index, caret) in carets.iter_mut().enumerate() {
         *caret = (index * run.seed) / run.writers.max(1);
@@ -200,7 +200,7 @@ pub(super) fn typists(run: &Typists) -> Out<serde_json::Value> {
     let mut router = value::Writer::new();
     world.field.router.write(&mut router);
     let router = router.finish().len();
-    let live = world.field.head().text.chars().max(1);
+    let live = world.field.text().chars().max(1);
     let marked = (run.marks > 0).then(|| {
         json!({
             "every": run.marks,

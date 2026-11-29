@@ -28,6 +28,8 @@ import { type Entry, Router } from "../../src/sequence/chunk/router";
 import { Writers } from "../../src/sequence/chunk/writers";
 import { Tie } from "../../src/sequence/chunk/tie";
 import { Scalars, Seg, type Span, Text } from "../../src/sequence/chunk/text";
+import { Valued } from "../../src/sequence/chunk/valued";
+import { Values } from "../../src/sequence/chunk/values";
 import { Aheads } from "./chunkahead";
 import { Keyed } from "./chunkkeyed";
 import { Kinds } from "./chunkkinds";
@@ -97,6 +99,7 @@ interface Rec {
 
 class Store implements Chunks {
   readonly chunks = new Map<Inc, Chunk>();
+  readonly valued = new Map<Inc, Values>();
   reads = 0;
 
   read(inc: Inc): Chunk {
@@ -105,10 +108,18 @@ class Store implements Chunks {
     if (chunk === undefined) throw new EmbeddedInvariantError(`chunk ${inc}`);
     return chunk.clone();
   }
+
+  values(number: Inc): Values {
+    this.reads += 1;
+    const values = this.valued.get(number);
+    if (values === undefined) throw new EmbeddedInvariantError(`value chunk ${number}`);
+    return Values.decode(values.encode(), number);
+  }
 }
 
 class Container {
   router: Router;
+  valued: Valued;
   readonly store = new Store();
   readonly maps = new KeyMaps();
   readonly next = { inc: 1 };
@@ -138,13 +149,25 @@ class Container {
     for (const each of born.chunks) this.store.chunks.set(each.inc, each);
     this.store.reads = 0;
     this.router = born.router;
+    this.next.inc += 1;
+    this.valued = Valued.empty(this.next.inc);
+    this.store.valued.set(this.next.inc, new Values(this.next.inc));
   }
 
   /** One fold, giving each record's writer an index in the field's dictionary `writers` at its
    * first record. */
   fold(records: readonly (readonly [Writer, readonly Op[]])[], writers: Writers): void {
     const owns = records.map(([writer]) => writers.admit(writer));
-    const fold = new Fold(this.content, this.router.clone(), this.maps, this.store);
+    const fold = new Fold(
+      this.content,
+      this.router.clone(),
+      this.maps,
+      this.store,
+      undefined,
+      undefined,
+      undefined,
+      this.valued.clone(),
+    );
     records.forEach(([, ops], index) => {
       const own = owns[index] ?? 0;
       for (const op of ops) {
@@ -152,6 +175,23 @@ class Container {
       }
     });
     const folded = fold.finish(this.bound, this.next, this.version);
+    const entered = new Map(folded.values.map((values) => [values.number, values]));
+    const applied = folded.valued.apply(
+      folded.counts,
+      (number) => {
+        const values = entered.get(number);
+        if (values === undefined) return this.store.values(number);
+        entered.delete(number);
+        return values;
+      },
+      this.bound,
+      this.next,
+      this.version,
+    );
+    for (const number of applied.dropped) this.store.valued.delete(number);
+    for (const values of [...entered.values(), ...applied.written])
+      this.store.valued.set(values.number, values);
+    this.valued = folded.valued;
     this.walked += folded.walked;
     this.translated += folded.translated;
     this.rekeys += folded.maps.length;
@@ -165,7 +205,8 @@ class Container {
     this.version += 1;
   }
 
-  /** Every chunk in router order, as one text and its marks. */
+  /** Every chunk in router order, as one text and its marks, each mark naming its value as
+   * {@link named} does: the id a device's view names it by. */
   head(): Chunk {
     const segs: Seg[] = [];
     const stretches: Stretch[] = [];
@@ -175,10 +216,19 @@ class Container {
       if (chunk === undefined) continue;
       for (const seg of chunk.text.segs) segs.push(new Seg(seg.run, seg.off, seg.len, seg.text));
       for (const stretch of chunk.marks.stretches)
-        stretches.push({ ...stretch, start: stretch.start + base });
+        stretches.push({ ...stretch, start: stretch.start + base, id: this.#named(stretch.id) });
       base += chunk.text.chars;
     }
     return new Chunk(0, new Text(segs), new Marks(stretches));
+  }
+
+  /** The id {@link named} gives the value the field's value chunks hold for `id`. */
+  #named(id: number): number {
+    const number = this.valued.find(id);
+    const value = number === undefined ? undefined : this.store.valued.get(number)?.get(id);
+    if (value === undefined)
+      throw new EmbeddedInvariantError(`a mark's id ${id} no value chunk holds`);
+    return named(value) ?? 0;
   }
 
   digest(hash: { value: number }): number {
@@ -192,6 +242,10 @@ class Container {
       const encoded = chunk.encode();
       bytes += encoded.length;
       parts.push(encoded);
+    }
+    for (const shelf of this.valued.shelves) {
+      const values = this.store.valued.get(shelf.number);
+      if (values !== undefined) parts.push(values.encode());
     }
     for (const part of parts)
       for (const byte of part) hash.value = Math.imul(hash.value ^ byte, 0x01000193) >>> 0;
@@ -272,8 +326,9 @@ const spelled = (value: Value): string => {
   return Hex.encode(out.finish());
 };
 
-/** The id a chunk names a mark's value by: here its spelling's FNV-1a hash, which stands in for
- * the id a field's values give it, so equal values share one and the walker needs no table. */
+/** The id a device's view names a mark's value by, and {@link Container.head} the deployment's: its
+ * spelling's FNV-1a hash, so equal values share one whichever ids the field's value chunks gave
+ * them. */
 const named = (value: Value | undefined): number | undefined => {
   if (value === undefined) return undefined;
   let hash = 0x811c9dc5;
