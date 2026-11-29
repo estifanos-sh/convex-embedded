@@ -504,11 +504,11 @@ fn spelling(element: &El) -> u64 {
         }
         Part::At(position, author, _) => {
             out.u32(position.saturating_add(1));
-            let writer = match author.who {
+            let writer = match author.who() {
                 Who::Named(place) => place,
                 Who::Index(index) => index.saturating_add(1),
             };
-            out.u32(writer << 1 | u32::from(author.minter == Minter::Deployment));
+            out.u32(writer << 1 | u32::from(author.minter() == Minter::Deployment));
         }
     }
     wide(out.size())

@@ -166,7 +166,8 @@ fn misspelled() -> StorageError {
 
 /// `op` with every writer it names put through `who`: each key's authors and each item's.
 pub(super) fn rename(op: &mut Op, who: &mut dyn FnMut(Who) -> Who) {
-    let mut id = |id: &mut ItemId| id.author.who = who(id.author.who);
+    let mut id =
+        |id: &mut ItemId| id.author = Author::new(who(id.author.who()), id.author.minter());
     match op {
         Op::Insert { spans, .. } | Op::Delete { spans } | Op::Mark { spans, .. } => {
             for span in spans {
@@ -220,7 +221,7 @@ pub(super) fn retie(op: &mut Op, to: Tie) -> bool {
     let own = |element: &El| {
         element
             .author()
-            .is_some_and(|author| author.who == Who::OWN && element.tie() != Some(to))
+            .is_some_and(|author| author.who() == Who::OWN && element.tie() != Some(to))
     };
     let spans = match op {
         Op::Insert { spans, .. }
@@ -273,7 +274,7 @@ fn run(span: &mut Span, who: &mut dyn FnMut(&mut ItemId)) {
         .run
         .iter()
         .map(|element| match element.author() {
-            Some(author) => element.named(renamed(&author).who),
+            Some(author) => element.named(renamed(&author).who()),
             None => element.clone(),
         })
         .collect();

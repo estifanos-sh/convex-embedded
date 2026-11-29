@@ -541,7 +541,7 @@ impl Chars {
     /// Whether `run` is a run this device's writer minted.
     fn authored(&self, run: &[El]) -> bool {
         author(run).is_some_and(|author| {
-            author.who == Who::OWN || self.own.is_some_and(|own| author.who == Who::Index(own))
+            author.who() == Who::OWN || self.own.is_some_and(|own| author.who() == Who::Index(own))
         })
     }
 
@@ -666,7 +666,7 @@ impl Chars {
             run.iter().any(|element| {
                 element
                     .author()
-                    .is_some_and(|author| author.who == Who::OWN)
+                    .is_some_and(|author| author.who() == Who::OWN)
             })
         };
         let pieces: Vec<(Handle, u32, Run, i64)> = self

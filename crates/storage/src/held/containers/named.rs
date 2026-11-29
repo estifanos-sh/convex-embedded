@@ -5,7 +5,7 @@ use std::cmp::Ordering;
 use sequence::chunk::codec::Chunk;
 use sequence::chunk::fold::Doc as Read;
 use sequence::chunk::items::{Assigned, Hung, Ids, Index, ItemId, Kept, Placed, Then};
-use sequence::chunk::key::{El, Inc, Key, Run, Who};
+use sequence::chunk::key::{Author, El, Inc, Key, Run, Who};
 use sequence::chunk::pages::Pages;
 use sequence::chunk::router::Router;
 use sequence::chunk::text::{Seg, Text};
@@ -31,22 +31,22 @@ enum Moved {
 
 impl Rename {
     fn id(self, id: &mut ItemId) -> bool {
-        let named = id.author.who == self.from;
+        let named = id.author.who() == self.from;
         if named {
-            id.author.who = self.to;
+            id.author = Author::new(self.to, id.author.minter());
         }
         named
     }
 
     fn named(self, id: &ItemId) -> bool {
-        id.author.who == self.from
+        id.author.who() == self.from
     }
 
     fn names(self, run: &[El]) -> bool {
         run.iter().any(|element| {
             element
                 .author()
-                .is_some_and(|author| author.who == self.from)
+                .is_some_and(|author| author.who() == self.from)
         })
     }
 
@@ -57,7 +57,7 @@ impl Rename {
         *run = run
             .iter()
             .map(|element| match element.author() {
-                Some(author) if author.who == self.from => element.named(self.to),
+                Some(author) if author.who() == self.from => element.named(self.to),
                 _ => element.clone(),
             })
             .collect();

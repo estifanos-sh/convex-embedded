@@ -397,7 +397,7 @@ fn untied(
         let (Some(author), Some(spelled)) = (el.author(), el.tie()) else {
             continue;
         };
-        let Who::Index(index) = author.who else {
+        let Who::Index(index) = author.who() else {
             continue;
         };
         match ties.get(&index) {

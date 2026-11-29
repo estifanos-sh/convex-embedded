@@ -29,11 +29,11 @@ const LAST_DOT: Dot = Dot {
 };
 
 pub(super) fn item_key(id: &ItemId) -> ItemKey {
-    let who = match id.author.who {
+    let who = match id.author.who() {
         Who::Index(index) => u64::from(index),
         Who::Named(place) => NAMED | u64::from(place),
     };
-    let minter = if id.author.minter == Minter::Deployment {
+    let minter = if id.author.minter() == Minter::Deployment {
         MINTED
     } else {
         0
@@ -44,18 +44,18 @@ pub(super) fn item_key(id: &ItemId) -> ItemKey {
 fn item_id((who, counter): ItemKey) -> ItemId {
     let number = u32::try_from(who & u64::from(u32::MAX)).unwrap_or_default();
     ItemId {
-        author: Author {
-            who: if who & NAMED == 0 {
+        author: Author::new(
+            if who & NAMED == 0 {
                 Who::Index(number)
             } else {
                 Who::Named(number)
             },
-            minter: if who & MINTED == 0 {
+            if who & MINTED == 0 {
                 Minter::Device
             } else {
                 Minter::Deployment
             },
-        },
+        ),
         counter,
     }
 }

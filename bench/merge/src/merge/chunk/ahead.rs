@@ -30,10 +30,7 @@ const fn tied(writer: u32) -> Tie {
 }
 
 fn named(place: u32) -> Author {
-    Author {
-        who: Who::Named(place),
-        minter: Minter::Device,
-    }
+    Author::new(Who::Named(place), Minter::Device)
 }
 
 fn under(off: i64, position: u32, (place, writer): (u32, u32)) -> Run {
@@ -80,7 +77,7 @@ fn item(id: ItemId) -> Item {
 }
 
 fn label(id: ItemId) -> String {
-    match id.author.who {
+    match id.author.who() {
         Who::Index(0) => format!("S{}", id.counter),
         _ => format!("M{}", id.counter),
     }

@@ -47,14 +47,11 @@ fn element(out: &mut Bytes, element: &El, names: &mut Names) -> Result<(), crate
         Part::At(position, author, tie) => {
             out.u32(position.saturating_add(1));
             let author = match names.own {
-                Some(own) if own == tie && names.renames => Author {
-                    who: Who::OWN,
-                    minter: author.minter,
-                },
+                Some(own) if own == tie && names.renames => Author::new(Who::OWN, author.minter()),
                 _ => author,
             };
-            let writer = spelled(&author, names)?;
-            slot_as(out, writer, &author);
+            let writer = spelled(author, names)?;
+            slot_as(out, writer, author);
             names.tie(out, writer, tie)?;
         }
     }
@@ -64,21 +61,21 @@ fn element(out: &mut Bytes, element: &El, names: &mut Names) -> Result<(), crate
 /// The writer a slot spells for `author`: the place of a name below the table `names` holds and
 /// an index past it. A name the table does not hold is refused, for its place would read back as
 /// an index.
-fn spelled(author: &Author, names: &Names) -> Result<u32, crate::Error> {
-    match author.who {
+fn spelled(author: Author, names: &Names) -> Result<u32, crate::Error> {
+    match author.who() {
         Who::Named(place) if place < names.names() => Ok(place),
         Who::Named(place) => Err(unspelled(place)),
         Who::Index(index) => Ok(index.saturating_add(names.past())),
     }
 }
 
-fn slot_as(out: &mut Bytes, writer: u32, author: &Author) {
-    let deployed = u32::from(author.minter == Minter::Deployment);
+fn slot_as(out: &mut Bytes, writer: u32, author: Author) {
+    let deployed = u32::from(author.minter() == Minter::Deployment);
     out.u32(writer << 1 | deployed);
 }
 
 /// An author as an id spells it: `writer << 1 | deployment` ([`spelled`]). An id carries no tie.
-pub(super) fn slot(out: &mut Bytes, author: &Author, names: &Names) -> Result<(), crate::Error> {
+pub(super) fn slot(out: &mut Bytes, author: Author, names: &Names) -> Result<(), crate::Error> {
     slot_as(out, spelled(author, names)?, author);
     Ok(())
 }
@@ -100,7 +97,7 @@ pub(super) fn read_slot(reader: &mut Reader<'_>, names: &Names) -> Result<Author
     } else {
         Minter::Device
     };
-    Ok(Author { who, minter })
+    Ok(Author::new(who, minter))
 }
 
 /// How a run names its writers: a record's by name below its call's table of `n` places and by
@@ -268,7 +265,7 @@ fn read_element(reader: &mut Reader<'_>, index: usize, names: &mut Names) -> Res
         place => {
             let slot = reader.at();
             let author = read_slot(reader, names)?;
-            let writer = match author.who {
+            let writer = match author.who() {
                 Who::Named(place) => place,
                 Who::Index(index) => index
                     .checked_add(names.past())

@@ -49,50 +49,74 @@ impl Who {
     }
 }
 
+/// A writer and its minter in 8 bytes, as a [`Who`] beside a [`Minter`] would not be: a [`Who`]
+/// is a tag and a `u32` the minter cannot share, and an id-index entry holds two authors
+/// (`items.rs`, `Placed`).
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub struct Author {
-    pub who: Who,
-    pub minter: Minter,
+    minter: Minter,
+    named: bool,
+    name: u32,
 }
+
+const _: () = assert!(size_of::<Author>() == 8);
 
 impl Author {
     #[must_use]
-    pub const fn device(who: Who) -> Self {
+    pub const fn new(who: Who, minter: Minter) -> Self {
+        let (named, name) = match who {
+            Who::Index(index) => (false, index),
+            Who::Named(place) => (true, place),
+        };
         Self {
-            who,
-            minter: Minter::Device,
+            minter,
+            named,
+            name,
         }
+    }
+
+    #[must_use]
+    pub const fn device(who: Who) -> Self {
+        Self::new(who, Minter::Device)
     }
 
     #[must_use]
     pub const fn deployment(who: Who) -> Self {
-        Self {
-            who,
-            minter: Minter::Deployment,
+        Self::new(who, Minter::Deployment)
+    }
+
+    #[must_use]
+    pub const fn who(&self) -> Who {
+        if self.named {
+            Who::Named(self.name)
+        } else {
+            Who::Index(self.name)
         }
     }
 
+    #[must_use]
+    pub const fn minter(&self) -> Minter {
+        self.minter
+    }
+
     /// The order of ids: by name, then minter. A key's place never reads it (`El::order`).
-    pub(crate) fn order(&self, other: &Self) -> Ordering {
-        self.who
-            .order(other.who)
+    pub(crate) fn order(self, other: Self) -> Ordering {
+        self.who()
+            .order(other.who())
             .then(self.minter.cmp(&other.minter))
     }
 
     /// The author with a name read as the index `names` gives its place: the index the fold
     /// gave each place of the call's table. A name past the table is refused.
     pub fn resolved(self, names: &[u32]) -> Result<Self, Error> {
-        match self.who {
+        match self.who() {
             Who::Index(_) => Ok(self),
             Who::Named(place) => {
                 let index = usize::try_from(place)
                     .ok()
                     .and_then(|place| names.get(place))
                     .ok_or_else(|| unnamed(place))?;
-                Ok(Self {
-                    who: Who::Index(*index),
-                    minter: self.minter,
-                })
+                Ok(Self::new(Who::Index(*index), self.minter))
             }
         }
     }
@@ -167,11 +191,11 @@ impl El {
     /// makes.
     #[must_use]
     pub const fn at(position: u32, author: Author, tie: Tie) -> Self {
-        let (named, name) = match author.who {
+        let (named, name) = match author.who() {
             Who::Index(index) => (0, index),
             Who::Named(place) => (1, place),
         };
-        let deployed = match author.minter {
+        let deployed = match author.minter() {
             Minter::Device => 0,
             Minter::Deployment => 1,
         };
@@ -199,7 +223,7 @@ impl El {
                 } else {
                     Minter::Deployment
                 };
-                Part::At(self.word >> 4, Author { who, minter }, self.wide)
+                Part::At(self.word >> 4, Author::new(who, minter), self.wide)
             }
         }
     }
@@ -236,14 +260,9 @@ impl El {
     #[must_use]
     pub const fn named(&self, who: Who) -> Self {
         match self.part() {
-            Part::At(position, author, tie) => Self::at(
-                position,
-                Author {
-                    who,
-                    minter: author.minter,
-                },
-                tie,
-            ),
+            Part::At(position, author, tie) => {
+                Self::at(position, Author::new(who, author.minter()), tie)
+            }
             Part::Inc(_) | Part::Off(_) | Part::Escape(_) => Self {
                 word: self.word,
                 name: self.name,
@@ -278,7 +297,7 @@ impl El {
             (Part::At(position, author, tie), Part::At(other, theirs, their)) => position
                 .cmp(&other)
                 .then(tie.cmp(&their))
-                .then(author.minter.cmp(&theirs.minter)),
+                .then(author.minter().cmp(&theirs.minter())),
             _ => self.kind().cmp(&other.kind()),
         }
     }
@@ -286,7 +305,7 @@ impl El {
     /// Two places' names, read only once every element of two keys is equal without them.
     pub(crate) fn names(&self, other: &Self) -> Ordering {
         match (self.part(), other.part()) {
-            (Part::At(_, x, _), Part::At(_, y, _)) => x.who.order(y.who),
+            (Part::At(_, x, _), Part::At(_, y, _)) => x.who().order(y.who()),
             _ => Ordering::Equal,
         }
     }
@@ -422,19 +441,15 @@ pub fn within(key: &Key<'_>, run: &[El]) -> bool {
 /// itself when it names none.
 pub fn resolve(run: &Run, names: &[u32]) -> Result<Run, Error> {
     if !run.iter().any(|element| {
-        matches!(
-            element.author(),
-            Some(Author {
-                who: Who::Named(_),
-                ..
-            })
-        )
+        element
+            .author()
+            .is_some_and(|author| matches!(author.who(), Who::Named(_)))
     }) {
         return Ok(Run::clone(run));
     }
     run.iter()
         .map(|element| match element.author() {
-            Some(author) => Ok(element.named(author.resolved(names)?.who)),
+            Some(author) => Ok(element.named(author.resolved(names)?.who())),
             None => Ok(element.clone()),
         })
         .collect()
@@ -444,12 +459,9 @@ pub fn resolve(run: &Run, names: &[u32]) -> Result<Run, Error> {
 #[must_use]
 pub fn places(run: &[El]) -> u32 {
     run.iter()
-        .filter_map(|element| match element.author() {
-            Some(Author {
-                who: Who::Named(place),
-                ..
-            }) => Some(place.saturating_add(1)),
-            _ => None,
+        .filter_map(|element| match element.author()?.who() {
+            Who::Named(place) => Some(place.saturating_add(1)),
+            Who::Index(_) => None,
         })
         .max()
         .unwrap_or(0)

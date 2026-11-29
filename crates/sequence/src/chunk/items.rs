@@ -44,16 +44,18 @@ pub struct ItemId {
     pub counter: i64,
 }
 
+const _: () = assert!(size_of::<ItemId>() == 16);
+
 impl ItemId {
     /// The id as a read gives it, an item's `_id`: `d` for a device's mint or `p` for the
     /// deployment's, the writer's index, and the counter (docs/spec/fields/kinds.yaml, Opaque).
     #[must_use]
     pub fn text(&self) -> String {
-        let minter = match self.author.minter {
+        let minter = match self.author.minter() {
             Minter::Device => 'd',
             Minter::Deployment => 'p',
         };
-        match self.author.who {
+        match self.author.who() {
             Who::Index(index) => format!("{minter}{index}.{}", self.counter),
             Who::Named(place) => format!("{minter}n{place}.{}", self.counter),
         }
@@ -79,7 +81,7 @@ impl ItemId {
             None => i64::try_from(decimal(counter)?).ok()?,
         };
         Some(Self {
-            author: Author { who, minter },
+            author: Author::new(who, minter),
             counter,
         })
     }
@@ -87,7 +89,7 @@ impl ItemId {
     #[must_use]
     pub fn order(&self, other: &Self) -> Ordering {
         self.author
-            .order(&other.author)
+            .order(other.author)
             .then(self.counter.cmp(&other.counter))
     }
 
@@ -100,7 +102,7 @@ impl ItemId {
     }
 
     pub fn write(&self, out: &mut Bytes, names: &Names) -> Result<(), Error> {
-        slot(out, &self.author, names)?;
+        slot(out, self.author, names)?;
         out.i64(self.counter);
         Ok(())
     }
@@ -165,6 +167,11 @@ pub struct Placed {
     pub node: Option<Node>,
     pub floor: Option<Box<Rank>>,
 }
+
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(size_of::<Placed>() == 64);
+#[cfg(target_pointer_width = "32")]
+const _: () = assert!(size_of::<Placed>() == 56);
 
 /// A tree node's place in its tree: its parent, none for a root.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]

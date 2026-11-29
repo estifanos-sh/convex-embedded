@@ -107,7 +107,7 @@ impl Deployment {
                     Some(own) => resolve(&span.run, &[own]).map_err(fault)?,
                     None => Run::clone(&span.run),
                 };
-                let mine = author(&run).is_some_and(|author| match (author.who, own) {
+                let mine = author(&run).is_some_and(|author| match (author.who(), own) {
                     (Who::Named(_), _) => author == Author::device(Who::OWN),
                     (Who::Index(index), Some(own)) => {
                         author == Author::device(Who::Index(own)) && index == own
