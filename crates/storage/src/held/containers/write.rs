@@ -120,7 +120,10 @@ impl Containers {
     /// refused, and its drop of one the log holds nothing alike of drops nothing. A record the re-key refuses, by its map, by the
     /// fold or past a record's commands (docs/spec/fields/kinds.yaml, Commands), leaves the field
     /// and is answered, the others keyed without it; one refused once the answer stands as the
-    /// head takes each later record with it, every one of them keyed over what it wrote.
+    /// head takes each later record with it, every one of them keyed over what it wrote. A
+    /// foreign log's documents share the seed's incarnation numbers but none of their content, so
+    /// the view folds again whole over it: a sent record keyed on the seed, which leaves with this
+    /// answer run at head, never lands as a fold of its ops over the seed beside the log's.
     pub fn reseed(
         &mut self,
         heads: Vec<(Vec<String>, Head)>,
@@ -136,6 +139,7 @@ impl Containers {
             .collect();
         if unsent.is_empty() {
             self.jump(heads, own)?;
+            self.stale |= foreign;
             return Ok(Vec::new());
         }
         if self.own.is_none()
