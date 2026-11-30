@@ -35,12 +35,19 @@ export const set = replicated.mutation({
   },
 });
 
-/** The rows of `run`. */
+/** The rows of `run`, or the `count` of them from `from` when both are named. */
 export const rows = replicated.query({
-  args: { run: v.string() },
-  handler: async (ctx, { run }) =>
+  args: { run: v.string(), from: v.optional(v.number()), count: v.optional(v.number()) },
+  handler: async (ctx, { run, from, count }) =>
     await ctx.db
       .query("refused")
-      .withIndex("by_run", (q) => q.eq("run", run))
+      .withIndex("by_run", (q) =>
+        from === undefined || count === undefined
+          ? q.eq("run", run)
+          : q
+              .eq("run", run)
+              .gte("n", from)
+              .lt("n", from + count),
+      )
       .collect(),
 });

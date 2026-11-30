@@ -29,8 +29,9 @@ type Asked = { open?: Json; watch?: Json };
  * The `withheld` product check: {@link Withheld} (an open its read refuses typed), Principles 3,
  * 5 and 8 on one device.
  *
- * 1. `heavy`: the device opens 15 queries of one 1 MB row each and a last of two, past what one
- *    Convex transaction may read together: each is its own read with its own budget ({@link Order}),
+ * 1. `heavy`: the device opens 15 queries of one 1 MB row each and a last of two, over the 17 rows
+ *    the `alone` query reads whole (written once: Convex bounds a deployment to 8 MiB of writes a
+ *    second), past what one Convex transaction may read together: each is its own read with its own budget ({@link Order}),
  *    so no query is refused, and the 16 reads answer every row.
  * 2. `alone`: the device opens a query whose run alone reads past the 16 MiB a Convex query may,
  *    beside two small ones: the first is refused `limitExceeded`, typed, once and with no rows, and
@@ -93,10 +94,11 @@ export class WithheldCheck {
     };
 
     phase = "heavy";
-    const fats = Array.from({ length: 15 }, (_, n) => `${run}-fat${n}`);
-    const last = `${run}-last`;
-    for (const name of fats) await hosted.mutation(seed, { run: name, count: 1, size: 1_000_000 });
-    await hosted.mutation(seed, { run: last, count: 2, size: 1_000_000 });
+    const over = `${run}-over`;
+    const fats = Array.from({ length: 15 }, (_, n) => ({ name: `fat${n}`, from: n, count: 1 }));
+    const last = { name: "last", from: 15, count: 2 };
+    for (let n = 0; n < 17; n += 1)
+      await hosted.mutation(seed, { run: over, count: 1, from: n, size: 1_000_000 });
     taken();
     const heavyErrors: string[] = [];
     const heavyRows = new Map<string, number>();
@@ -105,14 +107,14 @@ export class WithheldCheck {
     const heavyCheck = () => {
       if (
         heavyErrors.length > 0 ||
-        (heavyRows.get(last) === 2 && fats.every((name) => heavyRows.get(name) === 1))
+        (heavyRows.get(last.name) === 2 && fats.every(({ name }) => heavyRows.get(name) === 1))
       )
         heavySettled();
     };
-    const heavyStops = [...fats, last].map((name) =>
+    const heavyStops = [...fats, last].map(({ name, from, count }) =>
       device.watch<Row[]>(
         rows,
-        { run: name },
+        { run: over, from, count },
         (answer) => {
           heavyRows.set(name, answer.length);
           heavyCheck();
@@ -129,10 +131,7 @@ export class WithheldCheck {
     for (const halt of heavyStops) halt();
 
     phase = "alone";
-    const over = `${run}-over`;
     const small = [`${run}-s0`, `${run}-s1`];
-    for (let n = 0; n < 17; n += 1)
-      await hosted.mutation(seed, { run: over, count: 1, from: n, size: 1_000_000 });
     for (const name of small) await hosted.mutation(seed, { run: name, count: 3 });
     taken();
     const aloneErrors: {
@@ -218,7 +217,9 @@ export class WithheldCheck {
 
     const failures = [
       ...(heavyErrors.length === 0 ? [] : [`the heavy batch refused ${heavyErrors.join("; ")}`]),
-      ...(heavyRows.get(last) === 2 ? [] : [`the last open answered ${heavyRows.get(last)} rows`]),
+      ...(heavyRows.get(last.name) === 2
+        ? []
+        : [`the last open answered ${heavyRows.get(last.name)} rows`]),
       ...(atHeavy.reads === fats.length + 1
         ? []
         : [`the heavy opens took ${JSON.stringify(atHeavy)}, not one read each`]),
