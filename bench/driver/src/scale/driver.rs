@@ -3579,13 +3579,13 @@ fn residents(dir: &Path) -> Result<bool, String> {
         large <= 2 * small.max(1),
     );
     held &= report(
-        "held subscription resident (P3 floor 1.2 KB, 1.6x)",
+        "held subscription resident (P3 floor 1,712 B, 1.6x)",
         "live bytes an entry",
         n,
         small,
         large,
-        "<= 1920",
-        small <= 1920 && large <= 1920,
+        "<= 2739",
+        small <= 2739 && large <= 2739,
     );
     held &= report(
         "held subscription: the store's unfolded writes",

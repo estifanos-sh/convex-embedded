@@ -99,11 +99,10 @@ impl From<RemoteMutationCause> for Refused {
 struct PageWatch {
     subscriber_id: SubscriberId,
     open: bool,
-    seam: Option<Value>,
-    owed: bool,
+    /// The digest of the span and held state its read names ([`Self::span`]): the page holds
+    /// them, so the watch keeps no copy of its own.
+    span: value::Digest,
     prints: Arc<[storage::RemotePrint]>,
-    part: Option<String>,
-    since: Option<i64>,
     taken: Option<u64>,
     /// The console output its answers last printed.
     printed: Option<Vec<String>>,
@@ -131,10 +130,26 @@ impl PageWatch {
     }
 
     fn spans(&self, held: &HeldPage) -> bool {
-        self.seam == held.seam
-            && self.owed == held.owed
-            && self.part == held.part
-            && self.since == held.again.as_ref().map(|again| again.since)
+        self.span == Self::span(held, held.again.as_ref().map(|again| again.since))
+    }
+
+    /// The page's seam, whether it is owed, its part and the time its re-read reads since.
+    fn span(held: &HeldPage, since: Option<i64>) -> value::Digest {
+        let mut hash = value::Hasher::new(value::Domain::VALUE);
+        match &held.seam {
+            Some(seam) => hash.fixed(&[1]).value(seam),
+            None => hash.fixed(&[0]),
+        };
+        hash.fixed(&[u8::from(held.owed)]);
+        match &held.part {
+            Some(part) => hash.fixed(&[1]).bytes(part.as_bytes()),
+            None => hash.fixed(&[0]),
+        };
+        match since {
+            Some(since) => hash.fixed(&[1]).fixed(&since.to_be_bytes()),
+            None => hash.fixed(&[0]),
+        };
+        hash.finish()
     }
 }
 
@@ -2519,11 +2534,8 @@ impl RowsLane {
             let watch = Box::new(PageWatch {
                 subscriber_id,
                 open: true,
-                seam: page.seam.clone(),
-                owed: page.owed,
+                span: PageWatch::span(page, None),
                 prints: Arc::clone(&page.prints),
-                part: page.part.clone(),
-                since: None,
                 taken: Some(stamp),
                 printed: None,
                 first: First::Taken,
@@ -3368,11 +3380,8 @@ impl RowsLane {
                 .base
                 .subscribe(protocol::pull_function()?.into_udf_path(), args),
             open: false,
-            seam: page.seam.clone(),
-            owed: page.owed,
+            span: PageWatch::span(page, page.again.as_ref().map(|again| again.since)),
             prints: Arc::clone(&page.prints),
-            part: page.part.clone(),
-            since: page.again.as_ref().map(|again| again.since),
             taken: None,
             first: if self.printed.remove(&page_id) || replaced {
                 First::Run

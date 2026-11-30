@@ -48,7 +48,10 @@ struct Action {
 /// on each connection. A `Transition` must start at the state version the previous one ended at.
 pub struct SyncClient {
     queries: BTreeMap<QueryId, LocalQuery>,
-    keys: BTreeMap<(String, SerializedArgs), QueryId>,
+    keys: BTreeMap<(UdfPath, SerializedArgs), QueryId>,
+    /// Each function path a query names, as written and canonical, held once for every query
+    /// naming it: as many as the application's functions, never one a query.
+    paths: BTreeSet<UdfPath>,
     next_query_id: QueryId,
     query_set_version: QuerySetVersion,
     identity_version: IdentityVersion,
@@ -118,6 +121,7 @@ impl SyncClient {
         Self {
             queries: BTreeMap::new(),
             keys: BTreeMap::new(),
+            paths: BTreeSet::new(),
             next_query_id: 0,
             query_set_version: 0,
             identity_version: 0,
@@ -174,7 +178,8 @@ impl SyncClient {
         path: UdfPath,
         args: SerializedArgs,
     ) -> SubscriberId {
-        let key = (path.canonical(), args.clone());
+        let path = self.interned(path);
+        let key = (self.interned(path.canonical()), args.clone());
         if let Some((id, query)) = self
             .keys
             .get(&key)
@@ -211,6 +216,7 @@ impl SyncClient {
 
     /// No later subscriber shares this query: an answer lifted to its digest could not be read.
     pub(crate) fn read_serialized(&mut self, path: UdfPath, args: SerializedArgs) -> SubscriberId {
+        let path = self.interned(path);
         let id = self.next_query_id;
         self.next_query_id += 1;
         self.modify(QuerySetModification::Add(Query {
@@ -230,6 +236,14 @@ impl SyncClient {
         let subscriber = SubscriberId(id, 0);
         self.results.subscribers.insert(subscriber);
         subscriber
+    }
+
+    fn interned(&mut self, path: UdfPath) -> UdfPath {
+        if let Some(held) = self.paths.get(path.get()) {
+            return held.clone();
+        }
+        self.paths.insert(path.clone());
+        path
     }
 
     pub(crate) fn share(&mut self, subscriber: SubscriberId) -> Option<SubscriberId> {

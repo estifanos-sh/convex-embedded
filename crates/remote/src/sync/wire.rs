@@ -117,8 +117,8 @@ impl fmt::Debug for SerializedArgs {
 }
 
 /// A function path as written, `module:function`, checked against the deployment's grammar.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct UdfPath(String);
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct UdfPath(Arc<str>);
 
 impl UdfPath {
     #[must_use]
@@ -129,15 +129,18 @@ impl UdfPath {
     /// The path the deployment resolves: the module with its `.js` extension and the function
     /// named, `default` when omitted. Two spellings of one function share it.
     #[must_use]
-    pub fn canonical(&self) -> String {
-        let (module, function) = self.0.rsplit_once(':').unwrap_or((&self.0, "default"));
+    pub fn canonical(&self) -> Self {
+        let (module, function) = self.0.rsplit_once(':').unwrap_or((&*self.0, "default"));
         let named = module
             .rsplit('/')
             .next()
             .and_then(|last| last.rsplit_once('.'))
             .is_some_and(|(stem, extension)| !stem.is_empty() && extension == "js");
+        if named && self.0.contains(':') {
+            return self.clone();
+        }
         let extension = if named { "" } else { ".js" };
-        format!("{module}{extension}:{function}")
+        Self(format!("{module}{extension}:{function}").into())
     }
 
     fn identifier(name: &str) -> bool {
@@ -172,12 +175,18 @@ impl FromStr for UdfPath {
             None => (path, None),
         };
         if Self::module(module) && function.is_none_or(Self::identifier) {
-            Ok(Self(path.to_owned()))
+            Ok(Self(path.into()))
         } else {
             Err(RemoteError::InvalidConfig(format!(
                 "invalid function path: {path}"
             )))
         }
+    }
+}
+
+impl std::borrow::Borrow<str> for UdfPath {
+    fn borrow(&self) -> &str {
+        &self.0
     }
 }
 
