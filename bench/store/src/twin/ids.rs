@@ -2,9 +2,12 @@
 //! history cannot reach (docs/spec/storage/ids.md, Named). A device inserts `inserts`
 //! blocks, each writing the id it minted for the row into a plain-value list of a parent, and the
 //! deployment's handler files each row under another id, so every answer replaces the id the
-//! record wrote (`Ran::More`). The device pushes after every `every` inserts, and the last
-//! shape never pushes until all are written. Every device's view must be the deployment's list,
-//! naming each block by the hosted id and in the order written.
+//! record wrote (`Ran::More`), as a held field's correction does (`server/heads.ts`). The device
+//! pushes after every `every` inserts, and the last shape never pushes until all are written.
+//! Every device's view must be the deployment's list, naming each block by the hosted id and in
+//! the order written. Every write names each id as the view holds its row, as the store does
+//! (docs/spec/fields/lineage.yaml, Held), so a trim of one item, and one more naming every item by
+//! the id the device minted for it, each hold one command.
 
 use std::collections::BTreeSet;
 
@@ -76,13 +79,32 @@ fn answered(device: &mut Device, deployment: &mut Deployment, call: &Call) -> Ou
     none(&refusals(&settled))
 }
 
-/// Writes `next` as the device's call: the commands its record holds
+/// The other id of the row `id` names: its hosted id for the one it was minted, and back
+/// (docs/spec/fields/lineage.yaml, Pair).
+fn pair(id: &str) -> String {
+    match id.strip_prefix('m') {
+        Some(rest) => format!("h{rest}"),
+        None => id.replacen('h', "m", 1),
+    }
+}
+
+/// Writes `next` as the device's call, each id named as its view holds the row, as the store
+/// names a held write's ids (docs/spec/fields/lineage.yaml, Held): the commands its record holds
 /// (docs/spec/fields/kinds.yaml, Commands).
 fn written(device: &mut Device, next: &[String]) -> Out<usize> {
     let field = device.field()?;
+    let spelling = field.spelling().map_err(held)?;
+    let next: Vec<String> = next
+        .iter()
+        .map(|id| {
+            spelling
+                .spelled(id, &pair(id))
+                .unwrap_or_else(|| id.clone())
+        })
+        .collect();
     let version = field.sequence();
     let Some(counter) = field
-        .write(&list(next), version, (0, Mutation::default()), &mut || {
+        .write(&list(&next), version, (0, Mutation::default()), &mut || {
             Ok(true)
         })
         .map_err(held)?
@@ -168,12 +190,18 @@ fn shape(inserts: usize, every: usize, follow: bool) -> Out<String> {
     let mut trimmed = items(&writer.read()?);
     trimmed.pop();
     let trim = written(&mut writer, &trimmed)?;
-    let renamed: Vec<String> = trimmed.iter().map(|id| id.replacen('h', "m", 1)).collect();
+    trimmed.pop();
+    let renamed: Vec<String> = trimmed.iter().map(|id| pair(id)).collect();
     let other = written(&mut writer, &renamed)?;
     drop((writer, reader));
     std::fs::remove_dir_all(&dir).ok();
+    if trim > 1 || other > 1 {
+        return Err(format!(
+            "a trim of one item holds {trim} commands, a second naming each item by its other id {other}"
+        ));
+    }
     Ok(format!(
-        "{} commits, {} incarnations, at most {most} commands an insert's record, {trim} the trim's, {other} a write naming each item by its other id",
+        "{} commits, {} incarnations, at most {most} commands an insert's record, {trim} the trim's, {other} a second trim's naming each item by its other id",
         deployment.version,
         deployment.incarnations()
     ))

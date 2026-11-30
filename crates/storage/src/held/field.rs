@@ -3,6 +3,7 @@
 //! when written. Each answers the same calls of the store and the replication driver, so nothing
 //! outside the kind's own code tells them apart.
 
+use rustc_hash::FxHashSet;
 use sequence::chunk::fold::Edited;
 use sequence::{Kind, Writer};
 use value::{Domain, Hasher, Value};
@@ -294,6 +295,14 @@ impl Field {
         };
         let view = self.read()?;
         Ok((view != *row && alike(&view, row)).then_some(view))
+    }
+
+    /// docs/spec/fields/lineage.yaml, Held: the texts its view holds, by which a write names each
+    /// row as the view does.
+    pub fn spelling(&mut self) -> Result<Spelling, StorageError> {
+        let mut held = FxHashSet::default();
+        texts(&self.read()?, &mut held);
+        Ok(Spelling { held })
     }
 
     /// Whether its view may have moved since this last answered: a text's always, a kind's where
@@ -864,4 +873,37 @@ fn item_alike(view: &Value, row: &Value) -> bool {
         && view
             .iter()
             .all(|(key, view)| row.get(key).map_or(key == "_id", |row| view == row))
+}
+
+/// The texts a held field's view holds (docs/spec/fields/lineage.yaml, Held).
+pub struct Spelling {
+    held: FxHashSet<String>,
+}
+
+impl Spelling {
+    /// `id` as the view names its row: `pair`, the other id of the row's lineage pair, where the
+    /// view holds it and not `id`; none where `id` stands as written.
+    #[must_use]
+    pub fn spelled(&self, id: &str, pair: &str) -> Option<String> {
+        (!self.held.contains(id) && self.held.contains(pair)).then(|| pair.to_owned())
+    }
+}
+
+fn texts(value: &Value, out: &mut FxHashSet<String>) {
+    match value {
+        Value::String(text) => {
+            out.insert(text.clone());
+        }
+        Value::Array(items) => {
+            for item in items {
+                texts(item, out);
+            }
+        }
+        Value::Object(fields) => {
+            for (_, field) in fields.iter() {
+                texts(field, out);
+            }
+        }
+        _ => {}
+    }
 }

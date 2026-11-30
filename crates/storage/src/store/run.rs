@@ -1550,14 +1550,23 @@ impl Txn<'_> {
     /// `value`, a collaborative value of `field` as this replica renders it, with each id its
     /// validator declares named by its lineage id: a row filed under its hosted id that another
     /// replica inserted offline by the id that replica minted, any other by the id this replica
-    /// holds it under (docs/spec/fields/lineage.yaml, Row).
+    /// holds it under (docs/spec/fields/lineage.yaml, Row); a held field's as it is, which its
+    /// commit names as its view does (docs/spec/fields/lineage.yaml, Held).
     pub(super) fn lineage(
         &self,
         runtime: &TableRuntime,
         field: &str,
         mut value: Value,
     ) -> Result<Value, StorageError> {
-        let Some(walk) = runtime.walk.as_ref().and_then(|walk| walk.field(field)) else {
+        let held = runtime
+            .def
+            .merge_fields
+            .iter()
+            .position(|merged| merged.field == field)
+            .and_then(|at| runtime.kinds.get(at))
+            .is_some_and(super::held::holds);
+        let walk = runtime.walk.as_ref().filter(|_| !held);
+        let Some(walk) = walk.and_then(|walk| walk.field(field)) else {
             return Ok(value);
         };
         walk.rewrite(&mut value, &mut |tables, id| {

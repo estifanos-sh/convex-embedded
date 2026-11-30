@@ -20,9 +20,23 @@ Row:
     written into the record's bytes as its row's lineage id, and bytes never change. A tree's nodes
     are one flat array of the node's shape, so each walk of a value's ids, the device's and the
     deployment's alike, reads them by the declared kind; a node's `parent` names a node, never a
-    row, and is translated as the node's `_id` is.
+    row, and is translated as the node's `_id` is. A held field's value names its rows as its
+    chunks do (Held).
   from: [FieldRef]
   checked: [owners]
+
+Held:
+  rule: >-
+    A held field's chunks name each row as the write that placed it did: a record the deployment
+    applied by the id its device wrote, a correction by the hosted id its run's handler wrote, for
+    a held field's run renders and compiles no lineage. So the device writes a held value as its
+    view names each row, never by lineage: an id the write names that the view does not hold,
+    where the view holds the other id of its pair (Pair), is written as that one, and every other
+    as the application wrote it, a settled row's by its hosted id. A value written back as it was
+    read authors nothing, and a write that drops k items holds k commands (fields/kinds.yaml,
+    Commands), whichever id each row's insert left in the view.
+  from: [Row, Pair, principles.Convex, principles.Cost]
+  checked: [inserts]
 
 Carried:
   rule: >-

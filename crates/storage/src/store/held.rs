@@ -207,23 +207,70 @@ impl MergeFieldDef {
 impl Txn<'_> {
     /// `value` as `held` takes it: while it holds no pending record its read was the row's
     /// document before the commit, whose items the write names by the field's ids
-    /// ([`Field::named`]).
+    /// ([`Field::named`]); and each row its ids name as the view names it ([`Self::held_spelled`]).
     fn held_named(
         &self,
-        held: &Field,
+        held: &mut Field,
         (table, row, field): (&str, &str, &str),
         value: Value,
     ) -> Result<Value, StorageError> {
-        if held.pending() {
-            return Ok(value);
-        }
-        let read = self
-            .doc_before(table, row)?
-            .and_then(|mut doc| doc.remove(field));
-        Ok(match read {
+        let read = if held.pending() {
+            None
+        } else {
+            self.doc_before(table, row)?
+                .and_then(|mut doc| doc.remove(field))
+        };
+        let value = match read {
             Some(read) => held.named(&value, &read)?.unwrap_or(value),
             None => value,
-        })
+        };
+        self.held_spelled(held, (table, field), value)
+    }
+
+    /// docs/spec/fields/lineage.yaml, Held: `value` with each id its validator types that the view
+    /// does not hold, and whose lineage pair it does, named by that pair.
+    fn held_spelled(
+        &self,
+        held: &mut Field,
+        (table, field): (&str, &str),
+        mut value: Value,
+    ) -> Result<Value, StorageError> {
+        let runtime = self.store().runtime(table)?;
+        let Some(walk) = runtime.walk.as_ref().and_then(|walk| walk.field(field)) else {
+            return Ok(value);
+        };
+        let mut spelling = None;
+        walk.rewrite(&mut value, &mut |tables, id| {
+            let Some(pair) = self.held_pair(tables, id)? else {
+                return Ok(None);
+            };
+            let spelling = match &mut spelling {
+                Some(spelling) => spelling,
+                None => spelling.insert(held.spelling()?),
+            };
+            Ok(spelling.spelled(id, &pair))
+        })?;
+        Ok(value)
+    }
+
+    /// The other id of the lineage pair `id` is one of, in one of `tables`
+    /// (docs/spec/fields/lineage.yaml, Pair).
+    fn held_pair(&self, tables: &[String], id: &str) -> Result<Option<String>, StorageError> {
+        if let Some(minted) = value::Minted::decode(id) {
+            if !tables.iter().any(|table| table == minted.table) {
+                return Ok(None);
+            }
+            return self.lineage_read(minted.table, id);
+        }
+        if value::Hosted::decode(id).is_none() {
+            return Ok(None);
+        }
+        for table in tables {
+            if let Some(pair) = self.lineage_read(table, id)? {
+                return Ok(Some(pair));
+            }
+        }
+        Ok(None)
     }
 
     /// The writes of held fields, taken out of `writes`: every other kind stays the field log's.
