@@ -126,7 +126,7 @@ impl Titled {
             .collect();
         members.push(format!(r#"{{"table":"titles","rowId":"{unreturned}"}}"#));
         let mut changes: Vec<String> = rows.iter().map(|at| self.row(*at)).collect();
-        changes.push(format!(r#"{{"table":"titles","rowId":"{unreturned}"}}"#));
+        changes.push(format!(r#""titles|{unreturned}""#));
         let spliced: Vec<String> = rows
             .iter()
             .enumerate()

@@ -28,7 +28,6 @@ import { Bounds } from "./bounds";
 import { Budget } from "./budget";
 import { Pages, type Read } from "./pages";
 import { Principal } from "./principal";
-import { WithheldRow } from "./withheld";
 import type { Line } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 import type { Reread } from "../../../../docs/spec/fields/log.yaml";
 import type { Tail } from "../../../../docs/spec/fields/feeds.yaml";
@@ -873,11 +872,10 @@ export class Page {
 
   /** {@link Fingerprint}: the reduced answer's rows, each field the read renders sealed to the caller. */
   private async answer(ctx: Reader, bounds: Bounds, { changes, files }: Answered) {
-    const fields = changes.flatMap((row) =>
-      typeof row === "string"
-        ? []
-        : (row.merged ?? []).map((field) => Lineage.ref(row.table, row.rowId, field)),
-    );
+    const fields: string[] = [];
+    for (const row of changes)
+      if (typeof row !== "string")
+        for (const field of row.merged ?? []) fields.push(Lineage.ref(row.table, row.rowId, field));
     const upTo = fields.length === 0 ? 0n : ctx.meta.getSnapshotTs();
     const identity = fields.length === 0 ? undefined : (await Principal.open(ctx))?.key;
     const caps = await Promise.all(
@@ -886,7 +884,7 @@ export class Page {
     let at = 0;
     return {
       changes: changes.map((row) => {
-        if (typeof row === "string") return WithheldRow.decode(row);
+        if (typeof row === "string") return row;
         const { merged, ...change } = row;
         const held = (merged ?? []).flatMap((field) => {
           const cap = caps[at++];

@@ -471,10 +471,17 @@ impl Fingerprint {
         Self::new(&text(table), &text(id), plain, &[])
     }
 
-    /// A row the page holds but does not return, by the encodings of its `table` and `id`.
+    /// docs/spec/sync/pages.yaml, Fingerprint: a row the page holds but does not return, by its
+    /// `table|id` text, hashed whole under the `withheld` domain.
     #[must_use]
-    pub fn withheld(table: &[u8], id: &[u8]) -> Self {
-        Self::new(table, id, "withheld", &[])
+    pub fn withheld(table: &str, id: &str) -> Self {
+        let mut hash = value::Hasher::new(value::Domain::WITHHELD);
+        hash.fixed(table.as_bytes())
+            .fixed(b"|")
+            .fixed(id.as_bytes());
+        let mut print = [0; 8];
+        print.copy_from_slice(&hash.finish()[..8]);
+        Self { print }
     }
 
     /// `text` as an encoding spells a name or a string's text: its length, then itself.

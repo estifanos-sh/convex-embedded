@@ -81,10 +81,8 @@ export type Boundary = Infer<ReturnType<typeof boundaryValidator>>;
 export type Start = Infer<ReturnType<typeof startValidator>>;
 export type Measured = Infer<ReturnType<typeof measuredValidator>>;
 
-export type QueryRow = Infer<ReturnType<typeof trackedRowValidator>> & {
-  /** {@link Unreturned} */
-  withheld?: true;
-};
+/** A row a run read, which its answer returns or withholds ({@link Unreturned}). */
+export type QueryRow = Infer<ReturnType<typeof trackedRowValidator>>;
 
 /**
  * A replicated query as its builder's implementation receives it: the typed overload has already

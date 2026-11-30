@@ -79,21 +79,25 @@ export class Capture implements HostedWriter {
   readonly #stored = new Set<string>();
   /** {@link Collected} */
   readonly dropped: { table: string; rowId: string; fields: string[] }[] = [];
-  private readonly captured = new Map<string, QueryRow>();
-  /** The rows nested queries read, each disclosed by its own handler. */
+  /** The rows nested queries read, each disclosed by its own handler, by id. */
   private readonly nested = new Map<string, QueryRow>();
   /** {@link Fence}: every row the handler was handed by a read. */
   readonly #handed = new Set<string>();
   /** {@link Deferred} */
   readonly #transaction = new Set<string>();
-  /** Every row `captured` and `nested` hold, in the order the query first read it. */
-  readonly #members: string[] = [];
+  /**
+   * Every row the query or a nested one read, in the order it was first read: as the query read
+   * it, or else as `nested` holds it. Keyed by id alone: a hosted id names its table's number, so
+   * no two tables' rows share one.
+   */
+  readonly #members = new Map<string, QueryRow>();
   /** The rows a mutation's handler read, by row ({@link Written}). */
   readonly #read = new Set<string>();
   /** The rows a mutation's handler replaced, by row ({@link Written}). */
   readonly #replaced = new Set<string>();
   /** Whether the run wrote a membership row to name another user or audience ({@link Added}). */
   #moved = false;
+  /** The top fields of each row, by id, the handler or its result read ({@link Accessors}). */
   readonly #touched = new Map<string, Set<string>>();
   #sealed = false;
   readonly #rows = new Map<string, GenericDocument | null>();
@@ -646,6 +650,7 @@ export class Capture implements HostedWriter {
     if (declared === undefined && this.writes === undefined && this.reads === undefined)
       return queried ? values : values.map((value) => Value.clone(value));
     const out: GenericDocument[] = [];
+    const mergeFields = declared === undefined ? [] : [...declared.keys()];
     const viewed =
       declared === undefined || this.views === undefined
         ? undefined
@@ -653,11 +658,10 @@ export class Capture implements HostedWriter {
     for (const value of values) {
       const rowId = typeof value._id === "string" ? value._id : "";
       this.lineages.learn(table, rowId);
-      const key = memberKey(table, rowId);
-      this.#handed.add(key);
       // A row with no collaborative field is overlaid by nothing, so the read's own value serves.
       const row: GenericDocument = declared === undefined ? value : { ...value };
       if (declared !== undefined) {
+        const key = memberKey(table, rowId);
         for (const [field, held] of Object.entries(
           (await this.source?.overlay(table, value)) ?? {},
         ))
@@ -668,6 +672,8 @@ export class Capture implements HostedWriter {
           assignField(row, field, written === null ? DELETE_FIELD : written);
       }
       if (this.writes !== undefined) {
+        const key = memberKey(table, rowId);
+        this.#handed.add(key);
         if (queried) this.#transaction.add(key);
         if (queried && (!this.#rows.has(key) || this.#snapshot.has(key))) {
           this.#rows.set(key, value);
@@ -677,19 +683,18 @@ export class Capture implements HostedWriter {
         out.push(Capture.#unversioned(declared, Value.clone(row)));
         continue;
       }
-      if (!this.captured.has(key) && !this.nested.has(key)) this.#members.push(key);
       const versions: unknown = declared === undefined ? undefined : row[EMBEDDED];
       Capture.#unversioned(declared, row);
       const captured: QueryRow = {
         table,
         rowId,
         fields: row,
-        mergeFields: declared === undefined ? [] : [...declared.keys()],
+        mergeFields,
       };
       if (versions !== undefined) captured.embedded = versions;
-      this.captured.set(key, captured);
+      this.#members.set(rowId, captured);
       // A handler may change what it reads in place: what it was handed is its own.
-      out.push(this.#tracked(key, declared, Value.clone(row)));
+      out.push(this.#tracked(rowId, declared, Value.clone(row)));
     }
     return out;
   }
@@ -707,11 +712,10 @@ export class Capture implements HostedWriter {
   /** Rows a nested replicated query read, joined to this capture's. */
   add(rows: QueryRow[]): void {
     for (const row of rows) {
-      const key = memberKey(row.table, row.rowId);
-      this.#handed.add(key);
-      if (!this.captured.has(key) && !this.nested.has(key)) this.#members.push(key);
-      this.nested.set(key, row);
-      for (const field of row.mergeFields) this.#note(key, root(field));
+      this.#handed.add(memberKey(row.table, row.rowId));
+      if (!this.#members.has(row.rowId)) this.#members.set(row.rowId, row);
+      this.nested.set(row.rowId, row);
+      for (const field of row.mergeFields) this.#note(row.rowId, root(field));
     }
   }
 
@@ -751,37 +755,35 @@ export class Capture implements HostedWriter {
   read(result?: unknown): QueryRow[] {
     this.#sealed = true;
     if (result !== undefined) this.#returned(result);
-    return this.#members.flatMap((key) => {
-      const nested = this.nested.get(key);
-      const row = this.captured.get(key);
-      if (row === undefined) return nested === undefined ? [] : [nested];
-      if (result === undefined || row.mergeFields.length === 0) return [row];
+    const out: QueryRow[] = [];
+    for (const [key, row] of this.#members) {
+      if (result === undefined || row.mergeFields.length === 0 || this.nested.get(key) === row) {
+        out.push(row);
+        continue;
+      }
       const touched = this.#touched.get(key);
       const lazy = row.mergeFields.filter(
         (field) =>
           touched?.has(root(field)) !== true && fieldValue(row.fields, field) !== undefined,
       );
-      if (lazy.length === 0) return [row];
+      if (lazy.length === 0) {
+        out.push(row);
+        continue;
+      }
       const fields: GenericDocument = { ...row.fields };
       for (const top of new Set(lazy.map(root))) delete fields[top];
-      return [
-        {
-          ...row,
-          fields,
-          mergeFields: row.mergeFields.filter((field) => !lazy.includes(field)),
-          lazy,
-        },
-      ];
-    });
+      out.push({
+        ...row,
+        fields,
+        mergeFields: row.mergeFields.filter((field) => !lazy.includes(field)),
+        lazy,
+      });
+    }
+    return out;
   }
 
   /** {@link Returned} */
   #returned(value: unknown): void {
-    let members: Map<string, string> | undefined;
-    const member = (id: string) => {
-      members ??= new Map([...this.captured].map(([key, { rowId }]) => [rowId, key]));
-      return members.get(id);
-    };
     const stack = [value];
     for (let next = stack.pop(); next !== undefined; next = stack.pop()) {
       if (Array.isArray(next)) {
@@ -791,7 +793,7 @@ export class Capture implements HostedWriter {
       if (typeof next !== "object" || next === null || next instanceof ArrayBuffer) continue;
       const descriptors = Object.getOwnPropertyDescriptors(next);
       const id = descriptors._id?.value;
-      const key = typeof id === "string" ? member(id) : undefined;
+      const key = typeof id === "string" && this.#members.has(id) ? id : undefined;
       for (const [name, descriptor] of Object.entries(descriptors))
         if (descriptor.get === undefined) stack.push(descriptor.value);
         else if (key !== undefined) {

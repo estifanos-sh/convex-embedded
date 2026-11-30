@@ -121,7 +121,7 @@ impl Deployment {
     fn saves_page(&self, at: usize) -> String {
         let row = Self::id(at);
         let mut members = vec![format!(r#"{{"table":"watch","rowId":"{row}"}}"#)];
-        let mut changes = members.clone();
+        let mut changes = vec![format!(r#""watch|{row}""#)];
         let (mut result, mut spliced) = (Vec::new(), Vec::new());
         if let Some(rev_id) = self.saved.get(&at) {
             let revision = Self::revision(at);
@@ -136,7 +136,7 @@ impl Deployment {
                     r#"{{"path":"/0","table":"{REVISIONS}","rowId":"{revision}"}}"#
                 ));
             } else {
-                changes.push(members[1].clone());
+                changes.push(format!(r#""{REVISIONS}|{revision}""#));
                 result.push(format!(r#"{{"revId":"{rev_id}","status":"{status}"}}"#));
             }
         }

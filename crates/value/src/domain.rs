@@ -39,6 +39,8 @@ impl Domain {
     pub const PAGE_ID: Self = Self::new(b"convex-embedded/remote/page-id\0");
     /// A page row's fingerprint: its table, id, body, manifests and files.
     pub const MEMBER: Self = Self::new(b"convex-embedded/remote/member\0");
+    /// A withheld page row's fingerprint: its table and id.
+    pub const WITHHELD: Self = Self::new(b"convex-embedded/remote/withheld\0");
     /// A queued mutation's logical fingerprint.
     pub const FINGERPRINT: Self = Self::new(b"convex-embedded/remote/fingerprint\0");
     /// A Convex value's encoding, as a replay or page names it.
@@ -118,6 +120,7 @@ impl Domain {
         ("SUBSCRIPTION_KEY", Self::SUBSCRIPTION_KEY),
         ("PAGE_ID", Self::PAGE_ID),
         ("MEMBER", Self::MEMBER),
+        ("WITHHELD", Self::WITHHELD),
         ("FINGERPRINT", Self::FINGERPRINT),
         ("VALUE", Self::VALUE),
         ("PLAIN", Self::PLAIN),

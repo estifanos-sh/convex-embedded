@@ -191,9 +191,13 @@ export class Value {
     if (Array.isArray(value)) return value.map((entry: unknown) => Value.clone(entry));
     const fields = Value.plain(value);
     if (fields === undefined) return value;
-    const out: Record<string, unknown> = {};
-    for (const [key, entry] of Object.entries(fields)) {
-      if (entry !== undefined) Value.put(out, key, Value.clone(entry));
+    // A spread copies a row of one shape at once, an own `__proto__` key as data; only what it
+    // shares by reference or holds undefined is visited again.
+    const out: Record<string, unknown> = { ...fields };
+    for (const key in out) {
+      const entry = out[key];
+      if (entry === undefined) Reflect.deleteProperty(out, key);
+      else if (typeof entry === "object" && entry !== null) Value.put(out, key, Value.clone(entry));
     }
     return out;
   }

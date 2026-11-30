@@ -11,7 +11,10 @@ import type { Fingerprint, Unreturned } from "../../../../docs/spec/sync/pages.y
 export class Prints {
   readonly #out = new Writer(256);
   readonly #hasher = new Hasher(Domain.MEMBER);
+  static readonly #UTF8 = new TextEncoder();
   readonly #digest = new Uint8Array(32);
+  readonly #print = this.#digest.subarray(0, 8);
+  #text = new Uint8Array(64);
 
   /** A row's body but its system fields, under the `plain` domain, as hex. */
   plain(value: unknown, omitted: readonly string[] = []): string {
@@ -39,9 +42,15 @@ export class Prints {
     }).slice(0, 8);
   }
 
-  /** {@link Unreturned} */
-  withheld(table: string, rowId: string): Uint8Array {
-    return this.member(table, rowId, "withheld", [], []);
+  /**
+   * {@link Unreturned}: the first 8 bytes of the `withheld` digest of the row's `WithheldRow` text,
+   * its table and id in one hash; valid until this writer's next hash.
+   */
+  withheld(row: string): Uint8Array {
+    if (this.#text.length < 3 * row.length) this.#text = new Uint8Array(3 * row.length);
+    const { written } = Prints.#UTF8.encodeInto(row, this.#text);
+    this.#hasher.reset(Domain.WITHHELD).fixed(this.#text.subarray(0, written)).finish(this.#digest);
+    return this.#print;
   }
 
   #hash(domain: Domain, value: unknown): Uint8Array {

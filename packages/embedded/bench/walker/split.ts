@@ -199,7 +199,7 @@ export class SplitCost {
       for (const piece of answer.pages)
         if ("changes" in piece)
           for (const change of piece.changes)
-            if ("fields" in change) seen.push(Number(record(change.fields)?.n));
+            if (typeof change !== "string") seen.push(Number(record(change.fields)?.n));
       return answer.spans.filter((span) => span.dirty);
     };
     const fresh = () => {

@@ -173,9 +173,9 @@ Fingerprint:
     A row's fingerprint is the first 8 bytes of the `member` digest of its table, id, body's plain
     hash, its fields' manifests without their capability and its files' digests (`null` for one the
     deployment holds no longer); an answer carries manifests and files exactly with their row, each
-    file once, whole, or `null` once the deployment holds none. A withheld row's plain hash is the
-    word `withheld` and it has no manifest or file, so its fingerprint tells nothing of its body
-    (Unreturned).
+    file once, whole, or `null` once the deployment holds none. A withheld row's fingerprint is the
+    first 8 bytes of the `withheld` digest of its `table|id` text alone, its table and id hashed
+    directly in one pass, so it tells nothing of its body (Unreturned).
   from: [Watch, principles.Deterministic]
 
 Lean:
@@ -183,7 +183,8 @@ Lean:
     A page's answer carries only what the device reads and cannot name itself: a change is a row's
     table, id, body without `_id` (which its id names), files and its fields' manifests, each
     naming its `fieldRef` only where the row's table, id and field do not, or a withheld
-    row's table and id (Unreturned); the device names
+    row's table and id as one text, `table|id`, its first `|` ending the table, whose name, a Convex
+    identifier, holds none (Unreturned); the device names
     each change's plain hash (its body but `_creationTime`, under the `plain` domain) and
     fingerprint from what the change and its files carry, so no hash goes down
     (sync/contracts.yaml, Hasher); an open's or re-run's answer names its members only where its

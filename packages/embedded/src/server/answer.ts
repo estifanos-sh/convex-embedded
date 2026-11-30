@@ -54,13 +54,7 @@ const pageFileValidator = () =>
     ),
   });
 
-const withheldValidator = () =>
-  v.object({
-    table: v.string(),
-    rowId: v.string(),
-  });
-
-/** {@link Lean}, {@link Unreturned} */
+/** {@link Lean}, {@link Unreturned}: a withheld row as its `WithheldRow` text. */
 const pageChangeValidator = () =>
   v.union(
     v.object({
@@ -71,7 +65,7 @@ const pageChangeValidator = () =>
       files: v.optional(v.array(v.string())),
       caps: v.optional(v.array(v.object({ field: v.string(), cap: v.string(), upTo: v.int64() }))),
     }),
-    withheldValidator(),
+    v.string(),
   );
 
 /**
@@ -195,44 +189,46 @@ export class Answer {
   ): Promise<Answered> {
     const crossed = refusal(value);
     if (crossed !== undefined) throw crossed;
-    const rows = disclosed(value, joined);
+    const rows = joined;
+    const returned = disclosed(value, rows);
     const stored = new Map<string, StoredFile | null>();
     const known = Answer.known(ask.known);
     const printing = ask.prints !== false;
     const prints = new Uint8Array(printing ? rows.length * 8 : 0);
     const hashes = new Prints();
-    const sent: { row: QueryRow; files: string[] }[] = [];
-    for (const [at, row] of rows.entries()) {
-      const files =
-        row.withheld === true ? [] : await Answer.#stored(ctx, installation, row, stored);
+    const sent: Sent[] = [];
+    const none: string[] = [];
+    for (let at = 0; at < rows.length; at += 1) {
+      const row = rows[at];
+      if (row === undefined) continue;
+      if (!returned.has(row)) {
+        const text = WithheldRow.encode(row.table, row.rowId);
+        if (printing) prints.set(hashes.withheld(text), at * 8);
+        if (!printing || ask.whole || known.size === 0 || !known.has(Answer.#key(prints, at * 8)))
+          sent.push({ row, files: none, text });
+        continue;
+      }
+      const files = await Answer.#stored(ctx, installation, row, stored);
       if (!printing) {
         sent.push({ row, files });
         continue;
       }
-      const print =
-        row.withheld === true
-          ? hashes.withheld(row.table, row.rowId)
-          : hashes.member(
-              row.table,
-              row.rowId,
-              hashes.plain(
-                row.embedded === undefined ? row.fields : { ...row.fields, embedded: row.embedded },
-              ),
-              [],
-              files.map((id): [string, string | null] => {
-                const file = stored.get(id) ?? null;
-                return [id, file === null ? null : Answer.#sha256(file)];
-              }),
-            );
+      const print = hashes.member(
+        row.table,
+        row.rowId,
+        hashes.plain(
+          row.embedded === undefined ? row.fields : { ...row.fields, embedded: row.embedded },
+        ),
+        [],
+        files.map((id): [string, string | null] => {
+          const file = stored.get(id) ?? null;
+          return [id, file === null ? null : Answer.#sha256(file)];
+        }),
+      );
       prints.set(print, at * 8);
-      if (
-        (ask.whole && row.withheld === true) ||
-        known.size === 0 ||
-        !known.has(Answer.#key(print, 0))
-      )
-        sent.push({ row, files });
+      if (known.size === 0 || !known.has(Answer.#key(print, 0))) sent.push({ row, files });
     }
-    const part = resultPart(value, rows, minted);
+    const part = resultPart(value, rows, returned, minted);
     const follows = new Set(ask.follows);
     return {
       prints: prints.buffer,
@@ -240,7 +236,7 @@ export class Answer {
         ? {}
         : {
             followed: rows.flatMap((row) =>
-              row.withheld === true
+              !returned.has(row)
                 ? []
                 : row.mergeFields
                     .map((field) => Lineage.ref(row.table, row.rowId, field))
@@ -250,9 +246,9 @@ export class Answer {
       ...(ask.whole && sent.length !== rows.length
         ? { members: rows.map(({ table, rowId }) => ({ table, rowId })) }
         : {}),
-      changes: sent.map(({ row, files }) => {
+      changes: sent.map(({ row, files, text }) => {
+        if (text !== undefined) return text;
         const { table, rowId } = row;
-        if (row.withheld === true) return WithheldRow.encode(table, rowId);
         const { _id: _named, ...body } = record(row.fields) ?? {};
         return {
           table,
@@ -345,9 +341,10 @@ export class Answer {
   static async #files(
     this: void,
     ctx: Reader,
-    sent: readonly { files: string[] }[],
+    sent: readonly Sent[],
     stored: ReadonlyMap<string, StoredFile | null>,
   ) {
+    if (stored.size === 0) return [];
     const files = [];
     for (const id of [...new Set(sent.flatMap((row) => row.files))].sort()) {
       const held = stored.get(id) ?? null;
@@ -380,6 +377,9 @@ export class Answer {
 
 type Part = ReturnType<typeof resultPart>;
 
+/** A row an answer carries: its body and the files it names, or a withheld row's `text`. */
+type Sent = { row: QueryRow; files: string[]; text?: string };
+
 function objects(value: unknown, visit: (held: Record<string, unknown>) => void): void {
   if (Array.isArray(value)) {
     for (const child of value) objects(child, visit);
@@ -397,8 +397,8 @@ function whole(held: Record<string, unknown>, row: Record<string, unknown>): boo
   );
 }
 
-/** {@link Unreturned} */
-function disclosed(authored: unknown, rows: readonly QueryRow[]): QueryRow[] {
+/** {@link Unreturned}: the rows of `rows` the result returns; every other is withheld. */
+function disclosed(authored: unknown, rows: readonly QueryRow[]): Set<QueryRow> {
   let named: Map<string, QueryRow> | undefined;
   const byName = () => {
     if (named !== undefined) return named;
@@ -417,15 +417,16 @@ function disclosed(authored: unknown, rows: readonly QueryRow[]): QueryRow[] {
     if (row !== undefined && fields !== undefined && row.lazy === undefined && whole(held, fields))
       returned.add(row);
   });
-  return rows.map((row) =>
-    returned.has(row)
-      ? row
-      : { table: row.table, rowId: row.rowId, fields: {}, mergeFields: [], withheld: true },
-  );
+  return returned;
 }
 
-function resultPart(authored: unknown, rows: QueryRow[], minted: readonly Minted[]) {
-  const held = rows.filter(({ withheld }) => withheld !== true);
+function resultPart(
+  authored: unknown,
+  rows: readonly QueryRow[],
+  returned: ReadonlySet<QueryRow>,
+  minted: readonly Minted[],
+) {
+  const held = rows.filter((row) => returned.has(row));
   const matched = matchResult(authored, held);
   const part = {
     ...(minted.length === 0

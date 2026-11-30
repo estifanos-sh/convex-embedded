@@ -284,7 +284,7 @@ impl Deployment {
             let body = self.body(*at);
             members.push(format!(r#"{{"table":"watch","rowId":"{id}"}}"#));
             if withheld.contains(at) {
-                changes.push(format!(r#"{{"table":"watch","rowId":"{id}"}}"#));
+                changes.push(format!(r#""watch|{id}""#));
                 continue;
             }
             changes.push(format!(
