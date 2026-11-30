@@ -35,10 +35,12 @@ import {
   type Replayed,
   type Replaying,
 } from "./batch";
+import { Lineage } from "../component/sequenced/lineage";
 import { Bases } from "./bases";
 import type { Capture, Render } from "./capture";
 import type { Installation } from "./installation";
 import { Digests } from "./digests";
+import { HeldKind } from "./held";
 import { Inserts } from "./inserts";
 import { Run } from "./run";
 import type { Mutation } from "./mutation";
@@ -58,6 +60,7 @@ import type {
   Rendered,
   Snapshot,
 } from "../../../../docs/spec/fields/log.yaml";
+import type { Unnamed } from "../../../../docs/spec/fields/hosted.yaml";
 import type { Added } from "../../../../docs/spec/sync/keys.yaml";
 import type { Forward as ForwardLaw } from "../../../../docs/spec/sync/push.yaml";
 import type {
@@ -249,7 +252,8 @@ export class Replays {
     return valueOf(id === null ? null : await capture.row(table, id), name, kind);
   }
 
-  /** {@link Admitted}, {@link Deferred}, {@link Rendered}, {@link Fence}, {@link Born} */
+  /** {@link Admitted}, {@link Deferred}, {@link Rendered}, {@link Fence}, {@link Born},
+   * {@link Unnamed} */
   async replay(
     ctx: Ctx,
     functionName: string,
@@ -339,9 +343,15 @@ export class Replays {
     const names = (table: string, rowId: string): string =>
       hosted.get(`${table}\u0000${rowId}`) ?? rowId;
     const verdicts = await author.verdicts(pushed.fields, names);
+    const holding = new Set(
+      (replay.heads ?? []).map(({ table, rowId, name }) => Lineage.ref(table, rowId, name)),
+    );
+    const unheld = (await author.entries()).filter(
+      ({ ref, kind }) => HeldKind.decode(kind) !== undefined && !holding.has(ref),
+    );
     const joined = run.joined;
     await run.close();
-    const rendering = this.#rendering(capture, verdicts, run, joined);
+    const rendering = this.#rendering(capture, verdicts, run, joined) || unheld.length > 0;
     const named = run.source?.rows ?? [];
     if (rendering) await capture.again(named);
     const started = await this.#started(verdicts, run);
@@ -473,6 +483,7 @@ export class Replays {
     const digests = new Map<string, string>();
     if (rendering) {
       const writes = await this.#store(capture, verdicts, logged.rendered, digests, merged);
+      await capture.render(await this.mutation.hold(ctx, capture, unheld));
       await capture.unseat();
       if (writes.length > 0) await ctx.runMutation(component.fields.rendered, { writes });
     }

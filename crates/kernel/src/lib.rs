@@ -149,6 +149,17 @@ pub fn meter_predicted() -> Result<Predicted, String> {
     handlers::meter_predicted().map_err(|error| error.to_string())
 }
 
+/// What the device's meter predicts the replay of a record spends that writes one collaborative
+/// field of each of `rows` rows it did not insert, each `size` bytes long, as
+/// `[index ranges, documents read, bytes read, documents written]`, for the scale gates.
+///
+/// # Errors
+/// The meter's refusal, in Convex's words, where the prediction crosses a limit.
+#[cfg(feature = "counters")]
+pub fn meter_fielded(rows: usize, size: usize) -> Result<[u64; 4], String> {
+    handlers::meter_fielded(rows, size).map_err(|error| error.to_string())
+}
+
 /// What a record's replay is predicted to spend, and what a page's run reserves beside its
 /// handler, each as `[index ranges, documents read, bytes read, documents written]`.
 #[cfg(feature = "counters")]

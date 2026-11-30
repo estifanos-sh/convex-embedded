@@ -28,3 +28,13 @@ Concurrency:
     Two hosted writes of a field serialize on the admission row; a hosted write meets a push only on
     the row's fence, under OCC (fields/log.yaml, Fence).
   from: [Write, fields/log.Fence, principles.Convex]
+
+Unnamed:
+  rule: >-
+    A device's record whose replay writes a held field the record does not name (its device held no
+    row of it, so its run wrote none) writes it as a run no device made does (Write): no op of the
+    device's stands for it, so no head lands it, and Convex's run of the same handler writes it.
+    Its render is stored before the replay's seats are stored back (mutations/nested.yaml, Seated),
+    so a nested call's write of it is kept.
+  from: [Write, principles.Convex, principles.NoLoss]
+  checked: [nested]

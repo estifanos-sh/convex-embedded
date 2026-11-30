@@ -16,7 +16,7 @@ import { EmbeddedDefinitionError, errorMessage, hostedError } from "../lib/error
 import { hashValue } from "../lib/hash";
 import { type HostedIds, validateJson } from "../client/validate";
 import { fieldValue } from "../schema/field";
-import type { Capture } from "./capture";
+import type { Capture, Render } from "./capture";
 import type { Installation } from "./installation";
 import type { MutationCtx } from "./replicated";
 import { Run } from "./run";
@@ -26,7 +26,7 @@ import type { Wake } from "./folds";
 import { entryOf, Settles, valueOf } from "./settles";
 import { HeldKind } from "./held";
 import { Transport } from "./transport";
-import { Writes } from "./writes";
+import { type Entry, Writes } from "./writes";
 import type { Write } from "../../../../docs/spec/fields/hosted.yaml";
 import type { Written } from "../../../../docs/spec/fields/log.yaml";
 import type { Added } from "../../../../docs/spec/sync/keys.yaml";
@@ -133,35 +133,7 @@ export class Mutation {
       const logged = writes.filter(
         ({ inserted, kind }) => !inserted && HeldKind.decode(kind) === undefined,
       );
-      const renders: { table: string; rowId: string; field: string; value: unknown }[] = [];
-      const wakes = new Map<string, Wake>();
-      for (const { table, rowId, field, ref, value, inserted, kind: declared } of writes) {
-        const kind = HeldKind.decode(declared);
-        if (inserted || kind === undefined) continue;
-        const row = await run.capture.base(table, rowId);
-        const entry = entryOf(row, field);
-        const written = value ?? Schema.empty(kind) ?? null;
-        const seen = run.capture.views?.seen(ref);
-        const hosted = await ctx.runMutation(component.chunks.hosted, {
-          field: ref,
-          table,
-          rowId,
-          name: field,
-          kind,
-          value: valueOf(row, field, kind),
-          ...(entry === undefined ? {} : { entry }),
-          written,
-          ...(seen === undefined ? {} : { seen }),
-        });
-        if (hosted === null) renders.push({ table, rowId, field, value: written });
-        else if (hosted !== "unchanged") {
-          const key = `${table}\u0000${rowId}`;
-          const wake = wakes.get(key) ?? { table, rowId, fields: [] };
-          wake.fields.push({ field: ref, name: field });
-          wakes.set(key, wake);
-        }
-      }
-      for (const wake of wakes.values()) await new Settles(ctx.scheduler).row(wake);
+      const renders = await this.hold(ctx, run.capture, writes);
       const appended =
         logged.length === 0 && bump.length === 0
           ? { logged: [], named: [], woken: [] }
@@ -194,6 +166,45 @@ export class Mutation {
       // A run past a Convex limit is refused typed, naming the limit, as a device's is.
       throw (await new Meter(ctx).refuse(error)) ?? error;
     }
+  }
+
+  /**
+   * {@link Write}: each held field of `writes` the run did not insert, written whole at head under
+   * the hosted writer in the run's transaction: the value to render now where the field's chunks
+   * answer it, its row's settle woken where they log it.
+   */
+  async hold(ctx: Ctx, capture: Capture, writes: readonly Entry[]): Promise<Render[]> {
+    const { component } = this.installation;
+    const renders: Render[] = [];
+    const wakes = new Map<string, Wake>();
+    for (const { table, rowId, field, ref, value, inserted, kind: declared } of writes) {
+      const kind = HeldKind.decode(declared);
+      if (inserted || kind === undefined) continue;
+      const row = await capture.base(table, rowId);
+      const entry = entryOf(row, field);
+      const written = value ?? Schema.empty(kind) ?? null;
+      const seen = capture.views?.seen(ref);
+      const hosted = await ctx.runMutation(component.chunks.hosted, {
+        field: ref,
+        table,
+        rowId,
+        name: field,
+        kind,
+        value: valueOf(row, field, kind),
+        ...(entry === undefined ? {} : { entry }),
+        written,
+        ...(seen === undefined ? {} : { seen }),
+      });
+      if (hosted === null) renders.push({ table, rowId, field, value: written });
+      else if (hosted !== "unchanged") {
+        const key = `${table}\u0000${rowId}`;
+        const wake = wakes.get(key) ?? { table, rowId, fields: [] };
+        wake.fields.push({ field: ref, name: field });
+        wakes.set(key, wake);
+      }
+    }
+    for (const wake of wakes.values()) await new Settles(ctx.scheduler).row(wake);
+    return renders;
   }
 
   refusal(value: unknown, ids: HostedIds): string | undefined {

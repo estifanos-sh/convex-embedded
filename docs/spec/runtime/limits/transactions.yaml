@@ -148,9 +148,10 @@ Replay:
     which it files the replica beside, and a field's capability check reads the secret once. A replay runs on what its push left less a refusal's settling cost: a
     first record crossing a limit settles refused, archived `rejected`, never retried; a later one
     ends the call at a record boundary. The settling cost is counted, not bounded: the rows the
-    refusal's settle reads and, for the rows the record's fields name, one stale read of them and
-    each row again as large as a document may be, within the warning line (Line) for a later
-    record. The writes a push makes once are predicted only where the device's state leaves them
+    refusal's settle reads and, for the rows the record's fields name, one stale read of them,
+    which reads none of them in its transaction (fields/log.yaml, Collected), so a record's fields
+    of many rows cost it what plain Convex's run of it reads, within the warning line (Line) for a
+    later record. The writes a push makes once are predicted only where the device's state leaves them
     possible: the stamp's while its pushes name no epoch, a new replica's ancestry, and the reads of
     its root's last ancestry row by its bind and both settles, while no record of its replica was
     answered. The device's prediction (Predicted) holds the same terms: the

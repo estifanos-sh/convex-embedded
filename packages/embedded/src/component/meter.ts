@@ -107,17 +107,11 @@ export class Meter {
 
   /**
    * {@link Replay}: what settling a refused record reads besides {@link SETTLE} for the rows its
-   * fields name, whether each stands ({@link Collected}): one stale read of them all, and each of
-   * the `rows` the record did not insert read again where it is behind, as large as a document may
-   * be; a row the record inserted is gone with its refused run and reads nothing.
+   * fields name, whether each stands ({@link Collected}): one stale read of them all, which reads
+   * no row in its transaction.
    */
-  static gone(this: void, named: boolean, rows: number): Partial<Usage> {
-    if (!named) return {};
-    return {
-      databaseQueries: LIMITS.staleIndexRanges + rows,
-      documentsRead: rows,
-      bytesRead: rows * LIMITS.documentBytes,
-    };
+  static gone(this: void, named: boolean): Partial<Usage> {
+    return named ? { databaseQueries: LIMITS.staleIndexRanges } : {};
   }
 
   /**

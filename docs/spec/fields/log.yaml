@@ -1454,9 +1454,11 @@ Collected:
     refused write to it, or the next settle of one of its fields, finds the row gone and starts the
     pass, and until one of those comes its documents stay. A refused write looks on its push's
     stale snapshot, which no limit of the push counts, so a refusal after a run that spent the push's
-    reads still settles, and a row absent there again in its transaction, as a settle does
-    (Snapshot), so no pass starts on a row inserted past that snapshot; it passes over a row a
-    record before it in the push wrote, which stands or whose delete started the pass.
+    reads still settles, reading none of its rows in its transaction: a row absent there is gone
+    only where that snapshot is its transaction's own (Snapshot), and on an older one stands until
+    the next settle of one of its fields, so no pass starts on a row inserted past that snapshot; it
+    passes over a row a record before it in the push wrote, which stands or whose delete started the
+    pass.
   from: [Settled, principles.Cost]
 
 Dead:

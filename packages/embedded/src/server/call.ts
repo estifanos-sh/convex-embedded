@@ -926,10 +926,7 @@ export class Call {
 
   /** What settling `pushed` refused reads of the rows its fields name ({@link Meter.gone}). */
   static #stands(this: void, pushed: Entry): Partial<Usage> {
-    const rows = new Set(pushed.fields.map(({ table, rowId }) => `${table}\u0000${rowId}`));
-    for (const { table, localId } of pushed.inserts)
-      if (localId !== undefined) rows.delete(`${table}\u0000${localId}`);
-    return Meter.gone(pushed.fields.length > 0, rows.size);
+    return Meter.gone(pushed.fields.length > 0);
   }
 
   #rows(pushed: Entry): Partial<Usage> {

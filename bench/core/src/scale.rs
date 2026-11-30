@@ -29,6 +29,8 @@
 //!   (`carry.rs`, the `device` feature).
 //! - `owned <pack> [dir]`: hosted watches first opened over the device's own write, before the
 //!   deployment's copy lands (`owned.rs`).
+//! - `fielded`: what the meter predicts a record's replay reads over the rows its fields name
+//!   (`fielded.rs`).
 //! - `sign <pack> [dir]`: the core's install of a signed pack, its refusals of a changed, unsigned
 //!   or foreign one, and what verifying costs (`sign.rs`, the `device` feature).
 
@@ -42,6 +44,7 @@ mod dormant;
 pub(crate) mod edited;
 mod entered;
 mod failover;
+mod fielded;
 mod found;
 mod fresh;
 mod host;
@@ -97,11 +100,12 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("cleared") => cleared::run(&args[1..]),
         Some("masked") => masked::run(&args[1..]),
         Some("entered") => entered::run(&args[1..]),
+        Some("fielded") => fielded::run(),
         Some("tick") => tick::run(),
         Some("host") => host::run(),
         _ => {
             eprintln!(
-                "usage: bench-core scale sealer | device | deleted | dormant | revised | rolled | auth | failover | carry | schedule | sign | fresh | typing | taken | slid | members | owned | found | watched | stand | cleared | masked | entered | tick | host"
+                "usage: bench-core scale sealer | device | deleted | dormant | revised | rolled | auth | failover | carry | schedule | sign | fresh | typing | taken | slid | members | owned | found | watched | stand | cleared | masked | entered | fielded | tick | host"
             );
             ExitCode::FAILURE
         }

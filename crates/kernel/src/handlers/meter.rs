@@ -394,8 +394,6 @@ struct Replay {
     bound: Pages,
     /// The ids a lineage lookup read the range of.
     looked: FxHashSet<String>,
-    /// The rows the record's run inserted, by table.
-    made: FxHashMap<String, FxHashSet<String>>,
     /// How many fields `fields` holds.
     placed: usize,
     /// The rows the run wrote a collaborative field of since its last seat.
@@ -667,7 +665,6 @@ impl Meter {
         if table.starts_with('_') {
             return Ok(());
         }
-        slot(&mut replay.made, table)?.insert(id.to_owned());
         let frame = Self::frame(replay)?;
         slot(&mut frame.held, table)?.insert(id.to_owned());
         slot(&mut frame.wrote, table)?.insert(id.to_owned());
@@ -741,9 +738,9 @@ impl Meter {
 
     /// The collaborative fields of `merged` set in a row `size` bytes long: the binding's lookup of the row, its record and queue rows, its `B` and
     /// its view once a record, what the push holds back to fold it, each by the lists and trees its
-    /// kind declares, what settling the record refused reads of the row (a stale read once a record
-    /// and, of a row the run did not insert, the row again, as `Meter.gone` holds it back), and the
-    /// row's next seat.
+    /// kind declares, what settling the record refused reads of the row (a stale read once a record,
+    /// as `Meter.gone` holds it back, which reads no row in its transaction), and the row's next
+    /// seat.
     pub(crate) fn merged(
         &mut self,
         table: &str,
@@ -766,9 +763,6 @@ impl Meter {
                 continue;
             }
             seen.insert(Arc::clone(field));
-            let row = usize::from(
-                seen.len() == 1 && !replay.made.get(table).is_some_and(|made| made.contains(id)),
-            );
             replay.placed += 1;
             let fields = replay.placed;
             let born = Limits::BORN_INDEX_RANGES + containers * Limits::BORN_CONTAINER_INDEX_RANGES;
@@ -776,20 +770,14 @@ impl Meter {
             // against, one component row.
             let first = usize::from(fields == 1);
             self.predict(&[
-                (
-                    Metric::DocumentsRead,
-                    Limits::FIELD_DOCUMENTS_READ + row + first,
-                ),
+                (Metric::DocumentsRead, Limits::FIELD_DOCUMENTS_READ + first),
                 (
                     Metric::BytesRead,
-                    Limits::FIELD_BYTES_READ
-                        + row * Limits::DOCUMENT_BYTES
-                        + first * Limits::COMPONENT_ROW_BYTES,
+                    Limits::FIELD_BYTES_READ + first * Limits::COMPONENT_ROW_BYTES,
                 ),
                 (
                     Metric::DatabaseQueries,
                     first * (Limits::FOLD_INDEX_RANGES + Limits::STALE_INDEX_RANGES + 1)
-                        + row
                         + born
                         + Limits::VIEW_INDEX_RANGES
                         + containers * Limits::VIEW_CONTAINER_INDEX_RANGES,
@@ -1120,6 +1108,34 @@ impl Meter {
                 reserved(Metric::BytesRead),
             ],
         })
+    }
+
+    /// What a fresh replay is predicted to spend once its record wrote one collaborative field of
+    /// each of `rows` rows it did not insert, each `size` bytes long, for the scale gates.
+    #[cfg(feature = "counters")]
+    pub(crate) fn fielded(rows: usize, size: usize) -> Result<[u64; 4], StorageError> {
+        let mut replay = Self::new(true);
+        replay.replays(
+            &Value::Null,
+            Held {
+                epoch: true,
+                answered: true,
+            },
+        )?;
+        let merged = [RunMerged {
+            field: Arc::from("body"),
+            containers: 0,
+        }];
+        for at in 0..rows {
+            replay.merged("notes", &format!("notes:{at}"), size, &merged, false)?;
+        }
+        let spent = |metric: Metric| replay.predicted[metric.at()];
+        Ok([
+            spent(Metric::DatabaseQueries),
+            spent(Metric::DocumentsRead),
+            spent(Metric::BytesRead),
+            spent(Metric::DocumentsWritten),
+        ])
     }
 
     /// Whether the run is held to its record's replay besides.

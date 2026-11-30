@@ -39,11 +39,13 @@ import type { ModuleOptions } from "./module";
 import { Transport } from "./transport";
 import type {
   Adopted,
+  Collected,
   Control,
   Exit,
   Seeded,
   Settled,
   Shown,
+  Snapshot,
   Unmoved,
   Wedged,
 } from "../../../../docs/spec/fields/log.yaml";
@@ -132,7 +134,9 @@ export class Settle {
     }),
   });
 
-  /** {@link Stale}, {@link Snapshot}: of each of `rows`, whether it stands. */
+  /** {@link Stale}, {@link Snapshot}, {@link Collected}: of each of `rows`, whether it stands,
+   * read on the stale snapshot alone: a row that snapshot lacks is gone only where it is the
+   * transaction's own. */
   static async stand(
     ctx: Ctx,
     rows: readonly { table: string; rowId: string }[],
@@ -144,13 +148,7 @@ export class Settle {
       { useStaleSnapshot: true },
     );
     const current = at === ctx.meta.getSnapshotTs();
-    return await Promise.all(
-      rows.map(async ({ table, rowId }, at) => {
-        if (current && read[at] !== null && read[at] !== undefined) return true;
-        const id = ctx.db.normalizeId(table, rowId);
-        return id !== null && (await ctx.db.get(table, id)) !== null;
-      }),
-    );
+    return rows.map((_, at) => !current || (read[at] !== null && read[at] !== undefined));
   }
 
   /** {@link Exit}, {@link Unmoved} */
