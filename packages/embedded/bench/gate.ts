@@ -1,4 +1,5 @@
-import { createConnection, createServer, type Server, type Socket } from "node:net";
+import { createServer, type Server, type Socket } from "node:net";
+import { Upstream } from "./upstream";
 
 /**
  * How the hop treats a dial while it is down: `refuse` resets the connection as it is accepted,
@@ -29,10 +30,14 @@ export class Gate {
   /** The dials the hop failed or held. */
   failures = 0;
 
+  private readonly upstream: Upstream;
+
   constructor(
-    private readonly target: URL,
+    target: URL,
     private readonly fault: Fault,
-  ) {}
+  ) {
+    this.upstream = new Upstream(target);
+  }
 
   /** Listens on `port`, or on a free one; answers the hop's URL. */
   async open(port = 0): Promise<string> {
@@ -126,7 +131,7 @@ export class Gate {
   }
 
   private carry(inbound: Socket, sent: readonly Buffer[]): void {
-    const outbound = createConnection(Number(this.target.port), this.target.hostname);
+    const outbound = this.upstream.dial();
     outbound.on("error", () => undefined);
     for (const socket of [inbound, outbound]) {
       this.live.add(socket);
@@ -136,8 +141,8 @@ export class Gate {
     inbound.on("close", () => this.through.delete(inbound));
     this.answering.set(outbound, inbound);
     outbound.on("close", () => this.answering.delete(outbound));
-    for (const chunk of sent) outbound.write(chunk);
-    inbound.pipe(outbound);
+    for (const chunk of sent) outbound.write(this.upstream.named(chunk));
+    inbound.on("data", (chunk: Buffer) => outbound.write(this.upstream.named(chunk)));
     if (!this.paused) outbound.pipe(inbound);
     inbound.on("close", () => outbound.destroy());
     outbound.on("close", () => inbound.destroy());

@@ -1,6 +1,5 @@
 import { mkdirSync, writeFileSync } from "node:fs";
-import { createConnection, createServer, type Server, type Socket } from "node:net";
-import { connect as connectTls } from "node:tls";
+import { createServer, type Server, type Socket } from "node:net";
 import { dirname, join } from "node:path";
 
 import { ConvexHttpClient } from "convex/browser";
@@ -8,6 +7,7 @@ import { makeFunctionReference } from "convex/server";
 
 import type { Setting } from "./search";
 import { BrowserReplica } from "./tabs/replica";
+import { Upstream } from "./upstream";
 import { Verdict, type Row } from "./verdict";
 import type { Handoff } from "../../../docs/spec/runtime/tabs.yaml";
 import type { Unpushed } from "../../../docs/spec/sync/auth/partitions.yaml";
@@ -90,16 +90,19 @@ export class Hop {
   /** Resolved by the next bytes the device sends the deployment through the hop. */
   private sending: (() => void)[] = [];
   private server: Server | undefined;
+  private readonly upstream: Upstream;
 
   /**
    * `lag` delays what the deployment sends by that many milliseconds, in order, and `up` what the
    * device sends.
    */
   constructor(
-    private readonly target: URL,
+    target: URL,
     private readonly lag = 0,
     private readonly up = 0,
-  ) {}
+  ) {
+    this.upstream = new Upstream(target);
+  }
 
   async open(): Promise<string> {
     const server = createServer((inbound) => {
@@ -107,14 +110,14 @@ export class Hop {
         inbound.destroy();
         return;
       }
-      const outbound = this.dial();
+      const outbound = this.upstream.dial();
       for (const socket of [inbound, outbound]) {
         this.live.add(socket);
         socket.on("close", () => this.live.delete(socket));
         socket.on("error", () => undefined);
       }
       inbound.on("data", (chunk: Buffer) => {
-        const sent = this.named(chunk);
+        const sent = this.upstream.named(chunk);
         if (this.up === 0) outbound.write(sent);
         else setTimeout(() => outbound.write(sent), this.up);
       });
@@ -137,21 +140,6 @@ export class Hop {
     const address = server.address();
     if (typeof address !== "object" || address === null) throw new Error("the hop has no port");
     return `http://127.0.0.1:${address.port}`;
-  }
-
-  private dial(): Socket {
-    const { protocol, hostname, port } = this.target;
-    return protocol === "https:"
-      ? connectTls({ host: hostname, port: Number(port === "" ? 443 : port), servername: hostname })
-      : createConnection(Number(port), hostname);
-  }
-
-  /** A request's head naming this hop becomes one naming the deployment. */
-  private named(chunk: Buffer): Buffer {
-    if (this.target.protocol !== "https:") return chunk;
-    const head = chunk.toString("latin1");
-    if (!/^(GET|POST|OPTIONS|PUT|HEAD) /.test(head)) return chunk;
-    return Buffer.from(head.replace(/^Host: .*$/im, `Host: ${this.target.host}`), "latin1");
   }
 
   /** Resolves once the device next sends the deployment bytes. */
