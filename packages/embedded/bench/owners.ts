@@ -31,14 +31,19 @@ class Owned {
     const created = number(held?._creationTime);
     if (id === undefined || created === undefined) return undefined;
     const item = record(head(record(held?.nested)?.staffed));
-    const root = record(head(record(held?.page)?.owned));
+    const owned = record(held?.page)?.owned;
+    const root = record(head(owned));
+    const rootId = text(root?._id);
+    const child = Array.isArray(owned)
+      ? owned.map(record).find((node) => rootId !== undefined && text(node?.parent) === rootId)
+      : undefined;
     return {
       id,
       created,
       owner: text(item?.owner),
       editor: text(head(item?.editors)),
       root: text(root?.owner),
-      child: text(record(head(root?.children))?.owner),
+      child: text(child?.owner),
     };
   }
 }
@@ -66,7 +71,7 @@ class Lineages {
  * ({@link Deferred}, so a settle folds each log naming the notes by the ids the device minted): a
  * list item naming the first as `owner` and the second in its `editors` set, which the component
  * places owner first and the deployment's objects hold editors first, and a tree naming the first
- * at its root and the second at the root's child. Once the device is idle and every settle the
+ * at its root and the second at the root's child (a flat item whose `parent` is the root's `_id`). Once the device is idle and every settle the
  * pushes scheduled ran, the deployment's row must name each note by its own hosted id at each
  * position, and each field's log must place both notes by the ids the device minted
  * ({@link Unhosted}), the tree's child as its root. It writes `PREFIX.backend.SCALE.owners.json`
