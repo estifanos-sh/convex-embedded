@@ -4,6 +4,9 @@ use super::doc::RowChange;
 #[derive(Debug, Clone, PartialEq)]
 pub struct QueuedPush {
     pub push: super::push::Push,
+    /// docs/spec/fields/log.yaml, Reads: the rows its run read, none for a push queued by a store
+    /// that kept no read set.
+    pub reads: Vec<(String, String)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,6 +37,9 @@ pub struct CommitPush {
     /// The record's frame while a session is open, which the queuing commit completes with the
     /// record's counter and rows (docs/spec/sync/peers.yaml, Effects).
     pub(crate) framed: Option<Box<Framed>>,
+    /// docs/spec/fields/log.yaml, Reads: the rows of tables holding held fields its run read and
+    /// did not insert, by table and the row's id in the store.
+    pub(crate) reads: Vec<(String, String)>,
 }
 
 /// A record's frame, and what each row its images write held before the run of the fields it

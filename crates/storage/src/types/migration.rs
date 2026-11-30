@@ -26,16 +26,20 @@ pub(crate) enum OriginKind {
     /// The worker whose page made a queued push, when its call crossed to the leader from a
     /// follower's (docs/spec/sync/hosted.yaml, Logs).
     PushAuthor = 18,
+    /// The rows of tables holding held fields a queued push's run read, which its record is
+    /// handed by need (docs/spec/fields/log.yaml, Reads).
+    PushReads = 19,
 }
 
 impl OriginKind {
-    pub(crate) const ALL: [Self; 6] = [
+    pub(crate) const ALL: [Self; 7] = [
         Self::PushEnvelope,
         Self::CandidatePolicy,
         Self::RemoteProjection,
         Self::QueuedBase,
         Self::QueuedRuntimes,
         Self::PushAuthor,
+        Self::PushReads,
     ];
 
     pub(crate) fn decode(value: i64) -> Result<Self, StorageError> {
@@ -46,6 +50,7 @@ impl OriginKind {
             15 => Ok(Self::QueuedBase),
             17 => Ok(Self::QueuedRuntimes),
             18 => Ok(Self::PushAuthor),
+            19 => Ok(Self::PushReads),
             _ => Err(StorageError::IncompatibleStore(format!(
                 "unknown originated record kind {value}"
             ))),
@@ -212,6 +217,7 @@ fn origin_structural_encoding(kind: OriginKind) -> &'static str {
         OriginKind::QueuedBase => "queued-base-record",
         OriginKind::QueuedRuntimes => "queued-runtimes-record",
         OriginKind::PushAuthor => "push-author-record",
+        OriginKind::PushReads => "push-reads-record",
     }
 }
 

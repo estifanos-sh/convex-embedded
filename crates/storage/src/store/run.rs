@@ -724,6 +724,7 @@ impl Run {
             handed: push.handed,
             declared: push.declared.clone(),
             framed: None,
+            reads: Vec::new(),
         })
     }
 }
@@ -735,6 +736,36 @@ impl EmbeddedStore {
 }
 
 impl Txn<'_> {
+    /// docs/spec/fields/log.yaml, Reads: of the rows a run's handler `read`, those of tables
+    /// holding a held field, but each row the run inserted, which no record before it names.
+    fn run_reads(
+        &self,
+        read: &BTreeMap<String, std::collections::BTreeSet<Arc<str>>>,
+        inserts: &[crate::push::Insert],
+    ) -> Vec<(String, String)> {
+        let inserted: FxHashSet<(&str, &str)> = inserts
+            .iter()
+            .map(|insert| (insert.table.as_str(), insert.local_id.as_str()))
+            .collect();
+        let mut out = Vec::new();
+        for (table, ids) in read {
+            let Ok(runtime) = self.store().runtime(table) else {
+                continue;
+            };
+            if runtime.def.placement != TablePlacement::Replicated
+                || !runtime.kinds.iter().any(super::held::holds)
+            {
+                continue;
+            }
+            out.extend(
+                ids.iter()
+                    .filter(|id| !inserted.contains(&(table.as_str(), &***id)))
+                    .map(|id| (table.clone(), id.to_string())),
+            );
+        }
+        out
+    }
+
     pub(super) fn run_start(&self, start: RunStart) -> Result<RunStarted, StorageError> {
         if self.store().run.lock().is_some() {
             return Err(open_run());
@@ -1294,6 +1325,9 @@ impl Txn<'_> {
         } = self.run_batch(&mut run, changes)?;
         batch.id_mappings = std::mem::take(&mut run.mappings);
         let mut push = run.envelope(&mut effects, inserts, images, images_pending);
+        if let Some(push) = push.as_mut() {
+            push.reads = self.run_reads(&effects.read, &push.record.inserts);
+        }
         if let (Some(push), Some(mut framed)) = (push.as_mut(), framed) {
             framed.frame.needs = self.session_needs(framed.frame.author, &effects.read)?;
             push.framed = Some(Box::new(framed));

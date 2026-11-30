@@ -20,6 +20,7 @@ import type {
 } from "../../../../docs/spec/fields/lineage.yaml";
 import type { Behind, Spelled } from "../../../../docs/spec/storage/ids.md";
 import type { Addressed, Calls } from "../../../../docs/spec/mutations/replay.yaml";
+import type { Reads as Needed } from "../../../../docs/spec/fields/log.yaml";
 
 type Ctx =
   | Pick<GenericQueryCtx<GenericDataModel>, "db" | "meta" | "runQuery">
@@ -472,6 +473,18 @@ export class Lineages {
       const hosted =
         minted === undefined ? undefined : found.get(`${minted.table}\u0000${minted.lineage}`);
       return typeof hosted === "string" ? { ...field, rowId: hosted } : field;
+    });
+  }
+
+  /** {@link Needed}: `rows` by the ids this deployment names them by, each minted one by the row
+   * a lookup of the call found or its replay inserted, looking nothing up; a minted id none found
+   * goes, and its row is read only by a miss. */
+  found<Row extends { table: string; rowId: string }>(rows: readonly Row[]): Row[] {
+    return rows.flatMap((row) => {
+      const table = Minted.owner(row.rowId);
+      if (table === undefined) return [row];
+      const hosted = this.#minted.get(row.rowId) ?? this.#found.get(`${table}\u0000${row.rowId}`);
+      return typeof hosted === "string" ? [{ ...row, rowId: hosted }] : [];
     });
   }
 

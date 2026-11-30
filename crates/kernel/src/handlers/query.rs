@@ -681,11 +681,13 @@ impl Session<'_, '_> {
         Ok(())
     }
 
-    /// `rows` of `def` as its handler receives them, each stored one tracked as read.
+    /// `rows` of `def` as its handler receives them, each tracked as read: a query's each stored
+    /// one, a mutation's each one, the rows it staged included (docs/spec/fields/log.yaml, Reads).
     fn read_rows(&mut self, def: &TableDef, rows: storage::Objects) -> Result<Buffer, Fault> {
         #[cfg(feature = "counters")]
         let _phase = storage::Phase::enter("page rows");
-        for document in rows.iter().filter(|document| document.stored) {
+        let mutation = self.state.mutation;
+        for document in rows.iter().filter(|document| mutation || document.stored) {
             let id = document.id().map_err(|refusal| page_fault(&refusal))?;
             self.state.tracker.doc(&def.name, &id);
         }

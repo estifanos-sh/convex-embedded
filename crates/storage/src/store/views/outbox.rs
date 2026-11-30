@@ -230,6 +230,7 @@ impl Outbox<'_> {
                         handed: None,
                         declared: Vec::new(),
                         framed: None,
+                        reads: Vec::new(),
                     }),
                     changes: CommitChanges::Omit,
                     commit_ts: false,

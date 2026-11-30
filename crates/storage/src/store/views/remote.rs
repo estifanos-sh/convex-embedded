@@ -553,8 +553,9 @@ impl Txn<'_> {
         let Some(mutation_id) = self.push_after(previous)? else {
             return Ok(None);
         };
+        let reads = self.queued_reads(&mutation_id)?;
         self.queued_push(&mutation_id)?
-            .map(|push| crate::types::QueuedPush { push })
+            .map(|push| crate::types::QueuedPush { push, reads })
             .ok_or_else(missing_envelope)
             .map(Some)
     }
@@ -566,8 +567,9 @@ impl Txn<'_> {
         let Some(mutation_id) = self.push_after(previous)? else {
             return Ok(None);
         };
+        let reads = self.queued_reads(&mutation_id)?;
         self.queued_push_sent(&mutation_id)?
-            .map(|push| crate::types::QueuedPush { push })
+            .map(|push| crate::types::QueuedPush { push, reads })
             .ok_or_else(missing_envelope)
             .map(Some)
     }

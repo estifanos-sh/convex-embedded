@@ -182,7 +182,18 @@ Reads:
     snapshot as the call's records before it left it, named or not, the one value a record naming
     it is handed; any other held field reads as the row holds it (Prepared; fields/merge.yaml,
     Reads). Any other field its record does not name reads as the row holds it; plain fields read
-    the deployment's state.
+    the deployment's state. A record's device keeps, beside its record and outside the frozen
+    outbox (storage/outbox.md), the rows its run read of the tables holding held fields, past the
+    rows the run inserted, and sends them by hosted id where the device holds one (sync/push.yaml,
+    Sent); a record without them sends none. A record replayed alone is handed, of the fields
+    named before it, only those of its rows and of the rows its device read (Prepared). Its handler
+    reading any other row of a table holding a field named before it is a miss: the read answers
+    the row as it holds it, the handler runs on, and once it returns or throws its replay throws
+    every row it missed, deployment-made and typed as an unread fence is; the subtransaction rolls
+    back, its nested contexts stay spent, and the call replays the record handed those rows too.
+    Each miss names a row the record was not handed, so a record is replayed at most once more than
+    the rows it reads, and what it is handed grows with those rows, never with the call's records
+    (`lean/Embedded/Reads.lean`, `need_again`, `need_touched`).
   from: [Rendered, fields/merge.Rooted, fields/merge.Reads]
 
 Snapshot:
@@ -1383,10 +1394,10 @@ Prepared:
     table took them, one back at its row's value with none, and its replays read them through one
     table the run keeps, each record its own rows' entries and the named ones: a run hands at most
     one entry a field of its rows and one a field a record names, never one a field for each
-    record. A record replayed alone begins its own run and is handed its own rows' fields and the
-    fields named before it, never the other fields of every row the call writes: under the push's
-    64 nested contexts (runtime/limits/transactions.yaml), at most 63 records name fields before it
-    (`lean/Embedded/Reads.lean`). A handler that takes the field's value as an undeclared argument
+    record. A record replayed alone begins its own run and is handed by need (Reads): its own
+    rows' fields, and of the fields named before it only those of the rows its device's run read,
+    never one a field named before it on every row, nor the other fields of every row the call
+    writes (`lean/Embedded/Reads.lean`, `need_answers`, `need_served`). A handler that takes the field's value as an undeclared argument
     (`note: v.string()`, not `e.text()` or `e.list()`) writes that value whole: run at head, its
     write is not `render(S + ops)` once another write landed before it, so the record is answered
     `replaced` with the handler's write as its correction (fields/merge.yaml, Turn) and kept as a

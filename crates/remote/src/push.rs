@@ -91,11 +91,14 @@ pub struct PushEnvelope {
     /// docs/spec/sync/peers.yaml, Signed: the author's session chain through the record's frame,
     /// where the pushing end holds it, which the author's admission keeps.
     pub chain: Option<storage::Chain>,
+    /// docs/spec/fields/log.yaml, Reads: the rows of tables holding held fields its run read, by
+    /// table, each by its hosted id once the store maps it, which binding rewrites.
+    pub reads: Vec<(String, String)>,
 }
 
 impl PushEnvelope {
     pub fn decode(fields: &storage::Fields<'_>, queued: QueuedPush) -> RemoteResult<Self> {
-        let push = queued.push;
+        let QueuedPush { push, reads } = queued;
         let rows = push
             .fields
             .into_iter()
@@ -175,6 +178,7 @@ impl PushEnvelope {
                 .map(RevisionCheckpoint::decode)
                 .collect(),
             chain: None,
+            reads,
             mutation_id: push.mutation_id,
             logical_fingerprint,
             commit_seq: push.commit_seq,
@@ -237,6 +241,7 @@ impl PushEnvelope {
                 .collect(),
         );
         self.named(&mut entry, true);
+        listed(&mut entry, "q", self.read());
         listed(
             &mut entry,
             "r",
@@ -254,6 +259,22 @@ impl PushEnvelope {
             self.fields.iter().map(FieldRow::json).collect(),
         );
         Json::Object(entry)
+    }
+
+    /// docs/spec/fields/log.yaml, Reads: the rows its run read, one list a table, the table first
+    /// and then each row's id (docs/spec/sync/push.yaml, Sent).
+    fn read(&self) -> Vec<Json<'_>> {
+        let mut tables: Vec<Json<'_>> = Vec::new();
+        let mut at = 0;
+        while let Some((table, _)) = self.reads.get(at) {
+            let mut list = vec![Json::Text(table)];
+            while let Some((_, id)) = self.reads.get(at).filter(|(held, _)| held == table) {
+                list.push(Json::Text(id));
+                at += 1;
+            }
+            tables.push(Json::List(list));
+        }
+        tables
     }
 
     /// docs/spec/sync/peers.yaml, Signed: the author's session chain, where the record has one.

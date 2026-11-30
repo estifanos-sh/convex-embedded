@@ -165,7 +165,7 @@ const carry = async (): Promise<boolean> => {
     [10, 10, 1],
     [64, 1, 8],
   ] as const) {
-    const { run, alone, own, every, restarts } = await new Carry(
+    const { run, whole, alone, every, missed, restarts } = await new Carry(
       records,
       fields,
       rows,
@@ -173,7 +173,7 @@ const carry = async (): Promise<boolean> => {
     const against = (count: Count): string =>
       `${count.entries} entries ${count.bytes} B (${run.entries === 0 ? "-" : (count.entries / run.entries).toFixed(2)}x)`;
     process.stdout.write(
-      `carry: directions, ${records} record(s), ${fields} field(s) on ${rows} row(s), against one run's ${run.entries} entries ${run.bytes} B: alone ${against(alone)}; by need reading its own row ${against(own)}; by need reading every row before it ${against(every)}; runs beginning every second record ${against(restarts)} (reported, not gated)\n`,
+      `carry: directions, ${records} record(s), ${fields} field(s) on ${rows} row(s), against one run's ${run.entries} entries ${run.bytes} B: alone handed every field named before it ${against(whole)}; alone by need reading its own row ${against(alone)}; by need reading every row before it ${against(every)}; missing every row before it ${against(missed)} in ${missed.again} replay(s) again; runs beginning every second record ${against(restarts)} (reported, not gated)\n`,
     );
   }
   for (const started of [false, true])

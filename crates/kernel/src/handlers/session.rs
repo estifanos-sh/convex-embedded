@@ -753,7 +753,11 @@ impl<'a, 'e> Session<'a, 'e> {
         #[cfg(feature = "counters")]
         let _phase = storage::Phase::enter("get row_of");
         if self.state.mutation {
-            return self.written(def, id);
+            let read = self.written(def, id)?;
+            if read.is_some() {
+                self.state.tracker.doc(&def.name, id);
+            }
+            return Ok(read);
         }
         self.state.tracker.doc(&def.name, id);
         let stored = self

@@ -36,6 +36,7 @@ import { Chain } from "./chain";
 import { Heads, type Preparing } from "./heads";
 import type { Place } from "./folds";
 import { Lineages } from "./lineage";
+import { type Miss, Missed } from "./missed";
 import type { Installation } from "./installation";
 import { Marks } from "./marks";
 import { Plan } from "./plan";
@@ -44,7 +45,14 @@ import { assertReplicated } from "./query";
 import { Runs } from "./runs";
 import { Settle } from "./settle";
 import { Transport } from "./transport";
-import type { Born, Collected, Delta, Snapshot, Tail } from "../../../../docs/spec/fields/log.yaml";
+import type {
+  Born,
+  Collected,
+  Delta,
+  Reads as Needed,
+  Snapshot,
+  Tail,
+} from "../../../../docs/spec/fields/log.yaml";
 import type { Refused as Reclaimed } from "../../../../docs/spec/sync/reclaim.yaml";
 import type { Pushed } from "../../../../docs/spec/sync/reset.md";
 import type { Admitted, Held as HeldLaw, Run } from "../../../../docs/spec/mutations/replay.yaml";
@@ -111,7 +119,8 @@ export class Call {
   /** {@link Answered}: each row this call's records inserted, by hosted id, to the id its device minted. */
   readonly #minted = new Map<string, string>();
   readonly #carried = new Map<number, NonNullable<Ran["refused"]>>();
-  readonly #unnamed = new Set<string>();
+  /** {@link Needed}: each row a record's replays alone missed, by the record's place in the call. */
+  readonly #missed = new Map<number, Map<string, Miss>>();
   /** {@link Replay}: the held fields, and their rows, whose log and hold the call holds back. */
   readonly #logged = { fields: new Set<string>(), rows: new Set<string>() };
   #identity: string | undefined;
@@ -299,7 +308,7 @@ export class Call {
       Meter.plus(at === 0 ? Meter.SETTLE : Call.#LATER, this.#folds),
       Meter.plus(Meter.plus(rows, Call.#stands(pushed)), this.#admits),
     );
-    const { args, ...rest } = pushed;
+    const { args, reads: _reads, ...rest } = pushed;
     lineages.clear();
     const ids = [args, pushed.fields.map(({ rowId }) => rowId)];
     const inserting = pushed.inserts.flatMap(({ localId }) =>
@@ -323,7 +332,6 @@ export class Call {
     const authored = await lineages.bind(recordOf(args) ?? {});
     const fields = await lineages.bindFields(pushed.fields);
     const limits = await this.#meter.residual(reserve);
-    const refs = new Set([...Call.#refs(fields), ...this.#unnamed]);
     const failed = this.#carried.get(at);
     const plan = this.#plan;
     let shared = false;
@@ -342,7 +350,22 @@ export class Call {
         return await this.#shared(at, pushed, { fields, rows, authored, limits, began, room });
       shared = false;
       plan.prepared.delete(at);
-      const { record: holdingRecord, preparing, stood } = await this.#holding(pushed, true, fields);
+      const need = this.#needed(at, pushed);
+      const {
+        record: holdingRecord,
+        preparing,
+        stood,
+      } = await this.#holding(pushed, true, fields, new Set(need.keys()));
+      const withheld = this.#heads?.withheld(pushed.counter) ?? [];
+      const refs = new Set([
+        ...Call.#refs(fields),
+        ...this.#owned([
+          ...fields,
+          ...(pushed.held ?? []),
+          ...(holdingRecord.held ?? []),
+          ...need.values(),
+        ]),
+      ]);
       if (preparing?.kind === "refused") {
         const { error, held } = this.#rejected(holdingRecord);
         await this.#refuse(pushed, error, [], true, held);
@@ -386,6 +409,9 @@ export class Call {
                 ...(at === 0 ? {} : { room }),
                 ...(preparing === undefined ? {} : { heads: [...preparing.held] }),
                 ...(stood === undefined || stood.length === 0 ? {} : { stood }),
+                ...(withheld.length === 0
+                  ? {}
+                  : { need: { tables: withheld, rows: [...need.values()] } }),
                 ...(this.#admission === undefined ? {} : { admission: this.#admission }),
               },
             },
@@ -426,7 +452,7 @@ export class Call {
         else this.#heads?.drop(holdingRecord);
         break;
       }
-      const { args: given, ...other } = record;
+      const { args: given, reads: _reads, ...other } = record;
       const rows = next === at ? first.rows : this.#rows(record);
       const heads = preparing?.held;
       const entry: RunRequest["records"][number] = {
@@ -472,6 +498,11 @@ export class Call {
         const tail = this.#tails.get(field);
         return tail === undefined ? [] : [{ field, tail: tail.wire }];
       });
+    const woke = (): RunRequest["woken"] =>
+      [...new Set(held.flatMap(({ refs }) => [...refs]))].flatMap((field) => {
+        const job = this.#woken.get(field);
+        return job === undefined ? [] : [{ field, job }];
+      });
     const uses = new Map<string, number>();
     for (const { names } of held)
       for (const name of names) uses.set(name, (uses.get(name) ?? 0) + 1);
@@ -506,7 +537,7 @@ export class Call {
       ...(request.low === undefined ? {} : { low: request.low }),
       ...(request.from === undefined ? {} : { from: request.from }),
       written: wrote(),
-      woken: [...this.#woken].map(([field, job]) => ({ field, job })),
+      woken: woke(),
       named: [],
       numbers: lineages.numbers,
       unmetered: this.#unmetered,
@@ -545,6 +576,7 @@ export class Call {
     }
     run.records = records;
     run.written = wrote();
+    run.woken = woke();
     run.rows = named();
     run.named = lineages.given([records, run.rows]);
     run.tails = tailed();
@@ -620,6 +652,8 @@ export class Call {
   ): Promise<number | "cut"> {
     if (Heads.unread(error)) throw error;
     this.#heads?.unrun();
+    const missed = Missed.decode(error);
+    if (missed !== undefined) return this.#miss(at, missed);
     const failing = failed ?? Runs.failed(error);
     if (failing !== undefined && failed === undefined) {
       Transport.why("rerun", at, failing.at);
@@ -649,6 +683,42 @@ export class Call {
       await this.#gone(fields),
     );
     return 0;
+  }
+
+  /** {@link Needed}: a record replayed alone that read rows outside those it was handed is replayed
+   * again handed them too, its rolled-back replay's contexts spent. Each miss names a row the
+   * record was not handed, so its replays are at most one more than the rows it reads. */
+  #miss(at: number, missed: NonNullable<ReturnType<typeof Missed.decode>>): number {
+    this.#opened.count += missed.contexts;
+    const rows = this.#missed.get(at) ?? new Map<string, Miss>();
+    const before = rows.size;
+    for (const row of missed.rows) rows.set(`${row.table}\u0000${row.rowId}`, row);
+    if (rows.size === before)
+      throw hostedError("EMBEDDED_INVARIANT", "a record replayed alone missed a row it was handed");
+    this.#missed.set(at, rows);
+    Transport.why("missed", at, missed.rows.length);
+    return -1;
+  }
+
+  /** {@link Needed}: every held field of `rows`, whose tails and jobs the call's records before a
+   * record replayed alone left it is handed, named or not ({@link Tail}): its own rows' and its
+   * read rows', never every field the call's records wrote unnamed. */
+  #owned(rows: readonly { table: string; rowId: string }[]): Set<string> {
+    const out = new Set<string>();
+    for (const { table, rowId } of rows)
+      for (const field of this.installation.kinds.get(table)?.keys() ?? [])
+        out.add(Lineage.ref(table, rowId, field));
+    return out;
+  }
+
+  /** {@link Needed}: the rows a record replayed alone is handed besides its own, as the call names
+   * them: each its device's run read, and each its earlier replays missed. */
+  #needed(at: number, pushed: Entry): Map<string, Miss> {
+    const out = new Map<string, Miss>();
+    for (const { table, rowId } of this.#lineages.found(pushed.reads ?? []))
+      out.set(`${table}\u0000${rowId}`, { table, rowId });
+    for (const [key, row] of this.#missed.get(at) ?? []) out.set(key, row);
+    return out;
   }
 
   async #finish(): Promise<BatchAnswer> {
@@ -825,6 +895,7 @@ export class Call {
     pushed: Entry,
     whole: boolean,
     fields: readonly { table: string; rowId: string }[],
+    need?: ReadonlySet<string>,
   ): Promise<{ record: Entry; preparing?: Preparing; stood?: Stood[] }> {
     const heads = this.#heads;
     if (heads === undefined) return { record: pushed };
@@ -837,6 +908,7 @@ export class Call {
       whole,
       rows,
       before,
+      need,
     );
     if (pushed.held === undefined) return { record: pushed, stood };
     const record = { ...pushed, held };
@@ -875,10 +947,8 @@ export class Call {
     this.#admission = admission;
     const named = Call.#refs(await this.#lineages.bindFields(pushed.fields));
     for (const row of wrote) this.#written.set(`${row.table}\u0000${row.rowId}`, row);
-    for (const { field, tail } of read) {
+    for (const { field, tail } of read)
       this.#tails.set(field, (this.#tails.get(field) ?? new Handed()).merge(tail));
-      if (!named.has(field)) this.#unnamed.add(field);
-    }
     for (const { field, job } of moved) this.#woken.set(field, job);
     for (const { field, kind } of started) this.#born.set(field, kind);
     const holds = this.#holds(pushed);

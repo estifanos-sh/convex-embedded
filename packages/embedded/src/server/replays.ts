@@ -38,6 +38,7 @@ import {
 } from "./batch";
 import { Lineage } from "../component/sequenced/lineage";
 import { Stands } from "./stands";
+import { Missed } from "./missed";
 import { Bases } from "./bases";
 import { type Capture, memberKey, type Render } from "./capture";
 import type { Installation } from "./installation";
@@ -59,6 +60,7 @@ import type {
   Fence,
   Lowered,
   Prepared as Carried,
+  Reads as Needed,
   Rendered,
   Snapshot,
 } from "../../../../docs/spec/fields/log.yaml";
@@ -331,11 +333,22 @@ export class Replays {
         ),
       ),
     );
+    if (replay.need !== undefined)
+      run.capture.need(
+        new Set(replay.need.tables),
+        new Set(replay.need.rows.map(({ table, rowId }) => memberKey(table, rowId))),
+      );
     const handed = this.handed(authored, replay.heads, pushed.fields);
     if (handed !== authored) validateJson(handed, this.mutation.args, "args", run.capture);
     await Tagged.run(pushed.randomSeed, async () => {
       const began = marks?.now() ?? 0;
-      await run.handle(this.mutation.handler, handed);
+      try {
+        await run.handle(this.mutation.handler, handed);
+      } catch (error) {
+        Replays.#unmissed(run.capture, opened);
+        throw error;
+      }
+      Replays.#unmissed(run.capture, opened);
       marks?.add("handler", began);
       const settling = marks?.now() ?? 0;
       await run.settle();
@@ -508,6 +521,13 @@ export class Replays {
       if (writes.length > 0) await ctx.runMutation(component.fields.rendered, { writes });
     }
     return Replays.logged({ deferred, ...(await left()) }, logged, digests);
+  }
+
+  /** {@link Needed}: a handler that read a row outside those it was handed ends its replay, with
+   * every such row, whatever it did with the reads, for they read as the row holds it. */
+  static #unmissed(this: void, capture: Capture, opened: Opened): void {
+    const rows = capture.missed;
+    if (rows.length > 0) throw Missed.encode(rows, opened.count);
   }
 
   /** {@link Delta}: one `fields.push` of `records`, handed each field's tail once. */

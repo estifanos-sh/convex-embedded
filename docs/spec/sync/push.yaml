@@ -77,7 +77,8 @@ Sent:
     for it, which names its table, its ordinal its place, its schedules and uploads are counts, and
     its logical fingerprint is the fingerprint's first eight bytes, which its claim names
     (mutations/admission.yaml, Claim), sent in one byte string before the digest of each row it
-    wrote (Answered).
+    wrote (Answered). The rows its run read of tables holding held fields go as one list a table,
+    the table's name and then each row's id (`q`; fields/log.yaml, Reads).
   from: [Envelope, principles.Cost]
 
 Answered:

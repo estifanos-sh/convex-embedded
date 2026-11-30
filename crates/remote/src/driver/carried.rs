@@ -197,6 +197,7 @@ impl Carries {
                     &store.fields(),
                     QueuedPush {
                         push: record.push.clone(),
+                        reads: Vec::new(),
                     },
                 )?;
                 let bound = bind(store, &mut envelope)?;

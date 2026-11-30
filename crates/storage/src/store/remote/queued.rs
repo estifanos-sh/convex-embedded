@@ -50,6 +50,7 @@ impl Txn<'_> {
             mut record,
             now_ms,
             author,
+            reads,
             ..
         } = push;
         if record.mutation_id != mutation_id {
@@ -96,6 +97,12 @@ impl Txn<'_> {
             self.origin_record_put(
                 mutation_id.as_bytes(),
                 &crate::types::Origin::PushAuthor(author),
+            )?;
+        }
+        if !reads.is_empty() {
+            self.origin_record_put(
+                mutation_id.as_bytes(),
+                &crate::types::Origin::PushReads(reads),
             )?;
         }
         self.origin_put(
@@ -294,6 +301,29 @@ impl Txn<'_> {
         let identity = self.identity_key.read();
         self.queued_named(self.driver.generation(), &identity, &mut push)?;
         Ok(Some(push))
+    }
+
+    /// docs/spec/fields/log.yaml, Reads: the rows the run of the push `mutation_id` queued read.
+    pub(in super::super) fn queued_reads(
+        &self,
+        mutation_id: &str,
+    ) -> Result<Vec<(String, String)>, StorageError> {
+        let identity = self.identity_key.read();
+        let record = self.driver.keys(&mut |keys| {
+            keys.origin_read(
+                keys.generation,
+                &identity,
+                OriginKind::PushReads as i64,
+                mutation_id.as_bytes(),
+            )
+        })?;
+        match record
+            .map(|record| crate::types::Origin::decode(record.kind, &record.payload))
+            .transpose()?
+        {
+            Some(crate::types::Origin::PushReads(rows)) => Ok(rows),
+            _ => Ok(Vec::new()),
+        }
     }
 
     /// The push `mutation_id` queued, as the store holds it: each image what its write changed

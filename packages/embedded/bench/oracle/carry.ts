@@ -12,7 +12,7 @@
  * counts one record naming every field of one row, unstarted and started, in the store's index
  * ranges and point reads, its check, log and hold among them; `directions` what each hand-off
  * weighed for a record replayed alone hands against one run (`lean/Embedded/Reads.lean`,
- * `needed`, `startsTotal`).
+ * `needed`, `startsTotal`): the product's, handed by need (docs/spec/fields/log.yaml, Reads).
  */
 import type { Value } from "convex/values";
 
@@ -45,6 +45,8 @@ export interface Count {
   /** The most entries one record was handed. */
   readonly most: number;
   readonly calls: number;
+  /** The replays of records replayed again after a miss. */
+  readonly again: number;
 }
 
 export interface Carried {
@@ -65,18 +67,21 @@ interface Spent {
 }
 
 /** What a call's records are handed under each hand-off counted against the floor of one run
- * (`run`): each alone as today (`alone`); alone and handed by need, the handler reading only its
- * own row (`own`, also what handing only the rows a record writes hands) or every row a record
- * before it named (`every`); every record in runs that begin again every second record
+ * (`run`): each alone, handed by need, as before by need every field named before it on any row
+ * (`whole`); its device's run reading only its own row (`alone`, also what handing only the rows a
+ * record writes hands), or every row a record before it named (`every`); its device's run reading
+ * none of them where its deployment's reads every one, each record missing them once and replayed
+ * again handed them (`missed`); every record in runs that begin again every second record
  * (`restarts`). */
 export interface Directions {
   readonly records: number;
   readonly fields: number;
   readonly rows: number;
   readonly run: Count;
+  readonly whole: Count;
   readonly alone: Count;
-  readonly own: Count;
   readonly every: Count;
+  readonly missed: Count;
   readonly restarts: Count;
 }
 
@@ -210,16 +215,27 @@ export class Carry {
     );
   }
 
-  /** The call's records in one run, or each alone: what each is handed, and the call's calls. */
+  /** The call's records in one run, or each alone handed by need, its device's run reading only
+   * its own row: what each is handed, and the call's calls. */
   async #pass(alone: boolean): Promise<Count> {
-    return await this.#count((at) => alone || at === 0);
+    return await this.#count((at) => alone || at === 0, alone ? () => new Set() : undefined);
   }
 
-  /** What the call's records are handed where a run begins at each record `begins` names, of the
-   * entries each is handed those `keeps` keeps. */
+  /** The rows of the call's records before `at` and its own, by `table\u0000rowId`. */
+  static #before(this: void, at: number, rows: number): Set<string> {
+    return new Set(
+      Array.from({ length: at + 1 }, (_, k) => `${TABLE}\u0000${Carry.#row(k % rows)}`),
+    );
+  }
+
+  /** What the call's records are handed where a run begins at each record `begins` names, a record
+   * replayed alone handed by `need` the rows its device's run read; one whose deployment's run
+   * reads the rows `reads` names besides misses those outside them and is replayed again handed
+   * them. */
   async #count(
     begins: (at: number) => boolean,
-    keeps: (at: number, rowId: string) => boolean = () => true,
+    need?: (at: number) => ReadonlySet<string>,
+    reads?: (at: number) => ReadonlySet<string>,
   ): Promise<Count> {
     const { store, deployment } = this.#open();
     return await store.write(async (ctx) => {
@@ -234,26 +250,39 @@ export class Carry {
       let entries = 0;
       let bytes = 0;
       let most = 0;
+      let again = 0;
       for (const [at, entry] of held.entries()) {
-        const handed = (
-          await heads.reads(
+        const own = new Set([`${TABLE}\u0000${entry.rowId}`]);
+        const needed = need?.(at);
+        const hand = async (rows: ReadonlySet<string> | undefined): Promise<void> => {
+          const handed = await heads.reads(
             entry.counter,
             new Set([entry.field]),
             begins(at),
-            new Set([`${TABLE}\u0000${entry.rowId}`]),
+            own,
             async () => undefined,
-          )
-        ).filter(({ rowId }) => keeps(at, rowId));
-        entries += handed.length;
-        bytes += DocumentSize.value(handed);
-        most = Math.max(most, handed.length);
+            rows,
+          );
+          entries += handed.length;
+          bytes += DocumentSize.value(handed);
+          most = Math.max(most, handed.length);
+        };
+        await hand(needed);
+        const missed = [...(reads?.(at) ?? [])].filter(
+          (row) => !own.has(row) && needed?.has(row) !== true,
+        );
+        if (needed !== undefined && missed.length > 0) {
+          heads.unrun();
+          again += 1;
+          await hand(new Set([...needed, ...missed]));
+        }
         const pushed = Carry.#pushed(entry);
         if ((await heads.prepare(pushed, async () => undefined)).kind !== "ready")
           throw new EmbeddedInvariantError(`carry: record ${at + 1} refused`);
         await heads.judge(pushed, () => undefined);
       }
       await heads.log(() => false);
-      return { entries, bytes, most, calls: deployment.calls };
+      return { entries, bytes, most, calls: deployment.calls, again };
     });
   }
 
@@ -261,9 +290,7 @@ export class Carry {
    * row and where it reads every row a record before it wrote, and every record in runs that begin
    * again every second record (`lean/Embedded/Reads.lean`, `needed`, `startsTotal`). */
   async directions(): Promise<Directions> {
-    const own = (at: number, rowId: string): boolean => rowId === Carry.#row(at % this.rows);
-    const before = (at: number, rowId: string): boolean =>
-      Array.from({ length: at + 1 }, (_, k) => Carry.#row(k % this.rows)).includes(rowId);
+    const before = (at: number): Set<string> => Carry.#before(at, this.rows);
     return await withEntropy(
       1_700_000_000_000,
       EntropyStream.seeded(`carry:directions:${this.records}:${this.fields}:${this.rows}`),
@@ -272,9 +299,14 @@ export class Carry {
         fields: this.fields,
         rows: this.rows,
         run: await this.#pass(false),
+        whole: await this.#count(() => true),
         alone: await this.#pass(true),
-        own: await this.#count(() => true, own),
         every: await this.#count(() => true, before),
+        missed: await this.#count(
+          () => true,
+          () => new Set(),
+          before,
+        ),
         restarts: await this.#count((at) => at % 2 === 0),
       }),
     );
@@ -447,7 +479,8 @@ export class Carry {
   }
 
   /** The cross-row read: the call's second record, on its own row, reads the first record's field
-   * of the first row as `S`, in one run and alone, not as the row holds it. */
+   * of the first row as `S`, in one run and alone handed by need the first row its device's run
+   * read (`need_cross`), not as the row holds it. */
   async cross(): Promise<{ readonly run: boolean; readonly alone: boolean }> {
     const head = await this.#head(Carry.#row(0), "f0");
     const read = async (alone: boolean): Promise<boolean> => {
@@ -471,6 +504,7 @@ export class Carry {
             alone || at === 0,
             rows,
             async () => undefined,
+            alone ? new Set([`${TABLE}\u0000${Carry.#row(0)}`]) : undefined,
           );
           if (alone) stands = new Stands(handed);
           else stands.add(handed);

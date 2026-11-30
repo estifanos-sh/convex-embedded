@@ -47,6 +47,7 @@ import type {
   Behind,
   Holding,
   Prepared as Carried,
+  Reads,
   Unlanded,
 } from "../../../../docs/spec/fields/log.yaml";
 import type { Turn, Verdicts } from "../../../../docs/spec/fields/merge.yaml";
@@ -156,6 +157,9 @@ export class Heads {
   /** The fields a record of the call named, and those of them moved since they were handed. */
   readonly #named = new Set<Held>();
   readonly #dirty = new Set<Held>();
+  /** Each table holding a field a record of the call named, with the least counter that named
+   * one there. */
+  readonly #tables = new Map<string, number>();
   /** Every held field the call's records name is open, so a record that does not name it reads
    * its `S`. */
   #opened = false;
@@ -439,13 +443,16 @@ export class Heads {
    * yet, and each moved since the table took it, one with no read back at its row's value, a field
    * a record named marked `named` for every later record. `counter` is the reading record's: a
    * field only records after it named, prepared ahead in a run that ended before them, is not
-   * named for it. The call opens every held field it reads once, at its first record. */
+   * named for it. The call opens every held field it reads once, at its first record. `need`, for
+   * a record replayed alone ({@link Reads}): of the fields named before it, only those of `need`'s
+   * rows, the rows its device's run read, never one a field named before it on every row. */
   async reads(
     counter: number,
     named: ReadonlySet<string>,
     whole: boolean,
     rows: ReadonlySet<string>,
     value: (place: Place) => Promise<Value | undefined>,
+    need?: ReadonlySet<string>,
   ): Promise<Stood[]> {
     if (!this.#opened && this.places.length > 0) {
       this.#opened = true;
@@ -485,9 +492,23 @@ export class Heads {
     };
     for (const row of rows)
       for (const field of this.#rows.get(row) ?? []) await hand(this.#fields.get(field));
+    if (need !== undefined) {
+      for (const row of need)
+        for (const field of this.#rows.get(row) ?? []) {
+          const holding = this.#fields.get(field);
+          if (holding !== undefined && before(holding)) await hand(holding);
+        }
+      return out;
+    }
     for (const holding of whole ? [...this.#named] : [...this.#dirty])
       if (before(holding)) await hand(holding);
     return out;
+  }
+
+  /** {@link Reads}: the tables holding a field a record of the call before `counter` named, the
+   * ones a record replayed alone reads outside its rows only by a miss. */
+  withheld(counter: number): string[] {
+    return [...this.#tables].flatMap(([table, least]) => (least < counter ? [table] : []));
   }
 
   /** A record before its handler runs. `value`: a row's field as the call's earlier records left
@@ -541,6 +562,9 @@ export class Heads {
         holding.named = record.counter;
         this.#named.add(holding);
         this.#move(holding);
+        const least = this.#tables.get(held.table);
+        if (least === undefined || record.counter < least)
+          this.#tables.set(held.table, record.counter);
       }
       if (holding.head.restored(held.pair, holding.checked.entry)) {
         const restored = this.#step(record, { kind: "field", fielded: { kind: "restored" } });

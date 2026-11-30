@@ -633,7 +633,8 @@ Carried:
     released goes back to its author when their link ends or the neighbour takes no more, its lane
     down, which drops it there. With every lane up no record crosses by custody, so a session costs
     the deployment what the plain path does. By need: the far end holds a record whose run read a
-    row this record inserts, named by the insert key on its frame; it pushes it only once its author
+    row this record inserts (a `get`, a query's row or a row it wrote over, each a read as Convex
+    counts one), named by the insert key on its frame; it pushes it only once its author
     left the link set, the author else pushing it itself. A record whose field rows stand on
     another member's row its author holds unanswered, or stood on one the author's answer refused
     or re-minted, crosses by neither: it travels only with its author, which alone lowers it

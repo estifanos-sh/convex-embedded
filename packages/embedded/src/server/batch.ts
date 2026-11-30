@@ -29,7 +29,13 @@ import type {
   Forward as ForwardLaw,
   Sent,
 } from "../../../../docs/spec/sync/push.yaml";
-import type { Holding, Lowered, Unlanded, Written } from "../../../../docs/spec/fields/log.yaml";
+import type {
+  Holding,
+  Lowered,
+  Reads,
+  Unlanded,
+  Written,
+} from "../../../../docs/spec/fields/log.yaml";
 import type { Principal } from "../../../../docs/spec/sync/auth/partitions.yaml";
 import type { Framed, Seated as SeatedLaw } from "../../../../docs/spec/mutations/nested.yaml";
 import type { Indexed, Moved, Signed } from "../../../../docs/spec/sync/peers.yaml";
@@ -169,6 +175,8 @@ export const pushedValidator = () =>
     chain: v.optional(v.bytes()),
     /** The eight-byte digest of each row it wrote as its device holds it. */
     rows: v.optional(v.bytes()),
+    /** {@link Reads}: the rows of tables holding held fields its device's run read. */
+    reads: v.optional(v.array(v.object({ table: v.string(), rowId: v.string() }))),
     /**
      * Set on a record a call carrying it alone the deployment failed untyped: why, as Convex
      * answered its device. It travels as the same stub and is refused `EMBEDDED_REJECTED` with that
@@ -185,8 +193,9 @@ export type Pushed = Infer<ReturnType<typeof pushedValidator>>;
  * `t` its time, `p` its logical fingerprint's eight bytes then each row's print, `i` the id it
  * minted for each row it inserted, which names the row's table, `w` its fields' rows, `h` its held
  * fields, `d` its id paths, `e` and `u` how many functions it scheduled and upload URLs it made,
- * `f` its files, `r` its revision checkpoints, `g` its author's chain, and `o` and `x` a stub's
- * size and failure. A list it holds nothing in is absent.
+ * `f` its files, `q` the rows its run read ({@link Reads}), one list a table, its name first and
+ * then each row's id, `r` its revision checkpoints, `g` its author's chain, and `o` and `x` a
+ * stub's size and failure. A list it holds nothing in is absent.
  */
 export const sentValidator = () => {
   const pushed = pushedValidator().fields;
@@ -208,6 +217,7 @@ export const sentValidator = () => {
     f: v.optional(pushed.files),
     r: v.optional(pushed.revisionCheckpoints),
     g: pushed.chain,
+    q: v.optional(v.array(v.array(v.string()))),
     o: pushed.oversize,
     x: pushed.failed,
   });
@@ -249,9 +259,19 @@ export function decodeSent(sent: SentRecord): Pushed {
     files: sent.f ?? [],
     revisionCheckpoints: sent.r ?? [],
     ...(sent.g === undefined ? {} : { chain: sent.g }),
+    ...(sent.q === undefined ? {} : { reads: decodeReads(sent.q) }),
     ...(sent.o === undefined ? {} : { oversize: sent.o }),
     ...(sent.x === undefined ? {} : { failed: sent.x }),
   };
+}
+
+/** {@link Reads}: the rows `q` spells, one list a table, its name first. */
+function decodeReads(q: readonly (readonly string[])[]): { table: string; rowId: string }[] {
+  return q.flatMap(([table, ...ids]) => {
+    if (table === undefined || ids.length === 0)
+      throw hostedError("EMBEDDED_INVALID_ARGUMENT", "A record's reads name a table and its rows.");
+    return ids.map((rowId) => ({ table, rowId }));
+  });
 }
 
 /**
@@ -483,6 +503,15 @@ export const replayValidator = () =>
     run: v.optional(preparedValidator()),
     heads: v.optional(v.array(headValidator())),
     stood: v.optional(v.array(stoodValidator())),
+    /** {@link Reads}: for a record replayed alone, the tables holding a field a record before it
+     * named and the rows it was handed besides its own, a read of any other row of those tables
+     * its miss. */
+    need: v.optional(
+      v.object({
+        tables: v.array(v.string()),
+        rows: v.array(v.object({ table: v.string(), rowId: v.string() })),
+      }),
+    ),
     /** {@link CarriedLaw}: the record was pushed by another device than its author's. */
     carried: v.optional(v.literal(true)),
     admission: v.optional(heldValidator()),
@@ -519,7 +548,7 @@ const usageValidator = () =>
 /** {@link Runs}; `first`, a run that begins its call, runs its first record past the room ({@link Room}). */
 const runValidator = () =>
   v.object({
-    ...replayValidator().omit("seq", "pushed", "run", "heads", "stood").fields,
+    ...replayValidator().omit("seq", "pushed", "run", "heads", "stood", "need").fields,
     first: v.optional(v.literal(true)),
     bytes: v.number(),
     rows: preparedValidator().fields.rows,

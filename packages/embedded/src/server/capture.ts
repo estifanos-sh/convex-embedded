@@ -42,6 +42,7 @@ import type {
   Fence,
   Inserted,
   Prepared,
+  Reads as Needed,
   Removed,
   Rendered,
   Snapshot,
@@ -53,6 +54,7 @@ import type { Deployment, Owned } from "../../../../docs/spec/mutations/replay.y
 import type { Seated } from "../../../../docs/spec/mutations/nested.yaml";
 import type { Grown } from "../../../../docs/spec/queries/pagination.yaml";
 import type { Stands } from "./stands";
+import type { Miss } from "./missed";
 
 export type HostedReader = GenericDatabaseReader<GenericDataModel>;
 export type HostedWriter = GenericDatabaseWriter<GenericDataModel>;
@@ -78,6 +80,11 @@ export class Capture implements HostedWriter {
   readonly #heads = new Map<string, Map<string, ConvexValue>>();
   /** What a read of each field held as chunks the record does not name answers, its run's. */
   #stands: { readonly stands: Stands; readonly rows: ReadonlySet<string> } | undefined;
+  /** {@link Needed}: for a record replayed alone by need, the tables a field named before it
+   * lives in and the rows it was handed besides its own; and each row of those tables it read
+   * outside them, its miss. */
+  #need: { readonly tables: ReadonlySet<string>; readonly rows: ReadonlySet<string> } | undefined;
+  readonly #missed = new Map<string, Miss>();
   /** {@link Seated}: what each field a seat wrote held before the first seat of it, by row. */
   readonly #before = new Map<string, Map<string, unknown>>();
   /** The fields `store` wrote, by row and field. */
@@ -542,6 +549,31 @@ export class Capture implements HostedWriter {
     this.#stands = { stands, rows };
   }
 
+  /** {@link Needed}: a read of a row of `tables` outside `rows`, the rows `stand` names and those
+   * this record inserted is a miss: it reads as the row holds it, and the record's replay throws
+   * once its handler returns. */
+  need(tables: ReadonlySet<string>, rows: ReadonlySet<string>): void {
+    this.#need = { tables, rows };
+  }
+
+  /** Each row this record read outside the rows it was handed ({@link Needed}). */
+  get missed(): readonly Miss[] {
+    return [...this.#missed.values()];
+  }
+
+  #miss(table: string, rowId: string, key: string): void {
+    const need = this.#need;
+    if (
+      need === undefined ||
+      !need.tables.has(table) ||
+      need.rows.has(key) ||
+      this.#stands?.rows.has(key) === true ||
+      this.ledger.place(table, rowId) !== undefined
+    )
+      return;
+    this.#missed.set(key, { table, rowId });
+  }
+
   /** What `stand` holds of a row's fields for this record. */
   stood(table: string, rowId: string): ReadonlyMap<string, ConvexValue> | undefined {
     return this.#stands?.stands.get(table, rowId, this.#stands.rows);
@@ -689,6 +721,7 @@ export class Capture implements HostedWriter {
       const row: GenericDocument = declared === undefined ? value : { ...value };
       if (declared !== undefined) {
         const key = memberKey(table, rowId);
+        this.#miss(table, rowId, key);
         for (const [field, held] of Object.entries(
           (await this.source?.overlay(table, value)) ?? {},
         ))

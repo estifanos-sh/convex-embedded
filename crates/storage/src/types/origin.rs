@@ -58,6 +58,8 @@ pub(crate) enum Origin {
     QueuedRuntimes(Vec<crate::push::Runtime>),
     /// The worker whose page made a queued push.
     PushAuthor(String),
+    /// The rows a queued push's run read, by table and the row's id in the store.
+    PushReads(Vec<(String, String)>),
 }
 
 impl Origin {
@@ -69,6 +71,7 @@ impl Origin {
             Self::QueuedBase(_) => OriginKind::QueuedBase,
             Self::QueuedRuntimes(_) => OriginKind::QueuedRuntimes,
             Self::PushAuthor(_) => OriginKind::PushAuthor,
+            Self::PushReads(_) => OriginKind::PushReads,
         }
     }
 
@@ -81,6 +84,11 @@ impl Origin {
             Self::Marker => record.flag(false),
             Self::QueuedBase(image) => record.value(image),
             Self::PushAuthor(worker) => record.text(worker),
+            Self::PushReads(rows) => rows
+                .iter()
+                .fold(record.count(rows.len()), |record, (table, id)| {
+                    record.text(table).text(id)
+                }),
             Self::QueuedRuntimes(runtimes) => {
                 runtimes
                     .iter()
@@ -155,6 +163,14 @@ impl Origin {
                 Self::QueuedRuntimes(runtimes)
             }
             OriginKind::PushAuthor => Self::PushAuthor(values.text()?),
+            OriginKind::PushReads => {
+                let count = values.count()?;
+                let mut rows = Vec::with_capacity(count.min(values.remaining()));
+                for _ in 0..count {
+                    rows.push((values.text()?, values.text()?));
+                }
+                Self::PushReads(rows)
+            }
         };
         values.end()?;
         Ok(origin)
