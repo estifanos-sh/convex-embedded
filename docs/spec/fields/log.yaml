@@ -1738,20 +1738,24 @@ Unlanded:
     (fields/merge.yaml, Born); one naming another digest, a plain write having moved the row
     since, beside a page answer that named the value of that digest, while the field holds no
     record, takes that value's seed as the head, its digest the one later records carry, for a
-    seed's keys and ids are its value's positions and no re-key carries a record from one value's
-    seed to another's. The push judges it in its transaction: a
+    seed's keys and ids are its value's positions. The push judges it in its transaction: a
     field whose first state is not the seed of that value (a plain write replaced it after the
     answer and before the push commits, or another push started the field from another value)
     refuses the record `EMBEDDED_REJECTED` as a restored pair (fields/merge.yaml, Versioned), kept as
     a `rejected` revision of what it showed, never applied to a value it was not keyed on. A started
-    answer names the 16 B digest of the value the field was born from (its control's seed), so the
-    device judges its own records as the push does: one naming another digest than the seed's,
-    landing on a seed whose keys or ids are its value's positions (a text's chars, or the objects
-    of a list or tree its value named none of by `_id`), refuses every record keyed on the seed
-    `EMBEDDED_REJECTED` as a restored pair before its chunks land, each kept as a `rejected`
-    revision of what it showed and its push going as its stub; a seed whose objects the value
-    named by `_id`, the log's ids, or whose only positions are a map's keys, a nested text's chars
-    or a list of plain values, which the re-key below keeps by value, keys again as any seed does.
+    answer names the 16 B digest of the value the field was born from (its control's seed). One
+    naming another digest than the seed's, landing on a seed, stood or not, of a value that named
+    none of its items by the `_id`s the log placed, whose keys and ids are that value's positions
+    and so name none of the log's, keys each unsent write again as below, on the alignment of the
+    two values in place of their keys: the fewest chars, and list and tree items, deleted and
+    inserted between the seed's value and the value the log renders, an item told by a natural key
+    the two share (a field every item of both holds as a string no two items of one side share),
+    else by its fields but `_id` and `parent`, a run of one length on each side between two kept
+    items pairing by place. Each char or item it keeps takes the log's key or id, and one it does
+    not leaves the seed, so a write's delete of it is a delete of nothing and an insert after it
+    follows the nearest cell before it that stands, as the re-key of a write over a char others
+    deleted lands; no write is refused for the value it was keyed on, and one sent keyed on the
+    seed is the push's to judge, above.
     A started answer
     that landed before the seed is asked for again from no version; and a started answer landing
     on the seed lays its chunks as the head and keys each unsent write again on them, in counter

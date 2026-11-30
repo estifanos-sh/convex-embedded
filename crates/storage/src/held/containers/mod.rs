@@ -778,6 +778,9 @@ pub struct Containers {
     /// the containers whose router, index or directory a jump replaced; and the chunks a jump
     /// retired, by container.
     dirty: FxHashSet<(usize, Read)>,
+    /// What the last record that left the read index had read, kept so each one that leaves
+    /// fills the same buffer.
+    unnoted: Vec<(usize, Read)>,
     replaced: FxHashSet<(usize, Read)>,
     /// Of those, the ones the head did not hold before the jump: a pending record that read
     /// one read its absence, so it folds again unless the landed records wrote it.
@@ -947,6 +950,7 @@ impl Containers {
             fine: Box::default(),
             ranks: BTreeMap::new(),
             dirty: FxHashSet::default(),
+            unnoted: Vec::new(),
             replaced: FxHashSet::default(),
             added: FxHashSet::default(),
             reshaped: BTreeSet::new(),

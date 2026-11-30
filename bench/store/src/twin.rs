@@ -213,9 +213,6 @@ struct Device {
     records: Vec<Kept>,
     /// The deployment's version its view last landed.
     at: u32,
-    /// Records its landings refused, keyed on a seed of another value than the field was born
-    /// from (docs/spec/fields/log.yaml, Unlanded).
-    unseeded: u64,
 }
 
 fn at() -> FieldAt<'static> {
@@ -261,7 +258,6 @@ impl Device {
             queue: Vec::new(),
             records: Vec::new(),
             at: 0,
-            unseeded: 0,
         };
         device.persist()?;
         Ok(device)
@@ -272,15 +268,6 @@ impl Device {
         match self.field() {
             Ok(Field::Kinds(held)) => held.folds.aligned,
             _ => 0,
-        }
-    }
-
-    /// Whether a started answer of a field born from the value of digest `born` lands on a seed
-    /// of another value, whose records it refuses ([`Field::foreign`]).
-    fn foreign(&mut self, born: Option<u128>) -> Out<bool> {
-        match born {
-            Some(born) => self.field()?.foreign(born).map_err(held),
-            None => Ok(false),
         }
     }
 
@@ -301,16 +288,11 @@ impl Device {
         self.field()?.read().map_err(held)
     }
 
-    /// The records that left pending: the refused ones named.
-    /// Each settlement of a landing or an answer; `restored` where it landed a started answer on a
-    /// seed of another value than the field was born from, which refuses every record keyed on it
-    /// (docs/spec/fields/log.yaml, Unlanded).
-    fn take(
-        &mut self,
-        settled: Vec<Settled>,
-        (kind, row): (Kind, &Value),
-        restored: bool,
-    ) -> Vec<String> {
+    /// The records that left pending: the refused ones named. A started answer landing on a seed
+    /// of another value than the field was born from keys its records again through the
+    /// alignment of the two values, as one born from the same value does, and refuses none of
+    /// them for it (docs/spec/fields/log.yaml, Unlanded).
+    fn take(&mut self, settled: Vec<Settled>, kind: Kind, row: &Value) -> Vec<String> {
         let standing = shown(kind, row);
         let mut refused = Vec::new();
         for each in settled {
@@ -326,8 +308,6 @@ impl Device {
                         .parent
                         .as_ref()
                         .is_some_and(|parent| !standing.contains(parent));
-                    kept.restored |= restored;
-                    self.unseeded += u64::from(restored);
                     self.queue.retain(|queued| *queued != counter);
                 }
                 kept.fate = fate;
@@ -464,7 +444,6 @@ struct Ran {
     replaced: u64,
     retracted: u64,
     restored: u64,
-    unseeded: u64,
 }
 
 impl<'a> System<'a> {
@@ -512,7 +491,6 @@ impl<'a> System<'a> {
             replaced: self.deployment.replaced,
             retracted: self.deployment.retracted,
             restored: self.deployment.restored,
-            unseeded: self.devices.iter().map(|device| device.unseeded).sum(),
         }
     }
 
@@ -714,19 +692,13 @@ impl<'a> System<'a> {
             ..Transition::default()
         };
         let was = device.rekeyed();
-        let restored = device.foreign(self.deployment.first())?;
         let (usage, settled) =
             bench_trace::HEAP.measure(|| device.held.transition(&mut device.fields, transition));
         let settled = settled.map_err(|error| format!("its landing: {error}"))?;
         if device.rekeyed() > was {
             self.aligned.landed(usage);
         }
-        let refused = device.take(
-            settled,
-            (self.history.kind, &self.deployment.value),
-            restored,
-        );
-
+        let refused = device.take(settled, self.history.kind, &self.deployment.value);
         device.persist()?;
         if !refused.is_empty() {
             self.say(format!(
@@ -870,7 +842,6 @@ impl<'a> System<'a> {
         )?;
         let chunks = self.deployment.chunks(device.writer, device.index)?;
         let was = device.rekeyed();
-        let restored = device.foreign(self.deployment.first())?;
         let (usage, settled) = bench_trace::HEAP.measure(|| {
             device.held.answer(
                 &mut device.fields,
@@ -891,8 +862,7 @@ impl<'a> System<'a> {
             .map(|(_, counter, _)| *counter)
             .collect();
         device.queue.retain(|counter| !sent.contains(counter));
-        let refused = device.take(settled, (kind, &self.deployment.value), restored);
-
+        let refused = device.take(settled, kind, &self.deployment.value);
         let mut said = said;
         if !refused.is_empty() {
             said.push(format!("settled refused {}", refused.join(", ")));
@@ -1236,7 +1206,7 @@ pub fn run(args: &[String]) -> ExitCode {
     let mut classes: Vec<(String, Vec<u32>)> = Vec::new();
     let (mut runs, mut commits) = (0, 0u64);
     let mut kinds: BTreeMap<&str, (u32, f64)> = BTreeMap::new();
-    let mut answered = [0u64; 4];
+    let mut answered = [0u64; 3];
     let mut aligned = Aligned::default();
     let mut first = None;
     for seed in from..from.saturating_add(count) {
@@ -1251,7 +1221,6 @@ pub fn run(args: &[String]) -> ExitCode {
         answered[0] += ran.replaced;
         answered[1] += ran.retracted;
         answered[2] += ran.restored;
-        answered[3] += ran.unseeded;
         aligned.add(ran.aligned);
         let Some(failure) = ran.failure else {
             continue;
@@ -1288,12 +1257,11 @@ pub fn run(args: &[String]) -> ExitCode {
         .map(|(kind, (n, took))| format!("{n} {kind} in {took:.2} s"))
         .collect();
     println!(
-        "twin: {runs} histories ({}), {commits} commits, {} replaced, {} retracted, {} restored, {} refused on landing a seed of another value, {} failure class(es); wall {wall:.2} s; {:.1} histories/s; model {} lines, {} checks; first failure {}",
+        "twin: {runs} histories ({}), {commits} commits, {} replaced, {} retracted, {} restored, {} failure class(es); wall {wall:.2} s; {:.1} histories/s; model {} lines, {} checks; first failure {}",
         kinds.join(", "),
         answered[0],
         answered[1],
         answered[2],
-        answered[3],
         classes.len(),
         f64::from(runs) / wall,
         model.lines,

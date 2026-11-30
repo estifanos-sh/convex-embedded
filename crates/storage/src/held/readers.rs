@@ -203,7 +203,7 @@ impl Held {
 
 /// What a record read, no longer kept: the rank its reads were filed at, its documents, and its
 /// fine index's reads.
-pub(super) type Unnoted = (Rank, Vec<Read>, Vec<(usize, Reading)>);
+pub(super) type Unnoted = (Rank, Vec<(usize, Reading)>);
 
 /// `placed` keys only item entries: the one read [`Readers::placed_below`] answers for. A member
 /// place is held one past its number ([`placed`]), so a place past `u32::MAX - 1` reads as the
@@ -287,8 +287,8 @@ impl Readers {
         }
     }
 
-    /// What `dot` read, no longer kept.
-    pub(super) fn unnote(&mut self, dot: Dot) -> Option<Unnoted> {
+    /// What `dot` read, no longer kept: its documents pushed onto `out`.
+    pub(super) fn unnote(&mut self, dot: Dot, out: &mut Vec<Read>) -> Option<Unnoted> {
         let Held {
             rank,
             placed,
@@ -301,7 +301,8 @@ impl Readers {
                 self.placed.remove(&Placing::new(at, sequence, dot));
             }
         }
-        Some((rank, reads.into_iter().map(read).collect(), readings))
+        out.extend(reads.into_iter().map(read));
+        Some((rank, readings))
     }
 
     /// `dot` ranks `rank` from now on; answers the rank it held and its fine reads, which the fine

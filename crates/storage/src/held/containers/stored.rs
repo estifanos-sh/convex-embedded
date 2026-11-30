@@ -53,7 +53,7 @@ impl Containers {
         let edits = match seeded.adopting(value, author, &mut counter) {
             Ok(edits) => edits,
             Err(StorageError::InvalidArgument(_)) => {
-                seeded.raw_as(Some(value.clone()));
+                seeded.raw_as(Some(Box::new(value.clone())));
                 Vec::new()
             }
             Err(error) => return Err(error),
@@ -71,8 +71,7 @@ impl Containers {
     }
 
     /// The field held raw at `raw`, or no longer: a change moves its view.
-    pub fn raw_as(&mut self, raw: Option<Value>) {
-        let raw = raw.map(Box::new);
+    pub fn raw_as(&mut self, raw: Option<Box<Value>>) {
         if self.raw != raw {
             self.unkeep();
             self.shifted.set(true);

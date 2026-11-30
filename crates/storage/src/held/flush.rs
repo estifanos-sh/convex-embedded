@@ -301,8 +301,7 @@ impl Unsaved {
 
 impl Chars {
     /// The field held raw at `raw`, or no longer: its next flush writes the change.
-    pub fn raw_as(&mut self, raw: Option<Value>) {
-        let raw = raw.map(Box::new);
+    pub fn raw_as(&mut self, raw: Option<Box<Value>>) {
         if self.raw != raw {
             self.unsaved.raw = true;
         }

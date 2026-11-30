@@ -6,6 +6,7 @@
 //! so a record refused or folded leaves the view by its own overlay alone. Nothing in the product
 //! reaches it yet.
 
+mod align;
 mod base;
 mod call;
 mod containers;

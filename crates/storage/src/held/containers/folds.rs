@@ -326,11 +326,14 @@ impl Containers {
         for (rank, at, id) in self.readers.wrote(dot) {
             joins.wrote(at, id, rank, seeds);
         }
-        for read in self.unnote(dot) {
+        self.unnote(dot);
+        let reads = std::mem::take(&mut self.unnoted);
+        for &read in &reads {
             if !self.itemwise(read.0, &read.1) && docs.insert(read) {
                 seeds.push(read);
             }
         }
+        self.unnoted = reads;
     }
 
     /// docs/spec/sync/peers.yaml, Placed (flat-tree.md §4.3): pushes onto `readers` the records

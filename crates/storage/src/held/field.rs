@@ -10,7 +10,7 @@ use value::{Domain, Hasher, Value};
 use super::containers::Origin;
 use super::flush::{Flush, Stored, Writing};
 use super::record::{Dot, Mutation, Pair, Phase};
-use super::{Chars, Containers, Saved, Unkeyed};
+use super::{Chars, Containers, Saved};
 use crate::error::StorageError;
 
 pub enum Field {
@@ -48,7 +48,7 @@ impl Field {
             }
             (Kind::Text, raw) => {
                 let mut chars = Chars::seed("")?;
-                chars.raw_as(raw.cloned());
+                chars.raw_as(raw.cloned().map(Box::new));
                 chars.origin = Some(origin(raw));
                 Ok(Self::Text(Box::new(chars)))
             }
@@ -83,46 +83,17 @@ impl Field {
     }
 
     /// docs/spec/fields/log.yaml, Unlanded: whether a started answer whose field was born from
-    /// the value of digest `born` lands on a seed whose keys or ids name the positions of another
-    /// value: a text's chars, or the objects of a list or tree its value named none of by `_id`,
-    /// which no re-key carries to the log's. A seed of the same value, or one whose only positions
-    /// are a map's keys, a nested text's chars or a list's plain values, which the re-key keeps by
-    /// value, is not.
-    pub fn foreign(&self, born: u128) -> Result<bool, StorageError> {
-        if self.origin().is_none_or(|origin| origin == born) {
-            return Ok(false);
-        }
+    /// the value of digest `born` lands on a seed of another value, which holds none of the
+    /// log's keys and ids: one of the same value, or of a row the log rendered, its items named
+    /// by the `_id`s the log placed, holds them.
+    #[must_use]
+    pub fn foreign(&self, born: u128) -> bool {
         match self {
-            Self::Text(_) => Ok(true),
-            Self::Kinds(containers) => containers.positional(),
+            Self::Text(chars) => chars.origin.is_some_and(|origin| origin != born),
+            Self::Kinds(containers) => containers
+                .origin
+                .is_some_and(|origin| !origin.named && origin.digest != born),
         }
-    }
-
-    /// docs/spec/fields/log.yaml, Unlanded: every record keyed on a seed [`Field::foreign`] names
-    /// leaves the field refused, kept as a `rejected` revision of what it showed, never applied
-    /// to a value it was not keyed on.
-    pub fn restored(&mut self) -> Result<Vec<Unkeyed>, StorageError> {
-        let counters: Vec<i64> = self
-            .recorded()
-            .filter(|record| record.pair.control.is_none())
-            .map(|record| record.counter)
-            .collect();
-        let mut unkeyed = Vec::with_capacity(counters.len());
-        for counter in counters {
-            let Some(mutation) = self.record(counter).map(|record| record.mutation.clone()) else {
-                continue;
-            };
-            unkeyed.push(Unkeyed {
-                counter,
-                mutation,
-                shown: self.image(counter)?,
-                refusal: restored(),
-            });
-        }
-        for refused in &unkeyed {
-            self.refuse(refused.counter)?;
-        }
-        Ok(unkeyed)
     }
 
     /// A started answer laid the head: no record keys against a seed from then on.
@@ -247,7 +218,7 @@ impl Field {
     }
 
     /// A chunk answer held the field raw at `raw`, or no longer.
-    pub fn raw_as(&mut self, raw: Option<Value>) {
+    pub fn raw_as(&mut self, raw: Option<Box<Value>>) {
         match self {
             Self::Text(chars) => chars.raw_as(raw),
             Self::Kinds(containers) => containers.raw_as(raw),
@@ -717,16 +688,6 @@ impl Field {
             Self::Kinds(containers) => containers.flush(),
         }
     }
-}
-
-/// docs/spec/fields/log.yaml, Unlanded
-#[cold]
-#[optimize(size)]
-#[inline(never)]
-fn restored() -> StorageError {
-    StorageError::Unsatisfiable(
-        "a record keyed on a seed of another value than the one its field was born from".to_owned(),
-    )
 }
 
 /// The 16 B digest of `value` as the deployment answers it beside a chunk answer's row version:

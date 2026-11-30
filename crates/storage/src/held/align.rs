@@ -1,0 +1,448 @@
+//! docs/spec/fields/log.yaml, Unlanded: the alignment a started answer's re-key of a seed reads,
+//! between the seed's value and the log's.
+
+use std::rc::Rc;
+
+use rustc_hash::{FxHashMap, FxHashSet};
+use sequence::chunk::codec::Chunk;
+use sequence::chunk::key::Run;
+use sequence::chunk::router::Router;
+use sequence::chunk::text::count;
+use value::Value;
+
+use super::Chars;
+use super::record::{Delete, Phase, Target};
+use super::view::{Cell, Handle, State, lost};
+use crate::error::StorageError;
+
+/// The fewest symbols' deletes and inserts that take one sequence to another, by Myers'
+/// bisection in linear space (Myers, "An O(ND) Difference Algorithm and Its Variations", 1986,
+/// §4b, as diff-match-patch's `diff_bisect` runs it): its cost is the two sequences' length times
+/// the symbols they differ by, and its memory their length. A symbol is a text's char, or a list's
+/// item by the class [`Classes`] gives it.
+#[derive(Default)]
+pub(super) struct Snakes {
+    forward: Vec<isize>,
+    backward: Vec<isize>,
+    pub(super) counted: Counted,
+}
+
+/// What a seeded re-key's alignment did, which [`Folds`](crate::held::Folds) sums.
+#[derive(Default)]
+pub(super) struct Counted {
+    pub(super) aligned: u64,
+    pub(super) keyed: u64,
+    pub(super) span: u64,
+    pub(super) edits: u64,
+    pub(super) steps: u64,
+}
+
+impl Snakes {
+    /// Each stretch `ours` and `theirs` keep, from their offsets in the seed and in the log,
+    /// pushed onto `matched` as the seed's symbol, the log's, and its length, in no order.
+    pub(super) fn align(
+        &mut self,
+        (ours, mine): (&[u32], usize),
+        (theirs, landed): (&[u32], usize),
+        matched: &mut Vec<(usize, usize, usize)>,
+    ) {
+        let whole = ours.len() + theirs.len();
+        let mut kept = 0;
+        let mut pending = vec![(0, ours.len(), 0, theirs.len())];
+        while let Some((mut lo, mut hi, mut from, mut to)) = pending.pop() {
+            let same =
+                |at: usize, by: usize| ours.get(at).is_some() && ours.get(at) == theirs.get(by);
+            let head = (0..(hi - lo).min(to - from))
+                .take_while(|i| same(lo + i, from + i))
+                .count();
+            kept += head;
+            if head > 0 {
+                matched.push((mine + lo, landed + from, head));
+                (lo, from) = (lo + head, from + head);
+            }
+            let tail = (0..(hi - lo).min(to - from))
+                .take_while(|i| same(hi - 1 - i, to - 1 - i))
+                .count();
+            kept += tail;
+            if tail > 0 {
+                matched.push((mine + hi - tail, landed + to - tail, tail));
+                (hi, to) = (hi - tail, to - tail);
+            }
+            if lo == hi || from == to {
+                continue;
+            }
+            let Some((across, down)) = self.split(
+                ours.get(lo..hi).unwrap_or_default(),
+                theirs.get(from..to).unwrap_or_default(),
+            ) else {
+                continue;
+            };
+            pending.push((lo, lo + across, from, from + down));
+            pending.push((lo + across, hi, from + down, to));
+        }
+        self.counted.span += whole as u64;
+        self.counted.edits += (whole - 2 * kept) as u64;
+    }
+
+    /// Where a shortest edit of `ours` into `theirs`, which share no first and no last char,
+    /// crosses its middle, as a place in each strictly inside them; none when they share no char.
+    fn split(&mut self, ours: &[u32], theirs: &[u32]) -> Option<(usize, usize)> {
+        let (wide, tall) = (ours.len().cast_signed(), theirs.len().cast_signed());
+        let most = (wide + tall + 1) / 2;
+        let width = (2 * most).cast_unsigned();
+        let delta = wide - tall;
+        let front = delta % 2 != 0;
+        self.forward.clear();
+        self.forward.resize(width, -1);
+        self.backward.clear();
+        self.backward.resize(width, -1);
+        let at = |v: &[isize], k: isize| v.get((most + k).cast_unsigned()).copied().unwrap_or(-1);
+        let set = |v: &mut [isize], k: isize, x: isize| {
+            if let Some(slot) = v.get_mut((most + k).cast_unsigned()) {
+                *slot = x;
+            }
+        };
+        let char_of = |chars: &[u32], at: isize| chars.get(at.cast_unsigned()).copied();
+        let next = |v: &[isize], k: isize, step: isize| {
+            if k == -step || (k != step && at(v, k - 1) < at(v, k + 1)) {
+                at(v, k + 1)
+            } else {
+                at(v, k - 1) + 1
+            }
+        };
+        set(&mut self.forward, 1, 0);
+        set(&mut self.backward, 1, 0);
+        let (mut start, mut end, mut back_start, mut back_end) = (0, 0, 0, 0);
+        for step in 0..most {
+            let mut diagonal = -step + start;
+            while diagonal <= step - end {
+                self.counted.steps += 1;
+                let mut across = next(&self.forward, diagonal, step);
+                let mut down = across - diagonal;
+                while across < wide && down < tall && char_of(ours, across) == char_of(theirs, down)
+                {
+                    (across, down) = (across + 1, down + 1);
+                }
+                set(&mut self.forward, diagonal, across);
+                if across > wide {
+                    end += 2;
+                } else if down > tall {
+                    start += 2;
+                } else if front {
+                    let reached = at(&self.backward, delta - diagonal);
+                    if reached != -1 && across >= wide - reached {
+                        return inside((across, down), (wide, tall));
+                    }
+                }
+                diagonal += 2;
+            }
+            let mut diagonal = -step + back_start;
+            while diagonal <= step - back_end {
+                self.counted.steps += 1;
+                let mut across = next(&self.backward, diagonal, step);
+                let mut down = across - diagonal;
+                while across < wide
+                    && down < tall
+                    && char_of(ours, wide - across - 1) == char_of(theirs, tall - down - 1)
+                {
+                    (across, down) = (across + 1, down + 1);
+                }
+                set(&mut self.backward, diagonal, across);
+                if across > wide {
+                    back_end += 2;
+                } else if down > tall {
+                    back_start += 2;
+                } else if !front {
+                    let ahead = at(&self.forward, delta - diagonal);
+                    if ahead != -1 && ahead >= wide - across {
+                        return inside((ahead, ahead - (delta - diagonal)), (wide, tall));
+                    }
+                }
+                diagonal += 2;
+            }
+        }
+        None
+    }
+}
+
+/// A split strictly inside both texts, so each half is shorter than the whole.
+fn inside((across, down): (isize, isize), (wide, tall): (isize, isize)) -> Option<(usize, usize)> {
+    let whole = (across <= 0 && down <= 0) || (across >= wide && down >= tall);
+    let within = across >= 0 && down >= 0 && across <= wide && down <= tall;
+    (!whole && within).then(|| (across.cast_unsigned(), down.cast_unsigned()))
+}
+
+impl Snakes {
+    /// The stretches `ours` and `theirs` keep across their whole length, as the seed's symbol,
+    /// the log's, and its length, in order.
+    pub(super) fn whole(&mut self, ours: &[u32], theirs: &[u32]) -> Vec<(usize, usize, usize)> {
+        let mut matched = Vec::new();
+        self.counted.aligned += 1;
+        self.align((ours, 0), (theirs, 0), &mut matched);
+        matched.sort_unstable();
+        matched
+    }
+}
+
+/// Each item's class among the items of two lists or trees, equal where the two values hold one
+/// item alike (docs/spec/fields/kinds.yaml, Diff): by its natural key where the two have one, a
+/// field every item of both holds as a string no two items of one side share, else by its
+/// fields but `_id` and `parent`, so an object a value named by no `_id` is told by what it
+/// holds.
+#[derive(Default)]
+pub(super) struct Classes {
+    by: FxHashMap<Vec<u8>, u32>,
+    key: Option<String>,
+}
+
+impl Classes {
+    /// The classes of the items of `ours` and `theirs`, the key they share named where there is
+    /// one: of the fields that are, the one the most items of both sides hold alike, the first
+    /// by name between equals.
+    pub(super) fn new(ours: &[Value], theirs: &[Value]) -> Self {
+        let mut candidates: Vec<&str> = match ours.first().or_else(|| theirs.first()) {
+            Some(Value::Object(fields)) => fields
+                .iter()
+                .map(|(key, _)| key)
+                .filter(|key| *key != "_id" && *key != "parent")
+                .collect(),
+            _ => Vec::new(),
+        };
+        candidates.sort_unstable();
+        let mut best: Option<(&str, usize)> = None;
+        for key in candidates {
+            let (Some(mine), Some(log)) = (unique(ours, key), unique(theirs, key)) else {
+                continue;
+            };
+            let alike = mine.iter().filter(|held| log.contains(*held)).count();
+            if best.is_none_or(|(_, most)| alike > most) {
+                best = Some((key, alike));
+            }
+        }
+        Self {
+            by: FxHashMap::default(),
+            key: best.map(|(key, _)| key.to_owned()),
+        }
+    }
+
+    /// Whether items are told by a natural key, which no two items of one side share, so no two
+    /// items it tells apart are written over one another.
+    pub(super) const fn keyed(&self) -> bool {
+        self.key.is_some()
+    }
+
+    /// The class of `item`.
+    pub(super) fn of(&mut self, item: &Value) -> u32 {
+        let held = match (item, &self.key) {
+            (Value::Object(fields), Some(key)) => {
+                fields.get(key).map_or_else(Vec::new, value::Value::encode)
+            }
+            (Value::Object(fields), None) => {
+                let mut held = value::Object::with_capacity(fields.len());
+                for (key, field) in fields.iter() {
+                    if key != "_id" && key != "parent" {
+                        held.insert(key, field.clone());
+                    }
+                }
+                Value::Object(held).encode()
+            }
+            (other, _) => other.encode(),
+        };
+        let next = u32::try_from(self.by.len()).unwrap_or(u32::MAX);
+        *self.by.entry(held).or_insert(next)
+    }
+}
+
+/// The strings `items` hold at `key`, when every one holds one and no two the same.
+fn unique<'a>(items: &'a [Value], key: &str) -> Option<FxHashSet<&'a str>> {
+    let mut held = FxHashSet::default();
+    for item in items {
+        let Some(Value::String(text)) = item.get(key) else {
+            return None;
+        };
+        if !held.insert(text.as_str()) {
+            return None;
+        }
+    }
+    Some(held)
+}
+
+impl Chars {
+    /// docs/spec/fields/log.yaml, Unlanded: a started answer born from another value than the
+    /// seed's lands on it. Its chunks `chunks`, in the order `router` ranks them, key that value's
+    /// chars, and none of the seed's keys names one of them: each char the alignment of the two
+    /// texts keeps takes the log's key ([`Snakes`]), so the records keyed on it name the log's
+    /// char, and each it does not leaves the view. A record's delete of one is a delete of
+    /// nothing; an unsent insert after one follows the nearest cell before it that stands, as its
+    /// record saw it. The answer then lands as on a seed of its own value.
+    pub fn realign(&mut self, router: &Router, chunks: &[Chunk]) -> Result<(), StorageError> {
+        let mut cells: Vec<Handle> = Vec::new();
+        let mut ours: Vec<u32> = Vec::new();
+        for piece in self.view.pieces() {
+            if piece.state != State::Head || !piece.keyed() {
+                continue;
+            }
+            for (k, c) in (0..piece.len).zip(piece.text.chars()) {
+                cells.push(piece.first + k);
+                ours.push(u32::from(c));
+            }
+        }
+        let mut ordered: Vec<&Chunk> = chunks.iter().collect();
+        ordered.sort_by_key(|chunk| router.rank(chunk.inc).unwrap_or(usize::MAX));
+        let mut keys: Vec<(&Run, i64)> = Vec::new();
+        let mut theirs: Vec<u32> = Vec::new();
+        for chunk in &ordered {
+            for seg in &chunk.text.segs {
+                for (off, c) in (seg.off..).zip(seg.text.chars()) {
+                    keys.push((&seg.run, off));
+                    theirs.push(u32::from(c));
+                }
+            }
+        }
+        let mut snakes = Snakes::default();
+        let mut landed: Vec<Option<usize>> = vec![None; cells.len()];
+        for (from, at, len) in snakes.whole(&ours, &theirs) {
+            for k in 0..len {
+                if let Some(slot) = landed.get_mut(from + k) {
+                    *slot = Some(at + k);
+                }
+            }
+            self.work.rekeyed += len as u64;
+        }
+        let gone: FxHashSet<Handle> = cells
+            .iter()
+            .zip(&landed)
+            .filter(|(_, at)| at.is_none())
+            .map(|(cell, _)| *cell)
+            .collect();
+        let mut run: Option<(Handle, usize, &Run, i64)> = None;
+        for (cell, at) in cells.iter().zip(&landed) {
+            let Some((key, off)) = at.and_then(|at| keys.get(at)) else {
+                continue;
+            };
+            match &mut run {
+                Some((first, len, held, from))
+                    if *first + count32(*len) == *cell
+                        && Rc::ptr_eq(held, key)
+                        && *from + count(*len) == *off =>
+                {
+                    *len += 1;
+                }
+                _ => {
+                    if let Some((first, len, held, from)) = run.take() {
+                        self.view.rekey(first, len, held, from)?;
+                    }
+                    run = Some((*cell, 1, key, *off));
+                }
+            }
+        }
+        if let Some((first, len, held, from)) = run {
+            self.view.rekey(first, len, held, from)?;
+        }
+        self.unsaved.routed();
+        self.unsaved.changed(1);
+        for chunk in &ordered {
+            self.unsaved.changed(chunk.inc);
+        }
+        if gone.is_empty() {
+            return Ok(());
+        }
+        self.unhold(&cells, &gone)
+    }
+
+    /// The seed's cells `gone` leave the view: each record's deletes of them go, and an unsent
+    /// insert that followed one follows the nearest cell before it that is neither gone nor a
+    /// later record's.
+    fn unhold(&mut self, cells: &[Handle], gone: &FxHashSet<Handle>) -> Result<(), StorageError> {
+        let mut first: Option<(Handle, usize)> = None;
+        for cell in cells.iter().filter(|cell| gone.contains(cell)) {
+            match &mut first {
+                Some((at, len)) if *at + count32(*len) == *cell => *len += 1,
+                _ => {
+                    if let Some((at, len)) = first.take() {
+                        self.view.remove(at, len)?;
+                    }
+                    first = Some((*cell, 1));
+                }
+            }
+        }
+        if let Some((at, len)) = first {
+            self.view.remove(at, len)?;
+        }
+        self.dead.retain(|cell, _| !gone.contains(cell));
+        for landed in self.retained.values_mut() {
+            landed
+                .inserted
+                .retain(|(cell, len)| !(*cell..*cell + *len).any(|cell| gone.contains(&cell)));
+        }
+        let mut anchored: Vec<(i64, usize, Handle)> = Vec::new();
+        for record in self.records.values_mut() {
+            let mut kept = Vec::with_capacity(record.deletes.len());
+            for delete in &record.deletes {
+                let mut from = None;
+                for (k, cell) in (0..delete.len).zip(delete.handle..) {
+                    match (gone.contains(&cell), from) {
+                        (true, Some(start)) => {
+                            kept.push(struck(delete, start, k));
+                            from = None;
+                        }
+                        (false, None) => from = Some(k),
+                        _ => {}
+                    }
+                }
+                if let Some(start) = from {
+                    kept.push(struck(delete, start, delete.len));
+                }
+            }
+            record.deletes = kept;
+            if record.phase == Phase::Local {
+                for (at, insert) in record.inserts.iter().enumerate() {
+                    if insert.after.is_some_and(|after| gone.contains(&after)) {
+                        anchored.push((record.counter, at, insert.handle));
+                    }
+                }
+            }
+        }
+        for (counter, at, handle) in anchored {
+            let mut items = self.view.locate(handle)?;
+            let mut after = None;
+            while let Some(before) = items.checked_sub(1) {
+                let cell = self.view.at(before).ok_or_else(|| lost("cell"))?;
+                let (piece, _) = self.view.piece(cell)?;
+                let later = matches!(piece.cell, Cell::Local { record, .. } if record >= counter);
+                if !later {
+                    after = Some(cell);
+                    break;
+                }
+                items = before;
+            }
+            if let Some(insert) = self
+                .records
+                .get_mut(&counter)
+                .and_then(|record| record.inserts.iter_mut().nth(at))
+            {
+                insert.after = after;
+            }
+        }
+        self.unsaved
+            .records_from(self.records.values().map(|record| record.counter));
+        Ok(())
+    }
+}
+
+/// The cells `from..to` of `delete`, its target moved with them.
+fn struck(delete: &Delete, from: u32, to: u32) -> Delete {
+    let (by, len) = (from, u64::from(to - from));
+    Delete {
+        handle: delete.handle + by,
+        len: to - from,
+        target: match &delete.target {
+            Target::Key(run, off, _) => Target::Key(Run::clone(run), off + i64::from(by), len),
+            Target::Local(record, index, _) => Target::Local(*record, index + by, len),
+        },
+    }
+}
+
+fn count32(len: usize) -> u32 {
+    u32::try_from(len).unwrap_or(u32::MAX)
+}

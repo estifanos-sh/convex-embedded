@@ -47,9 +47,9 @@ impl Containers {
         if record.hidden {
             return true;
         }
-        let reads = self.unnote(dot);
+        self.unnote(dot);
         if refused {
-            self.dirty.extend(reads);
+            self.dirty.extend(self.unnoted.drain(..));
         }
         self.frames.resets.unfile(dot);
         self.ranks.remove(&self.rank(&record));

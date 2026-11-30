@@ -1563,11 +1563,10 @@ fn send_some(field: &mut Field, counters: &BTreeSet<i64>) -> Vec<(i64, Vec<Edite
     out
 }
 
-/// A chunk answer lands on the field: an unstarted field stands at its seed; a started one
-/// born from another value than the one the seed was taken from, whose keys or ids name that
-/// value's positions, refuses every record keyed on the seed first; a started one whose head is
-/// still this device's own seed keys its unsent records again on the answer
-/// (docs/spec/fields/log.yaml, Unlanded); a started one
+/// A chunk answer lands on the field: an unstarted field stands at its seed; a started one whose
+/// head is still this device's own seed keys its unsent records again on the answer, through the
+/// alignment of the two values where the answer names another value than the seed's as the one
+/// the field was born from (docs/spec/fields/log.yaml, Unlanded); a started one
 /// takes the writer's index when the answer names it first, re-keys what the maps moved, then
 /// moves each answered chunk to the answer's: a head cell whose key the answer no longer holds
 /// leaves the head, and a key the answer holds that the view's head lacks is placed. One the
@@ -1596,19 +1595,19 @@ fn land(
             raw,
             ..
         } => {
-            if field.foreign(seed)? {
-                unkeyed = field.restored()?;
-            }
+            let foreign = field.foreign(seed);
             let own = own.filter(|_| writer == current).or_else(|| field.own());
             if raw.is_none() {
                 match field {
-                    Field::Text(chars) => land_text(chars, own, containers, &docs, maps)?,
+                    Field::Text(chars) => {
+                        land_text(chars, own, (containers, &docs), maps, foreign)?;
+                    }
                     Field::Kinds(held) => {
-                        unkeyed.extend(land_containers(held, own, containers, docs, maps)?);
+                        unkeyed = land_containers(held, own, (containers, docs), maps, foreign)?;
                     }
                 }
             }
-            field.raw_as(raw.map(|raw| *raw));
+            field.raw_as(raw);
             field.started();
             holding.answered = Some((Some(control), page));
         }
@@ -1623,7 +1622,7 @@ fn land(
 /// write is keyed on it. A record keyed on the old seed goes on it, carrying its digest, and the
 /// push refuses it as a restored pair, never applied to a value it was not keyed on: a seed's
 /// keys and ids are its value's positions, so two seeds of different values name different chars
-/// and items alike, and no re-key carries a record from one to the other.
+/// and items alike.
 fn rebirth(holding: &mut Holding, field: &mut Field, name: &str) -> Out<()> {
     let (Some((None, answered)), Some(origin)) = (holding.answered, field.origin()) else {
         return Ok(());
@@ -1791,19 +1790,23 @@ fn forget_folded(name: &str, holding: &mut Holding, held: &mut Field) -> Out<Vec
     Ok(settled)
 }
 
-/// A text's answer: one container, its chunks.
+/// A text's answer: one container, its chunks; one `foreign`, born from another value than the
+/// seed's, lands on the seed's alignment to it ([`Chars::realign`]).
 fn land_text(
     field: &mut Chars,
     own: Option<u32>,
-    containers: Vec<Shape>,
-    docs: &[(u32, Vec<u8>)],
+    (containers, docs): (Vec<Shape>, &[(u32, Vec<u8>)]),
     maps: Vec<Map>,
+    foreign: bool,
 ) -> Out<()> {
     let [root] =
         <[Shape; 1]>::try_from(containers).map_err(|_| broken("a text answered as containers"))?;
     let mut chunks = Vec::with_capacity(docs.len());
     for (inc, bytes) in docs {
         chunks.push(Chunk::decode(bytes, *inc).map_err(|_| broken("a chunk"))?);
+    }
+    if foreign {
+        field.realign(&root.router, &chunks)?;
     }
     lay_text(field, own, root.router, &chunks, maps)
 }
@@ -1898,13 +1901,14 @@ pub fn cut(cells: impl IntoIterator<Item = (Run, i64)>) -> Vec<Span> {
 
 /// Any other kind's answer lands as a clean jump: each container's router and shelves the
 /// answer's, each document it carries placed in the container that names it, each map in the
-/// container whose head held its incarnation.
+/// container whose head held its incarnation; on a seed, its records keyed again, through the
+/// alignment of the two values where the answer is `foreign` ([`Containers::reseed`]).
 fn land_containers(
     field: &mut Containers,
     own: Option<u32>,
-    containers: Vec<Shape>,
-    docs: Vec<(u32, Vec<u8>)>,
+    (containers, docs): (Vec<Shape>, Vec<(u32, Vec<u8>)>),
     maps: Vec<Map>,
+    foreign: bool,
 ) -> Out<Vec<Unkeyed>> {
     let mut heads: Vec<(Vec<String>, Content, Head)> = Vec::with_capacity(containers.len());
     for shape in containers {
@@ -2000,8 +2004,8 @@ fn land_containers(
         .into_iter()
         .map(|(address, _, head)| (address, head))
         .collect();
-    if field.seeded() {
-        return Ok(field.reseed(heads, own)?);
+    if field.seeded() || foreign {
+        return Ok(field.reseed(heads, own, foreign)?);
     }
     field.jump(heads, own)?;
     Ok(Vec::new())

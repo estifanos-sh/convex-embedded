@@ -9,7 +9,7 @@ use crate::held::view::lost;
 use rustc_hash::FxHashMap;
 #[cfg(feature = "counters")]
 use sequence::chunk::fold::Content;
-use sequence::chunk::fold::{self, Doc as Read, Edited};
+use sequence::chunk::fold::{self, Edited};
 use sequence::chunk::items::Index;
 #[cfg(feature = "counters")]
 use sequence::chunk::items::{Ids, ItemId};
@@ -94,16 +94,17 @@ impl Containers {
         }
     }
 
-    /// The documents a record's fold read, no longer kept beside it.
-    pub(super) fn unnote(&mut self, dot: Dot) -> Vec<(usize, Read)> {
+    /// The documents a record's fold read, no longer kept beside it: the kept `unnoted` buffer
+    /// holds them until the next record leaves.
+    pub(super) fn unnote(&mut self, dot: Dot) {
         self.folds.items.loose.remove(&dot);
-        let Some((rank, reads, readings)) = self.readers.unnote(dot) else {
-            return Vec::new();
+        self.unnoted.clear();
+        let Some((rank, readings)) = self.readers.unnote(dot, &mut self.unnoted) else {
+            return;
         };
         for (at, reading) in &readings {
             self.fine.unfile(rank, dot, *at, reading);
         }
-        reads
     }
 
     /// Record `dot` ranks `rank` from now on, in the read index and the fine one alike.
