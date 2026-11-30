@@ -9,7 +9,7 @@ use sequence::chunk::fold::{self, Edited};
 use sequence::chunk::key::Tie;
 use value::Value;
 
-use super::{Containers, Docs, Draft, Traces, UNINDEXED};
+use super::{Containers, UNINDEXED};
 
 impl Containers {
     /// docs/spec/sync/peers.yaml, Indexed: member `place`'s writer holds `index` in the field's
@@ -216,26 +216,21 @@ impl Containers {
         self.stale |= moved;
     }
 
-    /// The view as it showed once the record `counter` was written: head ⊕ the pending records
-    /// through it.
-    // docs/spec/mutations/revisions.yaml, AfterImage
+    /// The view as it showed once the record `counter` was written: the head taken back over
+    /// every landing since, and over it the own records through `counter`, pending or left since,
+    /// and the placed ones the view held then.
+    // docs/spec/mutations/revisions.yaml, Shown
     pub fn image(&mut self, counter: i64) -> Result<Value, StorageError> {
-        if self.records.range(counter + 1..).next().is_none() {
-            return self.read();
-        }
-        let mut over = vec![Docs::default(); self.head.len()];
-        let rank = self
+        self.fresh()?;
+        let at = self
             .records
             .get(&counter)
-            .map(|record| self.rank(record))
+            .map(|record| record.sequence)
             .ok_or_else(|| lost("record"))?;
-        let records: Vec<&Draft> = self
-            .ranks
-            .range(..=rank)
-            .filter_map(|(_, dot)| self.pending(*dot))
-            .filter(|record| record.author.is_some() || record.counter <= counter)
-            .collect();
-        self.fold_into(&[], &[], &mut over, &records, &mut Traces::default())?;
-        fold::render(&self.kind, &self.shown(&over)).map_err(crate::fields::engine)
+        let (base, _) = self.taken(at, &|record| match record.author {
+            None => record.counter <= counter,
+            Some(_) => record.sequence <= at,
+        })?;
+        fold::render(&self.kind, &self.over(Some(&base))).map_err(crate::fields::engine)
     }
 }

@@ -2,7 +2,7 @@
 //! cases` (the replays a seed once failed on, by name, `twin/cases.rs`): the
 //! whole-system oracle's device side (`twin pairs` and `twin rekey`: the hand-built re-keys of
 //! `twin/pairs.rs`; `twin removed`: a held field's removal, `twin/removed.rs`; `twin archived`: a refused
-//! text record's archive, `twin/archived.rs`; `twin drain [keystrokes] [prefill] [seed]`: the product check `drain-text`
+//! held record's archive, `twin/archived.rs`; `twin drain [keystrokes] [prefill] [seed]`: the product check `drain-text`
 //! hand built in `twin/drain.rs`). A history (`twin/history.rs`, the TypeScript oracle's draw
 //! and replay JSON, `packages/embedded/bench/oracle`) runs against the device's real held state:
 //! each device a held field of `crates/storage` (`storage::held::Field`: seeded from the row,

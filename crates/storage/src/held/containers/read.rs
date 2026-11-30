@@ -272,6 +272,27 @@ impl Containers {
     /// container's by the ops that undo it and a keyed one's by the docs it replaced, and over
     /// that every record the client saw that edits one, in rank order.
     fn rebase(&self, version: u64, client: u32) -> Result<Kept, StorageError> {
+        let (base, last) = self.taken(version, &|record| {
+            Self::sees(version, client, record.client, record.sequence)
+        })?;
+        Ok(Kept {
+            version,
+            client,
+            at: self.sequence,
+            last,
+            base,
+        })
+    }
+
+    /// The containers as they stood at sequence `version` to the records `seen` names: the head
+    /// taken back over every landing past it and the records it names folded over that, those
+    /// pending and those that left since, as [`Containers::rebase`] lays them; and the rank of
+    /// the last it folded.
+    pub(super) fn taken(
+        &self,
+        version: u64,
+        seen: &dyn Fn(&Draft) -> bool,
+    ) -> Result<(Base, Option<Rank>), StorageError> {
         let mut base = Base {
             over: vec![Docs::default(); self.head.len()],
             window: vec![false; self.head.len()],
@@ -285,7 +306,6 @@ impl Containers {
                 .values()
                 .chain(self.foreign.values().filter(|record| !record.hidden))
         };
-        let seen = |record: &&Draft| Self::sees(version, client, record.client, record.sequence);
         for (_, landing) in landings() {
             let changed = landing.replaced.iter().map(|(at, _)| *at);
             for at in changed.chain(landing.undo.iter().map(|each| each.at)) {
@@ -295,7 +315,7 @@ impl Containers {
             }
         }
         for record in landed()
-            .filter(seen)
+            .filter(|record| seen(record))
             .chain(pending().filter(|record| !seen(record)))
         {
             self.spread(record, &mut base.window);
@@ -303,7 +323,7 @@ impl Containers {
         let mut grew = true;
         while grew {
             grew = false;
-            for record in pending().filter(seen) {
+            for record in pending().filter(|record| seen(record)) {
                 if self.edits_in(record, &base.window) {
                     grew |= self.spread(record, &mut base.window);
                 }
@@ -332,24 +352,17 @@ impl Containers {
                 ops,
             })
             .collect();
-        let undone = Draft::new(0, Mutation::default(), client, 0, edits);
+        let undone = Draft::new(0, Mutation::default(), 0, 0, edits);
         let mut records: Vec<&Draft> = landed()
             .chain(pending())
-            .filter(seen)
-            .filter(|record| self.edits_in(record, &base.window))
+            .filter(|record| seen(record) && self.edits_in(record, &base.window))
             .collect();
         records.sort_by_key(|record| self.rank(record));
         base.folded = records.len() as u64;
         let last = records.last().map(|record| self.rank(record));
         records.insert(0, &undone);
         self.fold_into(&[], &[], &mut base.over, &records, &mut Traces::default())?;
-        Ok(Kept {
-            version,
-            client,
-            at: self.sequence,
-            last,
-            base,
-        })
+        Ok((base, last))
     }
 
     /// The kept base no longer stands: the head, a landing past it, or a pending record's rank,
@@ -403,6 +416,12 @@ impl Containers {
             .as_ref()
             .filter(|_| windowed)
             .map(|kept| &kept.base);
+        self.over(base)
+    }
+
+    /// The containers as `base` shows them: each of its window from its fold over the head, the
+    /// rest from the view.
+    pub(super) fn over<'a>(&'a self, base: Option<&'a Base>) -> Shown<'a> {
         self.stacked(&|at| match base {
             Some(base) if base.window.get(at).copied().unwrap_or_default() => {
                 [base.over.get(at), None]

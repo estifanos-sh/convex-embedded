@@ -88,7 +88,10 @@ impl Containers {
         record: &Draft,
         next: Option<&mut Inc>,
     ) -> Result<Landed, StorageError> {
-        if record.edits.len() <= 1 && !self.acks.values().any(|ack| *ack <= self.sequence) {
+        if record.edits.len() <= 1
+            && self.records.is_empty()
+            && !self.acks.values().any(|ack| *ack <= self.sequence)
+        {
             self.headed_alone(record, next)?;
             return Ok(Landed::default());
         }
@@ -243,9 +246,18 @@ impl Containers {
         Ok(())
     }
 
+    /// The least transition a live client acknowledged, or the head with none, and below the
+    /// first own record pending: each landing past it is kept, for that record's archive takes
+    /// the head back over it (docs/spec/mutations/revisions.yaml, Shown).
     #[must_use]
     pub fn floor(&self) -> u64 {
-        self.acks.values().copied().min().unwrap_or(self.sequence)
+        let pending = self.records.values().next().map(|record| record.sequence);
+        self.acks
+            .values()
+            .copied()
+            .chain(pending)
+            .min()
+            .unwrap_or(self.sequence)
     }
 
     /// The landings kept for a client behind the floor.
