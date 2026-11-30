@@ -103,8 +103,31 @@ export interface Siblings {
 /** How the rows a wide record names stand before it: holding no chunk (`unstarted`), started by a
  * call before it that named every field and held it (`started`), inserted by the record's own run
  * (`born`), so no chunk document of theirs exists, or inserted and deleted by it (`gone`); or
- * unstarted rows the push leaves alone (`deferred`), so it logs every field for its settle. */
-export type Stand = "unstarted" | "started" | "born" | "gone" | "deferred";
+ * unstarted rows the push leaves alone (`deferred`), so it logs every field for its settle.
+ * `bare` is `born` under the bench's prototype of `arch/bornbare.md` (lane wbornbare): the hold
+ * writes its fold into the row alone, keeping no chunk document of a born field, and is handed the
+ * row its run inserted instead of reading it. `reborn` and `rebare` count the first later write:
+ * a call before the record inserted each row and held its field, as today (`reborn`) or bare
+ * (`rebare`), so the record's call finds it started, or unstarted holding the render. */
+export type Stand =
+  | "unstarted"
+  | "started"
+  | "born"
+  | "gone"
+  | "deferred"
+  | "bare"
+  | "reborn"
+  | "rebare";
+
+/** The component's tables a held field's documents live in. */
+const CHUNKED: ReadonlySet<string> = new Set([
+  "chunkHeads",
+  "chunkBodies",
+  "chunkNames",
+  "chunkMaps",
+  "chunkRows",
+  "chunkAdoptions",
+]);
 
 /** One record naming every held field of each of its rows: what the call spends on them by phase,
  * in index ranges and point reads, and what the meters reserve for them. */
@@ -132,7 +155,8 @@ export interface Wide {
   /** The fields left unfolded after the call, logged for the settle or holding no control: none
    * where its hold folded every field; of `gone` rows, every one logged or holding a control,
    * none where the hold dropped them (docs/spec/fields/log.yaml, Born); of `deferred` rows, every
-   * one not logged, none where the log wrote each. */
+   * one not logged, none where the log wrote each; of `bare` rows, every one logged or keeping a
+   * control. */
   readonly unfolded: number;
 }
 
@@ -338,8 +362,18 @@ export class Carry {
     const { store, deployment } = this.#open();
     const rowIds = Array.from({ length: this.rows }, (_, at) => Carry.#row(at));
     const empty: Value = [];
-    const born = stand === "born" || stand === "gone";
-    const seed = digest(born ? empty : ITEMS);
+    const born = stand === "born" || stand === "gone" || stand === "bare";
+    const later = stand === "reborn" || stand === "rebare";
+    const seed = digest(born || later ? empty : ITEMS);
+    const fields = new Set(
+      rowIds.flatMap((rowId) => this.#names.map((name) => Lineage.ref(TABLE, rowId, name))),
+    );
+    const bare = (on: boolean): void => {
+      store.kept = on
+        ? (table, doc) => !(CHUNKED.has(table) && fields.has(String(doc.field)))
+        : undefined;
+      store.handed = new Set(on ? rowIds : []);
+    };
     const held = (counter: number): HeldField[] =>
       rowIds.flatMap((rowId) =>
         this.#names.map((name) => ({
@@ -417,9 +451,17 @@ export class Carry {
       await ctx.db.insert("keys", { secret: new Uint8Array(32).fill(7).buffer });
     });
     if (stand === "started") await call(1);
+    if (later) {
+      for (const rowId of rowIds) this.#unborn.add(rowId);
+      bare(stand === "rebare");
+      await call(1);
+      bare(false);
+    }
     if (born) for (const rowId of rowIds) this.#unborn.add(rowId);
+    bare(stand === "bare");
     const jobs = deployment.jobs;
-    const phases = await call(stand === "started" ? 2 : 1);
+    const phases = await call(stand === "started" || later ? 2 : 1);
+    bare(false);
     const written: Record<string, number> = {};
     for (const key of new Set(
       store.footprint.writes.map(({ table, id }) => `${table}\u0000${id}`),
@@ -437,11 +479,11 @@ export class Carry {
       reserved:
         Meter.chunks(
           born ? NONE : { fields: this.fields * this.rows, rows: this.rows },
-          born ? { fields: this.fields * this.rows, rows: this.rows } : NONE,
+          born && stand !== "bare" ? { fields: this.fields * this.rows, rows: this.rows } : NONE,
           true,
         ).databaseQueries ?? 0,
       unfolded:
-        stand === "gone"
+        stand === "gone" || stand === "bare"
           ? store.count("chunkRows") + store.count("chunkHeads")
           : stand === "deferred"
             ? this.fields * this.rows - store.count("chunkRows")

@@ -196,7 +196,16 @@ const carry = async (): Promise<boolean> => {
       .join(", ");
     return `${all} documents (${(all / rows).toFixed(2)} a row: ${tables})`;
   };
-  for (const stand of ["born", "gone", "deferred", "unstarted", "started"] as const)
+  for (const stand of [
+    "born",
+    "bare",
+    "gone",
+    "deferred",
+    "unstarted",
+    "started",
+    "reborn",
+    "rebare",
+  ] as const)
     for (const rows of stand === "gone" ? [1, 100] : [1, 10, 100, 1000, 10_000]) {
       const { check, view, admit, log, hold, reserved, unfolded, written, scheduled } =
         await new Carry(1, 1, rows).wide(stand);

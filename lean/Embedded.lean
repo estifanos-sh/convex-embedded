@@ -20,3 +20,4 @@ import Embedded.Reads
 import Embedded.Depth
 import Embedded.Copied
 import Embedded.Burst
+import Embedded.Bare
