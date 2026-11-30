@@ -3,8 +3,9 @@ import { Value } from "../client/value";
 
 import { Hasher, Hex } from "./digest";
 import { Domain } from "./domain";
+import { Prints } from "./prints";
 import { Writer } from "./writer";
-import type { Fingerprint, Unreturned } from "../../../../docs/spec/sync/pages.yaml";
+import type { Fingerprint } from "../../../../docs/spec/sync/pages.yaml";
 
 /** The digest of a Convex value's one encoding, the bytes `crates/value` `Value::encode` writes. */
 export function hashValue(domain: Domain, value: unknown): string {
@@ -35,12 +36,7 @@ export function revisionAddress(row: {
 
 /** The digest of a row's plain fields: its system fields and `omittedFields` left out. */
 export function hashDocument(value: unknown, omittedFields: Iterable<string> = []): string {
-  const fields = record(value);
-  if (fields === undefined) return hashValue(Domain.PLAIN, value);
-  const { _id: _localOrHostedId, _creationTime: _localOrHostedCreationTime, ...rest } = fields;
-  const omitted = [...omittedFields];
-  if (omitted.length === 0) return hashValue(Domain.PLAIN, rest);
-  return hashValue(Domain.PLAIN, omitFields(rest, omitted));
+  return new Prints().plain(value, [...omittedFields]);
 }
 
 /** {@link Fingerprint}: the first 8 bytes of the row's `member` digest. */
@@ -51,30 +47,7 @@ export function fingerprint(
   merge: readonly Record<string, unknown>[],
   files: readonly (readonly [string, string | null])[],
 ): Uint8Array {
-  const out = new Writer();
-  out.value({
-    table,
-    rowId,
-    plainHash,
-    merge: merge.map(({ cap: _sealed, ...manifest }) => manifest),
-    files,
-  });
-  return new Hasher(Domain.MEMBER).fixed(out.finish()).finish().subarray(0, 8);
-}
-
-/** {@link Unreturned} */
-export function withheldPrint(table: string, rowId: string): Uint8Array {
-  return fingerprint(table, rowId, "withheld", [], []);
-}
-
-/** `document` without `omitted`'s fields, each a top-level name as a collaborative field is. */
-export function omitFields<T extends Record<string, unknown>>(
-  document: T,
-  omitted: readonly string[],
-): T {
-  const result = { ...document };
-  for (const field of omitted) Reflect.deleteProperty(result, field);
-  return result;
+  return new Prints().member(table, rowId, plainHash, merge, files);
 }
 
 export function canonicalJson(value: unknown): string {

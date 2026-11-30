@@ -583,9 +583,11 @@ Reduced:
     other call is one the handler makes. The transport reduces its run where it ran to what the
     read's answer is built from: every row's fingerprint in page order, the rows whose fingerprint
     the device does not name, each with the fields the read seals a capability for, and the part
-    unless the device names its hash, an open's or re-run's every withheld row and its members
-    too. So no row crosses the call whole but those the answer carries and a later run's (Known),
-    and each row is hashed and tested for disclosure once, where it was read. A value the run returns that is no Convex value
+    unless the device names its hash, an open's or re-run's every withheld row, as one text of its
+    table and id, and its members too. An open names no fingerprint and answers none, so its
+    runs hash no row. So no row crosses the call whole but those the answer
+    carries and a later run's (Known), and each row is hashed at most once and tested for
+    disclosure once, where it was read. A value the run returns that is no Convex value
     is refused as Convex's own crossing refuses it, and the reads of the files the rows name
     (`_storage`) draw on the same residual budget as the handler's, so a run they carry past it is
     refused alone, `limitExceeded`. A run the tiling drops (it read none of its

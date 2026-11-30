@@ -646,20 +646,20 @@ export class Capture implements HostedWriter {
     for (const value of values) {
       const rowId = typeof value._id === "string" ? value._id : "";
       this.lineages.learn(table, rowId);
-      this.#handed.add(memberKey(table, rowId));
-      const row: GenericDocument = { ...value };
+      const key = memberKey(table, rowId);
+      this.#handed.add(key);
+      // A row with no collaborative field is overlaid by nothing, so the read's own value serves.
+      const row: GenericDocument = declared === undefined ? value : { ...value };
       if (declared !== undefined) {
         for (const [field, held] of Object.entries(
           (await this.source?.overlay(table, value)) ?? {},
         ))
           assignField(row, field, held ?? DELETE_FIELD);
         for (const [field, read] of viewed?.get(rowId) ?? []) assignField(row, field, read);
-        for (const [field, read] of this.#heads.get(memberKey(table, rowId)) ?? [])
-          assignField(row, field, read);
+        for (const [field, read] of this.#heads.get(key) ?? []) assignField(row, field, read);
         for (const [field, written] of this.ledger.written(table, rowId))
           assignField(row, field, written === null ? DELETE_FIELD : written);
       }
-      const key = memberKey(table, rowId);
       if (this.writes !== undefined) {
         if (queried) this.#transaction.add(key);
         if (queried && (!this.#rows.has(key) || this.#snapshot.has(key))) {
@@ -673,13 +673,14 @@ export class Capture implements HostedWriter {
       if (!this.captured.has(key) && !this.nested.has(key)) this.#members.push(key);
       const versions: unknown = declared === undefined ? undefined : row[EMBEDDED];
       Capture.#unversioned(declared, row);
-      this.captured.set(key, {
+      const captured: QueryRow = {
         table,
         rowId,
         fields: row,
         mergeFields: declared === undefined ? [] : [...declared.keys()],
-        ...(versions === undefined ? {} : { embedded: versions }),
-      });
+      };
+      if (versions !== undefined) captured.embedded = versions;
+      this.captured.set(key, captured);
       // A handler may change what it reads in place: what it was handed is its own.
       out.push(this.#tracked(key, declared, Value.clone(row)));
     }
@@ -747,7 +748,7 @@ export class Capture implements HostedWriter {
       const nested = this.nested.get(key);
       const row = this.captured.get(key);
       if (row === undefined) return nested === undefined ? [] : [nested];
-      if (result === undefined) return [row];
+      if (result === undefined || row.mergeFields.length === 0) return [row];
       const touched = this.#touched.get(key);
       const lazy = row.mergeFields.filter(
         (field) =>
@@ -769,7 +770,11 @@ export class Capture implements HostedWriter {
 
   /** {@link Returned} */
   #returned(value: unknown): void {
-    const members = new Map([...this.captured].map(([key, { rowId }]) => [rowId, key]));
+    let members: Map<string, string> | undefined;
+    const member = (id: string) => {
+      members ??= new Map([...this.captured].map(([key, { rowId }]) => [rowId, key]));
+      return members.get(id);
+    };
     const stack = [value];
     for (let next = stack.pop(); next !== undefined; next = stack.pop()) {
       if (Array.isArray(next)) {
@@ -779,12 +784,12 @@ export class Capture implements HostedWriter {
       if (typeof next !== "object" || next === null || next instanceof ArrayBuffer) continue;
       const descriptors = Object.getOwnPropertyDescriptors(next);
       const id = descriptors._id?.value;
-      const member = typeof id === "string" ? members.get(id) : undefined;
+      const key = typeof id === "string" ? member(id) : undefined;
       for (const [name, descriptor] of Object.entries(descriptors))
         if (descriptor.get === undefined) stack.push(descriptor.value);
-        else if (member !== undefined) {
-          const touched = this.#touched.get(member);
-          if (touched === undefined) this.#touched.set(member, new Set([name]));
+        else if (key !== undefined) {
+          const touched = this.#touched.get(key);
+          if (touched === undefined) this.#touched.set(key, new Set([name]));
           else touched.add(name);
         }
     }

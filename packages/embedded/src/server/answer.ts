@@ -12,7 +12,8 @@ import { Hex } from "../lib/digest";
 import { Lineage } from "../component/sequenced/lineage";
 import { Domain } from "../lib/domain";
 import { hostedError } from "../lib/error";
-import { fingerprint, hashDocument, hashValue, withheldPrint } from "../lib/hash";
+import { hashValue } from "../lib/hash";
+import { Prints } from "../lib/prints";
 import { record } from "../lib/record";
 import { refusal } from "../runtime/context/values";
 import { fieldValue } from "../schema/field";
@@ -20,6 +21,7 @@ import { pointerPart } from "../schema/id";
 import { memberKey } from "./capture";
 import type { Installation } from "./installation";
 import { Position } from "./position";
+import { WithheldRow } from "./withheld";
 import type { Minted, QueryRow } from "./query";
 import type { Tail } from "../../../../docs/spec/fields/feeds.yaml";
 import type {
@@ -115,11 +117,16 @@ export const askValidator = () =>
     past: v.optional(v.literal(true)),
     /** The bytes the run's rows may add to the read's answer (`Budget`). */
     bytes: v.optional(v.number()),
+    /** An open's run: its read compares no fingerprint and answers none, so it hashes no row. */
+    prints: v.optional(v.literal(false)),
     follows: v.optional(v.array(v.string())),
   });
 export type Ask = Infer<ReturnType<typeof askValidator>>;
 
-/** {@link Reduced}, {@link Tail} */
+/**
+ * {@link Reduced}, {@link Tail}: `prints` empty for an open's run, which names none and answers
+ * none; a withheld change as its `WithheldRow` text.
+ */
 export const answeredValidator = () =>
   v.object({
     prints: v.bytes(),
@@ -134,7 +141,7 @@ export const answeredValidator = () =>
           files: v.optional(v.array(v.string())),
           merged: v.optional(v.array(v.string())),
         }),
-        withheldValidator(),
+        v.string(),
       ),
     ),
     files: v.array(pageFileValidator()),
@@ -154,7 +161,7 @@ type Reader = Pick<GenericQueryCtx<GenericDataModel>, "db" | "storage">;
 
 /** {@link Reduced}, {@link Fingerprint}, {@link Lean} */
 export class Answer {
-  /** {@link Fingerprint}: the fingerprints `packed` holds, 8 bytes each, as hex. */
+  /** {@link Fingerprint}: the fingerprints `packed` holds, 8 bytes each, each as its key. */
   static known(this: void, packed: ArrayBuffer): Set<string> {
     const bytes = new Uint8Array(packed);
     if (bytes.length % 8 !== 0)
@@ -163,8 +170,18 @@ export class Answer {
         "Embedded page fingerprints are 8 bytes each.",
       );
     const known = new Set<string>();
-    for (let at = 0; at < bytes.length; at += 8) known.add(Hex.encode(bytes.subarray(at, at + 8)));
+    for (let at = 0; at < bytes.length; at += 8) known.add(Answer.#key(bytes, at));
     return known;
+  }
+
+  /** The fingerprint at `at` as a set holds it: four UTF-16 units of its 8 bytes, not 16 hex digits. */
+  static #key(this: void, bytes: Uint8Array, at: number): string {
+    return String.fromCharCode(
+      ((bytes[at] ?? 0) << 8) | (bytes[at + 1] ?? 0),
+      ((bytes[at + 2] ?? 0) << 8) | (bytes[at + 3] ?? 0),
+      ((bytes[at + 4] ?? 0) << 8) | (bytes[at + 5] ?? 0),
+      ((bytes[at + 6] ?? 0) << 8) | (bytes[at + 7] ?? 0),
+    );
   }
 
   static async of(
@@ -180,19 +197,25 @@ export class Answer {
     if (crossed !== undefined) throw crossed;
     const rows = disclosed(value, joined);
     const stored = new Map<string, StoredFile | null>();
-    const prints = new Uint8Array(rows.length * 8);
     const known = Answer.known(ask.known);
+    const printing = ask.prints !== false;
+    const prints = new Uint8Array(printing ? rows.length * 8 : 0);
+    const hashes = new Prints();
     const sent: { row: QueryRow; files: string[] }[] = [];
     for (const [at, row] of rows.entries()) {
       const files =
         row.withheld === true ? [] : await Answer.#stored(ctx, installation, row, stored);
+      if (!printing) {
+        sent.push({ row, files });
+        continue;
+      }
       const print =
         row.withheld === true
-          ? withheldPrint(row.table, row.rowId)
-          : fingerprint(
+          ? hashes.withheld(row.table, row.rowId)
+          : hashes.member(
               row.table,
               row.rowId,
-              hashDocument(
+              hashes.plain(
                 row.embedded === undefined ? row.fields : { ...row.fields, embedded: row.embedded },
               ),
               [],
@@ -202,7 +225,11 @@ export class Answer {
               }),
             );
       prints.set(print, at * 8);
-      if (!known.has(Hex.encode(print)) || (ask.whole && row.withheld === true))
+      if (
+        (ask.whole && row.withheld === true) ||
+        known.size === 0 ||
+        !known.has(Answer.#key(print, 0))
+      )
         sent.push({ row, files });
     }
     const part = resultPart(value, rows, minted);
@@ -225,7 +252,7 @@ export class Answer {
         : {}),
       changes: sent.map(({ row, files }) => {
         const { table, rowId } = row;
-        if (row.withheld === true) return { table, rowId };
+        if (row.withheld === true) return WithheldRow.encode(table, rowId);
         const { _id: _named, ...body } = record(row.fields) ?? {};
         return {
           table,
@@ -246,16 +273,18 @@ export class Answer {
   static kept(this: void, answered: Answered, known: ReadonlySet<string>): Answered {
     const prints = new Uint8Array(answered.prints);
     const changes = answered.changes.filter(
-      (change, at) =>
-        !("fields" in change) || !known.has(Hex.encode(prints.subarray(at * 8, at * 8 + 8))),
+      (change, at) => typeof change === "string" || !known.has(Answer.#key(prints, at * 8)),
     );
     if (changes.length === answered.changes.length) return answered;
     const named = new Set(
-      changes.flatMap((change) => ("files" in change ? (change.files ?? []) : [])),
+      changes.flatMap((change) => (typeof change === "string" ? [] : (change.files ?? []))),
     );
     return {
       ...answered,
-      members: answered.changes.map(({ table, rowId }) => ({ table, rowId })),
+      members: answered.changes.map((change) => {
+        const { table, rowId } = typeof change === "string" ? WithheldRow.decode(change) : change;
+        return { table, rowId };
+      }),
       changes,
       files: answered.files.filter(({ storageId }) => named.has(storageId)),
     };
@@ -370,15 +399,20 @@ function whole(held: Record<string, unknown>, row: Record<string, unknown>): boo
 
 /** {@link Unreturned} */
 function disclosed(authored: unknown, rows: readonly QueryRow[]): QueryRow[] {
-  const named = new Map<string, QueryRow>();
-  for (const row of rows) {
-    const handed = record(row.handed);
-    named.set(typeof handed?.revId === "string" ? handed.revId : row.rowId, row);
-  }
+  let named: Map<string, QueryRow> | undefined;
+  const byName = () => {
+    if (named !== undefined) return named;
+    named = new Map();
+    for (const row of rows) {
+      const handed = record(row.handed);
+      named.set(typeof handed?.revId === "string" ? handed.revId : row.rowId, row);
+    }
+    return named;
+  };
   const returned = new Set<QueryRow>();
   objects(authored, (held) => {
     const name = held._id ?? held.revId;
-    const row = typeof name === "string" ? named.get(name) : undefined;
+    const row = typeof name === "string" ? byName().get(name) : undefined;
     const fields = record(row?.handed ?? row?.fields);
     if (row !== undefined && fields !== undefined && row.lazy === undefined && whole(held, fields))
       returned.add(row);

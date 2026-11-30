@@ -28,6 +28,7 @@ import { Bounds } from "./bounds";
 import { Budget } from "./budget";
 import { Pages, type Read } from "./pages";
 import { Principal } from "./principal";
+import { WithheldRow } from "./withheld";
 import type { Line } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 import type { Reread } from "../../../../docs/spec/fields/log.yaml";
 import type { Tail } from "../../../../docs/spec/fields/feeds.yaml";
@@ -259,7 +260,7 @@ interface Tiled {
 export class Page {
   /** {@link Line}: what a read holds back before a later open or piece. */
   static readonly #LATER: Partial<Usage> = Meter.plus(Meter.CALL, Meter.LINE);
-  static readonly #OPENED: Ask = { known: new ArrayBuffer(0), whole: true };
+  static readonly #OPENED: Ask = { known: new ArrayBuffer(0), whole: true, prints: false };
   static readonly #UNASKED = new ArrayBuffer(0);
 
   constructor(private readonly installation: Installation) {}
@@ -633,9 +634,9 @@ export class Page {
     const returned = new Set(followed);
     const sent = new Set(
       changes.flatMap((row) =>
-        "fields" in row
-          ? (row.merged ?? []).map((field) => Lineage.ref(row.table, row.rowId, field))
-          : [],
+        typeof row === "string"
+          ? []
+          : (row.merged ?? []).map((field) => Lineage.ref(row.table, row.rowId, field)),
       ),
     );
     const named = new Set<string>();
@@ -873,7 +874,7 @@ export class Page {
   /** {@link Fingerprint}: the reduced answer's rows, each field the read renders sealed to the caller. */
   private async answer(ctx: Reader, bounds: Bounds, { changes, files }: Answered) {
     const fields = changes.flatMap((row) =>
-      !("fields" in row)
+      typeof row === "string"
         ? []
         : (row.merged ?? []).map((field) => Lineage.ref(row.table, row.rowId, field)),
     );
@@ -885,7 +886,7 @@ export class Page {
     let at = 0;
     return {
       changes: changes.map((row) => {
-        if (!("fields" in row)) return row;
+        if (typeof row === "string") return WithheldRow.decode(row);
         const { merged, ...change } = row;
         const held = (merged ?? []).flatMap((field) => {
           const cap = caps[at++];

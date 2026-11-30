@@ -72,6 +72,8 @@
  * - `checkread` runs a push's and a hosted run's `S` over their checks' stale snapshots where the
  *   write reaches a document the check never read (`walker/checkread.ts`).
  * - `heads` counts the `chunkHeads` documents a holding push reads and writes (`walker/heads.ts`).
+ * - `pulls` counts what an open of a query collecting `n` and `10n` rows spends a row beside the
+ *   same handler run plain (`walker/pulls.ts`).
  */
 import { FenceGate } from "./walker/fence";
 import { FieldLog } from "./walker/fieldlog";
@@ -115,6 +117,7 @@ import { OutcomeTrace } from "./walker/outcome";
 import { PagesTrace } from "./walker/pages";
 import { CheckRead } from "./walker/checkread";
 import { HeadsCost } from "./walker/heads";
+import { PullCost } from "./walker/pulls";
 
 const [command, ...rest] = process.argv.slice(2);
 if (command === "scale") {
@@ -232,6 +235,10 @@ if (command === "scale") {
   if (!flat) process.exitCode = 1;
 } else if (command === "unheld") {
   const { lines, flat } = await UnheldCheck.lines();
+  for (const line of lines) process.stdout.write(`${line}\n`);
+  if (!flat) process.exitCode = 1;
+} else if (command === "pulls") {
+  const { lines, flat } = await PullCost.lines();
   for (const line of lines) process.stdout.write(`${line}\n`);
   if (!flat) process.exitCode = 1;
 } else if (command === "split") {
