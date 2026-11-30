@@ -1309,7 +1309,7 @@ impl Log {
         if self.signer_at(held, at, &record.signer).is_none()
             && self.sealer_at(held, at, &record.signer).is_none()
         {
-            return Err(self.open_to(held, at).map_or_else(
+            return Err(self.open_to(held, at, &record.signer).map_or_else(
                 || SealError::forged("a sender record's signer"),
                 SealError::behind,
             ));
@@ -1327,17 +1327,40 @@ impl Log {
     /// whose held log names no generation past the one wrapped, since a device that account adds
     /// before its next `Key` signs under it; else this audience's own while `at` is its newest,
     /// since a later `Add` names a member at it. None once every such log closed `at`.
-    fn open_to(&self, held: &dyn Held, at: usize) -> Option<Digest> {
+    ///
+    /// A signer a held account log holds is covered: only an account whose log holds it as a
+    /// device now could still admit it, and this audience's own only for such an account it holds
+    /// as no member and never removed, so a device its account removed, or one of a member removed
+    /// before `at` was keyed, is refused, never waited on.
+    fn open_to(&self, held: &dyn Held, at: usize, signer: &[u8; 32]) -> Option<Digest> {
+        let holders = held.holders(signer);
+        let covered = !holders.is_empty();
+        let device = |account: &Digest| {
+            held.account(account).is_some_and(|log| {
+                log.root == *account && log.members.get(signer) == Some(&Kind::Device)
+            })
+        };
         self.wraps
             .iter()
             .chain(&self.sealers)
-            .filter(|((_, from), span)| *from <= at && at < span.until)
+            .filter(|((account, from), span)| {
+                *from <= at && at < span.until && (!covered || device(account))
+            })
             .find(|((account, _), span)| {
                 wrapped_at(held, account, &span.recipient)
                     .is_none_or(|(log, keyed)| log.generations.get(keyed + 1).is_none())
             })
             .map(|((account, _), _)| *account)
-            .or_else(|| (at + 1 >= self.generations.len()).then_some(self.root))
+            .or_else(|| {
+                (at + 1 >= self.generations.len()
+                    && (!covered
+                        || holders.iter().any(|account| {
+                            device(account)
+                                && !self.members.contains_key(account)
+                                && !self.removals.contains_key(account)
+                        })))
+                .then_some(self.root)
+            })
     }
 }
 

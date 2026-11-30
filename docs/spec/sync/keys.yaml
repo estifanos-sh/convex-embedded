@@ -103,7 +103,11 @@ Sender:
     answered, and is then Pending, as it is offline, its handle's read held all the while, and the
     landing of that log, by the deployment or a link, ends the wait as one answer, the value
     opening in every order of it, its record and the log (`lean/Embedded/Sender.lean`, `orders`,
-    `uncovered_waits`). A value that opens releases its handle's read; one that waits keeps
+    `uncovered_waits`). A signer a held account log holds is covered: only an account log holding
+    it as a device still admits it later, and the audience's own only while the generation is its
+    newest and that account is neither its member nor one it removed, so the record of a device
+    its account removed, or of a member's device under a generation keyed past the member's
+    removal, is refused, never waited on. A value that opens releases its handle's read; one that waits keeps
     it until it opens or the session ends, one read a distinct handle of the values the device
     was handed. A value whose handle no held record opens waits for one, never taken for a forgery, since a member's
     value can reach a device by a link before its writer's record reaches the deployment
