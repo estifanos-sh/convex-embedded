@@ -402,4 +402,148 @@ theorem aloneTotal_closed (n : Nat) : aloneTotal (n + 1) * 2 = (n + 1) * n := by
 
 example : aloneTotal 64 = 2016 := by decide
 
+/-! ## Handed by need
+
+A record replayed alone handed, of the fields it shows, only those of the rows it writes and of the
+rows its handler reads (`reached`, `needed`), the rows its device's run of the record read. What
+it reads of every such row is the rule's (`need_ruled`), a field a record before it named on
+another row included (`need_cross`), and the same as one run over the call's records, however
+they split (`need_served`, `need_split`). A row it reads outside them is a miss (`none`): the
+replay is rolled back and replayed again handed that row too, and then reads it as the rule says
+(`need_again`). It is handed at most the held fields of the rows it writes or reads
+(`need_touched`), what its handler touches: a call of `n` records each reading only its own row
+is handed none of the fields named before it on other rows, where alone it is handed
+`aloneTotal n`. -/
+
+/-- Whether a replay is handed `f`'s row: one it writes, or one its device's run read. -/
+def reached (w : Wrote σ) (reads : List Nat) (f : Nat) : Bool :=
+  decide (rowOf f ∈ w.rows) || decide (rowOf f ∈ reads)
+
+/-- The table a record replayed alone is handed by need: the entries of the fields it shows of
+the rows it is handed. -/
+def needed (row s : Nat → σ) (before : List (Rec σ)) (w : Wrote σ) (reads : List Nat) :
+    Stands σ :=
+  fun f => if shows rowOf before w f && reached rowOf w reads f then entry (row f) (s f) else none
+
+/-- What a replay handed by need reads of `f`, or a miss where it was not handed `f`'s row. -/
+def byNeed (row s0 : Nat → σ) (before : List (Rec σ)) (w : Wrote σ) (reads : List Nat)
+    (f : Nat) : Option σ :=
+  if reached rowOf w reads f then
+    some
+      (if shows rowOf before w f then
+        look row (needed rowOf row (heads s0 before) before w reads) f
+      else row f)
+  else none
+
+theorem need_ruled (row s0 : Nat → σ) (before : List (Rec σ)) (w : Wrote σ) (reads : List Nat)
+    (f : Nat) (h : reached rowOf w reads f = true) :
+    byNeed rowOf row s0 before w reads f = some (ruled rowOf row s0 before w f) := by
+  unfold byNeed ruled
+  simp only [h, ite_true]
+  split
+  · next hs => simp [look, needed, hs, h, look_entry]
+  · rfl
+
+/-- A read that answers is the rule's: a replay handed by need never reads other than the rule. -/
+theorem need_answers (row s0 : Nat → σ) (before : List (Rec σ)) (w : Wrote σ)
+    (reads : List Nat) (f : Nat) (v : σ) (h : byNeed rowOf row s0 before w reads f = some v) :
+    v = ruled rowOf row s0 before w f := by
+  by_cases hr : reached rowOf w reads f = true
+  · rw [need_ruled rowOf row s0 before w reads f hr] at h
+    exact (Option.some.inj h).symm
+  · simp [byNeed, hr] at h
+
+/-- A miss replayed again with its row handed reads as the rule says. -/
+theorem need_again (row s0 : Nat → σ) (before : List (Rec σ)) (w : Wrote σ) (reads : List Nat)
+    (f : Nat) :
+    byNeed rowOf row s0 before w (reads ++ [rowOf f]) f =
+      some (ruled rowOf row s0 before w f) :=
+  need_ruled rowOf row s0 before w _ f (by simp [reached])
+
+/-- A field a record before it named, on a row its handler reads, reads as `S`, that record's
+write included. -/
+theorem need_cross (row s0 : Nat → σ) (before : List (Rec σ)) (r : Rec σ) (hr : r ∈ before)
+    (w : Wrote σ) (reads : List Nat) (f : Nat) (hf : f ∈ r.names) (hread : rowOf f ∈ reads) :
+    byNeed rowOf row s0 before w reads f = some (heads s0 before f) := by
+  rw [need_ruled rowOf row s0 before w reads f (by simp [reached, hread])]
+  exact congrArg some (cross_row rowOf row s0 before r hr w f hf)
+
+/-- It is what one run over the call's records hands. -/
+theorem need_served (row s0 : Nat → σ) (before : List (Rec σ)) (w : Wrote σ)
+    (reads : List Nat) (f : Nat) (h : reached rowOf w reads f = true) :
+    byNeed rowOf row s0 before w reads f = some (served rowOf row s0 before before w f) := by
+  rw [need_ruled rowOf row s0 before w reads f h, served_ruled]
+
+/-- However the call's records before it split into runs. -/
+theorem need_split (row s0 : Nat → σ) (as bs : List (Rec σ)) (w : Wrote σ) (reads : List Nat)
+    (f : Nat) (h : reached rowOf w reads f = true) :
+    byNeed rowOf row s0 (as ++ bs) w reads f =
+      some (served rowOf row (heads s0 as) bs (as ++ bs) w f) := by
+  rw [need_served rowOf row s0 (as ++ bs) w reads f h, served_split]
+
+omit [DecidableEq σ] in
+theorem filter_le (l : List Nat) (p q : Nat → Bool) (h : ∀ a, p a = true → q a = true) :
+    (l.filter p).length ≤ (l.filter q).length := by
+  induction l with
+  | nil => simp
+  | cons a l ih =>
+    by_cases hp : p a = true
+    · simp [hp, h a hp, ih]
+    · by_cases hq : q a = true
+      · simp only [List.filter_cons, hp, hq]
+        simp only [Bool.false_eq_true, ite_false, ite_true, List.length_cons]
+        omega
+      · simp only [List.filter_cons, hp, hq]
+        simp only [Bool.false_eq_true, ite_false]
+        exact ih
+
+/-- Of `fields`, a replay handed by need takes at most those of the rows it writes or reads. -/
+theorem need_touched (row s : Nat → σ) (before : List (Rec σ)) (w : Wrote σ) (reads : List Nat)
+    (fields : List Nat) :
+    (fields.filter (fun f => (needed rowOf row s before w reads f).isSome)).length ≤
+      (fields.filter (reached rowOf w reads)).length := by
+  apply filter_le
+  intro f hf
+  simp only [needed] at hf
+  split at hf
+  · next hc => simp only [Bool.and_eq_true] at hc; exact hc.2
+  · simp at hf
+
+/-! ## Handed only on the rows a record writes
+
+Restricting the hand-off to the rows a record writes (group by row) hands what the record
+touches, but a field a record before it named on another row then reads as the row: the cross-row
+read of the owner's option C is lost (the example below against `cross_row`'s). -/
+
+/-- A record handed only its own rows' fields. -/
+def grouped (row s0 : Nat → σ) (before : List (Rec σ)) (w : Wrote σ) (f : Nat) : σ :=
+  if rowOf f ∈ w.rows then heads s0 before f else row f
+
+example :
+    grouped (σ := Nat) id (fun _ => 1) (fun _ => 2) [⟨[0], fun _ _ => 3⟩]
+        ⟨⟨[1], fun _ s => s⟩, [1]⟩ 0 ≠
+      ruled (σ := Nat) id (fun _ => 1) (fun _ => 2) [⟨[0], fun _ _ => 3⟩]
+        ⟨⟨[1], fun _ s => s⟩, [1]⟩ 0 := by
+  decide
+
+/-! ## Runs that begin again
+
+Every record in one run, a run beginning again only where one must end (a record of another
+module, one that throws once it wrote, a Convex limit): each run begins whole, so a call whose runs
+begin every `m` records hands `startsTotal m n`, quadratic where `m` is bounded
+(`startsTotal 2 64 = 992`) and the same as alone at `m = 1`. -/
+
+/-- The entries a call of `n` records hands where a run begins every `m` records, each record
+naming one field of its own row. -/
+def startsTotal (m : Nat) : Nat → Nat
+  | 0 => 0
+  | n + 1 => startsTotal m n + if n % m = 0 then n else 0
+
+theorem starts_alone (n : Nat) : startsTotal 1 n = aloneTotal n := by
+  induction n with
+  | zero => rfl
+  | succ n ih => simp [startsTotal, aloneTotal, ih, Nat.mod_one]
+
+example : startsTotal 2 64 = 992 ∧ startsTotal 64 64 = 0 := by decide
+
 end Embedded.Reads

@@ -367,7 +367,11 @@ export class Call {
                 ...(request.from === undefined ? {} : { from: request.from }),
                 seq: at + 1,
                 pushed: { ...rest, fields },
-                written: [...this.#written.values()],
+                written: this.#wrote([
+                  ...fields,
+                  ...(pushed.held ?? []),
+                  ...(holdingRecord.held ?? []),
+                ]),
                 tails: [...refs].flatMap((field) => {
                   const tail = this.#tails.get(field);
                   return tail === undefined ? [] : [{ field, tail: tail.wire }];
@@ -486,6 +490,11 @@ export class Call {
         }),
       );
     };
+    const wrote = (): RunRequest["written"] =>
+      this.#wrote([
+        ...records.flatMap(({ pushed: { fields, held: named } }) => [...fields, ...(named ?? [])]),
+        ...held.flatMap(({ record }) => record.held ?? []),
+      ]);
     const run: RunRequest = {
       ...this.#marked,
       replicaId: request.replicaId,
@@ -496,7 +505,7 @@ export class Call {
       acked: request.acked,
       ...(request.low === undefined ? {} : { low: request.low }),
       ...(request.from === undefined ? {} : { from: request.from }),
-      written: [...this.#written.values()],
+      written: wrote(),
       woken: [...this.#woken].map(([field, job]) => ({ field, job })),
       named: [],
       numbers: lineages.numbers,
@@ -535,6 +544,7 @@ export class Call {
       }
     }
     run.records = records;
+    run.written = wrote();
     run.rows = named();
     run.named = lineages.given([records, run.rows]);
     run.tails = tailed();
@@ -1018,6 +1028,19 @@ export class Call {
       if (!this.#logged.rows.has(row)) rows.add(row);
     }
     return Meter.chunks(fields.size, rows.size, this.#logged.fields.size === 0);
+  }
+
+  /** {@link Snapshot}: of the rows the call wrote, those `rows` names, the only ones a replay
+   * asks whether the call wrote, so each replay carries what its records name, not every row the
+   * call's records before it wrote. */
+  #wrote(rows: readonly { table: string; rowId: string }[]): { table: string; rowId: string }[] {
+    const out = new Map<string, { table: string; rowId: string }>();
+    for (const { table, rowId } of rows) {
+      const key = `${table}\u0000${rowId}`;
+      const row = this.#written.get(key);
+      if (row !== undefined) out.set(key, row);
+    }
+    return [...out.values()];
   }
 
   /** What `pushed` holds back past its handler: the fold of its fields' rows ({@link Born}) and

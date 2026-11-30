@@ -9,7 +9,7 @@
  */
 import { performance } from "node:perf_hooks";
 
-import { type Carried, Carry } from "./carry";
+import { type Carried, Carry, type Count } from "./carry";
 import { type History, Histories, SIZES, type Step } from "./history";
 import { type Failure, System } from "./system";
 import { LIMITS } from "../../src/lib/limits";
@@ -134,7 +134,8 @@ const drawn = (seed: number): History => {
  * one a field the call's records before it named, 63 at most under the 64-context push bound; the
  * call reads every field of a row it writes; and a record reads a field an earlier record named on
  * another row as `S`. One record naming 1 to 1,000 fields of one row prints what its check, admit
- * and log read, and whether the ranges the meters reserve fit Convex's, reported, not gated. */
+ * and log read, and whether the ranges the meters reserve fit Convex's, reported, not gated, as
+ * are the hand-offs {@link Carry.directions} weighs. */
 const carry = async (): Promise<boolean> => {
   const sizes = [1, 10];
   const counted: Carried[] = [];
@@ -156,6 +157,23 @@ const carry = async (): Promise<boolean> => {
     held &&= run.entries <= bound && alone.most <= fields + records - 1 && unnamed.fields === 0;
     process.stdout.write(
       `carry: ${records} record(s), ${fields} field(s) on ${rows} row(s): run ${run.entries} entries ${run.bytes} B (bound ${bound}), ${run.calls} call(s); each record alone ${alone.entries} entries ${alone.bytes} B, at most ${alone.most} a record (bound ${fields + records - 1}), ${alone.calls} call(s); unread ${unnamed.fields} field(s) of a written row (${unnamed.bytes} B of head)\n`,
+    );
+  }
+  for (const [records, fields, rows] of [
+    [10, 1, 10],
+    [64, 1, 64],
+    [10, 10, 1],
+    [64, 1, 8],
+  ] as const) {
+    const { run, alone, own, every, restarts } = await new Carry(
+      records,
+      fields,
+      rows,
+    ).directions();
+    const against = (count: Count): string =>
+      `${count.entries} entries ${count.bytes} B (${run.entries === 0 ? "-" : (count.entries / run.entries).toFixed(2)}x)`;
+    process.stdout.write(
+      `carry: directions, ${records} record(s), ${fields} field(s) on ${rows} row(s), against one run's ${run.entries} entries ${run.bytes} B: alone ${against(alone)}; by need reading its own row ${against(own)}; by need reading every row before it ${against(every)}; runs beginning every second record ${against(restarts)} (reported, not gated)\n`,
     );
   }
   for (const fields of [1, 10, 100, 1000]) {

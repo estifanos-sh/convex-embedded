@@ -9,7 +9,9 @@
  * `handed`); a record replayed alone is handed its own rows whole. `unnamed` counts the fields of
  * a row the call writes that its check does not read, which a record reading them reads as the row;
  * `calls` the function calls the call makes, its check, its log and their component reads. `wide`
- * counts one record naming every field of one row in the store's index ranges and point reads.
+ * counts one record naming every field of one row in the store's index ranges and point reads;
+ * `directions` what each hand-off weighed for a record replayed alone hands against one run
+ * (`lean/Embedded/Reads.lean`, `needed`, `startsTotal`).
  */
 import type { Value } from "convex/values";
 
@@ -35,7 +37,7 @@ const ITEMS: Value = [
 ];
 const CALL: HeldCall = { writer: WRITER, forget: [], members: [], whole: false };
 
-interface Count {
+export interface Count {
   readonly entries: number;
   readonly bytes: number;
   /** The most entries one record was handed. */
@@ -58,6 +60,22 @@ export interface Carried {
 interface Spent {
   readonly ranges: number;
   readonly gets: number;
+}
+
+/** What a call's records are handed under each hand-off counted against the floor of one run
+ * (`run`): each alone as today (`alone`); alone and handed by need, the handler reading only its
+ * own row (`own`, also what handing only the rows a record writes hands) or every row a record
+ * before it named (`every`); every record in runs that begin again every second record
+ * (`restarts`). */
+export interface Directions {
+  readonly records: number;
+  readonly fields: number;
+  readonly rows: number;
+  readonly run: Count;
+  readonly alone: Count;
+  readonly own: Count;
+  readonly every: Count;
+  readonly restarts: Count;
 }
 
 /** One record naming every held field of one row, unstarted: what the call spends on them by
@@ -169,6 +187,15 @@ export class Carry {
 
   /** The call's records in one run, or each alone: what each is handed, and the call's calls. */
   async #pass(alone: boolean): Promise<Count> {
+    return await this.#count((at) => alone || at === 0);
+  }
+
+  /** What the call's records are handed where a run begins at each record `begins` names, of the
+   * entries each is handed those `keeps` keeps. */
+  async #count(
+    begins: (at: number) => boolean,
+    keeps: (at: number, rowId: string) => boolean = () => true,
+  ): Promise<Count> {
     const { store, deployment } = this.#open();
     return await store.write(async (ctx) => {
       const held = this.#entries;
@@ -183,13 +210,15 @@ export class Carry {
       let bytes = 0;
       let most = 0;
       for (const [at, entry] of held.entries()) {
-        const handed = await heads.reads(
-          entry.counter,
-          new Set([entry.field]),
-          alone || at === 0,
-          new Set([`${TABLE}\u0000${entry.rowId}`]),
-          async () => undefined,
-        );
+        const handed = (
+          await heads.reads(
+            entry.counter,
+            new Set([entry.field]),
+            begins(at),
+            new Set([`${TABLE}\u0000${entry.rowId}`]),
+            async () => undefined,
+          )
+        ).filter(({ rowId }) => keeps(at, rowId));
         entries += handed.length;
         bytes += DocumentSize.value(handed);
         most = Math.max(most, handed.length);
@@ -201,6 +230,29 @@ export class Carry {
       await heads.log(() => false);
       return { entries, bytes, most, calls: deployment.calls };
     });
+  }
+
+  /** {@link Directions}: each record alone, handed by need where its handler reads only its own
+   * row and where it reads every row a record before it wrote, and every record in runs that begin
+   * again every second record (`lean/Embedded/Reads.lean`, `needed`, `startsTotal`). */
+  async directions(): Promise<Directions> {
+    const own = (at: number, rowId: string): boolean => rowId === Carry.#row(at % this.rows);
+    const before = (at: number, rowId: string): boolean =>
+      Array.from({ length: at + 1 }, (_, k) => Carry.#row(k % this.rows)).includes(rowId);
+    return await withEntropy(
+      1_700_000_000_000,
+      EntropyStream.seeded(`carry:directions:${this.records}:${this.fields}:${this.rows}`),
+      async () => ({
+        records: this.records,
+        fields: this.fields,
+        rows: this.rows,
+        run: await this.#pass(false),
+        alone: await this.#pass(true),
+        own: await this.#count(() => true, own),
+        every: await this.#count(() => true, before),
+        restarts: await this.#count((at) => at % 2 === 0),
+      }),
+    );
   }
 
   /** {@link Wide}: one record naming every field of the first row, counted in the store. */
