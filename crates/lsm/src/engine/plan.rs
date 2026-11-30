@@ -5,9 +5,9 @@ use crate::cipher::Cipher;
 use crate::filter;
 use crate::maintenance::Phase;
 use crate::manifest::Manifest;
-use crate::merge::Merge;
-use crate::range::{Ranges, Shadow};
-use crate::segment::{self, Builder, Reader, Segment};
+use crate::merge::{Member, Merge};
+use crate::range::Ranges;
+use crate::segment::{self, Builder, Lane, Segment};
 use crate::version::{Mem, Version};
 use std::ops::Bound;
 use std::sync::Arc;
@@ -133,7 +133,7 @@ impl Engine {
             }
         };
         let sources = members.len() + usize::from(mem.is_some());
-        let readers = members.iter().map(|_| Reader::new(sources)).collect();
+        let readers = members.iter().map(|_| Lane::new(sources)).collect();
         let total = mem.as_ref().map_or_default(|mem| mem.memtable.work())
             + members.iter().map(|segment| segment.work).sum::<u64>();
         Ok(Job {
@@ -360,16 +360,19 @@ impl Engine {
     ) -> Result<bool, Error> {
         let mut held = vec![None; older.len()];
         let mut sources = Vec::with_capacity(members.len() + 1);
-        let mut shadows: Vec<&dyn Shadow> = Vec::with_capacity(members.len() + 1);
         if let Some(mem) = &job.mem {
-            sources.push(mem.source(lower, upper, false, u64::MAX));
-            shadows.push(&mem.ranges);
+            sources.push(Member::new(
+                mem.source(lower, upper, false, u64::MAX),
+                &mem.ranges,
+            ));
         }
-        for (segment, reader) in members.iter().zip(job.readers.iter_mut()) {
-            sources.push(segment.range(lower, upper, false, reader, Admit::Pass));
-            shadows.push(segment.ranges());
+        for (segment, lane) in members.iter().zip(job.readers.iter_mut()) {
+            sources.push(Member::new(
+                segment.range(lower, upper, false, lane, Admit::Pass),
+                segment.ranges(),
+            ));
         }
-        let mut merged = Merge::new(sources, shadows, false);
+        let mut merged = Merge::new(sources, Vec::new(), false);
         loop {
             let Some(entry) = merged.next() else {
                 return Ok(true);

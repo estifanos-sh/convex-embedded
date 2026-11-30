@@ -13,9 +13,7 @@ use crate::range::Shadow;
 /// probe of every earlier source per entry; a source a range hides is moved past it by its index
 /// (`RocksDB`'s `table/merging_iterator.cc`, which seeks a child past a covering range tombstone).
 pub(crate) struct Merge<'a> {
-    sources: Vec<Source<'a>>,
-    /// Each source's next entry, once read: `None` before the first read and past the last.
-    heads: Vec<Option<Item<'a>>>,
+    members: Vec<Member<'a>>,
     /// The sources holding a head, ordered by it: the top is the next entry.
     heap: Vec<usize>,
     /// Whether every source's first head was read.
@@ -23,8 +21,6 @@ pub(crate) struct Merge<'a> {
     /// The source whose head was handed out last, read again only when the next entry is asked
     /// for, so a scan that stops reads nothing past its last entry.
     taken: Option<usize>,
-    /// Each source's range deletions, which hide what later sources hold.
-    shadows: Vec<&'a dyn Shadow>,
     /// Each source's next range boundary in the walk's direction, past which whether its ranges
     /// hold the walk's key changes.
     edges: BTreeSet<(&'a [u8], usize)>,
@@ -37,20 +33,34 @@ pub(crate) struct Merge<'a> {
     hidden: u64,
 }
 
-impl<'a> Merge<'a> {
-    pub(crate) fn new(
-        sources: Vec<Source<'a>>,
-        shadows: Vec<&'a dyn Shadow>,
-        descending: bool,
-    ) -> Self {
-        let count = sources.len();
+/// One source of a merge: its entries, its range deletions, which hide what later sources hold,
+/// and its next entry once read (`None` before the first read and past the last).
+pub(crate) struct Member<'a> {
+    source: Source<'a>,
+    shadow: &'a dyn Shadow,
+    head: Option<Item<'a>>,
+}
+
+impl<'a> Member<'a> {
+    pub(crate) const fn new(source: Source<'a>, shadow: &'a dyn Shadow) -> Self {
         Self {
-            sources,
-            heads: (0..count).map(|_| None).collect(),
-            heap: Vec::with_capacity(count),
+            source,
+            shadow,
+            head: None,
+        }
+    }
+}
+
+impl<'a> Merge<'a> {
+    /// The merge of `members`, its heap built in `heap`, which [`Self::heap`] hands back.
+    pub(crate) fn new(members: Vec<Member<'a>>, mut heap: Vec<usize>, descending: bool) -> Self {
+        heap.clear();
+        heap.reserve(members.len());
+        Self {
+            members,
+            heap,
             started: false,
             taken: None,
-            shadows,
             edges: BTreeSet::new(),
             shaded: BTreeSet::new(),
             swept: false,
@@ -63,10 +73,15 @@ impl<'a> Merge<'a> {
         self.hidden
     }
 
+    /// The heap's buffer, for the next merge.
+    pub(crate) fn heap(self) -> Vec<usize> {
+        self.heap
+    }
+
     /// Whether source `a`'s head comes before source `b`'s: the nearer key in the merge's
     /// direction, and for one key the earlier source.
     fn before(&self, a: usize, b: usize) -> bool {
-        let key = |index: usize| self.heads[index].as_ref().map_or(&[][..], Item::key);
+        let key = |index: usize| self.members[index].head.as_ref().map_or(&[][..], Item::key);
         match key(a).cmp(key(b)) {
             Ordering::Equal => a < b,
             Ordering::Less => !self.descending,
@@ -76,8 +91,9 @@ impl<'a> Merge<'a> {
 
     /// Reads the next entry of source `index` and puts it in the heap when there is one.
     fn advance(&mut self, index: usize) -> Result<(), Error> {
-        self.heads[index] = self.sources[index].next().transpose()?;
-        if self.heads[index].is_some() {
+        let member = &mut self.members[index];
+        member.head = member.source.next().transpose()?;
+        if member.head.is_some() {
             self.heap.push(index);
             self.up(self.heap.len() - 1);
         }
@@ -126,7 +142,7 @@ impl<'a> Merge<'a> {
 
     /// Places source `index`'s ranges at `key`: whether they hold it, and their next boundary.
     fn shade(&mut self, index: usize, key: &[u8]) {
-        let ranges: &'a dyn Shadow = self.shadows[index];
+        let ranges: &'a dyn Shadow = self.members[index].shadow;
         let (inside, edge) = ranges.edge(key, self.descending);
         if inside {
             self.shaded.insert(index);
@@ -143,7 +159,7 @@ impl<'a> Merge<'a> {
     fn covered(&mut self, key: &[u8], winner: usize) -> bool {
         if !self.swept {
             self.swept = true;
-            for index in 0..self.shadows.len() {
+            for index in 0..self.members.len() {
                 self.shade(index, key);
             }
         }
@@ -175,16 +191,16 @@ impl<'a> Merge<'a> {
         let Some(&first) = self.shaded.first() else {
             return;
         };
-        let ranges: &'a dyn Shadow = self.shadows[first];
+        let ranges: &'a dyn Shadow = self.members[first].shadow;
         if let (true, Some(edge)) = ranges.edge(key, self.descending) {
-            self.sources[winner].seek(edge);
+            self.members[winner].source.seek(edge);
         }
     }
 
     fn step(&mut self) -> Result<Option<Item<'a>>, Error> {
         if !self.started {
             self.started = true;
-            for index in 0..self.sources.len() {
+            for index in 0..self.members.len() {
                 self.advance(index)?;
             }
         }
@@ -195,13 +211,14 @@ impl<'a> Merge<'a> {
             let Some(winner) = self.pop() else {
                 return Ok(None);
             };
-            let Some(item) = self.heads[winner].take() else {
+            let Some(item) = self.members[winner].head.take() else {
                 return Ok(None);
             };
             self.taken = Some(winner);
             // Later sources holding the same key lose it: each reads on past it.
             while let Some(&next) = self.heap.first() {
-                let same = self.heads[next]
+                let same = self.members[next]
+                    .head
                     .as_ref()
                     .is_some_and(|other| other.key() == item.key());
                 if !same {

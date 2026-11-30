@@ -1241,6 +1241,7 @@ impl Served {
             .filter(|(name, _)| {
                 ![
                     "dirty", "kind", "runtime", "owed", "known", "result", "since", "follows",
+                    "contract",
                 ]
                 .contains(&name.as_str())
             })
@@ -1441,6 +1442,34 @@ pub enum Body {
 }
 
 impl Deployment {
+    /// Lets go of what the harness keeps of the deployment's side (its pages, the reads it was
+    /// asked, the answers and requests it logged), so what stays live is the device's alone.
+    pub fn shed(&mut self) {
+        drop((
+            std::mem::take(&mut self.watching),
+            std::mem::take(&mut self.standing),
+            std::mem::take(&mut self.reads),
+            std::mem::take(&mut self.pages),
+            std::mem::take(&mut self.opened),
+            std::mem::take(&mut self.parked),
+            std::mem::take(&mut self.refuses),
+            std::mem::take(&mut self.lines),
+            std::mem::take(&mut self.logged),
+            std::mem::take(&mut self.knowns),
+            std::mem::take(&mut self.pushes),
+            std::mem::take(&mut self.carried),
+            std::mem::take(&mut self.answered),
+            std::mem::take(&mut self.reasked),
+            std::mem::take(&mut self.mints),
+        ));
+        drop((
+            std::mem::take(&mut self.resolves),
+            std::mem::take(&mut self.feeds),
+            std::mem::take(&mut self.held),
+            std::mem::take(&mut self.requests),
+        ));
+    }
+
     pub fn retire(self) -> Operations {
         self.driver.retire()
     }
@@ -3434,15 +3463,20 @@ fn authenticated(dir: &Path, n: usize) -> Result<bool, String> {
     Ok(held)
 }
 
-fn resident(dir: &Path, n: usize) -> Result<(i64, [i64; 6]), String> {
+/// The device's live bytes an entry while `n` subscriptions are held, the harness's own state shed
+/// first, with the bytes it shed an entry, and each driver part's.
+fn resident(dir: &Path, n: usize) -> Result<(i64, i64, [i64; 6]), String> {
     let (store, entropy) = store(dir, &format!("resident-{n}"))?;
     prepare(&store, &schema()).map_err(|error| error.to_string())?;
     let before = HEAP.thread().live;
     let mut deployment = entered(store, entropy, n)?;
     deployment.drain()?;
     deployment.moved()?;
+    let whole = HEAP.thread().live;
+    deployment.shed();
     let live = HEAP.thread().live - before;
     let per = as_i64(n);
+    let harness = (whole - HEAP.thread().live) / per;
     let parts = [
         Part::Rows,
         Part::Feeds,
@@ -3456,16 +3490,16 @@ fn resident(dir: &Path, n: usize) -> Result<(i64, [i64; 6]), String> {
         deployment.driver.shed(part);
         (kept - HEAP.thread().live) / per
     });
-    Ok((live / per, parts))
+    Ok((live / per, harness, parts))
 }
 
 fn residents(dir: &Path) -> Result<bool, String> {
     let n = 50;
-    let ((small, few), (large, many)) = (resident(dir, n)?, resident(dir, 10 * n)?);
-    for (held, total, parts) in [(n, small, few), (10 * n, large, many)] {
+    let ((small, shed, few), (large, shed_m, many)) = (resident(dir, n)?, resident(dir, 10 * n)?);
+    for (held, total, harness, parts) in [(n, small, shed, few), (10 * n, large, shed_m, many)] {
         let [rows, feeds, client, scope, writes, paged] = parts;
         println!(
-            "H4 at {held}: {total} B an entry: rows lane {rows} B, feeds {feeds} B, sync client {client} B, scope {scope} B, write queue {writes} B, paged {paged} B, the rest (the store's page records and the deployment's rows) {} B",
+            "H4 at {held}: {total} B an entry: rows lane {rows} B, feeds {feeds} B, sync client {client} B, scope {scope} B, write queue {writes} B, paged {paged} B, the rest outside the driver's parts (the store's page records among it) {} B; the harness's own pages and reads, shed before the count, {harness} B",
             total - parts.iter().sum::<i64>()
         );
     }

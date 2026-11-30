@@ -9,12 +9,12 @@ use crate::Error;
 use crate::engine::{Admit, Order, Visit};
 use crate::filter;
 use crate::frame::length;
-use crate::frame::{Cursor, Item, Plain, Source};
+use crate::frame::{Item, Overlay, Source};
 use crate::memtable::{Entries, Memtable};
-use crate::merge::Merge;
-use crate::range::{Layer, Shadow};
+use crate::merge::{Member, Merge};
+use crate::range::Layer;
 use crate::ranged::Ranged;
-use crate::segment::{RESTART, Reach, Reader, Run, Segment};
+use crate::segment::{Lane, RESTART, Reach, Run, Segment};
 
 /// One memtable and its range deletions.
 #[derive(Clone)]
@@ -103,7 +103,7 @@ impl Mem {
         descending: bool,
         stamp: u64,
     ) -> Source<'a> {
-        Box::new(Copies {
+        Source::Mem(Copies {
             entries: self.memtable.range(lower, upper, descending, stamp),
             mem: self,
             current: None,
@@ -149,7 +149,7 @@ impl Copied {
 /// before, up to `COPIED` bytes, so a short scan copies about what it reads; and it fills the
 /// buffers of the run before the last once nothing reads them, so a long walk, a fold's, copies
 /// every entry without allocating.
-struct Copies<'a> {
+pub(crate) struct Copies<'a> {
     entries: Entries<'a>,
     mem: &'a Mem,
     current: Option<Arc<Copied>>,
@@ -189,8 +189,6 @@ impl Copies<'_> {
         self.take = self.take.saturating_mul(2);
     }
 }
-
-impl<'a> Cursor<'a> for Copies<'a> {}
 
 impl<'a> Iterator for Copies<'a> {
     type Item = Result<Item<'a>, Error>;
@@ -332,10 +330,11 @@ impl Version {
     }
 
     /// Hands up to `limit` live entries within the bounds to `visit`, in `order`, with
-    /// `overlay`'s writes and deletions over them, until it breaks.
+    /// `overlay`'s writes and deletions over them, until it breaks; the scan's buffers come from
+    /// the transaction's `scratch`.
     pub(crate) fn visit_over(
         &self,
-        overlay: &Layer,
+        (overlay, scratch): (&Layer, &mut Scratch),
         (lower, upper): (Bound<&[u8]>, Bound<&[u8]>),
         order: Order,
         limit: usize,
@@ -350,25 +349,32 @@ impl Version {
             });
         }
         let descending = order == Order::Desc;
-        let mut readers: Vec<Reader> = self
-            .segments
-            .iter()
-            .map(|_| Reader::new(self.segments.len()))
-            .collect();
-        let width = 1 + self.mems().count() + self.segments.len();
-        let mut sources = Vec::with_capacity(width);
-        sources.push(ordered(overlay, lower, upper, descending));
-        let mut ranges: Vec<&dyn Shadow> = Vec::with_capacity(width);
-        ranges.push(&overlay.ranges);
+        let segments = self.segments.len();
+        let Scratch { lanes, heap } = scratch;
+        for lane in lanes.iter_mut().take(segments) {
+            lane.reset(segments);
+        }
+        while lanes.len() < segments {
+            lanes.push(Lane::new(segments));
+        }
+        let mut members = Vec::with_capacity(1 + self.mems().count() + segments);
+        members.push(Member::new(
+            ordered(overlay, lower, upper, descending),
+            &overlay.ranges,
+        ));
         for mem in self.mems() {
-            sources.push(mem.source(lower, upper, descending, self.stamp));
-            ranges.push(&mem.ranges);
+            members.push(Member::new(
+                mem.source(lower, upper, descending, self.stamp),
+                &mem.ranges,
+            ));
         }
-        for (segment, reader) in self.segments.iter().zip(readers.iter_mut()) {
-            sources.push(segment.range(lower, upper, descending, reader, admit));
-            ranges.push(segment.ranges());
+        for (segment, lane) in self.segments.iter().zip(lanes.iter_mut()) {
+            members.push(Member::new(
+                segment.range(lower, upper, descending, lane, admit),
+                segment.ranges(),
+            ));
         }
-        let mut merge = Merge::new(sources, ranges, descending);
+        let mut merge = Merge::new(members, std::mem::take(heap), descending);
         let mut visited = 0;
         let mut stepped = 0;
         let mut dead = 0;
@@ -397,6 +403,7 @@ impl Version {
         }
         let fair = visited as u64 + RESTART as u64;
         let wasted = (dead + merge.hidden()).saturating_sub(fair);
+        *heap = merge.heap();
         Ok(Walk {
             stepped,
             wasted,
@@ -423,13 +430,16 @@ fn ordered<'a>(
     upper: Bound<&'a [u8]>,
     descending: bool,
 ) -> Source<'a> {
-    let range = overlay
-        .points
-        .range::<[u8], _>((lower, upper))
-        .map(|(key, value)| Ok(Item::Borrowed(key, value.as_deref())));
-    if descending {
-        Box::new(Plain(range.rev()))
-    } else {
-        Box::new(Plain(range))
-    }
+    Source::Overlay(Overlay {
+        range: overlay.points.range::<[u8], _>((lower, upper)),
+        descending,
+    })
+}
+
+/// What a transaction's scans keep from one to the next: each segment's lane and the merge's
+/// heap, so a scan after the first allocates neither again.
+#[derive(Default)]
+pub(crate) struct Scratch {
+    lanes: Vec<Lane>,
+    heap: Vec<usize>,
 }

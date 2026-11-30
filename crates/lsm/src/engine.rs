@@ -9,7 +9,7 @@ use crate::log::{Journal, Log};
 use crate::maintenance::Phase;
 use crate::manifest::{Manifest, Slots};
 use crate::range::{Layer, Ranges};
-use crate::segment::{self, Builder, Reader, Segment};
+use crate::segment::{self, Builder, Lane, Segment};
 use crate::version::{Mem, Version};
 use crate::{Error, Io};
 
@@ -192,7 +192,7 @@ struct Job {
     spans: Option<Ranges>,
     ranges: Ranges,
     /// What each member's scan read ahead, kept from one slice to the next.
-    readers: Vec<Reader>,
+    readers: Vec<Lane>,
     builder: Builder,
     after: Option<Vec<u8>>,
     /// Bytes of work the run's entries stand for.
@@ -707,6 +707,8 @@ pub struct Transaction {
     /// The version every read answers from, for a snapshot; otherwise each read pins the
     /// engine's current one.
     pinned: Option<Arc<Version>>,
+    /// What its scans keep from one to the next; a scan inside another's visit takes none.
+    scratch: std::cell::Cell<crate::version::Scratch>,
 }
 
 impl Transaction {
@@ -821,14 +823,18 @@ impl Transaction {
                 Bound::Unbounded => &[],
             },
         );
-        let walk = self.version()?.visit_over(
-            &self.overlay,
+        let version = self.version()?;
+        let mut scratch = self.scratch.take();
+        let walk = version.visit_over(
+            (&self.overlay, &mut scratch),
             (lower, upper),
             order,
             limit,
             admit,
             visit,
-        )?;
+        );
+        self.scratch.set(scratch);
+        let walk = walk?;
         self.engine.steps.fetch_add(walk.stepped, Ordering::Relaxed);
         self.engine.mark(walk)
     }

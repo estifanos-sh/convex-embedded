@@ -117,6 +117,27 @@ pub(super) fn push_encode(push: &crate::push::Push) -> Vec<u8> {
     out.finish()
 }
 
+/// A queued push's origin record as the store keeps it, written once into a buffer of its size:
+/// its flags, then its `PushEnvelope` payload, which holds the push's bytes ([`push_encode`]) as
+/// `Origin::encode` frames them.
+pub(super) fn push_value(push: &crate::push::Push) -> Vec<u8> {
+    let mut measured = value::Writer::measure();
+    push.encode(&mut measured);
+    let inner = measured.size();
+    let outer = value::Writer::width(inner as u64) + inner;
+    let head = |out: &mut value::Writer<'_>| {
+        out.i64(ORIGIN_FLAGS_NONE);
+        out.count(outer);
+        out.count(inner);
+    };
+    let mut sized = value::Writer::measure();
+    head(&mut sized);
+    let mut out = value::Writer::with_capacity(sized.size() + inner);
+    head(&mut out);
+    push.encode(&mut out);
+    out.finish()
+}
+
 /// The queued push record `bytes` hold under `mutation_id`, which the record leaves unnamed.
 pub(super) fn push_decode(
     mutation_id: &str,

@@ -26,7 +26,7 @@ use crate::cache::Cache;
 use crate::cipher::{Cipher, Data, Kind, NONCE, Stream, TAG};
 use crate::engine::Admit;
 use crate::filter::{self, Filter};
-use crate::frame::{Cursor, Item, Plain, Source, length, varint};
+use crate::frame::{Item, Source, length, varint};
 use crate::index::{Closed, Index, Keys, word};
 use crate::range::Ranges;
 use crate::{Error, File, Io};
@@ -939,16 +939,16 @@ enum Place {
 /// slices that double from one entry to a restart run's, each key built on `key`, the one before;
 /// descending, one restart run at a time from the one the upper bound falls in. A scan that stops
 /// early parses about the entries it returns. Each slice refills the one before's buffer once the
-/// merge has let go of its slots, else the spare one.
-struct Entries<'a> {
+/// merge has let go of its slots, else the spare one, which its [`Lane`] keeps past the scan.
+pub(crate) struct Entries<'a> {
     blocks: Blocks<'a>,
     lower: Bound<&'a [u8]>,
     upper: Bound<&'a [u8]>,
     block: Option<Arc<Block>>,
     place: Place,
-    key: Vec<u8>,
+    key: &'a mut Vec<u8>,
     current: Option<Arc<Keyed>>,
-    spare: Option<Arc<Keyed>>,
+    spare: &'a mut Option<Arc<Keyed>>,
     /// The next slot of `current` to hand out: ascending, from its first; descending, the slot
     /// past it, from its last.
     slot: usize,
@@ -991,14 +991,14 @@ impl Entries<'_> {
                 while keyed.len() < self.take && at < block.end {
                     let (entry, next) = block.entry(at)?;
                     parsed += 1;
-                    rebuild(&mut self.key, &entry)?;
+                    rebuild(self.key, &entry)?;
                     at = next;
-                    if past(&self.key, self.upper) {
+                    if past(self.key, self.upper) {
                         self.ended = true;
                         break;
                     }
-                    if !short(&self.key, self.lower) {
-                        keyed.push(&self.key, entry.value);
+                    if !short(self.key, self.lower) {
+                        keyed.push(self.key, entry.value);
                     }
                 }
                 self.take = (self.take * 2).min(RESTART);
@@ -1016,15 +1016,15 @@ impl Entries<'_> {
                 while at < end {
                     let (entry, next) = block.entry(at)?;
                     parsed += 1;
-                    rebuild(&mut self.key, &entry)?;
+                    rebuild(self.key, &entry)?;
                     at = next;
-                    if past(&self.key, self.upper) {
+                    if past(self.key, self.upper) {
                         break;
                     }
-                    if short(&self.key, self.lower) {
+                    if short(self.key, self.lower) {
                         low = true;
                     } else {
-                        keyed.push(&self.key, entry.value);
+                        keyed.push(self.key, entry.value);
                     }
                 }
                 self.ended = low;
@@ -1092,9 +1092,18 @@ impl Entries<'_> {
     }
 }
 
-impl<'a> Cursor<'a> for Entries<'a> {
+impl Drop for Entries<'_> {
+    /// Leaves the slice it handed out last to its lane, for the next scan to refill.
+    fn drop(&mut self) {
+        if self.spare.is_none() {
+            *self.spare = self.current.take();
+        }
+    }
+}
+
+impl<'a> Entries<'a> {
     /// Narrows the bounds to `key`, passing the blocks before it by the block index alone.
-    fn seek(&mut self, key: &'a [u8]) {
+    pub(crate) fn seek(&mut self, key: &'a [u8]) {
         if self.ended || self.within(key) {
             return;
         }
@@ -1507,19 +1516,21 @@ impl Segment {
     }
 
     /// Entries within the bounds, ascending or descending, tombstones included, read through
-    /// `reader`, which keeps what it read ahead for the next scan of the segment it is handed to.
+    /// `lane`, whose reader keeps what it read ahead for the next scan of the segment it is
+    /// handed to.
     pub(crate) fn range<'a>(
         &'a self,
         lower: Bound<&'a [u8]>,
         upper: Bound<&'a [u8]>,
         descending: bool,
-        reader: &'a mut Reader,
+        lane: &'a mut Lane,
         admit: Admit,
     ) -> Source<'a> {
         let table = &self.table;
         let Some((first, last)) = table.overlapping(lower, upper) else {
-            return Box::new(Plain(std::iter::empty()));
+            return Source::Empty;
         };
+        let Lane { reader, key, spare } = lane;
         let blocks = Blocks {
             segment: self,
             index: table,
@@ -1531,15 +1542,16 @@ impl Segment {
             last: first,
             admit,
         };
-        Box::new(Entries {
+        key.clear();
+        Source::Segment(Entries {
             blocks,
             lower,
             upper,
             block: None,
             place: Place::Next,
-            key: Vec::new(),
+            key,
             current: None,
-            spare: None,
+            spare,
             slot: 0,
             take: 1,
             ended: false,
@@ -1550,7 +1562,7 @@ impl Segment {
 /// The blocks a scan of one segment read ahead and has not yet handed out, and the size of its
 /// next read. A merge keeps one for each member across its slices, so a slice that stops partway
 /// through what the last read took resumes there, never reading those bytes again.
-pub(crate) struct Reader {
+struct Reader {
     window: usize,
     most: usize,
     buffer: Vec<u8>,
@@ -1563,7 +1575,7 @@ pub(crate) struct Reader {
 impl Reader {
     /// A reader for one of `sources` segments read together: each one's share of one readahead,
     /// so a scan or merge holds about one however many segments it reads.
-    pub(crate) fn new(sources: usize) -> Self {
+    fn new(sources: usize) -> Self {
         Self {
             window: READAHEAD,
             most: (READAHEAD_MAX / sources.max(1)).max(READAHEAD),
@@ -1571,6 +1583,39 @@ impl Reader {
             buffered: 0..0,
             opened: Vec::new(),
         }
+    }
+
+    /// As [`Self::new`] made it, its buffers' room kept: a new scan reads nothing the last left.
+    fn reset(&mut self, sources: usize) {
+        self.window = READAHEAD;
+        self.most = (READAHEAD_MAX / sources.max(1)).max(READAHEAD);
+        self.buffered = 0..0;
+        self.opened.clear();
+    }
+}
+
+/// One segment's share of the scans that read it: the reader, the key its entries are rebuilt
+/// on and the slice they are handed out in, each kept from one scan to the next, so a scan after
+/// the first allocates none of them.
+pub(crate) struct Lane {
+    reader: Reader,
+    key: Vec<u8>,
+    spare: Option<Arc<Keyed>>,
+}
+
+impl Lane {
+    /// A lane for one of `sources` segments read together.
+    pub(crate) fn new(sources: usize) -> Self {
+        Self {
+            reader: Reader::new(sources),
+            key: Vec::new(),
+            spare: None,
+        }
+    }
+
+    /// Ready for a new scan of one of `sources` segments.
+    pub(crate) fn reset(&mut self, sources: usize) {
+        self.reader.reset(sources);
     }
 }
 

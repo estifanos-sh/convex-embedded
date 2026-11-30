@@ -329,10 +329,10 @@ impl Txn<'_> {
         self.store().owed.load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    fn fields_identity(&self) -> String {
+    fn fields_identity(&self) -> std::sync::Arc<str> {
         #[cfg(feature = "counters")]
         let _identity = crate::Phase::enter("fields_identity");
-        self.identity_key.read().as_ref().to_owned()
+        self.identity_key.read()
     }
 
     pub(crate) fn fields_replica(&self) -> Result<crate::fields::Replica, StorageError> {

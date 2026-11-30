@@ -10,21 +10,11 @@ impl Txn<'_> {
         &self,
         kind: OriginKind,
         record_key: &[u8],
-        payload: Vec<u8>,
-    ) -> Result<(), StorageError> {
-        self.origin_write_for_identity(&self.identity_key.read(), kind, record_key, payload)
-    }
-
-    pub(super) fn origin_write_for_identity(
-        &self,
-        identity_key: &str,
-        kind: OriginKind,
-        record_key: &[u8],
-        payload: Vec<u8>,
+        payload: &[u8],
     ) -> Result<(), StorageError> {
         self.origin_write_for_generation_identity(
             self.driver.generation(),
-            identity_key,
+            &self.identity_key.read(),
             kind,
             record_key,
             payload,
@@ -37,19 +27,44 @@ impl Txn<'_> {
         identity_key: &str,
         kind: OriginKind,
         record_key: &[u8],
-        payload: Vec<u8>,
+        payload: &[u8],
     ) -> Result<(), StorageError> {
-        let kind = kind as i64;
-        self.origin_record_write(
+        self.origin_put_for(
             generation,
-            &OriginRecord {
-                identity_key: identity_key.to_owned(),
-                kind,
-                record_key: record_key.to_vec(),
-                flags: ORIGIN_FLAGS_NONE,
-                payload,
-            },
+            (identity_key, kind, record_key),
+            crate::keyspace::origin::origin_value(ORIGIN_FLAGS_NONE, payload),
         )
+    }
+
+    /// Writes the record of `kind` and `record_key` whose stored bytes `value` already frames
+    /// (`crate::keyspace::origin::origin_value`), as a queued push's are written once.
+    pub(super) fn origin_put(
+        &self,
+        kind: OriginKind,
+        record_key: &[u8],
+        value: Vec<u8>,
+    ) -> Result<(), StorageError> {
+        self.origin_put_for(
+            self.driver.generation(),
+            (&self.identity_key.read(), kind, record_key),
+            value,
+        )
+    }
+
+    fn origin_put_for(
+        &self,
+        generation: i64,
+        (identity, kind, record_key): (&str, OriginKind, &[u8]),
+        value: Vec<u8>,
+    ) -> Result<(), StorageError> {
+        let mut value = Some(value);
+        self.driver.keys(&mut |keys| {
+            keys.origin_put(
+                generation,
+                (identity, kind as i64, record_key),
+                value.take().unwrap_or_default(),
+            )
+        })
     }
 
     #[inline(never)]
@@ -92,7 +107,7 @@ impl Txn<'_> {
         record_key: &[u8],
         origin: &Origin,
     ) -> Result<(), StorageError> {
-        self.origin_write(origin.kind(), record_key, origin.encode())
+        self.origin_write(origin.kind(), record_key, &origin.encode())
     }
 
     /// Keeps the row the deployment accepted for `head`'s row while a pending local write stands
@@ -111,7 +126,7 @@ impl Txn<'_> {
             self.origin_write(
                 OriginKind::RemoteProjection,
                 &origin_key(&[head.table.as_bytes(), head.local_document_id.as_bytes()]),
-                Origin::projection_payload_encoded(head, row.as_deref()),
+                &Origin::projection_payload_encoded(head, row.as_deref()),
             )
         } else {
             self.origin_base_forget(&head.table, &head.local_document_id)
@@ -149,7 +164,7 @@ impl Txn<'_> {
         self.origin_write(
             OriginKind::RemoteProjection,
             &origin_key(&[table.as_bytes(), local_id.as_bytes()]),
-            Origin::projection_payload_encoded(&head, row.as_ref().map(|(row, _)| row.as_slice())),
+            &Origin::projection_payload_encoded(&head, row.as_ref().map(|(row, _)| row.as_slice())),
         )
     }
 

@@ -5,8 +5,8 @@
 use std::sync::Arc;
 
 use crate::Error;
-use crate::segment::Keyed;
-use crate::version::Copied;
+use crate::segment::{Entries, Keyed};
+use crate::version::{Copied, Copies};
 
 /// The bytes a batch's frame header takes, counted with its tag in a log's size.
 pub(crate) const HEADER: usize = 20;
@@ -85,27 +85,56 @@ impl Item<'_> {
     }
 }
 
-/// Entries in key order, from one place the engine keeps them.
-pub(crate) type Source<'a> = Box<dyn Cursor<'a> + 'a>;
-
-/// A source a merge can move past what a range deletion hides.
-pub(crate) trait Cursor<'a>: Iterator<Item = Result<Item<'a>, Error>> {
-    /// Moves on to its entries at or past `key` ascending, or below it descending, if it can.
-    fn seek(&mut self, _key: &'a [u8]) {}
+/// Entries in key order, from one place the engine keeps them: one of a fixed set of kinds, so a
+/// scan's sources sit in its one vector without an allocation each.
+pub(crate) enum Source<'a> {
+    Empty,
+    /// The transaction's own writes and deletions, borrowed.
+    Overlay(Overlay<'a>),
+    Mem(Copies<'a>),
+    Segment(Entries<'a>),
 }
 
-/// A source that reads on past a seek.
-pub(crate) struct Plain<I>(pub(crate) I);
-
-impl<'a, I: Iterator<Item = Result<Item<'a>, Error>>> Iterator for Plain<I> {
-    type Item = Result<Item<'a>, Error>;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        self.0.next()
+impl<'a> Source<'a> {
+    /// Moves on to its entries at or past `key` ascending, or below it descending, if it can.
+    pub(crate) fn seek(&mut self, key: &'a [u8]) {
+        if let Self::Segment(entries) = self {
+            entries.seek(key);
+        }
     }
 }
 
-impl<'a, I: Iterator<Item = Result<Item<'a>, Error>>> Cursor<'a> for Plain<I> {}
+impl<'a> Iterator for Source<'a> {
+    type Item = Result<Item<'a>, Error>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        match self {
+            Self::Empty => None,
+            Self::Overlay(overlay) => overlay.next(),
+            Self::Mem(copies) => copies.next(),
+            Self::Segment(entries) => entries.next(),
+        }
+    }
+}
+
+/// A transaction's own entries within a scan's bounds, in its order.
+pub(crate) struct Overlay<'a> {
+    pub(crate) range: std::collections::btree_map::Range<'a, Box<[u8]>, Option<Box<[u8]>>>,
+    pub(crate) descending: bool,
+}
+
+impl<'a> Iterator for Overlay<'a> {
+    type Item = Result<Item<'a>, Error>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let (key, value) = if self.descending {
+            self.range.next_back()?
+        } else {
+            self.range.next()?
+        };
+        Some(Ok(Item::Borrowed(key, value.as_deref())))
+    }
+}
 
 /// The payload bytes `ops` encode to, or the refusal of the first length past its bound
 /// (docs/spec/storage/segments.md, Lengths).

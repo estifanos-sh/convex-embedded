@@ -33,6 +33,15 @@ fn record_decode(
     })
 }
 
+/// A record's stored bytes: its flags, then its payload, in a buffer of their size.
+pub(crate) fn origin_value(flags: i64, payload: &[u8]) -> Vec<u8> {
+    let size = Record::measure().int(flags).bytes(payload).size();
+    Record::with_capacity(size)
+        .int(flags)
+        .bytes(payload)
+        .into_bytes()
+}
+
 /// The tag of a record key that is not text, after which it is its bytes; any other is a packed
 /// text field ([`Key::packed`]).
 const RECORD_BYTES: u8 = 0xFF;
@@ -79,18 +88,25 @@ impl Keys<'_> {
         generation: i64,
         record: &OriginRecord,
     ) -> Result<(), StorageError> {
+        self.origin_put(
+            generation,
+            (&record.identity_key, record.kind, &record.record_key),
+            origin_value(record.flags, &record.payload),
+        )
+    }
+
+    /// Writes the record of `identity`, `kind` and `record_key` whose stored bytes are `value`,
+    /// framed as [`origin_value`] frames them.
+    pub(crate) fn origin_put(
+        &mut self,
+        generation: i64,
+        (identity, kind, record_key): (&str, i64, &[u8]),
+        value: Vec<u8>,
+    ) -> Result<(), StorageError> {
         let key = self
-            .origin_key(
-                generation,
-                &record.identity_key,
-                record.kind,
-                &record.record_key,
-            )?
+            .origin_key(generation, identity, kind, record_key)?
             .into_bytes();
-        let value = Record::with_capacity(record.payload.len() + 16)
-            .int(record.flags)
-            .bytes(&record.payload);
-        self.write(key, value.into_bytes());
+        self.write(key, value);
         Ok(())
     }
 

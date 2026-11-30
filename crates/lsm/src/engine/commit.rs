@@ -19,6 +19,7 @@ impl Engine {
             engine: Arc::clone(self),
             overlay: Layer::default(),
             pinned: None,
+            scratch: std::cell::Cell::default(),
         }
     }
 
@@ -29,6 +30,7 @@ impl Engine {
             engine: Arc::clone(self),
             overlay: Layer::default(),
             pinned: Some(self.pin()?),
+            scratch: std::cell::Cell::default(),
         })
     }
 
