@@ -185,9 +185,8 @@ impl Containers {
             })
             .collect();
         let cut = next.is_some();
-        let mut traced = Traces::default();
+        let mut traced = self.traces.take().unwrap_or_default();
         let folded = self.fold_cut(&[], &[], &mut over, &[record], &mut traced, Cut::Head(next));
-        let written = std::mem::take(&mut traced.written);
         for (at, folded) in over.into_iter().enumerate() {
             let head = self.head.get_mut(at).ok_or_else(|| lost("container"))?;
             head.chunks = folded.chunks;
@@ -215,7 +214,7 @@ impl Containers {
             self.stale = true;
             return Err(refused);
         }
-        for (at, doc) in written {
+        for (at, doc) in traced.written.drain(..) {
             match doc {
                 Read::Chunk(inc) => self.unsaved_docs.insert((at, Doc::Chunk, inc)),
                 Read::Ids(number) => self.unsaved_docs.insert((at, Doc::Ids, number)),
@@ -224,6 +223,7 @@ impl Containers {
             };
             self.unsaved_shapes.insert(at);
         }
+        self.recycle(traced);
         self.stale = true;
         Ok(())
     }
@@ -243,8 +243,10 @@ impl Containers {
         let landing = self.headed(&record, None)?;
         self.sequence += 1;
         self.unkeep();
-        self.retained.insert(self.sequence, landing);
-        self.unsaved_landings.insert(self.sequence);
+        if self.sequence > self.floor() {
+            self.retained.insert(self.sequence, landing);
+            self.unsaved_landings.insert(self.sequence);
+        }
         self.collect();
         Ok(())
     }
@@ -318,7 +320,7 @@ impl Containers {
             .encode(),
             ..Flush::default()
         };
-        for at in std::mem::take(&mut self.unsaved_shapes) {
+        while let Some(at) = self.unsaved_shapes.pop_first() {
             let docs = self.head.get(at).ok_or_else(|| lost("container"))?;
             flush.docs.push((
                 ordinal(at)?,
@@ -332,13 +334,13 @@ impl Containers {
                     .push((ordinal(at)?, Doc::Values, 0, Some(docs.valued.encode())));
             }
         }
-        for at in std::mem::take(&mut self.unsaved_directories) {
+        while let Some(at) = self.unsaved_directories.pop_first() {
             let docs = self.head.get(at).ok_or_else(|| lost("container"))?;
             flush
                 .docs
                 .push((ordinal(at)?, Doc::Directory, 0, Some(laid(&docs.directory))));
         }
-        for (at, doc, number) in std::mem::take(&mut self.unsaved_docs) {
+        while let Some((at, doc, number)) = self.unsaved_docs.pop_first() {
             let docs = self.head.get(at).ok_or_else(|| lost("container"))?;
             let content = *self.contents.get(at).ok_or_else(|| lost("container"))?;
             let written = match doc {
@@ -568,6 +570,10 @@ impl Containers {
         {
             self.unkeep();
         }
-        self.retained = self.retained.split_off(&(floor + 1));
+        while let Some(landing) = self.retained.first_entry()
+            && *landing.key() <= floor
+        {
+            landing.remove();
+        }
     }
 }

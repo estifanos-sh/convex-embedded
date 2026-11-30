@@ -52,7 +52,7 @@ use super::bits::Bits;
 use super::directory::{self, Edge, Shelf as Chunk};
 use super::key::Inc;
 use super::op::Op;
-use super::pages::{Pages, Weighed};
+use super::pages::{Fill, Pages, Sink, Weighed};
 use super::rank::{PRINCIPAL, Rank};
 
 /// The least magnitude a count's difference may not reach (docs/spec/fields/conflicts.yaml, Exact).
@@ -506,7 +506,8 @@ impl Slots {
 
     pub fn read(reader: &mut Reader<'_>, number: Inc) -> Result<Self, Refusal> {
         let n = reader.count()?;
-        let mut entries: Vec<Slot> = Vec::with_capacity(n.min(reader.rest().len()));
+        let mut entries: Fill<Slot> = Fill::new(n.min(reader.rest().len()));
+        let mut fields = value::Names::default();
         for _ in 0..n {
             let at = reader.at();
             let shared = usize::try_from(reader.u32()?).unwrap_or(usize::MAX);
@@ -516,7 +517,7 @@ impl Slots {
                 return Err(reader.refusal_at(at, "a name sharing no more than the one before"));
             };
             let name: Arc<[u8]> = head.iter().chain(rest).copied().collect();
-            if *name <= *prev && !entries.is_empty() {
+            if *name <= *prev && entries.last().is_some() {
                 return Err(reader.refusal_at(at, "names in order"));
             }
             let at = reader.at();
@@ -530,7 +531,7 @@ impl Slots {
             let value = if tag & VALUED == 0 {
                 None
             } else {
-                Some(Value::read(reader)?)
+                Some(Value::read_with(reader, &mut fields)?)
             };
             let floor = if tag & FLOORED == 0 {
                 None
@@ -539,7 +540,7 @@ impl Slots {
             } else {
                 Some(Rank::read(reader)?)
             };
-            entries.push(Slot {
+            entries.put(Slot {
                 name,
                 value,
                 floor,
@@ -559,7 +560,7 @@ impl Slots {
         }
         Ok(Self {
             number,
-            entries: Pages::from(entries),
+            entries: entries.finish(),
             marks,
         })
     }

@@ -1,10 +1,11 @@
 //! A list chunk and an index chunk as the store holds them (arch/chunk-parts.md): a header at the
 //! chunk's number naming the root of each of its page trees, and one document a node and one a
 //! page, each at an id the field mints. A flush writes the header, the pages and nodes a fold
-//! copied since the last one (the path from each page it wrote up to its root), and takes out the
+//! changed since the last one (the path from each page it wrote up to its root), and takes out the
 //! ones they replaced, so it costs the path a write changed, never the chunk whole (Principle 7).
-//! A page or node the last flush wrote is known by its address, held alive here so no other takes
-//! it, and a node held here is shared with the tree, so a write copies it before it changes.
+//! A page or node the last flush wrote carries its id until a write changes it, and the store's
+//! documents are held here as ids alone: holding the pages themselves would share each with the
+//! tree, so every later write would copy its whole path before it wrote.
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use sequence::chunk::codec::{Chunk, read_segments, segments};
@@ -17,65 +18,13 @@ use value::{Fault, Reader, Refusal, Writer as Bytes};
 use super::flush::Doc;
 use crate::StorageError;
 
-/// One page or node as the store holds it: its id and the page or node, kept so its address
-/// stays its own.
-enum Part {
-    Segs(
-        u32,
-        #[expect(dead_code, reason = "held so its address stays its own")] Page<Seg>,
-    ),
-    Items(
-        u32,
-        #[expect(dead_code, reason = "held so its address stays its own")] Page<Item>,
-    ),
-    Entries(
-        u32,
-        #[expect(dead_code, reason = "held so its address stays its own")] Page<Placed>,
-    ),
-    SegNodes(u32, Tree<Seg>),
-    ItemNodes(u32, Tree<Item>),
-    EntryNodes(u32, Tree<Placed>),
-}
-
-impl Part {
-    const fn id(&self) -> u32 {
-        match self {
-            Self::Segs(id, _)
-            | Self::Items(id, _)
-            | Self::Entries(id, _)
-            | Self::SegNodes(id, _)
-            | Self::ItemNodes(id, _)
-            | Self::EntryNodes(id, _) => *id,
-        }
-    }
-}
-
-/// An element of a paged tree: how its page is spelled and read, and the part that holds its
-/// page or node.
+/// An element of a paged tree: how its page is spelled and read.
 trait Element: Clone + Weighed {
-    fn page(id: u32, page: Page<Self>) -> Part;
-    fn node(id: u32, tree: Tree<Self>) -> Part;
-    fn tree(part: &Part) -> Option<&Tree<Self>>;
     fn write(page: &Page<Self>) -> Result<Vec<u8>, sequence::Error>;
     fn read(reader: &mut Reader<'_>, inc: Inc, tree: bool) -> Result<Vec<Self>, Refusal>;
 }
 
 impl Element for Seg {
-    fn page(id: u32, page: Page<Self>) -> Part {
-        Part::Segs(id, page)
-    }
-
-    fn node(id: u32, tree: Tree<Self>) -> Part {
-        Part::SegNodes(id, tree)
-    }
-
-    fn tree(part: &Part) -> Option<&Tree<Self>> {
-        match part {
-            Part::SegNodes(_, tree) => Some(tree),
-            _ => None,
-        }
-    }
-
     fn write(page: &Page<Self>) -> Result<Vec<u8>, sequence::Error> {
         let mut bytes = Bytes::new();
         segments(&mut bytes, page.items())?;
@@ -88,21 +37,6 @@ impl Element for Seg {
 }
 
 impl Element for Item {
-    fn page(id: u32, page: Page<Self>) -> Part {
-        Part::Items(id, page)
-    }
-
-    fn node(id: u32, tree: Tree<Self>) -> Part {
-        Part::ItemNodes(id, tree)
-    }
-
-    fn tree(part: &Part) -> Option<&Tree<Self>> {
-        match part {
-            Part::ItemNodes(_, tree) => Some(tree),
-            _ => None,
-        }
-    }
-
     fn write(page: &Page<Self>) -> Result<Vec<u8>, sequence::Error> {
         let mut bytes = Bytes::new();
         bytes.count(page.items().len());
@@ -117,21 +51,6 @@ impl Element for Item {
 }
 
 impl Element for Placed {
-    fn page(id: u32, page: Page<Self>) -> Part {
-        Part::Entries(id, page)
-    }
-
-    fn node(id: u32, tree: Tree<Self>) -> Part {
-        Part::EntryNodes(id, tree)
-    }
-
-    fn tree(part: &Part) -> Option<&Tree<Self>> {
-        match part {
-            Part::EntryNodes(_, tree) => Some(tree),
-            _ => None,
-        }
-    }
-
     fn write(page: &Page<Self>) -> Result<Vec<u8>, sequence::Error> {
         let mut bytes = Bytes::new();
         bytes.count(page.items().len());
@@ -149,19 +68,26 @@ impl Element for Placed {
 /// out.
 pub(crate) type Written = Vec<(Doc, Inc, Option<Vec<u8>>)>;
 
-/// The pages and nodes the store holds of one paged document, by address, and the address of
-/// each of its trees' roots as the last flush wrote them.
+/// A node the store holds: whether its children are pages, and their ids.
+struct Node {
+    leaf: bool,
+    kids: Box<[u32]>,
+}
+
+/// The pages and nodes the store holds of one paged document, by id, and the id of each of its
+/// trees' roots as the last flush wrote them.
 #[derive(Default)]
 struct Held {
-    parts: FxHashMap<usize, Part>,
-    roots: [Option<usize>; 2],
+    nodes: FxHashMap<u32, Node>,
+    pages: FxHashSet<u32>,
+    roots: [Option<u32>; 2],
 }
 
 /// One flush of a paged document: the parts the store holds, those of them its trees still
 /// reach, and what it writes.
 struct Flushed<'a> {
-    parts: &'a mut FxHashMap<usize, Part>,
-    reached: FxHashSet<usize>,
+    held: &'a mut Held,
+    reached: FxHashSet<u32>,
     out: Written,
     next: &'a mut u32,
 }
@@ -175,103 +101,101 @@ impl Flushed<'_> {
         Ok(id)
     }
 
-    /// The id of `addr` when the store holds it, marked reached.
-    fn held(&mut self, addr: usize) -> Option<u32> {
-        let id = self.parts.get(&addr).map(Part::id)?;
-        self.reached.insert(addr);
-        Some(id)
-    }
-
     /// The id of `tree`'s node: the one the store holds it at, else a new one, written with
-    /// every page and node under it the store does not hold.
+    /// every page and node under it the store does not hold. A node the store holds holds only
+    /// what the store does under it, for a write to anything under it clears its id.
     fn put<T: Element>(&mut self, tree: &Tree<T>) -> Result<u32, StorageError> {
-        if let Some(id) = self.held(tree.addr()) {
+        if let Some(id) = tree.stored().filter(|id| self.held.nodes.contains_key(id)) {
+            self.reached.insert(id);
             return Ok(id);
         }
         let mut node = Bytes::new();
+        let leaf = tree.pages().is_some();
+        let mut kids = Vec::new();
         if let Some(pages) = tree.pages() {
             node.bool(true);
             node.count(pages.len());
+            kids.reserve_exact(pages.len());
             for page in pages {
-                let id = if let Some(id) = self.held(page.addr()) {
+                let id = if let Some(id) = page.stored().filter(|id| self.held.pages.contains(id)) {
+                    self.reached.insert(id);
                     id
                 } else {
                     let id = self.mint()?;
                     let bytes = T::write(page).map_err(crate::fields::engine)?;
                     self.out.push((Doc::Page, id, Some(bytes)));
-                    self.parts.insert(page.addr(), T::page(id, page.clone()));
+                    self.held.pages.insert(id);
+                    page.store(id);
                     id
                 };
                 node.u32(id);
+                kids.push(id);
             }
         } else {
-            let kids: Vec<Tree<T>> = tree.nodes().collect();
+            let nodes: Vec<Tree<T>> = tree.nodes().collect();
             node.bool(false);
-            node.count(kids.len());
-            for kid in &kids {
+            node.count(nodes.len());
+            kids.reserve_exact(nodes.len());
+            for kid in &nodes {
                 let id = self.put(kid)?;
                 node.u32(id);
+                kids.push(id);
             }
         }
         let id = self.mint()?;
         self.out.push((Doc::Page, id, Some(node.finish())));
-        self.parts.insert(tree.addr(), T::node(id, tree.clone()));
+        self.held.nodes.insert(
+            id,
+            Node {
+                leaf,
+                kids: kids.into(),
+            },
+        );
+        tree.store(id);
         Ok(id)
     }
 
-    /// The node at `addr` of a tree the last flush wrote taken out, with each page and node
-    /// under it its tree no longer reaches: a node it reaches holds only what it reaches, so the
-    /// walk is the path the write replaced.
-    fn take<T: Element>(&mut self, addr: usize) {
-        if self.reached.contains(&addr) {
+    /// The node `id` of a tree the last flush wrote taken out, with each page and node under it
+    /// its tree no longer reaches: a node it reaches holds only what it reaches, so the walk is
+    /// the path the write replaced.
+    fn take(&mut self, id: u32) {
+        if self.reached.contains(&id) {
             return;
         }
-        let Some(part) = self.parts.remove(&addr) else {
+        let Some(node) = self.held.nodes.remove(&id) else {
             return;
         };
-        self.out.push((Doc::Page, part.id(), None));
-        let Some(tree) = T::tree(&part) else {
-            return;
-        };
-        match tree.pages() {
-            Some(pages) => {
-                for page in pages {
-                    if !self.reached.contains(&page.addr())
-                        && let Some(part) = self.parts.remove(&page.addr())
-                    {
-                        self.out.push((Doc::Page, part.id(), None));
-                    }
-                }
-            }
-            None => {
-                for kid in tree.nodes() {
-                    self.take::<T>(kid.addr());
-                }
+        self.out.push((Doc::Page, id, None));
+        for kid in node.kids {
+            if !node.leaf {
+                self.take(kid);
+            } else if !self.reached.contains(&kid) && self.held.pages.remove(&kid) {
+                self.out.push((Doc::Page, kid, None));
             }
         }
     }
 
     /// `pages`' root put and named in `header`, and the root the last flush wrote at `was` taken
-    /// out past what the new one reaches: the new root's address.
+    /// out past what the new one reaches: the new root's id.
     fn tree<T: Element>(
         &mut self,
         header: &mut Bytes,
         pages: Option<&Pages<T>>,
-        was: Option<usize>,
-    ) -> Result<Option<usize>, StorageError> {
-        let tree = pages.and_then(Pages::tree);
-        match &tree {
-            Some(tree) => {
-                let id = self.put(tree)?;
-                header.bool(true);
-                header.u32(id);
-            }
-            None => header.bool(false),
-        }
+        was: Option<u32>,
+    ) -> Result<Option<u32>, StorageError> {
+        let root = if let Some(tree) = pages.and_then(Pages::tree) {
+            let id = self.put(&tree)?;
+            header.bool(true);
+            header.u32(id);
+            Some(id)
+        } else {
+            header.bool(false);
+            None
+        };
         if let Some(was) = was {
-            self.take::<T>(was);
+            self.take(was);
         }
-        Ok(tree.as_ref().map(Tree::addr))
+        Ok(root)
     }
 }
 
@@ -297,7 +221,7 @@ impl Paged {
         let mut header = Bytes::new();
         let [segs, list] = held.roots;
         let mut flushed = Flushed {
-            parts: &mut held.parts,
+            held: &mut held,
             reached: FxHashSet::default(),
             out: Written::new(),
             next: &mut self.next,
@@ -333,7 +257,7 @@ impl Paged {
         header.bool(ids.tree());
         let [was, _] = held.roots;
         let mut flushed = Flushed {
-            parts: &mut held.parts,
+            held: &mut held,
             reached: FxHashSet::default(),
             out: Written::new(),
             next: &mut self.next,
@@ -372,7 +296,10 @@ impl Paged {
         let list = read.root::<Item>(&mut reader)?;
         reader.finish()?;
         let mut held = read.held;
-        held.roots = [segs.as_ref().map(Tree::addr), list.as_ref().map(Tree::addr)];
+        held.roots = [
+            segs.as_ref().and_then(Tree::stored),
+            list.as_ref().and_then(Tree::stored),
+        ];
         self.held.insert((at, Doc::Chunk, inc), held);
         Ok(Chunk::list(
             inc,
@@ -406,7 +333,7 @@ impl Paged {
         let kept = Ids::read_kept(&mut reader)?;
         reader.finish()?;
         let mut held = read.held;
-        held.roots = [entries.as_ref().map(Tree::addr), None];
+        held.roots = [entries.as_ref().and_then(Tree::stored), None];
         self.held.insert((at, Doc::Ids, number), held);
         let mut ids = Ids::new(number, Vec::new());
         ids.entries = Pages::from(entries);
@@ -454,22 +381,26 @@ impl<'b> Read<'_, 'b> {
                 reader.finish()?;
             }
             let tree = Tree::leaf(held).ok_or_else(unpaged)?;
-            for (page, id) in tree.pages().unwrap_or_default().iter().zip(ids) {
-                self.held
-                    .parts
-                    .insert(page.addr(), T::page(id, page.clone()));
+            for (page, id) in tree.pages().unwrap_or_default().iter().zip(&ids) {
+                page.store(*id);
+                self.held.pages.insert(*id);
             }
             tree
         } else {
             let mut kids = Vec::with_capacity(n);
-            for kid in ids {
-                kids.push(self.node(kid)?);
+            for kid in &ids {
+                kids.push(self.node(*kid)?);
             }
             Tree::branch(kids).ok_or_else(unpaged)?
         };
-        self.held
-            .parts
-            .insert(tree.addr(), T::node(id, tree.clone()));
+        tree.store(id);
+        self.held.nodes.insert(
+            id,
+            Node {
+                leaf,
+                kids: ids.into(),
+            },
+        );
         Ok(tree)
     }
 
@@ -484,12 +415,13 @@ impl<'b> Read<'_, 'b> {
 /// What taking out a paged document writes: its header and each of its pages and nodes taken
 /// out.
 fn gone(doc: Doc, number: Inc, held: Held) -> Written {
-    let mut out = Written::with_capacity(held.parts.len() + 1);
+    let mut out = Written::with_capacity(held.nodes.len() + held.pages.len() + 1);
     out.push((doc, number, None));
     out.extend(
-        held.parts
-            .into_values()
-            .map(|part| (Doc::Page, part.id(), None)),
+        held.nodes
+            .into_keys()
+            .chain(held.pages)
+            .map(|id| (Doc::Page, id, None)),
     );
     out
 }

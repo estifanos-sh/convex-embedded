@@ -10,8 +10,11 @@
 //! copies until one writes them: each node keeps the elements and pages under it, so finding an
 //! element, a page or a partition point is one descent, `O(log pages)`, however long the chunk
 //! grows, and a write copies the nodes on its path.
+//!
+//! Each page and node carries the id of the document a store last wrote it as, cleared by any
+//! write to it, so a store tells what it holds without holding a copy that would make every
+//! later write copy its path.
 
-#[cfg(feature = "counters")]
 use std::cell::Cell;
 use std::ops::Range;
 use std::rc::Rc;
@@ -90,7 +93,8 @@ fn step(n: usize) {
     clippy::rc_buffer,
     reason = "a page's elements, held as `Page` holds them"
 )]
-fn own<T: Clone>(items: &mut Rc<Vec<T>>, more: usize) -> &mut Vec<T> {
+fn own<'a, T: Clone>(items: &'a mut Rc<Vec<T>>, stored: &Cell<u32>, more: usize) -> &'a mut Vec<T> {
+    stored.set(0);
     if Rc::get_mut(items).is_none() {
         #[cfg(feature = "counters")]
         let _copy = crate::Phase::enter("pages: copy");
@@ -177,17 +181,34 @@ fn reweigh<T: Clone + Weighed, R>(
     more: usize,
     change: impl FnOnce(&mut Vec<T>) -> R,
 ) -> R {
-    let items = own(&mut held.items, more);
+    let items = own(&mut held.items, &held.stored, more);
     let (was, had) = (window(items, from, to), span(items, from, to));
     let before = items.len();
     let out = change(items);
     let to = (to + items.len()).saturating_sub(before);
-    held.bytes = held.bytes.saturating_sub(was) + window(items, from, to);
+    held.bytes = narrow(wide(held.bytes).saturating_sub(was) + window(items, from, to));
     held.chars = held.chars.saturating_sub(had) + span(items, from, to);
     out
 }
 
-/// One page: its elements, shared between copies, their bytes and their chars.
+/// A page's bytes or a node's pages as it holds them: a page's bytes are at most the page bound
+/// and one element past it, which a document's own bound keeps far inside a `u32`, so each
+/// shares a word with the id a store wrote it as.
+fn narrow(n: usize) -> u32 {
+    u32::try_from(n).unwrap_or(u32::MAX)
+}
+
+fn wide(n: u32) -> usize {
+    usize::try_from(n).unwrap_or(usize::MAX)
+}
+
+/// The document id a store wrote a page or node as, as a mark holds it: none is 0.
+fn stored(mark: &Cell<u32>) -> Option<u32> {
+    mark.get().checked_sub(1)
+}
+
+/// One page: its elements, shared between copies, their bytes and their chars, and the document
+/// a store last wrote it as.
 #[derive(Debug)]
 pub struct Page<T> {
     #[expect(
@@ -195,21 +216,38 @@ pub struct Page<T> {
         reason = "a page's copy grows and shrinks in place once it is its own (Rc::make_mut), which a shared slice cannot"
     )]
     items: Rc<Vec<T>>,
-    bytes: usize,
+    bytes: u32,
+    stored: Cell<u32>,
     chars: usize,
 }
 
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(size_of::<Page<u8>>() == 24 && size_of::<Node<u8>>() == 56);
+
 impl<T> Page<T> {
+    fn new(items: Vec<T>, bytes: usize, chars: usize) -> Self {
+        Self {
+            items: Rc::new(items),
+            bytes: narrow(bytes),
+            stored: Cell::new(0),
+            chars,
+        }
+    }
+
     #[must_use]
     pub fn items(&self) -> &[T] {
         &self.items
     }
 
-    /// Where its elements live: equal for two copies of one page, and unique among the pages
-    /// alive.
+    /// The document a store last wrote it as, none once anything wrote to it since.
     #[must_use]
-    pub fn addr(&self) -> usize {
-        Rc::as_ptr(&self.items).addr()
+    pub fn stored(&self) -> Option<u32> {
+        stored(&self.stored)
+    }
+
+    /// Written by a store as document `id`.
+    pub fn store(&self, id: u32) {
+        self.stored.set(id.wrapping_add(1));
     }
 }
 
@@ -218,17 +256,20 @@ impl<T> Clone for Page<T> {
         Self {
             items: Rc::clone(&self.items),
             bytes: self.bytes,
+            stored: self.stored.clone(),
             chars: self.chars,
         }
     }
 }
 
-/// A node of the page tree: the elements, pages and chars under it, and its children.
+/// A node of the page tree: the elements, pages and chars under it, its children, and the
+/// document a store last wrote it as.
 #[derive(Debug)]
 struct Node<T> {
     len: usize,
-    pages: usize,
+    pages: u32,
     chars: usize,
+    stored: Cell<u32>,
     kids: Kids<T>,
 }
 
@@ -244,6 +285,7 @@ impl<T> Clone for Node<T> {
             len: self.len,
             pages: self.pages,
             chars: self.chars,
+            stored: Cell::new(0),
             kids: match &self.kids {
                 Kids::Pages(pages) => Kids::Pages(pages.clone()),
                 Kids::Nodes(nodes) => Kids::Nodes(nodes.clone()),
@@ -258,6 +300,7 @@ impl<T> Node<T> {
             len: 0,
             pages: 0,
             chars: 0,
+            stored: Cell::new(0),
             kids: Kids::Pages(pages),
         };
         node.recount();
@@ -269,6 +312,7 @@ impl<T> Node<T> {
             len: 0,
             pages: 0,
             chars: 0,
+            stored: Cell::new(0),
             kids: Kids::Nodes(nodes),
         };
         node.recount();
@@ -285,16 +329,23 @@ impl<T> Node<T> {
 
     fn recount(&mut self) {
         step(self.width());
-        (self.len, self.pages, self.chars) = match &self.kids {
+        let pages;
+        (self.len, pages, self.chars) = match &self.kids {
             Kids::Pages(pages) => pages
                 .iter()
                 .fold((0, pages.len(), 0), |(len, n, chars), page| {
                     (len + page.items.len(), n, chars + page.chars)
                 }),
             Kids::Nodes(nodes) => nodes.iter().fold((0, 0, 0), |(len, pages, chars), node| {
-                (len + node.len, pages + node.pages, chars + node.chars)
+                (len + node.len, pages + node.paged(), chars + node.chars)
             }),
         };
+        self.pages = narrow(pages);
+    }
+
+    /// The pages under it.
+    fn paged(&self) -> usize {
+        wide(self.pages)
     }
 
     /// Its children from the first past what `keep` children hold, as nodes of their own; it
@@ -309,6 +360,7 @@ impl<T> Node<T> {
             len: 0,
             pages: 0,
             chars: 0,
+            stored: Cell::new(0),
             kids,
         };
         rest.recount();
@@ -492,7 +544,7 @@ impl<T: Clone> Node<T> {
     fn edit<R>(this: &mut Rc<Self>, index: usize, change: &mut Change<'_, T, R>) -> R {
         #[cfg(feature = "counters")]
         let copied = crate::Phase::enter("pages: node copy");
-        let node = Rc::make_mut(this);
+        let node = open(this);
         #[cfg(feature = "counters")]
         drop(copied);
         let (out, moved) = match &mut node.kids {
@@ -503,9 +555,9 @@ impl<T: Clone> Node<T> {
             Kids::Nodes(nodes) => {
                 let (kid, at) = place(nodes.iter().map(|node| node.len), index);
                 let (out, moved) = if let Some(node) = nodes.get_mut(kid) {
-                    let was = (node.len, node.pages, node.chars);
+                    let was = (node.len, node.paged(), node.chars);
                     let out = Self::edit(node, at, change);
-                    (out, Some((was, (node.len, node.pages, node.chars))))
+                    (out, Some((was, (node.len, node.paged(), node.chars))))
                 } else {
                     (change(&mut Vec::new(), 0, 0), Some(((0, 0, 0), (0, 0, 0))))
                 };
@@ -517,7 +569,7 @@ impl<T: Clone> Node<T> {
             Some((was, now)) => {
                 step(1);
                 node.len = node.len - was.0 + now.0;
-                node.pages = node.pages - was.1 + now.1;
+                node.pages = narrow(node.paged() - was.1 + now.1);
                 node.chars = node.chars - was.2 + now.2;
             }
             None => node.recount(),
@@ -530,13 +582,13 @@ impl<T: Clone> Node<T> {
     where
         T: Weighed,
     {
-        let node = Rc::make_mut(this);
+        let node = open(this);
         match &mut node.kids {
             Kids::Pages(pages) => {
                 for page in pages.iter_mut() {
-                    let items = own(&mut page.items, 0);
+                    let items = own(&mut page.items, &page.stored, 0);
                     items.iter_mut().for_each(&mut *change);
-                    page.bytes = weigh(items);
+                    page.bytes = narrow(weigh(items));
                     page.chars = tally(items);
                 }
                 let mut page = pages.len();
@@ -560,6 +612,14 @@ impl<T: Clone> Node<T> {
     }
 }
 
+/// The node to change: copied when another copy holds it, and no longer the document a store
+/// wrote.
+fn open<T: Clone>(this: &mut Rc<Node<T>>) -> &mut Node<T> {
+    let node = Rc::make_mut(this);
+    node.stored.set(0);
+    node
+}
+
 /// Node `kid` within the node bound: removed when empty, cut into nodes at most the bound wide
 /// past it, joined with a neighbour when both together hold at most half of it, as pages are.
 fn settle_nodes<T: Clone>(nodes: &mut Vec<Rc<Node<T>>>, kid: usize) {
@@ -574,7 +634,7 @@ fn settle_nodes<T: Clone>(nodes: &mut Vec<Rc<Node<T>>>, kid: usize) {
     if width > NODE {
         let parts = width.div_ceil(NODE);
         let each = width.div_ceil(parts);
-        let node = Rc::make_mut(node);
+        let node = open(node);
         let mut rest = node.split(each);
         let mut at = kid + 1;
         while rest.width() > each {
@@ -595,7 +655,7 @@ fn settle_nodes<T: Clone>(nodes: &mut Vec<Rc<Node<T>>>, kid: usize) {
         if a.width() + b.width() <= NODE / 2 {
             let b = Rc::unwrap_or_clone(nodes.remove(right));
             if let Some(a) = nodes.get_mut(left) {
-                Rc::make_mut(a).absorb(b);
+                open(a).absorb(b);
             }
             return;
         }
@@ -614,10 +674,15 @@ impl<T> Clone for Tree<T> {
 }
 
 impl<T> Tree<T> {
-    /// Where it lives: equal for two copies of one node, and unique among the nodes alive.
+    /// The document a store last wrote its node as, none once anything wrote to it since.
     #[must_use]
-    pub fn addr(&self) -> usize {
-        Rc::as_ptr(&self.0).addr()
+    pub fn stored(&self) -> Option<u32> {
+        stored(&self.0.stored)
+    }
+
+    /// Its node written by a store as document `id`.
+    pub fn store(&self, id: u32) {
+        self.0.stored.set(id.wrapping_add(1));
     }
 
     /// Its pages, for a leaf.
@@ -668,10 +733,9 @@ impl<T: Weighed> Tree<T> {
         }
         let pages = pages
             .into_iter()
-            .map(|page| Page {
-                bytes: weigh(&page),
-                chars: tally(&page),
-                items: Rc::new(page),
+            .map(|page| {
+                let (bytes, chars) = (weigh(&page), tally(&page));
+                Page::new(page, bytes, chars)
             })
             .collect();
         Some(Self(Rc::new(Node::leaf(pages))))
@@ -727,7 +791,7 @@ impl<'a, T> Parts<'a, T> {
         let (page, at) = place(pages.iter().map(|page| page.items.len()), index - before);
         let next = before + leaf.len;
         let skipped = pages.get(..page).map_or_default(<[Page<T>]>::len);
-        let total = root.map_or_default(|node| node.pages);
+        let total = root.map_or_default(Node::paged);
         let behind: usize = root.map_or_default(|node| pages_before(node, before)) + skipped;
         (
             Self {
@@ -761,7 +825,7 @@ fn pages_before<T>(node: &Node<T>, index: usize) -> usize {
                         break;
                     }
                     at -= kid.len;
-                    pages += kid.pages;
+                    pages += kid.paged();
                 }
                 match next {
                     Some(kid) => node = kid,
@@ -867,17 +931,99 @@ impl<T: PartialEq> PartialEq for Pages<T> {
 
 impl<T: Eq> Eq for Pages<T> {}
 
+/// Whether a page of `n` elements weighing `bytes` ends before an element weighing `weighs`
+/// after its last: each page filled to half the bounds, as a split leaves its halves, so a fold
+/// over a copy copies the one page an edit reaches, with room for it, and never splits it too.
+const fn cuts<T>(n: usize, bytes: usize, weighs: usize) -> bool {
+    n > 0 && (bytes + weighs > PAGE / 2 || n >= rows::<T>() / 2)
+}
+
+/// Where elements read in order go: a list of them, or the pages they fill.
+pub trait Sink<T> {
+    fn put(&mut self, item: T);
+    /// The element put last.
+    fn last(&self) -> Option<&T>;
+}
+
+impl<T> Sink<T> for Vec<T> {
+    fn put(&mut self, item: T) {
+        self.push(item);
+    }
+
+    fn last(&self) -> Option<&T> {
+        <[T]>::last(self)
+    }
+}
+
+/// Pages filled from elements in order, cut as [`Pages::from`] cuts a list of them: each element
+/// moves once, from a buffer one page long into the page it ends in, so a decode builds no list
+/// of every element to cut into pages after.
+pub struct Fill<T> {
+    pages: Vec<Page<T>>,
+    page: Vec<T>,
+    bytes: usize,
+}
+
+impl<T: Clone + Weighed> Fill<T> {
+    /// To be filled with at most `n` elements, which a page's buffer holds room for up to its
+    /// bound.
+    #[must_use]
+    pub fn new(n: usize) -> Self {
+        Self {
+            pages: Vec::new(),
+            page: Vec::with_capacity(n.min(rows::<T>() / 2).max(1)),
+            bytes: 0,
+        }
+    }
+
+    fn cut(&mut self) {
+        let mut items = Vec::with_capacity(self.page.len());
+        items.append(&mut self.page);
+        let chars = tally(&items);
+        self.pages.push(Page::new(items, self.bytes, chars));
+    }
+
+    /// The pages filled: elements that fit half a page are that page as they were put.
+    #[must_use]
+    pub fn finish(mut self) -> Pages<T> {
+        if self.pages.is_empty() && !self.page.is_empty() {
+            let chars = tally(&self.page);
+            return Pages::built(vec![Page::new(self.page, self.bytes, chars)]);
+        }
+        if !self.page.is_empty() {
+            self.cut();
+        }
+        Pages::built(self.pages)
+    }
+}
+
+impl<T: Clone + Weighed> Sink<T> for Fill<T> {
+    fn put(&mut self, item: T) {
+        let weighs = weight(&item, self.page.last());
+        if cuts::<T>(self.page.len(), self.bytes, weighs) {
+            self.cut();
+            self.bytes = weight(&item, None);
+        } else {
+            self.bytes += weighs;
+        }
+        self.page.push(item);
+    }
+
+    fn last(&self) -> Option<&T> {
+        self.page.last()
+    }
+}
+
 impl<T: Clone + Weighed> From<Vec<T>> for Pages<T> {
-    /// The elements cut into pages in order, each page filled to half the bounds, as a split
-    /// leaves its halves: a fold over a copy then copies the one page an edit reaches, with room
-    /// for it, and never splits it too. Elements that fit half a page are that page as they are.
+    /// The elements cut into pages in order ([`cuts`]). Elements that fit half a page are that
+    /// page as they are.
     fn from(items: Vec<T>) -> Self {
         let mut cuts = Vec::new();
         let (mut n, mut bytes) = (0, 0);
         let mut prev: Option<&T> = None;
         for item in &items {
             let weighs = weight(item, prev);
-            if n > 0 && (bytes + weighs > PAGE / 2 || n >= rows::<T>() / 2) {
+            if self::cuts::<T>(n, bytes, weighs) {
                 cuts.push((n, bytes));
                 (n, bytes) = (0, weight(item, None));
             } else {
@@ -890,22 +1036,16 @@ impl<T: Clone + Weighed> From<Vec<T>> for Pages<T> {
             return Self::default();
         }
         if cuts.is_empty() {
-            return Self::built(vec![Page {
-                chars: tally(&items),
-                items: Rc::new(items),
-                bytes,
-            }]);
+            let chars = tally(&items);
+            return Self::built(vec![Page::new(items, bytes, chars)]);
         }
         cuts.push((n, bytes));
         let mut pages = Vec::with_capacity(cuts.len());
         let mut rest = items.into_iter();
         for (n, bytes) in cuts {
             let items: Vec<T> = rest.by_ref().take(n).collect();
-            pages.push(Page {
-                chars: tally(&items),
-                items: Rc::new(items),
-                bytes,
-            });
+            let chars = tally(&items);
+            pages.push(Page::new(items, bytes, chars));
         }
         Self::built(pages)
     }
@@ -914,9 +1054,11 @@ impl<T: Clone + Weighed> From<Vec<T>> for Pages<T> {
 impl<T: Clone + Weighed> FromIterator<T> for Pages<T> {
     fn from_iter<I: IntoIterator<Item = T>>(iter: I) -> Self {
         let iter = iter.into_iter();
-        let mut items = Vec::with_capacity(iter.size_hint().0);
-        items.extend(iter);
-        Self::from(items)
+        let mut fill = Fill::new(iter.size_hint().0);
+        for item in iter {
+            fill.put(item);
+        }
+        fill.finish()
     }
 }
 
@@ -1230,11 +1372,7 @@ impl<T: Clone + Weighed> Pages<T> {
         for page in pages {
             if !page.is_empty() {
                 let (bytes, chars) = (weigh(&page), tally(&page));
-                out.push(Page {
-                    items: Rc::new(page),
-                    bytes,
-                    chars,
-                });
+                out.push(Page::new(page, bytes, chars));
             }
         }
         Self::built(out)
@@ -1323,17 +1461,13 @@ impl<T: Clone + Weighed> Pages<T> {
             } else if before >= at {
                 right.push(page);
             } else {
-                let items = own(&mut page.items, 0);
+                let items = own(&mut page.items, &page.stored, 0);
                 let rest = items.split_off(at - before);
-                page.bytes = weigh(items);
+                page.bytes = narrow(weigh(items));
                 page.chars = tally(items);
                 let (bytes, chars) = (weigh(&rest), tally(&rest));
                 left.push(page);
-                right.push(Page {
-                    items: Rc::new(rest),
-                    bytes,
-                    chars,
-                });
+                right.push(Page::new(rest, bytes, chars));
             }
             before += n;
         }
@@ -1365,25 +1499,17 @@ impl<T: Clone + Weighed> Pages<T> {
             let last = page + 1 >= pages.len();
             let Some(held) = pages.get_mut(page) else {
                 let (bytes, chars) = (weight(&item, None), item.chars());
-                pages.push(Page {
-                    items: Rc::new(vec![item]),
-                    bytes,
-                    chars,
-                });
+                pages.push(Page::new(vec![item], bytes, chars));
                 settle(pages, 0);
                 return;
             };
             let at = at.min(held.items.len());
             if last && at >= held.items.len() {
                 let bytes = weight(&item, held.items.last());
-                if held.bytes + bytes > PAGE || held.items.len() >= rows::<T>() {
+                if wide(held.bytes) + bytes > PAGE || held.items.len() >= rows::<T>() {
                     let (bytes, chars) = (weight(&item, None), item.chars());
                     room(pages);
-                    pages.push(Page {
-                        items: Rc::new(vec![item]),
-                        bytes,
-                        chars,
-                    });
+                    pages.push(Page::new(vec![item], bytes, chars));
                     return;
                 }
             }
@@ -1403,19 +1529,12 @@ impl<T: Clone + Weighed> Pages<T> {
                 Some(_) if within == 0 => index,
                 Some(held) if within >= held.items.len() => index + 1,
                 Some(held) => {
-                    let items = own(&mut held.items, 0);
+                    let items = own(&mut held.items, &held.stored, 0);
                     let rest = items.split_off(within);
-                    held.bytes = weigh(items);
+                    held.bytes = narrow(weigh(items));
                     held.chars = tally(items);
                     let (bytes, chars) = (weigh(&rest), tally(&rest));
-                    pages.insert(
-                        index + 1,
-                        Page {
-                            items: Rc::new(rest),
-                            bytes,
-                            chars,
-                        },
-                    );
+                    pages.insert(index + 1, Page::new(rest, bytes, chars));
                     index + 1
                 }
             };
@@ -1482,11 +1601,7 @@ impl<T: Clone + Weighed> Pages<T> {
                 return;
             };
             if pages.is_empty() {
-                pages.push(Page {
-                    items: Rc::new(Vec::new()),
-                    bytes: 0,
-                    chars: 0,
-                });
+                pages.push(Page::new(Vec::new(), 0, 0));
             }
             let page = page.min(pages.len() - 1);
             if let Some(held) = pages.get_mut(page) {
@@ -1516,11 +1631,11 @@ fn settle<T: Clone + Weighed>(pages: &mut Vec<Page<T>>, page: usize) {
         pages.remove(page);
         return;
     }
-    if (held.bytes > PAGE || held.items.len() > rows::<T>()) && held.items.len() > 1 {
+    if (wide(held.bytes) > PAGE || held.items.len() > rows::<T>()) && held.items.len() > 1 {
         #[cfg(feature = "counters")]
         let _split = crate::Phase::enter("pages: split");
-        let total = held.bytes;
-        let items = own(&mut held.items, 0);
+        let total = wide(held.bytes);
+        let items = own(&mut held.items, &held.stored, 0);
         let half = total / 2;
         let last = items.len() - 1;
         let middle = items.len() / 2;
@@ -1548,17 +1663,10 @@ fn settle<T: Clone + Weighed>(pages: &mut Vec<Page<T>>, page: usize) {
         rest.extend(items.drain(cut..));
         let right = total.saturating_sub(left + joined) + window(&rest, 0, 1);
         let chars = tally(&rest);
-        held.bytes = left;
+        held.bytes = narrow(left);
         held.chars = held.chars.saturating_sub(chars);
         room(pages);
-        pages.insert(
-            page + 1,
-            Page {
-                items: Rc::new(rest),
-                bytes: right,
-                chars,
-            },
-        );
+        pages.insert(page + 1, Page::new(rest, right, chars));
         settle(pages, page + 1);
         settle(pages, page);
         return;
@@ -1567,7 +1675,9 @@ fn settle<T: Clone + Weighed>(pages: &mut Vec<Page<T>>, page: usize) {
         let (Some(a), Some(b)) = (pages.get(left), pages.get(right)) else {
             continue;
         };
-        if a.bytes + b.bytes <= PAGE / 2 && a.items.len() + b.items.len() <= rows::<T>() / 2 {
+        if wide(a.bytes) + wide(b.bytes) <= PAGE / 2
+            && a.items.len() + b.items.len() <= rows::<T>() / 2
+        {
             let b = pages.remove(right);
             let first = window(&b.items, 0, 1);
             if let Some(a) = pages.get_mut(left) {
@@ -1575,13 +1685,13 @@ fn settle<T: Clone + Weighed>(pages: &mut Vec<Page<T>>, page: usize) {
                     .items
                     .first()
                     .map_or_default(|b0| weight(b0, a.items.last()));
-                let bytes = b.bytes.saturating_sub(first) + joined;
-                let each = own(&mut a.items, b.items.len());
+                let bytes = wide(b.bytes).saturating_sub(first) + joined;
+                let each = own(&mut a.items, &a.stored, b.items.len());
                 match Rc::try_unwrap(b.items) {
                     Ok(items) => each.extend(items),
                     Err(items) => each.extend_from_slice(&items),
                 }
-                a.bytes += bytes;
+                a.bytes = narrow(wide(a.bytes) + bytes);
                 a.chars += b.chars;
             }
             return;

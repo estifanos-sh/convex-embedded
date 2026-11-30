@@ -102,6 +102,11 @@ impl Value {
         Self::nested(input, 0, &mut Names::default())
     }
 
+    /// [`Self::read`], its objects' names shared as [`Self::decode_with`] shares them.
+    pub fn read_with(input: &mut Reader<'_>, names: &mut Names) -> Result<Self, Refusal> {
+        Self::nested(input, 0, names)
+    }
+
     /// Reads past one value of bytes already known canonical without building it: a caller that
     /// wants a few fields of a row skips the rest at the cost of their bytes, never of an
     /// allocation.

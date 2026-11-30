@@ -33,7 +33,7 @@ use value::{Reader, Refusal, Value, Writer as Bytes};
 use super::codec::{Names, read_run, read_slot, run, slot};
 use super::directory::{Directory, Edge, Shelf as Chunk};
 use super::key::{Author, Inc, Key, Minter, Run, Who};
-use super::pages::{Pages, Weighed};
+use super::pages::{Fill, Pages, Sink, Weighed};
 use super::rank::Rank;
 use crate::error::Error;
 
@@ -149,8 +149,10 @@ impl Items {
 
     /// The items of a chunk whose segments hold `n` keys.
     pub fn read(reader: &mut Reader<'_>, n: usize) -> Result<Self, Refusal> {
+        let mut list = Fill::new(n.min(reader.rest().len()));
+        read_items_into(reader, n, &mut list)?;
         Ok(Self {
-            list: read_items(reader, n)?.into(),
+            list: list.finish(),
         })
     }
 }
@@ -472,7 +474,8 @@ impl Ids {
     pub fn read(reader: &mut Reader<'_>, number: Inc) -> Result<Self, Refusal> {
         let tree = reader.bool()?;
         let n = reader.count()?;
-        let entries = read_entries(reader, n, tree)?;
+        let mut entries = Fill::new(n.min(reader.rest().len()));
+        read_entries_into(reader, n, tree, &mut entries)?;
         let kept = Self::read_kept(reader)?;
         let n = reader.count()?;
         let mut sets = Vec::with_capacity(n.min(reader.rest().len()));
@@ -485,7 +488,7 @@ impl Ids {
         }
         Ok(Self {
             number,
-            entries: entries.into(),
+            entries: entries.finish(),
             kept: kept.into(),
             sets: sets.into(),
         })
@@ -606,6 +609,17 @@ pub fn entries<'a>(
 /// `n` entries [`entries`] wrote, a tree's with their nodes.
 pub fn read_entries(reader: &mut Reader<'_>, n: usize, tree: bool) -> Result<Vec<Placed>, Refusal> {
     let mut entries: Vec<Placed> = Vec::with_capacity(n.min(reader.rest().len()));
+    read_entries_into(reader, n, tree, &mut entries)?;
+    Ok(entries)
+}
+
+/// [`read_entries`] into `entries`.
+fn read_entries_into(
+    reader: &mut Reader<'_>,
+    n: usize,
+    tree: bool,
+    entries: &mut dyn Sink<Placed>,
+) -> Result<(), Refusal> {
     let names = &mut Names::indexed();
     for _ in 0..n {
         let id = ItemId::read(reader, names)?;
@@ -617,7 +631,7 @@ pub fn read_entries(reader: &mut Reader<'_>, n: usize, tree: bool) -> Result<Vec
             None
         };
         let floor = read_floor(reader)?.map(Box::new);
-        entries.push(Placed {
+        entries.put(Placed {
             id,
             run,
             off,
@@ -625,7 +639,7 @@ pub fn read_entries(reader: &mut Reader<'_>, n: usize, tree: bool) -> Result<Vec
             floor,
         });
     }
-    Ok(entries)
+    Ok(())
 }
 
 fn floor(out: &mut Bytes, floor: Option<&Rank>) {
@@ -659,15 +673,24 @@ pub fn items<'a>(out: &mut Bytes, items: impl Iterator<Item = &'a Item>) -> Resu
 
 /// `n` items [`items`] wrote.
 pub fn read_items(reader: &mut Reader<'_>, n: usize) -> Result<Vec<Item>, Refusal> {
-    let names = Names::indexed();
     let mut list = Vec::with_capacity(n.min(reader.rest().len()));
+    read_items_into(reader, n, &mut list)?;
+    Ok(list)
+}
+
+/// [`read_items`] into `list`, the names of their objects' fields shared where they repeat.
+fn read_items_into(
+    reader: &mut Reader<'_>,
+    n: usize,
+    list: &mut dyn Sink<Item>,
+) -> Result<(), Refusal> {
+    let names = Names::indexed();
+    let mut fields = value::Names::default();
     for _ in 0..n {
         let id = ItemId::read(reader, &names)?;
         let length = reader.count()?;
-        let mut value = Reader::new(reader.take(length)?);
-        let read = Value::read(&mut value)?;
-        value.finish()?;
-        list.push(Item { id, value: read });
+        let value = Value::decode_with(reader.take(length)?, &mut fields)?;
+        list.put(Item { id, value });
     }
-    Ok(list)
+    Ok(())
 }
