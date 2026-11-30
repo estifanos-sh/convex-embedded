@@ -48,7 +48,7 @@ fn spread(read: &Value, to: Option<Value>) -> Value {
 
 /// The device's write of `next`, as the store's commit takes it: while the field holds no pending
 /// record its read was the row's document `doc`, whose items the write names by the field's ids.
-fn write(device: &mut Device, next: &Value, doc: &Value) -> Out<Option<i64>> {
+pub(super) fn write(device: &mut Device, next: &Value, doc: &Value) -> Out<Option<i64>> {
     let field = device.field()?;
     let named = if field.pending() {
         None
@@ -69,7 +69,7 @@ fn write(device: &mut Device, next: &Value, doc: &Value) -> Out<Option<i64>> {
 
 /// The device's unsent records pushed in one call, the deployment's replayed handler writing
 /// `wrote` over what it read; the verdicts, and the records the answer refused.
-fn pushed(
+pub(super) fn pushed(
     device: &mut Device,
     deployment: &mut Deployment,
     counters: &[i64],

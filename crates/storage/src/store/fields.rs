@@ -268,6 +268,25 @@ fn at_path<'o>(object: &'o Object, path: &str) -> Option<&'o Value> {
     }
 }
 
+/// The value `row` holds at `path`, decoding only the top-level field it lies in.
+fn paged(row: &value::Shared, path: &str) -> Result<Option<Value>, StorageError> {
+    let (top, rest) = path
+        .split_once('.')
+        .map_or((path, None), |(top, rest)| (top, Some(rest)));
+    let Some((_, bytes)) = value::Entries::new(row.bytes())
+        .map_err(crate::data::refused)?
+        .find(|(name, _)| *name == top)
+    else {
+        return Ok(None);
+    };
+    let value = Value::decode(bytes).map_err(crate::data::refused)?;
+    Ok(match (rest, value) {
+        (None, value) => Some(value),
+        (Some(rest), Value::Object(inner)) => at_path(&inner, rest).cloned(),
+        _ => None,
+    })
+}
+
 /// docs/spec/fields/log.yaml, Removed
 pub(super) fn stays(value: Value) -> Option<Value> {
     (!matches!(value, Value::Null)).then_some(value)
@@ -3404,7 +3423,8 @@ impl Txn<'_> {
     /// The landed collaborative fields of the row `id` keep what the device's document holds of
     /// them: the fold renders them, and a page's value of one only trails it
     /// (docs/spec/fields/log.yaml, Feed). A held field holding records the deployment has not
-    /// folded keeps its view, those records with it (docs/spec/fields/base.yaml, Device).
+    /// folded keeps its view, those records with it, and one holding none its head's render where
+    /// the page's value is that head's (docs/spec/fields/base.yaml, Device).
     pub(super) fn fields_overlay(
         &self,
         table: &str,
@@ -3420,7 +3440,8 @@ impl Txn<'_> {
         let mut edits = Vec::new();
         for (def, kind) in runtime.def.merge_fields.iter().zip(&runtime.kinds) {
             if super::held::holds(kind) {
-                if let Some(view) = self.held_view(table, id, &def.field)? {
+                let value = paged(row, &def.field)?;
+                if let Some(view) = self.held_view((table, id, &def.field), value.as_ref())? {
                     edits.push((def.field.as_str(), stays(view)));
                 }
                 continue;

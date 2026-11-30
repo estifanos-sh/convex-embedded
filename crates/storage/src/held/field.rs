@@ -278,6 +278,24 @@ impl Field {
         }
     }
 
+    /// docs/spec/fields/base.yaml, Device: the field as a read of its row shows it, `row` the
+    /// value the row holds: the view while it holds a pending record, and with none, once a
+    /// started answer laid its head, the head's render where `row` is that value, its list and
+    /// tree items with or without the `_id`s the head names them by, as the deployment's read
+    /// renders it. None on a seed no started answer laid, where the row holds another value,
+    /// which the head trails until its chunks land, or where it holds none: the row's value
+    /// stands.
+    pub fn shows(&mut self, row: Option<&Value>) -> Result<Option<Value>, StorageError> {
+        if self.pending() {
+            return self.read().map(Some);
+        }
+        let (Some(row), Self::Kinds(_), None) = (row, &*self, self.origin()) else {
+            return Ok(None);
+        };
+        let view = self.read()?;
+        Ok((view != *row && alike(&view, row)).then_some(view))
+    }
+
     /// Whether its view may have moved since this last answered: a text's always, a kind's where
     /// a fold wrote its view ([`Containers::moved`]).
     pub fn moved(&mut self) -> Result<bool, StorageError> {
@@ -813,4 +831,37 @@ pub fn digest(value: &Value) -> u128 {
         .first_chunk()
         .copied()
         .map_or_default(u128::from_be_bytes)
+}
+
+/// Whether `row` holds `view`, each list or tree item with or without the `_id` the view names it
+/// by (docs/spec/fields/kinds.yaml, Opaque).
+fn alike(view: &Value, row: &Value) -> bool {
+    match (view, row) {
+        (Value::Object(view), Value::Object(row)) => {
+            view.len() == row.len()
+                && view
+                    .iter()
+                    .all(|(key, view)| row.get(key).is_some_and(|row| alike(view, row)))
+        }
+        (Value::Array(view), Value::Array(row)) => {
+            view.len() == row.len()
+                && view
+                    .iter()
+                    .zip(row)
+                    .all(|(view, row)| item_alike(view, row))
+        }
+        _ => view == row,
+    }
+}
+
+/// Whether the item `row` is `view`, with or without its `_id`.
+fn item_alike(view: &Value, row: &Value) -> bool {
+    let (Value::Object(view), Value::Object(row)) = (view, row) else {
+        return view == row;
+    };
+    let unnamed = usize::from(view.get("_id").is_some() && row.get("_id").is_none());
+    view.len() == row.len() + unnamed
+        && view
+            .iter()
+            .all(|(key, view)| row.get(key).map_or(key == "_id", |row| view == row))
 }

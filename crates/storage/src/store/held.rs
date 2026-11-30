@@ -824,20 +824,21 @@ impl Txn<'_> {
             .is_some_and(|doc| doc.get(&place.name).is_none()))
     }
 
-    /// The view of the held field `field` of the row `row` of `table` while it holds a record the
-    /// deployment has not folded: with none, its reads are closed and its head trails the page.
+    /// The held field `field` of the row `row` of `table` as a read of the row shows it, `value`
+    /// the row's value of it ([`Field::shows`]): none where the device holds no state of it.
     pub(super) fn held_view(
         &self,
-        table: &str,
-        row: &str,
-        field: &str,
+        (table, row, field): (&str, &str, &str),
+        value: Option<&Value>,
     ) -> Result<Option<Value>, StorageError> {
-        self.holds()?
+        match self
+            .holds()?
             .fields
             .get_mut(&super::reference(table, row, field))
-            .filter(|field| field.pending())
-            .map(Field::read)
-            .transpose()
+        {
+            Some(held) => held.shows(value),
+            None => Ok(None),
+        }
     }
 
     pub(crate) fn held_floor(&self, floor: Option<u64>) -> Result<(), StorageError> {

@@ -41,6 +41,7 @@ mod history;
 mod ids;
 mod model;
 mod pairs;
+mod read;
 mod removed;
 mod spread;
 mod values;
@@ -1290,6 +1291,16 @@ pub fn run(args: &[String]) -> ExitCode {
             Ok(false) => ExitCode::FAILURE,
             Err(error) => {
                 println!("spread: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    if args.first().map(String::as_str) == Some("read") {
+        return match read::reads() {
+            Ok(true) => ExitCode::SUCCESS,
+            Ok(false) => ExitCode::FAILURE,
+            Err(error) => {
+                println!("read: {error}");
                 ExitCode::FAILURE
             }
         };
