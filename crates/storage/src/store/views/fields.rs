@@ -426,29 +426,26 @@ impl Fields<'_> {
         })
     }
 
-    /// docs/spec/sync/reclaim.yaml, Wait: the replica's writer and the newest counter whose answer
-    /// the device holds, the one before its oldest queued record or, none queued, its last; none
-    /// before it authored any.
+    /// docs/spec/sync/reclaim.yaml, Wait: the replica's writer and how many of its pushes the
+    /// device holds answers for, each before its oldest queued record or, none queued, every one
+    /// it authored; none before it authored any.
     pub fn heard(&self) -> Result<Option<(Writer, u64)>, StorageError> {
         self.store.read(|txn| {
             let replica = txn.fields_replica()?;
             let Some(writer) = replica.writer else {
                 return Ok(None);
             };
-            let heard = txn
-                .fields_front()?
-                .unwrap_or(replica.next)
-                .saturating_sub(1);
-            Ok(Some((writer, heard)))
+            Ok(Some((writer, txn.fields_front()?.unwrap_or(replica.next))))
         })
     }
 
     /// docs/spec/sync/reclaim.yaml, Ahead: the deployment admitted the replica's writer through
-    /// `counter`, a push; past every push the store authored, a copy's: the replica's next push
-    /// moves past it and is reclaimed through it. Whether it was past.
-    pub fn ahead(&self, counter: u64) -> Result<bool, StorageError> {
+    /// `counter`, a push, and its next record mints from `clock`; past every push the store
+    /// authored, a copy's: the replica's next push moves past it, its clock past every id the
+    /// copy minted, and it is reclaimed through it. Whether it was past.
+    pub fn ahead(&self, counter: u64, clock: u64) -> Result<bool, StorageError> {
         self.store.read(|txn| {
-            txn.atomic(|| txn.fields_past(txn.fields_replica()?, counter.saturating_add(1), 0))
+            txn.atomic(|| txn.fields_past(txn.fields_replica()?, counter.saturating_add(1), clock))
         })
     }
 

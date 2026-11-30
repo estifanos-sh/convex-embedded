@@ -16,6 +16,7 @@ import type { Value } from "convex/values";
 
 import type { Raw, Unlanded } from "../../../../../docs/spec/fields/log.yaml";
 import type { Indexed } from "../../../../../docs/spec/sync/peers.yaml";
+import type { Ahead } from "../../../../../docs/spec/sync/reclaim.yaml";
 
 import type { Kind } from "../../sequence/schema";
 import { Field } from "./field";
@@ -213,8 +214,15 @@ export class Answers {
 
   /** The push through which the writer's admission is decided, none before its first. */
   async ready(writer: string): Promise<number | undefined> {
-    const ready = (await this.reads.admission(writer))?.readyThrough ?? -1;
-    return ready < 0 ? undefined : ready;
+    return (await this.admitted(writer))?.ready;
+  }
+
+  /** The push through which the writer's admission is decided and the least clock its next
+   * record may mint from ({@link Ahead}), none before its first. */
+  async admitted(writer: string): Promise<{ ready: number; clock: number } | undefined> {
+    const admission = await this.reads.admission(writer);
+    if (admission === null || admission.readyThrough < 0) return undefined;
+    return { ready: admission.readyThrough, clock: admission.clock };
   }
 
   /** The index the field's dictionary gives the writer, none before its first fold there. */

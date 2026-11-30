@@ -1535,6 +1535,11 @@ impl Deployment {
         self.driver.paged()
     }
 
+    /// The chunk answers the driver held back for a copy's rows, and those still held back.
+    pub fn deferred(&self) -> (u64, usize) {
+        self.driver.deferred()
+    }
+
     pub fn discard(&mut self, page_id: &str) -> Result<(), String> {
         self.driver
             .discard(page_id)
@@ -3917,6 +3922,7 @@ fn everything(dir: &Path) -> Result<bool, String> {
         let batched = super::batching::run(&dir)? & super::alone::run(&dir)?;
         let turned = super::turns::run(&dir)?;
         let printed = super::printed::gate(&dir)?;
+        let stranded = super::stranded::run(&dir)?;
         Ok(authenticated(&dir, 100)?
             && sharing(&dir)?
             && held
@@ -3934,6 +3940,7 @@ fn everything(dir: &Path) -> Result<bool, String> {
             && adopted
             && batched
             && turned
-            && printed)
+            && printed
+            && stranded)
     })
 }

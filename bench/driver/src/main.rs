@@ -6,7 +6,9 @@
 
 use std::process::ExitCode;
 
-use bench_driver::scale::{counter, driver, edge, fielded, fold, listed, peered, printed};
+use bench_driver::scale::{
+    counter, driver, edge, fielded, fold, listed, peered, printed, stranded,
+};
 use bench_driver::{pages, trace};
 use bench_trace::{stores, verdict};
 
@@ -18,7 +20,7 @@ fn main() -> ExitCode {
         Some((measure, rest)) if measure == "pages" => pages::run(rest),
         _ => {
             eprintln!(
-                "usage: bench-driver scale fielded | peered | fold | rich | driver | edge | counter | wire | printed | listed | bench-driver trace <trace.json> [plain] | bench-driver pages <trace.json> [plain]"
+                "usage: bench-driver scale fielded | peered | fold | rich | driver | edge | counter | wire | printed | listed | stranded | bench-driver trace <trace.json> [plain] | bench-driver pages <trace.json> [plain]"
             );
             ExitCode::FAILURE
         }
@@ -48,9 +50,15 @@ fn scale(args: &[String]) -> ExitCode {
                 "a held list's write named its rows apart from its view",
             )
         }),
+        Some("stranded") => stores(args, &|dir| {
+            verdict(
+                stranded::run(dir).map_err(storage::StorageError::Invariant),
+                "a copied store's held field waited on itself",
+            )
+        }),
         _ => {
             eprintln!(
-                "usage: bench-driver scale fielded | peered | fold | rich | driver | edge | counter | wire | printed | listed"
+                "usage: bench-driver scale fielded | peered | fold | rich | driver | edge | counter | wire | printed | listed | stranded"
             );
             ExitCode::FAILURE
         }

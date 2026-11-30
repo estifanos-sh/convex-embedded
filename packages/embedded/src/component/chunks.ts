@@ -569,7 +569,11 @@ export const chunks = query({
   get returns() {
     return v.union(
       v.object({ kind: v.literal("unstarted") }),
-      shippedValidator().extend({ adopted: v.boolean(), ready: v.optional(v.number()) }),
+      shippedValidator().extend({
+        adopted: v.boolean(),
+        ready: v.optional(v.number()),
+        clock: v.optional(v.number()),
+      }),
     );
   },
   handler: async (ctx, args) => {
@@ -584,11 +588,11 @@ export const chunks = query({
       args.writer,
     );
     if (answer.kind === "unstarted") return answer;
-    const ready = args.writer === undefined ? undefined : await answers.ready(args.writer);
+    const admitted = args.writer === undefined ? undefined : await answers.admitted(args.writer);
     return {
       ...shipped(answer),
       adopted: answer.adopted,
-      ...(ready === undefined ? {} : { ready }),
+      ...(admitted === undefined ? {} : admitted),
     };
   },
 });

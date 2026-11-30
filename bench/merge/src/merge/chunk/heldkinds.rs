@@ -1358,7 +1358,7 @@ pub(super) fn answered(hosted: &Hosted, status: Option<Status>, counter: u64) ->
         own: Some(OWN),
         members: Vec::new(),
         status,
-        ready: 0,
+        admitted: None,
         containers: vec![Shape {
             address: Vec::new(),
             router: docs.router.clone(),
@@ -1607,7 +1607,7 @@ fn rawed() -> Out<Value> {
             own,
             members,
             status,
-            ready: 0,
+            admitted: None,
             containers,
             docs: Vec::new(),
             maps: Vec::new(),
@@ -2375,7 +2375,7 @@ fn listed(hosted: &Hosted, page: Page) -> Out<Chunks> {
         own: None,
         members: Vec::new(),
         status: None,
-        ready: 0,
+        admitted: None,
         containers: vec![Shape {
             address: Vec::new(),
             router: docs.router.clone(),
@@ -2530,7 +2530,7 @@ fn unlanded(stale: bool, late: Option<&[i64]>, wrote: &[i64]) -> Out<Value> {
         .map_err(held)?
         .ok_or("a record")?;
     fields.insert(NAME.to_owned(), seeded);
-    let waited = !device.keys(&mut fields, NAME).map_err(|e| e.to_string())?;
+    let waited = !device.keys(&mut fields, NAME, None).map_err(|e| e.to_string())?;
     let asked = device.wants(NAME).chunks.is_some();
     let answer = Transition {
         ts: 3,
@@ -2562,7 +2562,7 @@ fn unlanded(stale: bool, late: Option<&[i64]>, wrote: &[i64]) -> Out<Value> {
             "shown": items(&shown),
         }));
     }
-    if !device.keys(&mut fields, NAME).map_err(|e| e.to_string())? {
+    if !device.keys(&mut fields, NAME, None).map_err(|e| e.to_string())? {
         return Err("the record still waits once the chunk answer landed".to_owned());
     }
     let mut cursor = None;
@@ -2972,7 +2972,7 @@ fn objects(tree: bool) -> Out<Value> {
     for counter in &counters {
         device.author(NAME, *counter, 0);
     }
-    let waited = !device.keys(&mut fields, NAME).map_err(|e| e.to_string())?;
+    let waited = !device.keys(&mut fields, NAME, None).map_err(|e| e.to_string())?;
     let answer = Transition {
         ts: 3,
         chunks: vec![(NAME.to_owned(), listed(&hosted, moved)?)],
@@ -2993,7 +2993,7 @@ fn objects(tree: bool) -> Out<Value> {
             Settled::Folded { .. } | Settled::Replaced { .. } => None,
         })
         .collect();
-    let keyed = device.keys(&mut fields, NAME).map_err(|e| e.to_string())?;
+    let keyed = device.keys(&mut fields, NAME, None).map_err(|e| e.to_string())?;
     let going: Vec<i64> = counters
         .iter()
         .copied()

@@ -18,7 +18,7 @@ use crate::{
     codec::Object,
     fields::Spans,
     held::{
-        Admission, Chunks, Code, Held, Marker, Named, Next, Page, Settled, Shape, Status,
+        Admission, Admitted, Chunks, Code, Held, Marker, Named, Next, Page, Settled, Shape, Status,
         Transition, Version, Wants,
     },
     protocol, pull,
@@ -333,8 +333,8 @@ impl Watch {
         held.heard = session.store.read(|store| Ok(store.fields().heard()?))?;
         let ahead = Self::ahead(held.heard, &transition);
         let taken = session.store.write(|store| {
-            if let Some(ready) = ahead {
-                store.fields().ahead(ready)?;
+            if let Some((ready, clock)) = ahead {
+                store.fields().ahead(ready, clock)?;
             }
             Ok(store.fields().held(&touched, |holds| {
                 let settled = held
@@ -350,19 +350,24 @@ impl Watch {
 
     /// docs/spec/sync/reclaim.yaml, Ahead: the greatest push a chunk answer of the store's writer
     /// names it admitted past the newest one the device holds an answer for, which the store
-    /// moves past when it authored none there.
-    fn ahead(heard: Option<(Writer, u64)>, transition: &Transition) -> Option<u64> {
-        let (current, through) = heard?;
+    /// moves past when it authored none there, and the greatest clock past the ids those pushes
+    /// minted.
+    fn ahead(heard: Option<(Writer, u64)>, transition: &Transition) -> Option<(u64, u64)> {
+        let (current, heard) = heard?;
         transition
             .chunks
             .iter()
             .filter_map(|(_, chunks)| match chunks {
-                Chunks::Started { writer, ready, .. } if *writer == current && *ready > through => {
-                    Some(*ready)
+                Chunks::Started {
+                    writer,
+                    admitted: Some(admitted),
+                    ..
+                } if *writer == current && admitted.ready >= heard => {
+                    Some((admitted.ready, admitted.clock))
                 }
                 _ => None,
             })
-            .max()
+            .reduce(|(ready, clock), (other, minted)| (ready.max(other), clock.max(minted)))
     }
 
     /// docs/spec/fields/conflicts.yaml, Front: tells the store the held fields whose chunks the
@@ -642,6 +647,7 @@ fn chunks(value: &[u8], writer: Writer) -> RemoteResult<Chunks> {
             "own",
             "status",
             "ready",
+            "clock",
             "raw",
         ],
     )?;
@@ -674,7 +680,15 @@ fn chunks(value: &[u8], writer: Writer) -> RemoteResult<Chunks> {
                 .transpose()?;
             let members = members(&wire)?;
             let status = counted(wire.required("status")?)?;
-            let ready = wire.optional_count("ready")?.unwrap_or_default();
+            let admitted = wire
+                .optional_count("ready")?
+                .map(|ready| {
+                    Ok::<_, RemoteError>(Box::new(Admitted {
+                        ready,
+                        clock: wire.count("clock")?,
+                    }))
+                })
+                .transpose()?;
             let raw = wire
                 .present("raw")
                 .map(|raw| {
@@ -691,7 +705,7 @@ fn chunks(value: &[u8], writer: Writer) -> RemoteResult<Chunks> {
                 own,
                 members,
                 status,
-                ready,
+                admitted,
                 containers,
                 docs,
                 maps,

@@ -49,6 +49,8 @@ pub mod rewatch;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod standing;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod stranded;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod turns;
 
 pub use bench_store::scale::{refs, store};

@@ -317,6 +317,7 @@ export class Pull {
       ...(answer.own === undefined ? {} : { own: answer.own }),
       status: answer.status,
       ...(answer.ready === undefined ? {} : { ready: answer.ready }),
+      ...(answer.clock === undefined ? {} : { clock: answer.clock }),
       ...(answer.raw === undefined ? {} : { raw: answer.raw }),
     };
   }

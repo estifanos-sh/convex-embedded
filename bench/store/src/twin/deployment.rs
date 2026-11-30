@@ -24,7 +24,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use std::rc::Rc;
 
-use remote::held::{Chunks, Code, Page, Pair, Shape, Verdict, Version};
+use remote::held::{Admitted, Chunks, Code, Page, Pair, Shape, Verdict, Version};
 use sequence::chunk::codec::Chunk;
 use sequence::chunk::fold::{self as folds, Bound, Chunks as _, Content, Edited, Fold, View};
 use sequence::chunk::items::Ids;
@@ -333,10 +333,12 @@ impl Deployment {
             own: self.named.contains(&index).then_some(index),
             members: Vec::new(),
             status: None,
-            ready: self
-                .admitted
-                .get(&index)
-                .map_or_default(|counter| u64::try_from(*counter).unwrap_or_default()),
+            admitted: self.admitted.get(&index).map(|counter| {
+                Box::new(Admitted {
+                    ready: u64::try_from(*counter).unwrap_or_default(),
+                    clock: 0,
+                })
+            }),
             containers,
             docs: encoded,
             maps: if since == Some(self.version) {

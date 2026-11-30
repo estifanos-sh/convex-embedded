@@ -40,7 +40,7 @@ fn started(router: &Router, control: u64, row: Option<u64>, body: &str) -> Strin
     )
 }
 
-fn router(deployment: &Deployment, field: &str) -> Result<Router, String> {
+pub(super) fn router(deployment: &Deployment, field: &str) -> Result<Router, String> {
     let (router, _) = deployment
         .store
         .fields()
@@ -56,7 +56,7 @@ fn router(deployment: &Deployment, field: &str) -> Result<Router, String> {
 }
 
 /// The chunk reads open, each by its query and the field it reads.
-fn chunk_reads(deployment: &Deployment) -> Vec<(u64, String, serde_json::Value)> {
+pub(super) fn chunk_reads(deployment: &Deployment) -> Vec<(u64, String, serde_json::Value)> {
     deployment
         .held
         .iter()
@@ -71,7 +71,7 @@ fn chunk_reads(deployment: &Deployment) -> Vec<(u64, String, serde_json::Value)>
         .collect()
 }
 
-fn typed(deployment: &Deployment, row: usize) -> Result<(), String> {
+pub(super) fn typed(deployment: &Deployment, row: usize) -> Result<(), String> {
     let run = deployment.store.run();
     (|| {
         run.start(RunStart {

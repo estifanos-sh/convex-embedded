@@ -74,11 +74,9 @@ pub enum Chunks {
         /// The asking writer's status on the chunks' own snapshot: none where every row of its
         /// is folded into them.
         status: Option<Status>,
-        /// The push through which the asking writer's admission is decided, by which a device
-        /// holding no answer through it tells a copy's rows may stand in the chunks
-        /// (docs/spec/sync/reclaim.yaml, Wait); 0, as before its first push, on a push's own
-        /// answer, whose push it is.
-        ready: u64,
+        /// The asking writer's admission; none where the deployment admitted none of its pushes,
+        /// and on a push's own answer, whose push it is.
+        admitted: Option<Box<Admitted>>,
         containers: Vec<Shape>,
         docs: Vec<(u32, Vec<u8>)>,
         maps: Vec<Map>,
@@ -96,6 +94,16 @@ pub struct Named {
     pub writer: String,
     pub status: Option<Status>,
     pub admission: Admission,
+}
+
+/// A writer's admission as a chunk answer names it: the push through which it is decided, by
+/// which a device holding no answer through it tells a copy's rows may stand in the chunks
+/// (docs/spec/sync/reclaim.yaml, Wait), and the least clock its next record may mint from
+/// (docs/spec/sync/reclaim.yaml, Ahead).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Admitted {
+    pub ready: u64,
+    pub clock: u64,
 }
 
 /// A container of a chunk answer: its address, router and shelves.
@@ -618,9 +626,9 @@ pub struct Held {
     waiting: bool,
     /// The last queued push, by its commit and id, whose held fields a stopped dispatch held.
     behind: Option<(i64, String)>,
-    /// docs/spec/sync/reclaim.yaml, Wait: the store's writer and the newest push whose answer
-    /// the device holds, which the driver states before each transition and answer; none where
-    /// it states nothing, every answer landing as it names.
+    /// docs/spec/sync/reclaim.yaml, Wait: the store's writer and how many of its pushes the
+    /// device holds answers for, which the driver states before each transition and answer;
+    /// none where it states nothing, every answer landing as it names.
     pub heard: Option<(Writer, u64)>,
     pub lines: Lines,
     pub counts: Counts,
@@ -761,16 +769,25 @@ impl Held {
     /// and one that landed before the seed is asked for again from no version. The field is held,
     /// so its chunks are asked for while the record waits, and that answer's landing, or the
     /// read's refusal, ends the wait: a refused read sends the record as it stands, for the
-    /// deployment to judge.
-    pub fn keys(&mut self, fields: &mut Fields, name: &str) -> Out<bool> {
+    /// deployment to judge. So does a record of `push` at or below the admission of the answer
+    /// the field holds back (docs/spec/sync/reclaim.yaml, Wait): the deployment answers that push
+    /// from its receipt or refuses it `reclaimed`, never running its rows, and while an answer
+    /// waits the queue's first push is at or below it, so the queue never waits on its landing.
+    pub fn keys(&mut self, fields: &mut Fields, name: &str, push: Option<u64>) -> Out<bool> {
         self.hold(name);
         let held = field(fields, name)?;
         let holding = self
             .fields
             .get_mut(name)
             .ok_or_else(|| broken("a held field"))?;
+        let decided = holding.deferred.as_ref().is_some_and(|(chunks, _)| {
+            matches!(chunks, Chunks::Started { writer, admitted: Some(admitted), .. }
+                if *writer == self.writer
+                    && self.heard.is_some_and(|(current, _)| current == *writer)
+                    && push.is_some_and(|push| push <= admitted.ready))
+        });
         let keyed = match holding.answered {
-            _ if holding.refused => true,
+            _ if holding.refused || decided => true,
             Some(_) if !held.seeded() => true,
             Some((None, page)) if Self::agrees(holding) || holding.chunked > holding.paged => {
                 if held.origin() == Some(page.digest) {
@@ -834,8 +851,8 @@ impl Held {
             .collect()
     }
 
-    /// docs/spec/sync/reclaim.yaml, Wait: a push carrying no held record was answered, so the
-    /// device holds answers through `heard`; each answer held back whose wait that ended lands.
+    /// docs/spec/sync/reclaim.yaml, Wait: a push carrying no held record was answered, or the
+    /// store rotated, as `heard` states; each answer held back whose wait that ended lands.
     pub fn hear(&mut self, fields: &mut Fields, heard: Option<(Writer, u64)>) -> Out<Vec<Settled>> {
         self.heard = heard;
         self.release(fields)
@@ -935,7 +952,7 @@ impl Held {
         let named: BTreeSet<String> = self.order.values().map(|(name, _)| name.clone()).collect();
         let mut keyed = BTreeSet::new();
         for name in named {
-            if self.keys(fields, &name)? {
+            if self.keys(fields, &name, None)? {
                 keyed.insert(name);
             }
         }
@@ -1262,15 +1279,21 @@ impl Held {
     /// holds as `held`, lands. An answer of the current writer admitted past the newest push the
     /// device holds an answer for can hold a copy's rows under that writer, whose ids its own
     /// records' would take: it waits while the field holds a record not yet answered, whose answer
-    /// tells them apart, and lands as any writer's otherwise.
+    /// tells them apart, and lands as any writer's otherwise. Once the store rotated past the
+    /// writer, none of its records is unanswered, and the answer lands as the device's own.
     fn admits(&self, name: &str, chunks: &Chunks, held: &Field) -> Admits {
-        let Chunks::Started { writer, ready, .. } = chunks else {
+        let Chunks::Started {
+            writer,
+            admitted: Some(admitted),
+            ..
+        } = chunks
+        else {
             return Admits::Own;
         };
         let Some((current, heard)) = self.heard else {
             return Admits::Own;
         };
-        if *ready == 0 || *writer != self.writer || (*writer == current && *ready <= heard) {
+        if *writer != self.writer || *writer != current || admitted.ready < heard {
             return Admits::Own;
         }
         let answered = self.fields.get(name).map(|holding| &holding.pending);

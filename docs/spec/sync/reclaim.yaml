@@ -120,10 +120,12 @@ Ahead:
     any writer's, the replica's counter and clock move past it so a write made meanwhile authors no
     second row at that counter, and the replica is reclaimed through it, so it rotates once nothing
     at or below is unanswered, with no push refused. A held field's chunk answer names the push its
-    writer's admission is decided through: past the newest push the device holds an answer for,
-    while the field holds no record unanswered, it lands as any writer's, taking no index for the
-    replica (sync/peers.yaml, Indexed), and past every counter the store authored it moves and
-    reclaims the replica so.
+    writer's admission is decided through, and the least clock that writer's next record may mint
+    from, both absent where the deployment admitted none of its pushes: past the newest push the
+    device holds an answer for, while the field holds no record unanswered, it lands as any
+    writer's, taking no index for the replica (sync/peers.yaml, Indexed), and past every counter
+    the store authored it moves and reclaims the replica so, its clock past that least clock, so
+    no record of the replica mints an id the copy minted.
   from: [Rotate, Wait, principles.NoLoss]
 
 Moved:
@@ -140,9 +142,14 @@ Wait:
     answer of the replica's writer admitted past the newest push the device holds an answer for
     waits likewise while the field holds a record unanswered, whose ids a copy's rows under that
     writer would take, and lands once the field's records are answered, the device holds an answer
-    through that push, or the store rotated; a chunk read is asked as its writer, so a rotation
-    asks it again.
-  from: [Settled, sync/push.Waiting]
+    through that push, or the store rotated, as the device's own once it rotated, for no record of
+    that writer is unanswered then. A record whose push is at or below that admission goes as it
+    stands, keyed on no answer (fields/log.yaml, Unlanded): the deployment answers that push from
+    its receipt or refuses it `reclaimed`, never running its rows (mutations/admission.yaml,
+    Resend), and while an answer waits the queue's first push is at or below it, so the queue goes
+    on and every such wait ends within the pushes up to that admission. A chunk read is asked as
+    its writer, so a rotation asks it again.
+  from: [Settled, sync/push.Waiting, fields/log.Unlanded, mutations/admission.Resend]
 
 Copies:
   rule: Two live copies of one store each rotate on their first reclaimed answer.

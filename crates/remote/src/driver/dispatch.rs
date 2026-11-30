@@ -202,7 +202,7 @@ impl Minting {
                 if minted {
                     return Ok(true);
                 }
-                held.keys(&mut holds.fields, &entry.held)
+                held.keys(&mut holds.fields, &entry.held, Some(envelope.counter))
                     .map_err(|error| storage::StorageError::Invariant(error.to_string()))
             })?;
             if !keyed {
@@ -602,6 +602,13 @@ impl PushLane {
     }
 
     #[cfg(feature = "counters")]
+    pub(crate) fn deferred(&self) -> (u64, usize) {
+        self.held
+            .as_ref()
+            .map_or_default(|held| (held.counts.deferred, held.deferring().len()))
+    }
+
+    #[cfg(feature = "counters")]
     pub(crate) fn stall(&self) -> String {
         let call = self.call.as_ref().map_or_else(
             || "none".to_owned(),
@@ -870,8 +877,9 @@ impl PushLane {
     }
 
     /// docs/spec/sync/reclaim.yaml, Wait: a call that carried no held record was answered, which
-    /// moves the newest push the device holds an answer for: the chunk answers held back for it
-    /// land, for no held call or transition may come to land them.
+    /// moves the newest push the device holds an answer for, or the store rotated past the
+    /// writer the answers held back name: those whose wait that ended land, for no held call or
+    /// transition may come to land them.
     fn held_heard(&mut self, session: &Session) -> RemoteResult<Taken> {
         let Some(held) = self.held.as_mut() else {
             return Ok(Taken::default());
@@ -1307,6 +1315,7 @@ impl PushLane {
         };
         self.load(session)?;
         if self.reclaim(session)? {
+            told(&mut tick, self.held_heard(session)?);
             self.load(session)?;
         }
         let queued = session

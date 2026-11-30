@@ -436,8 +436,10 @@ export const startedValidator = () =>
     own: v.optional(v.number()),
     status: v.union(v.null(), v.object({ counter: v.number(), through: v.optional(v.number()) })),
     /** The push through which the asking writer's admission is decided, which a chunks read
-     * answers. */
+     * answers, and the least clock its next record may mint from; both absent where the
+     * deployment admitted none of its pushes. */
     ready: v.optional(v.number()),
+    clock: v.optional(v.number()),
     raw: v.optional(v.any()),
   });
 

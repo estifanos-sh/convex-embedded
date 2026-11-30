@@ -1,0 +1,179 @@
+//! A copied store's held field (docs/spec/sync/reclaim.yaml, Wait, Ahead): the device writes a
+//! held body, its push 0 unsent until the field's first chunk answer lands; a copy of the store
+//! pushed `0`, `1` or `3` pushes under the same writer, so that answer names the copy's admission.
+//! Past every push the device holds an answer for, the answer waits while the record is
+//! unanswered; the record's push is at or below that admission, so it goes as it stands, its
+//! answer (`reclaimed` where the copy pushed, applied where it did not) lands the answer held back,
+//! and the store rotates. Counted per copy: the pushes the record's write sent, the answers held
+//! back and those still held at the end, whether the store rotated, and the clock the replica's
+//! next record mints from once `Ahead` moved it.
+
+use std::path::Path;
+
+use remote::{Command, Input};
+use sequence::chunk::router::Router;
+use storage::held::Field;
+use value::Writer as Bytes;
+
+use super::behind::{chunk_reads, router, typed};
+use super::driver::{base64, timestamp, watching};
+
+const FIRST: u64 = 1_762_000_000_000_000_000 / 1024 * 1024;
+
+/// The least clock the deployment lets the writer's next record mint from, past every id the copy
+/// minted.
+const CLOCK: u64 = 1 << 20;
+
+/// A started chunk answer naming the device's own router and no chunk, the copy's rows folded:
+/// `copied` pushes admitted, none named where the copy pushed none.
+fn started(router: &Router, seed: u128, copied: u64) -> String {
+    let mut bytes = Bytes::new();
+    router.write(&mut bytes);
+    let admitted = copied.checked_sub(1).map_or_else(String::new, |ready| {
+        format!(r#","own":1,"ready":{ready},"clock":{CLOCK}"#)
+    });
+    format!(
+        r#"{{"kind":"started","control":{{"counter":1,"nonce":"{:016x}"}},"seed":"{seed:032x}","row":{{"digest":"{seed:032x}"}},"router":{{"$bytes":"{}"}},"nested":[],"chunks":[],"maps":[],"status":null{admitted}}}"#,
+        1,
+        base64(&bytes.finish())
+    )
+}
+
+fn seed(deployment: &super::driver::Deployment, field: &str) -> Result<u128, String> {
+    let (seed, _) = deployment
+        .store
+        .fields()
+        .held(&[], |holds| {
+            Ok(holds.fields.get(field).and_then(Field::origin))
+        })
+        .map_err(|error| error.to_string())?;
+    Ok(seed.unwrap_or_default())
+}
+
+struct Strand {
+    /// The pushes the driver sent.
+    went: usize,
+    /// The chunk answers held back, and those still held back once the pushes were answered.
+    deferred: (u64, usize),
+    rotated: bool,
+    /// The clock the replica's next record mints from once the copy's answer was taken up.
+    clock: u64,
+}
+
+fn copied(dir: &Path, copied: u64) -> Result<Strand, String> {
+    let mut deployment = watching(dir, &format!("stranded-{copied}"), 1, None)?;
+    let mut at = deployment.version.1.max(FIRST) + 1;
+    let quiet = deployment
+        .watching
+        .iter()
+        .map(|(query, id)| {
+            (
+                *query,
+                format!(r#"{{"pageId":"{id}","removed":[],"changes":[],"files":[]}}"#),
+            )
+        })
+        .collect::<Vec<_>>();
+    deployment.transition_to(deployment.version.0, &quiet, at);
+    deployment.drain()?;
+    typed(&deployment, 0)?;
+    let replica = deployment.store.replica_held();
+    deployment.input(Input::Call {
+        call: 3,
+        command: Command::Pull {
+            local_progress: true,
+        },
+    });
+    deployment.drain()?;
+    let field = storage::reference("notes", "r0", "body");
+    let asked = chunk_reads(&deployment)
+        .into_iter()
+        .find(|(_, read, _)| *read == field)
+        .map(|(query, _, _)| query)
+        .ok_or("the record's field asks no chunks")?;
+    let sent = deployment.requests.len();
+    let (router, seed) = (router(&deployment, &field)?, seed(&deployment, &field)?);
+    at += 1;
+    deployment.transition_to(
+        deployment.version.0,
+        &[(asked, started(&router, seed, copied))],
+        at,
+    );
+    deployment.drain()?;
+    let went = deployment.requests.len() - sent;
+    let (_, clock) = deployment
+        .store
+        .fields()
+        .counters()
+        .map_err(|error| error.to_string())?;
+    for _ in 0..4 {
+        let ids = std::mem::take(&mut deployment.pushes);
+        if ids.is_empty() {
+            break;
+        }
+        let request = deployment.requests.last().cloned().unwrap_or_default();
+        let answers = request["records"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|record| match copied.checked_sub(1) {
+                Some(ready) => format!(
+                    r#"{{"outcome":"reclaimed","readyThrough":{ready},"rows":[],"effects":{{"inserts":[],"schedules":[],"uploads":[],"revisions":[]}}}}"#
+                ),
+                None => format!(
+                    r#"{{"outcome":"none","readyThrough":{},"rows":[],"effects":{{"inserts":[],"schedules":[],"uploads":[],"revisions":[]}}}}"#,
+                    record["c"].as_i64().unwrap_or(0)
+                ),
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        at += 1;
+        for id in ids {
+            deployment.feed(&format!(
+                r#"{{"type":"MutationResponse","requestId":{id},"success":true,"result":{{"answers":[{answers}],"room":8192}},"ts":"{}"}}"#,
+                timestamp(at)
+            ));
+        }
+        deployment.drain()?;
+        deployment.input(Input::Call {
+            call: 4,
+            command: Command::Pull {
+                local_progress: true,
+            },
+        });
+        deployment.drain()?;
+    }
+    Ok(Strand {
+        went,
+        deferred: deployment.deferred(),
+        rotated: deployment.store.replica_held() != replica,
+        clock,
+    })
+}
+
+pub fn run(dir: &Path) -> Result<bool, String> {
+    let mut held = true;
+    for pushed in [0, 1, 3] {
+        let strand = copied(dir, pushed)?;
+        let waits = u64::from(pushed > 0);
+        let clocked = pushed < 3 || strand.clock >= CLOCK;
+        let ends = strand.went == 1
+            && strand.deferred == (waits, 0)
+            && strand.rotated == (pushed > 0)
+            && clocked;
+        held &= ends;
+        println!(
+            "gate held: a copy that pushed {pushed} pushes, the device's held record unsent: {} \
+             push sent on the copy's chunk answer (want 1), {} answer held back and {} still held \
+             at the end (want {waits} and 0), rotated {} (want {}), next clock {} (want >= {}): {}",
+            strand.went,
+            strand.deferred.0,
+            strand.deferred.1,
+            strand.rotated,
+            pushed > 0,
+            strand.clock,
+            if pushed < 3 { 0 } else { CLOCK },
+            if ends { "held" } else { "STRANDED" }
+        );
+    }
+    Ok(held)
+}

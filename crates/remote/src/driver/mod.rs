@@ -586,6 +586,14 @@ impl RemoteDriver {
         self.pushes.walked()
     }
 
+    /// Chunk answers held back for a copy's rows, and those still held back
+    /// (docs/spec/sync/reclaim.yaml, Wait).
+    #[cfg(feature = "counters")]
+    #[must_use]
+    pub fn deferred(&self) -> (u64, usize) {
+        self.pushes.deferred()
+    }
+
     /// The reads the held fields hold open.
     #[cfg(feature = "counters")]
     #[must_use]
