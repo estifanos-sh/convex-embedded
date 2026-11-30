@@ -158,127 +158,137 @@ export class InsertsCheck {
       return landed;
     };
 
-    for (const inserts of [scale, 10 * scale]) {
-      stage = `online ${inserts}`;
-      const paper = String(await hosted.mutation(create, { run: `${run}:${inserts}` }));
-      const at = new Replica(join(stores, `inserts-${run}`, `${inserts}.db`), url);
-      device = at;
-      await at.open(true);
-      await bounded("the device to come online", at.idle());
-      const stop = at.watch(outline, { paper }, () => {});
-      const held = at.watch(get, { paper }, () => {});
-      await bounded(
-        "the outline to load",
-        Promise.all([
-          at.until(outline, { paper }, () => true),
-          at.until(get, { paper }, () => true),
-        ]),
-      );
-      const since = Date.now() / 1000;
-      const split = new Map(at.split);
-      const settledFrom = at.settled.length;
-      const started = performance.now();
-      let after: string | null = null;
-      for (let index = 0; index < inserts; index += 1) {
-        stage = `online ${inserts}: insert ${index}`;
-        after = String(await at.mutation(insert, { paper, after, text: `${index}` }));
+    try {
+      for (const inserts of [scale, 10 * scale]) {
+        stage = `online ${inserts}`;
+        const paper = String(await hosted.mutation(create, { run: `${run}:${inserts}` }));
+        const at = new Replica(join(stores, `inserts-${run}`, `${inserts}.db`), url);
+        device = at;
+        await at.open(true);
+        await bounded("the device to come online", at.idle());
+        const stop = at.watch(outline, { paper }, () => {});
+        const held = at.watch(get, { paper }, () => {});
+        await bounded(
+          "the outline to load",
+          Promise.all([
+            at.until(outline, { paper }, () => true),
+            at.until(get, { paper }, () => true),
+          ]),
+        );
+        const since = Date.now() / 1000;
+        const split = new Map(at.split);
+        const settledFrom = at.settled.length;
+        const started = performance.now();
+        let after: string | null = null;
+        for (let index = 0; index < inserts; index += 1) {
+          stage = `online ${inserts}: insert ${index}`;
+          after = String(await at.mutation(insert, { paper, after, text: `${index}` }));
+        }
+        stage = `online ${inserts}: idle`;
+        await bounded(`${inserts} inserts to settle`, at.idle(), () => at.settled.length);
+        const ms = performance.now() - started;
+        const delta = (key: string) => (at.split.get(key) ?? 0) - (split.get(key) ?? 0);
+        const records = delta("remote.tick.push.attempted");
+        const storeJobs = delta("remote.tick.store.jobs");
+        const ticks = delta("remote.tick.count");
+        const blocks: string[] = await hosted.query(outline, { paper });
+        if (blocks.length !== inserts)
+          failures.push(`${stage}: the deployment holds ${blocks.length} of ${inserts} blocks`);
+        const ended = Date.now() / 1000;
+        stage = `online ${inserts}: head`;
+        await at.online(false);
+        await at.mutation(trim, { paper });
+        await hosted.mutation(rename, { paper, run: `${run}:${inserts}:first` });
+        await at.online(true);
+        await bounded("the head to settle", at.idle(), () => at.settled.length);
+        const trimmed: string[] = await hosted.query(outline, { paper });
+        if (trimmed.length !== blocks.length - 1 || trimmed[0] !== blocks[1])
+          failures.push(`${stage}: the run's own trim does not stand on the deployment`);
+        await marks.fence(hosted);
+        const headed = InsertsCheck.headed(marks, ended);
+        if (headed?.join() !== HEAD.join())
+          failures.push(
+            `${stage}: a record writing at head called the component ${JSON.stringify(headed)}, not ${JSON.stringify(HEAD)}`,
+          );
+        stage = `online ${inserts}: idle`;
+        stop();
+        held();
+        const outcomes: Record<string, number> = {};
+        for (const settled of at.settled.slice(settledFrom)) {
+          const key = `${String(settled.outcome)}${settled.code === undefined ? "" : ` ${String(settled.code)}: ${String(settled.cause).slice(0, 160)}`}`;
+          outcomes[key] = (outcomes[key] ?? 0) + 1;
+        }
+        for (const [outcome, count] of Object.entries(outcomes))
+          if (!outcome.startsWith("applied"))
+            failures.push(`${stage}: ${count} inserts settled ${outcome}`);
+        const probed = Date.now() / 1000;
+        await hosted.mutation(insert, { paper, after: blocks.at(-1) ?? null, text: "hosted" });
+        await hosted.query(outline, { paper });
+        const controlled = Date.now() / 1000;
+        const control = String(await hosted.mutation(plainCreate, { run: `${run}:${inserts}` }));
+        const plainStarted = performance.now();
+        let last: string | null = null;
+        for (let index = 0; index < inserts; index += 1)
+          last = String(
+            await hosted.mutation(plainInsert, { paper: control, after: last, text: `${index}` }),
+          );
+        const plainMs = performance.now() - plainStarted;
+        const calls = await InsertsCheck.calls(marks, since, hosted, ended);
+        const grown = InsertsCheck.grown(marks, since, ended);
+        const probe = await InsertsCheck.calls(marks, probed, hosted, controlled);
+        const plain = { ms: plainMs, calls: await InsertsCheck.calls(marks, controlled, hosted) };
+        const read = Object.values(calls).reduce((total, call) => total + call.read, 0);
+        const written = Object.values(calls).reduce((total, call) => total + call.written, 0);
+        const pushes = calls["/embedded:push"]?.count ?? 0;
+        const pushed = calls["/embedded:push"] ?? {
+          count: 0,
+          read: 0,
+          written: 0,
+          ms: 0,
+          adopts: 0,
+        };
+        const adopts = Object.values(calls).reduce((total, call) => total + call.adopts, 0);
+        measured.push({
+          inserts,
+          ms,
+          pushes,
+          records,
+          storeJobs,
+          ticks,
+          calls,
+          hosted: probe,
+          plain,
+          outcomes,
+          perInsert: {
+            pushes: pushes / inserts,
+            records: records / inserts,
+            storeJobs: storeJobs / inserts,
+            read: read / inserts,
+            written: written / inserts,
+            ms: ms / inserts,
+            settleRead: (calls[SETTLE]?.read ?? 0) / inserts,
+            jobs: (calls[SETTLE]?.count ?? 0) / inserts,
+            adopts: adopts / inserts,
+            plainRead: (plain.calls["/plain:insert"]?.read ?? 0) / inserts,
+          },
+          perRecord: { pushMs: pushed.ms / records, pushRead: pushed.read / records },
+          perPushed: { pushMs: pushed.ms / inserts, pushRead: pushed.read / inserts },
+          grown,
+          headed,
+        });
+        if (grown === undefined) failures.push(`${stage}: no push's log shows its second record`);
+        else if (
+          !(grown.at.bytes - grown.at.tails <= LINEAR * (grown.second.bytes - grown.second.tails))
+        )
+          failures.push(
+            `${stage}: record ${grown.record} of a push of ${grown.shown} logged records hands its component calls ${grown.at.bytes - grown.at.tails} bytes beside its tails to the second record's ${grown.second.bytes - grown.second.tails}, past ${LINEAR}x: more than its tail grew`,
+          );
+        if ((calls[SETTLE]?.count ?? 0) >= BORN * inserts)
+          failures.push(`${stage}: ${calls[SETTLE]?.count} settle jobs for ${inserts} inserts`);
+        await at.destroy();
       }
-      stage = `online ${inserts}: idle`;
-      await bounded(`${inserts} inserts to settle`, at.idle(), () => at.settled.length);
-      const ms = performance.now() - started;
-      const delta = (key: string) => (at.split.get(key) ?? 0) - (split.get(key) ?? 0);
-      const records = delta("remote.tick.push.attempted");
-      const storeJobs = delta("remote.tick.store.jobs");
-      const ticks = delta("remote.tick.count");
-      const blocks: string[] = await hosted.query(outline, { paper });
-      if (blocks.length !== inserts)
-        failures.push(`${stage}: the deployment holds ${blocks.length} of ${inserts} blocks`);
-      const ended = Date.now() / 1000;
-      stage = `online ${inserts}: head`;
-      await at.online(false);
-      await at.mutation(trim, { paper });
-      await hosted.mutation(rename, { paper, run: `${run}:${inserts}:first` });
-      await at.online(true);
-      await bounded("the head to settle", at.idle(), () => at.settled.length);
-      const trimmed: string[] = await hosted.query(outline, { paper });
-      if (trimmed.length !== blocks.length - 1 || trimmed[0] !== blocks[1])
-        failures.push(`${stage}: the run's own trim does not stand on the deployment`);
-      await marks.fence(hosted);
-      const headed = InsertsCheck.headed(marks, ended);
-      if (headed?.join() !== HEAD.join())
-        failures.push(
-          `${stage}: a record writing at head called the component ${JSON.stringify(headed)}, not ${JSON.stringify(HEAD)}`,
-        );
-      stage = `online ${inserts}: idle`;
-      stop();
-      held();
-      const outcomes: Record<string, number> = {};
-      for (const settled of at.settled.slice(settledFrom)) {
-        const key = `${String(settled.outcome)}${settled.code === undefined ? "" : ` ${String(settled.code)}: ${String(settled.cause).slice(0, 160)}`}`;
-        outcomes[key] = (outcomes[key] ?? 0) + 1;
-      }
-      for (const [outcome, count] of Object.entries(outcomes))
-        if (!outcome.startsWith("applied"))
-          failures.push(`${stage}: ${count} inserts settled ${outcome}`);
-      const probed = Date.now() / 1000;
-      await hosted.mutation(insert, { paper, after: blocks.at(-1) ?? null, text: "hosted" });
-      await hosted.query(outline, { paper });
-      const controlled = Date.now() / 1000;
-      const control = String(await hosted.mutation(plainCreate, { run: `${run}:${inserts}` }));
-      const plainStarted = performance.now();
-      let last: string | null = null;
-      for (let index = 0; index < inserts; index += 1)
-        last = String(
-          await hosted.mutation(plainInsert, { paper: control, after: last, text: `${index}` }),
-        );
-      const plainMs = performance.now() - plainStarted;
-      const calls = await InsertsCheck.calls(marks, since, hosted, ended);
-      const grown = InsertsCheck.grown(marks, since, ended);
-      const probe = await InsertsCheck.calls(marks, probed, hosted, controlled);
-      const plain = { ms: plainMs, calls: await InsertsCheck.calls(marks, controlled, hosted) };
-      const read = Object.values(calls).reduce((total, call) => total + call.read, 0);
-      const written = Object.values(calls).reduce((total, call) => total + call.written, 0);
-      const pushes = calls["/embedded:push"]?.count ?? 0;
-      const pushed = calls["/embedded:push"] ?? { count: 0, read: 0, written: 0, ms: 0, adopts: 0 };
-      const adopts = Object.values(calls).reduce((total, call) => total + call.adopts, 0);
-      measured.push({
-        inserts,
-        ms,
-        pushes,
-        records,
-        storeJobs,
-        ticks,
-        calls,
-        hosted: probe,
-        plain,
-        outcomes,
-        perInsert: {
-          pushes: pushes / inserts,
-          records: records / inserts,
-          storeJobs: storeJobs / inserts,
-          read: read / inserts,
-          written: written / inserts,
-          ms: ms / inserts,
-          settleRead: (calls[SETTLE]?.read ?? 0) / inserts,
-          jobs: (calls[SETTLE]?.count ?? 0) / inserts,
-          adopts: adopts / inserts,
-          plainRead: (plain.calls["/plain:insert"]?.read ?? 0) / inserts,
-        },
-        perRecord: { pushMs: pushed.ms / records, pushRead: pushed.read / records },
-        perPushed: { pushMs: pushed.ms / inserts, pushRead: pushed.read / inserts },
-        grown,
-        headed,
-      });
-      if (grown === undefined) failures.push(`${stage}: no push's log shows its second record`);
-      else if (
-        !(grown.at.bytes - grown.at.tails <= LINEAR * (grown.second.bytes - grown.second.tails))
-      )
-        failures.push(
-          `${stage}: record ${grown.record} of a push of ${grown.shown} logged records hands its component calls ${grown.at.bytes - grown.at.tails} bytes beside its tails to the second record's ${grown.second.bytes - grown.second.tails}, past ${LINEAR}x: more than its tail grew`,
-        );
-      if ((calls[SETTLE]?.count ?? 0) >= BORN * inserts)
-        failures.push(`${stage}: ${calls[SETTLE]?.count} settle jobs for ${inserts} inserts`);
-      await at.destroy();
+    } catch (error: unknown) {
+      failures.push(`${stage}: ${String(error)}`);
     }
 
     const offline: Record<string, number> = {};
@@ -336,7 +346,7 @@ export class InsertsCheck {
 
     const [small, large] = measured;
     if (small === undefined || large === undefined)
-      verdict.fail("the inserts check measured no run");
+      verdict.fail(failures.join("; ") || "the inserts check measured no run");
     const pulled = ({ calls }: Measured) =>
       (calls["/embedded:pull"]?.read ?? 0) / (calls["/embedded:pull"]?.count ?? 1);
     const ratios = {

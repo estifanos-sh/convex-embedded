@@ -76,25 +76,34 @@ fn answered(device: &mut Device, deployment: &mut Deployment, call: &Call) -> Ou
     none(&refusals(&settled))
 }
 
-fn insert(device: &mut Device, id: String, first: bool) -> Out<()> {
+/// Writes `next` as the device's call: the commands its record holds
+/// (docs/spec/fields/kinds.yaml, Commands).
+fn written(device: &mut Device, next: &[String]) -> Out<usize> {
+    let field = device.field()?;
+    let version = field.sequence();
+    let Some(counter) = field
+        .write(&list(next), version, (0, Mutation::default()), &mut || {
+            Ok(true)
+        })
+        .map_err(held)?
+    else {
+        return Ok(0);
+    };
+    let commands = field.commands(counter);
+    device.held.author(NAME, counter, 0);
+    device.queue.push(counter);
+    device.persist()?;
+    Ok(commands)
+}
+
+fn insert(device: &mut Device, id: String, first: bool) -> Out<usize> {
     let mut next = items(&device.read()?);
     if first {
         next.insert(0, id);
     } else {
         next.push(id);
     }
-    let field = device.field()?;
-    let version = field.sequence();
-    if let Some(counter) = field
-        .write(&list(&next), version, (0, Mutation::default()), &mut || {
-            Ok(true)
-        })
-        .map_err(held)?
-    {
-        device.held.author(NAME, counter, 0);
-        device.queue.push(counter);
-    }
-    device.persist()
+    written(device, &next)
 }
 
 fn shape(inserts: usize, every: usize, follow: bool) -> Out<String> {
@@ -113,8 +122,9 @@ fn shape(inserts: usize, every: usize, follow: bool) -> Out<String> {
     none(&landed(&mut writer, &deployment)?)?;
     none(&landed(&mut reader, &deployment)?)?;
     let mut extra = 0;
+    let mut most = 0;
     for at in 0..inserts {
-        insert(&mut writer, format!("m{at}"), false)?;
+        most = most.max(insert(&mut writer, format!("m{at}"), false)?);
         if every != 0 && (at + 1) % every == 0 {
             let call = mint(&mut writer, &deployment, true)?.ok_or("no call")?;
             answered(&mut writer, &mut deployment, &call)?;
@@ -155,10 +165,15 @@ fn shape(inserts: usize, every: usize, follow: bool) -> Out<String> {
             items(&row).len()
         ));
     }
+    let mut trimmed = items(&writer.read()?);
+    trimmed.pop();
+    let trim = written(&mut writer, &trimmed)?;
+    let renamed: Vec<String> = trimmed.iter().map(|id| id.replacen('h', "m", 1)).collect();
+    let other = written(&mut writer, &renamed)?;
     drop((writer, reader));
     std::fs::remove_dir_all(&dir).ok();
     Ok(format!(
-        "{} commits, {} incarnations",
+        "{} commits, {} incarnations, at most {most} commands an insert's record, {trim} the trim's, {other} a write naming each item by its other id",
         deployment.version,
         deployment.incarnations()
     ))
