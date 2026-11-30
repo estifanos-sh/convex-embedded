@@ -10,7 +10,7 @@ import { Replica } from "./linear/replica";
 import { Marks } from "./marks";
 import type { Setting } from "./search";
 import { Verdict, type Row } from "./verdict";
-import type { Listed, Wedged } from "../../../docs/spec/fields/log.yaml";
+import type { Idle, Listed, Wedged } from "../../../docs/spec/fields/log.yaml";
 
 const seed = makeFunctionReference<"mutation">("kinds:seed");
 const grow = makeFunctionReference<"mutation">("kinds:grow");
@@ -51,12 +51,23 @@ export class SeedsCheck {
     this.#marks = new Marks(`${setting.out}.backend.functions.jsonl`);
   }
 
-  async #settled(field: string): Promise<string | undefined> {
-    return await new Promise((settled) => {
-      const stop = this.#client.onUpdate(control, { field }, (held) => {
-        if (record(held) === undefined || held.job !== undefined) return;
+  /**
+   * {@link Wedged}: the failure the field's control holds, if any. The control names no idle
+   * field ({@link Idle}: a fold that finds nothing leaves its job named), so a wait ends on the
+   * row the fold renders and the control is read once after it.
+   */
+  async #failure(field: string): Promise<string | undefined> {
+    const held = record(await this.#client.query(control, { field }));
+    return typeof held?.failure === "string" ? held.failure : undefined;
+  }
+
+  async #listed(run: string, count: number): Promise<void> {
+    await new Promise<void>((shown) => {
+      const stop = this.#client.onUpdate(get, { run }, (row) => {
+        const list = record(record(row)?.nested)?.list;
+        if (!Array.isArray(list) || list.length !== count) return;
         stop();
-        settled(typeof held.failure === "string" ? held.failure : undefined);
+        shown();
       });
     });
   }
@@ -125,7 +136,7 @@ export class SeedsCheck {
   async #hostedList(writes: number, run: string): Promise<Spent & { mixed: Spent }> {
     const tag = `${run}:hosted:${writes}`;
     this.#stage = `${tag}: one device row`;
-    const id = String(await this.#hosted.mutation(seed, { run: tag }));
+    await this.#hosted.mutation(seed, { run: tag });
     const device = new Replica(
       join(this.setting.stores, `seeds-${run}`, `${writes}.db`),
       this.setting.url,
@@ -134,7 +145,7 @@ export class SeedsCheck {
     await device.hold(get, { run: tag }, Boolean);
     await device.mutation(grow, { run: tag, count: 1 });
     await device.idle();
-    await this.#settled(Lineage.ref("kinds", id, "nested"));
+    await this.#listed(tag, 1);
     await device.destroy();
     this.#stage = `${tag}: ${writes} hosted writes`;
     for (let at = 0; at < writes - LAST; at += 1)
@@ -142,13 +153,13 @@ export class SeedsCheck {
     const since = Date.now() / 1000;
     for (let at = 0; at < LAST; at += 1) await this.#hosted.mutation(grow, { run: tag, count: 1 });
     const until = Date.now() / 1000 + 1;
-    await this.#settled(Lineage.ref("kinds", id, "nested"));
+    await this.#listed(tag, 1 + writes);
     const spent = await this.#spent("kinds:grow", since, until);
     const mixed = await this.#mixed(
       tag,
       join(this.setting.stores, `seeds-${run}`, `${writes}-mixed.db`),
     );
-    await this.#settled(Lineage.ref("kinds", id, "nested"));
+    await this.#listed(tag, 1 + writes + 2 * LAST);
     return { ...spent, mixed };
   }
 
@@ -172,7 +183,7 @@ export class SeedsCheck {
     await writer.hold(partsGet, { run: tag }, Boolean);
     await silent.mutation(rewrite, { run: tag, count: 1, width: 1, fill: 1 });
     await silent.idle();
-    await this.#settled(field);
+    await this.#shows(tag, 1);
     await silent.online(false);
     const since = Date.now() / 1000;
     this.#stage = `${tag}: ${writes} rewrites`;
@@ -180,7 +191,8 @@ export class SeedsCheck {
       await writer.mutation(rewrite, { run: tag, ...ITEMS, fill: at });
       await writer.idle();
     }
-    const failure = await this.#settled(field);
+    await this.#shows(tag, writes - 1);
+    const failure = await this.#failure(field);
     if (failure !== undefined) this.#failures.push(`${tag}: wedged ${failure}`);
     const outcomes: Record<string, number> = {};
     for (const settled of writer.settled) {
@@ -193,6 +205,7 @@ export class SeedsCheck {
     for (const died of settles.died) this.#failures.push(`${tag}: a settle died: ${died}`);
     this.#stage = `${tag}: the silent device returns`;
     await silent.mutation(rewrite, { run: tag, count: 1, width: 1, fill: 2 });
+    const from = silent.settled.length;
     await silent.online(true);
     await silent.idle();
     const returned: Record<string, number> = {};
@@ -203,7 +216,10 @@ export class SeedsCheck {
     for (const [outcome, count] of Object.entries(returned))
       if (!outcome.startsWith("applied") && !outcome.includes("limitExceeded"))
         this.#failures.push(`${tag}: its return settled ${count} ${outcome}`);
-    await this.#settled(field);
+    const kept = silent.settled
+      .slice(from)
+      .some((settled) => String(settled.outcome).startsWith("applied"));
+    await this.#shows(tag, kept ? 2 : writes - 1);
     await writer.idle();
     this.#stage = `${tag}: both devices agree`;
     const doc = JSON.stringify(record(await writer.query(partsGet, { run: tag }))?.doc);
@@ -233,7 +249,7 @@ export class SeedsCheck {
     }
     this.#stage = `${tag}: the row shows the last rewrite`;
     await this.#shows(tag, writes - 1);
-    const wedged = await this.#settled(field);
+    const wedged = await this.#failure(field);
     if (wedged !== undefined) this.#failures.push(`${tag}: wedged ${wedged}`);
     const outcomes: Record<string, number> = {};
     for (const settled of writer.settled) {
