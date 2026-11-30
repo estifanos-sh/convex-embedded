@@ -42,7 +42,7 @@ impl Containers {
         }) else {
             return false;
         };
-        self.unsaved_records.insert(dot);
+        self.unsaved_records.push(dot);
         self.unkeep();
         if record.hidden {
             return true;
@@ -120,7 +120,7 @@ impl Containers {
         }
         record.chain = chain;
         let dot = record.dot();
-        self.unsaved_records.insert(dot);
+        self.unsaved_records.push(dot);
         if self
             .records
             .get(&counter)
@@ -157,7 +157,7 @@ impl Containers {
             self.ranks.insert(rank, dot);
         }
         self.refile(dot, rank);
-        self.unsaved_records.insert(dot);
+        self.unsaved_records.push(dot);
         if refolds {
             self.folds.items.tighten.insert(dot);
             self.fresh()?;
@@ -248,7 +248,7 @@ impl Containers {
             record.hidden = true;
             self.unkeep();
             self.foreign.insert(dot, record);
-            self.unsaved_records.insert(dot);
+            self.unsaved_records.push(dot);
             return Ok(true);
         }
         self.enter(dot, record)
@@ -479,7 +479,7 @@ impl Containers {
         drop(foreign);
         #[cfg(feature = "counters")]
         let _unsaved = crate::Phase::enter("enter: unsaved");
-        self.unsaved_records.insert(dot);
+        self.unsaved_records.push(dot);
         #[cfg(feature = "counters")]
         let noting = crate::Phase::enter("enter: note");
         self.note(&traced);

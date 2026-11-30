@@ -74,7 +74,7 @@ impl Containers {
         }
         self.ranks.insert(self.rank(&record), record.dot());
         self.folds.records += 1;
-        self.unsaved_records.insert(record.dot());
+        self.unsaved_records.push(record.dot());
         self.records.insert(record.counter, record);
         self.note(&traced);
         self.recycle(traced);
@@ -166,7 +166,7 @@ impl Containers {
             let dot = record.dot();
             self.unnote(dot);
             self.ranks.remove(&self.rank(&record));
-            self.unsaved_records.insert(dot);
+            self.unsaved_records.push(dot);
             taken.push(record);
         }
         self.stale = true;

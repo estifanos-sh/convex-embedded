@@ -842,7 +842,7 @@ pub struct Containers {
     unsaved_shapes: BTreeSet<usize>,
     /// Each container whose directory a fold laid out anew.
     unsaved_directories: BTreeSet<usize>,
-    unsaved_records: BTreeSet<Dot>,
+    unsaved_records: Vec<Dot>,
     unsaved_maps: Vec<(usize, Map)>,
     /// Whether the field's raw value changed.
     unsaved_raw: bool,
@@ -982,7 +982,7 @@ impl Containers {
             unsaved_docs: BTreeSet::new(),
             unsaved_shapes: (0..head_len).collect(),
             unsaved_directories: (0..head_len).collect(),
-            unsaved_records: BTreeSet::new(),
+            unsaved_records: Vec::new(),
             unsaved_maps: Vec::new(),
             unsaved_raw: false,
             paged: Paged::default(),

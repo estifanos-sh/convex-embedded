@@ -50,7 +50,7 @@ impl Containers {
                 renamed |= session::indexed(&mut edited.ops, place, index);
             }
             if renamed {
-                self.unsaved_records.insert(record.dot());
+                self.unsaved_records.push(record.dot());
             }
         }
     }
@@ -121,7 +121,7 @@ impl Containers {
             if let Some(record) = self.records.get_mut(counter) {
                 record.writer = Some(writer);
                 record.pair = pair;
-                self.unsaved_records.insert(Dot::own(*counter));
+                self.unsaved_records.push(Dot::own(*counter));
             }
         }
     }
@@ -189,7 +189,7 @@ impl Containers {
             record.phase = Phase::Local;
             record.writer = None;
             record.pair = Pair::default();
-            self.unsaved_records.insert(Dot::own(counter));
+            self.unsaved_records.push(Dot::own(counter));
         }
     }
 
@@ -209,7 +209,7 @@ impl Containers {
                 }
             }
             if retied {
-                self.unsaved_records.insert(Dot::own(record.counter));
+                self.unsaved_records.push(Dot::own(record.counter));
             }
             moved |= retied;
         }

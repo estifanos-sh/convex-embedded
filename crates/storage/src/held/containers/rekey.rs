@@ -812,14 +812,30 @@ fn paired(
             alike: Vec::new(),
         };
     }
-    let mut slots: FxHashMap<Vec<u8>, usize> = FxHashMap::default();
+    let mut slots: FxHashMap<u64, usize> = FxHashMap::default();
+    let mut reps: Vec<&Value> = Vec::new();
+    let mut chain: Vec<Option<usize>> = Vec::new();
     let mut held: Vec<[(usize, usize); 2]> = Vec::new();
     let mut classes = Vec::with_capacity(mine.len());
     for (side, items) in [mine, theirs].into_iter().enumerate() {
         for (cell, (_, item)) in items.iter().enumerate() {
             let next = held.len();
-            let slot = *slots.entry(class(&item.value)).or_insert(next);
+            let sum = class_sum(&item.value);
+            let mut slot = next;
+            let mut at = slots.get(&sum).copied();
+            while let Some(found) = at {
+                if reps
+                    .get(found)
+                    .is_some_and(|rep| same_class(rep, &item.value))
+                {
+                    slot = found;
+                    break;
+                }
+                at = chain.get(found).copied().flatten();
+            }
             if slot == next {
+                chain.push(slots.insert(sum, next));
+                reps.push(&item.value);
                 held.push([(0, 0); 2]);
             }
             if side == 0 {
@@ -854,6 +870,45 @@ fn paired(
 struct Paired {
     image: Vec<Option<u32>>,
     alike: Vec<bool>,
+}
+
+/// A sum of an item's whole value but `_id` and `parent`, folded without building it.
+fn class_sum(value: &Value) -> u64 {
+    let mut sum = value::Writer::summing();
+    match value {
+        Value::Object(fields) if fields.get("_id").is_some() || fields.get("parent").is_some() => {
+            for (key, field) in fields
+                .iter()
+                .filter(|(key, _)| *key != "_id" && *key != "parent")
+            {
+                sum.str(key);
+                field.write(&mut sum);
+            }
+        }
+        other => other.write(&mut sum),
+    }
+    sum.summed()
+}
+
+/// Whether two values have one [`class`]. A NaN is unequal to itself though the encoding holds
+/// every NaN as one, so an unequal pair is settled by the encoding.
+fn same_class(a: &Value, b: &Value) -> bool {
+    let keep = |key: &&str| *key != "_id" && *key != "parent";
+    let equal = match (a, b) {
+        (Value::Object(left), Value::Object(right)) => {
+            let mut left = left.iter().filter(|(key, _)| keep(key));
+            let mut right = right.iter().filter(|(key, _)| keep(key));
+            loop {
+                match (left.next(), right.next()) {
+                    (None, None) => break true,
+                    (Some((lk, lv)), Some((rk, rv))) if lk == rk && lv == rv => {}
+                    _ => break false,
+                }
+            }
+        }
+        _ => a == b,
+    };
+    equal || class(a) == class(b)
 }
 
 /// An item's whole value but `_id` and `parent`.

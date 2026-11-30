@@ -232,7 +232,7 @@ impl Containers {
             .records
             .remove(&counter)
             .ok_or_else(|| lost("record"))?;
-        self.unsaved_records.insert(Dot::own(counter));
+        self.unsaved_records.push(Dot::own(counter));
         self.unnote(Dot::own(counter));
         self.ranks.remove(&self.rank(&record));
         let landing = self.headed(&record, None)?;
@@ -361,11 +361,16 @@ impl Containers {
                 .docs
                 .push((ordinal(at)?, Doc::Map, map.inc, Some(mapped(&map)?)));
         }
-        for dot in std::mem::take(&mut self.unsaved_records) {
+        let mut dots = std::mem::take(&mut self.unsaved_records);
+        dots.sort_unstable();
+        dots.dedup();
+        for dot in &dots {
             flush
                 .records
-                .push((dot, self.pending(dot).map(Draft::encode).transpose()?));
+                .push((*dot, self.pending(*dot).map(Draft::encode).transpose()?));
         }
+        dots.clear();
+        self.unsaved_records = dots;
         Ok(flush)
     }
 
