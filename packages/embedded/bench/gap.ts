@@ -14,7 +14,7 @@ import { record } from "./runner/json.ts";
 import type { Setting } from "./search";
 import { Frames } from "./touched";
 import type { Lazy } from "../../../docs/spec/fields/disclosure.yaml";
-import type { Control } from "../../../docs/spec/fields/log.yaml";
+import type { Unlogged } from "../../../docs/spec/fields/merge.yaml";
 import type { Holds, OwnWrites } from "../../../docs/spec/queries/watches.yaml";
 import type { CatchUp, Cost, Stateless, Watch } from "../../../docs/spec/sync/pages.yaml";
 
@@ -397,15 +397,6 @@ class Work {
     return at;
   }
 
-  async settled(since: number, runs: number): Promise<void> {
-    await this.marks.until(
-      since,
-      (events) =>
-        events.filter((event) => event.identifier === "_embedded/transport/_settle:run").length >=
-        runs,
-    );
-  }
-
   async since(
     since: number,
     only?: readonly string[],
@@ -463,11 +454,9 @@ export class GapCheck {
 
   private static readonly OPEN = 1;
 
-  /** {@link Control}: the fold of the field's row, and the successor it hands. */
-  static readonly SETTLE = 2;
-
-  static readonly CHANGE_RUNS =
-    GapCheck.MUTATION + GapCheck.ROWS + GapCheck.AGAIN + GapCheck.SETTLE;
+  /** {@link Cost}, {@link Unlogged}: a change writes a held text no device started, which the
+   * run renders into the row itself, waking no settle. */
+  static readonly CHANGE_RUNS = GapCheck.MUTATION + GapCheck.ROWS + GapCheck.AGAIN;
 
   /** {@link CatchUp}: what a change made while the store was closed costs, its mutation aside. */
   static readonly REOPEN_RUNS = GapCheck.ROWS + GapCheck.AGAIN + GapCheck.OPEN;
@@ -606,11 +595,6 @@ export class GapCheck {
         viewing.shows(noted(side, id, value), from),
       );
       await bounded("the device to settle", settle(viewing));
-      if (side !== "plain")
-        await bounded(
-          "the field's fold and its successor",
-          venue(side).work.settled(since, GapCheck.SETTLE),
-        );
       const bytes = viewing.wire.received;
       return { ms, bytes, cost: await venue(side).work.since(since, undefined, scheduled) };
     };

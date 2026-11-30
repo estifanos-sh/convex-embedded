@@ -280,9 +280,9 @@ those at 100, docs/spec/sync/pages.yaml, Watch, `bench/touched.ts`), `cold` (the
 own client, each on the same local backend and each holding a list of 64 notes' plain text; 20
 interleaved rounds, medians, one table of measure, ours, plain Convex and ratio, with no wall-clock
 assertion: it fails when a one-row change to the held list of 64 or of 640 costs the deployment more
-than 5 runs (its mutation, the watch's run, the run of the watch held again, and the field's
-fold and the successor it hands, docs/spec/fields/log.yaml, Control, each change's window held
-until both settles have logged) or the holder of 64 receives
+than 3 runs (its mutation, the watch's run and the run of the watch held again: the held text no
+device started is rendered by the run itself and wakes no settle, docs/spec/fields/merge.yaml,
+Unlogged) or the holder of 64 receives
 no fewer bytes for it than plain Convex's client does, or when a store reopened over either list,
 a row of it changed while it was closed, costs more than 3 runs (its open, the watch's run and the
 run of the watch held again) or receives
