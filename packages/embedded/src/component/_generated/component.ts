@@ -118,6 +118,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               digest: string;
               version?: { counter: number; nonce: string };
             };
+            seed: string;
             status: null | { counter: number; through?: number };
           },
         Name
@@ -226,6 +227,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               digest: string;
               version?: { counter: number; nonce: string };
             };
+            seed: string;
             status: null | { counter: number; through?: number };
           };
           folded:
