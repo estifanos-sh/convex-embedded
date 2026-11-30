@@ -24,7 +24,7 @@ const heavy = makeFunctionReference<"query">("reads:heavy");
 /** The row the `moved` stage's refusal stands on, and the writes it pushes after moving it. */
 const BLOCKER = 4;
 const STREAM = 6;
-/** The rows the `heavy` stage writes, past the documents a page's run of its query may read. */
+/** The rows the `heavy` stage writes and one `take` reads, as plain Convex reads them in one query. */
 const BULK = 2_100;
 const BATCH = 100;
 
@@ -92,9 +92,8 @@ class Answers {
  *    the query reads. The held watch must answer the move while its push is unanswered, and hand
  *    no refusal after it while the device pushes `STREAM` more writes to the moved row.
  *    `fresh`: a call and a reopened watch after the move answer it, never the earlier refusal.
- * 6. `heavy`: cut, the device writes `BULK` rows; a query reading all of them is refused
- *    `limitExceeded` on the device as a page's run of it is on the deployment, one reading fewer
- *    answers; healed, the deployment's page answers the same refusal.
+ * 6. `heavy`: cut, the device writes `BULK` rows; a query taking all of them answers their count
+ *    on the device, as plain Convex answers it; healed, the deployment's page answers the same.
  *
  * Each expectation that fails is counted and named; waits are bounded by
  * `EMBEDDED_CHECKS_SETTLE_MS` as a hang guard. It writes `PREFIX.backend.SCALE.reads.json` and
@@ -359,15 +358,8 @@ export class ReadsCheck {
     device.network.cut();
     for (let from = 0; from < BULK; from += BATCH)
       await device.mutation(bulk, { run: bulkRun, from, count: BATCH });
-    const over = await asked(heavy, { run: bulkRun, count: BULK });
-    const under = await asked(heavy, { run: bulkRun, count: 2_000 });
-    expect(
-      `a device run reading ${BULK} rows is refused limitExceeded`,
-      over.error?.includes("limitExceeded") === true ||
-        over.error?.includes("Too many documents read") === true,
-      over,
-    );
-    expect("one reading 2000 answers them", under.value === 2_000, under);
+    const taken = await asked(heavy, { run: bulkRun, count: BULK });
+    expect(`a device run taking ${BULK} rows answers them`, taken.value === BULK, taken);
     device.network.raise();
     await bounded("the bulk writes to settle", device.idle());
     const online = watched(heavy, { run: bulkRun, count: BULK });
@@ -375,11 +367,7 @@ export class ReadsCheck {
       "the deployment to answer the heavy page",
       online.until(() => true),
     );
-    expect(
-      "the deployment's page refuses it limitExceeded",
-      online.latest?.error?.includes("Too many documents read") === true,
-      online.latest,
-    );
+    expect("the deployment's page answers them", online.latest?.value === BULK, online.latest);
     online.stop();
 
     await device.destroy();
@@ -398,8 +386,7 @@ export class ReadsCheck {
       scale,
       counts,
       grown,
-      deviceRefusal: over.error ?? null,
-      hostedRefusal: online.latest?.error ?? null,
+      heavy: { device: taken, hosted: online.latest ?? null },
       check: { pass: failures.length === 0, failures },
     };
     console.log(`reads: ${JSON.stringify(counts)}`);

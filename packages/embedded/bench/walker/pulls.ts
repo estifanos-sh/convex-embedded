@@ -37,6 +37,8 @@ import type { Reduced, Unreturned } from "../../../../docs/spec/sync/pages.yaml"
 const TABLE = "ceilings";
 const QUERY = "ceilings:all";
 const ROUNDS = 7;
+/** The rows the reads check's `heavy` stage writes and takes (`bench/reads.ts`). */
+const HEAVY = 2_100;
 
 type Handler = (ctx: unknown, args: Record<string, unknown>) => Promise<unknown>;
 
@@ -102,6 +104,7 @@ export class PullCost {
   constructor(
     rows: number,
     private readonly tally: Tally,
+    taken?: number,
   ) {
     this.#component = componentsGeneric().embedded as never;
     this.#installation = new Installation({
@@ -115,13 +118,10 @@ export class PullCost {
         }),
       ),
     });
-    const handler = async (ctx: GenericQueryCtx<GenericDataModel>, { run }: { run: string }) =>
-      (
-        await ctx.db
-          .query(TABLE)
-          .withIndex("by_run", (q) => q.eq("run", run))
-          .collect()
-      ).length;
+    const handler = async (ctx: GenericQueryCtx<GenericDataModel>, { run }: { run: string }) => {
+      const ranged = ctx.db.query(TABLE).withIndex("by_run", (q) => q.eq("run", run));
+      return (taken === undefined ? await ranged.collect() : await ranged.take(taken)).length;
+    };
     const registered = replicatedQuery(queryGeneric, this.#installation, {
       args: { run: v.string() },
       handler,
@@ -155,6 +155,7 @@ export class PullCost {
         order: () => built,
         filter: () => built,
         collect,
+        take: async (n: number) => (await collect()).slice(0, n),
       };
       return built;
     };
@@ -279,11 +280,41 @@ export class PullCost {
     return out;
   }
 
+  /**
+   * The reads check's `heavy` stage (`bench/reads.ts`): an open of a query taking `HEAVY` of as
+   * many tiny rows, and its watch, each answering the count plain Convex answers for the same
+   * `take`, every row withheld.
+   */
+  static async heavy(tally: Tally): Promise<{ line: string; answers: boolean }> {
+    const cost = new PullCost(HEAVY, tally, HEAVY);
+    const { answer: plain } = await cost.plain();
+    const read = record((await cost.opened()).answer);
+    const pages = Array.isArray(read?.pages) ? read.pages : [];
+    const [page] = pages;
+    const opened = record(page);
+    const watched = record((await cost.watched(await cost.span())).answer);
+    const withheld = Array.isArray(opened?.changes) ? opened.changes.length : 0;
+    const answers = pages.length === 1 && opened?.result === plain && watched?.result === plain;
+    return {
+      answers,
+      line: `gate ${JSON.stringify({
+        gate: `pull open and watch of a take(${HEAVY}) answer plain Convex's count`,
+        rows: HEAVY,
+        plain,
+        open: opened?.result ?? null,
+        watch: watched?.result ?? null,
+        withheld,
+        pass: answers,
+      })}`,
+    };
+  }
+
   static async lines(): Promise<{ lines: string[]; flat: boolean }> {
     const tally = new Tally();
     const sizes = [3_000, 30_000] as const;
-    const lines: string[] = [];
-    let flat = true;
+    const heavy = await PullCost.heavy(tally);
+    const lines: string[] = [heavy.line];
+    let flat = heavy.answers;
     for (const rows of sizes) {
       const measured = await new PullCost(rows, tally).measure();
       const { plain } = measured;

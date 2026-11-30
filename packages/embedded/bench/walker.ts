@@ -78,7 +78,8 @@
  * - `keyrings [members]` runs the keyrings check's forged and honest appends, and a `Reset`'s
  *   call, over the component's `append` (`walker/keyrings.ts`).
  * - `pulls` counts what an open of a query collecting `n` and `10n` rows spends a row beside the
- *   same handler run plain (`walker/pulls.ts`).
+ *   same handler run plain, and checks an open and watch of a `take` of the reads check's
+ *   `heavy` stage answer plain Convex's count (`walker/pulls.ts`).
  */
 import { FenceGate } from "./walker/fence";
 import { FieldLog } from "./walker/fieldlog";
