@@ -78,15 +78,29 @@ export class UnreadCheck {
     const { url, scale, out, stores, settleMs, guardMs } = this.setting;
     let stage = "start";
     const verdict = new Verdict(out, scale, "unread");
-    const guard = setTimeout(
-      () => verdict.fail(`the check stalled past its guard at ${stage}`),
-      guardMs,
-    );
     const hosted = new ConvexHttpClient(url);
     const failures: string[] = [];
     const started = performance.now();
     const run = crypto.randomUUID().slice(0, 8);
     const device = new Replica(join(stores, `unread-${run}`, "store.db"), url);
+    /** The latest answer of each note a watch of this check waits on, which a stall names. */
+    const latest = new Map<string, unknown>();
+    const guard = setTimeout(() => {
+      const said = (() => {
+        try {
+          return JSON.stringify(device.state());
+        } catch (error) {
+          return String(error);
+        }
+      })();
+      void device.stall().then(
+        (stall) =>
+          verdict.fail(
+            `the check stalled past its guard at ${stage}: latest ${JSON.stringify([...latest])}; ${said}; ${device.fault ?? "no fault"}; refused ${device.refused ?? "none"}; ${stall ?? "no stall report"}`,
+          ),
+        (error) => verdict.fail(`the check stalled past its guard at ${stage}: ${String(error)}`),
+      );
+    }, guardMs);
     stage = "owned";
     const owner = `${run}-owned`;
     const idle = async (what: string) => {
@@ -136,6 +150,7 @@ export class UnreadCheck {
       if (id === undefined) throw new Error("unread: the seed made no note");
       await new Promise<void>((resolve) => {
         device.watch<unknown>(read, { id }, (answer) => {
+          latest.set(id, answer);
           if (answer !== null) resolve();
         });
       });
@@ -179,6 +194,7 @@ export class UnreadCheck {
     const watch = (id: GenericId<"notes">) =>
       new Promise<void>((resolve) => {
         device.watch<string | null>(text, { id }, (answer) => {
+          latest.set(id, answer);
           if (answer !== null) resolve();
         });
       });
@@ -226,10 +242,15 @@ export class UnreadCheck {
     stage = "restored";
     const restored = await hold();
     await idle("before it closed");
+    stage = "restored: closing";
     await device.close();
+    stage = "restored: the hosted write";
     await write(restored);
+    stage = "restored: reopening online";
     await device.open(true);
+    stage = "restored: the reopened watch";
     await watch(restored);
+    stage = "restored";
     await refuses(stage, restored);
     const caught: { text: string | null; caught?: string }[] = [];
     device.watch<{ text: string | null; caught?: string }>(

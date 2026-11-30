@@ -12,9 +12,8 @@ import type { Setting } from "./search";
 import { Verdict } from "./verdict";
 import type { Tail } from "../../../docs/spec/fields/feeds.yaml";
 
-const seed = makeFunctionReference<"mutation">("titles:seed");
-const ids = makeFunctionReference<"query">("titles:ids");
-const edit = makeFunctionReference<"mutation">("titles:edit");
+const seed = makeFunctionReference<"mutation">("notes:seed");
+const edit = makeFunctionReference<"mutation">("notes:edit");
 const pull = makeFunctionReference<"query">("embedded:pull");
 
 const EDITS = 4;
@@ -31,8 +30,10 @@ interface Asked {
 }
 
 /**
- * The `tailed` product check: {@link Tail} through `embedded:pull` alone, on a `titles:pair` page
- * returning one edited title and reading another; it writes `PREFIX.backend.SCALE.tailed.json`.
+ * The `tailed` product check: {@link Tail} through `embedded:pull` alone, on a `notes:pair` page
+ * returning one note whose rich body is edited and reading another; it writes
+ * `PREFIX.backend.SCALE.tailed.json`. The followed field is a rich text, which the field log holds:
+ * a held field (`e.text`) has no log, so no device follows it (fields/merge.yaml, Unlogged).
  */
 export class TailedCheck {
   constructor(private readonly setting: Setting) {}
@@ -49,12 +50,12 @@ export class TailedCheck {
     const hosted = new ConvexHttpClient(url);
     const failures: string[] = [];
     const run = crypto.randomUUID().slice(0, 8);
-    await hosted.mutation(seed, { run, n: 0, title: "the first title" });
-    await hosted.mutation(seed, { run, n: 1, title: "the second title, never returned" });
-    const listed = (await hosted.query(ids, { run })) as { id: GenericId<"titles"> }[];
-    const [first, second] = listed.map(({ id }) => id);
+    const [first, second] = (await hosted.mutation(seed, {
+      run,
+      count: 2,
+    })) as GenericId<"notes">[];
     if (first === undefined || second === undefined)
-      throw new Error("tailed: the seed made no two titles");
+      throw new Error("tailed: the seed made no two notes");
     for (let at = 0; at < EDITS; at += 1)
       await hosted.mutation(edit, { id: first, pos: 0, remove: 0, text: `${at} ` });
 
@@ -65,8 +66,8 @@ export class TailedCheck {
         request: {
           kind: "open",
           contract,
-          functionName: "titles:pair",
-          args: { run, read: false },
+          functionName: "notes:pair",
+          args: { run },
         },
       }),
     );
@@ -76,8 +77,8 @@ export class TailedCheck {
       throw new Error(`tailed: the open answered ${JSON.stringify(opened).slice(0, 200)}`);
     const { dirty: _dirty, ...span } = input;
     const result = typeof page.resultHash === "string" ? { result: page.resultHash } : {};
-    const returned = Lineage.ref("titles", first, "title");
-    const unreturned = Lineage.ref("titles", second, "title");
+    const returned = Lineage.ref("notes", first, "body");
+    const unreturned = Lineage.ref("notes", second, "body");
 
     const read = async (name: string, known: ArrayBuffer, follows?: Follow[]) => {
       stage = name;
@@ -128,7 +129,7 @@ export class TailedCheck {
     const logged = TailedCheck.items(tail?.rows).length;
     if (tail?.field !== returned || logged < EDITS || tail.more !== false)
       failures.push(
-        `held, behind: the tail answered ${JSON.stringify(behind.asked.tails)}, not the title's ${EDITS} edits or more`,
+        `held, behind: the tail answered ${JSON.stringify(behind.asked.tails)}, not the body's ${EDITS} edits or more`,
       );
 
     const cursor = record(tail?.cursor) ?? null;
@@ -160,7 +161,7 @@ export class TailedCheck {
     if (shown?.field !== returned || typeof shown.shown !== "number" || shown.more !== false)
       failures.push(`held, own: the tail answered ${TailedCheck.text(shown)}, no shown`);
 
-    const foreign = Lineage.ref("titles", first, "body");
+    const foreign = Lineage.ref("notes", first, "run");
     const withheld = await held("withheld and unlisted", [
       { field: unreturned, cursor: null, behind: true },
       { field: foreign, cursor: null, behind: true },

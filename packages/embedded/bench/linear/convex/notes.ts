@@ -380,6 +380,22 @@ export const list = replicated.query({
   },
 });
 
+/**
+ * The first note of `run` whole and the second's creation time alone: a run that reads a row it
+ * does not return (`tailed`).
+ */
+export const pair = replicated.query({
+  args: { run: v.string() },
+  handler: async (ctx, { run }) => {
+    const [first, second] = await ctx.db
+      .query("notes")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .take(2);
+    if (first === undefined || second === undefined) return null;
+    return { row: first, other: second._creationTime };
+  },
+});
+
 /** The notes of `run`, each by its plain text alone, a page at a time: its rich body never read. */
 export const titled = replicated.query({
   args: { run: v.string(), paginationOpts: paginationOptsValidator },

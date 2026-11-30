@@ -23,6 +23,9 @@ struct Deployment {
     watching: BTreeMap<usize, (u64, serde_json::Value)>,
     holding: bool,
     held: Vec<serde_json::Value>,
+    /// The next identity answer says the deployment's state moved back under the device
+    /// (docs/spec/sync/drift.yaml, Diverged).
+    diverge: bool,
 }
 
 impl Deployment {
@@ -35,6 +38,7 @@ impl Deployment {
             watching: BTreeMap::new(),
             holding: false,
             held: Vec::new(),
+            diverge: false,
         }
     }
 
@@ -156,8 +160,13 @@ impl Deployment {
                     }
                     let request = &add["args"][0]["request"];
                     if request["kind"] == "identity" {
+                        let diverged = if std::mem::take(&mut self.diverge) {
+                            r#","diverged":true"#
+                        } else {
+                            ""
+                        };
                         updates.push(format!(
-                            r#"{{"type":"QueryUpdated","queryId":{query},"value":{{"contractId":"{}","identityKey":"","identity":null,"epoch":null,"deployment":{{"name":"d","region":null,"class":"s"}}}},"logLines":[]}}"#,
+                            r#"{{"type":"QueryUpdated","queryId":{query},"value":{{"contractId":"{}","identityKey":"","identity":null,"epoch":{{"id":"e1","first":true}}{diverged},"deployment":{{"name":"d","region":null,"class":"s"}}}},"logLines":[]}}"#,
                             storage::CURRENT_WIRE_CONTRACT_ID
                         ));
                         continue;
@@ -261,6 +270,9 @@ struct Device {
     call: u32,
     held: BTreeMap<u32, Vec<u8>>,
     shown: BTreeMap<u32, Vec<Option<String>>>,
+    /// The core closed its socket: the wake it asks for is its reconnect backoff, which the host
+    /// fires; the stand-in sends no pings, so a wake while a socket stands is never fired.
+    closed: bool,
 }
 
 impl Device {
@@ -280,6 +292,7 @@ impl Device {
             call: 0,
             held: BTreeMap::new(),
             shown: BTreeMap::new(),
+            closed: false,
         };
         let install = device.next();
         let start = device.next();
@@ -323,10 +336,11 @@ impl Device {
             self.step += 1;
             let reply = self.core.run(now(self.step), std::mem::take(&mut inputs));
             let mut effects = Vec::new();
+            let mut wake = None;
             let busy = Reply::decode(&reply, &mut |input| {
                 let busy = input.bool()?;
                 if input.bool()? {
-                    input.f64()?;
+                    wake = Some(input.f64()?);
                 }
                 while !input.rest().is_empty() {
                     effects.push(CoreEffect::decode(input)?);
@@ -337,10 +351,22 @@ impl Device {
             for effect in effects {
                 match effect {
                     CoreEffect::Connect { socket, .. } => {
+                        self.closed = false;
                         deployment.socket = socket;
+                        deployment.version.0 = 0;
+                        deployment.seen = 0;
+                        deployment.watching.clear();
                         inputs.push(CoreInput::Connected {
                             socket,
                             failure: None,
+                        });
+                    }
+                    CoreEffect::Close { socket } => {
+                        self.closed = true;
+                        inputs.push(CoreInput::Closed {
+                            socket,
+                            reason: String::new(),
+                            code: None,
                         });
                     }
                     CoreEffect::Send { message, .. } => {
@@ -387,7 +413,15 @@ impl Device {
                 }
             }
             if !busy && inputs.is_empty() {
-                return Ok(());
+                match wake.filter(|_| self.closed) {
+                    #[expect(
+                        clippy::cast_possible_truncation,
+                        clippy::cast_sign_loss,
+                        reason = "a wake a few seconds past the core's clock"
+                    )]
+                    Some(at) => self.step = self.step.max(at.ceil() as u32),
+                    None => return Ok(()),
+                }
             }
         }
         Err("the core never idled".to_owned())
@@ -669,6 +703,70 @@ fn rekeyed(pack: &str, dir: &Path, n: usize) -> Result<u64, String> {
     Ok(u64::try_from(standing).unwrap_or(u64::MAX))
 }
 
+/// Whether the last of `n` body watches, each a withheld page no other page returns, never answers
+/// the deployment's body once the store reopens online after the deployment wrote every body while
+/// it was closed (docs/spec/sync/pages.yaml, CatchUp): the page's watch carries the write, which
+/// lands it. Where `diverged`, the first identity answer of the reopen says the deployment's state
+/// moved back under the device, which empties the store and opens it afresh before the watch
+/// (docs/spec/sync/drift.yaml, Diverged).
+fn restored(pack: &str, dir: &Path, n: usize, diverged: bool) -> Result<u64, String> {
+    let path = dir.join(format!("restored-{n}-{diverged}"));
+    std::fs::remove_dir_all(&path).ok();
+    std::fs::create_dir_all(&path).map_err(|error| error.to_string())?;
+    let placed = place(pack, &path.join("pack"))?;
+    let db = path.join("device.db").to_string_lossy().into_owned();
+    let mut deployment = Deployment::new(n);
+    let mut device = Device::open(&db, &placed.root, &mut deployment, true)?;
+    device.bodies(n, &mut deployment)?;
+    let last = n - 1;
+    let shows = |device: &Device, at: usize, body: &str| {
+        device
+            .shown
+            .get(&body_watch(at))
+            .and_then(|shown| shown.last().cloned().flatten())
+            == Some(format!("{at}:{body}"))
+    };
+    if !(0..n).all(|at| shows(&device, at, "old")) {
+        return Err("a body watch never answered before the close".to_owned());
+    }
+    device.bump(0, &mut deployment)?;
+    device
+        .core
+        .close(now(device.step + 1))
+        .map_err(|error| error.to_string())?;
+    deployment.watching.clear();
+    for (at, body) in deployment.bodies.iter_mut().enumerate() {
+        *body = format!("{at}:new");
+    }
+    deployment.diverge = diverged;
+    let mut device = Device::open(&db, &placed.root, &mut deployment, true)?;
+    device.watch(
+        body_watch(last),
+        "watch:body",
+        vec![("n", Value::Float64(count(last)))],
+        &mut deployment,
+    )?;
+    Ok(u64::from(!shows(&device, last, "new")))
+}
+
+fn restored_gate(pack: &str, dir: &Path) -> bool {
+    let run = |n| Ok::<_, String>(restored(pack, dir, n, false)? + restored(pack, dir, n, true)?);
+    match (run(2), run(20)) {
+        (Ok(small), Ok(large)) => super::none(
+            "CatchUp",
+            "dormant restored online",
+            "reopens (kept, diverged) whose body watch never answers the deployment's write",
+            2,
+            small,
+            large,
+        ),
+        (Err(error), _) | (_, Err(error)) => {
+            eprintln!("dormant restored: {error}");
+            false
+        }
+    }
+}
+
 fn rekeyed_gate(pack: &str, dir: &Path) -> bool {
     match (rekeyed(pack, dir, 2), rekeyed(pack, dir, 20)) {
         (Ok(small), Ok(large)) => super::none(
@@ -769,6 +867,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         online_large.work,
     );
     pass &= rekeyed_gate(pack, &dir);
+    pass &= restored_gate(pack, &dir);
     let size = |small: bool| if small { n } else { 10 * n };
     for (name, unit, pick) in [
         (
