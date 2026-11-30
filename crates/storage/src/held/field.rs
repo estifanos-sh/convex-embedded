@@ -431,6 +431,15 @@ impl Field {
         Ok(counter)
     }
 
+    /// `written` with each item its read gave from the row's document `doc`, naming no `_id`,
+    /// named by the one the field holds there ([`Containers::named`]); none where it names none so.
+    pub fn named(&self, written: &Value, doc: &Value) -> Result<Option<Value>, StorageError> {
+        match self {
+            Self::Text(_) => Ok(None),
+            Self::Kinds(containers) => containers.named(written, doc),
+        }
+    }
+
     /// docs/spec/mutations/scheduler.yaml, Unreplicated
     pub fn fold(&mut self, counter: i64) -> Result<(), StorageError> {
         match self {

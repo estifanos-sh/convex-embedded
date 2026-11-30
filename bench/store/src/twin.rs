@@ -37,6 +37,7 @@ mod ids;
 mod model;
 mod pairs;
 mod removed;
+mod spread;
 mod values;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -1216,6 +1217,16 @@ pub fn run(args: &[String]) -> ExitCode {
             ExitCode::SUCCESS
         } else {
             ExitCode::FAILURE
+        };
+    }
+    if args.first().map(String::as_str) == Some("spread") {
+        return match spread::spreads() {
+            Ok(true) => ExitCode::SUCCESS,
+            Ok(false) => ExitCode::FAILURE,
+            Err(error) => {
+                println!("spread: {error}");
+                ExitCode::FAILURE
+            }
         };
     }
     if args.first().map(String::as_str) == Some("removed") {

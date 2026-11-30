@@ -204,6 +204,27 @@ impl MergeFieldDef {
 }
 
 impl Txn<'_> {
+    /// `value` as `held` takes it: while it holds no pending record its read was the row's
+    /// document before the commit, whose items the write names by the field's ids
+    /// ([`Field::named`]).
+    fn held_named(
+        &self,
+        held: &Field,
+        (table, row, field): (&str, &str, &str),
+        value: Value,
+    ) -> Result<Value, StorageError> {
+        if held.pending() {
+            return Ok(value);
+        }
+        let read = self
+            .doc_before(table, row)?
+            .and_then(|mut doc| doc.remove(field));
+        Ok(match read {
+            Some(read) => held.named(&value, &read)?.unwrap_or(value),
+            None => value,
+        })
+    }
+
     /// The writes of held fields, taken out of `writes`: every other kind stays the field log's.
     pub(super) fn held_split(
         &self,
@@ -271,8 +292,7 @@ impl Txn<'_> {
         let mut before = BTreeMap::new();
         let mut commands = 0;
         let mut written = Vec::new();
-        for write in writes {
-            let FieldWrite { row, field, value } = write;
+        for FieldWrite { row, field, value } in writes {
             let RowKey { table, document_id } = row;
             if batch
                 .fresh_ids
@@ -312,6 +332,7 @@ impl Txn<'_> {
             if let Some(replica) = replica {
                 held.write_as(replica);
             }
+            let value = self.held_named(held, (&table, &document_id, &field), value)?;
             let counter = held.write(
                 &value,
                 version,

@@ -12,6 +12,7 @@ use sequence::chunk::key::{Author, Inc, Tie};
 use sequence::chunk::map::Map;
 use sequence::chunk::op::Op;
 use sequence::chunk::values::Valued;
+use std::collections::VecDeque;
 use value::Value;
 
 use super::rekey::{Rekey, Theirs};
@@ -263,6 +264,77 @@ impl Containers {
         let edits = fold::diff(&self.kind, &seed, &written, author, counter)
             .map_err(crate::fields::engine)?;
         self.placing(&[], edits, placed, value)
+    }
+
+    /// docs/spec/fields/kinds.yaml, Opaque: while the field holds no pending record its read is its
+    /// row's document `doc` (docs/spec/fields/base.yaml, Device), whose list items name no `_id`
+    /// where the head's do not stand in it: `written` with each item that names none and is one
+    /// `doc` holds, taken by occurrence (docs/spec/fields/kinds.yaml, Values), named by the `_id`
+    /// the head holds at that item's place, so a value written back as it was read authors nothing
+    /// of its items. None where it names none so.
+    pub(in crate::held) fn named(
+        &self,
+        written: &Value,
+        doc: &Value,
+    ) -> Result<Option<Value>, StorageError> {
+        if !self.records.is_empty() {
+            return Ok(None);
+        }
+        let mut shown = None;
+        let mut out: Option<Value> = None;
+        for (address, tree) in self.sequences() {
+            let read = items(doc, address);
+            if tree
+                || read.is_empty()
+                || read.iter().any(|item| item.get("_id").is_some())
+                || !items(written, address).iter().any(unnamed_object)
+            {
+                continue;
+            }
+            let rendered: &Value = match &mut shown {
+                Some(rendered) => rendered,
+                None => shown.insert(
+                    fold::render(&self.kind, &self.shown(&[])).map_err(crate::fields::engine)?,
+                ),
+            };
+            let held = items(rendered, address);
+            if held.len() != read.len()
+                || held
+                    .iter()
+                    .zip(read)
+                    .any(|(held, read)| unnamed(held) != *read)
+            {
+                continue;
+            }
+            let mut at: FxHashMap<Vec<u8>, VecDeque<usize>> = FxHashMap::default();
+            for (place, item) in read.iter().enumerate() {
+                at.entry(sequence::Key::of(item))
+                    .or_default()
+                    .push_back(place);
+            }
+            let ids: Vec<Option<Value>> = items(written, address)
+                .iter()
+                .map(|item| {
+                    if !unnamed_object(item) {
+                        return None;
+                    }
+                    let place = at.get_mut(&sequence::Key::of(item))?.pop_front()?;
+                    held.get(place)?.get("_id").cloned()
+                })
+                .collect();
+            if ids.iter().all(Option::is_none) {
+                continue;
+            }
+            let target = out.get_or_insert_with(|| written.clone());
+            if let Some(Value::Array(placed)) = reached_mut(target, address) {
+                for (item, id) in placed.iter_mut().zip(ids) {
+                    if let (Value::Object(fields), Some(id)) = (item, id) {
+                        fields.insert("_id", id);
+                    }
+                }
+            }
+        }
+        Ok(out)
     }
 
     /// `value` with each item `shown` does not hold by the `_id` it names written new, and each
@@ -655,6 +727,19 @@ fn items<'a>(value: &'a Value, address: &[String]) -> &'a [Value] {
         Some(Value::Array(items)) => items,
         _ => &[],
     }
+}
+
+fn unnamed_object(item: &Value) -> bool {
+    matches!(item, Value::Object(_)) && item.get("_id").is_none()
+}
+
+/// An item as its row's document holds it before an answer names it: without its `_id`.
+fn unnamed(item: &Value) -> Value {
+    let mut out = item.clone();
+    if let Value::Object(fields) = &mut out {
+        fields.remove("_id");
+    }
+    out
 }
 
 fn reached_mut<'a>(value: &'a mut Value, address: &[String]) -> Option<&'a mut Value> {
