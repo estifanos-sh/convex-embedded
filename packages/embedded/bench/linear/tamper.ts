@@ -339,7 +339,7 @@ export class Tamper {
     if (frame?.type !== "Mutation" || request?.kind !== "batch" || !Array.isArray(records))
       return text;
     const named = records.some((pushed) =>
-      JSON.stringify(record(pushed)?.args ?? null).includes(poison),
+      JSON.stringify(record(pushed)?.a ?? null).includes(poison),
     );
     if (records.length < 2 && !named) return text;
     this.tampered += 1;
