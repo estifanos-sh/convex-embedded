@@ -188,15 +188,16 @@ fn authoritative_projections(
         own: &rows.minted,
     };
     for change in &answer.authoritative {
-        let (table, server_id, row, plain_hash) = answered(store, queued, answer, change, &minted)?;
-        let Some(local_id) = rows.local_id(store, queued, &table, &server_id)? else {
+        let (table, server_id) = addressed(queued, answer, change)?;
+        let Some(local_id) = rows.local_id(store, queued, table, server_id)? else {
             continue;
         };
+        let (row, plain_hash) = answered(store, queued, answer, change, &minted)?;
         projections.push(AuthoritativeRow {
-            table,
+            table: table.to_owned(),
             local_document_id: Some(local_id),
             plain_hash,
-            server_document_id: server_id,
+            server_document_id: server_id.to_owned(),
             row,
             logical_clock: committed_at.map(i64::from),
             received_time: now_ms,
@@ -214,18 +215,69 @@ fn authoritative_projections(
     Ok(projections)
 }
 
-/// docs/spec/sync/push.yaml, Answered: the row `change` names, by table and hosted id, as the
-/// deployment holds it, and the plain hash the store keeps of it, a row the record inserted with
-/// the creation time its device gave it: a row the record left as its device holds it is the
-/// device's own, with the collaborative values it holds, each id it names of a row the record inserted bound to the
-/// hosted id `minted` names it by.
+/// The table and hosted id of the row `change` names, its shape checked: a row the device holds
+/// no row of is passed by these alone, never built.
+fn addressed<'a>(
+    queued: &'a PushEnvelope,
+    answer: &'a RecordAnswer,
+    change: &'a AuthoritativeChange,
+) -> RemoteResult<(&'a str, &'a str)> {
+    match change {
+        AuthoritativeChange::Whole {
+            table,
+            row_id,
+            fields,
+        } => match fields {
+            None | Some(Value::Object(_)) => Ok((table, row_id)),
+            Some(_) => Err(RemoteError::protocol("an answered row is not an object")),
+        },
+        AuthoritativeChange::Same { at, fields } => {
+            let Some(wrote) = queued.rows.get(*at) else {
+                return Err(RemoteError::protocol(
+                    "an answer names a row its record did not write",
+                ));
+            };
+            match (&wrote.value, fields) {
+                (None, _) | (Some(Value::Object(_)), None | Some(Value::Object(_))) => {}
+                (Some(Value::Object(_)), Some(_)) => {
+                    return Err(RemoteError::protocol(
+                        "an answered row's fields are not an object",
+                    ));
+                }
+                (Some(_), _) => {
+                    return Err(RemoteError::protocol("a written row is not an object"));
+                }
+            }
+            let inserted = queued
+                .id_allocations
+                .iter()
+                .position(|local| *local == wrote.row_id)
+                .and_then(|ordinal| {
+                    answer
+                        .inserts
+                        .iter()
+                        .find(|insert| insert.ordinal == ordinal && insert.table == wrote.table)
+                });
+            Ok((
+                &wrote.table,
+                inserted.map_or(&wrote.key, |insert| &insert.id),
+            ))
+        }
+    }
+}
+
+/// docs/spec/sync/push.yaml, Answered: the row `change` names as the deployment holds it, and
+/// the plain hash the store keeps of it, a row the record inserted with the creation time its
+/// device gave it: a row the record left as its device holds it is the device's own, with the
+/// collaborative values it holds, each id it names of a row the record inserted bound to the
+/// hosted id `minted` names it by. [`addressed`] checked its shape.
 fn answered(
     store: &EmbeddedStore,
     queued: &PushEnvelope,
     answer: &RecordAnswer,
     change: &AuthoritativeChange,
     minted: &Minted<'_>,
-) -> RemoteResult<(String, String, Option<value::Shared>, String)> {
+) -> RemoteResult<(Option<value::Shared>, String)> {
     match change {
         AuthoritativeChange::Whole {
             table,
@@ -233,9 +285,8 @@ fn answered(
             fields,
         } => {
             let object = match fields {
-                None => None,
                 Some(Value::Object(object)) => Some(object),
-                Some(_) => return Err(RemoteError::protocol("an answered row is not an object")),
+                _ => None,
             };
             let def = store.table(table)?;
             let collaborative: Vec<&str> = def
@@ -268,7 +319,7 @@ fn answered(
                 .transpose()
                 .map_err(|_| RemoteError::protocol("an answered row is not an object"))?
                 .map(|row| value::Shared::new(row.into_boxed_slice()));
-            Ok((table.clone(), row_id.clone(), row, plain))
+            Ok((row, plain))
         }
         AuthoritativeChange::Same { at, fields } => {
             let Some(wrote) = queued.rows.get(*at) else {
@@ -276,17 +327,6 @@ fn answered(
                     "an answer names a row its record did not write",
                 ));
             };
-            let inserted = queued
-                .id_allocations
-                .iter()
-                .position(|local| *local == wrote.row_id)
-                .and_then(|ordinal| {
-                    answer
-                        .inserts
-                        .iter()
-                        .find(|insert| insert.ordinal == ordinal && insert.table == wrote.table)
-                });
-            let server_id = inserted.map_or_else(|| wrote.key.clone(), |insert| insert.id.clone());
             let mut plain = None;
             let row = match &wrote.value {
                 None => None,
@@ -314,7 +354,7 @@ fn answered(
                 Some(_) => return Err(RemoteError::protocol("a written row is not an object")),
             };
             let plain = plain.unwrap_or_else(|| wrote.plain.clone());
-            Ok((wrote.table.clone(), server_id, row, plain))
+            Ok((row, plain))
         }
     }
 }

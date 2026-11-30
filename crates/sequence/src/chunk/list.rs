@@ -95,19 +95,17 @@ pub fn forward<'a>(
                 || (segs.len(), segs.chars()),
                 |(from, _, first)| (from, first),
             );
-            segs.range(from..segs.len()).flat_map(move |seg| {
-                let base = first;
-                first += seg.len;
-                (skip.saturating_sub(base).min(seg.len)..seg.len).filter_map(move |at| {
-                    let item = items.list.get(base + at).filter(|_| base + at < paired)?;
-                    let key = Span {
+            segs.range(from..segs.len())
+                .flat_map(move |seg| {
+                    let base = first;
+                    first += seg.len;
+                    (skip.saturating_sub(base).min(seg.len)..seg.len).map(move |at| Span {
                         run: Run::clone(&seg.run),
                         off: seg.off + count(at),
                         len: 1,
-                    };
-                    Some((key, item))
+                    })
                 })
-            })
+                .zip(items.list.range(skip..paired))
         })
 }
 
@@ -120,25 +118,26 @@ fn backward<'a>(chunks: &[&'a Chunk]) -> impl Iterator<Item = (Span, &'a Item)> 
         .rev()
         .filter_map(|chunk| chunk.items.as_ref().map(|items| (chunk, items)))
         .flat_map(|(chunk, items)| {
-            let segs = &chunk.text.segs;
             let paired = chunk.text.chars().min(items.list.len());
             let mut end = chunk.text.chars();
-            (0..segs.len())
+            chunk
+                .text
+                .segs
+                .iter()
                 .rev()
-                .filter_map(move |index| segs.get(index))
                 .flat_map(move |seg| {
                     end -= seg.len;
                     let from = end;
-                    (0..seg.len).rev().filter_map(move |at| {
-                        let item = items.list.get(from + at).filter(|_| from + at < paired)?;
-                        let key = Span {
+                    (0..seg.len)
+                        .rev()
+                        .filter(move |at| from + at < paired)
+                        .map(move |at| Span {
                             run: Run::clone(&seg.run),
                             off: seg.off + count(at),
                             len: 1,
-                        };
-                        Some((key, item))
-                    })
+                        })
                 })
+                .zip(items.list.iter().rev().skip(items.list.len() - paired))
         })
 }
 

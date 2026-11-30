@@ -355,8 +355,11 @@ impl Version {
             .iter()
             .map(|_| Reader::new(self.segments.len()))
             .collect();
-        let mut sources = vec![ordered(overlay, lower, upper, descending)];
-        let mut ranges: Vec<&dyn Shadow> = vec![&overlay.ranges];
+        let width = 1 + self.mems().count() + self.segments.len();
+        let mut sources = Vec::with_capacity(width);
+        sources.push(ordered(overlay, lower, upper, descending));
+        let mut ranges: Vec<&dyn Shadow> = Vec::with_capacity(width);
+        ranges.push(&overlay.ranges);
         for mem in self.mems() {
             sources.push(mem.source(lower, upper, descending, self.stamp));
             ranges.push(&mem.ranges);

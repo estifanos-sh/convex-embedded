@@ -9,7 +9,7 @@
 //! Collaborative values live only in the field store (`crate::fields`). The row snapshot retains
 //! ordinary fields; read/restore overlays collaborative values at its boundary.
 
-use value::Value;
+use value::{Tag, Value, Writer};
 
 use crate::data::Fields;
 use crate::error::StorageError;
@@ -25,28 +25,17 @@ pub(crate) fn projection_to_state(
     projection: Option<&Value>,
     now_ms: i64,
 ) -> Result<RevState, StorageError> {
-    let mut root = Fields::new();
-    match projection {
+    let snapshot = match projection {
         Some(Value::Object(materialized)) => {
-            root.insert(DELETED.to_owned(), Value::Boolean(false));
-            if let Some(value) = materialized.get("_creationTime") {
-                root.insert(CREATION_TIME.to_owned(), value.clone());
-            }
-            root.insert(
-                FIELDS.to_owned(),
-                Value::Object(ordinary_fields(materialized, table, "")),
-            );
+            row_snapshot(table, materialized, materialized.get("_creationTime"))
         }
         Some(_) => {
             return Err(StorageError::Unsatisfiable(
                 "a row projection must be an object".to_owned(),
             ));
         }
-        None => {
-            root.insert(DELETED.to_owned(), Value::Boolean(true));
-        }
-    }
-    let snapshot = Value::Object(root).encode();
+        None => deleted_snapshot(),
+    };
     Ok(RevState {
         key: crate::types::RevKey {
             rev_id: "main".to_owned(),
@@ -58,52 +47,101 @@ pub(crate) fn projection_to_state(
     })
 }
 
-/// The row's ordinary fields: system fields and every declared merge field dropped, descending into
-/// an object that holds a merge field deeper down so the surviving siblings are kept.
-fn ordinary_fields(data: &Fields, table: Option<&TableDef>, prefix: &str) -> Fields {
-    let mut out = Vec::with_capacity(data.len());
-    for (key, value) in data {
-        if is_system_field(key) {
-            continue;
-        }
-        let path = if prefix.is_empty() {
-            key.to_owned()
-        } else {
-            format!("{prefix}.{key}")
-        };
-        if is_merge_field(table, &path) {
-            continue;
-        }
-        match value {
-            Value::Object(object) if has_merge_descendant(table, &path) => {
-                out.push((key, Value::Object(ordinary_fields(object, table, &path))));
-            }
-            value => {
-                out.push((key, value.clone()));
-            }
-        }
-    }
-    out.into_iter().collect()
+/// The snapshot of a row holding `fields`, created at `creation`: its system fields come from
+/// `creation` alone, whatever `fields` holds of them. Written as `Value::Object` encodes
+/// `{ creationTime?, deleted: false, fields }`, names in their sorted order, without building it.
+pub(crate) fn row_snapshot(
+    table: Option<&TableDef>,
+    fields: &Fields,
+    creation: Option<&Value>,
+) -> Vec<u8> {
+    let mut measured = Writer::measure();
+    write_row(&mut measured, table, fields, creation);
+    let mut out = Writer::with_capacity(measured.size());
+    write_row(&mut out, table, fields, creation);
+    out.finish()
 }
 
-fn is_merge_field(table: Option<&TableDef>, field: &str) -> bool {
+fn write_row(
+    out: &mut Writer,
+    table: Option<&TableDef>,
+    fields: &Fields,
+    creation: Option<&Value>,
+) {
+    out.byte(Tag::OBJECT);
+    out.count(2 + usize::from(creation.is_some()));
+    if let Some(value) = creation {
+        out.str(CREATION_TIME);
+        value.write(out);
+    }
+    out.str(DELETED);
+    out.byte(Tag::FALSE);
+    out.str(FIELDS);
+    write_ordinary(out, fields, table, "");
+}
+
+/// The snapshot of a deleted row.
+pub(crate) fn deleted_snapshot() -> Vec<u8> {
+    let mut out = Writer::with_capacity(DELETED.len() + 4);
+    out.byte(Tag::OBJECT);
+    out.count(1);
+    out.str(DELETED);
+    out.byte(Tag::TRUE);
+    out.finish()
+}
+
+/// The row's ordinary fields under `prefix`: system fields and every declared merge field
+/// dropped, descending into an object that holds a merge field deeper down so the surviving
+/// siblings are kept.
+fn write_ordinary(out: &mut Writer, data: &Fields, table: Option<&TableDef>, prefix: &str) {
+    let kept = |key: &str| !is_system_field(key) && !is_merge_field(table, prefix, key);
+    out.byte(Tag::OBJECT);
+    out.count(data.keys().filter(|key| kept(key)).count());
+    for (key, value) in data.iter() {
+        if !kept(key) {
+            continue;
+        }
+        out.str(key);
+        match value {
+            Value::Object(object) if has_merge_descendant(table, prefix, key) => {
+                let path = if prefix.is_empty() {
+                    key.to_owned()
+                } else {
+                    format!("{prefix}.{key}")
+                };
+                write_ordinary(out, object, table, &path);
+            }
+            value => value.write(out),
+        }
+    }
+}
+
+/// The part of `field` past the path `prefix` and its separator, the whole of it at the root.
+fn below<'a>(field: &'a str, prefix: &str) -> Option<&'a str> {
+    if prefix.is_empty() {
+        Some(field)
+    } else {
+        field.strip_prefix(prefix)?.strip_prefix('.')
+    }
+}
+
+fn is_merge_field(table: Option<&TableDef>, prefix: &str, key: &str) -> bool {
     table.is_some_and(|table| {
         table
             .merge_fields
             .iter()
-            .any(|candidate| candidate.field == field)
+            .any(|candidate| below(&candidate.field, prefix) == Some(key))
     })
 }
 
-fn has_merge_descendant(table: Option<&TableDef>, prefix: &str) -> bool {
-    let Some(table) = table else {
-        return false;
-    };
-    let prefix = format!("{prefix}.");
-    table
-        .merge_fields
-        .iter()
-        .any(|field| field.field.starts_with(&prefix))
+fn has_merge_descendant(table: Option<&TableDef>, prefix: &str, key: &str) -> bool {
+    table.is_some_and(|table| {
+        table.merge_fields.iter().any(|field| {
+            below(&field.field, prefix)
+                .and_then(|rest| rest.strip_prefix(key))
+                .is_some_and(|rest| rest.starts_with('.'))
+        })
+    })
 }
 
 fn is_system_field(key: &str) -> bool {
@@ -173,5 +211,11 @@ pub(crate) fn refused_rev_id(mutation_id: &str, table: &str, document_id: &str) 
 
 /// An archive id: `archive:` and the digest's first 128 bits.
 fn archived(digest: &value::Digest) -> String {
-    format!("archive:{}", value::Hex::encode(&digest[..16]))
+    const ARCHIVE: &str = "archive:";
+    let mut id = String::with_capacity(ARCHIVE.len() + 32);
+    id.push_str(ARCHIVE);
+    for &byte in &digest[..16] {
+        value::Hex::push(&mut id, byte);
+    }
+    id
 }

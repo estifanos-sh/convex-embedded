@@ -137,50 +137,42 @@ impl Txn<'_> {
         local_id: &str,
         now_ms: i64,
     ) -> Result<Option<crate::types::RetainedRevision>, StorageError> {
-        let Some(image) = image.cloned() else {
+        let Some(image) = image else {
             return Ok(None);
         };
-        let row = match image {
+        let def = self.store().def(table)?;
+        let snapshot = match image {
             Image::Value {
-                value: Value::Object(mut fields),
+                value: Value::Object(fields),
                 creation_time,
                 ..
-            } => {
-                fields.insert("_id".to_owned(), Value::String(local_id.to_owned()));
-                fields.insert("_creationTime".to_owned(), Value::Float64(creation_time));
-                Some(Value::Object(fields))
-            }
-            _ => None,
+            } => super::super::snapshot::row_snapshot(
+                Some(def.as_ref()),
+                fields,
+                Some(&Value::Float64(*creation_time)),
+            ),
+            _ => super::super::snapshot::deleted_snapshot(),
         };
-        let key = crate::types::RowKey {
-            table: table.to_owned(),
-            document_id: local_id.to_owned(),
-        };
-        let def = self.store().def(table)?;
-        let state = super::super::snapshot::projection_to_state(
-            &key,
-            Some(def.as_ref()),
-            row.as_ref(),
-            now_ms,
-        )?;
-        let archived_rev_id = super::super::snapshot::refused_rev_id(mutation_id, table, local_id);
-        self.rev_checkpoint_write(
-            &crate::types::RevState {
-                key: crate::types::RevKey {
-                    rev_id: archived_rev_id.clone(),
-                    row: key,
+        let state = crate::types::RevState {
+            key: crate::types::RevKey {
+                rev_id: super::super::snapshot::refused_rev_id(mutation_id, table, local_id),
+                row: RowKey {
+                    table: table.to_owned(),
+                    document_id: local_id.to_owned(),
                 },
-                lifecycle: crate::types::RevLifecycle::Archived {
-                    parent: "main".to_owned(),
-                },
-                ..state
             },
-            now_ms,
-        )?;
+            snapshot,
+            lifecycle: crate::types::RevLifecycle::Archived {
+                parent: "main".to_owned(),
+            },
+            updated_time: now_ms,
+        };
+        self.rev_checkpoint_write(&state, now_ms)?;
+        let crate::types::RevKey { rev_id, row } = state.key;
         Ok(Some(crate::types::RetainedRevision {
-            table: table.to_owned(),
-            local_document_id: local_id.to_owned(),
-            archived_rev_id,
+            table: row.table,
+            local_document_id: row.document_id,
+            archived_rev_id: rev_id,
         }))
     }
 

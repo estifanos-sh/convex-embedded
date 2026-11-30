@@ -152,7 +152,7 @@ impl Txn<'_> {
         for target in dropped {
             let (_, removed) = self.remote_settle_rejected_dirty(
                 &settlement.mutation_id,
-                target,
+                (&target.table, &target.local_document_id, target.retain),
                 settlement.expected_commit_seq,
                 settlement.now_ms,
                 settling,
@@ -272,11 +272,7 @@ impl Txn<'_> {
             }
             let (_, restored) = self.remote_settle_rejected_dirty(
                 &settlement.mutation_id,
-                &crate::types::RemoteRowTarget {
-                    table: table.clone(),
-                    local_document_id: row_id.clone(),
-                    retain: false,
-                },
+                (table, row_id, false),
                 settlement.expected_commit_seq,
                 settlement.now_ms,
                 settling,
@@ -306,16 +302,14 @@ impl Txn<'_> {
         self.clear_pending_row(table, local_id)?;
         self.fields_kept_apply(table, local_id)?;
         let identity = self.identity_key.read();
+        let head = RowHead {
+            held: false,
+            logical_clock: head.logical_clock.max(at),
+            ..head
+        };
         self.driver.keys(&mut |keys| {
             keys.settled_write(&identity, at, table, &head.server_document_id)?;
-            keys.projection_write(
-                &identity,
-                &RowHead {
-                    held: false,
-                    logical_clock: head.logical_clock.max(at),
-                    ..head.clone()
-                },
-            )
+            keys.projection_write(&identity, &head)
         })?;
         Ok(true)
     }
@@ -416,7 +410,7 @@ impl Txn<'_> {
         for target in targets {
             let (reroot, commit) = self.remote_settle_rejected_dirty(
                 &settlement.mutation_id,
-                target,
+                (&target.table, &target.local_document_id, target.retain),
                 settlement.expected_commit_seq,
                 settlement.now_ms,
                 settling,
@@ -458,13 +452,11 @@ impl Txn<'_> {
     pub(in super::super) fn remote_settle_rejected_dirty(
         &self,
         mutation_id: &str,
-        target: &crate::types::RemoteRowTarget,
+        (table, local_id, retain): (&str, &str, bool),
         expected_commit_seq: i64,
         now_ms: i64,
         settling: &super::super::revision::Settling<'_>,
     ) -> Result<(Option<crate::types::RetainedRevision>, Option<CommitResult>), StorageError> {
-        let (table, local_id) = (target.table.as_str(), target.local_document_id.as_str());
-        let retain = target.retain;
         Ident::decode(table)?;
         if self
             .read_dirty_head(table, local_id)?

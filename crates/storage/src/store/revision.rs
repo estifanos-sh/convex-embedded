@@ -405,14 +405,10 @@ impl Txn<'_> {
             if made.get(&ordinal) == Some(&rev_id) {
                 continue;
             }
-            let target = crate::types::RemoteRowTarget {
-                table: REVISIONS.to_owned(),
-                local_document_id: self.rev_local_id(rev_id)?,
-                retain: false,
-            };
+            let local_id = self.rev_local_id(rev_id)?;
             let (_, removed) = self.remote_settle_rejected_dirty(
                 &settlement.mutation_id,
-                &target,
+                (REVISIONS, &local_id, false),
                 settlement.expected_commit_seq,
                 settlement.now_ms,
                 settling,
@@ -693,21 +689,19 @@ impl Txn<'_> {
             || super::snapshot::archive_rev_id(&current.snapshot),
             |write| super::snapshot::refused_rev_id(write, table, local_id),
         );
-        self.rev_checkpoint_write(
-            &RevState {
-                key: RevKey {
-                    rev_id: archive_id.clone(),
-                    row: current.key.row,
-                },
-                snapshot: current.snapshot,
-                lifecycle: crate::types::RevLifecycle::Archived {
-                    parent: current.key.rev_id,
-                },
-                updated_time: now_ms,
+        let archived = RevState {
+            key: RevKey {
+                rev_id: archive_id,
+                row: current.key.row,
             },
-            now_ms,
-        )?;
-        Ok(Some(archive_id))
+            snapshot: current.snapshot,
+            lifecycle: crate::types::RevLifecycle::Archived {
+                parent: current.key.rev_id,
+            },
+            updated_time: now_ms,
+        };
+        self.rev_checkpoint_write(&archived, now_ms)?;
+        Ok(Some(archived.key.rev_id))
     }
 
     pub(super) fn detach_stale_projection_document(
