@@ -55,6 +55,9 @@
  *   applying, and counts the system `normalizeId` calls a record, as `walker/attached.ts` does (F1);
  * - `unheld` counts the rows a record naming no field keeps its run's held write of, `n` and
  *   `10n` rows, as `walker/unheld.ts` does (S13);
+ * - `presence` removes, empties and writes again a held text and a held map in hosted runs,
+ *   unstarted and started, and checks the stored row's key at each step against Removed
+ *   (`walker/presence.ts`);
  * - `split` opens a page whose rows exceed one transaction's reads or one return and reads its
  *   pending pieces, counting each run's and read's return, as `walker/split.ts` does;
  * - `posts` counts the messages one mutation crosses between a page and its worker with `n` and
@@ -96,6 +99,7 @@ import { BacklogCost } from "./walker/backlog";
 import { WrittenCost } from "./walker/written";
 import { AttachedCost } from "./walker/attached";
 import { UnheldCheck } from "./walker/unheld";
+import { PresenceCheck } from "./walker/presence";
 import { WalkCost } from "./walker/walkcost";
 import { WalkParity } from "./walker/walkparity";
 import { HostedCost } from "./walker/hosted";
@@ -239,6 +243,8 @@ if (command === "scale") {
   const { lines, flat } = await AttachedCost.lines();
   for (const line of lines) process.stdout.write(`${line}\n`);
   if (!flat) process.exitCode = 1;
+} else if (command === "presence") {
+  if (!(await PresenceCheck.run())) process.exitCode = 1;
 } else if (command === "unheld") {
   const { lines, flat } = await UnheldCheck.lines();
   for (const line of lines) process.stdout.write(`${line}\n`);

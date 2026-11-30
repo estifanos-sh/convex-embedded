@@ -235,15 +235,46 @@ impl Field {
         }
     }
 
+    /// docs/spec/fields/log.yaml, Removed: whether the view holds the row's key, as the latest of
+    /// its own pending records states it; none while none is pending, when the row's key decides.
+    #[must_use]
+    pub fn keyed(&self) -> Option<bool> {
+        match self {
+            Self::Text(chars) => chars
+                .records
+                .values()
+                .next_back()
+                .map(|record| !record.removed),
+            Self::Kinds(containers) => containers
+                .records
+                .values()
+                .next_back()
+                .map(|record| !record.removed),
+        }
+    }
+
     /// The field's plain value as the device shows it: head ⊕ pending, or the row's value while
-    /// the field stands raw, which no record folds into (docs/spec/fields/log.yaml, Raw).
+    /// the field stands raw, which no record folds into (docs/spec/fields/log.yaml, Raw). `null`
+    /// where it stands removed: its latest pending record removed it and nothing beside it left a
+    /// value (docs/spec/fields/log.yaml, Removed).
     pub fn read(&mut self) -> Result<Value, StorageError> {
         if let Some(raw) = self.raw() {
             return Ok(raw.clone());
         }
-        match self {
-            Self::Text(chars) => Ok(chars.read()),
-            Self::Kinds(containers) => containers.read(),
+        let value = match self {
+            Self::Text(chars) => chars.read(),
+            Self::Kinds(containers) => containers.read()?,
+        };
+        Ok(self.shown(value, self.keyed()))
+    }
+
+    /// `value` as a view whose key `keyed` states shows it: `null` for the kind's empty value on a
+    /// view holding no key.
+    fn shown(&self, value: Value, keyed: Option<bool>) -> Value {
+        if keyed == Some(false) && value == self.empty() {
+            Value::Null
+        } else {
+            value
         }
     }
 
@@ -337,26 +368,67 @@ impl Field {
 
     /// Writes the whole value `written` as `client`'s call in `mutation`, against its base at
     /// `version`: a record of the edit, or none when it changes nothing. A removal, `null`, writes
-    /// the kind's empty value, as the deployment's hosted write of a held field does
-    /// (docs/spec/fields/log.yaml, Removed).
+    /// the kind's empty value, as the deployment's hosted write of a held field does, and its
+    /// record states the key gone; a write that moves only the key, a removal of the empty value
+    /// or a write of it on a view showing none, is a record of no ops, so the view takes its
+    /// presence from its records as it does its value (docs/spec/fields/log.yaml, Removed).
+    /// `row` answers whether the row holds the field's key, asked only where no pending record
+    /// states it.
     pub fn write(
         &mut self,
         written: &Value,
         version: u64,
-        client: u32,
-        mutation: Mutation,
+        (client, mutation): (u32, Mutation),
+        row: &mut dyn FnMut() -> Result<bool, StorageError>,
     ) -> Result<Option<i64>, StorageError> {
-        let empty;
-        let written = if matches!(written, Value::Null) {
-            empty = self.empty();
-            &empty
-        } else {
-            written
+        let removed = matches!(written, Value::Null);
+        let empty = self.empty();
+        let written = if removed { &empty } else { written };
+        // A write that changes nothing leaves the view at `written`, so only an empty one can
+        // move the key.
+        let spare = (*written == empty).then(|| mutation.clone());
+        let made = match self {
+            Self::Text(chars) => chars.write(written, version, client, mutation)?,
+            Self::Kinds(containers) => containers.write(written, version, client, mutation)?,
         };
-        match self {
-            Self::Text(chars) => chars.write(written, version, client, mutation),
-            Self::Kinds(containers) => containers.write(written, version, client, mutation),
+        let moved = match spare {
+            Some(mutation) if made.is_none() => {
+                (removed == self.keyed().map_or_else(&mut *row, Ok)?).then_some(mutation)
+            }
+            _ => None,
+        };
+        let counter = match self {
+            Self::Text(chars) => match (made, moved) {
+                (Some(counter), _) => Some(counter),
+                (None, Some(mutation)) => {
+                    let record = chars.commit(client, mutation);
+                    let counter = record.counter;
+                    chars.records.push(record)?;
+                    Some(counter)
+                }
+                (None, None) => None,
+            },
+            Self::Kinds(containers) => match (made, moved) {
+                (Some(counter), _) => Some(counter),
+                (None, Some(mutation)) => Some(containers.commit(Vec::new(), client, mutation)?),
+                (None, None) => None,
+            },
+        };
+        if let Some(counter) = counter {
+            match self {
+                Self::Text(chars) => {
+                    if let Some(record) = chars.records.get_mut(&counter) {
+                        record.removed = removed;
+                    }
+                }
+                Self::Kinds(containers) => {
+                    if let Some(record) = containers.records.get_mut(&counter) {
+                        record.removed = removed;
+                    }
+                }
+            }
         }
+        Ok(counter)
     }
 
     /// docs/spec/mutations/scheduler.yaml, Unreplicated
@@ -401,9 +473,21 @@ impl Field {
         if let Some(raw) = self.raw() {
             return Ok(raw.clone());
         }
+        let value = match self {
+            Self::Text(chars) => Value::String(chars.image(counter)),
+            Self::Kinds(containers) => containers.image(counter)?,
+        };
+        let keyed = self.record_removed(counter).map(|removed| !removed);
+        Ok(self.shown(value, keyed))
+    }
+
+    fn record_removed(&self, counter: i64) -> Option<bool> {
         match self {
-            Self::Text(chars) => Ok(Value::String(chars.image(counter))),
-            Self::Kinds(containers) => containers.image(counter),
+            Self::Text(chars) => chars.records.get(&counter).map(|record| record.removed),
+            Self::Kinds(containers) => containers
+                .records
+                .get(&counter)
+                .map(|record| record.removed),
         }
     }
 

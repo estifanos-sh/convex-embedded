@@ -86,7 +86,9 @@ fn insert(device: &mut Device, id: String, first: bool) -> Out<()> {
     let field = device.field()?;
     let version = field.sequence();
     if let Some(counter) = field
-        .write(&list(&next), version, 0, Mutation::default())
+        .write(&list(&next), version, (0, Mutation::default()), &mut || {
+            Ok(true)
+        })
         .map_err(held)?
     {
         device.held.author(NAME, counter, 0);

@@ -209,7 +209,7 @@ fn written(device: &mut Device, next: &Value) -> Out<()> {
     let field = device.field()?;
     let version = field.sequence();
     if let Some(counter) = field
-        .write(next, version, 0, Mutation::default())
+        .write(next, version, (0, Mutation::default()), &mut || Ok(true))
         .map_err(held)?
     {
         device.held.author(NAME, counter, 0);

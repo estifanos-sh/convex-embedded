@@ -377,6 +377,8 @@ pub struct Draft {
     /// A placed record held out of the view until its author's status answers it, for the field's
     /// landed copy may already hold it (docs/spec/sync/peers.yaml, Released).
     pub hidden: bool,
+    /// Whether its call removed the field (docs/spec/fields/log.yaml, Removed).
+    pub removed: bool,
 }
 
 /// A pending record's place in the fold: by stamp, then author, then counter, an unsent own
@@ -1387,6 +1389,7 @@ impl Draft {
             push: 0,
             chain: [0; CHAIN],
             hidden: false,
+            removed: false,
         }
     }
 
@@ -1412,7 +1415,7 @@ impl Draft {
         .map_err(crate::fields::engine)
     }
 
-    /// Its bytes in its store: `zig(counter) lp(mutation id) u64(time bits) opt(u32 author)
+    /// Its bytes in its store: `zig(counter) lp(mutation id) u64(time bits) bool(removed) opt(u32 author)
     /// [opt(writer) bool(hidden) u64(push) where placed] u64(stamp) u64(frame) raw(chain 8) edits opt(opt(writer) pair)`, its edits as its author's frame spells
     /// them ([`session::written`]), the last present once minted, a `pair` being `opt(u64 u64)`
     /// for its control's version, then for its row's, then `opt(raw 16)` for its seed's digest.
@@ -1421,6 +1424,7 @@ impl Draft {
         out.i64(self.counter);
         out.str(&self.mutation.id);
         out.u64(self.mutation.time.to_bits());
+        out.bool(self.removed);
         out.option(self.author.as_ref(), &mut |out, author| out.u32(*author));
         if self.author.is_some() {
             out.option(self.writer.as_ref(), &mut |out, writer| out.raw(&writer.0));
@@ -1460,6 +1464,7 @@ impl Draft {
             id: reader.str()?,
             time: f64::from_bits(reader.u64()?),
         };
+        let removed = reader.bool()?;
         let author = reader.option(&mut |reader| reader.u32())?;
         let placed = match author {
             Some(_) => Some((
@@ -1478,6 +1483,7 @@ impl Draft {
                 .map_err(|_| reader.refusal_at(0, "a held record's writers"))?;
         }
         let mut record = Self::new(counter, mutation, 0, 0, edits);
+        record.removed = removed;
         record.author = author;
         record.stamp = stamp;
         record.frame = frame;

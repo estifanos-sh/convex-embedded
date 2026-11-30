@@ -951,7 +951,13 @@ Removed:
     authors and takes the key; a write of the empty value on a row holding no key states the key;
     and a render of the field (the device's view, a push's fold, a settle) writes the key where the
     row holds it or the value is not the kind's empty value, so a removal stands absent while
-    nothing beside it left a value. A required field is refused `EMBEDDED_INVALID_ARGUMENT`, as
+    nothing beside it left a value. The device's view takes the key from its latest pending own
+    record as it takes the value from its records, the row's key deciding only while none is
+    pending, so an unsent removal reads absent at once and stays so whatever a pulled row holds; a
+    call that moves only the key (a removal of the empty value, or a write of it where the view
+    shows none) is a record of no ops. A removal and a write of the empty value end as the later
+    to commit wrote, as plain Convex's last writer decides, for each run writes the row's key in
+    its own transaction. A required field is refused `EMBEDDED_INVALID_ARGUMENT`, as
     Convex's validator refuses it, and a collaborative field is never written `null`.
   from: [Once, fields/kinds.Omitted, fields/merge.Fold, principles.Convex, principles.NoLoss]
   checked: [removed]

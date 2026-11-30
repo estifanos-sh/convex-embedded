@@ -200,6 +200,8 @@ pub struct Record {
     pub inserts: Inserts,
     pub deletes: Vec<Delete>,
     pub phase: Phase,
+    /// Whether its call removed the field (docs/spec/fields/log.yaml, Removed).
+    pub removed: bool,
     pub pushed: Option<Box<Pushed>>,
 }
 
@@ -213,6 +215,7 @@ impl Record {
             inserts: Inserts::Few(None),
             deletes: Vec::new(),
             phase: Phase::Local,
+            removed: false,
             pushed: (mutation != Mutation::default()).then(|| {
                 Box::new(Pushed {
                     mutation,

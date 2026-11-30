@@ -312,7 +312,12 @@ fn author(name: &str, field: &mut Field, random: &mut Random, unique: u32) -> Ou
     };
     let version = field.sequence();
     field
-        .write(&written_as(name, written), version, 0, Mutation::default())
+        .write(
+            &written_as(name, written),
+            version,
+            (0, Mutation::default()),
+            &mut || Ok(true),
+        )
         .map_err(held)
 }
 
@@ -1718,7 +1723,12 @@ fn dangling(name: &str) -> Out<Json> {
     };
     let version = field.sequence();
     let own = field
-        .write(&written_as(name, written), version, 0, Mutation::default())
+        .write(
+            &written_as(name, written),
+            version,
+            (0, Mutation::default()),
+            &mut || Ok(true),
+        )
         .map_err(held)?
         .ok_or("an own record")?;
     let shown = field.read().map_err(held)?;
@@ -1825,7 +1835,9 @@ fn written(name: &str, left: Left) -> Out<Json> {
         };
         let version = field.sequence();
         field
-            .write(&written, version, 0, Mutation::default())
+            .write(&written, version, (0, Mutation::default()), &mut || {
+                Ok(true)
+            })
             .map_err(held)?
             .ok_or_else(|| "a record".to_owned())
     };
@@ -1904,7 +1916,9 @@ fn written(name: &str, left: Left) -> Out<Json> {
     let after_left = field.read().map_err(held)?;
     let window = field.window(version, 0);
     field
-        .write(&written, version, 0, Mutation::default())
+        .write(&written, version, (0, Mutation::default()), &mut || {
+            Ok(true)
+        })
         .map_err(held)?;
     let after = field.read().map_err(held)?;
     Ok(json!({
@@ -2117,7 +2131,12 @@ fn window_row(name: &str) -> Out<Json> {
     let write = |field: &mut Field, value: Value| -> Out<i64> {
         let version = field.sequence();
         field
-            .write(&written_as(name, value), version, 0, Mutation::default())
+            .write(
+                &written_as(name, value),
+                version,
+                (0, Mutation::default()),
+                &mut || Ok(true),
+            )
             .map_err(held)?
             .ok_or_else(|| "a record".to_owned())
     };
@@ -2393,7 +2412,12 @@ fn collided(name: &str) -> Out<Json> {
         let version = member.field.sequence();
         member
             .field
-            .write(&Value::Object(object), version, 0, Mutation::default())
+            .write(
+                &Value::Object(object),
+                version,
+                (0, Mutation::default()),
+                &mut || Ok(true),
+            )
             .map_err(held)?
             .ok_or_else(|| "a record".to_owned())
     };
@@ -2516,8 +2540,8 @@ fn hot(records: usize) -> Out<Json> {
             .write(
                 &written_as("tree", Value::Array(vec![node(0, children.to_vec())])),
                 version,
-                0,
-                Mutation::default(),
+                (0, Mutation::default()),
+                &mut || Ok(true),
             )
             .map_err(held)?
             .ok_or("a record")?;

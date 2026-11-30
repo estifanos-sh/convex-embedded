@@ -112,7 +112,7 @@ fn written(device: &mut Device, next: &Value) -> Out<i64> {
     let field = device.field()?;
     let version = field.sequence();
     let counter = field
-        .write(next, version, 0, Mutation::default())
+        .write(next, version, (0, Mutation::default()), &mut || Ok(true))
         .map_err(held)?
         .ok_or("the write changed nothing")?;
     device.held.author(NAME, counter, 0);

@@ -31,12 +31,14 @@ pub struct HeldPlace {
     pub name: String,
 }
 
-/// A held field a change moved: its reference, where it renders, and its view now.
+/// A held field a change moved: its reference, where it renders, its view now, and the key its
+/// pending records state ([`Field::keyed`]).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Moved {
     pub field: String,
     pub place: HeldPlace,
     pub view: Value,
+    pub keyed: Option<bool>,
 }
 
 /// A held record the deployment refused, which its transaction keeps as a `rejected` revision of
@@ -158,6 +160,7 @@ impl Holds {
                     field: name.clone(),
                     place: place.clone(),
                     view: field.read()?,
+                    keyed: field.keyed(),
                 });
             }
         }
@@ -309,7 +312,12 @@ impl Txn<'_> {
             if let Some(replica) = replica {
                 held.write_as(replica);
             }
-            let counter = held.write(&value, version, 0, mutation.cloned().unwrap_or_default())?;
+            let counter = held.write(
+                &value,
+                version,
+                (0, mutation.cloned().unwrap_or_default()),
+                &mut || self.held_keyed(&table, &document_id, &field),
+            )?;
             if let Some(counter) = counter {
                 commands += held.commands(counter);
                 written.push((name.clone(), counter));
@@ -328,9 +336,7 @@ impl Txn<'_> {
             };
             let shown = held.read()?;
             held.moved()?;
-            // docs/spec/fields/log.yaml, Removed: the handler's document holds no key for it.
-            let removed = matches!(value, Value::Null) && shown == held.empty();
-            if shown != value && !removed {
+            if shown != value {
                 rendered.push(((table.clone(), document_id.clone(), field.clone()), shown));
             }
             if let (Some(counter), Some(_)) = (counter, mutation) {
@@ -423,20 +429,27 @@ impl Txn<'_> {
             };
             written.committed.extend(self.fields_refused_archive(
                 &(table, row, name),
-                Some(rejected.shown),
+                super::fields::stays(rejected.shown),
                 &deferred,
                 rejected.rejection,
                 &mut written.kept,
             )?);
         }
         let committed = &mut written.committed;
-        for Moved { place, view, .. } in moved {
-            if self.held_unkeyed(&place, &view)? {
+        for Moved {
+            place, view, keyed, ..
+        } in moved
+        {
+            if keyed.is_none() && self.held_unkeyed(&place, &view)? {
                 continue;
             }
             let runtime = self.store().runtime(&place.table)?;
-            let Some(Some(write)) =
-                self.doc_patched(&runtime, &place.row, &place.name, Some(view))?
+            let Some(Some(write)) = self.doc_patched(
+                &runtime,
+                &place.row,
+                &place.name,
+                super::fields::stays(view),
+            )?
             else {
                 continue;
             };
@@ -766,8 +779,16 @@ impl Txn<'_> {
         self.session_absorb(absorbed)
     }
 
+    /// Whether the stored row `row` of `table` holds the key of the held field `name`.
+    fn held_keyed(&self, table: &str, row: &str, name: &str) -> Result<bool, StorageError> {
+        Ok(self
+            .doc_before(table, row)?
+            .is_some_and(|doc| doc.get(name).is_some()))
+    }
+
     /// docs/spec/fields/log.yaml, Removed: a held field's presence is its row's key, so a view of
-    /// the kind's empty value leaves a row holding no key for it without one.
+    /// the kind's empty value, no pending record stating its key, leaves a row holding none
+    /// without one.
     fn held_unkeyed(&self, place: &HeldPlace, view: &Value) -> Result<bool, StorageError> {
         if Some(view)
             != self

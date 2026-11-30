@@ -33,13 +33,24 @@ impl Containers {
         if edits.is_empty() {
             return Ok(None);
         }
+        self.commit(edits, client, mutation).map(Some)
+    }
+
+    /// The record of `edits` as `client`'s call in `mutation`: none among them where the call
+    /// moves only the field's presence (docs/spec/fields/log.yaml, Removed).
+    pub fn commit(
+        &mut self,
+        edits: Vec<Edited>,
+        client: u32,
+        mutation: Mutation,
+    ) -> Result<i64, StorageError> {
         self.counter += 1;
         let stamp = self.frames.stamp;
         if let Some(refused) = self.lay(self.counter, mutation, client, stamp, edits)? {
             self.counter -= 1;
             return Err(refused);
         }
-        Ok(Some(self.counter))
+        Ok(self.counter)
     }
 
     /// The own record `counter` of `edits` enters the view at the next sequence, or the fold

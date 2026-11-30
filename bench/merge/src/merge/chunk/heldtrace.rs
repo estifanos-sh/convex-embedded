@@ -504,7 +504,9 @@ impl Session {
         let (usage, counter) = bench_trace::HEAP.measure(|| {
             member
                 .field
-                .write(&written, version, 0, Mutation::default())
+                .write(&written, version, (0, Mutation::default()), &mut || {
+                    Ok(true)
+                })
         });
         let counter = counter
             .map_err(held)?

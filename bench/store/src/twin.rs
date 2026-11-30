@@ -682,7 +682,7 @@ impl<'a> System<'a> {
             let field = device.field()?;
             let version = field.sequence();
             let counter = field
-                .write(&next, version, 0, Mutation::default())
+                .write(&next, version, (0, Mutation::default()), &mut || Ok(true))
                 .map_err(|error| format!("its write: {error}"))?;
             device.persist()?;
             Ok(counter)
@@ -1217,13 +1217,10 @@ pub fn run(args: &[String]) -> ExitCode {
         };
     }
     if args.first().map(String::as_str) == Some("removed") {
-        return match removed::removed() {
-            Ok(true) => ExitCode::SUCCESS,
-            Ok(false) => ExitCode::FAILURE,
-            Err(error) => {
-                println!("removed: {error}");
-                ExitCode::FAILURE
-            }
+        return if removed::removed() {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
         };
     }
     let mut model = match Model::open() {

@@ -2518,7 +2518,12 @@ fn unlanded(stale: bool, late: Option<&[i64]>, wrote: &[i64]) -> Out<Value> {
     seeded.write_as(own);
     let version = seeded.sequence();
     let counter = seeded
-        .write(&valued("list", wrote), version, 0, Mutation::default())
+        .write(
+            &valued("list", wrote),
+            version,
+            (0, Mutation::default()),
+            &mut || Ok(true),
+        )
         .map_err(held)?
         .ok_or("a record")?;
     fields.insert(NAME.to_owned(), seeded);
@@ -2950,7 +2955,12 @@ fn objects(tree: bool) -> Out<Value> {
         let read = seeded.read().map_err(held)?;
         counters.push(
             seeded
-                .write(&appended(&read, v), version, 0, Mutation::default())
+                .write(
+                    &appended(&read, v),
+                    version,
+                    (0, Mutation::default()),
+                    &mut || Ok(true),
+                )
                 .map_err(|failed| format!("device write {v}: {failed}"))?
                 .ok_or("a record")?,
         );
