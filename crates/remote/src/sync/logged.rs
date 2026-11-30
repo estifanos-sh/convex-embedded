@@ -4,6 +4,7 @@ use storage::json::{Json, Raw};
 use storage::{WIRE_ENDPOINT_PULL, WIRE_ENDPOINT_PUSH, WIRE_RECORD_TAG};
 
 use super::{LogLinesMessage, QueryId, SerializedArgs, SessionRequestSeqNumber, UdfPath};
+use crate::push::{SENT_FUNCTION, SENT_SEED};
 
 /// The kind of function whose answer carried the lines: Convex's `Q`, `M` and `A`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -185,17 +186,19 @@ impl Request {
             records: Vec::new(),
             page: Self::string(&request, "pageId"),
         };
-        named.function(&request);
-        for key in ["records", "opens"] {
-            let Some(entries) = request.get(key) else {
-                continue;
-            };
-            for entry in storage::json::array(entries.get()).ok()? {
-                let entry = storage::json::object(entry.get()).ok()?;
-                named.function(&entry);
+        named.function(&request, "functionName");
+        if let Some(opens) = request.get("opens") {
+            for open in storage::json::array(opens.get()).ok()? {
+                named.function(&storage::json::object(open.get()).ok()?, "functionName");
+            }
+        }
+        if let Some(records) = request.get("records") {
+            for record in storage::json::array(records.get()).ok()? {
+                let record = storage::json::object(record.get()).ok()?;
+                named.function(&record, SENT_FUNCTION);
                 if let (Some(function), Some(id)) = (
-                    Self::string(&entry, "functionName"),
-                    Self::string(&entry, "randomSeed"),
+                    Self::string(&record, SENT_FUNCTION),
+                    Self::string(&record, SENT_SEED),
                 ) {
                     named.records.push((id, function));
                 }
@@ -204,8 +207,8 @@ impl Request {
         Some(named)
     }
 
-    fn function(&mut self, object: &BTreeMap<String, &Raw>) {
-        if let Some(name) = Self::string(object, "functionName")
+    fn function(&mut self, object: &BTreeMap<String, &Raw>, key: &str) {
+        if let Some(name) = Self::string(object, key)
             && !self.functions.contains(&name)
         {
             self.functions.push(name);

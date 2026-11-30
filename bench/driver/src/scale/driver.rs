@@ -1376,6 +1376,8 @@ pub struct Deployment {
     /// The console lines every answer's run writes, and how many have been printed.
     pub lines: Vec<String>,
     pub printed: usize,
+    /// Each printed answer's lines with the client they route to.
+    pub logged: Vec<(remote::Route, remote::sync::Logged)>,
     /// Whether a `rows` read waits, unanswered, for the transition a gate plays.
     pub silent: bool,
     /// The refusals the driver reported, begun or ended.
@@ -1471,6 +1473,7 @@ impl Deployment {
             refuses: std::collections::BTreeSet::new(),
             lines: Vec::new(),
             printed: 0,
+            logged: Vec::new(),
             silent: false,
             refusals: 0,
             withhold: None,
@@ -1810,7 +1813,10 @@ impl Deployment {
                     self.applied += tick.rows_applied;
                     self.pending = tick.pending;
                 }
-                Effect::Log { logged, .. } => self.printed += logged.lines.len(),
+                Effect::Log { route, logged } => {
+                    self.printed += logged.lines.len();
+                    self.logged.push((route, logged));
+                }
                 Effect::Ended(_) => self.ended += 1,
                 Effect::Tick(tick) => {
                     self.refusals += Self::refusals(&tick);
@@ -3910,6 +3916,7 @@ fn everything(dir: &Path) -> Result<bool, String> {
         let adopted = super::adopted::run(&dir)?;
         let batched = super::batching::run(&dir)? & super::alone::run(&dir)?;
         let turned = super::turns::run(&dir)?;
+        let printed = super::printed::gate(&dir)?;
         Ok(authenticated(&dir, 100)?
             && sharing(&dir)?
             && held
@@ -3926,6 +3933,7 @@ fn everything(dir: &Path) -> Result<bool, String> {
             && blind
             && adopted
             && batched
-            && turned)
+            && turned
+            && printed)
     })
 }

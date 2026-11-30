@@ -35,6 +35,8 @@ pub mod launch;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod peered;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod printed;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod refusal;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod remoteloss;

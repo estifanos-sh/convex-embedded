@@ -6,7 +6,7 @@
 
 use std::process::ExitCode;
 
-use bench_driver::scale::{counter, driver, edge, fielded, fold, peered};
+use bench_driver::scale::{counter, driver, edge, fielded, fold, peered, printed};
 use bench_driver::{pages, trace};
 use bench_trace::{stores, verdict};
 
@@ -18,7 +18,7 @@ fn main() -> ExitCode {
         Some((measure, rest)) if measure == "pages" => pages::run(rest),
         _ => {
             eprintln!(
-                "usage: bench-driver scale fielded | peered | fold | rich | driver | edge | counter | bench-driver trace <trace.json> [plain] | bench-driver pages <trace.json> [plain]"
+                "usage: bench-driver scale fielded | peered | fold | rich | driver | edge | counter | wire | printed | bench-driver trace <trace.json> [plain] | bench-driver pages <trace.json> [plain]"
             );
             ExitCode::FAILURE
         }
@@ -41,9 +41,10 @@ fn scale(args: &[String]) -> ExitCode {
         Some("edge") => edge::run(),
         Some("counter") => counter::run(&args[1..]),
         Some("wire") => driver::wire(),
+        Some("printed") => printed::run(),
         _ => {
             eprintln!(
-                "usage: bench-driver scale fielded | peered | fold | rich | driver | edge | counter"
+                "usage: bench-driver scale fielded | peered | fold | rich | driver | edge | counter | wire | printed"
             );
             ExitCode::FAILURE
         }

@@ -14,6 +14,11 @@ use crate::{
     sync::{SerializedArgs, Value},
 };
 
+/// The keys a sent record names its mutation's function and seed under
+/// (docs/spec/sync/push.yaml, Sent), which the answer's log lines are named by.
+pub(crate) const SENT_FUNCTION: &str = "n";
+pub(crate) const SENT_SEED: &str = "s";
+
 /// A replica's delivery identity as the wire carries it: 32 lowercase hex digits, nonzero.
 #[derive(Clone, PartialEq, Eq)]
 pub struct ReplicaId(String);
@@ -240,7 +245,7 @@ impl PushEnvelope {
                 .map(RevisionCheckpoint::json)
                 .collect(),
         );
-        entry.push(("s", Json::Text(&self.mutation_id)));
+        entry.push((SENT_SEED, Json::Text(&self.mutation_id)));
         entry.push(("t", Json::Owned(Value::Float64(self.mutation_time_hlc))));
         counted(&mut entry, "u", self.uploads);
         listed(
@@ -266,7 +271,7 @@ impl PushEnvelope {
         if self.minted > 0 {
             entry.push(("m", Json::Owned(count(self.minted))));
         }
-        entry.push(("n", Json::Text(&self.function)));
+        entry.push((SENT_FUNCTION, Json::Text(&self.function)));
         let mut prints = Vec::with_capacity(8 * (1 + if rows { self.rows.len() } else { 0 }));
         prints.extend(self.logical_fingerprint);
         if rows {
@@ -312,7 +317,7 @@ impl PushEnvelope {
         self.named(&mut entry, false);
         entry.extend([
             why,
-            ("s", Json::Text(&self.mutation_id)),
+            (SENT_SEED, Json::Text(&self.mutation_id)),
             ("t", Json::Owned(Value::Float64(self.mutation_time_hlc))),
         ]);
         Json::Object(entry)
