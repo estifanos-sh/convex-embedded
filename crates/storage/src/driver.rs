@@ -447,6 +447,11 @@ impl Driver {
         )
     }
 
+    #[cfg(feature = "counters")]
+    pub(crate) fn tally(&self) -> Result<[u64; 2], lsm::Error> {
+        self.engine.tally()
+    }
+
     /// What reads cost the engine so far.
     pub(crate) fn counters(&self) -> lsm::Counters {
         self.engine.counters()

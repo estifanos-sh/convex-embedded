@@ -935,6 +935,21 @@ fn sizes([one, four, sixteen]: [&Wired; 3]) {
 /// `bench-driver scale wire`: a push record's bytes on the wire and its answer's, each frame at 1,
 /// 4 and 16 records (a call after a close carries half the queue, docs/spec/sync/push.yaml,
 /// Closed), each record's share from 4 to 16 and the frame around them at 1.
+/// `bench-driver scale resident`: the held subscriptions' resident row alone.
+pub fn resident() -> ExitCode {
+    let dir = std::env::temp_dir().join(format!("remote-resident-{}", std::process::id()));
+    let ran = residents(&dir);
+    std::fs::remove_dir_all(&dir).ok();
+    match ran {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::FAILURE,
+        Err(error) => {
+            println!("resident: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 pub fn wire() -> ExitCode {
     let dir = std::env::temp_dir().join(format!("remote-wire-{}", std::process::id()));
     let ran = (|| {
@@ -3476,10 +3491,19 @@ fn authenticated(dir: &Path, n: usize) -> Result<bool, String> {
 }
 
 /// The device's live bytes an entry while `n` subscriptions are held, the harness's own state shed
-/// first, with the bytes it shed an entry, and each driver part's.
-fn resident(dir: &Path, n: usize) -> Result<(i64, i64, [i64; 6]), String> {
+/// first, with the bytes it shed an entry, each driver part's, and the store's writes not yet
+/// folded, its memtable, as made (in 64 KB chunks, freed whole by a fold) and as filled.
+fn subscribed(dir: &Path, n: usize) -> Result<(i64, i64, [i64; 6], [i64; 2]), String> {
     let (store, entropy) = store(dir, &format!("resident-{n}"))?;
     prepare(&store, &schema()).map_err(|error| error.to_string())?;
+    let unfolded = |store: &EmbeddedStore| {
+        store
+            .maintenance()
+            .resident()
+            .map(|bytes| bytes.map(|bytes| i64::try_from(bytes).unwrap_or(i64::MAX)))
+            .map_err(|error| error.to_string())
+    };
+    let prepared = unfolded(&store)?;
     let before = HEAP.thread().live;
     let mut deployment = entered(store, entropy, n)?;
     deployment.drain()?;
@@ -3502,20 +3526,28 @@ fn resident(dir: &Path, n: usize) -> Result<(i64, i64, [i64; 6]), String> {
         deployment.driver.shed(part);
         (kept - HEAP.thread().live) / per
     });
-    Ok((live / per, harness, parts))
+    let held = unfolded(&deployment.store)?;
+    let memtable = [0, 1].map(|at| (held[at] - prepared[at]) / per);
+    Ok((live / per, harness, parts, memtable))
 }
 
 fn residents(dir: &Path) -> Result<bool, String> {
     let n = 50;
-    let ((small, shed, few), (large, shed_m, many)) = (resident(dir, n)?, resident(dir, 10 * n)?);
-    for (held, total, harness, parts) in [(n, small, shed, few), (10 * n, large, shed_m, many)] {
+    let ((small, shed, few, unfolded), (large, shed_m, many, unfolded_m)) =
+        (subscribed(dir, n)?, subscribed(dir, 10 * n)?);
+    let rest =
+        |total: i64, parts: [i64; 6], [made, _]: [i64; 2]| total - parts.iter().sum::<i64>() - made;
+    for (held, total, harness, parts, memtable) in [
+        (n, small, shed, few, unfolded),
+        (10 * n, large, shed_m, many, unfolded_m),
+    ] {
         let [rows, feeds, client, scope, writes, paged] = parts;
+        let [made, filled] = memtable;
         println!(
-            "H4 at {held}: {total} B an entry: rows lane {rows} B, feeds {feeds} B, sync client {client} B, scope {scope} B, write queue {writes} B, paged {paged} B, the rest outside the driver's parts (the store's page records among it) {} B; the harness's own pages and reads, shed before the count, {harness} B",
-            total - parts.iter().sum::<i64>()
+            "H4 at {held}: {total} B an entry: rows lane {rows} B, feeds {feeds} B, sync client {client} B, scope {scope} B, write queue {writes} B, paged {paged} B, the store's unfolded writes (its memtable) {made} B made, {filled} B filled, the rest outside these {} B; the harness's own pages and reads, shed before the count, {harness} B",
+            rest(total, parts, memtable)
         );
     }
-    let rest = |total: i64, parts: [i64; 6]| total - parts.iter().sum::<i64>();
     let mut held = report(
         "held subscriptions: resident",
         "live bytes an entry",
@@ -3535,13 +3567,22 @@ fn residents(dir: &Path) -> Result<bool, String> {
         small <= 1920 && large <= 1920,
     );
     held &= report(
-        "held subscription resident outside the driver's parts",
+        "held subscription: the store's unfolded writes",
+        "memtable bytes filled an entry",
+        n,
+        unfolded[1],
+        unfolded_m[1],
+        "<= 2x, as filled",
+        unfolded_m[1] <= 2 * unfolded[1].max(1),
+    );
+    held &= report(
+        "held subscription resident outside the driver's parts and the memtable",
         "live bytes an entry",
         n,
-        rest(small, few),
-        rest(large, many),
+        rest(small, few, unfolded),
+        rest(large, many, unfolded_m),
         "<= 2x",
-        rest(large, many) <= 2 * rest(small, few).max(1),
+        rest(large, many, unfolded_m) <= 2 * rest(small, few, unfolded).max(1),
     );
     Ok(held)
 }

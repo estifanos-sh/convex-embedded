@@ -109,6 +109,13 @@ impl Maintenance<'_> {
         self.store.driver.commits()
     }
 
+    /// What the engine keeps resident of the writes not yet folded: the bytes its memtables
+    /// hold, as made and as filled.
+    #[cfg(feature = "counters")]
+    pub fn resident(&self) -> Result<[u64; 2], StorageError> {
+        self.store.driver.tally().map_err(crate::keyspace::engine)
+    }
+
     /// What reads cost the engine so far: lookups and scans, entries stepped, blocks cached or decoded.
     pub fn counters(&self) -> lsm::Counters {
         self.store.driver.counters()

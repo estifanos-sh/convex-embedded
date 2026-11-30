@@ -20,7 +20,7 @@ fn main() -> ExitCode {
         Some((measure, rest)) if measure == "pages" => pages::run(rest),
         _ => {
             eprintln!(
-                "usage: bench-driver scale fielded | peered | fold | rich | driver | edge | counter | wire | printed | listed | lagged | stranded | behind | turns | bench-driver trace <trace.json> [plain] | bench-driver pages <trace.json> [plain]"
+                "usage: bench-driver scale fielded | peered | fold | rich | driver | resident | edge | counter | wire | printed | listed | lagged | stranded | behind | turns | bench-driver trace <trace.json> [plain] | bench-driver pages <trace.json> [plain]"
             );
             ExitCode::FAILURE
         }
@@ -43,6 +43,7 @@ fn scale(args: &[String]) -> ExitCode {
         Some("edge") => edge::run(),
         Some("counter") => counter::run(&args[1..]),
         Some("wire") => driver::wire(),
+        Some("resident") => driver::resident(),
         Some("printed") => printed::run(),
         Some("lagged") => stores(args, &|dir| {
             verdict(
@@ -76,7 +77,7 @@ fn scale(args: &[String]) -> ExitCode {
         }),
         _ => {
             eprintln!(
-                "usage: bench-driver scale fielded | peered | fold | rich | driver | edge | counter | wire | printed | listed | lagged | stranded | behind | turns"
+                "usage: bench-driver scale fielded | peered | fold | rich | driver | resident | edge | counter | wire | printed | listed | lagged | stranded | behind | turns"
             );
             ExitCode::FAILURE
         }

@@ -637,6 +637,28 @@ impl Memtable {
     pub(crate) fn is_empty(&self) -> bool {
         self.len() == 0
     }
+
+    /// The bytes it holds, its arena's chunks and value shelves as made and every value, then as
+    /// filled so far, for the bench's resident count.
+    #[cfg(feature = "counters")]
+    pub(crate) fn tally(&self) -> [u64; 2] {
+        let mut values = 0;
+        let mut node = self.next(HEAD, 0);
+        while node != NIL {
+            let mut version = self.load(node, NODE_CHAIN);
+            while version != NIL {
+                values += self.value_len(Spot(version)) as u64;
+                version = self.load(version, VERSION_OLDER);
+            }
+            node = self.next(node, 0);
+        }
+        let cursor = self.writer();
+        let shelves = cursor.slots.div_ceil(1 << SHELF) << SHELF;
+        let filled = cursor.words - (cursor.room - cursor.used);
+        [(cursor.words, shelves), (filled, cursor.slots)].map(|(words, slots)| {
+            (words * size_of::<AtomicU32>() + slots * size_of::<Slot>()) as u64 + values
+        })
+    }
 }
 
 /// A memtable's versions a reader at `stamp` sees within bounds, in one direction: each key with

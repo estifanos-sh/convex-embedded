@@ -625,6 +625,19 @@ impl Engine {
         }
     }
 
+    /// The bytes the live and frozen memtables hold, as made and as filled, for the bench's
+    /// resident count.
+    #[cfg(feature = "counters")]
+    pub fn tally(&self) -> Result<[u64; 2], Error> {
+        let state = self.state()?;
+        let frozen = state
+            .frozen
+            .as_ref()
+            .map_or_default(|frozen| frozen.mem.memtable.tally());
+        let live = state.live.memtable.tally();
+        Ok([live[0] + frozen[0], live[1] + frozen[1]])
+    }
+
     #[cfg(feature = "counters")]
     pub fn logs(&self) -> Result<[u64; 2], Error> {
         let state = self.state()?;

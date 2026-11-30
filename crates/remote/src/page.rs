@@ -140,12 +140,12 @@ fn seam(registered: &[u8]) -> RemoteResult<Option<Value>> {
     let Ok(page) = Spans::open(registered, "embedded:pull read span") else {
         return Ok(None);
     };
-    let seam = page
-        .entries()
-        .filter(|(name, _)| *name != "dirty")
-        .map(|(name, value)| Value::decode(value).map(|value| (name.to_owned(), value)))
-        .collect::<Result<::value::Object, _>>()
-        .map_err(|_| page.invalid("seam", "a value"))?;
+    let named = || page.entries().filter(|(name, _)| *name != "dirty");
+    let mut seam = ::value::Object::with_capacity(named().count());
+    for (name, value) in named() {
+        let value = Value::decode(value).map_err(|_| page.invalid("seam", "a value"))?;
+        seam.insert(name, value);
+    }
     Ok(Some(Value::Object(seam)))
 }
 
