@@ -130,6 +130,9 @@ struct Lane {
     done: BTreeSet<usize>,
     /// The log's router, which a key minted on it is minted through.
     router: Router,
+    /// A list's or a tree's lane on a log born from another value, whose items pair by exact
+    /// identity alone: a key placed right after a seed item with no pair is refused.
+    foreign: bool,
 }
 
 /// docs/spec/fields/log.yaml, Unlanded: every container's map from the seed to the landed log.
@@ -330,6 +333,7 @@ impl Lane {
             by: FxHashMap::default(),
             done: BTreeSet::new(),
             router: Router::new(Vec::new()),
+            foreign: false,
         }
     }
 
@@ -385,6 +389,7 @@ impl Lane {
         lane.alike = alike;
         lane.ids = ids;
         lane.logged = logged;
+        lane.foreign = foreign;
         lane.anchored(&anchors);
         lane
     }
@@ -519,14 +524,22 @@ impl Lane {
 
     /// What a minted stretch from own key `first` to `last` lands between on the log: the
     /// nearest key before it with an image, the seed's kept in order or a rewritten record's,
-    /// and the nearest after it.
-    fn anchors(&self, first: usize, last: usize) -> (Image, Image) {
+    /// and the nearest after it. A key lands right after the one before it ([`Lane::next`]), so
+    /// on a foreign log that key being a seed item with no pair, whose place on the log is
+    /// unknown, refuses the stretch rather than land it after an earlier one.
+    fn anchors(&self, first: usize, last: usize) -> Result<(Image, Image), StorageError> {
         let gap = |at: usize| self.own.get(at).map_or_default(|own| own.gap);
         let image = |at: usize| self.own.get(at).and_then(|own| own.image.clone());
-        let seed_before = gap(first)
-            .checked_sub(1)
-            .and_then(|cell| self.before.get(cell).copied().flatten());
         let own_before = self.done.range(..first).next_back().copied();
+        let after = gap(first).checked_sub(1);
+        if self.foreign
+            && let Some(cell) = after
+            && own_before.is_none_or(|own| gap(own) <= cell)
+            && self.image.get(cell).is_some_and(Option::is_none)
+        {
+            return Err(unpaired());
+        }
+        let seed_before = after.and_then(|cell| self.before.get(cell).copied().flatten());
         let left = match (seed_before, own_before) {
             (Some(cell), Some(own)) if gap(own) > cell as usize => image(own),
             (Some(cell), _) => self.seed_image(cell),
@@ -541,7 +554,7 @@ impl Lane {
             (None, Some(own)) => image(own),
             (None, None) => None,
         };
-        (left, right)
+        Ok((left, right))
     }
 
     /// The nearer of `right` and the log's first cell after `left` (its first where `left` is
@@ -599,7 +612,7 @@ impl Lane {
         ) else {
             return Err(lost("a minted key"));
         };
-        let (left, right) = self.anchors(first, end);
+        let (left, right) = self.anchors(first, end)?;
         let right = self.next(left.as_ref(), right)?;
         let Minted { run, off } = mint(
             left.as_ref()
@@ -1172,6 +1185,7 @@ fn retied(text: &Text, from: Tie, to: Tie) -> Result<Text, StorageError> {
 #[inline(never)]
 fn unpaired() -> StorageError {
     StorageError::Unsatisfiable(
-        "an unsent write names an item the seed's value and the log's do not pair".to_owned(),
+        "an unsent write names, or places a key right after, an item the seed's value and the log's do not pair"
+            .to_owned(),
     )
 }

@@ -1785,8 +1785,12 @@ Unlanded:
     but `_id` and `parent` equals its own, where no other item of either value holds that value. No
     natural key and no place pairs two items, for an edit applied to another item than the one it
     was written on is lost unseen (principles.NoLoss); a write onto an item with no such pair (a
-    set of its fields, a move or a hang of it, or the parent a node is placed under) is refused
-    `EMBEDDED_REJECTED`, kept as a `rejected` revision of what it showed (Settled). A drop (a
+    set of its fields, a move or a hang of it, the parent a node is placed under, or the anchor an
+    insert, a move or a hang places its item right after, for the re-key lands a key right after
+    the one before it and an item with no pair has no known place on the log, so landing it after
+    an earlier one misplaces it unseen) is refused `EMBEDDED_REJECTED`, writing nothing, kept as a
+    `rejected` revision of what it showed (Settled). The item it lands before anchors nothing, the
+    key landing right after the one before it whatever follows. A drop (a
     delete or a remove) of one the log holds no item alike of drops nothing, as a drop of an item
     the log no longer holds, for its intent already holds; a drop of one the log holds an item
     alike of, but more than one item of either value holds that value, is refused the same, for

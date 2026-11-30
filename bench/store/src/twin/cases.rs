@@ -6,10 +6,12 @@ use serde_json::Value as Json;
 use super::history::History;
 use super::model::Model;
 
-/// A history by the name of what it once broke.
+/// A history by the name of what it once broke, and the records its re-keys must refuse as
+/// unpaired.
 struct Case {
     name: &'static str,
     replay: &'static str,
+    unpaired: u64,
 }
 
 /// docs/spec/fields/log.yaml, Unlanded: a device's unsent text record keyed on its seed, a
@@ -17,25 +19,41 @@ struct Case {
 /// record's char names another char of the log, so the reopen holds the view only when the
 /// realign wrote the record again on the log's keys. And a text record sent keyed on its seed of
 /// a value a plain write moved, which the push runs at head with its ops dropped: its char leaves
-/// the view with the record, which never landed it.
+/// the view with the record, which never landed it. And an insert placed right after a seed item
+/// an outside write set after the field was born, which a foreign start's re-key pairs with no
+/// item of the log: refused, never landed at the list's start.
 const CASES: &[Case] = &[
     Case {
         name: "crash after a foreign start: an unsent delete",
         replay: r#"{"seed":174,"kind":"text","size":5,"devices":2,"steps":[{"t":"plain","pick":0.183,"at":0.0049},{"t":"write","d":0,"pick":0.7,"at":0.5547,"run":0.334},{"t":"sync","d":1},{"t":"write","d":1,"pick":0.53,"at":0.49,"run":0.334},{"t":"push","d":1},{"t":"sync","d":0},{"t":"crash","d":0}],"unstarted":true}"#,
+        unpaired: 0,
     },
     Case {
         name: "crash after a foreign start: an unsent insert",
         replay: r#"{"seed":174,"kind":"text","size":5,"devices":2,"steps":[{"t":"plain","pick":0.183,"at":0.0049},{"t":"write","d":0,"pick":0.3,"at":0.5547,"run":0.334},{"t":"sync","d":1},{"t":"write","d":1,"pick":0.53,"at":0.49,"run":0.334},{"t":"push","d":1},{"t":"sync","d":0},{"t":"crash","d":0}],"unstarted":true}"#,
+        unpaired: 0,
     },
     Case {
         name: "a text record sent keyed on a moved seed: its char leaves with it",
         replay: r#"{"seed":464,"kind":"text","size":0,"devices":1,"steps":[{"t":"move","pick":0.8774505059700459,"at":0.9729209018405527},{"t":"write","d":0,"pick":0.1971636270172894,"at":0.9549731062725186,"run":0.8121081034187227}],"unstarted":true}"#,
+        unpaired: 0,
+    },
+    Case {
+        name: "a foreign re-key: an insert after an item set since birth",
+        replay: r#"{"seed":187,"kind":"list","size":5,"devices":3,"steps":[{"t":"plain","pick":0.8548137221951038,"at":0.9105159062892199},{"t":"write","d":2,"pick":0.19370662258006632,"at":0.32844063197262585,"run":0.6249528310727328},{"t":"hosted","pick":0.9331013443879783,"at":0.032359277131035924,"stale":4}],"unstarted":true}"#,
+        unpaired: 1,
+    },
+    Case {
+        name: "a foreign re-key: an insert after an item set since birth, before one deleted",
+        replay: r#"{"seed":359,"kind":"list","size":5,"devices":2,"steps":[{"t":"move","pick":0.09786777663975954,"at":0.9076223634183407},{"t":"hosted","pick":0.6836250287014991,"at":0.3392483808565885,"stale":2},{"t":"plain","pick":0.9686852269805968,"at":0.2927029791753739},{"t":"write","d":1,"pick":0.3527887265663594,"at":0.4653170732781291,"run":0.28343788953498006},{"t":"sync","d":1}],"unstarted":true}"#,
+        unpaired: 1,
     },
     // docs/spec/fields/log.yaml, Prepared: a device that never held the field appends offline on
     // its empty seed while another starts it, and its write lands beside the other's.
     Case {
         name: "base zero: an offline append on a field another device started",
         replay: r#"{"seed":1,"kind":"text","size":0,"devices":2,"steps":[{"t":"offline","d":1},{"t":"write","d":0,"pick":0.5,"at":0.5,"run":0},{"t":"push","d":0},{"t":"settle"},{"t":"write","d":1,"pick":0.5,"at":0.5,"run":0},{"t":"online","d":1},{"t":"push","d":1},{"t":"settle"},{"t":"sync","d":0},{"t":"sync","d":1}],"unstarted":true}"#,
+        unpaired: 0,
     },
 ];
 
@@ -58,6 +76,13 @@ pub(super) fn cases(model: &mut Model) -> bool {
                 println!(
                     "cases: {}: {} at step {}: {}",
                     case.name, failure.check, failure.step, failure.message
+                );
+            }
+            None if ran.aligned.unpaired != case.unpaired => {
+                passed = false;
+                println!(
+                    "cases: {}: {} records refused unpaired, not {}",
+                    case.name, ran.aligned.unpaired, case.unpaired
                 );
             }
             None => println!("cases: {}: pass", case.name),
