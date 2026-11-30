@@ -204,8 +204,8 @@ enum Excused {
     /// As a restored pair: its push came keyed on a seed of a value the row of a field not
     /// started no longer held, its device not having landed the answer naming the new one.
     Restored,
-    /// By its device's re-key of a seed of another value than the field was born from: it names
-    /// an item the two values do not hold alike.
+    /// By its device's re-key of a seed of another value than the field was born from: it writes
+    /// onto an item the two values do not hold alike.
     Unpaired,
 }
 
@@ -309,8 +309,9 @@ impl Device {
     }
 
     /// The records that left pending: the refused ones named, and how many of them the re-key of
-    /// a seed `foreign`, of another value than the field was born from, refused as naming an item
-    /// the two values do not hold alike (docs/spec/fields/log.yaml, Unlanded).
+    /// a seed `foreign`, of another value than the field was born from, refused as writing onto
+    /// an item the two values do not hold alike (docs/spec/fields/log.yaml, Unlanded). A refusal
+    /// the push already excused as a restored pair ([`judged`]) keeps that excuse.
     fn take(
         &mut self,
         settled: Vec<Settled>,
@@ -334,12 +335,14 @@ impl Device {
                         .parent
                         .as_ref()
                         .is_some_and(|parent| !standing.contains(parent));
-                    kept.excused = if foreign && code == Code::Rejected {
-                        unpaired += 1;
-                        Some(Excused::Unpaired)
-                    } else {
-                        orphaned.then_some(Excused::Orphaned)
-                    };
+                    if kept.excused.is_none() {
+                        kept.excused = if foreign && code == Code::Rejected {
+                            unpaired += 1;
+                            Some(Excused::Unpaired)
+                        } else {
+                            orphaned.then_some(Excused::Orphaned)
+                        };
+                    }
                     self.queue.retain(|queued| *queued != counter);
                 }
                 kept.fate = fate;
@@ -1241,10 +1244,16 @@ pub fn run(args: &[String]) -> ExitCode {
             let size = args.get(1).and_then(|n| n.parse().ok()).unwrap_or(400);
             let records = args.get(2).and_then(|n| n.parse().ok()).unwrap_or(8);
             let foreign = args.iter().any(|arg| arg == "foreign");
-            return match pairs::rekey(size, records, foreign) {
+            let kind = if args.iter().any(|arg| arg == "tree") {
+                Kind::Tree
+            } else {
+                Kind::List
+            };
+            return match pairs::rekey(kind, size, records, foreign) {
                 Ok(usage) => {
                     println!(
-                        "rekey: {size} items, {records} records{}: {} allocations, {} B",
+                        "rekey: {} of {size} items, {records} records{}: {} allocations, {} B",
+                        kind.name(),
                         if foreign { ", foreign" } else { "" },
                         usage.blocks,
                         usage.allocated

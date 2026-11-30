@@ -2604,9 +2604,9 @@ type Unlanding<'a> = (bool, Option<&'a [i64]>, &'a [i64]);
 /// on the deployment and the device alike, holding each item once: the row's items neither writer
 /// removed and the items either added, no removed one back, the device's in the order it wrote. A
 /// write removing an item the other writer removed names one of the device's seed, of another
-/// value than the field was born from, that the log holds no item alike of, so the landing refuses
-/// it `EMBEDDED_REJECTED` and the field shows the log's value (docs/spec/fields/log.yaml,
-/// Unlanded).
+/// value than the field was born from, that the log holds no item alike of: that drop does
+/// nothing, as a drop of an item the log no longer holds, and the rest of the write lands
+/// (docs/spec/fields/log.yaml, Unlanded).
 fn unlands(red: &mut Vec<String>) {
     const LATE: &[i64] = &[1, 2, 4];
     const GONE: &[i64] = &[2];
@@ -2653,27 +2653,6 @@ fn unlands(red: &mut Vec<String>) {
             .copied()
             .filter(|item| expected.contains(item))
             .collect();
-        if late.is_some()
-            && row
-                .iter()
-                .any(|item| !ours.contains(item) && !theirs.contains(item))
-        {
-            let shown: Vec<i64> = line
-                .get("shown")
-                .and_then(Value::as_array)
-                .map_or_else(Vec::new, |items| {
-                    items.iter().filter_map(Value::as_i64).collect()
-                });
-            if line.get("unpaired").and_then(Value::as_str) != Some("Rejected")
-                || line.get("waited") != Some(&Value::Bool(true))
-                || late.is_none_or(|late| shown != late)
-            {
-                red.push(format!(
-                    "kinds list unlanded (late removal, wrote {wrote:?}): a write removing an item the log holds none alike of, unrefused"
-                ));
-            }
-            continue;
-        }
         let clean = line.get("refused") == Some(&Value::Null)
             && line.get("waited") == Some(&Value::Bool(true))
             && line.get("asked") == Some(&Value::Bool(true))

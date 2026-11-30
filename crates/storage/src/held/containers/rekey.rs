@@ -9,9 +9,9 @@ use rustc_hash::FxHashMap;
 use sequence::chunk::codec::Chunk;
 use sequence::chunk::fold::{Content, Edited};
 use sequence::chunk::items::ItemId;
-use sequence::chunk::key::{Author, El, Key, Run, Tie, Who};
+use sequence::chunk::key::{Author, El, Inc, Key, Run, Tie, Who};
 use sequence::chunk::list;
-use sequence::chunk::map::{Map, Maps};
+use sequence::chunk::map::Maps;
 use sequence::chunk::mint::{Minted, mint};
 use sequence::chunk::op::Op;
 use sequence::chunk::pages::Pages;
@@ -19,7 +19,7 @@ use sequence::chunk::router::Router;
 use sequence::chunk::text::{Seg, Span, Text, count};
 use value::Value;
 
-use super::{Containers, Docs, Draft};
+use super::{Containers, Docs, Draft, Head};
 use crate::error::StorageError;
 use crate::held::align::Snakes;
 use crate::held::view::lost;
@@ -48,10 +48,15 @@ impl Cells {
                 self.segs.push((Run::clone(run), off, len));
             }
         }
-        self.runs
-            .entry(Run::clone(run))
-            .or_default()
-            .push((off, len, self.len));
+        let stretches = self.runs.entry(Run::clone(run)).or_default();
+        match stretches.last_mut() {
+            Some((from, held, first))
+                if *from + count(*held) == off && *first + *held == self.len =>
+            {
+                *held += len;
+            }
+            _ => stretches.push((off, len, self.len)),
+        }
         self.len += len;
     }
 
@@ -116,6 +121,8 @@ struct Lane {
     /// The seed's items by id, and the log's ids by cell.
     ids: FxHashMap<ItemId, usize>,
     logged: Vec<ItemId>,
+    /// Each seed item the log, born from another value, holds no pair of but an item alike of.
+    alike: Vec<bool>,
     /// The keys the records minted, in the seed's key order, and each run's by offset.
     own: Vec<Own>,
     by: FxHashMap<Run, Vec<(i64, usize)>>,
@@ -134,12 +141,52 @@ pub(super) struct Rekey {
     foreign: bool,
 }
 
-/// The landed log a re-key reads: its containers, and the maps its answer carried by address.
+/// The landed log a re-key reads: the heads its answer carried by address, read in place, which
+/// the field then jumps to.
 pub(super) struct Theirs<'a> {
-    pub(super) field: &'a Containers,
-    pub(super) addresses: &'a [Vec<String>],
-    pub(super) maps: &'a [Vec<Map>],
+    pub(super) heads: &'a [(Vec<String>, Head)],
     pub(super) foreign: bool,
+}
+
+/// A container's chunks in its router's order, and that router.
+struct Laid<'a> {
+    router: &'a Router,
+    chunks: Vec<&'a Chunk>,
+}
+
+impl<'a> Laid<'a> {
+    fn docs(docs: &'a Docs) -> Self {
+        Self {
+            router: &docs.router,
+            chunks: docs
+                .router
+                .entries()
+                .iter()
+                .filter_map(|entry| docs.chunks.get(&entry.inc))
+                .collect(),
+        }
+    }
+
+    fn head(head: &'a Head) -> Self {
+        let by: FxHashMap<Inc, &Chunk> =
+            head.chunks.iter().map(|chunk| (chunk.inc, chunk)).collect();
+        Self {
+            router: &head.router,
+            chunks: head
+                .router
+                .entries()
+                .iter()
+                .filter_map(|entry| by.get(&entry.inc).copied())
+                .collect(),
+        }
+    }
+
+    /// The container's text in its router's order.
+    fn joined(&self) -> Text {
+        Text {
+            segs: Pages::joined(self.chunks.iter().map(|chunk| &chunk.text.segs)),
+        }
+    }
 }
 
 impl Rekey {
@@ -152,38 +199,44 @@ impl Rekey {
         records: &[&Draft],
         snakes: &mut Snakes,
     ) -> Result<Self, StorageError> {
+        let head = |address: &[String]| {
+            theirs
+                .heads
+                .iter()
+                .find(|(held, _)| *held == address)
+                .map(|(_, head)| head)
+        };
         let retie = if theirs.foreign {
             None
         } else {
-            seed.ties(theirs.field)
+            seed.ties(
+                seed.addresses
+                    .iter()
+                    .zip(&seed.contents)
+                    .filter(|(_, content)| matches!(content, Content::Text | Content::Marks))
+                    .filter_map(|(address, _)| head(address)),
+            )
         };
         let mut lanes = Vec::with_capacity(seed.addresses.len());
         for (at, (address, content)) in seed.addresses.iter().zip(&seed.contents).enumerate() {
-            let (Some(ours), Some(now)) = (seed.head.get(at), theirs.field.head.get(at)) else {
-                return Err(lost("container"));
+            let ours = seed.head.get(at).ok_or_else(|| lost("container"))?;
+            let mine = Laid::docs(ours);
+            // A container the answer does not carry stays the seed's through the jump.
+            let (now, foreign, maps) = match head(address) {
+                Some(head) => (Laid::head(head), theirs.foreign, head.maps.as_slice()),
+                None => (Laid::docs(ours), false, &[][..]),
             };
             let mut lane = match content {
                 Content::Text | Content::Marks => {
                     let mut through = ours.maps.clone();
-                    for map in theirs
-                        .addresses
-                        .iter()
-                        .zip(theirs.maps)
-                        .filter(|(held, _)| *held == address)
-                        .flat_map(|(_, maps)| maps)
-                    {
+                    for map in maps {
                         through.insert(map.clone());
                     }
-                    Lane::chars(
-                        (ours, now),
-                        retie,
-                        (!theirs.foreign).then_some(&through),
-                        snakes,
-                    )?
+                    Lane::chars((&mine, &now), retie, (!foreign).then_some(&through), snakes)?
                 }
                 Content::List | Content::Tree => {
                     snakes.counted.aligned += 1;
-                    Lane::items((ours, now), theirs.foreign)
+                    Lane::items((&mine, &now), foreign)
                 }
                 Content::Keyed => Lane::new(Cells::default(), Cells::default(), Vec::new()),
             };
@@ -272,6 +325,7 @@ impl Lane {
             after: Vec::new(),
             ids: FxHashMap::default(),
             logged: Vec::new(),
+            alike: Vec::new(),
             own: Vec::new(),
             by: FxHashMap::default(),
             done: BTreeSet::new(),
@@ -282,12 +336,12 @@ impl Lane {
     /// A text's lane: each char the alignment of the seed's text and the log's keeps takes the
     /// log's key, each an anchor, for the alignment keeps them in order.
     fn chars(
-        (ours, now): (&Docs, &Docs),
+        (ours, now): (&Laid<'_>, &Laid<'_>),
         retie: Option<(Tie, Tie)>,
         maps: Option<&Maps>,
         snakes: &mut Snakes,
     ) -> Result<Self, StorageError> {
-        let (seed, landed) = (joined(ours), joined(now));
+        let (seed, landed) = (ours.joined(), now.joined());
         let keyed = match (maps, retie) {
             (Some(_), Some((from, to))) => Some(retied(&seed, from, to)?),
             _ => None,
@@ -311,11 +365,10 @@ impl Lane {
 
     /// A list's or a tree's lane ([`paired`]): the pairs the longest run of them in order keeps
     /// anchor an insert, the rest move.
-    fn items((ours, now): (&Docs, &Docs), foreign: bool) -> Self {
-        let (mine, theirs) = (ordered(ours), ordered(now));
-        let (mine, theirs) = (list::keyed(&mine), list::keyed(&theirs));
+    fn items((ours, now): (&Laid<'_>, &Laid<'_>), foreign: bool) -> Self {
+        let (mine, theirs) = (list::keyed(&ours.chunks), list::keyed(&now.chunks));
         let mut seed = Cells::default();
-        let mut ids = FxHashMap::default();
+        let mut ids = FxHashMap::with_capacity_and_hasher(mine.len(), rustc_hash::FxBuildHasher);
         for (cell, (span, item)) in mine.iter().enumerate() {
             seed.push(&span.run, span.off, 1);
             ids.insert(item.id, cell);
@@ -326,9 +379,10 @@ impl Lane {
             log.push(&span.run, span.off, 1);
             logged.push(item.id);
         }
-        let image = paired(&mine, &theirs, foreign);
+        let Paired { image, alike } = paired(&mine, &theirs, foreign);
         let anchors = ordered_pairs(&image);
         let mut lane = Self::new(seed.sorted(), log.sorted(), image);
+        lane.alike = alike;
         lane.ids = ids;
         lane.logged = logged;
         lane.anchored(&anchors);
@@ -490,6 +544,47 @@ impl Lane {
         (left, right)
     }
 
+    /// The nearer of `right` and the log's first cell after `left` (its first where `left` is
+    /// none), so a key minted between `left` and it lands right after `left`: [`mint`] between two
+    /// keys others' cells stand between places it anywhere among them.
+    fn next(&self, left: Option<&(Run, i64)>, right: Image) -> Result<Image, StorageError> {
+        let (mut lo, mut hi) = (0, self.log.len);
+        if let Some((run, off)) = left {
+            let left = Key::char(run, *off);
+            while lo < hi {
+                let mid = lo + (hi - lo) / 2;
+                let (at, from) = self.log.key(mid).ok_or_else(|| lost("a log cell"))?;
+                let order = self
+                    .router
+                    .cmp(&Key::char(at, from), &left)
+                    .map_err(crate::fields::engine)?;
+                if order == Ordering::Greater {
+                    hi = mid;
+                } else {
+                    lo = mid + 1;
+                }
+            }
+        }
+        let after = lo;
+        let Some((run, off)) = self.log.key(after) else {
+            return Ok(right);
+        };
+        let nearer = match &right {
+            Some((held, at)) => {
+                self.router
+                    .cmp(&Key::char(run, off), &Key::char(held, *at))
+                    .map_err(crate::fields::engine)?
+                    == Ordering::Less
+            }
+            None => true,
+        };
+        Ok(if nearer {
+            Some((Run::clone(run), off))
+        } else {
+            right
+        })
+    }
+
     /// A stretch a record minted, minted again on the log between what it lands between.
     fn place(
         &mut self,
@@ -505,6 +600,7 @@ impl Lane {
             return Err(lost("a minted key"));
         };
         let (left, right) = self.anchors(first, end);
+        let right = self.next(left.as_ref(), right)?;
         let Minted { run, off } = mint(
             left.as_ref()
                 .map(|(run, off)| Key::char(run, *off))
@@ -557,29 +653,41 @@ impl Lane {
     }
 
     /// The log's id of the item `id` names: a seed item's image, none where the log no longer
-    /// holds it, refused on a log born from another value, where it has no pair; an id a record
-    /// minted as it is.
-    fn id(&self, id: &ItemId, foreign: bool) -> Result<Option<ItemId>, StorageError> {
+    /// holds it or, on a log born from another value, holds no pair of it; an id a record minted
+    /// as it is.
+    fn image_id(&self, id: &ItemId) -> Option<ItemId> {
         let Some(cell) = self.ids.get(id) else {
-            return Ok(Some(*id));
+            return Some(*id);
         };
-        let image = self
-            .image
+        self.image
             .get(*cell)
             .copied()
             .flatten()
             .and_then(|at| self.logged.get(usize::try_from(at).ok()?))
-            .copied();
-        match image {
-            None if foreign => Err(unpaired()),
+            .copied()
+    }
+
+    /// [`Lane::image_id`] for an op on the item, refused where a log born from another value
+    /// holds no pair of it, for the op would land on another item or none; but a drop of one the
+    /// log holds nothing alike of, whose intent already holds, drops nothing.
+    fn id(&self, id: &ItemId, foreign: bool, drop: bool) -> Result<Option<ItemId>, StorageError> {
+        match self.image_id(id) {
+            None if foreign && (!drop || self.alike(id)) => Err(unpaired()),
             image => Ok(image),
         }
+    }
+
+    fn alike(&self, id: &ItemId) -> bool {
+        self.ids
+            .get(id)
+            .and_then(|cell| self.alike.get(*cell))
+            .is_some_and(|alike| *alike)
     }
 
     /// The log's id of the parent `id` names, the seed's own where the log no longer holds it, so
     /// the fold judges a node placed under it.
     fn parent(&self, id: Option<ItemId>, foreign: bool) -> Result<Option<ItemId>, StorageError> {
-        id.map(|id| Ok(self.id(&id, foreign)?.unwrap_or(id)))
+        id.map(|id| Ok(self.id(&id, foreign, false)?.unwrap_or(id)))
             .transpose()
     }
 
@@ -618,8 +726,8 @@ impl Lane {
                 spans: place(self, spans)?,
                 items: items.clone(),
             }),
-            Op::Drop { id } => self.id(id, foreign)?.map(|id| Op::Drop { id }),
-            Op::Move { id, span } => match self.id(id, foreign)? {
+            Op::Drop { id } => self.id(id, foreign, true)?.map(|id| Op::Drop { id }),
+            Op::Move { id, span } => match self.id(id, foreign, false)? {
                 Some(id) => {
                     let span = place(self, std::slice::from_ref(span))?
                         .pop()
@@ -628,7 +736,7 @@ impl Lane {
                 }
                 None => None,
             },
-            Op::Set { id, key, value } => self.id(id, foreign)?.map(|id| Op::Set {
+            Op::Set { id, key, value } => self.id(id, foreign, false)?.map(|id| Op::Set {
                 id,
                 key: key.clone(),
                 value: value.clone(),
@@ -645,7 +753,7 @@ impl Lane {
                     items: items.clone(),
                 })
             }
-            Op::Hang { id, parent, span } => match self.id(id, foreign)? {
+            Op::Hang { id, parent, span } => match self.id(id, foreign, false)? {
                 Some(id) => {
                     let parent = self.parent(*parent, foreign)?;
                     let span = place(self, std::slice::from_ref(span))?
@@ -677,22 +785,6 @@ fn placements(op: &Op) -> &[Span] {
     }
 }
 
-/// A container's chunks in its router's order.
-fn ordered(docs: &Docs) -> Vec<&Chunk> {
-    docs.router
-        .entries()
-        .iter()
-        .filter_map(|entry| docs.chunks.get(&entry.inc))
-        .collect()
-}
-
-/// A container's text in its router's order.
-fn joined(docs: &Docs) -> Text {
-    Text {
-        segs: Pages::joined(ordered(docs).iter().map(|chunk| &chunk.text.segs)),
-    }
-}
-
 /// docs/spec/fields/log.yaml, Unlanded: each seed item's log item, paired only by exact identity.
 /// On a log born from the seed's value, or from one that named its items by the `_id`s the log
 /// placed, an item is its id; on one born from another value, whose ids name that value's places,
@@ -702,7 +794,7 @@ fn paired(
     mine: &[(Span, &sequence::chunk::items::Item)],
     theirs: &[(Span, &sequence::chunk::items::Item)],
     foreign: bool,
-) -> Vec<Option<u32>> {
+) -> Paired {
     let mut image = vec![None; mine.len()];
     if !foreign {
         let logged: FxHashMap<ItemId, usize> = theirs
@@ -715,27 +807,53 @@ fn paired(
                 .get(&item.id)
                 .and_then(|cell| u32::try_from(*cell).ok());
         }
-        return image;
+        return Paired {
+            image,
+            alike: Vec::new(),
+        };
     }
-    let mut held: FxHashMap<Vec<u8>, [(usize, usize); 2]> = FxHashMap::default();
+    let mut slots: FxHashMap<Vec<u8>, usize> = FxHashMap::default();
+    let mut held: Vec<[(usize, usize); 2]> = Vec::new();
+    let mut classes = Vec::with_capacity(mine.len());
     for (side, items) in [mine, theirs].into_iter().enumerate() {
         for (cell, (_, item)) in items.iter().enumerate() {
-            let entry = held.entry(class(&item.value)).or_default();
-            if let Some((count, at)) = entry.get_mut(side) {
+            let next = held.len();
+            let slot = *slots.entry(class(&item.value)).or_insert(next);
+            if slot == next {
+                held.push([(0, 0); 2]);
+            }
+            if side == 0 {
+                classes.push(slot);
+            }
+            if let Some((count, at)) = held.get_mut(slot).and_then(|both| both.get_mut(side)) {
                 *count += 1;
                 *at = cell;
             }
         }
     }
-    for [(ours, from), (logs, at)] in held.into_values() {
-        if ours == 1
-            && logs == 1
-            && let Some(slot) = image.get_mut(from)
+    for [(ours, from), (logs, at)] in &held {
+        if *ours == 1
+            && *logs == 1
+            && let Some(slot) = image.get_mut(*from)
         {
-            *slot = u32::try_from(at).ok();
+            *slot = u32::try_from(*at).ok();
         }
     }
-    image
+    let alike = classes
+        .iter()
+        .zip(&image)
+        .map(|(slot, paired)| {
+            paired.is_none() && held.get(*slot).is_some_and(|[_, (logs, _)]| *logs > 0)
+        })
+        .collect();
+    Paired { image, alike }
+}
+
+/// Each seed item's log item ([`paired`]), and on a log born from another value, each unpaired
+/// one the log yet holds an item alike of, which a pair is ambiguous between.
+struct Paired {
+    image: Vec<Option<u32>>,
+    alike: Vec<bool>,
 }
 
 /// An item's whole value but `_id` and `parent`.
@@ -917,24 +1035,32 @@ impl Containers {
     /// tie, which only the place its adoption mints reads, so the same value born under the other
     /// tie cuts its chunks alike and keys each char as the seed does under that place minted
     /// again ([`retied`]).
-    fn ties(&self, theirs: &Self) -> Option<(Tie, Tie)> {
-        let (own, first) = (self.first_tie()?, theirs.first_tie()?);
+    fn ties<'a>(&self, texts: impl Iterator<Item = &'a Head>) -> Option<(Tie, Tie)> {
+        let own = first_tie(
+            self.contents
+                .iter()
+                .zip(&self.head)
+                .filter(|(content, _)| matches!(content, Content::Text | Content::Marks))
+                .flat_map(|(_, docs)| docs.chunks.values()),
+        )?;
+        let first = first_tie(texts.flat_map(|head| head.chunks.iter()))?;
         (own != first).then_some((own, first))
     }
+}
 
-    /// The tie of the writer at the dictionary's index 0, as a key of a text holds it.
-    fn first_tie(&self) -> Option<Tie> {
-        let first = Author::device(Who::Index(0));
-        self.contents
-            .iter()
-            .zip(&self.head)
-            .filter(|(content, _)| matches!(content, Content::Text | Content::Marks))
-            .flat_map(|(_, docs)| docs.chunks.values())
-            .flat_map(|chunk| chunk.text.segs.iter())
-            .flat_map(|seg| seg.run.iter())
-            .find(|el| el.author() == Some(first))
-            .and_then(El::tie)
-    }
+/// The tie of the writer at the dictionary's index 0, as a key of a text among `chunks` holds it.
+fn first_tie<'a>(mut chunks: impl Iterator<Item = &'a Chunk>) -> Option<Tie> {
+    let first = Author::device(Who::Index(0));
+    chunks
+        .find_map(|chunk| {
+            chunk
+                .text
+                .segs
+                .iter()
+                .flat_map(|seg| seg.run.iter())
+                .find(|el| el.author() == Some(first))
+        })
+        .and_then(El::tie)
 }
 
 /// `text` with the place its adoption minted under the tie `from` minted under `to` instead: the

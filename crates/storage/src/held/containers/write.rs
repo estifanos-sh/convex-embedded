@@ -103,14 +103,15 @@ impl Containers {
     /// to its image on the log and each key they minted minted again where it lands, so what
     /// others wrote since the value the device seeded from stands beside what it wrote. A log
     /// `foreign`, born from another value than the seed's, holds none of the seed's keys and
-    /// ids: an item stands for its own on the log only where the two values hold it alike, and a
-    /// record naming one they do not is refused. A record the re-key refuses, by its map, by the
+    /// ids: an item stands for its own on the log only where the two values hold it alike, a
+    /// record writing onto one they do not, or dropping one the log holds an item alike of, is
+    /// refused, and its drop of one the log holds nothing alike of drops nothing. A record the re-key refuses, by its map, by the
     /// fold or past a record's commands (docs/spec/fields/kinds.yaml, Commands), leaves the field
     /// and is answered, the others keyed without it; one refused once the answer stands as the
     /// head takes each later record with it, every one of them keyed over what it wrote.
     pub fn reseed(
         &mut self,
-        mut heads: Vec<(Vec<String>, Head)>,
+        heads: Vec<(Vec<String>, Head)>,
         own: Option<u32>,
         foreign: bool,
     ) -> Result<Vec<Unkeyed>, StorageError> {
@@ -130,22 +131,13 @@ impl Containers {
         {
             self.owned(own);
         }
-        let answered: Vec<Vec<String>> = heads.iter().map(|(address, _)| address.clone()).collect();
-        let maps: Vec<Vec<Map>> = heads
-            .iter_mut()
-            .map(|(_, head)| std::mem::take(&mut head.maps))
-            .collect();
-        let mut landed = Self::empty(self.kind.clone())?;
-        landed.jump(heads, own)?;
         let records = unsent
             .iter()
             .map(|counter| self.records.get(counter).ok_or_else(|| lost("record")))
             .collect::<Result<Vec<&Draft>, StorageError>>()?;
         let mut snakes = Snakes::default();
         let theirs = Theirs {
-            field: &landed,
-            addresses: &answered,
-            maps: &maps,
+            heads: &heads,
             foreign,
         };
         let rekey = Rekey::new(self, &theirs, &records, &mut snakes);
@@ -168,7 +160,6 @@ impl Containers {
         self.folds.edits += counted.edits;
         self.folds.steps += counted.steps;
         let seed = self.head.clone();
-        let heads = landed.answered(answered, maps)?;
         let mut taken = Vec::with_capacity(unsent.len());
         for counter in &unsent {
             let record = self.records.remove(counter).ok_or_else(|| lost("record"))?;

@@ -4,10 +4,12 @@
 //! offers two items alike in one field and another; each case here does: a device seeds the row,
 //! a plain write moves it, another device's start is born from the moved value, and the device's
 //! write over its seed lands on that log. A write touches its item only where the two values pair
-//! it exactly; one that touches an item they do not is refused, kept as a `rejected` revision.
+//! it exactly; one that writes onto an item they do not is refused, kept as a `rejected` revision,
+//! as is a drop of one the log holds an item alike of, and its drop of one the log holds nothing
+//! alike of does nothing. An item it places follows the nearest kept item before it.
 //!
-//! `twin rekey <size> <records> [foreign]` counts a landing that re-keys `records` unsent records
-//! on a list of `size` items: its allocations, blocks and bytes.
+//! `twin rekey <size> <records> [foreign] [tree]` counts a landing that re-keys `records` unsent
+//! records on a list, or a tree, of `size` items: its allocations, blocks and bytes.
 
 use remote::held::{Settled, Transition};
 use storage::held::Mutation;
@@ -98,6 +100,11 @@ struct Case {
     wrote: &'static dyn Fn(&Value) -> Value,
     /// What the field shows once the write lands where the two values pair what it touched.
     exact: Value,
+    /// Whether `exact`'s order is the order it lands in, its inserts between two kept items
+    /// placed by the rule and not concurrent with another writer's.
+    ordered: bool,
+    /// Whether the landing refuses the write, kept as a `rejected` revision.
+    refused: bool,
 }
 
 /// The device's own write over its view, its record's counter.
@@ -148,6 +155,10 @@ fn set(view: &Value, at: usize, key: &str, to: Value) -> Value {
     next
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "each case's three values, written out"
+)]
 fn cases() -> Vec<Case> {
     vec![
         Case {
@@ -165,6 +176,8 @@ fn cases() -> Vec<Case> {
                 item(&[("k", text("a")), ("v", number(5.0))]),
                 item(&[("k", text("b")), ("v", number(1.0))]),
             ]),
+            ordered: false,
+            refused: true,
         },
         Case {
             name: "place: equal gaps",
@@ -184,6 +197,8 @@ fn cases() -> Vec<Case> {
                 item(&[("n", number(7.0))]),
                 item(&[("n", number(3.0))]),
             ]),
+            ordered: false,
+            refused: true,
         },
         Case {
             name: "exact: moved, inserted and dropped around paired items",
@@ -212,6 +227,67 @@ fn cases() -> Vec<Case> {
                 item(&[("k", text("z"))]),
                 item(&[("k", text("b")), ("v", number(1.0))]),
             ]),
+            ordered: false,
+            refused: false,
+        },
+        Case {
+            name: "drop: an item the log holds none alike of",
+            seeded: Value::Array(vec![item(&[("k", text("a"))]), item(&[("k", text("b"))])]),
+            moved: Value::Array(vec![
+                item(&[("k", text("a"))]),
+                item(&[("k", text("b")), ("v", number(5.0))]),
+            ]),
+            wrote: &|_| Value::Array(vec![item(&[("k", text("a"))]), item(&[("k", text("q"))])]),
+            exact: Value::Array(vec![
+                item(&[("k", text("a"))]),
+                item(&[("k", text("q"))]),
+                item(&[("k", text("b")), ("v", number(5.0))]),
+            ]),
+            ordered: true,
+            refused: false,
+        },
+        Case {
+            name: "place: others' items between two kept ones",
+            seeded: Value::Array(vec![item(&[("k", text("a"))]), item(&[("k", text("b"))])]),
+            moved: Value::Array(vec![
+                item(&[("k", text("a"))]),
+                item(&[("k", text("x"))]),
+                item(&[("k", text("y"))]),
+                item(&[("k", text("b"))]),
+            ]),
+            wrote: &|view| {
+                let mut next = view.clone();
+                if let Value::Array(items) = &mut next {
+                    items.insert(1, item(&[("k", text("q"))]));
+                }
+                next
+            },
+            exact: Value::Array(vec![
+                item(&[("k", text("a"))]),
+                item(&[("k", text("q"))]),
+                item(&[("k", text("x"))]),
+                item(&[("k", text("y"))]),
+                item(&[("k", text("b"))]),
+            ]),
+            ordered: true,
+            refused: false,
+        },
+        Case {
+            name: "drop: an item the log holds two alike of",
+            seeded: Value::Array(vec![item(&[("k", text("a"))]), item(&[("k", text("a"))])]),
+            moved: Value::Array(vec![
+                item(&[("k", text("a"))]),
+                item(&[("k", text("a"))]),
+                item(&[("k", text("z"))]),
+            ]),
+            wrote: &|_| Value::Array(vec![item(&[("k", text("a"))])]),
+            exact: Value::Array(vec![
+                item(&[("k", text("a"))]),
+                item(&[("k", text("a"))]),
+                item(&[("k", text("z"))]),
+            ]),
+            ordered: true,
+            refused: true,
         },
     ]
 }
@@ -235,7 +311,12 @@ pub(super) fn pairs() -> Out<bool> {
         let counter = written(&mut device, &next)?;
         let (refused, _) = landed(&mut device, &deployment)?;
         let after = device.read()?;
-        let held = sorted(&plain(&after)) == sorted(&plain(&case.exact));
+        let held = refused.is_empty() != case.refused
+            && if case.ordered {
+                plain(&after) == plain(&case.exact)
+            } else {
+                sorted(&plain(&after)) == sorted(&plain(&case.exact))
+            };
         exact &= held;
         println!(
             "pairs: {}: seed {} moved {} wrote #{counter} {}: lands {} refusing [{}] -> {}",
@@ -248,7 +329,7 @@ pub(super) fn pairs() -> Out<bool> {
             if held {
                 "exact"
             } else {
-                "MISAPPLIED: the write touched an item the two values do not pair"
+                "MISAPPLIED: the write touched an item the two values do not pair, placed one elsewhere, or was refused or not as the rule says"
             }
         );
         drop(device);
@@ -257,19 +338,26 @@ pub(super) fn pairs() -> Out<bool> {
     Ok(exact)
 }
 
-/// `twin rekey <size> <records> [foreign]`: a list of `size` items seeded, the field born from
-/// the same value or (`foreign`) from one a plain write moved, `records` unsent records keyed on
-/// the seed, and the landing that keys them again counted.
-pub(super) fn rekey(size: usize, records: usize, foreign: bool) -> Out<heap::Usage> {
+/// `twin rekey <size> <records> [foreign] [tree]`: a list, or a tree four nodes to a parent, of
+/// `size` items seeded, the field born from the same value or (`foreign`) from one a plain write
+/// moved, `records` unsent records keyed on the seed, and the landing that keys them again counted.
+/// A record sets an item's `v`, or places one: a list's among the items, a tree's under a node.
+pub(super) fn rekey(kind: Kind, size: usize, records: usize, foreign: bool) -> Out<heap::Usage> {
     let dir = std::env::temp_dir()
         .join("device-harness")
         .join(format!("twin-rekey-{}", std::process::id()));
     std::fs::remove_dir_all(&dir).ok();
-    let schema = Kind::List.schema();
+    let schema = kind.schema();
     #[expect(clippy::cast_precision_loss, reason = "a seed's index, far below 2^52")]
     let seeded = Value::Array(
         (0..size)
-            .map(|at| item(&[("k", text(&format!("t{at}"))), ("v", number(at as f64))]))
+            .map(|at| {
+                let mut fields = vec![("k", text(&format!("t{at}"))), ("v", number(at as f64))];
+                if kind == Kind::Tree && at > 0 {
+                    fields.push(("parent", number(((at - 1) / 4) as f64)));
+                }
+                item(&fields)
+            })
             .collect(),
     );
     let mut deployment = Deployment::new(schema.clone(), NAME, seeded.clone());
@@ -291,13 +379,21 @@ pub(super) fn rekey(size: usize, records: usize, foreign: bool) -> Out<heap::Usa
             return Err("no list".to_owned());
         };
         let place = (at * 7919) % items.len().max(1);
+        let under = match items.get(place) {
+            Some(Value::Object(fields)) => fields.get("_id").cloned(),
+            _ => None,
+        };
         #[expect(clippy::cast_precision_loss, reason = "a record's index")]
         let next = if at % 2 == 0 {
             set(&view, place, "v", number(-(at as f64) - 1.0))
         } else {
             let mut next = view.clone();
             if let Value::Array(items) = &mut next {
-                items.insert(place, item(&[("k", text(&format!("w{at}")))]));
+                let token = ("k", text(&format!("w{at}")));
+                match (kind, under) {
+                    (Kind::Tree, Some(parent)) => items.push(item(&[token, ("parent", parent)])),
+                    _ => items.insert(place, item(&[token])),
+                }
             }
             next
         };

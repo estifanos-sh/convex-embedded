@@ -1750,9 +1750,13 @@ Unlanded:
     item paired with the log's by exact identity alone: the one item of the log whose whole value
     but `_id` and `parent` equals its own, where no other item of either value holds that value. No
     natural key and no place pairs two items, for an edit applied to another item than the one it
-    was written on is lost unseen (principles.NoLoss); a write naming an item with no such pair (a
-    drop, a move, a set, or the parent a node is placed under) is refused `EMBEDDED_REJECTED`,
-    kept as a `rejected` revision of what it showed (Settled). A text's chars, which hold nothing
+    was written on is lost unseen (principles.NoLoss); a write onto an item with no such pair (a
+    set of its fields, a move or a hang of it, or the parent a node is placed under) is refused
+    `EMBEDDED_REJECTED`, kept as a `rejected` revision of what it showed (Settled). A drop (a
+    delete or a remove) of one the log holds no item alike of drops nothing, as a drop of an item
+    the log no longer holds, for its intent already holds; a drop of one the log holds an item
+    alike of, but more than one item of either value holds that value, is refused the same, for
+    dropping nothing would lose the delete of an item the log still holds (principles.NoLoss). A text's chars, which hold nothing
     but their place and glyph, pair on the alignment of the two texts, the fewest chars deleted and
     inserted between the seed's text and the log's. One sent keyed on the seed is the push's to
     judge, above.
@@ -1775,10 +1779,13 @@ Unlanded:
     seed's to the log's, not the write law's one window (fields/kinds.yaml, Diff), which would delete and write anew every char between two others wrote apart and so
     lose a write keyed on one of them; a delete or a mark of a char or item with no image is
     one of nothing. A key a write minted (an insert, a placed item, a move, a node hung) is
-    minted again on the log under the device's own writer, between the nearest key before it and
-    the nearest after it that hold an image, a seed's anchor or a key an earlier write took, so it
-    follows the nearest standing neighbour before it, as the re-key of a write over a char others
-    deleted lands; an id a write minted keeps itself. A write the re-key refuses, by its map, by
+    minted again on the log under the device's own writer, between the nearest key before it that
+    holds an image, a seed's anchor or a key an earlier write took, and the nearer of the nearest
+    such key after it and the log's first key after that one before it (the log's first, where
+    none is before it), so it lands right after the nearest standing neighbour before it, ahead of
+    what others placed there, as the re-key of a write over a char others deleted lands; an id a
+    write minted keeps itself. A container the answer does not carry stays the seed's, each key
+    and id its own image. A write the re-key refuses, by its map, by
     the fold or past a record's commands
     (fields/kinds.yaml, Commands), leaves the field and is refused with its code, kept as a `rejected` revision of
     what it showed (Settled), and its push goes as its stub, which the deployment refuses unrun;
