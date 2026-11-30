@@ -17,7 +17,7 @@ use value::{Reader, Refusal, Value, Writer as Bytes};
 
 use super::Chars;
 use super::record::Dot;
-use super::saved::{Kept, Saved};
+use super::saved::{Kept, Landing, Saved};
 use super::view::{State, lost};
 use crate::error::StorageError;
 
@@ -40,6 +40,9 @@ pub enum Doc {
     /// A rich text's value chunk at its number, and its value directory at number 0
     /// (docs/spec/fields/log.yaml, Valued).
     Values = 8,
+    /// A landing kept while an own record written before it is pending, at its sequence
+    /// (docs/spec/mutations/revisions.yaml, Shown).
+    Landing = 9,
 }
 
 impl Doc {
@@ -55,12 +58,19 @@ impl Doc {
             6 => Some(Self::Directory),
             7 => Some(Self::Raw),
             8 => Some(Self::Values),
+            9 => Some(Self::Landing),
             _ => None,
         }
     }
 }
 
-/// What a held field's head holds: which representation, the writer's index and counters,
+/// A kept landing's number among a field's documents: its sequence.
+pub(super) fn landing_number(sequence: u64) -> Result<Inc, StorageError> {
+    Inc::try_from(sequence).map_err(|_| lost("a landing's sequence"))
+}
+
+/// What a held field's head holds: which representation, the writer's index and counters, its
+/// landing sequence,
 /// whether the head is still the device's own seed no chunk answer confirmed, the digest of the
 /// value it was seeded from while no started answer laid it, and whether that value named its
 /// items by `_id` (docs/spec/fields/log.yaml, Unlanded).
@@ -73,6 +83,7 @@ pub struct Writing {
     pub seeded: bool,
     pub origin: Option<u128>,
     pub named: bool,
+    pub sequence: u64,
 }
 
 impl Writing {
@@ -88,6 +99,7 @@ impl Writing {
             out.raw(&origin.to_be_bytes());
         });
         out.byte(u8::from(self.named));
+        out.u64(self.sequence);
         out.finish()
     }
 
@@ -101,6 +113,7 @@ impl Writing {
             let seeded = reader.bool()?;
             let origin = reader.option(&mut |reader| reader.array().map(u128::from_be_bytes))?;
             let named = reader.bool()?;
+            let sequence = reader.u64()?;
             reader.finish()?;
             Ok(Self {
                 containers,
@@ -110,6 +123,7 @@ impl Writing {
                 seeded,
                 origin,
                 named,
+                sequence,
             })
         };
         read(&mut reader).map_err(|refusal| unread("a held field's head", &refusal))
@@ -232,6 +246,8 @@ pub struct Unsaved {
     saved: i64,
     /// The records whose stored row names a local char of each record.
     refs: FxHashMap<i64, Vec<i64>>,
+    /// The kept landings put or taken out, by sequence.
+    arrived: BTreeSet<u64>,
 }
 
 impl Unsaved {
@@ -270,6 +286,10 @@ impl Unsaved {
         }
     }
 
+    pub(super) fn arrived(&mut self, sequence: u64) {
+        self.arrived.insert(sequence);
+    }
+
     pub(super) fn named(&mut self, kept: &Kept) {
         for local in kept.locals() {
             if local != kept.counter {
@@ -283,6 +303,7 @@ impl Unsaved {
         self.chunks.is_empty()
             && self.maps.is_empty()
             && self.records.is_empty()
+            && self.arrived.is_empty()
             && !self.routed
             && !self.raw
             && counter <= self.saved
@@ -295,6 +316,7 @@ impl Unsaved {
         self.routed = false;
         self.raw = false;
         self.records.clear();
+        self.arrived.clear();
         self.saved = counter;
     }
 }
@@ -317,6 +339,7 @@ impl Chars {
             seeded: false,
             origin: self.origin,
             named: false,
+            sequence: self.sequence,
         }
         .encode()
     }
@@ -382,6 +405,15 @@ impl Chars {
         for map in std::mem::take(&mut self.unsaved.maps) {
             flush.docs.push((0, Doc::Map, map.inc, Some(mapped(&map)?)));
         }
+        for sequence in std::mem::take(&mut self.unsaved.arrived) {
+            let bytes = match self.arrived.get(&sequence) {
+                Some(arrived) => Some(self.landing(sequence, arrived).encode()?),
+                None => None,
+            };
+            flush
+                .docs
+                .push((0, Doc::Landing, landing_number(sequence)?, bytes));
+        }
         let mut counters: Vec<i64> = std::mem::take(&mut self.unsaved.records)
             .into_iter()
             .collect();
@@ -427,8 +459,12 @@ impl Saved {
         let mut maps = Maps::default();
         let mut by_inc: FxHashMap<Inc, Chunk> = FxHashMap::default();
         let mut raw = None;
+        let mut landings = Vec::new();
         for (_, doc, number, bytes) in &stored.docs {
             match doc {
+                Doc::Landing => landings.push(
+                    Landing::decode(bytes).map_err(|refusal| unread("a held landing", &refusal))?,
+                ),
                 Doc::Raw => {
                     raw = Some(
                         Value::decode(bytes)
@@ -467,6 +503,8 @@ impl Saved {
             own: writing.own,
             raw,
             origin: writing.origin,
+            sequence: writing.sequence,
+            landings,
         })
     }
 }

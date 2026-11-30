@@ -2,7 +2,8 @@
 
 use crate::error::StorageError;
 use crate::held::flush::{
-    Doc, Flush, Stored, Writing, laid, mapped, relaid, shape, unlaid, unmapped, unshape,
+    Doc, Flush, Stored, Writing, laid, landing_number, mapped, relaid, shape, unlaid, unmapped,
+    unshape,
 };
 use crate::held::record::{Dot, Mutation};
 use crate::held::view::lost;
@@ -13,6 +14,7 @@ use sequence::chunk::key::{Author, Inc, Tie, Who};
 use sequence::chunk::keyed::Slots;
 use sequence::chunk::values::{Valued, Values};
 use sequence::{Kind, Writer};
+use std::collections::BTreeSet;
 use value::{Domain, Hasher, Hex, Reader, Refusal, Value};
 
 use super::folds::Cut;
@@ -242,6 +244,7 @@ impl Containers {
         self.sequence += 1;
         self.unkeep();
         self.retained.insert(self.sequence, landing);
+        self.unsaved_landings.insert(self.sequence);
         self.collect();
         Ok(())
     }
@@ -290,6 +293,7 @@ impl Containers {
             && self.unsaved_directories.is_empty()
             && self.unsaved_records.is_empty()
             && self.unsaved_maps.is_empty()
+            && self.unsaved_landings.is_empty()
             && !self.unsaved_raw
             && self.seed != Seed::Stood
     }
@@ -309,6 +313,7 @@ impl Containers {
                 seeded: self.seed == Seed::Own,
                 origin: self.origin.map(|origin| origin.digest),
                 named: self.origin.is_some_and(|origin| origin.named),
+                sequence: self.sequence,
             }
             .encode(),
             ..Flush::default()
@@ -352,7 +357,12 @@ impl Containers {
                 )],
                 Doc::Slots => vec![(doc, number, docs.slots.get(&number).map(Slots::encode))],
                 Doc::Values => vec![(doc, number, docs.values.get(&number).map(Values::encode))],
-                Doc::Map | Doc::Container | Doc::Page | Doc::Directory | Doc::Raw => {
+                Doc::Map
+                | Doc::Container
+                | Doc::Page
+                | Doc::Directory
+                | Doc::Raw
+                | Doc::Landing => {
                     vec![(doc, number, None)]
                 }
             };
@@ -373,6 +383,7 @@ impl Containers {
                 .docs
                 .push((ordinal(at)?, Doc::Map, map.inc, Some(mapped(&map)?)));
         }
+        self.flush_landings(&mut flush)?;
         let mut dots = std::mem::take(&mut self.unsaved_records);
         dots.sort_unstable();
         dots.dedup();
@@ -386,6 +397,37 @@ impl Containers {
         Ok(flush)
     }
 
+    /// docs/spec/mutations/revisions.yaml, Shown: each landing past the first own record pending
+    /// that changed since the last flush written, and each its store holds that no record pending
+    /// is before any more taken out.
+    fn flush_landings(&mut self, flush: &mut Flush) -> Result<(), StorageError> {
+        let first = self.records.values().next().map(|record| record.sequence);
+        let past = match first {
+            Some(first) => self.stored_landings.split_off(&(first + 1)),
+            None => BTreeSet::new(),
+        };
+        for sequence in std::mem::replace(&mut self.stored_landings, past) {
+            flush
+                .docs
+                .push((0, Doc::Landing, landing_number(sequence)?, None));
+        }
+        for sequence in std::mem::take(&mut self.unsaved_landings) {
+            let Some(landing) = self.retained.get(&sequence) else {
+                continue;
+            };
+            if first.is_some_and(|first| sequence > first) {
+                flush.docs.push((
+                    0,
+                    Doc::Landing,
+                    landing_number(sequence)?,
+                    Some(landing.encode(&self.addresses)?),
+                ));
+                self.stored_landings.insert(sequence);
+            }
+        }
+        Ok(())
+    }
+
     /// The field its store's entries hold, of `kind`: the head's docs as stored, the records
     /// pending, none on the wire. It folds the view on its first read.
     pub fn open(kind: Kind, stored: &Stored) -> Result<Self, StorageError> {
@@ -394,6 +436,7 @@ impl Containers {
         field.own = writing.own;
         field.counter = writing.counter;
         field.offs = writing.offs;
+        field.sequence = writing.sequence;
         field.origin = writing.origin.map(|digest| Origin {
             digest,
             named: writing.named,
@@ -415,6 +458,12 @@ impl Containers {
             }
         }
         for (at, doc, number, bytes) in &stored.docs {
+            if *doc == Doc::Landing {
+                let landing = Landed::decode(bytes, &field.addresses, &field.contents)?;
+                field.retained.insert(u64::from(*number), landing);
+                field.stored_landings.insert(u64::from(*number));
+                continue;
+            }
             let at = usize::try_from(*at).map_err(|_| lost("container"))?;
             let content = *field.contents.get(at).ok_or_else(|| lost("container"))?;
             let docs = field.head.get_mut(at).ok_or_else(|| lost("container"))?;
@@ -441,7 +490,7 @@ impl Containers {
                         .map_err(unread)?;
                     docs.ids.insert(*number, ids);
                 }
-                Doc::Page => {}
+                Doc::Page | Doc::Landing => {}
                 Doc::Raw => field.raw = Some(Box::new(Value::decode(bytes).map_err(unread)?)),
                 Doc::Slots => {
                     docs.slots

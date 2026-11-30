@@ -8,12 +8,22 @@ use super::record::Record;
 use super::view::Handle;
 
 /// What the view holds now that a record's image leaves out: the chars of the records after it,
-/// every cell placed from the first handle a landing after it could place, and a hide for each
-/// delete of those records and each cell those landings took out.
+/// the cells each landing after it placed, as disjoint runs by their first handle, and a hide for
+/// each delete of those records and each cell those landings took out.
 struct Later {
     chars: BTreeSet<Handle>,
     hides: BTreeMap<Handle, u32>,
-    from: Handle,
+    placed: BTreeMap<Handle, Handle>,
+}
+
+impl Later {
+    /// Whether a landing after it placed a cell of `cells`.
+    fn placed(&self, cells: std::ops::Range<Handle>) -> bool {
+        self.placed
+            .range(..cells.end)
+            .next_back()
+            .is_some_and(|(_, end)| *end > cells.start)
+    }
 }
 
 impl Chars {
@@ -31,7 +41,7 @@ impl Chars {
         let mut later = Later {
             chars: BTreeSet::new(),
             hides: BTreeMap::new(),
-            from: Handle::MAX,
+            placed: BTreeMap::new(),
         };
         for (_, record) in self.records.range(counter + 1..) {
             Self::past(&mut later, record);
@@ -42,12 +52,12 @@ impl Chars {
 
     /// Keeps the image of each record after `counter` that keeps none yet, before the view loses
     /// what they showed (`counter` leaving it, or a realign taking seed cells out): one walk down
-    /// those records, one render each.
+    /// those records, one render each, each written with its record's row.
     pub(super) fn freeze(&mut self, counter: i64) {
         let mut later = Later {
             chars: BTreeSet::new(),
             hides: BTreeMap::new(),
-            from: Handle::MAX,
+            placed: BTreeMap::new(),
         };
         let mut above = u64::MAX;
         let mut kept = Vec::new();
@@ -59,7 +69,10 @@ impl Chars {
             }
             Self::past(&mut later, record);
         }
-        self.images.extend(kept);
+        for (each, image) in kept {
+            self.unsaved.record(each);
+            self.images.insert(each, image);
+        }
     }
 
     fn past(later: &mut Later, record: &Record) {
@@ -85,7 +98,9 @@ impl Chars {
             .range(at + 1..=through)
             .map(|(_, arrived)| arrived)
         {
-            later.from = later.from.min(arrived.first);
+            for (handle, len) in &arrived.placed {
+                later.placed.insert(*handle, handle + len);
+            }
             for (handle, len) in &arrived.hid {
                 for each in *handle..handle + len {
                     *later.hides.entry(each).or_default() += 1;
@@ -98,7 +113,7 @@ impl Chars {
         let mut out = String::new();
         for piece in self.view.tree.spans() {
             let cells = piece.first..piece.first.saturating_add(piece.len);
-            if cells.end <= later.from
+            if !later.placed(cells.clone())
                 && later.chars.range(cells.clone()).next().is_none()
                 && later.hides.range(cells).next().is_none()
             {
@@ -109,7 +124,7 @@ impl Chars {
             }
             for (handle, c) in (piece.first..).zip(piece.text.chars()) {
                 let unhidden = later.hides.get(&handle).copied().unwrap_or(0);
-                if handle < later.from
+                if !later.placed(handle..handle + 1)
                     && !later.chars.contains(&handle)
                     && piece.hidden.saturating_sub(unhidden) == 0
                 {

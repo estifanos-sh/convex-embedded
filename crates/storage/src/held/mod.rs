@@ -49,7 +49,7 @@ pub use record::{
     Anchor, Delete, Dot, Insert, Mutation, Pair, Phase, Place, Pushed, Record, Target, Version,
 };
 pub use records::Records;
-pub use saved::{Kept, Saved};
+pub use saved::{Kept, Landing, Saved};
 pub use session::reindexed;
 pub use view::{Cell, Count, Handle, Keyed, Piece, Slice, State, View};
 
@@ -99,11 +99,11 @@ pub struct Landed {
 }
 
 /// What one landing changed in the view while a record stood pending, kept until no pending
-/// record precedes it: the first handle it could place (handles rise with every placement), and
+/// record precedes it, and in its store beside the held rows: the runs of cells it placed, and
 /// the cells it took out of the head.
 #[derive(Clone, Debug, Default)]
 pub struct Arrived {
-    pub first: Handle,
+    pub placed: Vec<(Handle, u32)>,
     pub hid: Vec<(Handle, u32)>,
 }
 
@@ -360,10 +360,8 @@ impl Chars {
         mine: &dyn Fn(u32) -> bool,
     ) -> Result<(), StorageError> {
         self.sequence += 1;
-        let mut arrived = Arrived {
-            first: self.view.handles(),
-            hid: Vec::new(),
-        };
+        let first = self.view.handles();
+        let mut arrived = Arrived::default();
         let mut read = FxHashSet::default();
         let mut landings: BTreeMap<u64, Landed> = BTreeMap::new();
         for (own, counter, ops) in records {
@@ -424,9 +422,12 @@ impl Chars {
             held.client = landing.client;
             held.inserted.extend(landing.inserted);
         }
-        if !self.records.is_empty()
-            && (self.view.handles() > arrived.first || !arrived.hid.is_empty())
-        {
+        let end = self.view.handles();
+        if end > first {
+            arrived.placed.push((first, end - first));
+        }
+        if !self.records.is_empty() && (!arrived.placed.is_empty() || !arrived.hid.is_empty()) {
+            self.unsaved.arrived(self.sequence);
             self.arrived.insert(self.sequence, arrived);
         }
         self.adopt(made, router)?;
@@ -613,9 +614,12 @@ impl Chars {
 
     /// Drops the landings no pending record was written before.
     fn unarrive(&mut self) {
-        match self.records.values().next().map(|record| record.sequence) {
-            Some(first) => self.arrived = self.arrived.split_off(&(first + 1)),
-            None => self.arrived.clear(),
+        let kept = match self.records.values().next().map(|record| record.sequence) {
+            Some(first) => self.arrived.split_off(&(first + 1)),
+            None => BTreeMap::new(),
+        };
+        for sequence in std::mem::replace(&mut self.arrived, kept).into_keys() {
+            self.unsaved.arrived(sequence);
         }
     }
 

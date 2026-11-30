@@ -14,9 +14,9 @@ use sequence::chunk::router::Router;
 use sequence::chunk::text::{Seg, Span, Text};
 use value::{Reader, Refusal, Writer as Bytes};
 
-use super::Chars;
 use super::record::{Anchor, Delete, Insert, Mutation, Pair, Phase, Record, Target, Version};
 use super::view::{Cell, Handle, State, inc_of, lost};
+use super::{Arrived, Chars};
 use crate::error::StorageError;
 
 /// A pending record as its row holds it: its anchors and chars while unsent, its row once
@@ -38,6 +38,22 @@ pub struct Kept {
     /// The chars of its minted row a folded delete took from the view before the row's own
     /// answer came: its insert was refused (commit order), the answer not yet landed.
     pub gone: Vec<u32>,
+    /// The landing sequence its commit took.
+    pub sequence: u64,
+    /// docs/spec/mutations/revisions.yaml, Shown: its image, once a record before it left the
+    /// view.
+    pub image: Option<String>,
+}
+
+/// docs/spec/mutations/revisions.yaml, Shown: a landing kept while a record written before it is
+/// pending, by the keys the view's handles stood for, so an open places it again: the runs of
+/// cells it placed, and the runs it took out of the head with their chars, which an open places
+/// back as gaps by their keys.
+#[derive(Clone, Debug)]
+pub struct Landing {
+    pub sequence: u64,
+    pub placed: Vec<Span>,
+    pub removed: Vec<(Span, String)>,
 }
 
 #[derive(Clone, Debug)]
@@ -52,6 +68,8 @@ pub struct Saved {
     pub raw: Option<value::Value>,
     /// The digest of the value the head was seeded from ([`Chars::origin`]).
     pub origin: Option<u128>,
+    pub sequence: u64,
+    pub landings: Vec<Landing>,
 }
 
 impl Chars {
@@ -132,12 +150,138 @@ impl Chars {
             writer: record.writer().filter(|_| record.phase != Phase::Local),
             pair: record.pair(),
             gone,
+            sequence: record.sequence,
+            image: self.images.get(&record.counter).cloned(),
         })
+    }
+
+    /// The keyed runs of the `cells` that stand in the view, each with its chars when `chars`.
+    fn keyed(&self, cells: &[(Handle, u32)], chars: bool, out: &mut Vec<(Span, String)>) {
+        for (first, len) in cells {
+            let mut handle = *first;
+            let end = first + len;
+            while handle < end {
+                let Ok((piece, item)) = self.view.piece(handle) else {
+                    handle += 1;
+                    continue;
+                };
+                let n = (piece.len - item).min(end - handle);
+                if let Cell::Keyed { run, off } = &piece.cell {
+                    let off = off + i64::from(item);
+                    let text = if chars {
+                        self.view.text(handle, n)
+                    } else {
+                        String::new()
+                    };
+                    match out.last_mut() {
+                        Some((span, held))
+                            if span.run == *run
+                                && span.off + i64::try_from(span.len).unwrap_or(i64::MAX)
+                                    == off =>
+                        {
+                            span.len += n as usize;
+                            held.push_str(&text);
+                        }
+                        _ => out.push((
+                            Span {
+                                run: Run::clone(run),
+                                off,
+                                len: n as usize,
+                            },
+                            text,
+                        )),
+                    }
+                }
+                handle += n;
+            }
+        }
+    }
+
+    /// The landing kept at `sequence` as its store holds it.
+    pub(super) fn landing(&self, sequence: u64, arrived: &Arrived) -> Landing {
+        let mut placed = Vec::new();
+        self.keyed(&arrived.placed, false, &mut placed);
+        let mut removed = Vec::new();
+        self.keyed(&arrived.hid, true, &mut removed);
+        Landing {
+            sequence,
+            placed: placed.into_iter().map(|(span, _)| span).collect(),
+            removed,
+        }
+    }
+
+    /// The landings kept in its store placed again: each run a landing took out back as gaps
+    /// holding their chars, hidden once, then each landing's placed and taken-out cells by their
+    /// keys as they stand now.
+    fn arrive(&mut self, landings: &[Landing]) -> Result<(), StorageError> {
+        for landing in landings {
+            for (span, text) in &landing.removed {
+                let mut chars = text.chars();
+                for piece in self.current_of(span)? {
+                    for k in 0..piece.len {
+                        let off = piece.off + i64::try_from(k).map_err(|_| lost("length"))?;
+                        let char = chars.next().ok_or_else(|| lost("a removed char"))?;
+                        let held = self.view.held(&piece.run, off)?;
+                        let handle = match held {
+                            Some(keyed) if keyed.state != State::Gap => continue,
+                            Some(keyed) => keyed.handle,
+                            None => {
+                                let seg = Seg::new(Run::clone(&piece.run), off, char.to_string());
+                                self.view.place(&seg, State::Gap)?;
+                                self.view
+                                    .held(&piece.run, off)?
+                                    .ok_or_else(|| lost("a removed char"))?
+                                    .handle
+                            }
+                        };
+                        let mut buffer = [0; 4];
+                        let shown: &str = char.encode_utf8(&mut buffer);
+                        self.view.change(handle, 1, &mut |cell| {
+                            cell.text = shown.into();
+                            cell.hidden = cell.hidden.max(1);
+                        })?;
+                        self.dead
+                            .entry(handle)
+                            .or_insert_with(|| vec![(landing.sequence, None)]);
+                    }
+                }
+            }
+        }
+        for landing in landings {
+            let mut arrived = Arrived::default();
+            for (spans, cells) in [
+                (
+                    landing.placed.iter().collect::<Vec<_>>(),
+                    &mut arrived.placed,
+                ),
+                (
+                    landing.removed.iter().map(|(span, _)| span).collect(),
+                    &mut arrived.hid,
+                ),
+            ] {
+                for span in spans {
+                    for piece in self.current_of(span)? {
+                        for k in 0..piece.len {
+                            let off = piece.off + i64::try_from(k).map_err(|_| lost("length"))?;
+                            let Some(keyed) = self.view.held(&piece.run, off)? else {
+                                continue;
+                            };
+                            match cells.last_mut() {
+                                Some((first, len)) if *first + *len == keyed.handle => *len += 1,
+                                _ => cells.push((keyed.handle, 1)),
+                            }
+                        }
+                    }
+                }
+            }
+            self.arrived.insert(landing.sequence, arrived);
+        }
+        Ok(())
     }
 
     /// The bytes of a pending record's row (`kept = zig(counter) lp(mutation id) u64(time bits)
     /// bool(removed) uv(inserts) (anchor lp(text))* uv(deletes) target* opt(lp(row) opt(writer) pair) uv(gone)
-    /// u32*`, a `pair` being `opt(u64 u64)` for its control's version, then for its row's, then
+    /// u32* u64(sequence) opt(lp(image))`, a `pair` being `opt(u64 u64)` for its control's version, then for its row's, then
     /// `opt(raw 16)` for its seed's digest).
     pub fn encode(&self, record: &Record) -> Result<Vec<u8>, StorageError> {
         self.kept(record)?.encode()
@@ -171,6 +315,12 @@ impl Chars {
             own: self.own,
             raw: self.raw.as_deref().cloned(),
             origin: self.origin,
+            sequence: self.sequence,
+            landings: self
+                .arrived
+                .iter()
+                .map(|(sequence, arrived)| self.landing(*sequence, arrived))
+                .collect(),
         })
     }
 
@@ -200,6 +350,7 @@ impl Chars {
         for kept in &saved.records {
             let mut record = Record::new(kept.counter, kept.mutation.clone());
             record.removed = kept.removed;
+            record.sequence = kept.sequence;
             match &kept.row {
                 Some(row) => {
                     field.place_row(&mut record, row)?;
@@ -235,8 +386,13 @@ impl Chars {
                 field.hide(&mut record, target)?;
             }
             field.unsaved.named(kept);
+            if let Some(image) = &kept.image {
+                field.images.insert(kept.counter, image.clone());
+            }
             field.records.push(record)?;
         }
+        field.sequence = saved.sequence;
+        field.arrive(&saved.landings)?;
         field.unsaved.stored(field.counter);
         Ok(field)
     }
@@ -463,6 +619,8 @@ impl Kept {
         for index in &self.gone {
             out.u32(*index);
         }
+        out.u64(self.sequence);
+        out.option(self.image.as_ref(), &mut |out, image| out.str(image));
         Ok(out.finish())
     }
 
@@ -532,6 +690,8 @@ impl Kept {
         for _ in 0..n {
             gone.push(reader.u32()?);
         }
+        let sequence = reader.u64()?;
+        let image = reader.option(&mut |reader| reader.str())?;
         reader.finish()?;
         Ok(Self {
             counter,
@@ -543,6 +703,8 @@ impl Kept {
             writer,
             pair,
             gone,
+            sequence,
+            image,
         })
     }
 
@@ -589,4 +751,44 @@ fn key(out: &mut Bytes, run: &Run, off: i64, len: u64) -> Result<(), StorageErro
         &mut Names::stored(),
     )
     .map_err(crate::fields::engine)
+}
+
+impl Landing {
+    /// Its bytes: `u64(sequence) uv(placed) key* uv(removed) (key lp(chars))*`.
+    pub fn encode(&self) -> Result<Vec<u8>, StorageError> {
+        let mut out = Bytes::new();
+        out.u64(self.sequence);
+        out.count(self.placed.len());
+        for span in &self.placed {
+            key(&mut out, &span.run, span.off, span.len as u64)?;
+        }
+        out.count(self.removed.len());
+        for (span, text) in &self.removed {
+            key(&mut out, &span.run, span.off, span.len as u64)?;
+            out.str(text);
+        }
+        Ok(out.finish())
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self, Refusal> {
+        let mut reader = Reader::new(bytes);
+        let sequence = reader.u64()?;
+        let n = reader.count()?;
+        let mut placed = Vec::with_capacity(n.min(reader.rest().len()));
+        for _ in 0..n {
+            placed.push(read_key(&mut reader)?);
+        }
+        let n = reader.count()?;
+        let mut removed = Vec::with_capacity(n.min(reader.rest().len()));
+        for _ in 0..n {
+            let span = read_key(&mut reader)?;
+            removed.push((span, reader.str()?));
+        }
+        reader.finish()?;
+        Ok(Self {
+            sequence,
+            placed,
+            removed,
+        })
+    }
 }

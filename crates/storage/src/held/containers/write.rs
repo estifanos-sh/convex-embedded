@@ -661,6 +661,7 @@ impl Containers {
             landing.keep(at, content, was, docs, &touched);
         }
         self.retained.insert(self.sequence, landing);
+        self.unsaved_landings.insert(self.sequence);
         self.collect();
         Ok(())
     }

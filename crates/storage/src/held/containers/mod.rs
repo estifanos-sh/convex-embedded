@@ -434,6 +434,80 @@ impl Undo {
 }
 
 impl Landed {
+    /// Its bytes in its store, what the landing touched and no more: `uv(replaced) (u32(at)
+    /// docs)* lp(edits) uv(folded) lp(record)*`, a keyed container's replaced docs as
+    /// [`write_docs`] lays them, the ops taking each sequence container back as an own record's
+    /// edits, and each record it folded as [`Draft::encode`] keeps it.
+    fn encode(&self, addresses: &[Vec<String>]) -> Result<Vec<u8>, StorageError> {
+        let mut out = Bytes::new();
+        out.count(self.replaced.len());
+        for (at, docs) in &self.replaced {
+            out.u32(ordinal(*at)?);
+            write_docs(&mut out, docs)?;
+        }
+        let edits = self
+            .undo
+            .iter()
+            .map(|each| {
+                Ok(Edited {
+                    address: addresses
+                        .get(each.at)
+                        .ok_or_else(|| lost("container"))?
+                        .clone(),
+                    ops: each.ops()?.to_vec(),
+                })
+            })
+            .collect::<Result<Vec<_>, StorageError>>()?;
+        out.bytes(&session::written(&edits, UNINDEXED, None)?);
+        out.count(self.folded.len());
+        for record in &self.folded {
+            out.bytes(&record.encode()?);
+        }
+        Ok(out.finish())
+    }
+
+    fn decode(
+        bytes: &[u8],
+        addresses: &[Vec<String>],
+        contents: &[Content],
+    ) -> Result<Self, StorageError> {
+        let unread = |refusal: Refusal| crate::held::flush::unread("a held landing", &refusal);
+        let mut reader = Reader::new(bytes);
+        let mut landing = Self::default();
+        for _ in 0..reader.count().map_err(unread)? {
+            let at =
+                usize::try_from(reader.u32().map_err(unread)?).map_err(|_| lost("container"))?;
+            landing.replaced.push((at, read_docs(&mut reader)?));
+        }
+        let edits = session::read(
+            reader.slice().map_err(unread)?,
+            None,
+            &mut codec::Names::named(0, None),
+        )
+        .map_err(unread)?;
+        for edited in edits {
+            let at = addresses
+                .iter()
+                .position(|address| *address == edited.address)
+                .ok_or_else(|| lost("container"))?;
+            landing.undo.push(Undo {
+                at,
+                content: *contents.get(at).ok_or_else(|| lost("container"))?,
+                was: Docs::default(),
+                now: Docs::default(),
+                touched: Vec::new(),
+                ops: std::cell::OnceCell::from(edited.ops),
+            });
+        }
+        for _ in 0..reader.count().map_err(unread)? {
+            landing.folded.push(Rc::new(
+                Draft::decode(reader.slice().map_err(unread)?).map_err(unread)?,
+            ));
+        }
+        reader.finish().map_err(unread)?;
+        Ok(landing)
+    }
+
     /// What takes container `at` back over this landing: `was`, the docs it replaced, for a keyed
     /// one, else the ops that take `now` back to them over the chunks it wrote, `touched`.
     fn keep(&mut self, at: usize, content: Content, was: Docs, now: &Docs, touched: &[Inc]) {
@@ -846,6 +920,11 @@ pub struct Containers {
     unsaved_directories: BTreeSet<usize>,
     unsaved_records: Vec<Dot>,
     unsaved_maps: Vec<(usize, Map)>,
+    /// The retained landings put or changed since the last flush, and those its store holds:
+    /// a landing past the first own record pending is written beside the held rows
+    /// (docs/spec/mutations/revisions.yaml, Shown).
+    unsaved_landings: BTreeSet<u64>,
+    stored_landings: BTreeSet<u64>,
     /// Whether the field's raw value changed.
     unsaved_raw: bool,
     /// The pages the store holds of each list chunk and index chunk.
@@ -986,6 +1065,8 @@ impl Containers {
             unsaved_directories: (0..head_len).collect(),
             unsaved_records: Vec::new(),
             unsaved_maps: Vec::new(),
+            unsaved_landings: BTreeSet::new(),
+            stored_landings: BTreeSet::new(),
             unsaved_raw: false,
             paged: Paged::default(),
         })
@@ -1416,7 +1497,7 @@ impl Draft {
     }
 
     /// Its bytes in its store: `zig(counter) lp(mutation id) u64(time bits) bool(removed) opt(u32 author)
-    /// [opt(writer) bool(hidden) u64(push) where placed] u64(stamp) u64(frame) raw(chain 8) edits opt(opt(writer) pair)`, its edits as its author's frame spells
+    /// [opt(writer) bool(hidden) u64(push) where placed] u64(stamp) u64(frame) u64(sequence) raw(chain 8) edits opt(opt(writer) pair)`, its edits as its author's frame spells
     /// them ([`session::written`]), the last present once minted, a `pair` being `opt(u64 u64)`
     /// for its control's version, then for its row's, then `opt(raw 16)` for its seed's digest.
     pub fn encode(&self) -> Result<Vec<u8>, StorageError> {
@@ -1433,6 +1514,7 @@ impl Draft {
         }
         out.u64(self.stamp);
         out.u64(self.frame);
+        out.u64(self.sequence);
         out.raw(&self.chain);
         out.raw(&session::written(
             &self.edits,
@@ -1476,13 +1558,14 @@ impl Draft {
         };
         let stamp = reader.u64()?;
         let frame = reader.u64()?;
+        let sequence = reader.u64()?;
         let chain = reader.array::<CHAIN>()?;
         let mut edits = session::read_from(&mut reader, None, &mut codec::Names::named(0, None))?;
         for edited in &mut edits {
             session::unspell(&mut edited.ops, author)
                 .map_err(|_| reader.refusal_at(0, "a held record's writers"))?;
         }
-        let mut record = Self::new(counter, mutation, 0, 0, edits);
+        let mut record = Self::new(counter, mutation, 0, sequence, edits);
         record.removed = removed;
         record.author = author;
         record.stamp = stamp;
@@ -1513,6 +1596,57 @@ impl Draft {
         reader.finish()?;
         Ok(record)
     }
+}
+
+/// A keyed container's docs a landing replaced: `lp(shape) lp(directory) uv(chunks) (u32 lp)*
+/// uv(ids) (u32 lp)* uv(slots) (u32 lp)*`.
+fn write_docs(out: &mut Bytes, docs: &Docs) -> Result<(), StorageError> {
+    out.bytes(&crate::held::flush::shape(&docs.router, &docs.index)?);
+    out.bytes(&crate::held::flush::laid(&docs.directory));
+    out.count(docs.chunks.len());
+    for (inc, chunk) in &docs.chunks {
+        out.u32(*inc);
+        out.bytes(&chunk.encode().map_err(crate::fields::engine)?);
+    }
+    out.count(docs.ids.len());
+    for (number, ids) in &docs.ids {
+        out.u32(*number);
+        out.bytes(&ids.encode().map_err(crate::fields::engine)?);
+    }
+    out.count(docs.slots.len());
+    for (number, slots) in &docs.slots {
+        out.u32(*number);
+        out.bytes(&slots.encode());
+    }
+    Ok(())
+}
+
+fn read_docs(reader: &mut Reader<'_>) -> Result<Docs, StorageError> {
+    let unread = |refusal: Refusal| crate::held::flush::unread("a held landing", &refusal);
+    let (router, index) = crate::held::flush::unshape(reader.slice().map_err(unread)?)?;
+    let directory = crate::held::flush::unlaid(reader.slice().map_err(unread)?)?;
+    let mut docs = Docs {
+        router,
+        index,
+        directory,
+        ..Docs::default()
+    };
+    for _ in 0..reader.count().map_err(unread)? {
+        let inc = reader.u32().map_err(unread)?;
+        let chunk = Chunk::decode(reader.slice().map_err(unread)?, inc).map_err(unread)?;
+        docs.chunks.insert(inc, chunk);
+    }
+    for _ in 0..reader.count().map_err(unread)? {
+        let number = reader.u32().map_err(unread)?;
+        let ids = Ids::decode(reader.slice().map_err(unread)?, number).map_err(unread)?;
+        docs.ids.insert(number, ids);
+    }
+    for _ in 0..reader.count().map_err(unread)? {
+        let number = reader.u32().map_err(unread)?;
+        let slots = Slots::decode(reader.slice().map_err(unread)?, number).map_err(unread)?;
+        docs.slots.insert(number, slots);
+    }
+    Ok(docs)
 }
 
 /// `docs` over `into`: each doc it holds replaces `into`'s, and its router, index and directory

@@ -35,16 +35,21 @@ Shown:
     kept for it of each row it names, and every other row as the device holds it. A rotation first
     keeps the value each record such a version reaches renders, moved with its row
     (sync/reclaim.yaml, Rotate). Building a record's archive replays the field's log once, so its
-    cost is the field's log, not the changed row. A held text keeps, while a record is pending,
-    the first cell each landing since could place and the cells it took out, a copy's rows under
-    the same writer among them, and a record leaving its view, or a foreign start's realign taking
-    the seed's cells out, first keeps the image of each record after it, one walk down them. A
-    held field of containers keeps, while an own record is pending, every landing since the first
-    was written, a copy's rows under the same writer and each record that left its view among
-    them, and a record's archive is the base at its sequence: the head taken back over the
-    landings since, and over it the own records through it, pending or left since, and the placed
-    records its view held (fields/base.yaml, Device). Either way a record's archive is the view
-    without what landed since and without the records after it, never the head it is refused at.
+    cost is the field's log, not the changed row. A held field keeps each landing since the first
+    own record pending, a copy's rows under the same writer among them, and writes it beside the
+    held rows in the store write that holds it, what the landing touched and no more: a text's
+    runs it placed and the runs it took out with their chars, by key, which an open places back as
+    gaps; a container field's docs a keyed container's landing replaced, the ops taking each
+    sequence container back over it, and the own records it folded or that left its view, its
+    departures. A record's image is rendered at its refusal from the head taken back over the
+    landings since it, so a reopen before the refusal archives the same image, and no landing
+    writes a render of the field. A record leaving a text's view, or a foreign start's realign
+    taking the seed's cells out, first keeps the image of each record after it, written with its
+    row. A container field's image is the base at the record's sequence, the head taken back over
+    the landings since, and over it the own records through it, pending or left since, and the
+    placed records its view held (fields/base.yaml, Device). Either way a record's archive is the
+    view without what landed since and without the records after it, never the head it is refused
+    at.
   from:
     [
       AfterImage,

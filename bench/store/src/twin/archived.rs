@@ -13,14 +13,19 @@
 //! - A copy's rows: a copy of the store under the same writer pushed `T` first, as a restored
 //!   store's twin does (docs/spec/sync/reclaim.yaml, Rotate), and its row lands before the
 //!   refusal; and again with the store closed and opened between the writes and the landing.
+//! - Across a reopen: the landing since, or the earlier refusal, written to the store, which is
+//!   closed and opened before the (later) refusal, so its archive is what the store kept.
+//!
+//! Each case counts the bytes the flush after the landing wrote: the head's documents it rewrote,
+//! the landing kept for the pending records' archives, and the records' rows.
 
 use remote::held::{Answer, Code, Settled, Verdict};
-use storage::held::{Field, Mutation};
+use storage::held::{Doc, Field, Mutation};
 use value::{Object, Value};
 
 use super::deployment::{Deployment, Ran, held};
 use super::pairs::landed;
-use super::{Device, NAME, Out};
+use super::{Device, NAME, Out, at};
 
 /// A field's kind, its row's value, and each write the cases draw over a view: the device's first
 /// and second, the other writer's landing and the copy's.
@@ -230,23 +235,42 @@ fn refused(device: &mut Device, counters: &[i64], ts: u64) -> Out<Vec<(i64, Valu
         .collect())
 }
 
-/// What the device's field keeps for its pending records' images: a text's landings, the cells
-/// they took out and images kept; a container field's landings.
+/// What the device's field keeps for its pending records' images: the landings kept; a text's
+/// images of records a record before them left too.
 fn kept(device: &mut Device) -> Out<String> {
     Ok(match device.field()? {
         Field::Text(chars) => format!(
-            "{} landings, {} cells taken out, {} images",
+            "{} landings, {} images",
             chars.arrived.len(),
-            chars
-                .arrived
-                .values()
-                .flat_map(|arrived| arrived.hid.iter())
-                .map(|(_, len)| *len)
-                .sum::<u32>(),
-            chars.images.len(),
+            chars.images.len()
         ),
         Field::Kinds(containers) => format!("{} landings", containers.trailing()),
     })
+}
+
+/// The field's flush written as the store's commit writes it: the bytes of the head's documents,
+/// of the kept landings and of the records' rows it wrote.
+fn persisted(device: &mut Device) -> Out<(usize, usize, usize)> {
+    let flush = device.field()?.flush().map_err(held)?;
+    let bytes = |landing: bool| -> usize {
+        flush
+            .docs
+            .iter()
+            .filter(|(_, doc, ..)| (*doc == Doc::Landing) == landing)
+            .filter_map(|(.., bytes)| bytes.as_ref())
+            .map(Vec::len)
+            .sum()
+    };
+    let (docs, landings) = (bytes(false), bytes(true));
+    let rows = flush
+        .records
+        .iter()
+        .filter_map(|(_, bytes)| bytes.as_ref())
+        .map(Vec::len)
+        .sum();
+    let store = device.store.as_ref().ok_or("no store")?;
+    store.held().write(at(), &flush).map_err(held)?;
+    Ok((docs, landings, rows))
 }
 
 /// The copy's write drawn by `next` pushed and applied.
@@ -274,6 +298,14 @@ fn pushed(copy: &mut Device, deployment: &mut Deployment, next: fn(&Value) -> Va
     Ok(())
 }
 
+/// The device's store closed and opened again.
+fn reopen(device: &mut Device, kind: &sequence::Kind) -> Out<()> {
+    match device.reopen(kind, true)? {
+        Some(lost) => Err(lost),
+        None => Ok(()),
+    }
+}
+
 /// One case: whether every archive is the after-image its write showed.
 fn case(shape: &Shape, name: &str, dir: &std::path::Path) -> Out<bool> {
     let kind = &shape.kind;
@@ -288,20 +320,26 @@ fn case(shape: &Shape, name: &str, dir: &std::path::Path) -> Out<bool> {
     }
     let first = written(&mut device, shape.first)?;
     let second = written(&mut device, shape.second)?;
-    if name == "a landing since" {
+    let reopened = name.ends_with("across a reopen");
+    if name.starts_with("a landing") {
         deployment.outside(&mut |view| (shape.landing)(view))?;
     }
-    if name.ends_with("across a reopen")
-        && let Some(lost) = device.reopen(kind, true)?
-    {
-        return Err(lost);
+    if name.starts_with("a copy's rows") && reopened {
+        reopen(&mut device, kind)?;
     }
     let (landing, _) = landed(&mut device, &deployment)?;
+    let (docs, landings, rows) = persisted(&mut device)?;
     let view = plain(&device.read()?);
     let held = kept(&mut device)?;
+    if name.starts_with("a landing") && reopened {
+        reopen(&mut device, kind)?;
+    }
     let ts = u64::from(deployment.version) + 1;
-    let archives = if name == "an earlier refusal" {
+    let archives = if name.starts_with("an earlier refusal") {
         let mut archives = refused(&mut device, &[first.0], ts)?;
+        if reopened {
+            reopen(&mut device, kind)?;
+        }
         archives.extend(refused(&mut device, &[second.0], ts + 1)?);
         archives
     } else {
@@ -324,7 +362,8 @@ fn case(shape: &Shape, name: &str, dir: &std::path::Path) -> Out<bool> {
             .join(", ")
     };
     println!(
-        "archived: {} {name}: showed {}, landed {}{} (kept {held}; after {left}), archived {}: {}",
+        "archived: {} {name}: showed {}, landed {}{} (kept {held}; after {left}; the landing's flush \
+         wrote {docs} B of documents, {landings} B of kept landings, {rows} B of rows), archived {}: {}",
         shape.name,
         each(&expected),
         shown(&view),
@@ -355,6 +394,8 @@ pub(super) fn archived() -> bool {
             "an earlier refusal",
             "a copy's rows",
             "a copy's rows across a reopen",
+            "a landing across a reopen",
+            "an earlier refusal across a reopen",
         ] {
             std::fs::remove_dir_all(&dir).ok();
             exact &= case(&shape, name, &dir).unwrap_or_else(|error| {

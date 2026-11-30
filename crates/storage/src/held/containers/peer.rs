@@ -63,8 +63,9 @@ impl Containers {
             self.sequence += 1;
             self.retained.insert(self.sequence, Landed::default());
         }
-        if let Some((_, landing)) = self.retained.iter_mut().next_back() {
+        if let Some((sequence, landing)) = self.retained.iter_mut().next_back() {
             landing.folded.push(record);
+            self.unsaved_landings.insert(*sequence);
         }
         self.collect();
         true
