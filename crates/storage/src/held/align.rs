@@ -189,12 +189,34 @@ impl Chars {
     /// texts keeps takes the log's key ([`Snakes`]), so the records keyed on it name the log's
     /// char, and each it does not leaves the view. A record's delete of one is a delete of
     /// nothing; an unsent insert after one follows the nearest cell before it that stands, as its
-    /// record saw it. The answer then lands as on a seed of its own value.
+    /// record saw it. A record minted on the seed and unsent goes back to its anchors (C6), one
+    /// on the wire keeps its row for the push to judge, the chars of both local again, and a
+    /// gap's key leaves as a char the alignment does not keep: no key of the seed stays, and the
+    /// view takes `router`, so every key it holds is of an incarnation its router ranks. The
+    /// answer then lands as on a seed of its own value.
     pub fn realign(&mut self, router: &Router, chunks: &[Chunk]) -> Result<(), StorageError> {
+        let minted: Vec<(i64, Phase)> = self
+            .records
+            .values()
+            .filter(|record| record.phase != Phase::Local)
+            .map(|record| (record.counter, record.phase))
+            .collect();
+        for (counter, phase) in minted {
+            if phase == Phase::Sent {
+                self.unkey(counter)?;
+            } else {
+                self.release(counter)?;
+            }
+        }
         let mut cells: Vec<Handle> = Vec::new();
         let mut ours: Vec<u32> = Vec::new();
+        let mut gaps: Vec<Handle> = Vec::new();
         for piece in self.view.pieces() {
-            if piece.state != State::Head || !piece.keyed() {
+            if !piece.keyed() {
+                continue;
+            }
+            if piece.state != State::Head {
+                gaps.extend(piece.first..piece.first + piece.len);
                 continue;
             }
             for (k, c) in (0..piece.len).zip(piece.text.chars()) {
@@ -229,6 +251,7 @@ impl Chars {
             .zip(&landed)
             .filter(|(_, at)| at.is_none())
             .map(|(cell, _)| *cell)
+            .chain(gaps.iter().copied())
             .collect();
         let mut run: Option<(Handle, usize, &Run, i64)> = None;
         for (cell, at) in cells.iter().zip(&landed) {
@@ -254,6 +277,7 @@ impl Chars {
         if let Some((first, len, held, from)) = run {
             self.view.rekey(first, len, held, from)?;
         }
+        self.view.router = router.clone();
         self.unsaved.routed();
         self.unsaved.changed(1);
         for chunk in &ordered {
@@ -262,7 +286,35 @@ impl Chars {
         if gone.is_empty() {
             return Ok(());
         }
+        cells.extend(gaps);
         self.unhold(&cells, &gone)
+    }
+
+    /// The chars of the record `counter`, on the wire keyed on the seed, local again where they
+    /// stand: its row goes as it was sent, for the push to judge, and names no key the view holds.
+    fn unkey(&mut self, counter: i64) -> Result<(), StorageError> {
+        let inserts: Vec<(Handle, u32, u32)> = self
+            .records
+            .get(&counter)
+            .ok_or_else(|| lost("record"))?
+            .inserts
+            .iter()
+            .map(|insert| (insert.handle, insert.index, insert.len))
+            .collect();
+        self.unsaved.record(counter);
+        for (handle, index, len) in inserts {
+            self.view.change(
+                handle,
+                usize::try_from(len).map_err(|_| lost("length"))?,
+                &mut |piece| {
+                    piece.cell = Cell::Local {
+                        record: counter,
+                        index: index + (piece.first - handle),
+                    };
+                },
+            )?;
+        }
+        Ok(())
     }
 
     /// The seed's cells `gone` leave the view: each record's deletes of them go, and an unsent

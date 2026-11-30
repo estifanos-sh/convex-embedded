@@ -1,6 +1,7 @@
 //! `bench-store twin [count] [from] [all]`, `twin seed <n> [size]`, `twin replay '<json>'`: the
 //! whole-system oracle's device side (`twin pairs` and `twin rekey`: the hand-built re-keys of
-//! `twin/pairs.rs`). A history (`twin/history.rs`, the TypeScript oracle's draw
+//! `twin/pairs.rs`; `twin drain [keystrokes] [prefill] [seed]`: the product check `drain-text`
+//! hand built in `twin/drain.rs`). A history (`twin/history.rs`, the TypeScript oracle's draw
 //! and replay JSON, `packages/embedded/bench/oracle`) runs against the device's real held state:
 //! each device a held field of `crates/storage` (`storage::held::Field`: seeded from the row,
 //! written whole, keyed, landed, re-keyed) stored in its own store under
@@ -28,6 +29,7 @@
 //! write's handler drawn plain, then steps by halves.
 
 mod deployment;
+mod drain;
 mod history;
 mod model;
 mod pairs;
@@ -716,7 +718,7 @@ impl<'a> System<'a> {
         let page = self.deployment.page();
         let version = self.deployment.version;
         let device = self.devices.get_mut(d).ok_or("no device")?;
-        let chunks = self.deployment.chunks(device.writer, device.index)?;
+        let chunks = self.deployment.chunks(device.writer, device.index, None)?;
         let rows = if page.row.is_none() {
             vec![(NAME.to_owned(), page.digest, self.deployment.value.clone())]
         } else {
@@ -881,7 +883,7 @@ impl<'a> System<'a> {
             &verdicts,
             (&more, version),
         )?;
-        let chunks = self.deployment.chunks(device.writer, device.index)?;
+        let chunks = self.deployment.chunks(device.writer, device.index, None)?;
         let foreign = device.foreign(self.deployment.first())?;
         let was = device.rekeyed();
         let (usage, settled) = bench_trace::HEAP.measure(|| {
@@ -1195,6 +1197,15 @@ fn report(history: &History, model: &mut Model, began: Instant) -> Option<()> {
 )]
 pub fn run(args: &[String]) -> ExitCode {
     let began = Instant::now();
+    if args.first().map(String::as_str) == Some("drain") {
+        let number = |at: usize, or: usize| args.get(at).and_then(|n| n.parse().ok()).unwrap_or(or);
+        let seed = u32::try_from(number(3, 7)).unwrap_or(7);
+        return if drain::drains(number(1, 200), number(2, 200), seed) {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
+    }
     let mut model = match Model::open() {
         Ok(model) => model,
         Err(error) => {

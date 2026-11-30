@@ -124,7 +124,7 @@ fn written(device: &mut Device, next: &Value) -> Out<i64> {
 /// records named.
 fn landed(device: &mut Device, deployment: &Deployment) -> Out<(Vec<String>, heap::Usage)> {
     let page = deployment.page();
-    let chunks = deployment.chunks(device.writer, device.index)?;
+    let chunks = deployment.chunks(device.writer, device.index, None)?;
     let transition = Transition {
         ts: u64::from(deployment.version),
         pages: vec![(NAME.to_owned(), page)],

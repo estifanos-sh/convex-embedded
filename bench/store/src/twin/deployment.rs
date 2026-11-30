@@ -261,8 +261,10 @@ impl Deployment {
         }
     }
 
-    /// The chunk answer the field's read gives the writer at `index`, as `writer`.
-    pub(super) fn chunks(&self, writer: Writer, index: u32) -> Out<Chunks> {
+    /// The chunk answer the field's read gives the writer at `index`, as `writer`: with `since`,
+    /// the control version the device last landed, only the chunks a later fold wrote and none at
+    /// all at the current version, as the component's `Answers.chunks` does.
+    pub(super) fn chunks(&self, writer: Writer, index: u32, since: Option<u32>) -> Out<Chunks> {
         if !self.started {
             return Ok(Chunks::Unstarted { page: self.page() });
         }
@@ -281,6 +283,15 @@ impl Deployment {
                 shelves: Some(shelves.finish()),
             });
             for chunk in docs.chunks.values() {
+                let written = docs
+                    .router
+                    .rank(chunk.inc)
+                    .ok()
+                    .and_then(|rank| docs.router.entries().get(rank))
+                    .map_or(u32::MAX, |entry| entry.version);
+                if since.is_some_and(|since| written <= since) {
+                    continue;
+                }
                 encoded.push((chunk.inc, chunk.encode().map_err(|e| e.to_string())?));
             }
             for ids in docs.ids.values() {
@@ -303,7 +314,11 @@ impl Deployment {
             status: None,
             containers,
             docs: encoded,
-            maps: self.maps.clone(),
+            maps: if since == Some(self.version) {
+                Vec::new()
+            } else {
+                self.maps.clone()
+            },
             raw: None,
         })
     }
