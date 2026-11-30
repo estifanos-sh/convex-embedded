@@ -315,10 +315,7 @@ export class Replays {
         head.read === undefined ? await this.#stored(ctx, run.capture, head) : head.read,
       );
     const handed = this.handed(authored, replay.heads, pushed.fields);
-    if (handed !== authored)
-      validateJson(handed, this.mutation.args, "args", {
-        holds: (table, id) => ctx.db.normalizeId(table, id) !== null,
-      });
+    if (handed !== authored) validateJson(handed, this.mutation.args, "args", run.capture);
     await Tagged.run(pushed.randomSeed, async () => {
       const began = marks?.now() ?? 0;
       await run.handle(this.mutation.handler, handed);

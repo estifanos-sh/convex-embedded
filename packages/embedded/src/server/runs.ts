@@ -20,6 +20,7 @@ import type { Tailed } from "../component/sequenced/tail";
 import { Chain } from "./chain";
 import { Marks } from "./marks";
 import { Lineage } from "../component/sequenced/lineage";
+import { Lineages } from "./lineage";
 import { type Pending, type Ran, type Replayed, type RunRequest } from "./batch";
 import { Mutation } from "./mutation";
 import { type Logging, type Logs, Replays } from "./replays";
@@ -176,9 +177,10 @@ export class Runs {
       const from = chain.bases(record, own);
       try {
         const validating = marks.now();
-        validateJson(record.args, target.args, "args", {
-          holds: (table, id) => this.ctx.db.normalizeId(table, id) !== null,
-        });
+        const ids = new Lineages(this.ctx, target.installation);
+        ids.hand([], numbers);
+        validateJson(record.args, target.args, "args", ids);
+        numbers = ids.numbers;
         marks.add("validate", validating);
         const replaying = marks.now();
         const replayed = await target.replay(

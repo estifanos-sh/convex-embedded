@@ -51,6 +51,8 @@
  *   the cursor of a text and of a list, as `walker/backlog.ts` does (3d, the list drain);
  * - `written` counts what a shared run of `r` and `10r` records patching one row touches a
  *   record, as `walker/written.ts` does (S3);
+ * - `attached` runs `r` and `10r` records naming a hosted `_storage` id in one shared run, each
+ *   applying, and counts the system `normalizeId` calls a record, as `walker/attached.ts` does (F1);
  * - `split` opens a page whose rows exceed one transaction's reads or one return and reads its
  *   pending pieces, counting each run's and read's return, as `walker/split.ts` does;
  * - `posts` counts the messages one mutation crosses between a page and its worker with `n` and
@@ -86,6 +88,7 @@ import { FindCost } from "./walker/finds";
 import { CollectCost } from "./walker/collected";
 import { BacklogCost } from "./walker/backlog";
 import { WrittenCost } from "./walker/written";
+import { AttachedCost } from "./walker/attached";
 import { WalkCost } from "./walker/walkcost";
 import { WalkParity } from "./walker/walkparity";
 import { HostedCost } from "./walker/hosted";
@@ -218,6 +221,10 @@ if (command === "scale") {
   if (!flat) process.exitCode = 1;
 } else if (command === "written") {
   const { lines, flat } = await WrittenCost.lines();
+  for (const line of lines) process.stdout.write(`${line}\n`);
+  if (!flat) process.exitCode = 1;
+} else if (command === "attached") {
+  const { lines, flat } = await AttachedCost.lines();
   for (const line of lines) process.stdout.write(`${line}\n`);
   if (!flat) process.exitCode = 1;
 } else if (command === "split") {
