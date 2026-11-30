@@ -1383,6 +1383,8 @@ pub struct Deployment {
     pub silent: bool,
     /// The refusals the driver reported, begun or ended.
     pub refusals: usize,
+    /// The `rejected` revisions the driver's ticks reported kept.
+    pub revisions: usize,
     /// A page whose next open its read refuses (docs/spec/sync/pages.yaml, Withheld).
     pub withhold: Option<String>,
     /// The entry (by `n`) whose pages name a table the device's schema does not hold.
@@ -1505,6 +1507,7 @@ impl Deployment {
             logged: Vec::new(),
             silent: false,
             refusals: 0,
+            revisions: 0,
             withhold: None,
             foreign: None,
             tampered: None,
@@ -1843,6 +1846,7 @@ impl Deployment {
                 Effect::Send { frame, .. } => frames.push(frame),
                 Effect::Tick(tick) if tick.pending.is_some() => {
                     self.refusals += Self::refusals(&tick);
+                    self.revisions += Self::revisions(&tick);
                     self.results += Self::results(&tick);
                     self.applied += tick.rows_applied;
                     self.pending = tick.pending;
@@ -1854,6 +1858,7 @@ impl Deployment {
                 Effect::Ended(_) => self.ended += 1,
                 Effect::Tick(tick) => {
                     self.refusals += Self::refusals(&tick);
+                    self.revisions += Self::revisions(&tick);
                     self.results += Self::results(&tick);
                     self.applied += tick.rows_applied;
                 }
@@ -1964,6 +1969,13 @@ impl Deployment {
         let updates = rerun_moved(std::mem::take(&mut self.standing))?;
         self.transition(self.version.0, &updates);
         self.drain()
+    }
+
+    fn revisions(tick: &remote::RemoteTick) -> usize {
+        tick.events
+            .iter()
+            .filter(|event| matches!(event, remote::TickEvent::Revision(_)))
+            .count()
     }
 
     fn refusals(tick: &remote::RemoteTick) -> usize {

@@ -435,6 +435,9 @@ struct Holding {
     /// docs/spec/sync/reclaim.yaml, Wait: the last chunk answer, read at its `ts`, held back
     /// while it may hold a copy's rows at a record of the field still unanswered.
     deferred: Option<(Chunks, u64)>,
+    /// docs/spec/fields/log.yaml, Flipped: each own record a marker refused before its push's
+    /// answer landed, by counter, with the code and the marker, which its answer refuses.
+    flips: BTreeMap<i64, (Code, u64)>,
 }
 
 /// docs/spec/sync/reclaim.yaml, Wait: how a chunk answer of the current writer lands, by its
@@ -708,6 +711,7 @@ impl Held {
                 ask: false,
                 row: None,
                 deferred: None,
+                flips: BTreeMap::new(),
             },
         );
     }
@@ -1181,21 +1185,11 @@ impl Held {
         let mut settled = Vec::new();
         match answer {
             Answer::Closed => {
-                for (_, name, counter) in &flight {
-                    field(fields, name)?.keep(*counter);
-                }
-                if flight.len() == 1 {
-                    if let Some((seq, name, counter)) = flight.first() {
-                        self.order.remove(seq);
-                        settled.extend(refused(fields, name, *counter, Code::Rejected)?);
-                    }
+                let lone = flight.len() == 1;
+                settled = self.closed(fields, &flight)?;
+                if lone {
                     return Ok(settled);
                 }
-                let first = flight.len() / 2;
-                let second = flight.len() - first;
-                self.counts.halved += 1;
-                self.parts.push_front(second);
-                self.parts.push_front(first);
             }
             Answer::Unread => {
                 for (_, name, counter) in &flight {
@@ -1230,10 +1224,14 @@ impl Held {
                             field(fields, name)?.keep(*counter);
                         }
                         verdict @ (Verdict::Applied | Verdict::Replaced) => {
+                            self.order.remove(seq);
+                            if let Some(code) = self.flip(name, *counter) {
+                                settled.extend(refused(fields, name, *counter, code)?);
+                                continue;
+                            }
                             if verdict == Verdict::Replaced {
                                 settled.extend(replaced(fields, name, *counter)?);
                             }
-                            self.order.remove(seq);
                             let holding = self.holding(name)?;
                             let landed = holding.landed.is_some_and(|(asked, landed, status)| {
                                 asked == writer && ts <= landed && folds(status.as_ref(), *counter)
@@ -1248,11 +1246,13 @@ impl Held {
                         }
                         Verdict::Retracted => {
                             self.order.remove(seq);
+                            self.flip(name, *counter);
                             field(fields, name)?.refuse(*counter)?;
                             mark(&mut self.dirty, name);
                         }
                         Verdict::Refused(code) => {
                             self.order.remove(seq);
+                            self.flip(name, *counter);
                             settled.extend(refused(fields, name, *counter, code)?);
                             if code == Code::Rejected {
                                 self.holding(name)?.ask = true;
@@ -1426,6 +1426,78 @@ impl Held {
             .collect()
     }
 
+    /// The markers of this writer's records refuse each record they name, pending or, before its
+    /// push's answer landed, once that answer does (docs/spec/fields/log.yaml, Flipped).
+    fn marked(&mut self, fields: &mut Fields, markers: &[Marker], ts: u64) -> Out<Vec<Settled>> {
+        let mut settled = Vec::new();
+        for marker in markers {
+            if marker.writer != self.writer && !self.retired.contains(&marker.writer) {
+                continue;
+            }
+            mark(&mut self.dirty, &marker.field);
+            let Some(holding) = self.fields.get_mut(&marker.field) else {
+                continue;
+            };
+            for (counter, code) in &marker.flipped {
+                let dot = Dot::own(*counter);
+                let judged = holding
+                    .pending
+                    .get(&dot)
+                    .is_some_and(|pending| pending.writer == marker.writer && pending.judged(ts));
+                if judged {
+                    holding.pending.remove(&dot);
+                    settled.extend(refused(fields, &marker.field, *counter, *code)?);
+                } else if marker.writer == self.writer
+                    && !holding.pending.contains_key(&dot)
+                    && field(fields, &marker.field)?.record(*counter).is_some()
+                {
+                    holding.flips.insert(*counter, (*code, marker.id));
+                }
+            }
+            if !self.flipping(marker.id) {
+                self.revised.insert(marker.id);
+            }
+        }
+        Ok(settled)
+    }
+
+    /// A call closed on the wire: a lone record is refused, a wider call halved and sent again.
+    fn closed(&mut self, fields: &mut Fields, flight: &[(u64, String, i64)]) -> Out<Vec<Settled>> {
+        for (_, name, counter) in flight {
+            field(fields, name)?.keep(*counter);
+        }
+        let mut settled = Vec::new();
+        if let [(seq, name, counter)] = flight {
+            self.order.remove(seq);
+            self.flip(name, *counter);
+            settled.extend(refused(fields, name, *counter, Code::Rejected)?);
+            return Ok(settled);
+        }
+        let first = flight.len() / 2;
+        self.counts.halved += 1;
+        self.parts.push_front(flight.len() - first);
+        self.parts.push_front(first);
+        Ok(settled)
+    }
+
+    /// docs/spec/fields/log.yaml, Flipped: the refusal a marker held for `name`'s record
+    /// `counter` until its answer, now answered; the marker is revised once no record it names
+    /// waits on an answer.
+    fn flip(&mut self, name: &str, counter: i64) -> Option<Code> {
+        let (code, id) = self.fields.get_mut(name)?.flips.remove(&counter)?;
+        if !self.flipping(id) {
+            self.revised.insert(id);
+        }
+        Some(code)
+    }
+
+    /// Whether a record the marker `id` refused still waits on its push's answer.
+    fn flipping(&self, id: u64) -> bool {
+        self.fields
+            .values()
+            .any(|holding| holding.flips.values().any(|(_, marker)| *marker == id))
+    }
+
     fn holding(&mut self, name: &str) -> Out<&mut Holding> {
         mark(&mut self.dirty, name);
         self.fields.get_mut(name).ok_or_else(|| broken("field"))
@@ -1440,32 +1512,7 @@ impl Held {
         let at = self.seen;
         let ts = transition.ts;
         let touched = Self::touched(&transition);
-        let mine: Vec<Writer> = std::iter::once(self.writer)
-            .chain(self.retired.iter().copied())
-            .collect();
-        let mut settled = Vec::new();
-        for marker in &transition.markers {
-            if !mine.contains(&marker.writer) {
-                continue;
-            }
-            mark(&mut self.dirty, &marker.field);
-            let Some(holding) = self.fields.get_mut(&marker.field) else {
-                continue;
-            };
-            for (counter, code) in &marker.flipped {
-                let dot = Dot::own(*counter);
-                let judged = holding
-                    .pending
-                    .get(&dot)
-                    .is_some_and(|pending| pending.writer == marker.writer && pending.judged(ts));
-                if !judged {
-                    continue;
-                }
-                holding.pending.remove(&dot);
-                settled.extend(refused(fields, &marker.field, *counter, *code)?);
-            }
-            self.revised.insert(marker.id);
-        }
+        let mut settled = self.marked(fields, &transition.markers, ts)?;
         for (writer, name, status, admission) in &transition.status {
             mark(&mut self.dirty, name);
             let Some(holding) = self.fields.get_mut(name) else {

@@ -19,14 +19,15 @@ use super::driver::{Deployment, base64, report, timestamp, watching};
 
 pub(super) const FIRST: u64 = 1_762_000_000_000_000_000 / 1024 * 1024;
 
-pub(super) fn digest(body: &str) -> u128 {
+fn digest(body: &str) -> u128 {
     let mut hasher = Hasher::new(Domain::PLAIN);
     hasher.value(&Value::String(body.to_owned()));
     u128::from_be_bytes(hasher.finish().first_chunk().copied().unwrap_or_default())
 }
 
 /// A started chunk answer naming the device's own router and no chunk: its control `control`,
-/// the row's version entry `row` and its body `body`, every record of the asking writer folded.
+/// the row's version entry `row` and its body `body`, every record of the asking writer folded,
+/// the field born from `x`, the body each watched row first holds.
 pub(super) fn started(router: &Router, control: u64, row: Option<u64>, body: &str) -> String {
     let mut bytes = Bytes::new();
     router.write(&mut bytes);
@@ -34,7 +35,8 @@ pub(super) fn started(router: &Router, control: u64, row: Option<u64>, body: &st
         format!(r#""version":{{"counter":{row},"nonce":"{row:016x}"}},"#)
     });
     format!(
-        r#"{{"kind":"started","control":{{"counter":{control},"nonce":"{control:016x}"}},"row":{{{entry}"digest":"{:032x}"}},"router":{{"$bytes":"{}"}},"nested":[],"chunks":[],"maps":[],"status":null}}"#,
+        r#"{{"kind":"started","control":{{"counter":{control},"nonce":"{control:016x}"}},"seed":"{:032x}","row":{{{entry}"digest":"{:032x}"}},"router":{{"$bytes":"{}"}},"nested":[],"chunks":[],"maps":[],"status":null}}"#,
+        digest("x"),
         digest(body),
         base64(&bytes.finish())
     )

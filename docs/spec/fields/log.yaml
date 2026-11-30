@@ -1701,6 +1701,12 @@ Flipped:
     holding what the row rendered, when the log answers it refused, and each row that named it
     arrives refused the same way. The log hands only rows the deployment showed and a row flips only
     before it is shown, so the log refusing a row the device holds settled is `EMBEDDED_INVARIANT`.
+    A held field's marker can land before the answer of the push that logged the record it names,
+    for the fold may commit before that answer arrives: the device keeps the marker's refusal on the
+    record until its answer lands, which then refuses it rather than leaving it pending, and
+    forgets the marker only once every record it names was answered, so no fold's refusal is lost to
+    the order its answer and its marker arrive in and no refused record waits on a fold that already
+    ran (fields/sequencer.yaml, Lag).
   from: [Answer, Refused, fields/merge.Unheld, principles.NoLoss, mutations/revisions.Named]
 
 Unrendered:

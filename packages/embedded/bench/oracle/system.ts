@@ -608,9 +608,9 @@ export class System {
     let whole = false;
     let outcomes: readonly Outcome[] = [];
     let view = checked;
+    const now = this.#store.now;
     for (;;)
       try {
-        const now = this.#store.now;
         outcomes = await this.#store.write(
           async (ctx) => await this.#call(ctx, device, sending, checked, now, whole, seed),
         );
@@ -646,6 +646,9 @@ export class System {
       this.#change((model) => model.ahead(effect, ahead), record);
     }
     device.answered = this.#store.now;
+    // A moved record's correction is keyed on the head its call seeded from the row at `now`,
+    // which its answer's chunks land on the device (docs/spec/fields/log.yaml, Unlanded).
+    if (outcomes.some((outcome) => "moved" in outcome)) device.at = now;
     this.#commit(before, !logged && this.#settled[this.#settled.length - 1] === true);
     this.#say(
       `d${d + 1} pushed ${sending.length}${whole ? " whole" : ""} (checked at v${checked} of v${this.#store.now - 1}): ${outcomes
