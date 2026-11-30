@@ -28,7 +28,7 @@ import { HeldKind } from "./held";
 import { Transport } from "./transport";
 import { type Entry, Writes } from "./writes";
 import type { Write } from "../../../../docs/spec/fields/hosted.yaml";
-import type { Written } from "../../../../docs/spec/fields/log.yaml";
+import type { Removed, Written } from "../../../../docs/spec/fields/log.yaml";
 import type { Added } from "../../../../docs/spec/sync/keys.yaml";
 
 /**
@@ -171,7 +171,8 @@ export class Mutation {
   /**
    * {@link Write}: each held field of `writes` the run did not insert, written whole at head under
    * the hosted writer in the run's transaction: the value to render now where the field's chunks
-   * answer it, its row's settle woken where they log it.
+   * answer it, none for a removal, whose run took the row's key ({@link Removed}), its row's
+   * settle woken where they log it.
    */
   async hold(ctx: Ctx, capture: Capture, writes: readonly Entry[]): Promise<Render[]> {
     const { component } = this.installation;
@@ -195,8 +196,10 @@ export class Mutation {
         written,
         ...(seen === undefined ? {} : { seen }),
       });
-      if (hosted === null) renders.push({ table, rowId, field, value: written });
-      else if (hosted !== "unchanged") {
+      if (hosted === null) {
+        if (value !== undefined && value !== null)
+          renders.push({ table, rowId, field, value: written });
+      } else if (hosted !== "unchanged") {
         const key = `${table}\u0000${rowId}`;
         const wake = wakes.get(key) ?? { table, rowId, fields: [] };
         wake.fields.push({ field: ref, name: field });

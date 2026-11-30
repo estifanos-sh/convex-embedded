@@ -3,9 +3,10 @@ import type { GenericId, Value } from "convex/values";
 
 import type { Version } from "../component/chunked/version";
 import { type Kind, Schema } from "../sequence/schema";
+import { Values } from "../sequence/values";
 import type { Wake } from "./folds";
 import { Transport } from "./transport";
-import type { Woken } from "../../../../docs/spec/fields/log.yaml";
+import type { Removed, Woken } from "../../../../docs/spec/fields/log.yaml";
 import type { Deployment } from "../../../../docs/engineering/size.yaml";
 
 const MODULE = `${Transport.MODULE}/_settle`;
@@ -57,4 +58,18 @@ export function entryOf(row: GenericDocument | null, name: string): Version | un
 export function valueOf(row: GenericDocument | null, name: string, kind: Kind): Value {
   const value: Value | undefined = row?.[name];
   return value ?? Schema.empty(kind) ?? null;
+}
+
+/**
+ * Whether a render of `value` writes `row`'s key of the held field `name`: its presence is the
+ * row's key, so a render of the kind's empty value leaves a row holding none without it
+ * ({@link Removed}).
+ */
+export function shows(
+  row: GenericDocument | null,
+  name: string,
+  kind: Kind,
+  value: Value,
+): boolean {
+  return row?.[name] !== undefined || !Values.equal(value, Schema.empty(kind) ?? null);
 }

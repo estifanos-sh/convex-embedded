@@ -225,6 +225,16 @@ impl Field {
         }
     }
 
+    /// The kind's empty value: what a removal writes, and a view a row without the field's key
+    /// shows without it (docs/spec/fields/log.yaml, Removed).
+    #[must_use]
+    pub fn empty(&self) -> Value {
+        match self {
+            Self::Text(_) => Value::String(String::new()),
+            Self::Kinds(containers) => containers.kind.empty().unwrap_or(Value::Null),
+        }
+    }
+
     /// The field's plain value as the device shows it: head ⊕ pending, or the row's value while
     /// the field stands raw, which no record folds into (docs/spec/fields/log.yaml, Raw).
     pub fn read(&mut self) -> Result<Value, StorageError> {
@@ -326,7 +336,9 @@ impl Field {
     }
 
     /// Writes the whole value `written` as `client`'s call in `mutation`, against its base at
-    /// `version`: a record of the edit, or none when it changes nothing.
+    /// `version`: a record of the edit, or none when it changes nothing. A removal, `null`, writes
+    /// the kind's empty value, as the deployment's hosted write of a held field does
+    /// (docs/spec/fields/log.yaml, Removed).
     pub fn write(
         &mut self,
         written: &Value,
@@ -334,6 +346,13 @@ impl Field {
         client: u32,
         mutation: Mutation,
     ) -> Result<Option<i64>, StorageError> {
+        let empty;
+        let written = if matches!(written, Value::Null) {
+            empty = self.empty();
+            &empty
+        } else {
+            written
+        };
         match self {
             Self::Text(chars) => chars.write(written, version, client, mutation),
             Self::Kinds(containers) => containers.write(written, version, client, mutation),

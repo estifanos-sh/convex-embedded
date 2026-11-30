@@ -29,6 +29,9 @@ import type { Change, Digests } from "./digests";
 import { Meter } from "../component/meter";
 import { LIMITS } from "../lib/limits";
 import { Value } from "../client/value";
+import { Schema } from "../sequence/schema";
+import { Values } from "../sequence/values";
+import { HeldKind } from "./held";
 import { Turn } from "./turn";
 import { Budget } from "./budget";
 import type { Views } from "./views";
@@ -234,16 +237,18 @@ export class Capture implements HostedWriter {
     if (this.#hosted.has(table)) return await this.writer().patch(table, id, value);
     this.collaborative(table, id, value, false);
     const merged = this.installation.mergeFields.get(table);
-    if (Object.keys(value).every((field) => merged?.has(field) === true)) {
-      if ((await this.row(table, id)) === null)
+    const current = await this.row(table, id);
+    const presence = this.#presence(table, value, false, current);
+    if (presence.size === 0 && Object.keys(value).every((field) => merged?.has(field) === true)) {
+      if (current === null)
         throw hostedError("EMBEDDED_INVALID_ARGUMENT", `Update on nonexistent document ID ${id}`);
       this.ledger.track(table, id, false);
       return;
     }
     this.ledger.track(table, id, true);
     const plain = this.plainValue(table, value);
-    const current = await this.row(table, id);
     this.#keep(table, plain, current, (field) => Object.hasOwn(plain, root(field)));
+    for (const [field, held] of presence) assignField(plain, field, held);
     const patched: GenericDocument = { ...current };
     for (const [field, held] of Object.entries(plain))
       if (held === undefined) delete patched[field];
@@ -304,7 +309,9 @@ export class Capture implements HostedWriter {
     this.#replaced.add(memberKey(table, id));
     const next: GenericDocument = this.plainValue(table, value);
     const current = await this.row(table, id);
-    this.#keep(table, next, current, () => true);
+    const presence = this.#presence(table, value, true, current);
+    this.#keep(table, next, current, (field) => !presence.has(field));
+    for (const [field, held] of presence) if (held !== undefined) assignField(next, field, held);
     bounded(next, id.length);
     this.#move(table, current, next);
     await this.writer().replace(table, id, next);
@@ -883,6 +890,33 @@ export class Capture implements HostedWriter {
         );
       this.ledger.write(table, id, field, named ? value[field] : null);
     }
+  }
+
+  /**
+   * The held fields whose presence a write moves, each to the value the row's key then holds: a
+   * removal takes the key, `undefined`, and a write of the kind's empty value on a row holding no
+   * key states it, for a held field's presence is its row's key, which a render of the empty value
+   * leaves as it stands ({@link Removed}).
+   */
+  #presence(
+    table: string,
+    value: PatchValue<GenericDocument>,
+    whole: boolean,
+    current: GenericDocument | null,
+  ): Map<string, ConvexValue | undefined> {
+    const out = new Map<string, ConvexValue | undefined>();
+    const kinds = this.installation.kinds.get(table);
+    for (const field of this.installation.mergeFields.get(table)?.keys() ?? []) {
+      const kind = HeldKind.decode(kinds?.get(field));
+      if (kind === undefined) continue;
+      const written: ConvexValue | undefined = value[field];
+      const held: ConvexValue | undefined = current?.[field];
+      if (written === undefined) {
+        if ((whole || Object.hasOwn(value, field)) && held !== undefined) out.set(field, undefined);
+      } else if (held === undefined && Values.equal(written, Schema.empty(kind) ?? null))
+        out.set(field, written);
+    }
+    return out;
   }
 
   private plainValue<T extends PatchValue<GenericDocument>>(table: string, value: T): T {

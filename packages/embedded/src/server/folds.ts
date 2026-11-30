@@ -31,7 +31,7 @@ import { DocumentSize } from "../lib/size";
 import type { Kind } from "../sequence/schema";
 import type { Landed } from "./batch";
 import type { Installation } from "./installation";
-import { entryOf, Settles, valueOf } from "./settles";
+import { entryOf, Settles, shows, valueOf } from "./settles";
 import { Transport } from "./transport";
 import type { Exit, Holding, Snapshot, Wedged, Woken } from "../../../../docs/spec/fields/log.yaml";
 import type { Versioned } from "../../../../docs/spec/fields/merge.yaml";
@@ -276,13 +276,13 @@ export class Folds {
             answer.kind === "folded" && answer.shown ? "shown" : "unshown",
           );
           if (answer.kind === "folded" && answer.shown) {
-            patch[name] = answer.value;
+            if (shows(row, name, kind, answer.value)) patch[name] = answer.value;
             versions[name] = answer.version;
           }
           if (!(answer.kind === "idle" || (answer.kind === "collected" && !answer.more)))
             ended = false;
         }
-        if (Object.keys(patch).length > 0 && id !== null && row !== null)
+        if (Object.keys(versions).length > 0 && id !== null && row !== null)
           await ctx.db.patch(table, id, {
             ...patch,
             embedded: {
@@ -315,12 +315,13 @@ export class Folds {
     });
   }
 
-  /** The row's field and its version entry patched over the row's `entries`; answers the entries
-   * the row now holds, which a later patch of another field of the row starts from. */
+  /** The row's field, where it {@link shows}, and its version entry patched over the row's
+   * `entries`; answers the entries the row now holds, which a later patch of another field of the
+   * row starts from. */
   static async #shown(
     ctx: Mutation,
     place: Place,
-    id: GenericId<string>,
+    { id, row, kind }: { id: GenericId<string>; row: GenericDocument; kind: Kind },
     entries: unknown,
     { value, version }: { value: Value; version: Version },
   ): Promise<Record<string, unknown>> {
@@ -328,7 +329,10 @@ export class Folds {
       ...(typeof entries === "object" && entries !== null ? entries : {}),
       [place.name]: version,
     };
-    await ctx.db.patch(place.table, id, { [place.name]: value, embedded });
+    await ctx.db.patch(place.table, id, {
+      ...(shows(row, place.name, kind, value) ? { [place.name]: value } : {}),
+      embedded,
+    });
     return embedded;
   }
 
@@ -371,7 +375,7 @@ export class Folds {
     for (const [at, { folded, chunks }] of answers.entries()) {
       const holding = held[at];
       if (holding === undefined) break;
-      const { place, id, row } = holding;
+      const { place, id, row, kind } = holding;
       Transport.why(
         "hold",
         `${place.table}.${place.name}`,
@@ -381,7 +385,13 @@ export class Folds {
       if (folded.kind === "folded" && folded.shown)
         entries.set(
           id,
-          await Folds.#shown(ctx, place, id, entries.get(id) ?? row.embedded, folded),
+          await Folds.#shown(
+            ctx,
+            place,
+            { id, row, kind },
+            entries.get(id) ?? row.embedded,
+            folded,
+          ),
         );
       if (chunks !== undefined) landed.push({ field: place.field, chunks });
     }

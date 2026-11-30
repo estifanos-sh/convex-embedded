@@ -1,6 +1,6 @@
 //! `bench-store twin [count] [from] [all]`, `twin seed <n> [size]`, `twin replay '<json>'`: the
 //! whole-system oracle's device side (`twin pairs` and `twin rekey`: the hand-built re-keys of
-//! `twin/pairs.rs`; `twin drain [keystrokes] [prefill] [seed]`: the product check `drain-text`
+//! `twin/pairs.rs`; `twin removed`: a held field's removal, `twin/removed.rs`; `twin drain [keystrokes] [prefill] [seed]`: the product check `drain-text`
 //! hand built in `twin/drain.rs`). A history (`twin/history.rs`, the TypeScript oracle's draw
 //! and replay JSON, `packages/embedded/bench/oracle`) runs against the device's real held state:
 //! each device a held field of `crates/storage` (`storage::held::Field`: seeded from the row,
@@ -33,6 +33,7 @@ mod drain;
 mod history;
 mod model;
 mod pairs;
+mod removed;
 mod values;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -1204,6 +1205,16 @@ pub fn run(args: &[String]) -> ExitCode {
             ExitCode::SUCCESS
         } else {
             ExitCode::FAILURE
+        };
+    }
+    if args.first().map(String::as_str) == Some("removed") {
+        return match removed::removed() {
+            Ok(true) => ExitCode::SUCCESS,
+            Ok(false) => ExitCode::FAILURE,
+            Err(error) => {
+                println!("removed: {error}");
+                ExitCode::FAILURE
+            }
         };
     }
     let mut model = match Model::open() {

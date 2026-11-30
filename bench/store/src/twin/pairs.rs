@@ -122,7 +122,10 @@ fn written(device: &mut Device, next: &Value) -> Out<i64> {
 
 /// The device lands the deployment's chunk answer, as the twin's `land` does; the refused
 /// records named.
-fn landed(device: &mut Device, deployment: &Deployment) -> Out<(Vec<String>, heap::Usage)> {
+pub(super) fn landed(
+    device: &mut Device,
+    deployment: &Deployment,
+) -> Out<(Vec<String>, heap::Usage)> {
     let page = deployment.page();
     let chunks = deployment.chunks(device.writer, device.index, None)?;
     let transition = Transition {

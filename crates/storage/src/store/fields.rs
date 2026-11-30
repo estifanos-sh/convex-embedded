@@ -268,6 +268,14 @@ fn at_path<'o>(object: &'o Object, path: &str) -> Option<&'o Value> {
     }
 }
 
+/// Whether the stored `row` holds a key at the dotted `path`.
+fn keyed(row: &value::Shared, path: &str) -> Result<bool, StorageError> {
+    Ok(match row.value().map_err(crate::data::refused)? {
+        Value::Object(fields) => at_path(&fields, path).is_some(),
+        _ => false,
+    })
+}
+
 /// docs/spec/fields/log.yaml, Removed
 fn stays(value: Value) -> Option<Value> {
     (!matches!(value, Value::Null)).then_some(value)
@@ -3420,7 +3428,11 @@ impl Txn<'_> {
         let mut edits = Vec::new();
         for (def, kind) in runtime.def.merge_fields.iter().zip(&runtime.kinds) {
             if super::held::holds(kind) {
-                if let Some(view) = self.held_view(table, id, &def.field)? {
+                // docs/spec/fields/log.yaml, Removed: a page's row holding no key for the field
+                // keeps none under a view of the kind's empty value.
+                if let Some(view) = self.held_view(table, id, &def.field)?
+                    && (Some(&view) != kind.empty().as_ref() || keyed(row, &def.field)?)
+                {
                     edits.push((def.field.as_str(), Some(view)));
                 }
                 continue;

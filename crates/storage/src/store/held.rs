@@ -328,7 +328,9 @@ impl Txn<'_> {
             };
             let shown = held.read()?;
             held.moved()?;
-            if shown != value {
+            // docs/spec/fields/log.yaml, Removed: the handler's document holds no key for it.
+            let removed = matches!(value, Value::Null) && shown == held.empty();
+            if shown != value && !removed {
                 rendered.push(((table.clone(), document_id.clone(), field.clone()), shown));
             }
             if let (Some(counter), Some(_)) = (counter, mutation) {
@@ -429,6 +431,9 @@ impl Txn<'_> {
         }
         let committed = &mut written.committed;
         for Moved { place, view, .. } in moved {
+            if self.held_unkeyed(&place, &view)? {
+                continue;
+            }
             let runtime = self.store().runtime(&place.table)?;
             let Some(Some(write)) =
                 self.doc_patched(&runtime, &place.row, &place.name, Some(view))?
@@ -759,6 +764,22 @@ impl Txn<'_> {
             self.driver.keys(&mut |keys| keys.held_write(at, &flush))?;
         }
         self.session_absorb(absorbed)
+    }
+
+    /// docs/spec/fields/log.yaml, Removed: a held field's presence is its row's key, so a view of
+    /// the kind's empty value leaves a row holding no key for it without one.
+    fn held_unkeyed(&self, place: &HeldPlace, view: &Value) -> Result<bool, StorageError> {
+        if Some(view)
+            != self
+                .fields_kind(&place.table, &place.name)?
+                .empty()
+                .as_ref()
+        {
+            return Ok(false);
+        }
+        Ok(self
+            .doc_before(&place.table, &place.row)?
+            .is_some_and(|doc| doc.get(&place.name).is_none()))
     }
 
     /// The view of the held field `field` of the row `row` of `table` while it holds a record the
