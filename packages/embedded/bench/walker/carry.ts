@@ -762,7 +762,12 @@ class World {
 
   async tally(): Promise<Counted> {
     await this.tasks.quiet();
+    const waiting = this.disk.receipts.size;
+    for (const tab of this.tabs) tab.runner.trace.subscribe(() => undefined)();
+    await this.tasks.quiet();
     const counted: Counted = {
+      waiting,
+      written: this.tabs.reduce((written, tab) => written + tab.writes.length, 0),
       lost: 0,
       twice: 0,
       unanswered: 0,
@@ -795,6 +800,12 @@ class World {
 }
 
 interface Counted {
+  /**
+   * {@link Receipt}: the receipts on the store before each live page posts its next frame (a span
+   * observer joins), which carries the answers it took; `receipts` counts what stays after it.
+   */
+  waiting: number;
+  written: number;
   lost: number;
   twice: number;
   unanswered: number;
@@ -1421,6 +1432,11 @@ export class CarryCost {
           `gate ${JSON.stringify({ item: "L4", gate: `carry ${name}: ${key}`, unit: "writes", n, m: 10 * n, at: small[key], atM: large[key], bound: "= 0", pass })}`,
         );
       }
+      const pass = small.waiting <= small.written && large.waiting <= large.written;
+      held &&= pass;
+      lines.push(
+        `gate ${JSON.stringify({ item: "L4", gate: `carry ${name}: waiting`, unit: "writes", n, m: 10 * n, at: small.waiting, atM: large.waiting, bound: "<= written", pass })}`,
+      );
     }
     for (const [name, scenario] of Object.entries(STRANDED)) {
       const [small, large] = [await scenario(n), await scenario(10 * n)];
