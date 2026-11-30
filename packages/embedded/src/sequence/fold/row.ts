@@ -490,6 +490,47 @@ export class Row {
     });
   }
 
+  /** A row {@link Row.spell} spelled, read against `base`, its writer's last logged row: undefined
+   * where it stands on another row than `base` ({@link Named}). `crates/sequence/src/fold/row.rs`
+   * `named` reads the same bytes. */
+  static named(this: void, bytes: Uint8Array, base: Row | undefined): Row | undefined {
+    const reader = new Reader(bytes);
+    const writer = new Writer(reader.take(WRITER).slice());
+    const counter = Codec.number(reader, "a u64 within a safe integer");
+    const below = Codec.number(reader, "a u64 within a safe integer");
+    if (below !== 0) {
+      if (below >= counter) reader.refuse("a base below its row");
+      if (base === undefined || base.counter !== counter - below) return undefined;
+    }
+    const stands = below === 0 ? undefined : base;
+    const stamp = (stands?.stamp ?? 0) + reader.i64();
+    if (!Number.isSafeInteger(stamp) || stamp < 0) reader.refuse("a stamp within a safe integer");
+    const entries = stands?.frontier.entries ?? [];
+    const frontier = new Frontier(entries);
+    if (stands !== undefined) frontier.raise(writer, stands.counter);
+    const count = reader.count();
+    let last: Writer | undefined;
+    for (let at = 0; at < count; at++) {
+      const place = Codec.number(reader, "a writer its base names");
+      const named =
+        place === 0
+          ? new Writer(reader.take(WRITER).slice())
+          : (entries[place - 1]?.[0] ?? reader.refuse("a writer its base names"));
+      const raised = Codec.number(reader, "a u64 within a safe integer");
+      if ((last !== undefined && last.hex >= named.hex) || raised <= frontier.get(named))
+        reader.refuse("a delta in writer order that raises");
+      last = named;
+      frontier.raise(named, raised);
+    }
+    const ids = new Writers();
+    for (const [held] of frontier.entries) ids.held(held);
+    const ops: Op[] = [];
+    const length = reader.count();
+    for (let at = 0; at < length; at++) ops.push(Ops.read(reader, ids));
+    reader.finish();
+    return new Row(writer, counter, stamp, frontier, ops);
+  }
+
   static decode(bytes: Uint8Array): Row {
     const reader = new Reader(bytes);
     const ids = new Writers();

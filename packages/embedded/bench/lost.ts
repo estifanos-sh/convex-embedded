@@ -4,6 +4,7 @@ import { makeFunctionReference } from "convex/server";
 import { Lineage } from "../src/component/sequenced/lineage";
 import { Fold } from "../src/sequence/fold/field";
 import { Row } from "../src/sequence/fold/row";
+import { WRITER, Writer } from "../src/sequence/id";
 import type { Kind } from "../src/sequence/schema";
 
 const tail = makeFunctionReference<"query">("fieldlog:tail");
@@ -89,7 +90,13 @@ export class LostTrace {
       const page = (await client.query(tail, { field: ref, cursor })) as Tailed | null;
       if (page === null) break;
       for (const held of page.rows) {
-        const row = Row.decode(new Uint8Array(held.row));
+        const bytes = new Uint8Array(held.row);
+        const row = Row.named(bytes, written.get(new Writer(bytes.slice(0, WRITER)).hex)?.at(-1));
+        if (row === undefined) {
+          unfolded += 1;
+          at += 1;
+          continue;
+        }
         const own = written.get(row.writer.hex) ?? [];
         own.push(row);
         written.set(row.writer.hex, own);

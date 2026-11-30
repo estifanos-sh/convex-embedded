@@ -126,6 +126,7 @@ import type {
 } from "../../../docs/spec/sync/pages.yaml";
 import type { Manifest } from "../../../docs/spec/fields/disclosure.yaml";
 import type { Foreign } from "../../../docs/spec/fields/merge.yaml";
+import type { Unplaced } from "../../../docs/spec/fields/log.yaml";
 import type { Seated } from "../../../docs/spec/mutations/nested.yaml";
 import type { Unheld } from "../../../docs/spec/mutations/online.yaml";
 import type { Admitted } from "../../../docs/spec/mutations/replay.yaml";
@@ -154,7 +155,9 @@ import type { Rendered } from "../../../docs/spec/fields/lineage.yaml";
  * - `head`: two devices; every fourth of the first's keystrokes through a handler the deployment
  *   runs another way (`shout`), so exactly those settle as Heads.
  * - `refuse`: three devices in bursts of five; every fifth of the first's through a handler that
- *   throws on the deployment (`fail`): those are rejected, the rest of each batch applied.
+ *   throws on the deployment (`fail`): those are rejected, the rest of each batch applied. A
+ *   rejected keystroke a later whole-value write of its device's view carried stands as that
+ *   write's own text ({@link Unplaced}), as Convex lands a later mutation's arguments.
  * - `split`: three devices in bursts, each keystroke reading `pad` rows on the deployment
  *   (`heavy`), so a few records spend a push's read budget.
  * - `install`: three devices, the first reopening its store every 25 keystrokes under lag. A
@@ -766,6 +769,9 @@ type Report =
       /** The records meant to settle as Heads. */
       heads: number[];
       failed: number[];
+      /** Each refused keystroke's marker a later whole-value write of its device's view carried
+       * as its own text ({@link Unplaced}). */
+      carried: number[];
       local: number[];
       errors: string[];
       reopened: number;
@@ -1232,6 +1238,8 @@ async function device(index: number): Promise<void> {
     const shouted: number[] = [];
     const heads: number[] = [];
     const failed: number[] = [];
+    const failing = new Set<number>();
+    const carried = new Set<number>();
     const local: number[] = [];
     const errors: string[] = [];
     const promotions: Promotion[] = [];
@@ -1318,6 +1326,7 @@ async function device(index: number): Promise<void> {
       if (mode === "shout") shouted.push(record);
       if (mode === "shout") heads.push(record);
       if (mode === "fail") failed.push(record);
+      if (mode === "fail") failing.add(record);
       if (mode === "shout" || mode === "fail") intended.add(record);
       if (!edited && mode === "type") {
         const chars = Array.from(view[note] ?? "");
@@ -1325,6 +1334,10 @@ async function device(index: number): Promise<void> {
         if (!back) chars.splice(cursor, 0, String.fromCodePoint(scalar(record)));
         const after = chars.join("");
         view[note] = after;
+        for (const ch of chars) {
+          const typed = marker(ch);
+          if (typed !== undefined && failing.has(typed)) carried.add(typed);
+        }
         const answered = (
           spec!.plain === true
             ? replica.mutation(retitle, { id: ids[note]!, title: after })
@@ -1399,6 +1412,7 @@ async function device(index: number): Promise<void> {
       shouted,
       heads,
       failed,
+      carried: [...carried],
       local,
       errors,
       reopened,
@@ -1750,6 +1764,7 @@ async function parent(): Promise<void> {
       shouted: [],
       heads: [],
       failed: [],
+      carried: [],
       local: [],
       errors,
       reopened: 0,
@@ -2092,6 +2107,9 @@ async function parent(): Promise<void> {
   const shouted = new Set(typed.flatMap((report) => report.shouted));
   const heads = new Set(typed.flatMap((report) => report.heads));
   const failed = new Set(typed.flatMap((report) => report.failed));
+  const carried = new Set(typed.flatMap((report) => report.carried));
+  /** Refused keystrokes the final text holds because a later write of their device carried them. */
+  let rewritten = 0;
   const outcomes = {
     typed: { merge: 0, head: 0, removed: 0, archived: 0, gone: 0 },
     shout: { merge: 0, head: 0, removed: 0, archived: 0, gone: 0 },
@@ -2119,6 +2137,12 @@ async function parent(): Promise<void> {
         continue;
       }
       outcomes[kind][outcome] += 1;
+      if (
+        kind === "fail" &&
+        carried.has(typedMarker) &&
+        (outcome === "merge" || outcome === "head")
+      )
+        rewritten += 1;
       if (outcome === "gone") {
         const typed = typedMarker - MARKS;
         gone.push(`${Math.floor(typed / operations)}:${typed % operations}`);
@@ -2280,9 +2304,14 @@ async function parent(): Promise<void> {
     ...unexact.map((name) => `the identity oracle counts ${oracle[name]} ${name}`),
     // A check whose devices committed nothing checked nothing.
     ...(records === 0 ? ["the devices committed no write"] : []),
-    ...(outcomes.fail.merge + outcomes.fail.head === 0
+    // A refused keystroke a later whole-value write carried in its argument is that write's own
+    // text, which its run writes as Convex's would (docs/spec/fields/log.yaml, Unplaced): only
+    // one no write carried was applied by its own record.
+    ...(outcomes.fail.merge + outcomes.fail.head - rewritten === 0
       ? []
-      : [`${outcomes.fail.merge + outcomes.fail.head} keystrokes meant to be refused applied`]),
+      : [
+          `${outcomes.fail.merge + outcomes.fail.head - rewritten} keystrokes meant to be refused applied`,
+        ]),
     // A restart the devices never noticed checked nothing of their reconnect.
     ...(restart
       ? settled.flatMap((held, index) =>
@@ -2342,6 +2371,7 @@ async function parent(): Promise<void> {
       failures,
       root: "not exposed by the product",
       outcomes,
+      rewritten,
       lost,
       ...(gone.length === 0 ? {} : { gone: gone.slice(0, 10) }),
       ...(traces.length === 0

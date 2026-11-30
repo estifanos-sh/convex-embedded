@@ -51,6 +51,12 @@ export class Writers {
     this.#last.push(0);
   }
 
+  /** Gives `writer` the next slot read, as {@link Writers.spelled} gave it the next slot written. */
+  held(writer: Writer): void {
+    this.#writers.push(writer);
+    this.#last.push(0);
+  }
+
   id(out: Bytes, id: Id): void {
     const slot = this.#name(out, id.writer);
     out.i64(id.clock - (this.#last[slot] ?? 0));
