@@ -89,17 +89,28 @@ Filed:
 
 Spent:
   rule: >-
-    A held row refused by its push answer while a Reclaimed record's row stood below it spends its
-    counter ahead of the feed, which can still bring the copy's rows below that counter; each such
-    row files below the spend, as below a held row (fields/merge.yaml, Ready), until the feed passes
-    the spent counter. A spend is its writer's, and a row files only below its own writer's spends:
+    A held row refused by its push answer spends its counter ahead of the feed, which can still
+    bring its writer's rows below that counter: the copy's rows while a Reclaimed record's row stood
+    below it, and the row an earlier record's run wrote at head in a field it carried no row of
+    (fields/log.yaml, Written), which comes by the feed when it names rows the device was not yet
+    fed. Each such row files below the spend, as below a held row (fields/merge.yaml, Ready), until
+    the feed passes the spent counter, so no refusal leaves a row of its writer the fold cannot
+    take. A spend is its writer's, and a row files only below its own writer's spends:
     once the store rotates (Rotate) the retired writer's spends are read only by that writer's copy
     rows, and they leave once the feed passes a row of the current writer. The deployment admits a
-    writer's records in counter order (mutations/admission.yaml, Counter), so a copy row below a
-    spent counter committed before that counter was refused, and so before any row of the current
+    writer's records in counter order (mutations/admission.yaml, Counter), so a row below a
+    spent counter committed before that counter was refused, and so before any later row of its
     writer; the feed hands it before the spends leave, and letting them go changes no fold.
   from:
-    [Reclaimed, Filed, Rotate, fields/merge.Ready, mutations/admission.Counter, principles.NoLoss]
+    [
+      Reclaimed,
+      Filed,
+      Rotate,
+      fields/log.Written,
+      fields/merge.Ready,
+      mutations/admission.Counter,
+      principles.NoLoss,
+    ]
 
 Ahead:
   rule: >-

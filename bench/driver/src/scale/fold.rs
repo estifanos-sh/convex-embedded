@@ -1254,11 +1254,94 @@ fn deep_headed(dir: &Path) -> Result<bool, Failed> {
     Ok(pass)
 }
 
+/// docs/spec/sync/reclaim.yaml, Spent: a record whose run wrote the note at head, its row naming
+/// another writer's row the device has not been fed, so the row comes by the feed; the next
+/// record's held row is refused meanwhile, spending its counter ahead of the feed, which then
+/// brings the head row below that spend. `reopened` closes the store before the feed, so the fold
+/// is rebuilt from the row log.
+fn spent_below(dir: &Path, reopened: bool) -> Result<bool, Failed> {
+    let label = if reopened { "reopened" } else { "resident" };
+    let mut device = Device::open_on(dir, &format!("fold-spent-{label}"), OUTLINES, NOTE)?;
+    let other = Writer([7; sequence::WRITER]);
+    let mut model = Fold::new(Kind::Rich, Fold::TOP);
+    let first = device.put(Object::from([(NOTE.to_owned(), rich("a"))]))?;
+    device.merged(&first)?;
+    let Some(base) = first.row.map(|row| stamped(&row, 1)) else {
+        return Err(invariant("the first write carried no row".to_owned()));
+    };
+    device.feed(vec![(&base, false)])?;
+    model.apply(&base).map_err(sequence_error)?;
+    let Some(writer) = device.store.fields().writer()? else {
+        return Err(invariant("the device authored no writer".to_owned()));
+    };
+    let plain = device.put(Object::from([(TITLE.to_owned(), Value::Float64(1.0))]))?;
+    let dot = device.dot(&plain)?;
+    let refused = device.put(Object::from([(NOTE.to_owned(), rich("ab"))]))?;
+    let theirs = committed(&mut model, (&other, 1), 1, &rich("ao"), 2)?;
+    let head = committed(&mut model, (&writer, dot), 50_000, &rich("aoh"), 3)?;
+    let want = model.value(None).map_err(sequence_error)?;
+    device.named(&plain, Some(&head))?;
+    device.rejected(&refused)?;
+    let spent = device
+        .store
+        .fields()
+        .spent(&device.place())?
+        .contains(&(writer, dot + 1));
+    if reopened {
+        device = device.reopen()?;
+    }
+    let fed = device.feed(vec![(&theirs, false), (&head, false)]);
+    let settled = device.value()?;
+    let revisions = device.revisions()?;
+    let device = device.reopen()?;
+    let again = device.value();
+    let pass = fed.is_ok()
+        && spent
+        && settled.as_ref() == Some(&want)
+        && revisions == 1
+        && matches!(&again, Ok(Some(value)) if *value == want);
+    println!(
+        "spent {label}: the refused row's counter {} spent ahead of the feed {spent}, the head \
+         row at {dot} fed {}, settled {settled:?} (want {want:?}), {revisions} revisions (want \
+         1), reopened {}: {pass}",
+        dot + 1,
+        fed.map_or_else(|error| error.to_string(), |_| "ok".to_owned()),
+        match &again {
+            Ok(value) => format!("{value:?}"),
+            Err(error) => error.to_string(),
+        },
+    );
+    Ok(pass)
+}
+
+impl Device {
+    /// The dot `sent`'s record writes its fields under: the counter after its queued one.
+    fn dot(&self, sent: &Sent) -> Result<u64, Failed> {
+        let mut after = None;
+        while let Some(queued) = self.store.remote().envelope().after(
+            after
+                .as_ref()
+                .map(|(seq, mutation): &(i64, String)| (*seq, mutation.as_str())),
+        )? {
+            if queued.push.mutation_id == sent.mutation {
+                return Ok(queued.push.counter + 1);
+            }
+            after = Some((queued.push.commit_seq, queued.push.mutation_id));
+        }
+        Err(invariant(format!("{} is not queued", sent.mutation)))
+    }
+}
+
 pub fn run(args: &[String]) -> ExitCode {
     let dir = args
         .first()
         .map_or_else(std::env::temp_dir, std::path::PathBuf::from);
-    match gates(&dir) {
+    let ran = if args.get(1).is_some_and(|only| only == "spent") {
+        spent(&dir)
+    } else {
+        gates(&dir).and_then(|deep| Ok(spent(&dir)? && deep))
+    };
+    match ran {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,
         Err(error) => {
@@ -1288,6 +1371,25 @@ fn gates(dir: &Path) -> Result<bool, Failed> {
             "fold: deep rows that broke their rule",
             "rows",
             (count, count),
+            (broke, broke),
+            "0",
+            broke == 0,
+        )
+    );
+    Ok(broke == 0)
+}
+
+/// docs/spec/sync/reclaim.yaml, Spent: rows the feed brings below a counter a push answer spent.
+fn spent(dir: &Path) -> Result<bool, Failed> {
+    let rows = [spent_below(dir, false)?, spent_below(dir, true)?];
+    let broke = rows.iter().filter(|held| !**held).count();
+    println!(
+        "{}",
+        super::gate(
+            "spent",
+            "fold: rows filed below a spend that broke their rule",
+            "rows",
+            (2, 2),
             (broke, broke),
             "0",
             broke == 0,

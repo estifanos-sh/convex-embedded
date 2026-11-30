@@ -3626,9 +3626,7 @@ impl Txn<'_> {
                     })?;
                     self.fields_heard(writer, dot)?;
                     if !reclaimed {
-                        if meta.stood(&writer).is_some() {
-                            meta.spent.push((writer, dot, ordinal));
-                        }
+                        meta.spent.push((writer, dot, ordinal));
                         self.fields_unstood(at, &mut meta, (&writer, dot))?;
                         self.driver
                             .keys(&mut |keys| keys.field_meta_write(at, &meta))?;
