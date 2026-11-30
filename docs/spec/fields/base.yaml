@@ -80,9 +80,9 @@ Shown:
     client is handed next, and the landing its next call names, hold those rows, so that call's
     base keeps them. A document showing the argument would hand the client a value without rows
     filed at or before the landing it names, and its next write would delete what they inserted.
-    Where that fold renders past Depth (runtime/limits/fields.yaml, Depth), the document holds the argument,
-    and the field keeps the landing the write was diffed at as the one its document shows.
-  from: [Device, Landed, principles.NoLoss]
+    That fold renders within Depth, for no merge of written rows passes it (fields/log.yaml,
+    Judged).
+  from: [Device, Landed, principles.NoLoss, fields/log.Judged]
 
 Declared:
   rule: >-

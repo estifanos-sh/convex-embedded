@@ -723,7 +723,6 @@ impl Txn<'_> {
                 keys.field_meta_write(at, &meta)
             })?;
             self.fields_flipped(&place)?;
-            let based = based.map(|handed| (at, &mut meta, handed));
             rendered.extend(self.fields_landed_render(&place, &kind, &value, based)?);
             let (table, row_id, field) = place;
             let digest = digest_of(&value);
@@ -825,7 +824,7 @@ impl Txn<'_> {
                 keys.field_meta_write(at, &meta)
             })?;
             self.fields_flipped(&place)?;
-            rendered.extend(self.fields_landed_render(&place, &kind, &value, None)?);
+            rendered.extend(self.fields_landed_render(&place, &kind, &value, false)?);
         }
         (_, replica.clock) = minted(replica.next, first, clock)?;
         self.fields_replica_write(&replica)?;
@@ -835,29 +834,20 @@ impl Txn<'_> {
 
     /// docs/spec/fields/kinds.yaml, Opaque; docs/spec/fields/base.yaml, Shown: the document
     /// shows what the fold renders, which is the written value itself unless it names unnamed
-    /// items or was diffed, as `based` names, against a base short of head at a landing; a fold
-    /// past Depth leaves the document the argument, and the field showing that landing.
+    /// items or was diffed, as `based` says, against a base short of head at a landing.
     fn fields_landed_render(
         &self,
         place: &FieldPlace,
         kind: &Kind,
         written: &Value,
-        based: Option<(Place<'_>, &mut Meta, u64)>,
+        based: bool,
     ) -> Result<Option<(FieldPlace, Value)>, StorageError> {
-        if based.is_none() && !Names::unnamed(kind, written) {
+        if !based && !Names::unnamed(kind, written) {
             return Ok(None);
         }
         self.fields_rendering();
-        let rendered =
-            self.fields_fold(place, kind, &mut |fold| shown(&place.2, fold.value(None)))?;
-        let Some(mut value) = rendered else {
-            if let Some((at, meta, handed)) = based {
-                meta.shown = handed;
-                self.driver
-                    .keys(&mut |keys| keys.field_meta_write(at, meta))?;
-            }
-            return Ok(None);
-        };
+        let mut value =
+            self.fields_fold(place, kind, &mut |fold| fold.value(None).map_err(engine))?;
         let runtime = self.store().runtime(&place.0)?;
         self.localize_ids(&runtime.def, &place.2, &mut value)?;
         Ok(Some((place.clone(), value)))
@@ -877,11 +867,8 @@ impl Txn<'_> {
         let there = at_place(&identity, &local);
         let names = self.driver.keys(&mut |keys| keys.field_names_read(there))?;
         self.fields_rendering();
-        let rendered =
-            self.fields_fold(&local, &kind, &mut |fold| shown(&place.2, fold.value(None)))?;
-        let Some(mut value) = rendered else {
-            return Ok(None);
-        };
+        let mut value =
+            self.fields_fold(&local, &kind, &mut |fold| fold.value(None).map_err(engine))?;
         names.real(&kind, &mut value);
         let runtime = self.store().runtime(&place.0)?;
         self.localize_ids(&runtime.def, &place.2, &mut value)?;
@@ -912,8 +899,8 @@ impl Txn<'_> {
 
     /// docs/spec/fields/base.yaml, Device: a write of the call's argument is diffed against the
     /// field as the caller's client was handed it at the landing `handed`, with this writer's own
-    /// rows; any other against the field as it stands. Answers the row and, when its base fell
-    /// short of head, the landing it was taken at.
+    /// rows; any other against the field as it stands. Answers the row and whether its base fell
+    /// short of head.
     fn fields_landed_row(
         &self,
         place: &FieldPlace,
@@ -922,7 +909,7 @@ impl Txn<'_> {
         clock: u64,
         value: &Value,
         handed: Option<u64>,
-    ) -> Result<(Row, Option<u64>), StorageError> {
+    ) -> Result<(Row, bool), StorageError> {
         let since = match handed {
             Some(handed) => self.fields_since(place, writer, handed)?,
             None => FxHashMap::default(),
@@ -961,7 +948,7 @@ impl Txn<'_> {
                 frontier,
                 ops,
             };
-            Ok((row, handed.filter(|_| positioned)))
+            Ok((row, positioned))
         })
     }
 
@@ -3143,10 +3130,8 @@ impl Txn<'_> {
         let mut committed = Vec::new();
         #[cfg(feature = "counters")]
         let folded = crate::Phase::enter("render: the fold's value");
-        let rendered = self.fields_fold(place, kind, &mut |fold| shown(field, fold.value(None)))?;
-        let Some(mut value) = rendered else {
-            return Ok(committed);
-        };
+        let mut value =
+            self.fields_fold(place, kind, &mut |fold| fold.value(None).map_err(engine))?;
         let runtime = self.store().runtime(table)?;
         self.localize_ids(&runtime.def, field, &mut value)?;
         #[cfg(feature = "counters")]
@@ -3504,11 +3489,10 @@ impl Txn<'_> {
             else {
                 return Err(corrupt("a held row's entry names no held row"));
             };
-            let (Some(record), Some(value)) =
-                (records.get(counter), self.fields_image(place, kind, &row)?)
-            else {
+            let Some(record) = records.get(counter) else {
                 continue;
             };
+            let value = self.fields_image(place, kind, &row)?;
             let Some(mut push) = self.queued_push_held(&record.mutation_id)? else {
                 continue;
             };
@@ -3639,9 +3623,7 @@ impl Txn<'_> {
                 continue;
             }
             let kind = self.fields_kind(&place.0, &place.2)?;
-            let Some(mut value) = self.fields_image(&place, &kind, &authored)? else {
-                continue;
-            };
+            let mut value = self.fields_image(&place, &kind, &authored)?;
             let runtime = self.store().runtime(&place.0)?;
             self.localize_ids(&runtime.def, &place.2, &mut value)?;
             images.push((
@@ -3662,11 +3644,11 @@ impl Txn<'_> {
         place: &FieldPlace,
         kind: &Kind,
         authored: &Row,
-    ) -> Result<Option<Value>, StorageError> {
+    ) -> Result<Value, StorageError> {
         if let Some(kept) = self.fields_kept(place, authored)? {
-            return Ok(Some(kept));
+            return Ok(kept);
         }
-        shown(&place.2, self.fields_view(place, kind, authored)?)
+        self.fields_view(place, kind, authored)?.map_err(engine)
     }
 
     /// The id the store files `row` under now: a minted id while its row's mapping is filed under
@@ -3841,9 +3823,7 @@ impl Txn<'_> {
                 if !reaches || self.fields_kept(&place, &row)?.is_some() {
                     continue;
                 }
-                let Some(value) = shown(&place.2, self.fields_view(&place, &kind, &row)?)? else {
-                    continue;
-                };
+                let value = self.fields_view(&place, &kind, &row)?.map_err(engine)?;
                 self.driver
                     .keys(&mut |keys| keys.field_shown_write(at, &writer, counter, &value))?;
             }
@@ -4119,23 +4099,6 @@ fn view(base: &Frontier, writer: Writer, counter: u64) -> Frontier {
         named.push((writer, counter));
     }
     Frontier::new(named)
-}
-
-/// docs/spec/runtime/limits/fields.yaml, Depth
-fn shown(
-    field: &str,
-    rendered: Result<Value, sequence::Error>,
-) -> Result<Option<Value>, StorageError> {
-    match rendered {
-        Ok(value) if !overnested(field, &value) => Ok(Some(value)),
-        Ok(_) | Err(sequence::Error::Limit(_)) => Ok(None),
-        Err(error) => Err(engine(error)),
-    }
-}
-
-/// docs/spec/runtime/limits/documents.yaml, Document
-fn overnested(field: &str, value: &Value) -> bool {
-    field.split('.').count() + value.nesting() > value::Limits::DOCUMENT_NESTING
 }
 
 /// Where a field's unlanded writes sit: a local fold, beside the field's and never its log.

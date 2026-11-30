@@ -1453,20 +1453,36 @@ Isolated:
 
 Judged:
   rule: >-
-    Depth is judged on a render the deployment commits, never on the head's whole fold: a rendering
-    push renders its row over what is shown, the root's state with every row a push or a Head
-    rendered above it, and is refused whole as `limitExceeded` when that passes Depth, so what is
-    shown always renders within it. A settle judges once per slice, at its end, on what is shown
-    with the slice's rows, not row by row, so a slice whose later row flattens what an earlier one
-    deepened commits both. A slice whose render passes Depth fails as any Convex limit does and
-    narrows, and a fold of one row that still fails flips that row, its later namers spent over or
-    flipped in their turn. A shown row never fails there, so where a rendering push B is shown
-    before a deferred A settles, A is judged with B and refused, though it fit alone; where both
-    defer, the later to settle is refused. The head's flag decides, so every device agrees, and the
-    head at rest renders within Depth. A view between settles, or a device's fold of rows read out
-    of writer order or holding its own pending rows, can still render past it until the rows it
-    lacks arrive; its read is then `limitExceeded`.
-  from: [Settled, Rendered, Deferred, Unshown, runtime/limits/fields.Depth, principles.NoLoss]
+    No merge of written rows renders past Depth: a fold places every value at the path of the
+    kind that placed it, a plain value whole as one row wrote it there, a scalar for a text, a
+    count, an `_id` or a `parent`, and an object or array only where a row's written value held
+    one (fields/kinds.yaml, Diff, Unwritten), a tree's nodes in its one array however tall
+    (fields/kinds.yaml, Diff), so a render of any of a field's rows, in any order and with any of a
+    device's own pending rows, nests no deeper than the deepest value they wrote, and each was
+    checked as a document where it was written (runtime/limits/documents.yaml, Document)
+    (`lean/Embedded/Depth.lean`, `bounded`, `subset`, `within`). Two writes each within it never
+    fold past it; the nested tree did (`nested_merges_deeper`). Depth is still judged on a render
+    the deployment commits, against a record whose ops place a value no checked write held: a
+    rendering push renders its row over what is shown, the root's state with every row a push or
+    a Head rendered above it, and is refused whole as `limitExceeded` when that passes Depth, so
+    what is shown always renders within it, and a settle judges once per slice, at its end, on
+    what is shown with the slice's rows. A slice whose render passes Depth fails as any Convex
+    limit does and narrows, and a fold of one row that still fails flips that row, its later
+    namers spent over or flipped in their turn. A shown row never fails there. The head's flag
+    decides, so every device agrees, and the head at rest renders within Depth. A device's fold
+    past it, which only such a record reaches, reads `limitExceeded`.
+  from:
+    [
+      Settled,
+      Rendered,
+      Deferred,
+      Unshown,
+      fields/kinds.Diff,
+      fields/kinds.Unwritten,
+      runtime/limits/fields.Depth,
+      runtime/limits/documents.Document,
+      principles.NoLoss,
+    ]
 
 Unshown:
   rule: >-

@@ -168,12 +168,11 @@ fn nodes(
     }
 }
 
-/// How deep a history nests `nodes` in the view it writes, inside
-/// docs/spec/runtime/limits/fields.yaml, Depth, so only concurrent moves carry a tree past it.
+/// How tall a history grows `nodes` in the outline it picks parents from; the flat tree renders
+/// every node at one nesting however tall (docs/spec/fields/log.yaml, Judged).
 const TREE: usize = 4;
 
-/// The nesting the gate's scaled histories and widened sweep write, so concurrent moves carry trees
-/// past the bound.
+/// How tall the gate's scaled histories and widened sweep grow `nodes`.
 const DEEP: usize = 6;
 
 /// The Positioned law's exact fold, with no headroom over `Fold::TOP`.
@@ -1156,7 +1155,6 @@ impl Device {
 enum Root {
     Reject,
     Unresolved,
-    Deep,
     Bound,
     Halve,
     Render,
@@ -1199,7 +1197,6 @@ struct Tally {
     settled: u64,
     reopened: u64,
     apart: u64,
-    deep: u64,
     shallow: u64,
     unread: u64,
     flipped: u64,
@@ -1937,46 +1934,20 @@ impl History {
                 let ops = self
                     .folds
                     .author(0, &frontier, (&writer, counter), (&head, 0), &edits);
-                let deep = matches!(ops, Err(sequence::Error::Limit(_)));
                 match wanted {
-                    Some(Ok(wanted)) if !deep => {
+                    Some(Ok(wanted)) => {
                         if wanted != ops.as_deref().ok().map(Op::bytes) {
                             self.fail(format!("a Head of {at}/{counter} parts from the fold of F"));
                         }
                     }
-                    Some(Err(_)) if !deep => self.tally.unverified += 1,
-                    _ => {}
+                    Some(Err(_)) => self.tally.unverified += 1,
+                    None => {}
                 }
                 plus(
                     &mut self.tally.resolve,
                     &less(&self.folds.all[0].work, &before),
                 );
                 self.tally.edits += edits.len() as u64;
-                if deep {
-                    self.deep(
-                        at,
-                        &frontier,
-                        &built,
-                        (&writer, counter),
-                        (&head, 0),
-                        &edits,
-                    );
-                    let own = &self.devices[at].own[self.devices[at].pushed + offset];
-                    built.push(Committed {
-                        row: Row {
-                            writer,
-                            counter,
-                            stamp,
-                            frontier,
-                            ops: own.ops.clone(),
-                        },
-                        bytes: Rc::clone(&own.bytes),
-                        root: Some(Root::Deep),
-                        applied: None,
-                        head: true,
-                    });
-                    continue;
-                }
                 let Ok(ops) = ops else {
                     self.fail(format!(
                         "a Head of {at}/{counter} did not author at the head"
@@ -2022,25 +1993,14 @@ impl History {
             let ops = self
                 .folds
                 .author(0, &frontier, (&writer, counter), (&writer, clock), &edits);
-            let deep = matches!(ops, Err(sequence::Error::Limit(_)));
             match wanted {
-                Some(Ok(wanted)) if !deep => {
+                Some(Ok(wanted)) => {
                     if wanted != ops.as_deref().ok().map(Op::bytes) {
                         self.fail(format!("{at}/{counter} resolved apart from the fold of F"));
                     }
                 }
-                Some(Err(_)) if !deep => self.tally.unverified += 1,
-                _ => {}
-            }
-            if deep {
-                self.deep(
-                    at,
-                    &frontier,
-                    &built,
-                    (&writer, counter),
-                    (&writer, clock),
-                    &edits,
-                );
+                Some(Err(_)) => self.tally.unverified += 1,
+                None => {}
             }
             plus(
                 &mut self.tally.resolve,
@@ -2054,15 +2014,14 @@ impl History {
                 }
                 resolved => {
                     self.tally.differed += 1;
-                    if !tainted && !deep {
+                    if !tainted {
                         self.fail(format!("{at}/{counter} resolved apart from an equal view"));
                     }
                     if let Ok(ops) = resolved {
                         (ops, None)
                     } else {
                         let own = &self.devices[at].own[self.devices[at].pushed + offset];
-                        let root = if deep { Root::Deep } else { Root::Unresolved };
-                        (own.ops.clone(), Some(root))
+                        (own.ops.clone(), Some(Root::Unresolved))
                     }
                 }
             };
@@ -2097,37 +2056,6 @@ impl History {
         device.pushed += take;
         device.busy = true;
         self.flight.push((at, built));
-    }
-
-    /// docs/spec/runtime/limits/fields.yaml, Depth, against the fold of every row the head holds.
-    fn deep(
-        &mut self,
-        at: usize,
-        frontier: &Frontier,
-        built: &[Committed],
-        dot: (&Writer, u64),
-        mint: (&Writer, u64),
-        edits: &[Edit],
-    ) {
-        self.tally.deep += 1;
-        let mut whole = self.folds.all[0].frontier();
-        for entry in built.iter().filter(|entry| entry.root.is_none()) {
-            whole.raise(entry.row.writer, entry.row.counter);
-        }
-        let refused = self
-            .exact(&whole, built, Fold::TOP)
-            .is_some_and(|mut fold| {
-                matches!(
-                    fold.author(Some(frontier), dot, mint, edits),
-                    Err(sequence::Error::Limit(_))
-                )
-            });
-        if !refused {
-            self.fail(format!(
-                "{at}/{} is refused at depth by the head alone",
-                dot.1
-            ));
-        }
     }
 
     /// docs/spec/fields/merge.yaml, Frontier
@@ -3271,7 +3199,6 @@ impl History {
         let roots = json!({
             "rejected": roots(Root::Reject),
             "unresolved": roots(Root::Unresolved),
-            "deep": roots(Root::Deep),
             "shallow": self.tally.shallow,
             "unread": self.tally.unread,
             "bound": roots(Root::Bound),
