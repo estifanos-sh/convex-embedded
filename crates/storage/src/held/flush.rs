@@ -61,9 +61,9 @@ impl Doc {
 }
 
 /// What a held field's head holds: which representation, the writer's index and counters,
-/// whether the head is still the device's own seed no chunk answer confirmed, and the digest of
-/// the value it was seeded from while no started answer laid it (docs/spec/fields/log.yaml,
-/// Unlanded).
+/// whether the head is still the device's own seed no chunk answer confirmed, the digest of the
+/// value it was seeded from while no started answer laid it, and whether that value named its
+/// items by `_id` (docs/spec/fields/log.yaml, Unlanded).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Writing {
     pub containers: bool,
@@ -72,6 +72,7 @@ pub struct Writing {
     pub offs: i64,
     pub seeded: bool,
     pub origin: Option<u128>,
+    pub named: bool,
 }
 
 impl Writing {
@@ -86,6 +87,7 @@ impl Writing {
         out.option(self.origin.as_ref(), &mut |out, origin| {
             out.raw(&origin.to_be_bytes());
         });
+        out.byte(u8::from(self.named));
         out.finish()
     }
 
@@ -98,6 +100,7 @@ impl Writing {
             let offs = reader.i64()?;
             let seeded = reader.bool()?;
             let origin = reader.option(&mut |reader| reader.array().map(u128::from_be_bytes))?;
+            let named = reader.bool()?;
             reader.finish()?;
             Ok(Self {
                 containers,
@@ -106,6 +109,7 @@ impl Writing {
                 offs,
                 seeded,
                 origin,
+                named,
             })
         };
         read(&mut reader).map_err(|refusal| unread("a held field's head", &refusal))
@@ -313,6 +317,7 @@ impl Chars {
             offs: self.offs,
             seeded: false,
             origin: self.origin,
+            named: false,
         }
         .encode()
     }

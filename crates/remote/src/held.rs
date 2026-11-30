@@ -62,6 +62,9 @@ pub enum Chunks {
     },
     Started {
         control: Version,
+        /// The 16 B digest of the value the field's first state was born from
+        /// (docs/spec/fields/log.yaml, Unlanded).
+        seed: u128,
         page: Page,
         /// The writer the subscription asked as, and its index once a fold gave it one.
         writer: Writer,
@@ -76,7 +79,7 @@ pub enum Chunks {
         maps: Vec<Map>,
         /// The row's value in place of the chunks while the deployment holds the field raw
         /// (docs/spec/fields/log.yaml, Raw).
-        raw: Option<Value>,
+        raw: Option<Box<Value>>,
     },
 }
 
@@ -1561,7 +1564,9 @@ fn send_some(field: &mut Field, counters: &BTreeSet<i64>) -> Vec<(i64, Vec<Edite
 }
 
 /// A chunk answer lands on the field: an unstarted field stands at its seed; a started one
-/// whose head is still this device's own seed keys its unsent records again on the answer
+/// born from another value than the one the seed was taken from, whose keys or ids name that
+/// value's positions, refuses every record keyed on the seed first; a started one whose head is
+/// still this device's own seed keys its unsent records again on the answer
 /// (docs/spec/fields/log.yaml, Unlanded); a started one
 /// takes the writer's index when the answer names it first, re-keys what the maps moved, then
 /// moves each answered chunk to the answer's: a head cell whose key the answer no longer holds
@@ -1581,6 +1586,7 @@ fn land(
         }
         Chunks::Started {
             control,
+            seed,
             page,
             writer,
             own,
@@ -1590,16 +1596,19 @@ fn land(
             raw,
             ..
         } => {
+            if field.foreign(seed)? {
+                unkeyed = field.restored()?;
+            }
             let own = own.filter(|_| writer == current).or_else(|| field.own());
             if raw.is_none() {
                 match field {
                     Field::Text(chars) => land_text(chars, own, containers, &docs, maps)?,
                     Field::Kinds(held) => {
-                        unkeyed = land_containers(held, own, containers, docs, maps)?;
+                        unkeyed.extend(land_containers(held, own, containers, docs, maps)?);
                     }
                 }
             }
-            field.raw_as(raw);
+            field.raw_as(raw.map(|raw| *raw));
             field.started();
             holding.answered = Some((Some(control), page));
         }

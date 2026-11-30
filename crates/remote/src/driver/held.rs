@@ -589,6 +589,7 @@ fn chunks(value: &[u8], writer: Writer) -> RemoteResult<Chunks> {
         &[
             "kind",
             "control",
+            "seed",
             "row",
             "router",
             "directory",
@@ -606,35 +607,9 @@ fn chunks(value: &[u8], writer: Writer) -> RemoteResult<Chunks> {
         "unstarted" => Ok(Chunks::Unstarted { page }),
         "started" => {
             let control = version(wire.required("control")?)?;
-            let router = wire.bytes("router")?;
-            let mut containers = vec![Shape {
-                address: Vec::new(),
-                router: Router::read(&mut Reader::new(&router)).map_err(|_| undecoded("router"))?,
-                shelves: wire.present("directory").map(shelves).transpose()?,
-            }];
-            if wire.present("nested").is_some() {
-                for nested in wire.array("nested")? {
-                    let nested = Spans::exact(
-                        nested,
-                        "nested container",
-                        &["address", "router", "directory"],
-                    )?;
-                    let mut address = Vec::new();
-                    for key in nested.array("address")? {
-                        let Ok(Value::String(key)) = Value::decode(key) else {
-                            return Err(undecoded("address"));
-                        };
-                        address.push(key);
-                    }
-                    let router = nested.bytes("router")?;
-                    containers.push(Shape {
-                        address,
-                        router: Router::read(&mut Reader::new(&router))
-                            .map_err(|_| undecoded("router"))?,
-                        shelves: nested.present("directory").map(shelves).transpose()?,
-                    });
-                }
-            }
+            let seed =
+                u128::from_str_radix(&wire.string("seed")?, 16).map_err(|_| undecoded("seed"))?;
+            let containers = containers(&wire)?;
             let mut docs = Vec::new();
             for chunk in wire.array("chunks")? {
                 let chunk = Spans::exact(chunk, "chunk", &["inc", "chunk"])?;
@@ -658,10 +633,15 @@ fn chunks(value: &[u8], writer: Writer) -> RemoteResult<Chunks> {
             let status = counted(wire.required("status")?)?;
             let raw = wire
                 .present("raw")
-                .map(|raw| Value::decode(raw).map_err(|_| undecoded("raw")))
+                .map(|raw| {
+                    Value::decode(raw)
+                        .map(Box::new)
+                        .map_err(|_| undecoded("raw"))
+                })
                 .transpose()?;
             Ok(Chunks::Started {
                 control,
+                seed,
                 page,
                 writer,
                 own,
@@ -677,6 +657,39 @@ fn chunks(value: &[u8], writer: Writer) -> RemoteResult<Chunks> {
             "embedded:pull chunks answered neither unstarted nor started",
         )),
     }
+}
+
+/// The containers a started chunks answer carries, the root's first.
+fn containers(wire: &Spans<'_>) -> RemoteResult<Vec<Shape>> {
+    let router = wire.bytes("router")?;
+    let mut containers = vec![Shape {
+        address: Vec::new(),
+        router: Router::read(&mut Reader::new(&router)).map_err(|_| undecoded("router"))?,
+        shelves: wire.present("directory").map(shelves).transpose()?,
+    }];
+    if wire.present("nested").is_some() {
+        for nested in wire.array("nested")? {
+            let nested = Spans::exact(
+                nested,
+                "nested container",
+                &["address", "router", "directory"],
+            )?;
+            let mut address = Vec::new();
+            for key in nested.array("address")? {
+                let Ok(Value::String(key)) = Value::decode(key) else {
+                    return Err(undecoded("address"));
+                };
+                address.push(key);
+            }
+            let router = nested.bytes("router")?;
+            containers.push(Shape {
+                address,
+                router: Router::read(&mut Reader::new(&router)).map_err(|_| undecoded("router"))?,
+                shelves: nested.present("directory").map(shelves).transpose()?,
+            });
+        }
+    }
+    Ok(containers)
 }
 
 /// The status, push and index of each member writer a chunks answer names.

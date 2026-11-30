@@ -60,6 +60,9 @@ pub(super) struct Hosted {
     /// The tie the field's dictionary gives each writer's index, its first state's adoption at
     /// index 0, which admission holds every place to ([`untied`]); none checks no tie.
     ties: Option<BTreeMap<u32, Tie>>,
+    /// The digest of the value its first state was born from: the seed's it was built from, the
+    /// one a device seeded from the same value holds (docs/spec/fields/log.yaml, Unlanded).
+    seed: u128,
 }
 
 impl Hosted {
@@ -90,6 +93,7 @@ impl Hosted {
             rekeys: 0,
             answered: 0,
             ties: None,
+            seed: field.origin.map_or_default(|origin| origin.digest),
         }
     }
 
@@ -1345,6 +1349,7 @@ pub(super) fn answered(hosted: &Hosted, status: Option<Status>, counter: u64) ->
             counter,
             nonce: counter + 1,
         },
+        seed: hosted.seed,
         page: Page {
             row: None,
             digest: u128::from(counter),
@@ -1581,6 +1586,7 @@ fn rawed() -> Out<Value> {
     let raw = |status: Option<Status>, counter: u64| -> Out<Chunks> {
         let Chunks::Started {
             control,
+            seed,
             page,
             writer,
             own,
@@ -1594,6 +1600,7 @@ fn rawed() -> Out<Value> {
         };
         Ok(Chunks::Started {
             control,
+            seed,
             page,
             writer,
             own,
@@ -1602,7 +1609,7 @@ fn rawed() -> Out<Value> {
             containers,
             docs: Vec::new(),
             maps: Vec::new(),
-            raw: Some(oops.clone()),
+            raw: Some(Box::new(oops.clone())),
         })
     };
     let read = |fields: &mut Fields| -> Out<value::Value> {
@@ -2360,6 +2367,7 @@ fn listed(hosted: &Hosted, page: Page) -> Out<Chunks> {
             counter: u64::from(hosted.version),
             nonce: u64::from(hosted.version) + 1,
         },
+        seed: hosted.seed,
         page,
         writer: writer(3),
         own: None,

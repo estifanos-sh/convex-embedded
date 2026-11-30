@@ -256,6 +256,11 @@ impl Deployment {
         }
     }
 
+    /// The digest of the value the field started from, none before it starts.
+    pub(super) const fn first(&self) -> Option<u128> {
+        self.first
+    }
+
     /// The chunk answer the field's read gives the writer at `index`, as `writer`.
     pub(super) fn chunks(&self, writer: Writer, index: u32) -> Out<Chunks> {
         if !self.started {
@@ -290,6 +295,7 @@ impl Deployment {
                 counter: u64::from(self.version),
                 nonce: u64::from(self.version) + 1,
             },
+            seed: self.first.unwrap_or_default(),
             page: self.page(),
             writer,
             own: self.named.contains(&index).then_some(index),

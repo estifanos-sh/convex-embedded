@@ -829,9 +829,9 @@ pub struct Containers {
     /// The row's value while the deployment holds the field raw (docs/spec/fields/log.yaml, Raw).
     pub raw: Option<Box<Value>>,
     pub(crate) seed: Seed,
-    /// docs/spec/fields/log.yaml, Unlanded: the 16 B digest of the value the head was seeded
-    /// from, while no started answer laid it, which a record keyed on it carries in its pair.
-    pub origin: Option<u128>,
+    /// docs/spec/fields/log.yaml, Unlanded: the value the head was seeded from, while no started
+    /// answer laid it.
+    pub origin: Option<Origin>,
     /// What changed since the last flush: each doc by container, kind and number, each
     /// container's shape, each record.
     unsaved_docs: BTreeSet<(usize, Doc, Inc)>,
@@ -844,6 +844,16 @@ pub struct Containers {
     unsaved_raw: bool,
     /// The pages the store holds of each list chunk and index chunk.
     paged: Paged,
+}
+
+/// docs/spec/fields/log.yaml, Unlanded: the value a seed was taken from.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Origin {
+    /// Its 16 B digest, which a record keyed on the seed carries in its pair.
+    pub digest: u128,
+    /// Whether it named its items by `_id`, which the log placed, so the seed's items hold the
+    /// log's ids and not the positions of their value.
+    pub named: bool,
 }
 
 /// The container `address` names in a field of `kind`.

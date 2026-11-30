@@ -405,6 +405,7 @@ export const startedValidator = () =>
   v.object({
     kind: v.literal("started"),
     control: versionValidator(),
+    seed: v.string(),
     row: v.object({ version: v.optional(versionValidator()), digest: v.string() }),
     router: v.bytes(),
     directory: v.optional(v.bytes()),

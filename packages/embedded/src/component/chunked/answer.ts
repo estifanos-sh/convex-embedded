@@ -2,8 +2,9 @@
  * What a device and a settle read of a chunked field, each a query that writes nothing:
  *
  * - the chunk answer (build5.md §2.3, §2.4): the control's version, the row's version and digest it
- *   read, and the chunks that differ from the device's version, adopted per `adopt(control
- *   version, row value)`, or "no control" for an unstarted field;
+ *   read, the digest of the value the field was born from, and the chunks that differ from the
+ *   device's version, adopted per `adopt(control version, row value)`, or "no control" for an
+ *   unstarted field;
  * - the status of a (writer, field): its first own row by `first()` on `by_own`, so Convex records
  *   the range only to that row and a later row of the field re-runs nothing (build5.md §3, wfold.md
  *   6a): the row's first counter, and the last a narrowed fold folded of it;
@@ -13,7 +14,7 @@
  */
 import type { Value } from "convex/values";
 
-import type { Raw } from "../../../../../docs/spec/fields/log.yaml";
+import type { Raw, Unlanded } from "../../../../../docs/spec/fields/log.yaml";
 import type { Indexed } from "../../../../../docs/spec/sync/peers.yaml";
 
 import type { Kind } from "../../sequence/schema";
@@ -29,6 +30,11 @@ export type Chunks =
   | {
       readonly kind: "started";
       readonly control: Version;
+      /**
+       * The digest of the value the field's first state was born from, by which a device whose
+       * seed was taken from another value refuses the records keyed on it ({@link Unlanded}).
+       */
+      readonly seed: string;
       readonly row: { readonly version?: Version; readonly digest: string };
       readonly router: Uint8Array;
       /** The root's id index or directory, beside its router. */
@@ -183,6 +189,7 @@ export class Answers {
     return {
       kind: "started",
       control: control.version,
+      seed: control.seed,
       maps,
       ...(own === undefined ? {} : { own }),
       ...(named.length === 0 ? {} : { members: named }),

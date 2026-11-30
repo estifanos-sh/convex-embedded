@@ -16,7 +16,7 @@ use sequence::{Kind, Writer};
 use value::{Domain, Hasher, Hex, Reader, Refusal, Value};
 
 use super::folds::Cut;
-use super::{Containers, Docs, Draft, Landed, Seed, Traces, ordinal};
+use super::{Containers, Docs, Draft, Landed, Origin, Seed, Traces, ordinal};
 use sequence::chunk::fold::Doc as Read;
 
 impl Containers {
@@ -35,7 +35,8 @@ impl Containers {
         let digest = Hex::encode(&digest);
         let adopter = Writer::adopt(field, (0, ""), digest.get(..32).unwrap_or(&digest));
         let mut seeded = Self::born(kind, value, (Author::device(Who::Index(0)), adopter.tie()))?;
-        seeded.origin = origin;
+        let named = seeded.names(value);
+        seeded.origin = origin.map(|digest| Origin { digest, named });
         Ok(seeded)
     }
 
@@ -295,7 +296,8 @@ impl Containers {
                 counter: self.counter,
                 offs: self.offs,
                 seeded: self.seed == Seed::Own,
-                origin: self.origin,
+                origin: self.origin.map(|origin| origin.digest),
+                named: self.origin.is_some_and(|origin| origin.named),
             }
             .encode(),
             ..Flush::default()
@@ -376,7 +378,10 @@ impl Containers {
         field.own = writing.own;
         field.counter = writing.counter;
         field.offs = writing.offs;
-        field.origin = writing.origin;
+        field.origin = writing.origin.map(|digest| Origin {
+            digest,
+            named: writing.named,
+        });
         field.seed = if writing.seeded {
             Seed::Own
         } else {

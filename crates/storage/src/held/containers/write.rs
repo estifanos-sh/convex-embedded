@@ -210,6 +210,32 @@ impl Containers {
         Ok(())
     }
 
+    /// Whether `value` names an item of one of the lists and trees by `_id`.
+    pub(super) fn names(&self, value: &Value) -> bool {
+        self.sequences().any(|(address, _)| {
+            items(value, address)
+                .iter()
+                .any(|item| matches!(item.get("_id"), Some(Value::String(_))))
+        })
+    }
+
+    /// docs/spec/fields/log.yaml, Unlanded: whether the seed's items are named by the positions
+    /// of the value it was taken from, not by ids the log placed: a list or tree of the seed holds
+    /// an object, whose identity is its `_id` (fields/kinds.yaml, Diff), and that value named none
+    /// by `_id`. A list of plain values is its own identity (fields/kinds.yaml, Values), which
+    /// the re-key keeps by value.
+    pub fn positional(&self) -> Result<bool, StorageError> {
+        if self.origin.is_none_or(|origin| origin.named) || self.sequences().next().is_none() {
+            return Ok(false);
+        }
+        let seeded = fold::render(&self.kind, &self.shown(&[])).map_err(crate::fields::engine)?;
+        Ok(self.sequences().any(|(address, _)| {
+            items(&seeded, address)
+                .iter()
+                .any(|item| matches!(item, Value::Object(_)))
+        }))
+    }
+
     /// The record keyed again on the head as the write of `image`, or its refusal. An item of
     /// `image` the view does not hold, which a record of the device placed over the seed, keeps
     /// the id it rendered under ([`Containers::placing`]).

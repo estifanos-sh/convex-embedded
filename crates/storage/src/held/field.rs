@@ -7,9 +7,10 @@ use sequence::chunk::fold::Edited;
 use sequence::{Kind, Writer};
 use value::{Domain, Hasher, Value};
 
+use super::containers::Origin;
 use super::flush::{Flush, Stored, Writing};
 use super::record::{Dot, Mutation, Pair, Phase};
-use super::{Chars, Containers, Saved};
+use super::{Chars, Containers, Saved, Unkeyed};
 use crate::error::StorageError;
 
 pub enum Field {
@@ -59,7 +60,10 @@ impl Field {
             (_, None) => {
                 let mut empty = Containers::empty(kind.clone())?;
                 empty.seed = crate::held::containers::Seed::Own;
-                empty.origin = Some(origin(None));
+                empty.origin = Some(Origin {
+                    digest: origin(None),
+                    named: false,
+                });
                 Ok(Self::Kinds(Box::new(empty)))
             }
         }
@@ -71,8 +75,54 @@ impl Field {
     pub const fn origin(&self) -> Option<u128> {
         match self {
             Self::Text(chars) => chars.origin,
-            Self::Kinds(containers) => containers.origin,
+            Self::Kinds(containers) => match containers.origin {
+                Some(origin) => Some(origin.digest),
+                None => None,
+            },
         }
+    }
+
+    /// docs/spec/fields/log.yaml, Unlanded: whether a started answer whose field was born from
+    /// the value of digest `born` lands on a seed whose keys or ids name the positions of another
+    /// value: a text's chars, or the objects of a list or tree its value named none of by `_id`,
+    /// which no re-key carries to the log's. A seed of the same value, or one whose only positions
+    /// are a map's keys, a nested text's chars or a list's plain values, which the re-key keeps by
+    /// value, is not.
+    pub fn foreign(&self, born: u128) -> Result<bool, StorageError> {
+        if self.origin().is_none_or(|origin| origin == born) {
+            return Ok(false);
+        }
+        match self {
+            Self::Text(_) => Ok(true),
+            Self::Kinds(containers) => containers.positional(),
+        }
+    }
+
+    /// docs/spec/fields/log.yaml, Unlanded: every record keyed on a seed [`Field::foreign`] names
+    /// leaves the field refused, kept as a `rejected` revision of what it showed, never applied
+    /// to a value it was not keyed on.
+    pub fn restored(&mut self) -> Result<Vec<Unkeyed>, StorageError> {
+        let counters: Vec<i64> = self
+            .recorded()
+            .filter(|record| record.pair.control.is_none())
+            .map(|record| record.counter)
+            .collect();
+        let mut unkeyed = Vec::with_capacity(counters.len());
+        for counter in counters {
+            let Some(mutation) = self.record(counter).map(|record| record.mutation.clone()) else {
+                continue;
+            };
+            unkeyed.push(Unkeyed {
+                counter,
+                mutation,
+                shown: self.image(counter)?,
+                refusal: restored(),
+            });
+        }
+        for refused in &unkeyed {
+            self.refuse(refused.counter)?;
+        }
+        Ok(unkeyed)
     }
 
     /// A started answer laid the head: no record keys against a seed from then on.
@@ -667,6 +717,16 @@ impl Field {
             Self::Kinds(containers) => containers.flush(),
         }
     }
+}
+
+/// docs/spec/fields/log.yaml, Unlanded
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn restored() -> StorageError {
+    StorageError::Unsatisfiable(
+        "a record keyed on a seed of another value than the one its field was born from".to_owned(),
+    )
 }
 
 /// The 16 B digest of `value` as the deployment answers it beside a chunk answer's row version:

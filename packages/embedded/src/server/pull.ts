@@ -307,6 +307,7 @@ export class Pull {
     return {
       kind: "started",
       control: answer.control,
+      seed: answer.seed,
       row: answer.row,
       router: answer.router,
       ...(answer.directory === undefined ? {} : { directory: answer.directory }),

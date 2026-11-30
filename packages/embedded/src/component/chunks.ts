@@ -109,6 +109,7 @@ const shippedValidator = () =>
   v.object({
     kind: v.literal("started"),
     control: versionValidator(),
+    seed: v.string(),
     row: v.object({ version: v.optional(versionValidator()), digest: v.string() }),
     router: v.bytes(),
     directory: v.optional(v.bytes()),
@@ -143,6 +144,7 @@ const shipped = (
 ): Infer<ReturnType<typeof shippedValidator>> => ({
   kind: "started",
   control: answer.control,
+  seed: answer.seed,
   row: answer.row,
   router: stored(answer.router),
   ...(answer.directory === undefined ? {} : { directory: stored(answer.directory) }),
