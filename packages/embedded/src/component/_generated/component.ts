@@ -888,6 +888,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             inserted: Array<{
               id: string;
               lineage: string;
+              named: boolean;
               ordinal: number;
               table: string;
             }>;
