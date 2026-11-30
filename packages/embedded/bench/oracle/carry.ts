@@ -163,6 +163,7 @@ export class Carry {
       let most = 0;
       for (const [at, entry] of held.entries()) {
         const handed = await heads.reads(
+          entry.counter,
           new Set([entry.field]),
           alone || at === 0,
           new Set([`${TABLE}\u0000${entry.rowId}`]),
@@ -201,6 +202,7 @@ export class Carry {
         for (const [at, entry] of held.entries()) {
           const rows = new Set([`${TABLE}\u0000${entry.rowId}`]);
           const handed = await heads.reads(
+            entry.counter,
             new Set([entry.field]),
             alone || at === 0,
             rows,
@@ -220,6 +222,45 @@ export class Carry {
     return { run: await read(false), alone: await read(true) };
   }
 
+  /** A run that ended before the records it prepared ran: its first record, run again, is handed
+   * no field only a record after it named, as in one run it reads it from its row
+   * (`lean/Embedded/Reads.lean`, `seen`). */
+  async split(): Promise<boolean> {
+    const { store, deployment } = this.#open();
+    return await store.write(async (ctx) => {
+      const held = this.#entries;
+      const heads: Heads = Reflect.construct(Heads, [
+        deployment.ctx(ctx, store.now),
+        deployment.installation,
+        CALL,
+        Carry.#places(deployment, held),
+        held.map((entry) => [entry]),
+      ]);
+      const first = held[0];
+      if (first === undefined) throw new EmbeddedInvariantError("carry: a split of no records");
+      for (const [at, entry] of held.entries()) {
+        await heads.reads(
+          entry.counter,
+          new Set([entry.field]),
+          at === 0,
+          new Set([`${TABLE}\u0000${entry.rowId}`]),
+          async () => undefined,
+        );
+        if ((await heads.prepare(Carry.#pushed(entry), async () => undefined)).kind !== "ready")
+          throw new EmbeddedInvariantError(`carry: record ${at + 1} refused`);
+      }
+      heads.unrun();
+      const handed = await heads.reads(
+        first.counter,
+        new Set([first.field]),
+        true,
+        new Set([`${TABLE}\u0000${first.rowId}`]),
+        async () => undefined,
+      );
+      return handed.every(({ rowId }) => rowId === first.rowId);
+    });
+  }
+
   /** `name` of `rowId` as a record naming it reads it. */
   async #head(rowId: string, name: string): Promise<Value> {
     const { store, deployment } = this.#open();
@@ -232,7 +273,13 @@ export class Carry {
         [],
       ]);
       const rows = new Set([`${TABLE}\u0000${rowId}`]);
-      const stood = await heads.reads(new Set(), true, rows, async () => undefined);
+      const stood = await heads.reads(
+        Number.MAX_SAFE_INTEGER,
+        new Set(),
+        true,
+        rows,
+        async () => undefined,
+      );
       return stood.find((entry) => entry.name === name)?.read ?? ITEMS;
     });
   }
@@ -259,7 +306,9 @@ export class Carry {
       const rows = new Set(
         Array.from({ length: this.rows }, (_, at) => `${TABLE}\u0000${Carry.#row(at)}`),
       );
-      const unread = (await every.reads(new Set(), true, rows, async () => undefined)).filter(
+      const unread = (
+        await every.reads(Number.MAX_SAFE_INTEGER, new Set(), true, rows, async () => undefined)
+      ).filter(
         ({ rowId, name }) => !viewed.some((place) => place.rowId === rowId && place.name === name),
       );
       return { fields: unread.length, bytes: DocumentSize.value(unread) };

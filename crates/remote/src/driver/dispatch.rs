@@ -869,6 +869,29 @@ impl PushLane {
         })
     }
 
+    /// docs/spec/sync/reclaim.yaml, Wait: a call that carried no held record was answered, which
+    /// moves the newest push the device holds an answer for: the chunk answers held back for it
+    /// land, for no held call or transition may come to land them.
+    fn held_heard(&mut self, session: &Session) -> RemoteResult<Taken> {
+        let Some(held) = self.held.as_mut() else {
+            return Ok(Taken::default());
+        };
+        let deferring = held.deferring();
+        if deferring.is_empty() {
+            return Ok(Taken::default());
+        }
+        let heard = session.store.read(|store| Ok(store.fields().heard()?))?;
+        session.store.write(|store| {
+            Ok(store.fields().held(&deferring, |holds| {
+                let settled = held
+                    .hear(&mut holds.fields, heard)
+                    .map_err(|error| storage::StorageError::Invariant(error.to_string()))?;
+                super::held::reject(holds, &settled);
+                Ok(settled)
+            })?)
+        })
+    }
+
     /// The records the call on the wire carries.
     pub(crate) fn inflight(&self) -> usize {
         self.call.as_ref().map_or_default(|call| call.sent.len())
@@ -1043,6 +1066,8 @@ impl PushLane {
                     },
                 )?,
             );
+        } else {
+            told(tick, self.held_heard(session)?);
         }
         let (carried, sent, room) =
             call.map_or((0, 0, 0), |call| (call.carried, call.sent.len(), call.room));

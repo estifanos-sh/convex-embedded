@@ -138,7 +138,8 @@ Replay:
   rule: >-
     A push that asks no counter's answer again (mutations/admission.yaml, Asked) makes no admit: its
     first settle pays what the admit would, in the same call, so a plain record's push makes one
-    component call. A push that asks makes its admit first, before any record's handler runs. The
+    component call, and its first record's run holds that back besides its own settle, so the
+    settle never crosses a limit its handler's run was let spend. A push that asks makes its admit first, before any record's handler runs. The
     admit, or the first settle, pays once the component's load, the stamp of a push naming no epoch (the deployment's first), the
     one row holding the stamp and the epoch, the replica's admission row and bind
     (mutations/admission.yaml, Bound), a replica admitted before bound by its admission row alone,

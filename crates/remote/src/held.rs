@@ -824,6 +824,23 @@ impl Held {
         names.into_iter().cloned().collect()
     }
 
+    /// The fields holding a chunk answer back (docs/spec/sync/reclaim.yaml, Wait).
+    #[must_use]
+    pub fn deferring(&self) -> Vec<String> {
+        self.fields
+            .iter()
+            .filter(|(_, holding)| holding.deferred.is_some())
+            .map(|(name, _)| name.clone())
+            .collect()
+    }
+
+    /// docs/spec/sync/reclaim.yaml, Wait: a push carrying no held record was answered, so the
+    /// device holds answers through `heard`; each answer held back whose wait that ended lands.
+    pub fn hear(&mut self, fields: &mut Fields, heard: Option<(Writer, u64)>) -> Out<Vec<Settled>> {
+        self.heard = heard;
+        self.release(fields)
+    }
+
     /// The fields a transition may move: those it answers.
     #[must_use]
     pub fn touched(transition: &Transition) -> Vec<String> {

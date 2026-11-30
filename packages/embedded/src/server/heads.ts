@@ -115,8 +115,10 @@ interface Held {
   eager?: true;
   /** Its read moved since the run's records were last handed it. */
   moved: boolean;
-  /** A record of the call named it, so every later record reads it as `S`, whatever its rows. */
-  named?: true;
+  /** The counter of the call's first record that named it, so every record after it reads it as
+   * `S`, whatever its rows; a record before it, run again once its run ended before records it
+   * prepared, reads it as it read it then. */
+  named?: number;
   /** The run whose table last took its read: none, or an earlier run, where the table holds none. */
   handed?: number;
 }
@@ -223,7 +225,7 @@ export class Heads {
    * record once a record named it. */
   #move(holding: Held): void {
     holding.moved = true;
-    if (holding.named === true) this.#dirty.add(holding);
+    if (holding.named !== undefined) this.#dirty.add(holding);
   }
 
   static #key(this: void, field: string, counter: number): string {
@@ -428,9 +430,11 @@ export class Heads {
    * reads; any other field it reads as stored. `whole` where a run begins, its table holding none:
    * each such field whose read is not its row's value; otherwise each field its table does not hold
    * yet, and each moved since the table took it, one with no read back at its row's value, a field
-   * a record named marked `named` for every later record. The call opens every held field it reads
-   * once, at its first record. */
+   * a record named marked `named` for every later record. `counter` is the reading record's: a
+   * field only records after it named, prepared ahead in a run that ended before them, is not
+   * named for it. The call opens every held field it reads once, at its first record. */
   async reads(
+    counter: number,
     named: ReadonlySet<string>,
     whole: boolean,
     rows: ReadonlySet<string>,
@@ -451,6 +455,8 @@ export class Heads {
     if (whole) this.#run += 1;
     const out: Stood[] = [];
     const seen = new Set<Held>();
+    const before = (holding: Held): boolean =>
+      holding.named !== undefined && holding.named < counter;
     const hand = async (holding: Held | undefined): Promise<void> => {
       if (holding === undefined || seen.has(holding)) return;
       seen.add(holding);
@@ -467,12 +473,13 @@ export class Heads {
         rowId,
         name,
         ...(read === undefined ? {} : { read }),
-        ...(holding.named === true ? { named: true as const } : {}),
+        ...(before(holding) ? { named: true as const } : {}),
       });
     };
     for (const row of rows)
       for (const field of this.#rows.get(row) ?? []) await hand(this.#fields.get(field));
-    for (const holding of whole ? [...this.#named] : [...this.#dirty]) await hand(holding);
+    for (const holding of whole ? [...this.#named] : [...this.#dirty])
+      if (before(holding)) await hand(holding);
     return out;
   }
 
@@ -523,8 +530,8 @@ export class Heads {
         if (handed !== undefined) holding.handed = handed;
         this.#hold(holding);
       }
-      if (holding.named !== true) {
-        holding.named = true;
+      if (holding.named === undefined || record.counter < holding.named) {
+        holding.named = record.counter;
         this.#named.add(holding);
         this.#move(holding);
       }

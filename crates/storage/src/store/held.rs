@@ -248,7 +248,7 @@ impl Txn<'_> {
                 Some(spelling) => spelling,
                 None => spelling.insert(held.spelling()?),
             };
-            Ok(spelling.spelled(id, &pair))
+            Ok(spelling.spelled(id, &pair, value::Minted::decode(id).is_some()))
         })?;
         Ok(value)
     }

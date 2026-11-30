@@ -7,7 +7,8 @@
 //! Every device's view must be the deployment's list, naming each block by the hosted id and in
 //! the order written. Every write names each id as the view holds its row, as the store does
 //! (docs/spec/fields/lineage.yaml, Held), so a trim of one item, and one more naming every item by
-//! the id the device minted for it, each hold one command.
+//! the id the device minted for it, each hold one command; and a settled row the view no longer
+//! holds, written back by the id the device minted for it, is named by its hosted id.
 
 use std::collections::BTreeSet;
 
@@ -98,7 +99,7 @@ fn written(device: &mut Device, next: &[String]) -> Out<usize> {
         .iter()
         .map(|id| {
             spelling
-                .spelled(id, &pair(id))
+                .spelled(id, &pair(id), id.starts_with('m'))
                 .unwrap_or_else(|| id.clone())
         })
         .collect();
@@ -190,10 +191,20 @@ fn shape(inserts: usize, every: usize, follow: bool) -> Out<String> {
     let mut trimmed = items(&writer.read()?);
     trimmed.pop();
     let trim = written(&mut writer, &trimmed)?;
-    trimmed.pop();
+    let gone = trimmed.pop().ok_or("no item to trim")?;
     let renamed: Vec<String> = trimmed.iter().map(|id| pair(id)).collect();
     let other = written(&mut writer, &renamed)?;
+    let mut back = items(&writer.read()?);
+    back.push(pair(&gone));
+    written(&mut writer, &back)?;
+    let readded = items(&writer.read()?).last().cloned().unwrap_or_default();
     drop((writer, reader));
+    if readded != gone {
+        return Err(format!(
+            "a settled row the view no longer holds, written back by its minted id {}, is named {readded}, not its hosted id {gone}",
+            pair(&gone)
+        ));
+    }
     std::fs::remove_dir_all(&dir).ok();
     if trim > 1 || other > 1 {
         return Err(format!(

@@ -435,20 +435,21 @@ impl Fields<'_> {
             let Some(writer) = replica.writer else {
                 return Ok(None);
             };
-            let heard = match txn.fields_front()? {
-                Some(front) => front.saturating_sub(1),
-                None => replica.next,
-            };
+            let heard = txn
+                .fields_front()?
+                .unwrap_or(replica.next)
+                .saturating_sub(1);
             Ok(Some((writer, heard)))
         })
     }
 
     /// docs/spec/sync/reclaim.yaml, Ahead: the deployment admitted the replica's writer through
-    /// `counter`; past every record the store authored, a copy's: the replica moves past it and
-    /// is reclaimed through it. Whether it was past.
+    /// `counter`, a push; past every push the store authored, a copy's: the replica's next push
+    /// moves past it and is reclaimed through it. Whether it was past.
     pub fn ahead(&self, counter: u64) -> Result<bool, StorageError> {
-        self.store
-            .read(|txn| txn.atomic(|| txn.fields_past(txn.fields_replica()?, counter, 0)))
+        self.store.read(|txn| {
+            txn.atomic(|| txn.fields_past(txn.fields_replica()?, counter.saturating_add(1), 0))
+        })
     }
 
     /// The counter a reclaim named, when one stands.

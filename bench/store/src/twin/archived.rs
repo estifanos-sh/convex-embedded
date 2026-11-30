@@ -3,7 +3,8 @@
 //! drawn histories do not reach: they refuse a record as it is written, never after a landing or
 //! beside an earlier refusal, and never under the writer a copy of the store pushed. Each case
 //! writes twice offline, a text `xya` then `xyab` on `xy`, a list `a` then `b` after its items
-//! `x`, `y`, an object an item `a` then a plain key `b`, and checks each refused record's archive
+//! `x`, `y`, an object an item `a` then a plain key `b`, a text `y` taking `x` then `yb` while the
+//! landing takes `x` too, and checks each refused record's archive
 //! against what its write showed, an item's `_id` aside: the field's dictionary naming the
 //! writer after the write renames the ids it minted (docs/spec/sync/peers.yaml, Indexed).
 //!
@@ -65,6 +66,15 @@ fn texted(view: &Value, added: &str, first: bool) -> Value {
     }
 }
 
+/// `view`'s text without its first `taken`.
+fn untexted(view: &Value, taken: &str) -> Value {
+    let held = match view {
+        Value::String(held) => held.as_str(),
+        _ => "",
+    };
+    text(&held.replacen(taken, "", 1))
+}
+
 /// `items` with an item `k` last, or first when `first`.
 fn listed(items: &Value, k: &str, first: bool) -> Value {
     let mut items = match items {
@@ -112,6 +122,15 @@ fn shapes() -> Vec<Shape> {
             first: |view| texted(view, "a", false),
             second: |view| texted(view, "b", false),
             landing: |view| texted(view, "Z", true),
+            copy: |view| texted(view, "T", false),
+        },
+        Shape {
+            name: "text taken",
+            kind: sequence::Kind::Text,
+            seed: text("xy"),
+            first: |view| untexted(view, "x"),
+            second: |view| texted(view, "b", false),
+            landing: |view| untexted(view, "x"),
             copy: |view| texted(view, "T", false),
         },
         Shape {

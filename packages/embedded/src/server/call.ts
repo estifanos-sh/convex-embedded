@@ -297,7 +297,7 @@ export class Call {
     this.#hold = Meter.max(this.#hold, rows);
     const reserve = Meter.plus(
       Meter.plus(at === 0 ? Meter.SETTLE : Call.#LATER, this.#folds),
-      Meter.plus(rows, Call.#stands(pushed)),
+      Meter.plus(Meter.plus(rows, Call.#stands(pushed)), this.#admits),
     );
     const { args, ...rest } = pushed;
     lineages.clear();
@@ -821,7 +821,13 @@ export class Call {
     const before = (place: Place): Promise<Value | undefined> => this.#before(place);
     const held = pushed.held === undefined ? [] : await this.#lineages.bindFields(pushed.held);
     const rows = new Set([...fields, ...held].map(({ table, rowId }) => `${table}\u0000${rowId}`));
-    const stood = await heads.reads(new Set(held.map(({ field }) => field)), whole, rows, before);
+    const stood = await heads.reads(
+      pushed.counter,
+      new Set(held.map(({ field }) => field)),
+      whole,
+      rows,
+      before,
+    );
     if (pushed.held === undefined) return { record: pushed, stood };
     const record = { ...pushed, held };
     return { record, stood, preparing: await heads.prepare(record, before) };
@@ -975,6 +981,28 @@ export class Call {
   }
 
   /** What settling `pushed` refused reads of the rows its fields name ({@link Meter.gone}). */
+  /**
+   * {@link Replay}: what the first settle of a call that made no admit reads and writes before its
+   * own work, the admit's terms as the device's meter predicts them: the state's stamp row and the
+   * replica's admission row, its root's last ancestry row, and the stamp itself while the push
+   * names no epoch. Once a settle answered, the call holds the row ({@link HeldLaw}).
+   */
+  get #admits(): Partial<Usage> {
+    if (this.#admission !== undefined) return {};
+    const stamping = this.request.epoch === null;
+    return {
+      documentsRead: LIMITS.replayDocumentsRead + LIMITS.settleDocumentsRead,
+      bytesRead: LIMITS.replayBytesRead + LIMITS.settleBytesRead,
+      databaseQueries: LIMITS.startIndexRanges + (stamping ? LIMITS.stampIndexRanges : 0),
+      ...(stamping
+        ? {
+            documentsWritten: LIMITS.stampDocumentsWritten,
+            bytesWritten: LIMITS.stampBytesWritten,
+          }
+        : {}),
+    };
+  }
+
   static #stands(this: void, pushed: Entry): Partial<Usage> {
     return Meter.gone(pushed.fields.length > 0);
   }

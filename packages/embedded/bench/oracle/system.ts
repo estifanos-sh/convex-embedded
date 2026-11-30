@@ -751,7 +751,9 @@ export class System {
       const held = fields[at];
       if (held === undefined) continue;
       const pushed = System.#pushed(record, held);
-      stands.add(await heads.reads(new Set(), at === 0, ROWS, async () => undefined));
+      stands.add(
+        await heads.reads(pushed.counter, new Set(), at === 0, ROWS, async () => undefined),
+      );
       const unnamed = stands.get(PLACE.table, PLACE.rowId, ROWS).get(PLACE.name) ?? this.#row.value;
       const preparing = await heads.prepare(pushed, async () => undefined);
       const named = preparing.kind === "ready" ? preparing.held[0] : undefined;
@@ -842,7 +844,13 @@ export class System {
         places,
         [],
       ]);
-      const stood = await heads.reads(new Set(), true, rows, async () => undefined);
+      const stood = await heads.reads(
+        Number.MAX_SAFE_INTEGER,
+        new Set(),
+        true,
+        rows,
+        async () => undefined,
+      );
       return stood.find(({ name }) => name === PLACE.name)?.read ?? this.#row.value;
     };
     const row = { table: PLACE.table, rowId: PLACE.rowId, lineage: PLACE.rowId };

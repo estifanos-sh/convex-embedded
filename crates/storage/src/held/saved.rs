@@ -210,10 +210,10 @@ impl Chars {
         }
     }
 
-    /// The landings kept in its store placed again: each run a landing took out back as gaps
-    /// holding their chars, hidden once, then each landing's placed and taken-out cells by their
-    /// keys as they stand now.
-    fn arrive(&mut self, landings: &[Landing]) -> Result<(), StorageError> {
+    /// Each run the landings kept in its store took out back as gaps holding their chars, hidden
+    /// once, before the unsent records are placed, so a record that took out a char a landing took
+    /// out too hides it again, as the live field did.
+    fn gaps(&mut self, landings: &[Landing]) -> Result<(), StorageError> {
         for landing in landings {
             for (span, text) in &landing.removed {
                 let mut chars = text.chars();
@@ -247,6 +247,12 @@ impl Chars {
                 }
             }
         }
+        Ok(())
+    }
+
+    /// The landings kept in its store placed again, their gaps already back: each landing's placed
+    /// and taken-out cells by their keys as they stand now.
+    fn arrive(&mut self, landings: &[Landing]) -> Result<(), StorageError> {
         for landing in landings {
             let mut arrived = Arrived::default();
             for (spans, cells) in [
@@ -347,6 +353,7 @@ impl Chars {
         field.own = saved.own;
         field.raw = saved.raw.clone().map(Box::new);
         field.origin = saved.origin;
+        field.gaps(&saved.landings)?;
         for kept in &saved.records {
             let mut record = Record::new(kept.counter, kept.mutation.clone());
             record.removed = kept.removed;

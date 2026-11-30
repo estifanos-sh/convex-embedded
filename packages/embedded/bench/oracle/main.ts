@@ -144,7 +144,11 @@ const carry = async (): Promise<boolean> => {
   process.stdout.write(
     `carry: cross-row, a record reading a field the call's record before it named on another row reads it as S: run ${cross.run}, alone ${cross.alone}\n`,
   );
-  let held = cross.run && cross.alone;
+  const split = await new Carry(3, 1, 3).split();
+  process.stdout.write(
+    `carry: split, a run's first record run again after its run ended is handed no field only a later record named: ${split}\n`,
+  );
+  let held = cross.run && cross.alone && split;
   for (const { records, fields, rows, run, alone, unnamed } of counted) {
     const bound = fields * rows + records;
     held &&= run.entries <= bound && alone.most <= fields + records - 1 && unnamed.fields === 0;

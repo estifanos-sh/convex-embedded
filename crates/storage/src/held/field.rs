@@ -882,10 +882,12 @@ pub struct Spelling {
 
 impl Spelling {
     /// `id` as the view names its row: `pair`, the other id of the row's lineage pair, where the
-    /// view holds it and not `id`; none where `id` stands as written.
+    /// view holds it and not `id`, or where `id` is the id the row was minted under (`minted`),
+    /// `pair` its hosted id, and the view holds neither, as a settled row is named; none where
+    /// `id` stands as written.
     #[must_use]
-    pub fn spelled(&self, id: &str, pair: &str) -> Option<String> {
-        (!self.held.contains(id) && self.held.contains(pair)).then(|| pair.to_owned())
+    pub fn spelled(&self, id: &str, pair: &str, minted: bool) -> Option<String> {
+        (!self.held.contains(id) && (minted || self.held.contains(pair))).then(|| pair.to_owned())
     }
 }
 
