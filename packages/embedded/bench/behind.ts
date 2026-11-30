@@ -5,7 +5,6 @@ import { ConvexClient, ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 
 import { record } from "../src/lib/record";
-import { Lineage } from "../src/component/sequenced/lineage";
 import { InsertsCheck } from "./inserts";
 import { Replica } from "./linear/replica";
 import { Marks } from "./marks";
@@ -16,7 +15,6 @@ import type { Idle, Listed, Tail } from "../../../docs/spec/fields/log.yaml";
 const seed = makeFunctionReference<"mutation">("kinds:seed");
 const grow = makeFunctionReference<"mutation">("kinds:grow");
 const get = makeFunctionReference<"query">("kinds:get");
-const control = makeFunctionReference<"query">("sequencer:control");
 const partsSeed = makeFunctionReference<"mutation">("parts:seed");
 const rewrite = makeFunctionReference<"mutation">("parts:rewrite");
 const partsGet = makeFunctionReference<"query">("parts:get");
@@ -52,12 +50,19 @@ export class BehindCheck {
     await (this.limit ? this.#limit() : this.#costs());
   }
 
-  static async #settled(client: ConvexClient, field: string): Promise<string | undefined> {
-    return await new Promise((settled) => {
-      const stop = client.onUpdate(control, { field }, (held) => {
-        if (record(held) === undefined || held.job !== undefined) return;
+  /**
+   * {@link Tail}: the run's last rewrite renders in the deployment's row. A fold that finds nothing
+   * leaves its job named in the control ({@link Idle}), so the rendered row is the event.
+   */
+  static async #rendered(client: ConvexClient, run: string, fill: number): Promise<void> {
+    await new Promise<void>((shown) => {
+      const stop = client.onUpdate(partsGet, { run }, (row) => {
+        const items = record(record(row)?.doc)?.items;
+        if (!Array.isArray(items) || items.length !== ITEMS.count) return;
+        const numbers = record(items[0])?.n;
+        if (!Array.isArray(numbers) || numbers[0] !== fill) return;
         stop();
-        settled(typeof held.failure === "string" ? held.failure : undefined);
+        shown();
       });
     });
   }
@@ -98,8 +103,6 @@ export class BehindCheck {
     const cases: Record<string, unknown>[] = [];
     stage = "hold";
     await hosted.mutation(partsSeed, { run });
-    const id = await hosted.query(partsGet, { run });
-    const rowId = record(id) ? String(id._id) : "";
     const behind = new Replica(join(stores, `limit-${run}-a.db`), url);
     const writer = new Replica(join(stores, `limit-${run}-b.db`), url);
     await behind.open(true);
@@ -116,7 +119,8 @@ export class BehindCheck {
       await writer.mutation(rewrite, { run, ...ITEMS, fill: at });
       await writer.idle();
     }
-    const wedged = await BehindCheck.#settled(client, Lineage.ref("parts", rowId, "doc"));
+    await BehindCheck.#rendered(client, run, REWRITES - 1);
+    const wedged = writer.settled.filter((settled) => settled.outcome !== "applied").length;
     stage = "return";
     const started = performance.now();
     await behind.online(true);
