@@ -13,7 +13,7 @@ use std::path::Path;
 
 use remote::{Command, Input};
 
-use super::behind::{FIRST, chunk_reads, router, started, typed};
+use super::behind::{FIRST, answered, chunk_reads, router, started, typed};
 use super::driver::{Deployment, report, timestamp, watching};
 
 /// When the fold's marker refusing every record lands, if it does.
@@ -105,19 +105,6 @@ fn unfolded(deployment: &mut Deployment, at: &mut u64) -> Result<(), String> {
         ));
     }
     deployment.drain()
-}
-
-/// Each open chunk read answered at control `control`, every record of the asking writer folded.
-fn answered(deployment: &Deployment, control: u64) -> Result<Vec<(u64, String)>, String> {
-    chunk_reads(deployment)
-        .into_iter()
-        .map(|(query, field, _)| {
-            Ok((
-                query,
-                started(&router(deployment, &field)?, control, None, "x"),
-            ))
-        })
-        .collect()
 }
 
 /// The settlements owed once the push answered unfolded, once each field's fold landed, and the

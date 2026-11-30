@@ -587,21 +587,22 @@ impl Txn<'_> {
         })
     }
 
-    /// docs/spec/fields/sequencer.yaml, Lag: how many of the held fields `names` render into a
-    /// row the store still holds.
-    pub(crate) fn held_standing(&self, names: &[String]) -> Result<usize, StorageError> {
-        let places: Vec<HeldPlace> = {
+    /// docs/spec/fields/sequencer.yaml, Lag: whether each of the held fields `names` renders into
+    /// a row the store still holds.
+    pub(crate) fn held_standing(&self, names: &[String]) -> Result<Vec<bool>, StorageError> {
+        let places: Vec<Option<HeldPlace>> = {
             let holds = self.holds()?;
             names
                 .iter()
-                .filter_map(|name| holds.places.get(name).cloned())
+                .map(|name| holds.places.get(name).cloned())
                 .collect()
         };
-        let mut standing = 0;
+        let mut standing = Vec::with_capacity(places.len());
         for place in places {
-            if self.doc_has(&place.table, &place.row)? {
-                standing += 1;
-            }
+            standing.push(match place {
+                Some(place) => self.doc_has(&place.table, &place.row)?,
+                None => false,
+            });
         }
         Ok(standing)
     }

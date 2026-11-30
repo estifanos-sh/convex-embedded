@@ -1860,20 +1860,13 @@ impl RemoteDriver {
         Ok(())
     }
 
-    fn pending_read(&self) -> RemoteResult<RemotePending> {
+    fn pending_read(&mut self) -> RemoteResult<RemotePending> {
         let durable = self
             .session
             .store
             .read(|store| Ok(store.remote().pending().read()?))?;
         let (waiting, refused) = self.rows.pending();
-        let unfolded = self.pushes.unfolded();
-        let lagging = if unfolded.is_empty() {
-            0
-        } else {
-            self.session
-                .store
-                .read(|store| Ok(store.fields().standing(&unfolded)?))?
-        };
+        let lagging = self.pushes.lagging(&self.session)?;
         Ok(RemotePending {
             inflight: self.pushes.inflight() + self.pulls.feeds.owing(),
             mutations: durable.mutations,

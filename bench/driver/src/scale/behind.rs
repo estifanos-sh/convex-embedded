@@ -1,5 +1,6 @@
 //! A chunk answer older than its page (docs/spec/fields/merge.yaml, Behind): `n` watched rows,
-//! each with its held body written, pushed and folded, so no chunk read stays open; then one page
+//! each with its held body written, its first chunk read answered so its record keys
+//! (docs/spec/fields/log.yaml, Unlanded), pushed and folded, so no chunk read stays open; then one page
 //! answer moves the first row's version entry and value. The driver asks that field's chunks
 //! again at the version its last answer named, lets the read go once the answer agrees with the
 //! page, and asks nothing of a later answer that keeps the pair. Counted at `n` and `10n`: the
@@ -73,6 +74,22 @@ pub(super) fn chunk_reads(deployment: &Deployment) -> Vec<(u64, String, serde_js
         .collect()
 }
 
+/// Each open chunk read answered at control `control`, every record of the asking writer folded.
+pub(super) fn answered(
+    deployment: &Deployment,
+    control: u64,
+) -> Result<Vec<(u64, String)>, String> {
+    chunk_reads(deployment)
+        .into_iter()
+        .map(|(query, field, _)| {
+            Ok((
+                query,
+                started(&router(deployment, &field)?, control, None, "x"),
+            ))
+        })
+        .collect()
+}
+
 pub(super) fn typed(deployment: &Deployment, row: usize) -> Result<(), String> {
     let run = deployment.store.run();
     (|| {
@@ -117,6 +134,19 @@ pub(super) fn typed(deployment: &Deployment, row: usize) -> Result<(), String> {
     .map_err(|error| error.to_string())
 }
 
+/// The held fields a push request's records write, each once: the push answers each one's chunks
+/// at its commit, whether or not the device holds its read open (docs/spec/fields/log.yaml,
+/// Holding).
+pub(super) fn carried_fields(request: &serde_json::Value) -> std::collections::BTreeSet<String> {
+    request["records"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|record| record["h"].as_array().into_iter().flatten())
+        .filter_map(|held| held["field"].as_str().map(str::to_owned))
+        .collect()
+}
+
 /// Answers every push until none is on the wire: each record applied, and each field the call
 /// carries folded in its write, its chunks the device's own with every record folded.
 fn folded(deployment: &mut Deployment, at: &mut u64, n: usize) -> Result<(), String> {
@@ -126,7 +156,6 @@ fn folded(deployment: &mut Deployment, at: &mut u64, n: usize) -> Result<(), Str
             return Ok(());
         }
         let request = deployment.requests.last().cloned().unwrap_or_default();
-        let carried = request.to_string();
         let answers = request["records"]
             .as_array()
             .into_iter()
@@ -140,14 +169,12 @@ fn folded(deployment: &mut Deployment, at: &mut u64, n: usize) -> Result<(), Str
             .collect::<Vec<_>>()
             .join(",");
         let mut chunks = Vec::new();
-        for (_, field, _) in chunk_reads(deployment) {
-            if carried.contains(&field) {
-                let router = router(deployment, &field)?;
-                chunks.push(format!(
-                    r#"{{"field":"{field}","chunks":{}}}"#,
-                    started(&router, 1, None, "x")
-                ));
-            }
+        for field in carried_fields(&request) {
+            let router = router(deployment, &field)?;
+            chunks.push(format!(
+                r#"{{"field":"{field}","chunks":{}}}"#,
+                started(&router, 1, None, "x")
+            ));
         }
         *at += 1;
         for id in ids {
@@ -201,6 +228,10 @@ fn moved(dir: &Path, n: usize) -> Result<Moved, String> {
             local_progress: true,
         },
     });
+    deployment.drain()?;
+    at += 1;
+    let firsts = answered(&deployment, 1)?;
+    deployment.transition_to(deployment.version.0, &firsts, at);
     deployment.drain()?;
     folded(&mut deployment, &mut at, n)?;
     let open = chunk_reads(&deployment).len();

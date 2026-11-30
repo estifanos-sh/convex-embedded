@@ -77,7 +77,7 @@ pub(super) fn pushed(
 ) -> Out<(String, Vec<String>)> {
     if !device
         .held
-        .keys(&mut device.fields, NAME, None)
+        .keys(&mut device.fields, NAME, None, false)
         .map_err(|error| error.to_string())?
     {
         landed(device, deployment)?;

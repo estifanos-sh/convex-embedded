@@ -135,7 +135,7 @@ pub(super) fn mint(device: &mut Device, deployment: &Deployment, fly: bool) -> O
     let keys = |device: &mut Device| {
         device
             .held
-            .keys(&mut device.fields, NAME, None)
+            .keys(&mut device.fields, NAME, None, false)
             .map_err(|error| broke(index, "keys", &error))
     };
     if !keys(device)? {

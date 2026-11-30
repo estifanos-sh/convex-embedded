@@ -1729,9 +1729,14 @@ Flipped:
     A held field's marker can land before the answer of the push that logged the record it names,
     for the fold may commit before that answer arrives: the device keeps the marker's refusal on the
     record until its answer lands, which then refuses it rather than leaving it pending, and
-    forgets the marker only once every record it names was answered, so no fold's refusal is lost to
-    the order its answer and its marker arrive in and no refused record waits on a fold that already
-    ran (fields/sequencer.yaml, Lag).
+    forgets the marker only once every record it names was answered or left unanswered (its re-key
+    refused it, or a rotation released it to go again under the fresh writer, whose own answer
+    judges it), so no marker stays unrevised for a record that will never be answered, no fold's
+    refusal is lost to the order its answer and its marker arrive in and no refused record waits
+    on a fold that already ran (fields/sequencer.yaml, Lag). The hold is the driver's alone: a
+    store that reopens keeps none, and the marker, read again while the device holds the field,
+    refuses each record it names as it lands, one whose push was answered before the store closed
+    at once and one sent again at its answer.
   from: [Answer, Refused, fields/merge.Unheld, principles.NoLoss, mutations/revisions.Named]
 
 Unrendered:
@@ -1790,7 +1795,14 @@ Unlanded:
     landing ends the wait, as the read's refusal does, the record then going as it stands for the
     deployment to judge; a device that reopens asks at once for every field with an unsent record,
     and one whose push stops at a waiting record asks in that turn for every field the records
-    queued behind it write.
+    queued behind it write. A record of a row a record earlier in the same call inserts, the
+    field holding no answer, waits for none: no transaction reads that row before the call commits
+    (Born), so the field's first state is the seed of the value the insert stored, the one the
+    device seeded from, and each such record goes keyed on it, carrying that value's digest as
+    below, a burst on a row the device created going in as few calls as the call's bounds allow
+    (`lean/Embedded/Burst.lean`, `born_applied`; where the deployment's run of the insert stored
+    another value each runs at head, `born_moved`). One of that row a later call carries waits as
+    any, for a plain write and another writer's start can come between the calls (`later_head`).
     Each record keyed on the seed carries in its pair the 16 B digest of the value the seed was
     taken from, never an answer's, so a plain write that moved the row before the first answer
     leaves the record naming the value it was keyed on. An answer that the field is unstarted

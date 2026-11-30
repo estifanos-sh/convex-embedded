@@ -173,26 +173,49 @@ struct Minting {
     fence: bool,
     /// Each field's last mint of the call: its counter and how many unsent records it minted.
     cursors: BTreeMap<String, (i64, usize)>,
+    /// The rows the call's pushed records insert, by table, each its local id.
+    born: BTreeMap<String, BTreeSet<String>>,
 }
 
 impl Minting {
     /// Whether `envelope` goes now: its held fields keyed ([`Self::keys`]) and its frame stamped.
     fn ready(
+        &self,
         store: &EmbeddedStore,
         held: &mut Held,
         envelope: &PushEnvelope,
     ) -> RemoteResult<bool> {
         let framed = store.session().framed(envelope.counter)?;
-        Ok(Self::keys(store, held, envelope)? && store.session().stamped(framed, true)?)
+        Ok(self.keys(store, held, envelope)? && store.session().stamped(framed, true)?)
+    }
+
+    /// `envelope` goes pushed: the rows it inserts are the call's.
+    fn bear(&mut self, envelope: &PushEnvelope) {
+        for insert in &envelope.inserts {
+            self.born
+                .entry(insert.table.clone())
+                .or_default()
+                .insert(insert.local_id.clone());
+        }
     }
 
     /// docs/spec/fields/log.yaml, Unlanded: whether every held field `envelope` writes is keyed
     /// against a state the deployment holds ([`Held::keys`]), or its record was minted already and
     /// goes again as it went (docs/spec/sync/push.yaml, Lost); a record that is not waits, and
-    /// every one after it, until its field's chunk answer lands.
-    fn keys(store: &EmbeddedStore, held: &mut Held, envelope: &PushEnvelope) -> RemoteResult<bool> {
+    /// every one after it, until its field's chunk answer lands. A record of a row a pushed record
+    /// before it in the call inserts is keyed on the seed of the value that insert stored.
+    fn keys(
+        &self,
+        store: &EmbeddedStore,
+        held: &mut Held,
+        envelope: &PushEnvelope,
+    ) -> RemoteResult<bool> {
         let fields = store.fields();
         for entry in &envelope.held {
+            let born = self
+                .born
+                .get(&entry.table)
+                .is_some_and(|rows| rows.contains(&entry.row_id));
             let keyed = fields.minted(&entry.held, |holds| {
                 let minted = holds
                     .fields
@@ -202,7 +225,7 @@ impl Minting {
                 if minted {
                     return Ok(true);
                 }
-                held.keys(&mut holds.fields, &entry.held, Some(envelope.counter))
+                held.keys(&mut holds.fields, &entry.held, Some(envelope.counter), born)
                     .map_err(|error| storage::StorageError::Invariant(error.to_string()))
             })?;
             if !keyed {
@@ -586,9 +609,29 @@ pub(crate) struct PushLane {
 }
 
 impl PushLane {
-    /// docs/spec/fields/sequencer.yaml, Lag
-    pub(crate) fn unfolded(&self) -> Vec<String> {
-        self.held.as_ref().map_or_default(Held::unfolded)
+    /// docs/spec/fields/sequencer.yaml, Lag: the held fields counted lagging, each field whose
+    /// held state moved since the last count counted again, its row read only then.
+    pub(crate) fn lagging(&mut self, session: &Session) -> RemoteResult<usize> {
+        let Some(held) = self.held.as_mut() else {
+            return Ok(0);
+        };
+        let mut lags = Vec::new();
+        for name in held.lag_moved() {
+            if held.lags(&name) {
+                lags.push(name);
+            } else {
+                held.lag(&name, false);
+            }
+        }
+        if !lags.is_empty() {
+            let standing = session
+                .store
+                .read(|store| Ok(store.fields().standing(&lags)?))?;
+            for (name, stands) in lags.iter().zip(standing) {
+                held.lag(name, stands);
+            }
+        }
+        Ok(held.lagging())
     }
 
     #[cfg(feature = "counters")]
@@ -1478,7 +1521,7 @@ impl PushLane {
             let entries = match went {
                 Entry::Asked => Vec::new(),
                 Entry::Pushed | Entry::Stub | Entry::Oversize => {
-                    if !Minting::ready(store, held, &envelope)? {
+                    if !minting.ready(store, held, &envelope)? {
                         Minting::behind(store, held, &envelope)?;
                         break;
                     }
@@ -1507,6 +1550,9 @@ impl PushLane {
             entry.write(&mut text);
             used += bytes;
             minting.entries.extend(entries);
+            if went == Entry::Pushed {
+                minting.bear(&envelope);
+            }
             ready.push(Ready {
                 entry: text,
                 went,

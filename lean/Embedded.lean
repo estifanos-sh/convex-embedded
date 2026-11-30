@@ -19,3 +19,4 @@ import Embedded.LagOrder
 import Embedded.Reads
 import Embedded.Depth
 import Embedded.Copied
+import Embedded.Burst

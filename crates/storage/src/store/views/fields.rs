@@ -336,9 +336,9 @@ impl Fields<'_> {
         self.store.read(|txn| txn.fields_landed())
     }
 
-    /// docs/spec/fields/sequencer.yaml, Lag: how many of the held fields `names` render into a
-    /// row the store still holds.
-    pub fn standing(&self, names: &[String]) -> Result<usize, StorageError> {
+    /// docs/spec/fields/sequencer.yaml, Lag: whether each of the held fields `names` renders into
+    /// a row the store still holds.
+    pub fn standing(&self, names: &[String]) -> Result<Vec<bool>, StorageError> {
         self.store.read(|txn| txn.held_standing(names))
     }
 

@@ -2531,7 +2531,7 @@ fn unlanded(stale: bool, late: Option<&[i64]>, wrote: &[i64]) -> Out<Value> {
         .ok_or("a record")?;
     fields.insert(NAME.to_owned(), seeded);
     let waited = !device
-        .keys(&mut fields, NAME, None)
+        .keys(&mut fields, NAME, None, false)
         .map_err(|e| e.to_string())?;
     let asked = device.wants(NAME).chunks.is_some();
     let answer = Transition {
@@ -2565,7 +2565,7 @@ fn unlanded(stale: bool, late: Option<&[i64]>, wrote: &[i64]) -> Out<Value> {
         }));
     }
     if !device
-        .keys(&mut fields, NAME, None)
+        .keys(&mut fields, NAME, None, false)
         .map_err(|e| e.to_string())?
     {
         return Err("the record still waits once the chunk answer landed".to_owned());
@@ -3000,7 +3000,7 @@ fn objects(tree: bool) -> Out<Value> {
         device.author(NAME, *counter, 0);
     }
     let waited = !device
-        .keys(&mut fields, NAME, None)
+        .keys(&mut fields, NAME, None, false)
         .map_err(|e| e.to_string())?;
     let answer = Transition {
         ts: 3,
@@ -3023,7 +3023,7 @@ fn objects(tree: bool) -> Out<Value> {
         })
         .collect();
     let keyed = device
-        .keys(&mut fields, NAME, None)
+        .keys(&mut fields, NAME, None, false)
         .map_err(|e| e.to_string())?;
     let going: Vec<i64> = counters
         .iter()

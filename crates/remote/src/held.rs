@@ -515,15 +515,17 @@ impl Holding {
     }
 
     /// docs/spec/fields/log.yaml, Unlanded: what a record of `held` keys against: the last applied
-    /// chunk answer's control and row versions and, while it named no control, the digest of the
+    /// chunk answer's control and row versions and, while none named a control, the digest of the
     /// value the head was seeded from, which the push judges the field's first state by.
     fn pair(&self, held: &Field) -> Pair {
-        self.answered
-            .map_or_else(Pair::default, |(control, page)| Pair {
-                control,
-                row: page.row,
-                seed: control.is_none().then(|| held.origin()).flatten(),
-            })
+        let (control, row) = self
+            .answered
+            .map_or((None, None), |(control, page)| (control, page.row));
+        Pair {
+            control,
+            row,
+            seed: control.is_none().then(|| held.origin()).flatten(),
+        }
     }
 }
 
@@ -622,6 +624,11 @@ pub struct Held {
     /// The fields whose wants may have moved since [`Held::changed`] last answered; none when
     /// every field's may have.
     dirty: Option<BTreeSet<String>>,
+    /// docs/spec/fields/sequencer.yaml, Lag: the fields whose wants [`Held::changed`] took since
+    /// [`Held::lag_moved`] last answered, none when any may have moved; and the fields it counts
+    /// lagging, each holding an own answered record no fold reached in a row the store holds.
+    moved: Option<BTreeSet<String>>,
+    lagged: BTreeSet<String>,
     /// docs/spec/fields/conflicts.yaml, Front: the fields an own frame's gate waits on, whose
     /// chunks stay asked for until they land.
     gated: BTreeSet<String>,
@@ -655,6 +662,8 @@ impl Held {
             durable: BTreeSet::new(),
             seen: 0,
             dirty: None,
+            moved: None,
+            lagged: BTreeSet::new(),
             gated: BTreeSet::new(),
             waiting: false,
             behind: None,
@@ -777,7 +786,17 @@ impl Held {
     /// the field holds back (docs/spec/sync/reclaim.yaml, Wait): the deployment answers that push
     /// from its receipt or refuses it `reclaimed`, never running its rows, and while an answer
     /// waits the queue's first push is at or below it, so the queue never waits on its landing.
-    pub fn keys(&mut self, fields: &mut Fields, name: &str, push: Option<u64>) -> Out<bool> {
+    /// A record of a row its call inserts before it (`born`) waits for no answer while the field
+    /// holds none: no transaction reads that row before the call commits, so the field's first
+    /// state is the seed of the value the insert stored (`lean/Embedded/Burst.lean`,
+    /// `born_applied`).
+    pub fn keys(
+        &mut self,
+        fields: &mut Fields,
+        name: &str,
+        push: Option<u64>,
+        born: bool,
+    ) -> Out<bool> {
         self.hold(name);
         let held = field(fields, name)?;
         let holding = self
@@ -792,6 +811,7 @@ impl Held {
         });
         let keyed = match holding.answered {
             _ if holding.refused || decided => true,
+            None if born => true,
             Some(_) if !held.seeded() => true,
             Some((None, page)) if Self::agrees(holding) || holding.chunked > holding.paged => {
                 if held.origin() == Some(page.digest) {
@@ -956,7 +976,7 @@ impl Held {
         let named: BTreeSet<String> = self.order.values().map(|(name, _)| name.clone()).collect();
         let mut keyed = BTreeSet::new();
         for name in named {
-            if self.keys(fields, &name, None)? {
+            if self.keys(fields, &name, None, false)? {
                 keyed.insert(name);
             }
         }
@@ -1410,6 +1430,9 @@ impl Held {
             return Vec::new();
         }
         let counters: BTreeSet<i64> = unkeyed.iter().map(|record| record.counter).collect();
+        for counter in &counters {
+            self.flip(name, *counter);
+        }
         self.order
             .retain(|_, (field, counter)| field != name || !counters.contains(counter));
         self.cost
@@ -1481,8 +1504,8 @@ impl Held {
     }
 
     /// docs/spec/fields/log.yaml, Flipped: the refusal a marker held for `name`'s record
-    /// `counter` until its answer, now answered; the marker is revised once no record it names
-    /// waits on an answer.
+    /// `counter` until its answer, now answered or gone unanswered (its re-key refused it, a
+    /// rotation released it); the marker is revised once no record it names waits on an answer.
     fn flip(&mut self, name: &str, counter: i64) -> Option<Code> {
         let (code, id) = self.fields.get_mut(name)?.flips.remove(&counter)?;
         if !self.flipping(id) {
@@ -1636,18 +1659,43 @@ impl Held {
         Wants { chunks, status }
     }
 
-    /// docs/spec/fields/sequencer.yaml, Lag: the fields holding an own record the deployment
+    /// docs/spec/fields/sequencer.yaml, Lag: whether the field holds an own record the deployment
     /// answered and no settle has folded into its row, short of a field whose chunk read the
     /// deployment refused, which no answer of a fold reaches.
     #[must_use]
-    pub fn unfolded(&self) -> Vec<String> {
-        self.fields
-            .iter()
-            .filter(|(_, holding)| {
-                !holding.refused && holding.pending.keys().any(|dot| dot.owned().is_some())
-            })
-            .map(|(name, _)| name.clone())
-            .collect()
+    pub fn lags(&self, name: &str) -> bool {
+        self.fields.get(name).is_some_and(|holding| {
+            !holding.refused && holding.pending.keys().any(|dot| dot.owned().is_some())
+        })
+    }
+
+    /// docs/spec/fields/sequencer.yaml, Lag: the fields whose held state moved since this last
+    /// answered, each to be counted again by [`Self::lag`]; every field, the count emptied, when
+    /// any may have. A tick so counts only what moved, never every lagging field.
+    pub fn lag_moved(&mut self) -> Vec<String> {
+        if let (Some(mut moved), Some(dirty)) = (self.moved.replace(BTreeSet::new()), &self.dirty) {
+            moved.extend(dirty.iter().cloned());
+            return moved.into_iter().collect();
+        }
+        self.lagged.clear();
+        self.fields.keys().cloned().collect()
+    }
+
+    /// docs/spec/fields/sequencer.yaml, Lag: whether the field `name` counts lagging.
+    pub fn lag(&mut self, name: &str, lagging: bool) {
+        if lagging {
+            if !self.lagged.contains(name) {
+                self.lagged.insert(name.to_owned());
+            }
+        } else {
+            self.lagged.remove(name);
+        }
+    }
+
+    /// docs/spec/fields/sequencer.yaml, Lag: how many fields count lagging.
+    #[must_use]
+    pub fn lagging(&self) -> usize {
+        self.lagged.len()
     }
 
     /// Whether this writer holds any field, whose markers it then reads.
@@ -1658,9 +1706,12 @@ impl Held {
 
     /// The fields whose wants may have moved since this last answered, none when any may have.
     pub fn changed(&mut self) -> Option<Vec<String>> {
-        self.dirty
-            .replace(BTreeSet::new())
-            .map(|dirty| dirty.into_iter().collect())
+        let dirty = self.dirty.replace(BTreeSet::new());
+        match (&mut self.moved, &dirty) {
+            (Some(moved), Some(dirty)) => moved.extend(dirty.iter().cloned()),
+            _ => self.moved = None,
+        }
+        dirty.map(|dirty| dirty.into_iter().collect())
     }
 
     /// Rotation (C8, sync/reclaim.yaml, Rotate): where nothing is on the wire, a fresh writer
@@ -1677,6 +1728,7 @@ impl Held {
         }) {
             return Ok(false);
         }
+        let mut released = Vec::new();
         for name in self.fields.keys() {
             let held = field(fields, name)?;
             let minted: Vec<i64> = held
@@ -1686,8 +1738,12 @@ impl Held {
                 .collect();
             for counter in minted {
                 held.release(counter)?;
+                released.push((name.clone(), counter));
             }
             held.disown(fresh);
+        }
+        for (name, counter) in released {
+            self.flip(&name, counter);
         }
         self.parts.clear();
         self.retired.push(self.writer);

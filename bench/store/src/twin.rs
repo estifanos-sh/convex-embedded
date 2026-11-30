@@ -984,7 +984,7 @@ impl<'a> System<'a> {
         if !device.online || device.queue.is_empty() {
             return Ok(());
         }
-        let keyed = device.held.keys(&mut device.fields, NAME, None);
+        let keyed = device.held.keys(&mut device.fields, NAME, None, false);
         if !self.guard(keyed.map_err(|error| error.to_string()))? {
             self.say(format!(
                 "d{} waits on its chunk answer: lands it first",
@@ -996,7 +996,7 @@ impl<'a> System<'a> {
             if device.queue.is_empty() {
                 return self.hold(d, "view after its landing");
             }
-            let keyed = device.held.keys(&mut device.fields, NAME, None);
+            let keyed = device.held.keys(&mut device.fields, NAME, None, false);
             if !self.guard(keyed.map_err(|error| error.to_string()))? {
                 self.say(format!("d{} still waits", d + 1));
                 return self.hold(d, "view while it waits");
