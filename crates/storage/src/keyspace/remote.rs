@@ -4,9 +4,10 @@
 //!   that commit queued (whose envelope its origin record holds), the wall time it was queued and
 //!   its record's counter;
 //! - pages: `[RemoteHeldPages][identity][subscription]` → one record a subscription, its name a
-//!   packed field ([`Key::packed`]): the page applied last (its receipt), the page staged over it
-//!   (its attempt: the page, the page before it, the store instance that opened it, and whether
-//!   it waits for a repull), each page id as its 32 bytes, then, while the subscription is a held
+//!   packed field ([`Key::packed`]): the ordinal its rows are filed under while it holds any
+//!   (`super::memberships`), the page applied last (its receipt), the page staged over it (its
+//!   attempt: the page, the page before it, the store instance that opened it, and whether it
+//!   waits for a repull), each page id as its 32 bytes, then, while the subscription is a held
 //!   page, the scope entry it was opened for, its query and arguments, its position among the
 //!   entry's pages and its own retained result;
 //! - held prints: `[RemoteHeldPrints][identity][subscription][fingerprint]`, the subscription
@@ -122,14 +123,12 @@ fn invalid_page_id() -> StorageError {
     )
 }
 
-/// A page record's bytes: its receipt and attempt, then its held page's columns.
-fn page_record_bytes(
-    (receipt, attempt): (Option<&[u8; PAGE_ID]>, Option<&Attempted>),
-    page: &[u8],
-) -> Vec<u8> {
+/// A page record's bytes: its lead, then its held page's columns.
+fn page_record_bytes(lead: &Lead, page: &[u8]) -> Vec<u8> {
     let record = Record::with_capacity(page.len() + 2 * PAGE_ID + 24)
-        .opt_bytes(receipt.map(<[u8; PAGE_ID]>::as_slice));
-    let record = match attempt {
+        .opt_int(lead.ordinal.map(u64::cast_signed))
+        .opt_bytes(lead.receipt.as_ref().map(<[u8; PAGE_ID]>::as_slice));
+    let record = match &lead.attempt {
         Some(attempt) => record
             .flag(true)
             .bytes(&attempt.page)
@@ -163,19 +162,22 @@ impl Attempted {
     }
 }
 
-/// A subscription's page record: its receipt and attempt, and its held page's columns after
-/// them, from `held`, none when they are empty.
-struct PageRecord {
+/// What a page record holds before its held page: the ordinal its subscription's rows are
+/// filed under while it holds any (`super::memberships`), the page applied last (its receipt)
+/// and the page staged over it (its attempt).
+#[derive(Default)]
+pub(super) struct Lead {
+    pub(super) ordinal: Option<u64>,
     receipt: Option<[u8; PAGE_ID]>,
     attempt: Option<Attempted>,
-    bytes: Vec<u8>,
-    held: usize,
 }
 
-impl PageRecord {
-    fn header(
-        values: &mut Values<'_>,
-    ) -> Result<(Option<[u8; PAGE_ID]>, Option<Attempted>), StorageError> {
+impl Lead {
+    fn decode(values: &mut Values<'_>) -> Result<Self, StorageError> {
+        let ordinal = values
+            .opt_int()?
+            .map(|ordinal| u64::try_from(ordinal).map_err(|_| super::memberships::unnumbered()))
+            .transpose()?;
         let receipt = values.opt_bytes()?.map(page_column).transpose()?;
         let attempt = match values.opt_bytes()? {
             Some(page) => Some(Attempted {
@@ -186,30 +188,54 @@ impl PageRecord {
             }),
             None => None,
         };
-        Ok((receipt, attempt))
-    }
-
-    fn decode(bytes: Vec<u8>) -> Result<Self, StorageError> {
-        let mut values = Values::new(&bytes);
-        let (receipt, attempt) = Self::header(&mut values)?;
-        let held = bytes.len() - values.remaining();
         Ok(Self {
+            ordinal,
             receipt,
             attempt,
-            bytes,
-            held,
         })
+    }
+
+    /// The bytes of a record holding `ordinal` alone.
+    pub(super) fn ordinal_only(ordinal: u64) -> Vec<u8> {
+        page_record_bytes(
+            &Self {
+                ordinal: Some(ordinal),
+                ..Self::default()
+            },
+            &[],
+        )
+    }
+
+    const fn empty(&self) -> bool {
+        self.ordinal.is_none() && self.receipt.is_none() && self.attempt.is_none()
+    }
+}
+
+/// A subscription's page record: its lead, and its held page's columns after it, from `held`,
+/// none when they are empty.
+struct PageRecord {
+    lead: Lead,
+    bytes: Vec<u8>,
+    held: usize,
+}
+
+impl PageRecord {
+    fn decode(bytes: Vec<u8>) -> Result<Self, StorageError> {
+        let mut values = Values::new(&bytes);
+        let lead = Lead::decode(&mut values)?;
+        let held = bytes.len() - values.remaining();
+        Ok(Self { lead, bytes, held })
     }
 
     /// The attempt a stored record holds, reading nothing past it.
     fn attempted(bytes: &[u8]) -> Result<Option<Attempted>, StorageError> {
-        Ok(Self::header(&mut Values::new(bytes))?.1)
+        Ok(Lead::decode(&mut Values::new(bytes))?.attempt)
     }
 
     /// The held page's columns of a stored record.
     fn skip(bytes: &[u8]) -> Result<&[u8], StorageError> {
         let mut values = Values::new(bytes);
-        Self::header(&mut values)?;
+        Lead::decode(&mut values)?;
         Ok(&bytes[bytes.len() - values.remaining()..])
     }
 
@@ -406,30 +432,73 @@ impl Keys<'_> {
     }
 
     /// Writes the record under `key`, or deletes it once it holds nothing.
-    fn page_record_write(
-        &mut self,
-        key: Vec<u8>,
-        header: (Option<&[u8; 32]>, Option<&Attempted>),
-        page: &[u8],
-    ) {
-        if header.0.is_none() && header.1.is_none() && page.is_empty() {
+    fn page_record_write(&mut self, key: Vec<u8>, lead: &Lead, page: &[u8]) {
+        if lead.empty() && page.is_empty() {
             self.delete(key);
             return;
         }
-        self.write(key, page_record_bytes(header, page));
+        self.write(key, page_record_bytes(lead, page));
     }
 
     /// What `subscription`'s record holds before its held page, read in place.
-    fn page_header(
+    pub(super) fn page_lead(
         &self,
         identity: &str,
         subscription: &str,
-    ) -> Result<(Option<[u8; PAGE_ID]>, Option<Attempted>), StorageError> {
-        let mut header = Ok((None, None));
+    ) -> Result<Lead, StorageError> {
+        let mut lead = Ok(Lead::default());
         self.read_with(self.page_key(identity, subscription)?, &mut |stored| {
-            header = PageRecord::header(&mut Values::new(stored));
+            lead = Lead::decode(&mut Values::new(stored));
         })?;
-        header
+        lead
+    }
+
+    /// Writes `subscription`'s record with the lead `change` leaves of the one it holds, keeping
+    /// its held page.
+    pub(super) fn page_lead_write(
+        &mut self,
+        identity: &str,
+        subscription: &str,
+        change: &mut dyn FnMut(&mut Lead),
+    ) -> Result<(), StorageError> {
+        let (key, record) = self.page_record(identity, subscription)?;
+        let (mut lead, bytes, held) = record.map_or_else(
+            || (Lead::default(), Vec::new(), 0),
+            |PageRecord { lead, bytes, held }| (lead, bytes, held),
+        );
+        change(&mut lead);
+        self.page_record_write(key, &lead, &bytes[held..]);
+        Ok(())
+    }
+
+    /// The ordinal `subscription`'s record holds, or the one `next` hands it, written into the
+    /// record; whether it was handed.
+    pub(super) fn page_ordinal(
+        &mut self,
+        identity: &str,
+        subscription: &str,
+        next: &mut dyn FnMut(&Self) -> Result<u64, StorageError>,
+    ) -> Result<(u64, bool), StorageError> {
+        let mut held = Ok(None);
+        let mut stored = None;
+        self.read_with(self.page_key(identity, subscription)?, &mut |bytes| {
+            held = Lead::decode(&mut Values::new(bytes)).map(|lead| lead.ordinal);
+            if matches!(held, Ok(None)) {
+                stored = Some(bytes.to_vec());
+            }
+        })?;
+        if let Some(ordinal) = held? {
+            return Ok((ordinal, false));
+        }
+        let ordinal = next(self)?;
+        let key = self.page_key(identity, subscription)?.into_bytes();
+        let (mut lead, bytes, held) = stored.map(PageRecord::decode).transpose()?.map_or_else(
+            || (Lead::default(), Vec::new(), 0),
+            |PageRecord { lead, bytes, held }| (lead, bytes, held),
+        );
+        lead.ordinal = Some(ordinal);
+        self.page_record_write(key, &lead, &bytes[held..]);
+        Ok((ordinal, true))
     }
 
     /// The page id of the receipt `subscription`'s record holds, and its attempt.
@@ -438,24 +507,27 @@ impl Keys<'_> {
         identity: &str,
         subscription: &str,
     ) -> Result<(Option<String>, Option<RemotePageAttempt>), StorageError> {
-        let (receipt, attempt) = self.page_header(identity, subscription)?;
+        let lead = self.page_lead(identity, subscription)?;
         Ok((
-            receipt.as_ref().map(page_id),
-            attempt.map(|attempt| attempt.named(subscription.to_owned())),
+            lead.receipt.as_ref().map(page_id),
+            lead.attempt
+                .map(|attempt| attempt.named(subscription.to_owned())),
         ))
     }
 
-    /// Takes the receipt and attempt of `subscription` out of its record, keeping its held page.
+    /// Takes the receipt and attempt of `subscription` out of its record, keeping its held page
+    /// and its ordinal.
     pub(crate) fn page_forget(
         &mut self,
         identity: &str,
         subscription: &str,
     ) -> Result<(), StorageError> {
-        let (key, record) = self.page_record(identity, subscription)?;
-        if let Some(record) = record
-            && (record.receipt.is_some() || record.attempt.is_some())
-        {
-            self.page_record_write(key, (None, None), record.page());
+        let lead = self.page_lead(identity, subscription)?;
+        if lead.receipt.is_some() || lead.attempt.is_some() {
+            self.page_lead_write(identity, subscription, &mut |lead| {
+                lead.receipt = None;
+                lead.attempt = None;
+            })?;
         }
         Ok(())
     }
@@ -466,33 +538,20 @@ impl Keys<'_> {
         identity: &str,
         attempt: &RemotePageAttempt,
     ) -> Result<(), StorageError> {
-        let attempted = Attempted {
-            page: page_bytes(&attempt.page_id)?,
-            previous: attempt
-                .previous_page_id
-                .as_deref()
-                .map(page_bytes)
-                .transpose()?,
-            opened_by: attempt.opened_by,
-            ready: attempt.ready_to_repull,
-        };
-        let key = self.page_key(identity, &attempt.subscription)?.into_bytes();
-        let mut written = Ok(None);
-        self.read_with(&key, &mut |stored| {
-            let mut values = Values::new(stored);
-            written = PageRecord::header(&mut values).map(|(receipt, _)| {
-                let page = stored
-                    .get(stored.len() - values.remaining()..)
-                    .unwrap_or_default();
-                Some(page_record_bytes(
-                    (receipt.as_ref(), Some(&attempted)),
-                    page,
-                ))
+        let page = page_bytes(&attempt.page_id)?;
+        let previous = attempt
+            .previous_page_id
+            .as_deref()
+            .map(page_bytes)
+            .transpose()?;
+        self.page_lead_write(identity, &attempt.subscription, &mut |lead| {
+            lead.attempt = Some(Attempted {
+                page,
+                previous,
+                opened_by: attempt.opened_by,
+                ready: attempt.ready_to_repull,
             });
-        })?;
-        let written = written?.unwrap_or_else(|| page_record_bytes((None, Some(&attempted)), &[]));
-        self.write(key, written);
-        Ok(())
+        })
     }
 
     pub(crate) fn page_attempt_delete(
@@ -500,11 +559,8 @@ impl Keys<'_> {
         identity: &str,
         subscription: &str,
     ) -> Result<(), StorageError> {
-        let (key, record) = self.page_record(identity, subscription)?;
-        if let Some(record) = record
-            && record.attempt.is_some()
-        {
-            self.page_record_write(key, (record.receipt.as_ref(), None), record.page());
+        if self.page_lead(identity, subscription)?.attempt.is_some() {
+            self.page_lead_write(identity, subscription, &mut |lead| lead.attempt = None)?;
         }
         Ok(())
     }
@@ -551,8 +607,14 @@ impl Keys<'_> {
             return Err(prints_unordered());
         }
         let receipt = page_bytes(page_id)?;
+        let ordinal = self.page_lead(identity, &page.subscription)?.ordinal;
         let key = self.page_key(identity, &page.subscription)?.into_bytes();
-        self.page_record_write(key, (Some(&receipt), None), &Self::held_page_encode(page));
+        let lead = Lead {
+            ordinal,
+            receipt: Some(receipt),
+            attempt: None,
+        };
+        self.page_record_write(key, &lead, &Self::held_page_encode(page));
         let prefix = self.prints_key(identity, &page.subscription)?;
         let held;
         let before: &mut dyn Iterator<Item = [u8; 8]> = if let Some(over) = over {
@@ -653,11 +715,7 @@ impl Keys<'_> {
         };
         if let Some(page) = record.held(subscription)? {
             let held = Self::held_page_encode(&RemoteHeldPage { closing, ..page });
-            self.page_record_write(
-                key,
-                (record.receipt.as_ref(), record.attempt.as_ref()),
-                &held,
-            );
+            self.page_record_write(key, &record.lead, &held);
         }
         Ok(())
     }
@@ -674,25 +732,30 @@ impl Keys<'_> {
         if let Some(record) = record {
             held = record.held(subscription)?;
             if held.is_some() {
-                self.page_record_write(
-                    key,
-                    (record.receipt.as_ref(), record.attempt.as_ref()),
-                    &[],
-                );
+                self.page_record_write(key, &record.lead, &[]);
             }
         }
         self.prints_delete(identity, subscription)?;
         Ok(held)
     }
 
-    /// Takes every part of `subscription`'s record and its prints out of the store.
+    /// Takes every part of `subscription`'s record but the ordinal its rows are filed under, and
+    /// its prints, out of the store.
     pub(crate) fn page_delete(
         &mut self,
         identity: &str,
         subscription: &str,
     ) -> Result<(), StorageError> {
+        let ordinal = self.page_lead(identity, subscription)?.ordinal;
         let key = self.page_key(identity, subscription)?.into_bytes();
-        self.delete(key);
+        self.page_record_write(
+            key,
+            &Lead {
+                ordinal,
+                ..Lead::default()
+            },
+            &[],
+        );
         self.prints_delete(identity, subscription)
     }
 

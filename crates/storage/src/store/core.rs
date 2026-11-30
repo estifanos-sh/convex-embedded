@@ -787,9 +787,10 @@ impl Txn<'_> {
         generation: i64,
     ) -> Result<(), StorageError> {
         self.driver.keys(&mut |keys| {
-            // The copy wrote the replicas and the tables a candidate carries, the field store's
-            // unsent records among them, which no other copy holds.
-            let mut kept = vec![Table::Replicas];
+            // The copy wrote the replicas, the tables a candidate carries, the field store's
+            // unsent records among them, which no other copy holds, and the page records holding
+            // the ordinals of the subscriptions it carries.
+            let mut kept = vec![Table::Replicas, Table::RemoteHeldPages];
             kept.extend(Table::CARRIED);
             keys.tables_drop_except(generation, &kept);
             keys.documents_drop_generation(generation);

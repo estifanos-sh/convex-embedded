@@ -17,7 +17,10 @@ refused `EMBEDDED_INVARIANT`, writing nothing.
 
 Preparation finds the schema active or prepares a candidate generation; units copy the active one
 in, run the queue policy, finalize, bind and hydrate it (dropped tables keeping no rows), check
-every row against the document validator whole, and cut over in a FULL commit.
+every row against the document validator whole, and cut over in a FULL commit. The copy carries a
+held page's memberships and not its record (sync/pages.yaml, Attempt): the candidate keeps of each
+record only the ordinal its memberships are filed under, so the page opened again on the cut-over
+store finds the rows it held.
 
 ## Policy
 

@@ -3543,6 +3543,103 @@ fn subscribed(dir: &Path, n: usize) -> Result<Subscribed, String> {
     Ok((live / per, harness, parts, memtable, records))
 }
 
+/// What `n` held subscriptions keep through a schema change (docs/spec/storage/migration.md,
+/// Candidate): how many keep their ordinal and stay named back from it, how many keep every row
+/// they held named back to them, and, once the store opened again has asked each entry again
+/// (docs/spec/sync/pages.yaml, Held), how many are released whole while every row they held is
+/// named back to the page that replaced them.
+fn migrated(dir: &Path, n: usize) -> Result<[usize; 3], String> {
+    let failed = |error: storage::StorageError| error.to_string();
+    let (store, entropy) = laid(dir, &format!("migrated-{n}"))?;
+    let mut deployment = entered(store, entropy, n)?;
+    deployment.drain()?;
+    let held = deployment.store.remote().held();
+    let mut before = Vec::with_capacity(n);
+    for page in held.list().map_err(failed)? {
+        let ordinal = held
+            .ordinal(&page.subscription)
+            .map_err(failed)?
+            .ok_or("a held page files its rows under no ordinal")?;
+        let prints = held.prints(&page.subscription).map_err(failed)?;
+        before.push((page.subscription, ordinal, prints));
+    }
+    if before.len() != n || before.iter().any(|(_, _, prints)| prints.is_empty()) {
+        return Err(format!("{} of {n} pages held a row", before.len()));
+    }
+    let (store, pages) = deployment.close();
+    let mut changed = schema();
+    changed.hash = "1".repeat(64);
+    let mut tags = (*changed.tables[0]).clone();
+    "tags".clone_into(&mut tags.name);
+    changed.tables.push(Arc::new(tags));
+    let target = storage::Target::new(changed.clone()).map_err(failed)?;
+    let migration = store.migration();
+    let prepared = migration.prepare(&changed).map_err(failed)?;
+    if !prepared.required {
+        return Err("the changed schema needed no candidate".to_owned());
+    }
+    let generation = prepared.candidate_generation;
+    while !migration.copy().step(generation).map_err(failed)?.done {}
+    while !migration
+        .policy()
+        .step(&target, generation)
+        .map_err(failed)?
+        .done
+    {}
+    migration.finalize(&changed, generation).map_err(failed)?;
+    migration.bind(&changed, generation).map_err(failed)?;
+    while !migration
+        .materialize()
+        .step(generation)
+        .map_err(failed)?
+        .done
+    {}
+    while !migration.check(&target, generation).map_err(failed)?.done {}
+    migration.unbind().map_err(failed)?;
+    migration.cutover(&changed, generation).map_err(failed)?;
+    let names = store.remote().subscription().list().map_err(failed)?;
+    let fields = store.fields();
+    let mut counts = [0; 3];
+    for (subscription, ordinal, prints) in &before {
+        if store
+            .remote()
+            .held()
+            .ordinal(subscription)
+            .map_err(failed)?
+            == Some(*ordinal)
+            && names.contains(subscription)
+        {
+            counts[0] += 1;
+        }
+        let mut whole = true;
+        for print in prints.iter() {
+            whole &= fields
+                .disclosers(&print.table, &print.id)
+                .map_err(failed)?
+                .contains(subscription);
+        }
+        counts[1] += usize::from(whole);
+    }
+    let mut deployment = entered(store, value::Entropy::new([9; 32]), n)?.holding(pages);
+    deployment.drain()?;
+    let names = deployment
+        .store
+        .remote()
+        .subscription()
+        .list()
+        .map_err(failed)?;
+    let fields = deployment.store.fields();
+    for (subscription, _, prints) in &before {
+        let mut moved = !names.contains(subscription);
+        for print in prints.iter() {
+            let disclosers = fields.disclosers(&print.table, &print.id).map_err(failed)?;
+            moved &= !disclosers.is_empty() && !disclosers.contains(subscription);
+        }
+        counts[2] += usize::from(moved);
+    }
+    Ok(counts)
+}
+
 fn residents(dir: &Path) -> Result<bool, String> {
     let n = 50;
     let ((small, shed, few, unfolded, records), (large, shed_m, many, unfolded_m, records_m)) =
@@ -3569,7 +3666,31 @@ fn residents(dir: &Path) -> Result<bool, String> {
             rest(total, parts, memtable)
         );
     }
-    let mut held = report(
+    let (carried, carried_m) = (migrated(dir, n)?, migrated(dir, 10 * n)?);
+    for (at, unit) in [
+        "keep their ordinal, named back from it",
+        "keep every row named back to them",
+        "released whole once replaced, their rows named back",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        println!(
+            "{}",
+            super::gate(
+                "L2",
+                "held subscriptions through a schema change",
+                unit,
+                (n as u64, 10 * n as u64),
+                (as_i64(carried[at]), as_i64(carried_m[at])),
+                "every one",
+                carried[at] == n && carried_m[at] == 10 * n,
+            )
+        );
+    }
+    let mut held =
+        carried.iter().all(|count| *count == n) && carried_m.iter().all(|count| *count == 10 * n);
+    held &= report(
         "held subscriptions: resident",
         "live bytes an entry",
         n,

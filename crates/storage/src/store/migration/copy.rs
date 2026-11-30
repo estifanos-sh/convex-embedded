@@ -173,8 +173,10 @@ impl Txn<'_> {
     }
 
     /// Copies one step of the tables a candidate carries from the source generation, entry for
-    /// entry ([`Table::CARRIED`]): only the generation in front of a key changes. The cursor is
-    /// the table's place in that list and the last key copied.
+    /// entry ([`Table::CARRIED`]): only the generation in front of a key changes, and each
+    /// subscription named back from its ordinal gets the page record holding that ordinal alone
+    /// ([`Keys::subscription_carried`]), as its page records are not carried. The cursor is the
+    /// table's place in that list and the last key copied.
     fn candidate_tables_copy_step(
         &self,
         source_generation: i64,
@@ -230,6 +232,13 @@ impl Txn<'_> {
                     continue;
                 }
                 bytes += key.len() + value.len();
+                if *table == Table::Subscriptions {
+                    copied.push(Keys::subscription_carried(
+                        candidate_generation,
+                        rest,
+                        &value,
+                    )?);
+                }
                 let mut moved = to.clone();
                 moved.extend_from_slice(rest);
                 copied.push((moved, value));

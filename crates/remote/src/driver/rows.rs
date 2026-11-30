@@ -195,6 +195,9 @@ pub(crate) struct HeldPage {
     /// docs/spec/queries/pagination.yaml, Complete: its part was confirmed live, by its result
     /// key and position. Kept by the page the lane holds, whatever page `hold` is handed.
     lived: bool,
+    /// docs/spec/fields/feeds.yaml, Tail: its watch has named the fields it follows, none or
+    /// some. Kept by the page the lane holds, whatever page `hold` is handed.
+    followed: bool,
     seam: Option<Value>,
 }
 
@@ -275,6 +278,38 @@ struct Staging {
 }
 
 impl HeldPage {
+    /// The page the store's record `page` holds.
+    fn stored(page: storage::RemoteHeldPage) -> Self {
+        Self {
+            query: Arc::new(RemoteSubscription {
+                pull_fn: page.function,
+                pull_args: page.args,
+                result_cache_key: page.result_key,
+                cursor: None,
+                end: None,
+            }),
+            own_args: None,
+            scope: Arc::from(page.scope),
+            position: page.position,
+            answered: page.answered,
+            end: page.cursor.map(|cursor| {
+                Box::new(End {
+                    cursor,
+                    last: page.last,
+                })
+            }),
+            prints: page.prints,
+            part: page.part,
+            owed: page.owed,
+            again: None,
+            staged: None,
+            retail: false,
+            lived: false,
+            followed: false,
+            seam: page.seam,
+        }
+    }
+
     /// Whether the scope entry opened it, rather than a split of the page it opened.
     #[must_use]
     pub(crate) fn primary(&self) -> bool {
@@ -321,6 +356,7 @@ impl HeldPage {
             staged: None,
             retail: false,
             lived: false,
+            followed: false,
             seam: self.seam.clone(),
         }
     }
@@ -903,6 +939,7 @@ impl RowsLane {
             }
         }
         let before = self.pages.remove(&page_id);
+        page.followed = before.as_ref().is_some_and(|held| held.followed);
         if let Some(held) = &before {
             self.unmark(&page_id, held);
             self.unfile(held.result_key());
@@ -1502,7 +1539,7 @@ impl RowsLane {
                 pending,
             ))
         })?;
-        for page in held {
+        for mut page in held {
             let Some(page_id) = Self::page_id(&page.subscription) else {
                 continue;
             };
@@ -1526,40 +1563,12 @@ impl RowsLane {
                 }
                 self.linger(&page_id);
             }
-            let prints = if lingers || subscribed {
-                Self::stored_prints(session, &page_id)?
+            if lingers || subscribed {
+                page.prints = Self::stored_prints(session, &page_id)?;
             } else {
                 self.unprinted.insert(Arc::clone(&page_id));
-                page.prints
-            };
-            let held = HeldPage {
-                query: Arc::new(RemoteSubscription {
-                    pull_fn: page.function,
-                    pull_args: page.args,
-                    result_cache_key: page.result_key,
-                    cursor: None,
-                    end: None,
-                }),
-                own_args: None,
-                scope: Arc::from(page.scope),
-                position: page.position,
-                answered: page.answered,
-                end: page.cursor.map(|cursor| {
-                    Box::new(End {
-                        cursor,
-                        last: page.last,
-                    })
-                }),
-                prints,
-                part: page.part,
-                owed: page.owed,
-                again: None,
-                staged: None,
-                retail: false,
-                lived: false,
-                seam: page.seam,
-            };
-            self.hold(page_id, held);
+            }
+            self.hold(page_id, HeldPage::stored(page));
         }
         let superseded = self
             .superseded
@@ -2318,6 +2327,7 @@ impl RowsLane {
             staged: None,
             retail: false,
             lived: false,
+            followed: false,
             seam: None,
         };
         let open = Open {
@@ -3165,7 +3175,7 @@ impl RowsLane {
                 self.lingering.remove(&page_id);
                 continue;
             };
-            if matches!(page.seam, Some(Value::Object(_))) && !self.tails.knows(&page_id) {
+            if matches!(page.seam, Some(Value::Object(_))) && !page.followed {
                 self.unsettled.insert(page_id);
                 continue;
             }
@@ -3357,13 +3367,18 @@ impl RowsLane {
         replaced: bool,
         printed: Option<Vec<String>>,
     ) -> RemoteResult<()> {
-        let Some(page) = self.pages.get(&page_id) else {
+        let Some(page) = self.pages.get_mut(&page_id) else {
             return Ok(());
         };
+        if !matches!(page.seam, Some(Value::Object(_))) {
+            return Ok(());
+        }
+        let follows = self.tails.follows(session, &page_id, &page.prints)?;
+        page.followed = true;
+        let page = &**page;
         let Some(Value::Object(seam)) = &page.seam else {
             return Ok(());
         };
-        let follows = self.tails.follows(session, &page_id, &page.prints)?;
         let args = Span::rows(
             &session.config.runtime,
             seam,

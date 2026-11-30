@@ -1,29 +1,27 @@
 //! Which rows each subscription holds: `[Memberships][identity][page][table][server id]` → empty,
 //! and `[MembershipsByRow][identity][table][server id][page]` → empty, so a row finds whether a
 //! subscription holds it. A server id is a packed field ([`Key::packed`]); `page` is the
-//! subscription's ordinal, which `[Subscriptions][identity][NAMES][subscription]` → the ordinal
-//! assigns while the subscription holds a row, one past the highest held, and
-//! `[Subscriptions][identity][ORDINALS][page]` → the subscription, packed, names back: a
-//! subscription is a 32-byte digest, which every membership would otherwise repeat. A page's part
-//! of its query's result holds no copy of these: its members are its page's membership. A row a
-//! page read and does not return is held apart, by table and id alone
-//! (docs/spec/sync/pages.yaml, Unreturned): `[Withheld][identity][page][table][server id]` → empty
-//! and `[WithheldByRow][identity][table][server id][page]` → empty.
+//! subscription's ordinal, which the subscription's page record (`super::remote`) holds while the
+//! subscription holds a row, one past the highest held, and `[Subscriptions][identity][page]` →
+//! the subscription, packed, names back: a subscription is a 32-byte digest, which every
+//! membership would otherwise repeat. A schema change carries the names back and not the page
+//! records, so the candidate writes a record holding the ordinal alone for each
+//! ([`Keys::subscription_carried`]). A page's part of its query's result holds no copy of these:
+//! its members are its page's membership. A row a page read and does not return is held apart, by
+//! table and id alone (docs/spec/sync/pages.yaml, Unreturned):
+//! `[Withheld][identity][page][table][server id]` → empty and
+//! `[WithheldByRow][identity][table][server id][page]` → empty.
 
 use super::Keys;
 use super::key::{Fields, Key};
-use super::record::{Record, Values};
 use super::table::Table;
 use crate::error::StorageError;
 use crate::types::RemoteMember;
 
-const NAMES: u8 = 0;
-const ORDINALS: u8 = 2;
-
 #[cold]
 #[optimize(size)]
 #[inline(never)]
-fn unnumbered() -> StorageError {
+pub(super) fn unnumbered() -> StorageError {
     StorageError::Decode {
         expected: "a subscription's ordinal",
         index: 0,
@@ -31,10 +29,13 @@ fn unnumbered() -> StorageError {
     }
 }
 
-/// A subscription's name as `[Subscriptions][ORDINALS]` keeps it: packed as a key field is
+/// The keyspace byte a subscription's name as `[Subscriptions]` keeps it starts with.
+const NAME: u8 = 0;
+
+/// A subscription's name as `[Subscriptions]` keeps it: packed as a key field is
 /// ([`Key::packed`]), so a page's is its digest's bytes.
 fn named(subscription: &str) -> Vec<u8> {
-    Key::new(ORDINALS).packed(subscription).into_bytes()
+    Key::new(NAME).packed(subscription).into_bytes()
 }
 
 fn name(bytes: &[u8]) -> Result<String, StorageError> {
@@ -42,18 +43,8 @@ fn name(bytes: &[u8]) -> Result<String, StorageError> {
 }
 
 impl Keys<'_> {
-    fn subscription_key(&self, identity: &str, subscription: &str) -> Result<Key, StorageError> {
-        Ok(self
-            .scoped(Table::Subscriptions, identity)?
-            .tag(NAMES)
-            .packed(subscription))
-    }
-
     fn subscription_ordinal_key(&self, identity: &str, page: u64) -> Result<Key, StorageError> {
-        Ok(self
-            .scoped(Table::Subscriptions, identity)?
-            .tag(ORDINALS)
-            .ordinal(page))
+        Ok(self.scoped(Table::Subscriptions, identity)?.ordinal(page))
     }
 
     /// The ordinal `subscription` holds its rows under, if it holds any.
@@ -62,14 +53,25 @@ impl Keys<'_> {
         identity: &str,
         subscription: &str,
     ) -> Result<Option<u64>, StorageError> {
-        let key = self.subscription_key(identity, subscription)?;
-        let mut page = None;
-        self.read_with(key, &mut |bytes| {
-            page = Some(Values::new(bytes).int());
-        })?;
-        page.transpose()?
-            .map(|page| u64::try_from(page).map_err(|_| unnumbered()))
-            .transpose()
+        Ok(self.page_lead(identity, subscription)?.ordinal)
+    }
+
+    /// The page record a candidate of a schema change holds for the `[Subscriptions]` entry it
+    /// carries, `rest` its key past the table and `value` the subscription it names: the
+    /// subscription's ordinal alone, its key and bytes in `generation`.
+    pub(crate) fn subscription_carried(
+        generation: i64,
+        rest: &[u8],
+        value: &[u8],
+    ) -> Result<(Vec<u8>, Vec<u8>), StorageError> {
+        let mut fields = Fields::new(rest, 0);
+        let identity = fields.ordinal()?;
+        let page = fields.ordinal()?;
+        let key = Self::table_at(Table::RemoteHeldPages, generation)
+            .ordinal(identity)
+            .packed(&name(value)?)
+            .into_bytes();
+        Ok((key, super::remote::Lead::ordinal_only(page)))
     }
 
     /// The ordinal `subscription` holds its rows under, assigning it one past the highest held
@@ -80,24 +82,19 @@ impl Keys<'_> {
         identity: &str,
         subscription: &str,
     ) -> Result<u64, StorageError> {
-        if let Some(page) = self.membership_page(identity, subscription)? {
-            return Ok(page);
-        }
-        let ordinals = self.scoped(Table::Subscriptions, identity)?.tag(ORDINALS);
-        let mut page = 1;
-        self.range(ordinals, None, lsm::Order::Desc, 1, &mut |mut fields, _| {
-            page = fields.ordinal()? + 1;
-            Ok(false)
+        let (page, fresh) = self.page_ordinal(identity, subscription, &mut |keys| {
+            let ordinals = keys.scoped(Table::Subscriptions, identity)?;
+            let mut page = 1;
+            keys.range(ordinals, None, lsm::Order::Desc, 1, &mut |mut fields, _| {
+                page = fields.ordinal()? + 1;
+                Ok(false)
+            })?;
+            Ok(page)
         })?;
-        let key = self.subscription_key(identity, subscription)?.into_bytes();
-        self.write(
-            key,
-            Record::default()
-                .int(i64::try_from(page).map_err(|_| unnumbered())?)
-                .into_bytes(),
-        );
-        let back = self.subscription_ordinal_key(identity, page)?.into_bytes();
-        self.write(back, named(subscription));
+        if fresh {
+            let back = self.subscription_ordinal_key(identity, page)?.into_bytes();
+            self.write(back, named(subscription));
+        }
         Ok(page)
     }
 
@@ -113,8 +110,7 @@ impl Keys<'_> {
         if self.held(&prefix)? || self.held(&withheld)? {
             return Ok(());
         }
-        let key = self.subscription_key(identity, subscription)?.into_bytes();
-        self.delete(key);
+        self.page_lead_write(identity, subscription, &mut |lead| lead.ordinal = None)?;
         let back = self.subscription_ordinal_key(identity, page)?.into_bytes();
         self.delete(back);
         Ok(())
@@ -336,18 +332,19 @@ impl Keys<'_> {
         &mut self,
         identity: &str,
     ) -> Result<Vec<String>, StorageError> {
-        let prefix = self.scoped(Table::Subscriptions, identity)?.tag(NAMES);
+        let prefix = self.scoped(Table::Subscriptions, identity)?;
         let mut out = Vec::new();
         self.range(
             prefix,
             None,
             lsm::Order::Asc,
             usize::MAX,
-            &mut |mut fields, _| {
-                out.push(fields.packed()?);
+            &mut |_, value| {
+                out.push(name(value)?);
                 Ok(true)
             },
         )?;
+        out.sort_unstable();
         Ok(out)
     }
 

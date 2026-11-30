@@ -82,7 +82,9 @@ impl Tails {
         if before != named {
             self.renamed.insert(Arc::clone(page_id));
         }
-        self.named.insert(Arc::clone(page_id), named);
+        if !named.is_empty() {
+            self.named.insert(Arc::clone(page_id), named);
+        }
         if !follows.is_empty() {
             let at = self.turn % follows.len();
             follows.rotate_left(at);
@@ -219,10 +221,6 @@ impl Tails {
 
     pub(crate) fn renamed(&mut self) -> BTreeSet<Arc<str>> {
         std::mem::take(&mut self.renamed)
-    }
-
-    pub(crate) fn knows(&self, page_id: &str) -> bool {
-        self.named.contains_key(page_id)
     }
 
     pub(crate) fn naming_place(&self, place: &Place) -> Option<(&str, &BTreeSet<Arc<str>>)> {
