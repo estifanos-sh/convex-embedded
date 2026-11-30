@@ -638,6 +638,19 @@ impl Engine {
         Ok([live[0] + frozen[0], live[1] + frozen[1]])
     }
 
+    /// The keys and versions the live and frozen memtables hold, for the bench's count of
+    /// records a write makes.
+    #[cfg(feature = "counters")]
+    pub fn census(&self) -> Result<[u64; 2], Error> {
+        let state = self.state()?;
+        let frozen = state
+            .frozen
+            .as_ref()
+            .map_or_default(|frozen| frozen.mem.memtable.census());
+        let live = state.live.memtable.census();
+        Ok([live[0] + frozen[0], live[1] + frozen[1]])
+    }
+
     #[cfg(feature = "counters")]
     pub fn logs(&self) -> Result<[u64; 2], Error> {
         let state = self.state()?;

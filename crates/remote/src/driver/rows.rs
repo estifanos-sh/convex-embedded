@@ -145,6 +145,10 @@ const PAGINATION: &str = "paginationOpts";
 /// is the page's record in the store, and is held here only while a write carrying a newer one
 /// has yet to land.
 #[derive(Debug, Clone)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent facts of one page: answered, owed, its tail read rows, its part live"
+)]
 pub(crate) struct HeldPage {
     /// The subscription the page runs the function of and files its result under, shared with
     /// the scope's entry; a page restored from the store holds one built from its record.
@@ -173,6 +177,9 @@ pub(crate) struct HeldPage {
     staged: Option<Box<Staged>>,
     /// docs/spec/fields/feeds.yaml, Tail: its answer's tail read rows.
     retail: bool,
+    /// docs/spec/queries/pagination.yaml, Complete: its part was confirmed live, by its result
+    /// key and position. Kept by the page the lane holds, whatever page `hold` is handed.
+    lived: bool,
     seam: Option<Value>,
 }
 
@@ -298,6 +305,7 @@ impl HeldPage {
             again: None,
             staged: None,
             retail: false,
+            lived: false,
             seam: self.seam.clone(),
         }
     }
@@ -308,6 +316,7 @@ impl HeldPage {
         Self {
             staged: None,
             retail: false,
+            lived: false,
             ..self.clone()
         }
     }
@@ -768,8 +777,8 @@ pub(crate) struct RowsLane {
     repinning: BTreeSet<Arc<str>>,
     /// The entries whose page an application waits on, opened ahead of the lane's own reads.
     front: Front,
-    /// docs/spec/queries/pagination.yaml, Complete
-    lived: BTreeMap<Arc<str>, (Arc<RemoteSubscription>, String)>,
+    /// docs/spec/queries/pagination.yaml, Complete: how many held pages are `lived`.
+    lived: usize,
     stalled: BTreeSet<Arc<str>>,
     entering: BTreeSet<Arc<str>>,
     parted: Vec<((String, String), i64)>,
@@ -868,13 +877,18 @@ impl RowsLane {
     }
 
     /// Holds `page` as `page_id`; one whose write is yet to be staged keeps the page it replaces.
-    fn hold(&mut self, page_id: Arc<str>, page: HeldPage) {
+    fn hold(&mut self, page_id: Arc<str>, mut page: HeldPage) {
         self.resetting.remove(&page_id);
-        let before = self.pages.remove(&page_id);
-        if let Some(held) = &before {
+        page.lived = false;
+        if let Some(held) = self.pages.get(&page_id) {
             if held.result_key() != page.result_key() || held.position != page.position {
                 self.lapse(&page_id);
+            } else {
+                page.lived = held.lived;
             }
+        }
+        let before = self.pages.remove(&page_id);
+        if let Some(held) = &before {
             self.unmark(&page_id, held);
             self.unfile(held.result_key());
         }
@@ -1527,6 +1541,7 @@ impl RowsLane {
                 again: None,
                 staged: None,
                 retail: false,
+                lived: false,
                 seam: page.seam,
             };
             self.hold(page_id, held);
@@ -1856,11 +1871,14 @@ impl RowsLane {
             }
         }
         let valid = self.valid.map_or(i64::MIN, i64::from);
-        self.parted.extend(
-            std::mem::take(&mut self.lived)
-                .into_values()
-                .map(|(query, position)| ((query.result_cache_key.clone(), position), valid)),
-        );
+        if self.lived > 0 {
+            for held in self.pages.values_mut().filter(|held| held.lived) {
+                held.lived = false;
+                self.parted
+                    .push(((held.result_key().to_owned(), held.position.clone()), valid));
+            }
+            self.lived = 0;
+        }
         self.stalled.clear();
         self.entering.clear();
         self.watching.clear();
@@ -2284,6 +2302,7 @@ impl RowsLane {
             again: None,
             staged: None,
             retail: false,
+            lived: false,
             seam: None,
         };
         let open = Open {
@@ -3020,7 +3039,7 @@ impl RowsLane {
                 format!(
                     "{page} fresh={} live={} part={} dormant={} subscribed={} watched={} answered={} names={} hands={} handing={} lingering={} unwatched={} unheld={} named={:?}",
                     held.staged.is_some(),
-                    self.lived.contains_key(page),
+                    held.lived,
                     held.part.as_deref().unwrap_or("-"),
                     self.dormant.contains(page),
                     self.subscribed.contains(page),
@@ -3287,7 +3306,7 @@ impl RowsLane {
             .remove(&(watch.subscriber_id.query(), Arc::clone(page_id)));
         self.untaken.remove(page_id);
         self.entering.remove(page_id);
-        if self.lived.contains_key(page_id) {
+        if self.lives(page_id) {
             self.stalled.insert(Arc::clone(page_id));
         }
         if self.current.remove(page_id)
@@ -3938,7 +3957,7 @@ impl RowsLane {
 
     /// `page_id`'s watch answered what the writes staged for it hold.
     fn applied(&mut self, page_id: &Arc<str>) {
-        if !self.stalled.remove(page_id) && !self.lived.contains_key(page_id) {
+        if !self.stalled.remove(page_id) && !self.lives(page_id) {
             self.entering.insert(Arc::clone(page_id));
         }
         if self.current.insert(Arc::clone(page_id))
@@ -3968,12 +3987,18 @@ impl RowsLane {
     fn lapse(&mut self, page_id: &str) {
         self.entering.remove(page_id);
         self.stalled.remove(page_id);
-        if let Some((query, position)) = self.lived.remove(page_id) {
+        if let Some(held) = self.pages.get_mut(page_id).filter(|held| held.lived) {
+            held.lived = false;
+            self.lived -= 1;
             self.parted.push((
-                (query.result_cache_key.clone(), position),
+                (held.result_key().to_owned(), held.position.clone()),
                 self.valid.map_or(i64::MIN, i64::from),
             ));
         }
+    }
+
+    fn lives(&self, page_id: &str) -> bool {
+        self.pages.get(page_id).is_some_and(|held| held.lived)
     }
 
     /// docs/spec/queries/pagination.yaml, Complete
@@ -3987,16 +4012,19 @@ impl RowsLane {
         self.valid = Some(through);
         let mut live = BTreeSet::new();
         for page_id in std::mem::take(&mut self.entering) {
-            let Some(held) = self.pages.get(&page_id).filter(|held| {
-                !held.result_key().is_empty()
-                    && self.current.contains(&page_id)
-                    && !self.dormant.contains(&page_id)
-            }) else {
+            let current = self.current.contains(&page_id) && !self.dormant.contains(&page_id);
+            let Some(held) = self
+                .pages
+                .get_mut(&page_id)
+                .filter(|held| current && !held.result_key().is_empty())
+            else {
                 continue;
             };
             live.insert((held.result_key().to_owned(), held.position.clone()));
-            let part = (Arc::clone(&held.query), held.position.clone());
-            self.lived.insert(page_id, part);
+            if !held.lived {
+                held.lived = true;
+                self.lived += 1;
+            }
         }
         if self.confirmed.is_some() && live.is_empty() && self.parted.is_empty() {
             return Ok(());

@@ -3493,7 +3493,9 @@ fn authenticated(dir: &Path, n: usize) -> Result<bool, String> {
 /// The device's live bytes an entry while `n` subscriptions are held, the harness's own state shed
 /// first, with the bytes it shed an entry, each driver part's, and the store's writes not yet
 /// folded, its memtable, as made (in 64 KB chunks, freed whole by a fold) and as filled.
-fn subscribed(dir: &Path, n: usize) -> Result<(i64, i64, [i64; 6], [i64; 2]), String> {
+type Subscribed = (i64, i64, [i64; 6], [i64; 2], [i64; 3]);
+
+fn subscribed(dir: &Path, n: usize) -> Result<Subscribed, String> {
     let (store, entropy) = store(dir, &format!("resident-{n}"))?;
     prepare(&store, &schema()).map_err(|error| error.to_string())?;
     let unfolded = |store: &EmbeddedStore| {
@@ -3503,7 +3505,15 @@ fn subscribed(dir: &Path, n: usize) -> Result<(i64, i64, [i64; 6], [i64; 2]), St
             .map(|bytes| bytes.map(|bytes| i64::try_from(bytes).unwrap_or(i64::MAX)))
             .map_err(|error| error.to_string())
     };
+    let census = |store: &EmbeddedStore| {
+        store
+            .maintenance()
+            .census()
+            .map(|counts| counts.map(|count| i64::try_from(count).unwrap_or(i64::MAX)))
+            .map_err(|error| error.to_string())
+    };
     let prepared = unfolded(&store)?;
+    let counted = census(&store)?;
     let before = HEAP.thread().live;
     let mut deployment = entered(store, entropy, n)?;
     deployment.drain()?;
@@ -3528,13 +3538,24 @@ fn subscribed(dir: &Path, n: usize) -> Result<(i64, i64, [i64; 6], [i64; 2]), St
     });
     let held = unfolded(&deployment.store)?;
     let memtable = [0, 1].map(|at| (held[at] - prepared[at]) / per);
-    Ok((live / per, harness, parts, memtable))
+    let written = census(&deployment.store)?;
+    let records = [0, 1, 2].map(|at| (written[at] - counted[at]) * 100 / per);
+    Ok((live / per, harness, parts, memtable, records))
 }
 
 fn residents(dir: &Path) -> Result<bool, String> {
     let n = 50;
-    let ((small, shed, few, unfolded), (large, shed_m, many, unfolded_m)) =
+    let ((small, shed, few, unfolded, records), (large, shed_m, many, unfolded_m, records_m)) =
         (subscribed(dir, n)?, subscribed(dir, 10 * n)?);
+    for (held, [keys, versions, logged]) in [(n, records), (10 * n, records_m)] {
+        let hundredths = |count: i64| format!("{}.{:02}", count / 100, count % 100);
+        println!(
+            "H4 at {held}: the store's writes an entry: {} keys, {} versions in its memtable, {} B logged",
+            hundredths(keys),
+            hundredths(versions),
+            logged / 100
+        );
+    }
     let rest =
         |total: i64, parts: [i64; 6], [made, _]: [i64; 2]| total - parts.iter().sum::<i64>() - made;
     for (held, total, harness, parts, memtable) in [

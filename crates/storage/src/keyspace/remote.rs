@@ -3,12 +3,11 @@
 //! - the queue: `[RemoteEnvelopes][identity][commit sequence]` → the mutation id of the push
 //!   that commit queued (whose envelope its origin record holds), the wall time it was queued and
 //!   its record's counter;
-//! - page receipts: `[RemotePageReceipts][identity][subscription]` → the page applied last;
-//! - page attempts: `[RemotePageAttempts][identity][subscription]` → the page staged, the page
-//!   before it, the store instance that opened it, and whether it waits for a repull;
-//! - held pages: `[RemoteHeldPages][identity][subscription]` → the scope entry a row-sync page
-//!   was opened for, its query and arguments, its position among the entry's pages and its own
-//!   retained result;
+//! - pages: `[RemoteHeldPages][identity][subscription]` → one record a subscription: the page
+//!   applied last (its receipt), the page staged over it (its attempt: the page, the page before
+//!   it, the store instance that opened it, and whether it waits for a repull), each page id as its
+//!   32 bytes, then, while the subscription is a held page, the scope entry it was opened for, its
+//!   query and arguments, its position among the entry's pages and its own retained result;
 //! - held prints: `[RemoteHeldPrints][identity][subscription][fingerprint]` → the table and id
 //!   of each row a held page holds (docs/spec/sync/pages.yaml, Fingerprint), so a change writes
 //!   only the rows whose fingerprint it changes;
@@ -77,27 +76,160 @@ fn invalid_attempt() -> StorageError {
     StorageError::IncompatibleStore("invalid remote page attempt".to_owned())
 }
 
-fn attempt_decode(subscription: String, bytes: &[u8]) -> Result<RemotePageAttempt, StorageError> {
-    let mut values = Values::new(bytes);
-    let page_id = values.text()?;
-    let previous_page_id = values.opt_text()?;
-    let opened_by: [u8; 16] = values
-        .bytes()?
-        .try_into()
-        .map_err(|_| StorageError::Decode {
-            expected: "16-byte store open id",
-            index: 3,
-            got: "wrong byte length".to_owned(),
-        })?;
-    let attempt = RemotePageAttempt {
-        subscription,
-        page_id,
-        previous_page_id,
-        opened_by,
-        ready_to_repull: values.flag()?,
+/// The bytes of a page id: a SHA-256 in lowercase hex (`RemotePageReceipt::decode_id`).
+const PAGE_ID: usize = 32;
+
+fn page_bytes(page_id: &str) -> Result<[u8; PAGE_ID], StorageError> {
+    let digit = |byte: u8| match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        _ => None,
     };
-    attempt.decode().map_err(|_| invalid_attempt())?;
-    Ok(attempt)
+    let mut bytes = [0; PAGE_ID];
+    if page_id.len() != 2 * PAGE_ID {
+        return Err(invalid_page_id());
+    }
+    for (byte, [high, low]) in bytes.iter_mut().zip(page_id.as_bytes().as_chunks::<2>().0) {
+        let (Some(high), Some(low)) = (digit(*high), digit(*low)) else {
+            return Err(invalid_page_id());
+        };
+        *byte = high << 4 | low;
+    }
+    Ok(bytes)
+}
+
+fn page_id(bytes: &[u8; PAGE_ID]) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut text = String::with_capacity(2 * PAGE_ID);
+    for byte in bytes {
+        text.push(char::from(DIGITS[usize::from(byte >> 4)]));
+        text.push(char::from(DIGITS[usize::from(byte & 15)]));
+    }
+    text
+}
+
+fn page_column(bytes: &[u8]) -> Result<[u8; PAGE_ID], StorageError> {
+    bytes.try_into().map_err(|_| invalid_attempt())
+}
+
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn invalid_page_id() -> StorageError {
+    StorageError::Unsatisfiable(
+        "remote page receipt requires a lowercase SHA-256 page id".to_owned(),
+    )
+}
+
+/// A page record's bytes: its receipt and attempt, then its held page's columns.
+fn page_record_bytes(
+    (receipt, attempt): (Option<&[u8; PAGE_ID]>, Option<&Attempted>),
+    page: &[u8],
+) -> Vec<u8> {
+    let record = Record::with_capacity(page.len() + 2 * PAGE_ID + 24)
+        .opt_bytes(receipt.map(<[u8; PAGE_ID]>::as_slice));
+    let record = match attempt {
+        Some(attempt) => record
+            .flag(true)
+            .bytes(&attempt.page)
+            .opt_bytes(attempt.previous.as_ref().map(<[u8; PAGE_ID]>::as_slice))
+            .bytes(&attempt.opened_by)
+            .flag(attempt.ready),
+        None => record.flag(false),
+    };
+    let mut bytes = record.into_bytes();
+    bytes.extend_from_slice(page);
+    bytes
+}
+
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn unattempted(why: &str) -> StorageError {
+    StorageError::Unsatisfiable(why.to_owned())
+}
+
+/// docs/spec/sync/pages.yaml, Attempt
+struct Attempted {
+    page: [u8; PAGE_ID],
+    previous: Option<[u8; PAGE_ID]>,
+    opened_by: [u8; 16],
+    ready: bool,
+}
+
+impl Attempted {
+    fn named(&self, subscription: String) -> RemotePageAttempt {
+        RemotePageAttempt {
+            subscription,
+            page_id: page_id(&self.page),
+            previous_page_id: self.previous.as_ref().map(page_id),
+            opened_by: self.opened_by,
+            ready_to_repull: self.ready,
+        }
+    }
+}
+
+/// A subscription's page record: its receipt and attempt, and its held page's columns after
+/// them, from `held`, none when they are empty.
+struct PageRecord {
+    receipt: Option<[u8; PAGE_ID]>,
+    attempt: Option<Attempted>,
+    bytes: Vec<u8>,
+    held: usize,
+}
+
+impl PageRecord {
+    fn header(
+        values: &mut Values<'_>,
+    ) -> Result<(Option<[u8; PAGE_ID]>, Option<Attempted>), StorageError> {
+        let receipt = values.opt_bytes()?.map(page_column).transpose()?;
+        let attempt = match values.opt_bytes()? {
+            Some(page) => Some(Attempted {
+                page: page_column(page)?,
+                previous: values.opt_bytes()?.map(page_column).transpose()?,
+                opened_by: values.bytes()?.try_into().map_err(|_| invalid_attempt())?,
+                ready: values.flag()?,
+            }),
+            None => None,
+        };
+        Ok((receipt, attempt))
+    }
+
+    fn decode(bytes: Vec<u8>) -> Result<Self, StorageError> {
+        let mut values = Values::new(&bytes);
+        let (receipt, attempt) = Self::header(&mut values)?;
+        let held = bytes.len() - values.remaining();
+        Ok(Self {
+            receipt,
+            attempt,
+            bytes,
+            held,
+        })
+    }
+
+    /// The attempt a stored record holds, reading nothing past it.
+    fn attempted(bytes: &[u8]) -> Result<Option<Attempted>, StorageError> {
+        Ok(Self::header(&mut Values::new(bytes))?.1)
+    }
+
+    /// The held page's columns of a stored record.
+    fn skip(bytes: &[u8]) -> Result<&[u8], StorageError> {
+        let mut values = Values::new(bytes);
+        Self::header(&mut values)?;
+        Ok(&bytes[bytes.len() - values.remaining()..])
+    }
+
+    fn page(&self) -> &[u8] {
+        &self.bytes[self.held..]
+    }
+
+    fn held(&self, subscription: &str) -> Result<Option<RemoteHeldPage>, StorageError> {
+        let page = self.page();
+        if page.is_empty() {
+            return Ok(None);
+        }
+        Keys::held_page_decode(subscription.to_owned(), page).map(Some)
+    }
 }
 
 impl Keys<'_> {
@@ -257,72 +389,138 @@ impl Keys<'_> {
         Ok(high)
     }
 
-    fn receipt_key(&self, identity: &str, subscription: &str) -> Result<Key, StorageError> {
-        self.keyed(Table::RemotePageReceipts, identity, &[subscription])
+    fn page_key(&self, identity: &str, subscription: &str) -> Result<Key, StorageError> {
+        self.keyed(Table::RemoteHeldPages, identity, &[subscription])
     }
 
-    /// The page id of the receipt `subscription` holds.
-    pub(crate) fn page_receipt_read(
-        &mut self,
+    fn prints_key(&self, identity: &str, subscription: &str) -> Result<Key, StorageError> {
+        self.keyed(Table::RemoteHeldPrints, identity, &[subscription])
+    }
+
+    fn page_record(
+        &self,
         identity: &str,
         subscription: &str,
-    ) -> Result<Option<String>, StorageError> {
-        let key = self.receipt_key(identity, subscription)?;
-        self.read(key)?
-            .map(|bytes| Values::new(&bytes).text())
-            .transpose()
+    ) -> Result<(Vec<u8>, Option<PageRecord>), StorageError> {
+        let key = self.page_key(identity, subscription)?.into_bytes();
+        let record = self.read(&key)?.map(PageRecord::decode).transpose()?;
+        Ok((key, record))
     }
 
-    pub(crate) fn page_receipt_write(
+    /// Writes the record under `key`, or deletes it once it holds nothing.
+    fn page_record_write(
         &mut self,
+        key: Vec<u8>,
+        header: (Option<&[u8; 32]>, Option<&Attempted>),
+        page: &[u8],
+    ) {
+        if header.0.is_none() && header.1.is_none() && page.is_empty() {
+            self.delete(key);
+            return;
+        }
+        self.write(key, page_record_bytes(header, page));
+    }
+
+    /// What `subscription`'s record holds before its held page, read in place.
+    fn page_header(
+        &self,
+        identity: &str,
+        subscription: &str,
+    ) -> Result<(Option<[u8; PAGE_ID]>, Option<Attempted>), StorageError> {
+        let mut header = Ok((None, None));
+        self.read_with(self.page_key(identity, subscription)?, &mut |stored| {
+            header = PageRecord::header(&mut Values::new(stored));
+        })?;
+        header
+    }
+
+    /// Whether `subscription`'s record holds an attempt at `page_id` this store instance
+    /// (`owner`) made and has not left to a repull, or, holding none, the receipt of `page_id`
+    /// (docs/spec/sync/pages.yaml, Attempt).
+    pub(crate) fn page_attempted(
+        &self,
         identity: &str,
         subscription: &str,
         page_id: &str,
+        owner: [u8; 16],
     ) -> Result<(), StorageError> {
-        let key = self.receipt_key(identity, subscription)?.into_bytes();
-        self.write(key, Record::default().text(page_id).into_bytes());
-        Ok(())
+        let page = page_bytes(page_id)?;
+        match self.page_header(identity, subscription)? {
+            (receipt, None) if receipt == Some(page) => Ok(()),
+            (_, None) => Err(unattempted("remote page receipt has no durable attempt")),
+            (_, Some(attempt)) if attempt.page != page => Err(unattempted(
+                "remote page receipt does not match durable attempt",
+            )),
+            (_, Some(attempt)) if attempt.opened_by != owner => Err(unattempted(
+                "remote page attempt belongs to a previous store instance",
+            )),
+            (_, Some(attempt)) if attempt.ready => Err(unattempted(
+                "remote page attempt requires a newly staged page",
+            )),
+            (_, Some(_)) => Ok(()),
+        }
     }
 
-    pub(crate) fn page_receipt_delete(
+    /// The page id of the receipt `subscription`'s record holds, and its attempt.
+    pub(crate) fn page_state(
+        &mut self,
+        identity: &str,
+        subscription: &str,
+    ) -> Result<(Option<String>, Option<RemotePageAttempt>), StorageError> {
+        let (receipt, attempt) = self.page_header(identity, subscription)?;
+        Ok((
+            receipt.as_ref().map(page_id),
+            attempt.map(|attempt| attempt.named(subscription.to_owned())),
+        ))
+    }
+
+    /// Takes the receipt and attempt of `subscription` out of its record, keeping its held page.
+    pub(crate) fn page_forget(
         &mut self,
         identity: &str,
         subscription: &str,
     ) -> Result<(), StorageError> {
-        let key = self.receipt_key(identity, subscription)?.into_bytes();
-        self.delete(key);
+        let (key, record) = self.page_record(identity, subscription)?;
+        if let Some(record) = record
+            && (record.receipt.is_some() || record.attempt.is_some())
+        {
+            self.page_record_write(key, (None, None), record.page());
+        }
         Ok(())
     }
 
-    fn attempt_key(&self, identity: &str, subscription: &str) -> Result<Key, StorageError> {
-        self.keyed(Table::RemotePageAttempts, identity, &[subscription])
-    }
-
-    pub(crate) fn page_attempt_read(
-        &mut self,
-        identity: &str,
-        subscription: &str,
-    ) -> Result<Option<RemotePageAttempt>, StorageError> {
-        let key = self.attempt_key(identity, subscription);
-        self.read(key?)?
-            .map(|bytes| attempt_decode(subscription.to_owned(), &bytes))
-            .transpose()
-    }
-
+    /// docs/spec/sync/pages.yaml, Attempt
     pub(crate) fn page_attempt_write(
         &mut self,
         identity: &str,
         attempt: &RemotePageAttempt,
     ) -> Result<(), StorageError> {
-        let key = self
-            .attempt_key(identity, &attempt.subscription)?
-            .into_bytes();
-        let record = Record::default()
-            .text(&attempt.page_id)
-            .opt_text(attempt.previous_page_id.as_deref())
-            .bytes(&attempt.opened_by)
-            .flag(attempt.ready_to_repull);
-        self.write(key, record.into_bytes());
+        let attempted = Attempted {
+            page: page_bytes(&attempt.page_id)?,
+            previous: attempt
+                .previous_page_id
+                .as_deref()
+                .map(page_bytes)
+                .transpose()?,
+            opened_by: attempt.opened_by,
+            ready: attempt.ready_to_repull,
+        };
+        let key = self.page_key(identity, &attempt.subscription)?.into_bytes();
+        let mut written = Ok(None);
+        self.read_with(&key, &mut |stored| {
+            let mut values = Values::new(stored);
+            written = PageRecord::header(&mut values).map(|(receipt, _)| {
+                let page = stored
+                    .get(stored.len() - values.remaining()..)
+                    .unwrap_or_default();
+                Some(page_record_bytes(
+                    (receipt.as_ref(), Some(&attempted)),
+                    page,
+                ))
+            });
+        })?;
+        let written = written?.unwrap_or_else(|| page_record_bytes((None, Some(&attempted)), &[]));
+        self.write(key, written);
         Ok(())
     }
 
@@ -331,47 +529,48 @@ impl Keys<'_> {
         identity: &str,
         subscription: &str,
     ) -> Result<(), StorageError> {
-        let key = self.attempt_key(identity, subscription)?.into_bytes();
-        self.delete(key);
+        let (key, record) = self.page_record(identity, subscription)?;
+        if let Some(record) = record
+            && record.attempt.is_some()
+        {
+            self.page_record_write(key, (record.receipt.as_ref(), None), record.page());
+        }
         Ok(())
     }
 
-    /// Up to `limit` attempts after `after`, by subscription.
+    /// Up to `limit` attempts after `after`, by subscription: each page record is read, as a
+    /// reopened store reads every one anyway (docs/spec/sync/pages.yaml, `CatchUp`).
     pub(crate) fn page_attempts(
         &mut self,
         identity: &str,
         after: Option<&str>,
         limit: usize,
     ) -> Result<Vec<RemotePageAttempt>, StorageError> {
-        let prefix = self.scoped(Table::RemotePageAttempts, identity)?;
+        let prefix = self.scoped(Table::RemoteHeldPages, identity)?;
         let after = after.map(|after| prefix.clone().text(after).into_bytes());
         let mut out = Vec::new();
         self.range(
             prefix,
             after.as_deref(),
             lsm::Order::Asc,
-            limit,
+            usize::MAX,
             &mut |mut fields, value| {
-                out.push(attempt_decode(fields.text()?, value)?);
-                Ok(true)
+                if let Some(attempt) = PageRecord::attempted(value)? {
+                    out.push(attempt.named(fields.text()?));
+                }
+                Ok(out.len() < limit)
             },
         )?;
         Ok(out)
     }
 
-    fn held_key(&self, identity: &str, subscription: &str) -> Result<Key, StorageError> {
-        self.keyed(Table::RemoteHeldPages, identity, &[subscription])
-    }
-
-    fn prints_key(&self, identity: &str, subscription: &str) -> Result<Key, StorageError> {
-        self.keyed(Table::RemoteHeldPrints, identity, &[subscription])
-    }
-
-    /// docs/spec/sync/pages.yaml, Unchanged
-    pub(crate) fn held_page_write(
+    /// docs/spec/sync/pages.yaml, Untaken: the held page's record, its receipt `page_id` and its
+    /// prints (Unchanged), in one write that takes its attempt with it (Attempt).
+    pub(crate) fn held_page_land(
         &mut self,
         identity: &str,
         page: &RemoteHeldPage,
+        page_id: &str,
         over: Option<&[RemotePrint]>,
     ) -> Result<(), StorageError> {
         let sorted = |prints: &[RemotePrint]| {
@@ -380,7 +579,9 @@ impl Keys<'_> {
         if !sorted(&page.prints) || !over.is_none_or(sorted) {
             return Err(prints_unordered());
         }
-        self.held_record_write(identity, page)?;
+        let receipt = page_bytes(page_id)?;
+        let key = self.page_key(identity, &page.subscription)?.into_bytes();
+        self.page_record_write(key, (Some(&receipt), None), &Self::held_page_encode(page));
         let prefix = self.prints_key(identity, &page.subscription)?;
         let held;
         let before: &mut dyn Iterator<Item = [u8; 8]> = if let Some(over) = over {
@@ -447,13 +648,8 @@ impl Keys<'_> {
         }
     }
 
-    pub(crate) fn held_record_write(
-        &mut self,
-        identity: &str,
-        page: &RemoteHeldPage,
-    ) -> Result<(), StorageError> {
-        let key = self.held_key(identity, &page.subscription)?.into_bytes();
-        let record = Record::default()
+    fn held_page_encode(page: &RemoteHeldPage) -> Vec<u8> {
+        Record::default()
             .text(&page.scope)
             .text(&page.function)
             .value(&page.args)
@@ -465,9 +661,8 @@ impl Keys<'_> {
             .opt_text(page.part.as_deref())
             .flag(page.owed)
             .opt_value(page.seam.as_ref())
-            .flag(page.closing);
-        self.write(key, record.into_bytes());
-        Ok(())
+            .flag(page.closing)
+            .into_bytes()
     }
 
     pub(crate) fn held_page_close(
@@ -476,19 +671,56 @@ impl Keys<'_> {
         subscription: &str,
         closing: bool,
     ) -> Result<(), StorageError> {
-        if let Some(page) = self.held_page_read(identity, subscription)? {
-            self.held_record_write(identity, &RemoteHeldPage { closing, ..page })?;
+        let (key, record) = self.page_record(identity, subscription)?;
+        let Some(record) = record else {
+            return Ok(());
+        };
+        if let Some(page) = record.held(subscription)? {
+            let held = Self::held_page_encode(&RemoteHeldPage { closing, ..page });
+            self.page_record_write(
+                key,
+                (record.receipt.as_ref(), record.attempt.as_ref()),
+                &held,
+            );
         }
         Ok(())
     }
 
+    /// Takes the held page and its prints out of `subscription`'s record, keeping its receipt and
+    /// attempt: the page it held, without its prints.
     pub(crate) fn held_page_delete(
         &mut self,
         identity: &str,
         subscription: &str,
+    ) -> Result<Option<RemoteHeldPage>, StorageError> {
+        let (key, record) = self.page_record(identity, subscription)?;
+        let mut held = None;
+        if let Some(record) = record {
+            held = record.held(subscription)?;
+            if held.is_some() {
+                self.page_record_write(
+                    key,
+                    (record.receipt.as_ref(), record.attempt.as_ref()),
+                    &[],
+                );
+            }
+        }
+        self.prints_delete(identity, subscription)?;
+        Ok(held)
+    }
+
+    /// Takes every part of `subscription`'s record and its prints out of the store.
+    pub(crate) fn page_delete(
+        &mut self,
+        identity: &str,
+        subscription: &str,
     ) -> Result<(), StorageError> {
-        let key = self.held_key(identity, subscription)?.into_bytes();
+        let key = self.page_key(identity, subscription)?.into_bytes();
         self.delete(key);
+        self.prints_delete(identity, subscription)
+    }
+
+    fn prints_delete(&mut self, identity: &str, subscription: &str) -> Result<(), StorageError> {
         let prefix = self.prints_key(identity, subscription)?;
         let mut held = false;
         self.range(&prefix, None, lsm::Order::Asc, 1, &mut |_, _| {
@@ -515,7 +747,10 @@ impl Keys<'_> {
             lsm::Order::Asc,
             usize::MAX,
             &mut |mut fields, value| {
-                out.push(Self::held_page_decode(fields.text()?, value)?);
+                let page = PageRecord::skip(value)?;
+                if !page.is_empty() {
+                    out.push(Self::held_page_decode(fields.text()?, page)?);
+                }
                 Ok(true)
             },
         )?;
@@ -528,10 +763,8 @@ impl Keys<'_> {
         identity: &str,
         subscription: &str,
     ) -> Result<Option<RemoteHeldPage>, StorageError> {
-        let key = self.held_key(identity, subscription)?.into_bytes();
-        self.read(&key)?
-            .map(|value| Self::held_page_decode(subscription.to_owned(), &value))
-            .transpose()
+        let (_, record) = self.page_record(identity, subscription)?;
+        record.map_or(Ok(None), |record| record.held(subscription))
     }
 
     /// docs/spec/sync/pages.yaml, Fingerprint

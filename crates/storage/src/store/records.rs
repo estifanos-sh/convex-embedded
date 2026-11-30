@@ -992,27 +992,24 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                 counter: 3,
             },
         )?,
-        Table::RemotePageReceipts => keys.page_receipt_write(IDENTITY, "subscription", "page")?,
-        Table::RemotePageAttempts => {
+        Table::RemoteHeldPages => {
+            let page = |digit: char| digit.to_string().repeat(64);
             for full in BRANCHES {
+                let subscription = format!("subscription:{full}");
                 keys.page_attempt_write(
                     IDENTITY,
                     &RemotePageAttempt {
-                        subscription: "subscription".to_owned(),
-                        page_id: format!("page:{full}"),
-                        previous_page_id: text(full, "previous"),
+                        subscription: subscription.clone(),
+                        page_id: page('a'),
+                        previous_page_id: full.then(|| page('b')),
                         opened_by: OWNER,
                         ready_to_repull: full,
                     },
                 )?;
-            }
-        }
-        Table::RemoteHeldPages => {
-            for full in BRANCHES {
-                keys.held_page_write(
+                keys.held_page_land(
                     IDENTITY,
                     &RemoteHeldPage {
-                        subscription: format!("subscription:{full}"),
+                        subscription: subscription.clone(),
                         scope: "scope".to_owned(),
                         function: "issues:list".to_owned(),
                         args: value(),
@@ -1036,8 +1033,22 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                         seam: full.then(value),
                         closing: full,
                     },
+                    &page('c'),
                     None,
                 )?;
+                keys.page_attempt_write(
+                    IDENTITY,
+                    &RemotePageAttempt {
+                        subscription: subscription.clone(),
+                        page_id: page('d'),
+                        previous_page_id: Some(page('c')),
+                        opened_by: OWNER,
+                        ready_to_repull: full,
+                    },
+                )?;
+                if !full {
+                    keys.held_page_delete(IDENTITY, &subscription)?;
+                }
             }
         }
         Table::RemoteSettled => keys.settled_write(IDENTITY, 3, TABLE, "hosted")?,

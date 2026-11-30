@@ -659,6 +659,23 @@ impl Memtable {
             (words * size_of::<AtomicU32>() + slots * size_of::<Slot>()) as u64 + values
         })
     }
+
+    /// The keys it holds and their versions, for the bench's count of records a write makes.
+    #[cfg(feature = "counters")]
+    pub(crate) fn census(&self) -> [u64; 2] {
+        let mut census = [0; 2];
+        let mut node = self.next(HEAD, 0);
+        while node != NIL {
+            census[0] += 1;
+            let mut version = self.load(node, NODE_CHAIN);
+            while version != NIL {
+                census[1] += 1;
+                version = self.load(version, VERSION_OLDER);
+            }
+            node = self.next(node, 0);
+        }
+        census
+    }
 }
 
 /// A memtable's versions a reader at `stamp` sees within bounds, in one direction: each key with

@@ -92,11 +92,8 @@ impl Subscription<'_> {
                     Ok(())
                 })?;
                 let files = txn.remote_files_drop(subscription)?;
-                txn.page_forget(subscription)?;
-                txn.driver.keys(&mut |keys| {
-                    keys.held_page_delete(&identity, subscription)?;
-                    Ok(())
-                })?;
+                txn.driver
+                    .keys(&mut |keys| keys.page_delete(&identity, subscription))?;
                 Ok(RemotePageWriteResult {
                     projection,
                     projection_deleted: membered.deleted,
@@ -155,7 +152,16 @@ impl HeldPage<'_> {
                 let mut written = Vec::with_capacity(pages.len());
                 for (place, held) in pages.iter_mut().enumerate() {
                     at = place;
-                    let attempted = txn.page_attempted(&held.page.subscription, &held.receipt)?;
+                    let identity = txn.identity_key.read();
+                    let owner = txn.store().owner();
+                    txn.driver.keys(&mut |keys| {
+                        keys.page_attempted(
+                            &identity,
+                            &held.page.subscription,
+                            &held.receipt.page_id,
+                            owner,
+                        )
+                    })?;
                     let results = std::mem::take(&mut held.page.results);
                     let projections = std::mem::take(&mut held.page.projections);
                     clock = clock.max(EmbeddedStore::authoritative_clock(&projections));
@@ -164,17 +170,12 @@ impl HeldPage<'_> {
                         return Ok(None);
                     }
                     let identity = txn.identity_key.read();
+                    let over = match &held.page.members {
+                        Membership::Changed { over, .. } => Some(&**over),
+                        Membership::Whole(_) => None,
+                    };
                     txn.driver.keys(&mut |keys| {
-                        let subscription = &held.page.subscription;
-                        keys.page_receipt_write(&identity, subscription, &held.receipt.page_id)?;
-                        if attempted {
-                            keys.page_attempt_delete(&identity, subscription)?;
-                        }
-                        let over = match &held.page.members {
-                            Membership::Changed { over, .. } => Some(&**over),
-                            Membership::Whole(_) => None,
-                        };
-                        keys.held_page_write(&identity, &held.record, over)
+                        keys.held_page_land(&identity, &held.record, &held.receipt.page_id, over)
                     })?;
                     written.push(result);
                 }
@@ -301,7 +302,7 @@ impl HeldPage<'_> {
                     .keys(&mut |keys| keys.memberships(&identity, subscription))?;
                 txn.membership_keep(subscription, &members, &[])?;
                 txn.driver.keys(&mut |keys| {
-                    let Some(held) = keys.held_page_read(&identity, subscription)? else {
+                    let Some(held) = keys.held_page_delete(&identity, subscription)? else {
                         return Ok(());
                     };
                     if !held.result_key.is_empty()
@@ -311,7 +312,7 @@ impl HeldPage<'_> {
                     {
                         keys.result_left_write(&identity, &held.result_key, &held.position)?;
                     }
-                    keys.held_page_delete(&identity, subscription)
+                    Ok(())
                 })?;
                 Ok(unwritten())
             })
@@ -442,15 +443,16 @@ impl Txn<'_> {
             self.driver.keys(&mut |keys| {
                 for held in pages {
                     let subscription = &held.page.subscription;
-                    let attempt = keys
-                        .page_attempt_read(&identity, subscription)?
-                        .unwrap_or_else(|| RemotePageAttempt {
-                            subscription: subscription.clone(),
-                            page_id: held.receipt.page_id.clone(),
-                            previous_page_id: None,
-                            opened_by: owner,
-                            ready_to_repull: true,
-                        });
+                    let attempt =
+                        keys.page_state(&identity, subscription)?
+                            .1
+                            .unwrap_or_else(|| RemotePageAttempt {
+                                subscription: subscription.clone(),
+                                page_id: held.receipt.page_id.clone(),
+                                previous_page_id: None,
+                                opened_by: owner,
+                                ready_to_repull: true,
+                            });
                     keys.page_attempt_write(
                         &identity,
                         &RemotePageAttempt {
@@ -464,74 +466,28 @@ impl Txn<'_> {
         })
     }
 
-    /// docs/spec/sync/pages.yaml, Attempt
-    fn page_attempted(
-        &self,
-        subscription: &str,
-        receipt: &RemotePageReceipt,
-    ) -> Result<bool, StorageError> {
-        let Some(attempt) = self.page_attempt_read(subscription)? else {
-            if self
-                .page_receipt_read(subscription)?
-                .is_some_and(|held| held.page_id == receipt.page_id)
-            {
-                return Ok(false);
-            }
-            return Err(StorageError::Unsatisfiable(
-                "remote page receipt has no durable attempt".to_owned(),
-            ));
-        };
-        if attempt.page_id != receipt.page_id {
-            return Err(StorageError::Unsatisfiable(
-                "remote page receipt does not match durable attempt".to_owned(),
-            ));
-        }
-        if attempt.opened_by != self.store().owner() {
-            return Err(StorageError::Unsatisfiable(
-                "remote page attempt belongs to a previous store instance".to_owned(),
-            ));
-        }
-        if attempt.ready_to_repull {
-            return Err(StorageError::Unsatisfiable(
-                "remote page attempt requires a newly staged page".to_owned(),
-            ));
-        }
-        Ok(true)
-    }
-
     fn page_forget(&self, subscription: &str) -> Result<(), StorageError> {
         let identity = self.identity_key.read();
-        self.driver.keys(&mut |keys| {
-            keys.page_receipt_delete(&identity, subscription)?;
-            keys.page_attempt_delete(&identity, subscription)?;
-            Ok(())
-        })
+        self.driver
+            .keys(&mut |keys| keys.page_forget(&identity, subscription))
     }
 
-    fn page_receipt_read(
+    /// The receipt and attempt `subscription`'s record holds, in one read.
+    fn page_state(
         &self,
         subscription: &str,
-    ) -> Result<Option<RemotePageReceipt>, StorageError> {
+    ) -> Result<(Option<RemotePageReceipt>, Option<RemotePageAttempt>), StorageError> {
         let identity = self.identity_key.read();
-        let receipt = self
+        let (receipt, attempt) = self
             .driver
-            .keys(&mut |keys| keys.page_receipt_read(&identity, subscription))?
-            .map(|page_id| RemotePageReceipt { page_id });
+            .keys(&mut |keys| keys.page_state(&identity, subscription))?;
+        let receipt = receipt.map(|page_id| RemotePageReceipt { page_id });
         if let Some(receipt) = &receipt {
             receipt.decode().map_err(|_| {
                 StorageError::IncompatibleStore("invalid remote page receipt".to_owned())
             })?;
         }
-        Ok(receipt)
-    }
-
-    fn page_attempt_read(
-        &self,
-        subscription: &str,
-    ) -> Result<Option<RemotePageAttempt>, StorageError> {
-        let identity = self.identity_key.read();
-        self.driver
-            .keys(&mut |keys| keys.page_attempt_read(&identity, subscription))
+        Ok((receipt, attempt))
     }
 
     /// The mutation id of the queued push after `previous`, or of the front.
@@ -801,10 +757,8 @@ impl PageAttempt<'_> {
             }
             .decode()?;
             txn.atomic(|| {
-                let previous = txn
-                    .page_receipt_read(subscription)?
-                    .map(|receipt| receipt.page_id);
-                let existing = txn.page_attempt_read(subscription)?;
+                let (previous, existing) = txn.page_state(subscription)?;
+                let previous = previous.map(|receipt| receipt.page_id);
                 let held = existing.is_none() && previous.as_deref() == Some(page_id);
                 if let Some(existing) = existing {
                     if existing.page_id == page_id {
@@ -867,12 +821,10 @@ impl PageAttempt<'_> {
             txn.atomic(|| {
                 // An attempt this instance made resolves here too: an instance that lost a
                 // commit's outcome ends and is reopened, so a live one's receipt is the truth.
-                let Some(attempt) = txn.page_attempt_read(subscription)? else {
+                let (receipt, Some(attempt)) = txn.page_state(subscription)? else {
                     return Ok(None);
                 };
-                let receipt = txn
-                    .page_receipt_read(subscription)?
-                    .map(|receipt| receipt.page_id);
+                let receipt = receipt.map(|receipt| receipt.page_id);
                 let resolution = if receipt.as_deref() == Some(attempt.page_id.as_str()) {
                     RemotePageAttemptResolution::Applied
                 } else if receipt == attempt.previous_page_id {
@@ -887,18 +839,17 @@ impl PageAttempt<'_> {
                 let open_id = txn.store().owner();
                 txn.driver.keys(&mut |keys| {
                     if resolution == RemotePageAttemptResolution::Applied {
-                        keys.page_attempt_delete(&identity, subscription)?;
-                    } else if let Some(held) = keys.page_attempt_read(&identity, subscription)? {
+                        keys.page_attempt_delete(&identity, subscription)
+                    } else {
                         keys.page_attempt_write(
                             &identity,
                             &RemotePageAttempt {
                                 opened_by: open_id,
                                 ready_to_repull: true,
-                                ..held
+                                ..attempt.clone()
                             },
-                        )?;
+                        )
                     }
-                    Ok(())
                 })?;
                 Ok(Some(resolution))
             })

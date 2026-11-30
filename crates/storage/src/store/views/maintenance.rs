@@ -116,6 +116,13 @@ impl Maintenance<'_> {
         self.store.driver.tally().map_err(crate::keyspace::engine)
     }
 
+    /// The keys and versions the engine's memtables hold, and the bytes its logs hold: the
+    /// records the writes not yet folded made, and the bytes they wrote.
+    #[cfg(feature = "counters")]
+    pub fn census(&self) -> Result<[u64; 3], StorageError> {
+        self.store.driver.census().map_err(crate::keyspace::engine)
+    }
+
     /// What reads cost the engine so far: lookups and scans, entries stepped, blocks cached or decoded.
     pub fn counters(&self) -> lsm::Counters {
         self.store.driver.counters()
