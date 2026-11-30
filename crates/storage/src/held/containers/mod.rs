@@ -61,6 +61,26 @@ mod write;
 
 pub use write::Unkeyed;
 
+/// A hashed table as allocated: the items it holds without growing, and the bytes of a slot.
+#[cfg(feature = "counters")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Room {
+    pub capacity: usize,
+    pub slot: usize,
+}
+
+/// A member's pending tables as allocated ([`Containers::tables`]): the placed records' table,
+/// the read index's records' table, and the bytes of an entry of the rank order and of the
+/// unsaved records, ordered sets whose nodes hold eleven entries.
+#[cfg(feature = "counters")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Tables {
+    pub placed: Room,
+    pub reads: Room,
+    pub ranks: usize,
+    pub unsaved: usize,
+}
+
 /// A device's fold never re-keys or splits: its chunks are the deployment's, and only the
 /// deployment's fold and a first state write new incarnations (docs/spec/fields/merge.yaml, Born).
 const UNBOUNDED: Bound = Bound {
@@ -540,6 +560,14 @@ struct Traces {
 }
 
 impl Traces {
+    /// Emptied for the next fold, its buffers keeping their capacity.
+    fn empty(&mut self) {
+        self.docs.clear();
+        self.spans.clear();
+        self.names.clear();
+        self.written.clear();
+    }
+
     fn add(&mut self, dot: Dot, at: usize, fold: &mut Fold<'_>) {
         let (docs, names) = fold.traced();
         self.docs.extend(docs.map(|doc| (dot, at, doc)));
@@ -734,8 +762,10 @@ pub struct Containers {
     /// The documents each pending record's fold read, by container, and the records that read
     /// each one, ordered by rank.
     readers: Readers,
-    /// What the last fold read, emptied: a placement's fold reuses its buffers.
+    /// What the last fold read, emptied: a placement's fold and a refresh's reuse its buffers.
     traces: Option<Box<Traces>>,
+    /// What the last refresh's closure took, emptied: the next one reuses its buffers.
+    closure: Option<Box<folds::Closure>>,
     /// The name table a frame's rows are read against, reset for each: a placement allocates
     /// none for its ties and runs.
     rows: codec::Names,
@@ -902,6 +932,7 @@ impl Containers {
             naming: false,
             readers: Readers::default(),
             traces: None,
+            closure: None,
             rows: codec::Names::named(0, None),
             fine: Box::default(),
             ranks: BTreeMap::new(),

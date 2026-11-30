@@ -21,6 +21,8 @@ use std::sync::Arc;
 use value::Value;
 
 use super::{Base, Containers, Docs, Draft, Kept, Rank, Shown, Traces, merge};
+#[cfg(feature = "counters")]
+use super::{Room, Tables};
 
 impl Containers {
     /// The documents each record's fold read, kept beside it.
@@ -80,10 +82,7 @@ impl Containers {
     /// `traced`, noted, emptied and kept for the next fold: its buffers keep their capacity, so a
     /// placement allocates none for what its fold read.
     pub(super) fn recycle(&mut self, mut traced: Box<Traces>) {
-        traced.docs.clear();
-        traced.spans.clear();
-        traced.names.clear();
-        traced.written.clear();
+        traced.empty();
         self.traces = Some(traced);
     }
 
@@ -495,6 +494,22 @@ impl Containers {
         }
         let value = fold::render(&self.kind, &again).map_err(crate::fields::engine)?;
         Ok((value, apart))
+    }
+
+    /// The pending tables as allocated, for the bench's floor (`arch/held-floor.md`): the placed
+    /// records' and the read index's hashed tables, and the entries of the rank order and the
+    /// unsaved records.
+    #[cfg(feature = "counters")]
+    pub fn tables(&self) -> Tables {
+        Tables {
+            placed: Room {
+                capacity: self.foreign.capacity(),
+                slot: size_of::<(Dot, Draft)>(),
+            },
+            reads: self.readers.room(),
+            ranks: size_of::<(Rank, Dot)>(),
+            unsaved: size_of::<Dot>(),
+        }
     }
 
     /// What [`Containers::write`] folds again before its diff, alone: what a gate counts apart.

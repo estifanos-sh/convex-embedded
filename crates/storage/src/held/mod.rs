@@ -37,6 +37,8 @@ use sequence::chunk::text::{Seg, Span, Text};
 pub use call::Controls;
 pub use call::{ROW_BOUND, Sweep};
 pub use containers::{Containers, Docs, Draft, Folds, Head, Unkeyed};
+#[cfg(feature = "counters")]
+pub use containers::{Room, Tables};
 pub use field::{Field, Recorded, digest};
 pub use flush::{
     Doc, Flush, Stored, Unsaved, Writing, laid, mapped, relaid, shape, unlaid, unmapped, unshape,

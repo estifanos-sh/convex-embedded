@@ -29,10 +29,9 @@
 
 use std::collections::BTreeSet;
 
-use sequence::chunk::rank::Rank;
 use sequence::{Kind, Writer};
 use serde_json::{Map, Value as Json, json};
-use storage::held::{Dot, Draft, Mutation, Phase, reindexed};
+use storage::held::{Mutation, Phase, Room, reindexed};
 use value::{Object, Value};
 
 use super::heldkinds::Hosted;
@@ -91,22 +90,49 @@ const FLOOR: [&str; 4] = ["floorRows", "floorReads", "floorCopies", "floorPages"
 /// member's pending peak rose by.
 const GROWN: [&str; 2] = ["floorGrown", "floorPeak"];
 
-/// Bytes of a read index's slot (`Readers::held`, 104 B: `arch/held-floor.md`) and of an unsaved
-/// document's key (`(usize, Doc, Inc)`), neither of which the bench can name.
-const HELD_SLOT: usize = 104;
-const UNSAVED_KEY: usize = 16;
+/// The control bytes a hashed table's probe reads at once: a group of 16 under SSE2, 8 elsewhere
+/// (NEON on aarch64, a word in the portable groups).
+const GROUP: usize = if cfg!(any(target_arch = "x86", target_arch = "x86_64")) {
+    16
+} else {
+    8
+};
 
-/// The bytes of a hashed table of `capacity` items of `slot` bytes: its buckets (a power of two,
-/// four or eight below eight items, else the capacity's eight sevenths rounded up), each a slot
-/// and a control byte, and a group of 16 control bytes.
-fn table(capacity: usize, slot: usize) -> usize {
-    let buckets = match capacity {
-        0 => return 0,
+/// The buckets of a hashed table that holds `capacity` items without growing: a power of two,
+/// four or eight below eight items, else the capacity's eight sevenths rounded up. A table's
+/// capacity is its buckets' less the slots a removal left as tombstones, so a table read after
+/// removals can answer fewer buckets than it holds.
+fn buckets(capacity: usize) -> usize {
+    match capacity {
+        0 => 0,
         1..4 => 4,
         4..8 => 8,
-        _ => (capacity * 8 / 7).next_power_of_two(),
-    };
-    buckets * (slot + 1) + 16
+        capacity => (capacity * 8 / 7).next_power_of_two(),
+    }
+}
+
+/// The bytes a hashed table of `buckets` slots of `slot` bytes allocates: the slots, aligned to
+/// the control bytes, a control byte a bucket, and one group more.
+const fn table(buckets: usize, slot: usize) -> usize {
+    (buckets * slot).next_multiple_of(GROUP) + buckets + GROUP
+}
+
+/// The bytes a table `room` allocated growing from `was` buckets, the most it was read at, to
+/// the buckets it holds now: a table that grows one insert at a time allocates four buckets
+/// first, then twice the buckets at each step, and a step's old table is freed; one read empty
+/// was freed, so its growth counts again.
+fn grew(room: Room, was: &mut usize) -> usize {
+    let now = buckets(room.capacity);
+    if now == 0 {
+        *was = 0;
+        return 0;
+    }
+    let mut bytes = 0;
+    while *was < now {
+        *was = if *was == 0 { 4 } else { *was * 2 };
+        bytes += table(*was, room.slot);
+    }
+    bytes
 }
 
 /// The bytes of the first leaf an ordered map or set allocates, 11 entries of `entry` bytes, a
@@ -115,11 +141,15 @@ fn leaf(entry: usize) -> usize {
     (8 + 11 * entry + 4).next_multiple_of(8)
 }
 
-/// One member's pending tables as the trace has seen them: the capacity of the placed records'
-/// table and the most records it has held at once.
+/// One member's pending tables as the trace last read them
+/// ([`storage::held::Containers::tables`]): the most buckets the placed records' and the read
+/// index's tables were read at, whether the ordered sets' first leaves were counted, and the
+/// most records it has held placed at once.
 #[derive(Default)]
-struct Tables {
-    capacity: usize,
+struct Seen {
+    placed: usize,
+    reads: usize,
+    leaves: bool,
     peak: usize,
 }
 
@@ -163,7 +193,7 @@ struct Session {
     /// byte they allocated.
     written: Vec<(&'static str, [u64; 3])>,
     writes: [u64; 2],
-    tables: Vec<Tables>,
+    tables: Vec<Seen>,
 }
 
 fn count(json: &Json, what: &str) -> Out<usize> {
@@ -289,29 +319,31 @@ impl Session {
             placed: [0, 0],
             written: Vec::new(),
             writes: [0, 0],
-            tables: (0..members).map(|_| Tables::default()).collect(),
+            tables: (0..members).map(|_| Seen::default()).collect(),
         })
     }
 
-    /// What member `me`'s pending tables grew by since it was last asked: the new tables'
-    /// bytes (the placed records' table, the read index's by the same capacity, and the rank and
-    /// unsaved sets' first leaves with the first record), and the rise of its peak.
+    /// What member `me`'s pending tables grew by since it was last asked: the bytes of each
+    /// hashed table at every capacity it grew to, each read at its own capacity, and the rank and
+    /// unsaved sets' first leaves with the first placed record; and the rise of its peak.
     fn grown(&mut self, me: usize) -> Out<[u64; 2]> {
         let member = self.members.get_mut(me).ok_or("a member")?;
-        let foreign = &member.containers()?.foreign;
-        let (capacity, length) = (foreign.capacity(), foreign.len());
-        let tables = self.tables.get_mut(me).ok_or("a member")?;
+        let containers = member.containers()?;
+        let (tables, length) = (containers.tables(), containers.foreign.len());
+        let seen = self.tables.get_mut(me).ok_or("a member")?;
         let mut bytes = 0;
-        if capacity > tables.capacity {
-            let slot = size_of::<(Dot, Draft)>();
-            bytes += table(capacity, slot) + table(capacity, HELD_SLOT);
-            if tables.capacity == 0 {
-                bytes += leaf(size_of::<Rank>() + size_of::<Dot>()) + leaf(UNSAVED_KEY);
-            }
-            tables.capacity = capacity;
+        for (room, was) in [
+            (tables.placed, &mut seen.placed),
+            (tables.reads, &mut seen.reads),
+        ] {
+            bytes += grew(room, was);
         }
-        let rise = length.saturating_sub(tables.peak);
-        tables.peak = tables.peak.max(length);
+        if !seen.leaves && length > 0 {
+            bytes += leaf(tables.ranks) + leaf(tables.unsaved);
+            seen.leaves = true;
+        }
+        let rise = length.saturating_sub(seen.peak);
+        seen.peak = seen.peak.max(length);
         Ok([bytes as u64, rise as u64])
     }
 

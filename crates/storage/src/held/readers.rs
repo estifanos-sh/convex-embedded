@@ -12,6 +12,8 @@ use sequence::chunk::fold::Doc;
 use sequence::chunk::items::ItemId;
 
 use super::containers::Rank;
+#[cfg(feature = "counters")]
+use super::containers::Room;
 use super::fine::{Reading, WRITER_BITS, item_id, item_key};
 use super::record::{Dot, Place};
 
@@ -316,6 +318,16 @@ impl Readers {
             }
         }
         Some((from, held.readings.as_slice()))
+    }
+
+    /// The read index's records' table as it is allocated: the records it holds without growing,
+    /// and the bytes of a slot.
+    #[cfg(feature = "counters")]
+    pub(super) fn room(&self) -> Room {
+        Room {
+            capacity: self.held.capacity(),
+            slot: size_of::<(Dot, Held)>(),
+        }
     }
 
     pub(super) fn dots(&self) -> Vec<Dot> {

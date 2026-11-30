@@ -223,28 +223,34 @@ impl Containers {
         }
         let mut docs = std::mem::take(&mut self.dirty);
         let landed = docs.clone();
-        let mut seeds: Vec<(usize, Read)> = docs.iter().copied().collect();
+        let mut closure = self.closure.take().unwrap_or_default();
+        let Closure {
+            seeds,
+            readers,
+            again,
+            joins,
+        } = &mut *closure;
+        seeds.extend(docs.iter().copied());
         let moved: BTreeSet<Dot> = seeds.iter().flat_map(|doc| self.readers.of(doc)).collect();
-        let mut joins = Joins::default();
-        let mut again = BTreeSet::new();
         for dot in std::mem::take(&mut self.folds.items.tighten) {
             if again.insert(dot) {
                 self.folds.tightened += 1;
-                self.join(dot, &mut docs, &mut seeds, &mut joins);
+                self.join(dot, &mut docs, seeds, joins);
             }
         }
         let mut reshaped = std::mem::take(&mut self.reshaped);
+        let mut traced = self.traces.take().unwrap_or_default();
         loop {
             while let Some(doc) = seeds.pop() {
-                let readers: Vec<Dot> = match doc {
+                match doc {
                     (at, Read::Entry(id)) if !landed.contains(&doc) => {
-                        self.entry_readers(at, id, &doc, &mut joins)
+                        self.entry_readers(at, id, &doc, joins, readers);
                     }
-                    _ => self.readers.of(&doc).collect(),
-                };
-                for dot in readers {
+                    _ => readers.extend(self.readers.of(&doc)),
+                }
+                for dot in readers.drain(..) {
                     if again.insert(dot) {
-                        self.join(dot, &mut docs, &mut seeds, &mut joins);
+                        self.join(dot, &mut docs, seeds, joins);
                     }
                 }
             }
@@ -265,9 +271,9 @@ impl Containers {
             let mut view = std::mem::take(&mut self.view);
             let mut records: Vec<&Draft> =
                 again.iter().filter_map(|dot| self.pending(*dot)).collect();
-            records.sort_by_key(|record| self.rank(record));
+            records.sort_by_key(|record| (self.rank(record), record.dot()));
             let count = records.len() as u64;
-            let mut traced = Traces::default();
+            traced.empty();
             let folded = self.fold_into(&[], &[], &mut view, &records, &mut traced);
             drop(records);
             self.view = view;
@@ -283,7 +289,7 @@ impl Containers {
                 if let Read::Item(id) = doc.1
                     && let Some(rank) = self.pending(*dot).map(|record| self.rank(record))
                 {
-                    joins.wrote(*at, id, rank, &mut seeds);
+                    joins.wrote(*at, id, rank, seeds);
                 }
                 if !self.itemwise(doc.0, &doc.1) && !docs.contains(&doc) && self.readers.read(&doc)
                 {
@@ -294,9 +300,15 @@ impl Containers {
             if seeds.is_empty() {
                 self.naming = false;
                 self.note(&traced);
+                self.recycle(traced);
                 self.folds.items.resets.clear();
                 self.folds.moved += moved.len() as u64;
                 self.folds.spread += again.len().saturating_sub(moved.len()) as u64;
+                closure.clear();
+                self.closure = Some(closure);
+                docs.clear();
+                docs.extend(self.dirty.drain());
+                self.dirty = docs;
                 return Ok(());
             }
         }
@@ -321,19 +333,20 @@ impl Containers {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Placed (flat-tree.md §4.3): the records an entry `id` of
-    /// container `at` joins, one a landing left as the head holds it: its pending writers, and its
-    /// readers ranked from its least writer, those below having read the head's entry, which
-    /// stands; none where no record writes it, until a joined record's fold writes it
-    /// ([`Joins::wrote`]). Taken again from a lower least writer, it answers only the readers
-    /// between.
+    /// docs/spec/sync/peers.yaml, Placed (flat-tree.md §4.3): pushes onto `readers` the records
+    /// an entry `id` of container `at` joins, one a landing left as the head holds it: its
+    /// pending writers, and its readers ranked from its least writer, those below having read the
+    /// head's entry, which stands; none where no record writes it, until a joined record's fold
+    /// writes it ([`Joins::wrote`]). Taken again from a lower least writer, it pushes only the
+    /// readers between.
     fn entry_readers(
         &self,
         at: usize,
         id: ItemId,
         doc: &(usize, Read),
         joins: &mut Joins,
-    ) -> Vec<Dot> {
+        readers: &mut Vec<Dot>,
+    ) {
         let written = self.fine.writers(at, &id).next().map(|(rank, _)| rank);
         let low = [written, joins.lows.get(&(at, id)).copied()]
             .into_iter()
@@ -341,17 +354,18 @@ impl Containers {
             .min();
         let Some(low) = low else {
             joins.unwritten.insert((at, id));
-            return Vec::new();
+            return;
         };
         let high = joins.taken.insert((at, id), low);
         if high.is_some_and(|high| high <= low) {
-            return Vec::new();
+            return;
         }
-        self.fine
-            .writers(at, &id)
-            .map(|(_, dot)| dot)
-            .chain(self.readers.above(doc, low, high))
-            .collect()
+        readers.extend(
+            self.fine
+                .writers(at, &id)
+                .map(|(_, dot)| dot)
+                .chain(self.readers.above(doc, low, high)),
+        );
     }
 
     /// Document `doc` of container `at` in the view put back to the head's: an index entry to the
@@ -539,6 +553,17 @@ impl Containers {
     }
 }
 
+/// A refresh's closure as it is taken ([`Containers::refresh`]): the documents still to take,
+/// the records one names, the records joined and what they wrote. Emptied and kept between
+/// refreshes, so a refold allocates for them only where its closure outgrows every one before.
+#[derive(Default)]
+pub(super) struct Closure {
+    seeds: Vec<(usize, Read)>,
+    readers: Vec<Dot>,
+    again: FxHashSet<Dot>,
+    joins: Joins,
+}
+
 /// What a closure knows of the entries it joins through (flat-tree.md §4.3): the least rank of a
 /// joined record's write of each entry, the least writer each entry's readers were taken from,
 /// and the entries it reached that no record wrote.
@@ -547,6 +572,17 @@ struct Joins {
     lows: FxHashMap<(usize, ItemId), Rank>,
     taken: FxHashMap<(usize, ItemId), Rank>,
     unwritten: FxHashSet<(usize, ItemId)>,
+}
+
+impl Closure {
+    /// Emptied for the next refresh, its buffers keeping their capacity: the seeds and readers
+    /// are empty when a closure is taken.
+    fn clear(&mut self) {
+        self.again.clear();
+        self.joins.lows.clear();
+        self.joins.taken.clear();
+        self.joins.unwritten.clear();
+    }
 }
 
 impl Joins {
