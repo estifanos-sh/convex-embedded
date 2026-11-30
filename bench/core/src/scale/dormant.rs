@@ -26,6 +26,8 @@ struct Deployment {
     /// The next identity answer says the deployment's state moved back under the device
     /// (docs/spec/sync/drift.yaml, Diverged).
     diverge: bool,
+    /// The counter of each record applied, in the order they arrived.
+    counters: Vec<i64>,
 }
 
 impl Deployment {
@@ -39,6 +41,7 @@ impl Deployment {
             holding: false,
             held: Vec::new(),
             diverge: false,
+            counters: Vec::new(),
         }
     }
 
@@ -221,6 +224,7 @@ impl Deployment {
             .flatten()
             .map(|record| {
                 let counter = record["c"].as_i64().unwrap_or(-1);
+                self.counters.push(counter);
                 if record["n"] == "watch:seed" {
                     return self.inserted(counter, &record["a"]);
                 }
@@ -749,6 +753,94 @@ fn restored(pack: &str, dir: &Path, n: usize, diverged: bool) -> Result<u64, Str
     Ok(u64::from(!shows(&device, last, "new")))
 }
 
+/// How many of `n - 1` rows written offline, unsent when the store closed, the deployment never
+/// holds once the store reopens online against a state restored to before them and its first
+/// identity answer says the state moved back under the device: the reopen keeps its outbox, empties
+/// the store and replays every unsent write (docs/spec/sync/drift.yaml, Diverged;
+/// docs/spec/storage/outbox.md, Kept), so each lands and its row's body watch answers it. Row 0's
+/// write landed before the close, so the store names an answered counter the restore took.
+fn unsent(pack: &str, dir: &Path, n: usize) -> Result<(u64, Vec<i64>), String> {
+    let path = dir.join(format!("unsent-{n}"));
+    std::fs::remove_dir_all(&path).ok();
+    std::fs::create_dir_all(&path).map_err(|error| error.to_string())?;
+    let placed = place(pack, &path.join("pack"))?;
+    let db = path.join("device.db").to_string_lossy().into_owned();
+    let mut deployment = Deployment::new(n);
+    let mut device = Device::open(&db, &placed.root, &mut deployment, true)?;
+    device.bodies(n, &mut deployment)?;
+    device.bump(0, &mut deployment)?;
+    if deployment.bodies[0] != "0:deployed" {
+        return Err("row 0's write never landed before the close".to_owned());
+    }
+    device.drive(vec![CoreInput::Network { online: false }], &mut deployment)?;
+    for at in 1..n {
+        device.bump(at, &mut deployment)?;
+    }
+    device
+        .core
+        .close(now(device.step + 1))
+        .map_err(|error| error.to_string())?;
+    deployment.watching.clear();
+    deployment.counters.clear();
+    for (at, body) in deployment.bodies.iter_mut().enumerate() {
+        *body = format!("{at}:new");
+    }
+    deployment.diverge = true;
+    let mut device = Device::open(&db, &placed.root, &mut deployment, true)?;
+    for at in 1..n {
+        device.watch(
+            body_watch(at),
+            "watch:body",
+            vec![("n", Value::Float64(count(at)))],
+            &mut deployment,
+        )?;
+    }
+    let lost = (1..n)
+        .filter(|at| {
+            deployment.bodies[*at] != format!("{at}:deployed")
+                || device
+                    .shown
+                    .get(&body_watch(*at))
+                    .and_then(|shown| shown.last().cloned().flatten())
+                    != Some(format!("{at}:deployed"))
+        })
+        .count();
+    Ok((
+        u64::try_from(lost).unwrap_or(u64::MAX),
+        std::mem::take(&mut deployment.counters),
+    ))
+}
+
+fn unsent_gate(pack: &str, dir: &Path) -> bool {
+    match (unsent(pack, dir, 2), unsent(pack, dir, 20)) {
+        (Ok((small, at)), Ok((large, at_m))) => {
+            let counters = |counters: &[i64]| {
+                counters
+                    .iter()
+                    .map(i64::to_string)
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            };
+            super::none(
+                "Diverged",
+                "dormant restored unsent",
+                &format!(
+                    "unsent writes a diverged reopen never lands (counters the reopen pushed: {}; {})",
+                    counters(&at),
+                    counters(&at_m)
+                ),
+                2,
+                small,
+                large,
+            )
+        }
+        (Err(error), _) | (_, Err(error)) => {
+            eprintln!("dormant restored unsent: {error}");
+            false
+        }
+    }
+}
+
 fn restored_gate(pack: &str, dir: &Path) -> bool {
     let run = |n| Ok::<_, String>(restored(pack, dir, n, false)? + restored(pack, dir, n, true)?);
     match (run(2), run(20)) {
@@ -868,6 +960,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
     );
     pass &= rekeyed_gate(pack, &dir);
     pass &= restored_gate(pack, &dir);
+    pass &= unsent_gate(pack, &dir);
     let size = |small: bool| if small { n } else { 10 * n };
     for (name, unit, pick) in [
         (
