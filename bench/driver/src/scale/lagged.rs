@@ -4,26 +4,78 @@
 //! applied with chunks whose status shows every record unfolded, as the deployment answers before
 //! the settle renders the rows; then each field's open chunk read answered with every record
 //! folded. Counted at `n` and `10n`: the settlements the driver reports owed once the push
-//! answered, and once the folds landed. Two more runs have the fold refuse every record with a
-//! marker (docs/spec/fields/log.yaml, Flipped): one whose marker lands while no status has shown
-//! it folded, and one whose marker lands before the push's answer, the fold's chunks after; each
-//! counts the settlements left owed and the `rejected` revisions kept.
+//! answered, and once the folds landed; and, once the push answered, every row deleted on the
+//! device, the settlements left owed. More runs have the fold refuse every record with a marker
+//! (docs/spec/fields/log.yaml, Flipped): one whose marker lands while no status has shown it
+//! folded; one whose marker lands before the push's answer, the fold's chunks after; and three
+//! whose marker lands before the answer and whose driver's hold of it is then lost: the driver
+//! replaced over the same store, as a clear's ended session or an ended client's successor opens
+//! one; the store closed without a close and read from disk again; and the push answered running
+//! none of its records, then the driver replaced. A driver opened again sends the records again
+//! and reads the marker again before their answer. Each counts the settlements left owed, the
+//! `rejected` revisions kept, and the markers the next write's call forgets.
 
 use std::path::Path;
+use std::sync::Arc;
 
 use remote::{Command, Input};
+use storage::{EmbeddedStore, RunEffects, RunFinish, RunPush, RunRoom, RunStart, RunWrite};
+use value::{Object, Value};
 
-use super::behind::{FIRST, answered, chunk_reads, router, started, typed};
-use super::driver::{Deployment, report, timestamp, watching};
+use super::behind::{FIRST, answered, chunk_reads, router, started, typed, written};
+use super::driver::{Deployment, SIGNED_OUT, entered, report, timestamp, watching};
 
-/// When the fold's marker refusing every record lands, if it does.
+/// What happens between the push and its fold.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Flip {
-    None,
-    /// After the push answered, no status having shown the records folded.
+enum Case {
+    /// The fold folds every record.
+    Folded,
+    /// The fold's marker refusing every record lands after the push answered, no status having
+    /// shown the records folded.
     After,
-    /// Before the push's answer, the fold's chunks after it.
+    /// The marker lands before the push's answer, the fold's chunks after it.
     Before,
+    /// As `Before`, the driver replaced over the same store before the answer.
+    Replaced,
+    /// As `Before`, the store closed without a close before the answer and read from disk again.
+    Crashed,
+    /// As `Before`, the push answered running none of its records, then the driver replaced.
+    NotRun,
+    /// The push answered unfolded, then every row deleted on the device.
+    Deleted,
+}
+
+impl Case {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Folded => "lagged",
+            Self::After => "lagged-after",
+            Self::Before => "lagged-before",
+            Self::Replaced => "lagged-replaced",
+            Self::Crashed => "lagged-crashed",
+            Self::NotRun => "lagged-notrun",
+            Self::Deleted => "lagged-deleted",
+        }
+    }
+
+    /// Whether the marker lands before the push's answer.
+    const fn early(self) -> bool {
+        matches!(
+            self,
+            Self::Before | Self::Replaced | Self::Crashed | Self::NotRun
+        )
+    }
+}
+
+/// What one run counted.
+struct Lagged {
+    /// The settlements owed once the push answered, and at the end.
+    owed: usize,
+    left: usize,
+    /// The `rejected` revisions kept.
+    revisions: usize,
+    /// The markers the call after the last fold names forgotten.
+    forgotten: usize,
 }
 
 /// The open markers read answered with one marker a field the push carried, flipping its record.
@@ -107,15 +159,149 @@ fn unfolded(deployment: &mut Deployment, at: &mut u64) -> Result<(), String> {
     deployment.drain()
 }
 
-/// The settlements owed once the push answered unfolded, once each field's fold landed, and the
-/// `rejected` revisions kept then.
-fn lagged(dir: &Path, n: usize, flip: Flip) -> Result<(usize, usize, usize), String> {
-    let name = match flip {
-        Flip::None => "lagged",
-        Flip::After => "lagged-after",
-        Flip::Before => "lagged-before",
+/// Answers the push on the wire running none of its records, as a call whose transaction ran
+/// none of them does.
+fn unrun(deployment: &mut Deployment, at: &mut u64) -> Result<(), String> {
+    let ids = std::mem::take(&mut deployment.pushes);
+    if ids.is_empty() {
+        return Err("no push went out once the chunk reads answered".to_owned());
+    }
+    *at += 1;
+    for id in ids {
+        deployment.feed(&format!(
+            r#"{{"type":"MutationResponse","requestId":{id},"success":true,"result":{{"answers":[],"room":8192,"chunks":[]}},"ts":"{}"}}"#,
+            timestamp(*at)
+        ));
+    }
+    deployment.drain()
+}
+
+fn pull(deployment: &mut Deployment) -> Result<(), String> {
+    deployment.input(Input::Call {
+        call: 3,
+        command: Command::Pull {
+            local_progress: true,
+        },
+    });
+    deployment.drain()
+}
+
+/// The deployment answering a driver opened again on `deployment`'s store as it reads now: the
+/// same store where `disk` is not, else the store read from disk again, closed without a close,
+/// and laid out for its schema as a host opening it does. The opened driver sends again the
+/// records its store holds queued.
+#[expect(
+    clippy::arc_with_non_send_sync,
+    reason = "the store's held fields share their runs by `Rc`; a gate reaches its store on one thread"
+)]
+fn reopened(
+    deployment: Deployment,
+    dir: &Path,
+    name: &str,
+    n: usize,
+    disk: bool,
+) -> Result<Deployment, String> {
+    let revisions = deployment.revisions;
+    let (store, pages) = deployment.close();
+    let store = if disk {
+        drop(store);
+        let path = dir.join(name).join("store").to_string_lossy().into_owned();
+        let inputs =
+            crate::fixture::inputs::Inputs::open(&path).map_err(|error| error.to_string())?;
+        let store = EmbeddedStore::open(
+            &path,
+            "",
+            SIGNED_OUT,
+            value::Entropy::new(inputs.entropy).read(),
+            crate::KEY,
+            value::Time::ZERO,
+        )
+        .map_err(|error| error.to_string())?;
+        store
+            .migration()
+            .prepare(&crate::fixture::device::schema())
+            .map_err(|error| error.to_string())?;
+        Arc::new(store)
+    } else {
+        store
     };
-    let mut deployment = watching(dir, &format!("{name}-{n}"), n, None)?;
+    let mut deployment = entered(store, value::Entropy::new([9; 32]), n)?.holding(pages);
+    deployment.revisions = revisions;
+    deployment.drain()?;
+    pull(&mut deployment)?;
+    if deployment.pushes.is_empty() {
+        return Err(format!(
+            "the store opened again sent no record again: {}",
+            deployment.stall()
+        ));
+    }
+    Ok(deployment)
+}
+
+/// Every row `n` deleted on the device, each by its own replicated mutation.
+fn deleted(deployment: &Deployment, n: usize) -> Result<(), String> {
+    let run = deployment.store.run();
+    for row in 0..n {
+        (|| {
+            run.start(RunStart {
+                device: false,
+                args: Some(Value::Object(Object::new())),
+                call: None,
+                push: Some(RunPush {
+                    mutation_id: format!("deleted-{row}"),
+                    function: "notes:remove".to_owned(),
+                    id_paths: Vec::new(),
+                    schema_hash: "0".repeat(64),
+                    module_graph_hash: "0".repeat(64),
+                    handed: None,
+                    declared: Vec::new(),
+                }),
+            })?;
+            run.write(
+                &RunWrite::Delete {
+                    table: "notes".to_owned(),
+                    id: format!("r{row}"),
+                    root: true,
+                },
+                RunRoom {
+                    read: usize::MAX,
+                    written: usize::MAX,
+                },
+                &[],
+            )?;
+            run.finish(RunFinish::Returned {
+                result: None,
+                commit_ts: false,
+                effects: RunEffects::default(),
+                changes: false,
+            })
+        })()
+        .map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+/// The markers the call carrying the next write names forgotten: a write of the first row, whose
+/// record the call mints, fencing it.
+fn forgotten(deployment: &mut Deployment) -> Result<usize, String> {
+    deployment.pushes.clear();
+    written(deployment, 0, "xyz", "forget")?;
+    pull(deployment)?;
+    if deployment.pushes.is_empty() {
+        return Ok(0);
+    }
+    let request = deployment.requests.last().cloned().unwrap_or_default();
+    Ok(request["held"]["forget"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|id| id.as_str().is_some_and(|id| id.starts_with('m')))
+        .count())
+}
+
+fn lagged(dir: &Path, n: usize, case: Case) -> Result<Lagged, String> {
+    let name = format!("{}-{n}", case.name());
+    let mut deployment = watching(dir, &name, n, None)?;
     let mut at = deployment.version.1.max(FIRST) + 1;
     let quiet = deployment
         .watching
@@ -132,89 +318,144 @@ fn lagged(dir: &Path, n: usize, flip: Flip) -> Result<(usize, usize, usize), Str
     for row in 0..n {
         typed(&deployment, row)?;
     }
-    deployment.input(Input::Call {
-        call: 3,
-        command: Command::Pull {
-            local_progress: true,
-        },
-    });
-    deployment.drain()?;
+    pull(&mut deployment)?;
     at += 1;
     let firsts = answered(&deployment, 1)?;
     deployment.transition_to(deployment.version.0, &firsts, at);
     deployment.drain()?;
-    if flip == Flip::Before {
+    if case.early() {
         let markers = flipped(&deployment);
         at += 1;
+        deployment.transition_to(deployment.version.0, &markers, at);
+        deployment.drain()?;
+    }
+    if case == Case::NotRun {
+        unrun(&mut deployment, &mut at)?;
+    }
+    if matches!(case, Case::Replaced | Case::Crashed | Case::NotRun) {
+        deployment = reopened(deployment, dir, &name, n, case == Case::Crashed)?;
+        let markers = flipped(&deployment);
+        at = at.max(deployment.version.1) + 1;
         deployment.transition_to(deployment.version.0, &markers, at);
         deployment.drain()?;
     }
     unfolded(&mut deployment, &mut at)?;
     let owed = settlements(&deployment);
-    if flip == Flip::After {
-        let markers = flipped(&deployment);
-        at += 1;
-        deployment.transition_to(deployment.version.0, &markers, at);
-        deployment.drain()?;
-        return Ok((owed, settlements(&deployment), deployment.revisions));
+    match case {
+        Case::Deleted => {
+            deleted(&deployment, n)?;
+            pull(&mut deployment)?;
+            return Ok(Lagged {
+                owed,
+                left: settlements(&deployment),
+                revisions: deployment.revisions,
+                forgotten: 0,
+            });
+        }
+        Case::After => {
+            let markers = flipped(&deployment);
+            at += 1;
+            deployment.transition_to(deployment.version.0, &markers, at);
+            deployment.drain()?;
+        }
+        Case::Folded | Case::Before | Case::Replaced | Case::Crashed | Case::NotRun => {
+            let folds = answered(&deployment, 2)?;
+            at += 1;
+            deployment.transition_to(deployment.version.0, &folds, at);
+            deployment.drain()?;
+        }
     }
-    let folds = answered(&deployment, 2)?;
-    at += 1;
-    deployment.transition_to(deployment.version.0, &folds, at);
-    deployment.drain()?;
-    Ok((owed, settlements(&deployment), deployment.revisions))
+    let (left, revisions) = (settlements(&deployment), deployment.revisions);
+    let forgotten = if case == Case::Folded {
+        0
+    } else {
+        forgotten(&mut deployment)?
+    };
+    Ok(Lagged {
+        owed,
+        left,
+        revisions,
+        forgotten,
+    })
 }
 
 pub fn run(dir: &Path) -> Result<bool, String> {
     let n = 10;
-    let ((small, small_folded, small_kept), (large, large_folded, large_kept)) = (
-        lagged(dir, n, Flip::None)?,
-        lagged(dir, 10 * n, Flip::None)?,
+    let (small, large) = (
+        lagged(dir, n, Case::Folded)?,
+        lagged(dir, 10 * n, Case::Folded)?,
     );
     let mut held = report(
         "held: a pushed record its settle has not folded",
         "settlements owed",
         n,
-        count(small),
-        count(large),
+        count(small.owed),
+        count(large.owed),
         "one a row",
-        small == n && large == 10 * n,
+        small.owed == n && large.owed == 10 * n,
     );
     held &= report(
         "held: a pushed record once its fold landed",
         "settlements owed",
         n,
-        count(small_folded),
-        count(large_folded),
+        count(small.left),
+        count(large.left),
         "0",
-        small_folded == 0 && large_folded == 0,
+        small.left == 0 && large.left == 0,
+    );
+    let (gone_small, gone_large) = (
+        lagged(dir, n, Case::Deleted)?,
+        lagged(dir, 10 * n, Case::Deleted)?,
+    );
+    held &= report(
+        "held: a pushed record its settle has not folded, its row deleted on the device",
+        "settlements owed",
+        n,
+        count(gone_small.left),
+        count(gone_large.left),
+        "0",
+        gone_small.owed == n
+            && gone_large.owed == 10 * n
+            && gone_small.left == 0
+            && gone_large.left == 0,
     );
     // The revisions a push keeps of its own commits stand in every run alike: a refusal's are the
     // ones past them.
-    for (flip, name) in [
+    for (case, name) in [
         (
-            Flip::After,
+            Case::After,
             "held: a pushed record the fold refused, no status showing it folded",
         ),
         (
-            Flip::Before,
+            Case::Before,
             "held: a pushed record the fold refused, its marker before its answer",
         ),
+        (
+            Case::Replaced,
+            "held: a pushed record the fold refused, its marker before its answer, the driver replaced",
+        ),
+        (
+            Case::Crashed,
+            "held: a pushed record the fold refused, its marker before its answer, the store crashed",
+        ),
+        (
+            Case::NotRun,
+            "held: a pushed record the fold refused, its marker before an answer running none, the driver replaced",
+        ),
     ] {
-        let ((_, small, small_refused), (_, large, large_refused)) =
-            (lagged(dir, n, flip)?, lagged(dir, 10 * n, flip)?);
+        let (refused_small, refused_large) = (lagged(dir, n, case)?, lagged(dir, 10 * n, case)?);
         let (small_kept, large_kept) = (
-            small_refused.saturating_sub(small_kept),
-            large_refused.saturating_sub(large_kept),
+            refused_small.revisions.saturating_sub(small.revisions),
+            refused_large.revisions.saturating_sub(large.revisions),
         );
         held &= report(
             name,
             "settlements owed",
             n,
-            count(small),
-            count(large),
+            count(refused_small.left),
+            count(refused_large.left),
             "0",
-            small == 0 && large == 0,
+            refused_small.left == 0 && refused_large.left == 0,
         );
         held &= report(
             name,
@@ -224,6 +465,15 @@ pub fn run(dir: &Path) -> Result<bool, String> {
             count(large_kept),
             "one a row",
             small_kept == n && large_kept == 10 * n,
+        );
+        held &= report(
+            name,
+            "markers the next call forgets",
+            n,
+            count(refused_small.forgotten),
+            count(refused_large.forgotten),
+            "one a row",
+            refused_small.forgotten == n && refused_large.forgotten == 10 * n,
         );
     }
     Ok(held)

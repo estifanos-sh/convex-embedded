@@ -342,6 +342,13 @@ impl Fields<'_> {
         self.store.read(|txn| txn.held_standing(names))
     }
 
+    /// docs/spec/fields/sequencer.yaml, Lag: the held fields whose row a commit deleted since this
+    /// last answered.
+    pub fn fallen(&self) -> Result<Vec<String>, StorageError> {
+        self.store
+            .read(|txn| Ok::<_, StorageError>(txn.held_fallen()))
+    }
+
     /// `work` over the held fields (`crate::store::Holds`) `names` in one transaction; each it
     /// moved takes the store's next landing token, and its row's document shows its view, and
     /// each refusal it hands [`crate::store::Holds::reject`] is kept as a `rejected` revision.

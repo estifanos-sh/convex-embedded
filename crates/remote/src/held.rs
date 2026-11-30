@@ -1681,6 +1681,19 @@ impl Held {
         self.fields.keys().cloned().collect()
     }
 
+    /// docs/spec/fields/sequencer.yaml, Lag: the fields `names` whose row a commit deleted, each
+    /// counted lagging counted again.
+    pub fn fell(&mut self, names: Vec<String>) {
+        let Some(moved) = self.moved.as_mut() else {
+            return;
+        };
+        for name in names {
+            if self.lagged.contains(&name) {
+                moved.insert(name);
+            }
+        }
+    }
+
     /// docs/spec/fields/sequencer.yaml, Lag: whether the field `name` counts lagging.
     pub fn lag(&mut self, name: &str, lagging: bool) {
         if lagging {

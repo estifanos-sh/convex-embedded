@@ -610,11 +610,15 @@ pub(crate) struct PushLane {
 
 impl PushLane {
     /// docs/spec/fields/sequencer.yaml, Lag: the held fields counted lagging, each field whose
-    /// held state moved since the last count counted again, its row read only then.
+    /// held state moved since the last count, or whose row a commit deleted, counted again, its row
+    /// read only then.
     pub(crate) fn lagging(&mut self, session: &Session) -> RemoteResult<usize> {
         let Some(held) = self.held.as_mut() else {
             return Ok(0);
         };
+        if held.lagging() > 0 {
+            held.fell(session.store.read(|store| Ok(store.fields().fallen()?))?);
+        }
         let mut lags = Vec::new();
         for name in held.lag_moved() {
             if held.lags(&name) {
@@ -790,7 +794,10 @@ impl PushLane {
     /// The held state the store holds under `writer` as it opened: each held record whose push
     /// the outbox holds no more was answered before it closed, and waits on its fold again; each
     /// field with an unsent record is held, so every such field's chunks are asked for at once
-    /// rather than each once the record before it went (docs/spec/fields/log.yaml, Unlanded).
+    /// rather than each once the record before it went (docs/spec/fields/log.yaml, Unlanded). A
+    /// minted record whose push the outbox still holds goes again byte for byte
+    /// (docs/spec/sync/push.yaml, Lost): one a driver this one replaced over the same store left
+    /// on the wire is minted again, as a store read from disk holds it.
     fn resumed(session: &Session, writer: Writer) -> RemoteResult<Held> {
         session.store.read(|store| {
             let ((sent, unsent), _) = store.fields().held(&[], |holds| {
@@ -821,9 +828,24 @@ impl PushLane {
             })?;
             let queue = store.remote().envelope();
             let mut minted = Vec::with_capacity(sent.len());
+            let mut lost: BTreeSet<String> = BTreeSet::new();
             for (mut record, mutation) in sent {
                 record.answered = queue.seq(&mutation)?.is_none();
+                if !record.answered {
+                    lost.insert(record.name.clone());
+                }
                 minted.push(record);
+            }
+            if !lost.is_empty() {
+                let names: Vec<String> = lost.into_iter().collect();
+                store.fields().held(&names, |holds| {
+                    for record in minted.iter().filter(|record| !record.answered) {
+                        if let Some(field) = holds.fields.get_mut(&record.name) {
+                            field.keep(record.counter);
+                        }
+                    }
+                    Ok(())
+                })?;
             }
             let mut held = Held::resume(writer, &minted);
             for name in &unsent {

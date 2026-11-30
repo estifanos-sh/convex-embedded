@@ -91,6 +91,16 @@ pub(super) fn answered(
 }
 
 pub(super) fn typed(deployment: &Deployment, row: usize) -> Result<(), String> {
+    written(deployment, row, "xy", &format!("behind-{row}"))
+}
+
+/// The row `row`'s held body written `body` by the replicated mutation `mutation`.
+pub(super) fn written(
+    deployment: &Deployment,
+    row: usize,
+    body: &str,
+    mutation: &str,
+) -> Result<(), String> {
     let run = deployment.store.run();
     (|| {
         run.start(RunStart {
@@ -98,7 +108,7 @@ pub(super) fn typed(deployment: &Deployment, row: usize) -> Result<(), String> {
             args: Some(Value::Object(Object::new())),
             call: None,
             push: Some(RunPush {
-                mutation_id: format!("behind-{row}"),
+                mutation_id: mutation.to_owned(),
                 function: "notes:put".to_owned(),
                 id_paths: Vec::new(),
                 schema_hash: "0".repeat(64),
@@ -107,8 +117,8 @@ pub(super) fn typed(deployment: &Deployment, row: usize) -> Result<(), String> {
                 declared: Vec::new(),
             }),
         })?;
-        let mut body = Object::new();
-        body.insert("body", Value::String("xy".to_owned()));
+        let mut fields = Object::new();
+        fields.insert("body", Value::String(body.to_owned()));
         run.write(
             &RunWrite::Patch {
                 table: "notes".to_owned(),
@@ -121,7 +131,7 @@ pub(super) fn typed(deployment: &Deployment, row: usize) -> Result<(), String> {
                 read: usize::MAX,
                 written: usize::MAX,
             },
-            &Value::Object(body).encode(),
+            &Value::Object(fields).encode(),
         )?;
         run.finish(RunFinish::Returned {
             result: None,

@@ -642,6 +642,7 @@ impl Txn<'_> {
         let writes = std::mem::take(&mut batch.field_writes);
         #[cfg(feature = "counters")]
         let held_phase = crate::Phase::enter("held");
+        self.held_fell(&batch.deletes)?;
         let (held, writes) = self.held_split(writes)?;
         let (stamp, gated) = match options.push.as_ref().and_then(|push| push.framed.as_ref()) {
             Some(_) => {

@@ -19,8 +19,8 @@ use crate::held::{Field, Mutation};
 use crate::keyspace::fields::Place;
 use crate::push::HeldRow;
 use crate::types::{
-    CommitChanges, CommitOptions, CommitResult, CommitSource, FieldWrite, MergeFieldDef, Rejection,
-    RetainedRevision, RowKey, WriteBatch,
+    CommitChanges, CommitOptions, CommitResult, CommitSource, DeleteIn, FieldWrite, MergeFieldDef,
+    Rejection, RetainedRevision, RowKey, WriteBatch,
 };
 
 /// Where a held field renders: its row's table and id on this device, and its name there.
@@ -79,6 +79,9 @@ pub struct Holds {
     loaded: bool,
     /// The refusals the transaction under way keeps, which it takes before it commits.
     rejected: Vec<Rejected>,
+    /// docs/spec/fields/sequencer.yaml, Lag: the fields whose row a commit deleted since the
+    /// driver last took them.
+    fallen: BTreeSet<String>,
 }
 
 impl Holds {
@@ -589,6 +592,40 @@ impl Txn<'_> {
 
     /// docs/spec/fields/sequencer.yaml, Lag: whether each of the held fields `names` renders into
     /// a row the store still holds.
+    /// docs/spec/fields/sequencer.yaml, Lag: notes the held fields of each row `deletes` removes,
+    /// for the driver to count again; none while the fields are not read in, for a driver counts
+    /// every field at its first count.
+    pub(super) fn held_fell(&self, deletes: &[DeleteIn]) -> Result<(), StorageError> {
+        if deletes.is_empty() {
+            return Ok(());
+        }
+        let mut held = self.store().held.lock();
+        if !held.loaded {
+            return Ok(());
+        }
+        for delete in deletes {
+            let runtime = self.store().runtime(&delete.table)?;
+            for (def, kind) in runtime.def.merge_fields.iter().zip(&runtime.kinds) {
+                if !holds(kind) {
+                    continue;
+                }
+                let name = super::reference(&delete.table, &delete.id, &def.field);
+                if held.places.contains_key(&name) {
+                    held.fallen.insert(name);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// docs/spec/fields/sequencer.yaml, Lag: the fields whose row a commit deleted since this
+    /// last answered.
+    pub(crate) fn held_fallen(&self) -> Vec<String> {
+        std::mem::take(&mut self.store().held.lock().fallen)
+            .into_iter()
+            .collect()
+    }
+
     pub(crate) fn held_standing(&self, names: &[String]) -> Result<Vec<bool>, StorageError> {
         let places: Vec<Option<HeldPlace>> = {
             let holds = self.holds()?;

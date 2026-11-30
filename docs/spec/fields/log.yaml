@@ -1750,7 +1750,8 @@ Flipped:
     judges it), so no marker stays unrevised for a record that will never be answered, no fold's
     refusal is lost to the order its answer and its marker arrive in and no refused record waits
     on a fold that already ran (fields/sequencer.yaml, Lag). The hold is the driver's alone: a
-    store that reopens keeps none, and the marker, read again while the device holds the field,
+    store that reopens, or a driver opened over it in place of one that ended, keeps none, and the
+    marker, read again while the device holds the field,
     refuses each record it names as it lands, one whose push was answered before the store closed
     at once and one sent again at its answer.
   from: [Answer, Refused, fields/merge.Unheld, principles.NoLoss, mutations/revisions.Named]
