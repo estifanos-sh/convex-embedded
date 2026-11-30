@@ -7,7 +7,7 @@
 use std::process::ExitCode;
 
 use bench_driver::scale::{
-    counter, driver, edge, fielded, fold, listed, peered, printed, stranded,
+    counter, driver, edge, fielded, fold, lagged, listed, peered, printed, stranded,
 };
 use bench_driver::{pages, trace};
 use bench_trace::{stores, verdict};
@@ -20,7 +20,7 @@ fn main() -> ExitCode {
         Some((measure, rest)) if measure == "pages" => pages::run(rest),
         _ => {
             eprintln!(
-                "usage: bench-driver scale fielded | peered | fold | rich | driver | edge | counter | wire | printed | listed | stranded | bench-driver trace <trace.json> [plain] | bench-driver pages <trace.json> [plain]"
+                "usage: bench-driver scale fielded | peered | fold | rich | driver | edge | counter | wire | printed | listed | lagged | stranded | bench-driver trace <trace.json> [plain] | bench-driver pages <trace.json> [plain]"
             );
             ExitCode::FAILURE
         }
@@ -44,6 +44,12 @@ fn scale(args: &[String]) -> ExitCode {
         Some("counter") => counter::run(&args[1..]),
         Some("wire") => driver::wire(),
         Some("printed") => printed::run(),
+        Some("lagged") => stores(args, &|dir| {
+            verdict(
+                lagged::run(dir).map_err(storage::StorageError::Invariant),
+                "a pushed held record its settle had not folded read idle",
+            )
+        }),
         Some("listed") => stores(args, &|dir| {
             verdict(
                 listed::run(dir).map_err(storage::StorageError::Invariant),
@@ -58,7 +64,7 @@ fn scale(args: &[String]) -> ExitCode {
         }),
         _ => {
             eprintln!(
-                "usage: bench-driver scale fielded | peered | fold | rich | driver | edge | counter | wire | printed | listed | stranded"
+                "usage: bench-driver scale fielded | peered | fold | rich | driver | edge | counter | wire | printed | listed | lagged | stranded"
             );
             ExitCode::FAILURE
         }

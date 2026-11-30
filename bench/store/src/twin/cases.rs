@@ -55,6 +55,13 @@ const CASES: &[Case] = &[
         replay: r#"{"seed":1,"kind":"text","size":0,"devices":2,"steps":[{"t":"offline","d":1},{"t":"write","d":0,"pick":0.5,"at":0.5,"run":0},{"t":"push","d":0},{"t":"settle"},{"t":"write","d":1,"pick":0.5,"at":0.5,"run":0},{"t":"online","d":1},{"t":"push","d":1},{"t":"settle"},{"t":"sync","d":0},{"t":"sync","d":1}],"unstarted":true}"#,
         unpaired: 0,
     },
+    // The release audit's `structured` seed 10: two devices offline across three settles, their
+    // titles converging on the deployment's (docs/spec/fields/sequencer.yaml, Lag).
+    Case {
+        name: "structured seed 10: offline titles across three settles",
+        replay: r#"{"seed":10,"kind":"text","size":0,"devices":3,"unstarted":true,"steps":[{"t":"write","d":2,"pick":0.2,"at":0.5,"run":0},{"t":"offline","d":0},{"t":"push","d":2,"stale":0},{"t":"settle"},{"t":"sync","d":1},{"t":"sync","d":2},{"t":"write","d":2,"pick":0,"at":0.4,"run":0},{"t":"push","d":2,"stale":0},{"t":"settle"},{"t":"sync","d":1},{"t":"sync","d":2},{"t":"write","d":0,"pick":0.2,"at":0.5,"run":0},{"t":"write","d":2,"pick":0.2,"at":0.3,"run":0},{"t":"push","d":2,"stale":0},{"t":"settle"},{"t":"sync","d":1},{"t":"sync","d":2},{"t":"write","d":0,"pick":0.4,"at":0.99,"run":0},{"t":"offline","d":2},{"t":"write","d":1,"pick":0.2,"at":0.6,"run":0},{"t":"push","d":1,"stale":0},{"t":"settle"},{"t":"sync","d":1},{"t":"online","d":0},{"t":"push","d":0,"stale":0},{"t":"settle"},{"t":"sync","d":0},{"t":"sync","d":1},{"t":"online","d":2},{"t":"push","d":2,"stale":0},{"t":"settle"},{"t":"sync","d":2}]}"#,
+        unpaired: 0,
+    },
 ];
 
 /// Each case replayed, and whether every one passed.

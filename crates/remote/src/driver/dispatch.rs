@@ -586,6 +586,11 @@ pub(crate) struct PushLane {
 }
 
 impl PushLane {
+    /// docs/spec/fields/sequencer.yaml, Lag
+    pub(crate) fn unfolded(&self) -> Vec<String> {
+        self.held.as_ref().map_or_default(Held::unfolded)
+    }
+
     #[cfg(feature = "counters")]
     pub(crate) fn reads(&self) -> usize {
         self.watch.count()

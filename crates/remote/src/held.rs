@@ -1589,6 +1589,20 @@ impl Held {
         Wants { chunks, status }
     }
 
+    /// docs/spec/fields/sequencer.yaml, Lag: the fields holding an own record the deployment
+    /// answered and no settle has folded into its row, short of a field whose chunk read the
+    /// deployment refused, which no answer of a fold reaches.
+    #[must_use]
+    pub fn unfolded(&self) -> Vec<String> {
+        self.fields
+            .iter()
+            .filter(|(_, holding)| {
+                !holding.refused && holding.pending.keys().any(|dot| dot.owned().is_some())
+            })
+            .map(|(name, _)| name.clone())
+            .collect()
+    }
+
     /// Whether this writer holds any field, whose markers it then reads.
     #[must_use]
     pub fn occupied(&self) -> bool {

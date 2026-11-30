@@ -17,9 +17,9 @@ use value::{Domain, Hasher, Object, Value, Writer as Bytes};
 
 use super::driver::{Deployment, base64, report, timestamp, watching};
 
-const FIRST: u64 = 1_762_000_000_000_000_000 / 1024 * 1024;
+pub(super) const FIRST: u64 = 1_762_000_000_000_000_000 / 1024 * 1024;
 
-fn digest(body: &str) -> u128 {
+pub(super) fn digest(body: &str) -> u128 {
     let mut hasher = Hasher::new(Domain::PLAIN);
     hasher.value(&Value::String(body.to_owned()));
     u128::from_be_bytes(hasher.finish().first_chunk().copied().unwrap_or_default())
@@ -27,7 +27,7 @@ fn digest(body: &str) -> u128 {
 
 /// A started chunk answer naming the device's own router and no chunk: its control `control`,
 /// the row's version entry `row` and its body `body`, every record of the asking writer folded.
-fn started(router: &Router, control: u64, row: Option<u64>, body: &str) -> String {
+pub(super) fn started(router: &Router, control: u64, row: Option<u64>, body: &str) -> String {
     let mut bytes = Bytes::new();
     router.write(&mut bytes);
     let entry = row.map_or_else(String::new, |row| {

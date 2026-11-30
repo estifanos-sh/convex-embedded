@@ -31,6 +31,8 @@ pub mod fold;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod lacked;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod lagged;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod launch;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod listed;

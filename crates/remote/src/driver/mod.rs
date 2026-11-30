@@ -1866,12 +1866,20 @@ impl RemoteDriver {
             .store
             .read(|store| Ok(store.remote().pending().read()?))?;
         let (waiting, refused) = self.rows.pending();
+        let unfolded = self.pushes.unfolded();
+        let lagging = if unfolded.is_empty() {
+            0
+        } else {
+            self.session
+                .store
+                .read(|store| Ok(store.fields().standing(&unfolded)?))?
+        };
         Ok(RemotePending {
             inflight: self.pushes.inflight() + self.pulls.feeds.owing(),
             mutations: durable.mutations,
             refused,
             scope: waiting + self.pulls.writes.pending.len() + self.rows.owing(&self.session),
-            settlements: self.pulls.feeds.landing(),
+            settlements: self.pulls.feeds.landing() + lagging,
             owed: self.owed.owes(&self.session)?,
             wedged: self.owed.wedged(&self.session),
             uploads: durable.uploads,
